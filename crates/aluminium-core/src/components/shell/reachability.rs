@@ -1,89 +1,94 @@
 //! `command_reachability`: every declared command can be reached from a
 //! surface the user sees (`DESIGN_SYSTEM.md` §5.1, contract 1; the polish
 //! assertion WS-7 Phase D wires into the test kit).
+//!
+//! Surfaces are matched by command id, never by title: the shell records
+//! the ids it put in the menu bar and in each window's toolbar and primary
+//! menu as it builds them (a rebuild replaces the record, so nothing
+//! accumulates), and a command button carries its id in its polish tag.
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::{Rc, Weak};
 
+use super::app::ShellShared;
 use super::toolbar::PRIMARY_MENU_TITLE;
 use super::use_shell;
 use crate::headless::HeadlessUi;
-use crate::protocol::{Key, Modifiers, NativeMenu, NativeMenuEntry, ToolbarItemKind, WindowId};
-use crate::runtime::FocusHandle;
+use crate::protocol::{ToolbarItemKind, WindowId};
 
-/// A widget made from a command: the command's id, the handle bound to
-/// the widget, and whether the handle has been bound (an unbound handle
-/// that was bound once belongs to a widget that is gone).
-struct Surface {
-    id: String,
-    handle: FocusHandle,
-    bound: Cell<bool>,
+/// Where the shell put each command, by id.
+#[derive(Default)]
+pub(crate) struct Reach {
+    /// The ids in the menu bar as last built.
+    menu: HashSet<String>,
+    /// The menu bar being built: its ids so far.
+    building: Option<HashSet<String>>,
+    /// Per window: the ids its toolbar shows, and those its primary menu
+    /// holds, as last lowered.
+    toolbars: HashMap<WindowId, (Vec<String>, Vec<String>)>,
+}
+
+impl Reach {
+    pub(crate) fn begin_menu(&mut self) {
+        self.building = Some(HashSet::new());
+    }
+
+    /// A menu item for command `id` (recorded only while the menu bar is
+    /// being built: a context menu is not a menu bar).
+    pub(crate) fn menu_item(&mut self, id: &str) {
+        if let Some(ids) = &mut self.building {
+            ids.insert(id.to_string());
+        }
+    }
+
+    pub(crate) fn end_menu(&mut self) {
+        if let Some(ids) = self.building.take() {
+            self.menu = ids;
+        }
+    }
+
+    pub(crate) fn set_toolbar(&mut self, window: WindowId, shown: Vec<String>, menu: Vec<String>) {
+        self.toolbars.insert(window, (shown, menu));
+    }
 }
 
 thread_local! {
-    /// The widgets made from commands (command buttons, primary menu
-    /// items), so reachability matches them by id, not by title.
-    static SURFACES: RefCell<Vec<Surface>> = const { RefCell::new(Vec::new()) };
-    /// Toolbar item title to command id, for the toolbar items the shell
-    /// lowered from commands.
-    static TOOLBAR_COMMANDS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+    /// The shell of the app whose windows were built last on this thread,
+    /// for reachability, which gets only the test driver.
+    static CURRENT: RefCell<Weak<ShellShared>> = const { RefCell::new(Weak::new()) };
+    /// The polish tag of each command button, by command id: one string
+    /// per declared id, interned for the `&'static str` a tag is.
+    static TAGS: RefCell<HashMap<String, &'static str>> = RefCell::new(HashMap::new());
 }
 
-/// Record that the widget `handle` binds to is a surface of command `id`.
-pub(crate) fn register_surface(id: &str, handle: &FocusHandle) {
-    SURFACES.with(|s| {
-        let mut s = s.borrow_mut();
-        prune(&mut s);
-        s.push(Surface {
-            id: id.to_string(),
-            handle: handle.clone(),
-            bound: Cell::new(false),
-        });
-    });
+/// How many command-button tags are interned, for the test that
+/// rebuilding a button interns none.
+#[cfg(test)]
+pub(crate) fn interned_tags() -> usize {
+    TAGS.with(|t| t.borrow().len())
 }
 
-/// Record that the toolbar item titled `title` invokes command `id`.
-pub(crate) fn register_toolbar_command(title: &str, id: &str) {
-    TOOLBAR_COMMANDS.with(|t| t.borrow_mut().insert(title.to_string(), id.to_string()));
+pub(crate) fn set_current(shell: &Rc<ShellShared>) {
+    CURRENT.with(|c| *c.borrow_mut() = Rc::downgrade(shell));
 }
 
-/// Drop the surfaces whose widget is gone.
-fn prune(surfaces: &mut Vec<Surface>) {
-    surfaces.retain(|s| {
-        if s.handle.widget().is_some() {
-            s.bound.set(true);
-            true
-        } else {
-            !s.bound.get()
-        }
-    });
-}
+/// The prefix of a command button's polish tag; the command id follows.
+const COMMAND_BUTTON_PREFIX: &str = "command.button:"; // tags::COMMAND_BUTTON + ':'
 
-fn toolbar_command(title: &str) -> Option<String> {
-    TOOLBAR_COMMANDS.with(|t| t.borrow().get(title).cloned())
-}
-
-/// The ids of the commands whose registered widgets are shown in `window`.
-fn visible_surfaces(ui: &HeadlessUi, window: WindowId) -> Vec<String> {
-    SURFACES.with(|s| {
-        let mut s = s.borrow_mut();
-        prune(&mut s);
-        s.iter()
-            .filter_map(|surface| {
-                let widget = surface.handle.widget()?;
-                let shown = ui.widgets.contains_key(&widget)
-                    && !ui.is_hidden(widget)
-                    && ui.window_of(widget) == window;
-                shown.then(|| surface.id.clone())
-            })
-            .collect()
+/// The polish tag of a button made from command `id`:
+/// `command.button:<id>`.
+pub(crate) fn command_button_tag(id: &str) -> &'static str {
+    TAGS.with(|t| {
+        *t.borrow_mut()
+            .entry(id.to_string())
+            .or_insert_with(|| Box::leak(format!("{COMMAND_BUTTON_PREFIX}{id}").into_boxed_str()))
     })
 }
 
 /// The titles of the commands in `declared` (id, title) that no surface of
 /// `window` reaches: not the menu bar, not the window's toolbar (native or
-/// composed), not a visible button, and not the primary menu. Opens the
-/// primary menu to look in it, then closes it again with Escape.
+/// composed) or its primary menu, and not a visible command button.
 ///
 /// Empty means every command is reachable.
 pub fn command_reachability(
@@ -91,76 +96,53 @@ pub fn command_reachability(
     window: WindowId,
     declared: &[(String, String)],
 ) -> Vec<String> {
-    // Command ids reached. The menu bar holds only the shell's command
-    // items, so its titles map back to ids through `declared`.
-    let mut reached: Vec<String> = Vec::new();
-    let by_title = |title: &str| -> Vec<String> {
-        declared
-            .iter()
-            .filter(|(_, t)| t == title)
-            .map(|(id, _)| id.clone())
-            .collect()
-    };
-    if let Some(menus) = &ui.menu_bar {
-        let mut titles = Vec::new();
-        for menu in menus {
-            menu_titles(menu, &mut titles);
+    let shell = CURRENT.with(|c| c.borrow().upgrade());
+    let mut reached: HashSet<String> = HashSet::new();
+    if let Some(shell) = &shell {
+        let reach = shell.reach.borrow();
+        if ui.menu_bar.is_some() {
+            reached.extend(reach.menu.iter().cloned());
         }
-        for title in titles {
-            reached.extend(by_title(&title));
-        }
-    }
-    let mut native_primary = None;
-    if let Some(toolbar) = ui.windows.get(&window).and_then(|w| w.toolbar.as_ref()) {
-        for item in &toolbar.items {
-            if item.kind == ToolbarItemKind::Button {
-                reached.extend(toolbar_command(&item.title));
-                if item.title == PRIMARY_MENU_TITLE {
-                    native_primary = Some(item.id);
-                }
+        // The toolbar is shown natively, or composed into the window.
+        let native = ui.windows.get(&window).and_then(|w| w.toolbar.as_ref());
+        let composed: Vec<String> = ui
+            .core()
+            .widgets_with_polish_tag(crate::view::chrome::FALLBACK_TOOLBAR_ITEM)
+            .into_iter()
+            .filter(|id| !ui.is_hidden(*id) && ui.window_of(*id) == window)
+            .filter_map(|id| ui.widgets.get(&id).map(|w| w.text.clone()))
+            .collect();
+        if let Some((shown, menu)) = reach.toolbars.get(&window) {
+            if native.is_some() || !composed.is_empty() {
+                reached.extend(shown.iter().cloned());
+            }
+            // The primary menu's button is the shell's own item.
+            let primary = native.is_some_and(|t| {
+                t.items
+                    .iter()
+                    .any(|i| i.kind == ToolbarItemKind::Button && i.title == PRIMARY_MENU_TITLE)
+            }) || composed.iter().any(|t| t == PRIMARY_MENU_TITLE);
+            if primary {
+                reached.extend(menu.iter().cloned());
             }
         }
     }
-    // The composed toolbar: buttons the fallback made from toolbar items.
-    let composed: Vec<String> = ui
-        .core()
-        .widgets_with_polish_tag(crate::view::chrome::FALLBACK_TOOLBAR_ITEM)
-        .into_iter()
-        .filter(|id| !ui.is_hidden(*id) && ui.window_of(*id) == window)
-        .filter_map(|id| ui.widgets.get(&id).map(|w| w.text.clone()))
-        .collect();
-    for title in &composed {
-        reached.extend(toolbar_command(title));
-    }
-    reached.extend(visible_surfaces(ui, window));
-    // The primary menu: a native toolbar item, or a composed button.
-    let opened = match native_primary {
-        Some(item) => ui.click_toolbar(window, item).is_ok(),
-        None if composed.iter().any(|t| t == PRIMARY_MENU_TITLE) => {
-            ui.click(PRIMARY_MENU_TITLE);
-            true
+    // Command buttons shown in the window.
+    for id in ui.widgets.keys() {
+        let Some(tag) = ui.core().polish_tag(*id) else {
+            continue;
+        };
+        if let Some(command) = tag.strip_prefix(COMMAND_BUTTON_PREFIX) {
+            if !ui.is_hidden(*id) && ui.window_of(*id) == window {
+                reached.insert(command.to_string());
+            }
         }
-        None => false,
-    };
-    if opened {
-        reached.extend(visible_surfaces(ui, window));
-        ui.press_key(window, Key::Escape, Modifiers::NONE);
     }
     declared
         .iter()
         .filter(|(id, _)| !reached.contains(id))
         .map(|(_, title)| title.clone())
         .collect()
-}
-
-fn menu_titles(menu: &NativeMenu, out: &mut Vec<String>) {
-    for entry in &menu.entries {
-        match entry {
-            NativeMenuEntry::Item(item) => out.push(item.title.clone()),
-            NativeMenuEntry::Submenu(sub) => menu_titles(sub, out),
-            _ => {}
-        }
-    }
 }
 
 /// The (id, title) of every command of the app whose window is being

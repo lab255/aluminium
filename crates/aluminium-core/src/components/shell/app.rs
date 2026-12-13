@@ -33,6 +33,9 @@ pub(crate) struct ShellShared {
     /// The backend's platform, recorded as windows build (the menu bar is
     /// built where no core is current).
     platform: std::cell::Cell<Option<Platform>>,
+    /// Where the shell put each command, by id, for
+    /// [`command_reachability`](super::command_reachability).
+    pub(crate) reach: RefCell<super::reachability::Reach>,
 }
 
 /// The id of the command [`App::settings`] declares.
@@ -142,6 +145,9 @@ pub(crate) fn provide_window_shell(app: &App) {
         if name.is_none() {
             *name = Some(first.title.clone());
         }
+    }
+    if let Some(shell) = &app.shell.0 {
+        super::reachability::set_current(shell);
     }
     provide_context(ShellContext {
         app: app.shell.0.clone(),

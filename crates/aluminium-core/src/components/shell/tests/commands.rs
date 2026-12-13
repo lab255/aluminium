@@ -182,6 +182,119 @@ fn reachability_matches_by_id_not_title() {
     );
 }
 
+/// Review round 2: a menu item, a toolbar item and a button count for
+/// the command whose id they carry, whatever they are titled. A menu item
+/// "Save" of another command does not reach `doc.save`; two toolbar
+/// commands both titled "Reset" are both reached; a command button keeps
+/// counting when the app binds its own focus handle.
+#[test]
+fn reachability_matches_every_surface_by_command_id() {
+    let handle = crate::runtime::FocusHandle::new();
+    let bound = handle.clone();
+    let mut ui = mount(
+        App::new()
+            .commands(|| {
+                Commands::new().group(
+                    CommandGroup::File,
+                    [
+                        Command::new("file.save", "Save"),
+                        Command::new("form.reset", "Reset"),
+                        Command::new("view.reset", "Reset"),
+                        Command::new("doc.export", "Export"),
+                    ],
+                )
+            })
+            .window(
+                Window::new("Doc", move || {
+                    Column::new()
+                        .child(Button::command("doc.export").focus_handle(&bound))
+                        .into()
+                })
+                .toolbar(|| {
+                    Toolbar::new()
+                        .item(ToolbarItem::command("form.reset"))
+                        .item(ToolbarItem::command("view.reset"))
+                        .into()
+                }),
+            ),
+        Platform::Windows,
+        Caps::Full,
+    );
+    let declared = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
+    };
+    // The menu bar has "Save" (file.save), not doc.save.
+    assert_eq!(
+        command_reachability(&mut ui, W, &declared(&[("doc.save", "Save")])),
+        vec!["Save".to_string()]
+    );
+    ui.menu_bar = None;
+    assert!(
+        command_reachability(
+            &mut ui,
+            W,
+            &declared(&[("form.reset", "Reset"), ("view.reset", "Reset")])
+        )
+        .is_empty(),
+        "both toolbar commands"
+    );
+    assert!(handle.widget().is_some(), "the app's handle is bound");
+    assert!(
+        command_reachability(&mut ui, W, &declared(&[("doc.export", "Export")])).is_empty(),
+        "the button, with the app's focus handle"
+    );
+}
+
+/// Mounting and removing a command button leaves nothing behind for
+/// reachability: one interned tag per command id, however many times.
+#[test]
+fn a_command_button_shown_again_and_again_holds_nothing_more() {
+    let shown = signal(true);
+    let mut ui = mount(
+        App::new()
+            .commands(|| {
+                Commands::new().group(CommandGroup::File, [Command::new("doc.export", "Export")])
+            })
+            .window(Window::new("Doc", move || {
+                crate::view::Dyn::new(move || {
+                    if shown.get() {
+                        Button::command("doc.export").into()
+                    } else {
+                        Text::new("none").into()
+                    }
+                })
+                .into()
+            })),
+        Platform::MacOS,
+        Caps::Full,
+    );
+    let tags = crate::components::shell::reachability::interned_tags();
+    for _ in 0..20 {
+        shown.set(false);
+        ui.flush();
+        shown.set(true);
+        ui.flush();
+    }
+    assert_eq!(
+        crate::components::shell::reachability::interned_tags(),
+        tags,
+        "no tag per mount"
+    );
+    ui.menu_bar = None;
+    let declared = vec![("doc.export".to_string(), "Export".to_string())];
+    assert!(command_reachability(&mut ui, W, &declared).is_empty());
+    shown.set(false);
+    ui.flush();
+    assert_eq!(
+        command_reachability(&mut ui, W, &declared),
+        vec!["Export".to_string()],
+        "gone with its button"
+    );
+}
+
 #[test]
 fn the_menu_bar_follows_the_idiom() {
     for (name, platform) in PLATFORMS {
