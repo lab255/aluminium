@@ -454,6 +454,26 @@ pub fn scenarios() -> Vec<Scenario> {
         environment(),
         wake(),
         file_panel_multiple(),
+        // WS-1 Phase D (WS-7 Phase D).
+        line_height(),
+        icons(),
+        surface_roles(),
+        split_view(),
+        web_view(),
+        log_view(),
+        window_insets(),
+        toolbar(),
+        status_item(),
+        reopen(),
+        quit_request(),
+        clipboard(),
+        open_url_intercepted(),
+        scroll_to_visible(),
+        accessibility_states(),
+        backdrop(),
+        menu_item_state(),
+        context_menu_closed_by_rebuild(),
+        themed_accessibility(),
     ]
     .into_iter()
     .chain(
@@ -1751,6 +1771,504 @@ fn gallery_accessibility() -> Scenario {
         Example::named("gallery-rs").app()
     })
     .a11y("gallery")
+}
+
+// ---- WS-1 Phase D (WS-7 Phase D) -------------------------------------------
+//
+// One scenario per feature, against the `BackendTestDriver` methods in
+// `aluminium_core::inspect`. Where the core only sends a prop to a backend
+// that declares the capability (icons, surface roles), the reference
+// targets declare it ([`Scenario::with_capabilities`]); a native run's
+// shadow declares the backend's own capabilities instead, so both sides
+// take the same path (the composed fallback, until the backend claims the
+// feature).
+
+/// `LineHeight`: a label at 1.5 lines is taller than a plain one.
+fn line_height() -> Scenario {
+    Scenario::new("line-height", || {
+        window("Line height", || {
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Text::new("plain").test_id("plain"))
+                .child(Text::new("tall").line_height(1.5).test_id("tall"))
+                .into()
+        })
+    })
+    .snapshot("line heights")
+}
+
+/// `Icon`: a semantic icon, shown natively by a backend with
+/// `Capabilities::icons` and drawn from the bundled path otherwise.
+fn icons() -> Scenario {
+    Scenario::new("icons", || {
+        window("Icons", || {
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(icon(Icon::Star).size(24.0).a11y_label("Favourite"))
+                .child(Text::new("starred"))
+                .into()
+        })
+    })
+    .with_capabilities(|c| c.icons = true)
+    .snapshot("icon")
+}
+
+/// `SurfaceRole`: a Group surface, given its role natively by a backend
+/// with `Capabilities::surface_roles` and the theme's look otherwise.
+fn surface_roles() -> Scenario {
+    Scenario::new("surface-roles", || {
+        window("Surface roles", || {
+            Column::new()
+                .padding(16.0)
+                .child(
+                    Surface::new()
+                        .role(SurfaceRole::Group)
+                        .test_id("group")
+                        .child(Text::new("inside")),
+                )
+                .into()
+        })
+    })
+    .with_capabilities(|c| c.surface_roles = true)
+    .snapshot("group")
+}
+
+/// `SplitPanes`, `SplitAutosave` and `SplitChanged`: dragging the divider
+/// resizes the sidebar within its limits, and the app hears about it.
+fn split_view() -> Scenario {
+    Scenario::new("split-view", || {
+        App::new().window(
+            Window::new("Split", || {
+                let width = signal(String::from("none"));
+                SplitView::new()
+                    .pane(
+                        Pane::new(Text::new("sidebar").test_id("sidebar"))
+                            .size(200.0)
+                            .limits(150.0, 400.0),
+                    )
+                    .pane(
+                        Pane::new(Text::dynamic(move || format!("sidebar {}", width.get())))
+                            .limits(200.0, f32::INFINITY),
+                    )
+                    .autosave("conformance")
+                    .on_change(move |change| {
+                        width.set(format!("{:?}", change.sizes.first().copied()))
+                    })
+                    .test_id("split")
+                    .into()
+            })
+            .size(800.0, 400.0),
+        )
+    })
+    .drag_split_divider(Locator::test_id("split"), 0, 260.0)
+    .expect_shown("sidebar Some(260.0)")
+}
+
+/// `Url`, `NavigationRequested`, `DecideNavigation`, `WebViewNavigated`,
+/// `WebViewTitleChanged`, `WebViewMessage` and `PostWebMessage`.
+/// A page every web engine loads without the network.
+const PAGE: &str = "about:blank?page";
+
+fn web_view() -> Scenario {
+    Scenario::new("web-view", || {
+        window("Web", || {
+            let last = signal(String::from("none"));
+            let handle = WebViewHandle::new();
+            let h = handle.clone();
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Text::dynamic(move || format!("web {}", last.get())))
+                .child(Button::new("Post").on_click(move || {
+                    h.post_message("hello page");
+                }))
+                .child(
+                    WebView::new("about:blank")
+                        .on_navigation(|request| !request.url.starts_with("https:"))
+                        .on_navigated(move |url| last.set(format!("navigated {url}")))
+                        .on_title_changed(move |t| last.set(format!("title {t}")))
+                        .on_message(move |m| last.set(format!("message {m}")))
+                        .handle(&handle)
+                        .height(200.0),
+                )
+                .into()
+        })
+    })
+    .web_navigate(Locator::nth(WidgetKind::WebView, 0), PAGE)
+    .expect_shown(&format!("web navigated {PAGE}"))
+    // Denied by the app's policy: nothing loads.
+    .web_navigate(
+        Locator::nth(WidgetKind::WebView, 0),
+        "https://example.invalid/",
+    )
+    .expect_shown(&format!("web navigated {PAGE}"))
+    .web_set_page_title(Locator::nth(WidgetKind::WebView, 0), "Page")
+    .expect_shown("web title Page")
+    .web_post_from_page(Locator::nth(WidgetKind::WebView, 0), "ping")
+    .expect_shown("web message ping")
+    .click("Post")
+}
+
+/// `MaxLines`, `FollowTail` and `AppendText`: appended lines, capped.
+fn log_view() -> Scenario {
+    Scenario::new("log-view", || {
+        window("Log", || {
+            let log = LogHandle::new();
+            let next = std::cell::Cell::new(0u32);
+            let l = log.clone();
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Button::new("Append").on_click(move || {
+                    let n = next.get();
+                    next.set(n + 1);
+                    l.append(format!("line {n}\n"));
+                }))
+                .child(
+                    LogView::new(&log)
+                        .max_lines(2)
+                        .follow_tail(false)
+                        .height(120.0),
+                )
+                .into()
+        })
+    })
+    .click("Append")
+    .click("Append")
+    .click("Append")
+    // By text: a backend without `log_view` shows the composed fallback.
+    .expect_shown("line 1\nline 2\n")
+}
+
+/// `WindowInsetsChanged`: a full-size-content window reports the title
+/// bar it draws its content under, and padded content clears it.
+fn window_insets() -> Scenario {
+    Scenario::new("window-insets", || {
+        App::new().window(
+            Window::new("Insets", || {
+                SafeArea::new(
+                    Text::dynamic(|| format!("top {}", use_window_insets().top)).test_id("label"),
+                )
+                .into()
+            })
+            .style(WindowStyle::FullSizeContent)
+            .size(420.0, 300.0),
+        )
+    })
+    .snapshot("insets")
+}
+
+/// `SetToolbar`, `SetToolbarItemState`, `ToolbarAction` and
+/// `ToolbarSearchChanged`.
+fn toolbar() -> Scenario {
+    Scenario::new("toolbar", || {
+        let last = signal(String::from("none"));
+        let can_delete = signal(false);
+        App::new().window(
+            Window::new("Toolbar", move || {
+                Column::new()
+                    .padding(16.0)
+                    .child(Text::dynamic(move || format!("toolbar {}", last.get())))
+                    .into()
+            })
+            .style(WindowStyle::Unified)
+            .size(520.0, 300.0)
+            .toolbar(move || {
+                Toolbar::new()
+                    .item(
+                        ToolbarItem::button("Add")
+                            .icon(Icon::Add)
+                            .on_action(move || {
+                                last.set("add".into());
+                                can_delete.set(true);
+                            }),
+                    )
+                    .item(
+                        ToolbarItem::button("Delete")
+                            .icon(Icon::Delete)
+                            .enabled(can_delete)
+                            .on_action(move || last.set("delete".into())),
+                    )
+                    .item(ToolbarItem::flexible_space())
+                    .item(
+                        ToolbarItem::search("Search")
+                            .on_change(move |t| last.set(format!("search {t}"))),
+                    )
+            }),
+        )
+    })
+    // Disabled: greyed out, the click does nothing.
+    .click_toolbar_item("Delete")
+    .expect_shown("toolbar none")
+    .click_toolbar_item("Add")
+    .expect_shown("toolbar add")
+    .click_toolbar_item("Delete")
+    .expect_shown("toolbar delete")
+    .type_in_toolbar_search("Search", "abc")
+    .expect_shown("toolbar search abc")
+}
+
+/// `SetStatusItem`, `StatusItemClicked` and `SetActivationPolicy`.
+fn status_item() -> Scenario {
+    Scenario::new("status-item", || {
+        let clicks = signal(String::from("none"));
+        App::new()
+            .window(Window::new("Status", move || {
+                Column::new()
+                    .padding(16.0)
+                    .child(Text::dynamic(move || format!("status {}", clicks.get())))
+                    .into()
+            }))
+            .activation_policy(ActivationPolicy::Accessory)
+            .status_item(move || {
+                StatusItem::new("Conformance")
+                    .icon(Icon::Bolt)
+                    .tooltip("Conformance status item")
+                    .on_click(move |button| clicks.set(format!("{button:?}")))
+            })
+    })
+    .click_status_item("Conformance", PointerButton::Primary)
+    .expect_shown("status Primary")
+}
+
+/// `Reopen`: the app hears it, with whether a window is visible.
+fn reopen() -> Scenario {
+    Scenario::new("reopen", || {
+        let seen = signal(String::from("none"));
+        App::new()
+            .window(Window::new("Reopen", move || {
+                Column::new()
+                    .padding(16.0)
+                    .child(Text::dynamic(move || format!("reopen {}", seen.get())))
+                    .into()
+            }))
+            .on_reopen(move |visible| seen.set(format!("{visible}")))
+    })
+    .simulate_reopen()
+    .expect_shown("reopen true")
+}
+
+/// `QuitRequested`: the platform asks, the window refuses (it has unsaved
+/// work), and the app keeps running.
+fn quit_request() -> Scenario {
+    Scenario::new("quit-request", || {
+        window("Quit", || {
+            let asked = signal(0u32);
+            on_close_requested(move || {
+                asked.update(|n| *n += 1);
+                CloseDecision::Cancel
+            });
+            Column::new()
+                .padding(16.0)
+                .child(Text::dynamic(move || format!("asked {}", asked.get())))
+                .into()
+        })
+    })
+    .simulate_quit_request()
+    .expect_shown("asked 1")
+}
+
+/// `SetClipboardText`, read back from the system clipboard.
+fn clipboard() -> Scenario {
+    Scenario::new("clipboard", || {
+        window("Clipboard", || {
+            Column::new()
+                .padding(16.0)
+                .child(Button::new("Copy").on_click(|| {
+                    set_clipboard_text("aluminium conformance");
+                }))
+                .into()
+        })
+    })
+    .click("Copy")
+    .expect_clipboard(Some("aluminium conformance"))
+}
+
+/// `OpenUrl`, intercepted: a conformance run must never launch a browser,
+/// so the driver records the URL instead (its `intercept_open_url` hook
+/// comes first, and a driver without it fails there, before the click).
+fn open_url_intercepted() -> Scenario {
+    Scenario::new("open-url", || {
+        window("Open URL", || {
+            Column::new()
+                .padding(16.0)
+                .child(Button::new("Open").on_click(|| {
+                    open_url("https://example.invalid/aluminium");
+                }))
+                .into()
+        })
+    })
+    .intercept_open_url()
+    .click("Open")
+    .expect_opened_urls(&["https://example.invalid/aluminium"])
+}
+
+/// `ScrollToVisible`: a focus handle asks for its widget far down a
+/// scroll view.
+fn scroll_to_visible() -> Scenario {
+    Scenario::new("scroll-to-visible", || {
+        window("Scroll", || {
+            let handle = FocusHandle::new();
+            let h = handle.clone();
+            Scroll::new(
+                Column::new()
+                    .padding(16.0)
+                    .child(Button::new("Jump").on_click(move || h.scroll_to_visible()))
+                    .child(Spacer::fixed(2000.0))
+                    .child(Button::new("far").focus_handle(&handle)),
+            )
+            .into()
+        })
+    })
+    .click("Jump")
+}
+
+/// `AccessibilitySelected` and `AccessibilityRequired`, in the platform
+/// accessibility tree.
+fn accessibility_states() -> Scenario {
+    Scenario::new("accessibility-states", || {
+        window("Accessibility states", || {
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Button::new("Row").a11y_selected(true))
+                .child(TextInput::new().a11y_label("Name").a11y_required(true))
+                .into()
+        })
+    })
+    .a11y("selected and required")
+}
+
+/// `Backdrop`: a section background (a grid cell behind the cells over
+/// it) stays below the card laid over it, which takes the pointer press
+/// (the card reports presses; the backdrop does not).
+fn backdrop() -> Scenario {
+    let primary = PointerPress::new(PointerButton::Primary);
+    Scenario::new("backdrop", || {
+        window("Backdrop", || {
+            let clicks = signal(0u32);
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(
+                    aluminium_core::components::layout::Grid::new().row([
+                        aluminium_core::components::layout::GridItem::new(
+                            Surface::new()
+                                .width(200.0)
+                                .height(80.0)
+                                .background(Rgba::rgb(220, 220, 220))
+                                .test_id("section"),
+                        )
+                        .behind(),
+                        aluminium_core::components::layout::GridItem::new(
+                            Surface::new()
+                                .width(120.0)
+                                .height(40.0)
+                                .a11y_label("Card")
+                                .test_id("card")
+                                .on_pointer_events(PointerMask::PRESS, move |e| {
+                                    if e.phase == PointerPhase::Down {
+                                        clicks.update(|n| *n += 1);
+                                    }
+                                }),
+                        ),
+                    ]),
+                )
+                .child(Text::dynamic(move || {
+                    format!("card presses {}", clicks.get())
+                }))
+                .into()
+        })
+    })
+    .snapshot("backdrop below the card")
+    // The card's centre, over the section.
+    .pointer_down(76.0, 76.0, primary)
+    .pointer_up(76.0, 76.0, primary)
+    .expect_shown("card presses 1")
+}
+
+/// `SetMenuItemState`: a menu bar item follows its enabled signal.
+fn menu_item_state() -> Scenario {
+    Scenario::new("menu-item-state", || {
+        let enabled = signal(false);
+        let synced = signal(0u32);
+        App::new()
+            .window(Window::new("Menu state", move || {
+                Column::new()
+                    .padding(16.0)
+                    .gap(8.0)
+                    .child(Button::new("Enable").on_click(move || enabled.set(true)))
+                    .child(Text::dynamic(move || format!("synced {}", synced.get())))
+                    .into()
+            }))
+            .menu_bar(move || {
+                MenuBar::new().menu(Menu::new("File").item(
+                    MenuItem::new("Sync", move || synced.update(|n| *n += 1)).enabled(enabled),
+                ))
+            })
+    })
+    .click("Enable")
+    .choose_menu_item(&["File", "Sync"])
+    .expect_shown("synced 1")
+}
+
+/// `CloseContextMenu`: building the menu rebuilds the view that owns it,
+/// which takes the open menu down.
+fn context_menu_closed_by_rebuild() -> Scenario {
+    Scenario::new("context-menu-closed", || {
+        window("Context closed", || {
+            let generation = signal(0u32);
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(aluminium_core::view::Dyn::new(move || {
+                    let n = generation.get();
+                    Surface::new()
+                        .height(40.0)
+                        .test_id("card")
+                        .a11y_label(format!("Card {n}"))
+                        .context_menu(move || {
+                            generation.update(|g| *g += 1);
+                            Menu::new("").item(MenuItem::new("Rename", || {}))
+                        })
+                        .into()
+                }))
+                .child(Text::dynamic(move || {
+                    format!("generation {}", generation.get())
+                }))
+                .into()
+        })
+    })
+    .respond_to_next_context_menu(None)
+    .secondary_click(Locator::test_id("card"), 10.0, 12.0)
+    .expect_shown("generation 1")
+}
+
+/// Themed controls (a `Surface` carrying a control's role) in the platform
+/// accessibility tree, by the themed Surface dump rules: the control's
+/// role with the control's state (`checked`, `value=`, `selected=`), no
+/// `focusable` (it is focusable as that control is), and the inert unnamed
+/// group surfaces the controls are drawn with left out.
+fn themed_accessibility() -> Scenario {
+    Scenario::new("themed-accessibility", || {
+        window("Themed", || {
+            let on = signal(true);
+            let volume = signal(0.25);
+            ThemeScope::control_style(
+                ControlStyle::Themed,
+                Column::new()
+                    .padding(16.0)
+                    .gap(8.0)
+                    .child(Button::new("Save"))
+                    .child(Checkbox::new("Remember me").bind(on))
+                    .child(Slider::new(0.0, 1.0).bind(volume).a11y_label("Volume")),
+            )
+            .into()
+        })
+    })
+    .a11y("themed controls")
 }
 
 #[cfg(test)]

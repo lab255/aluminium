@@ -14,11 +14,13 @@ name: CI
 #                 step, against the platform's expected-failure list; all on
 #                 the binaries `check` built (no second compile). Skipped on
 #                 a draft pull request unless it has the `native` label or
-#                 touches a backend, the test kit or CI
+#                 touches a backend, the test kit, CI, the core's components,
+#                 controls or theme, or an example
 #                 (.github/scripts/native-decision.sh). After labelling a
 #                 draft, re-run its CI (or push) to run them.
-#                 Also the visual snapshots on the native backend (report-only,
-#                 uploaded as visual-<image>).
+#                 Also the polish checks on layouts read back natively
+#                 (blocking) and the visual snapshots on the native backend
+#                 (report-only, uploaded as visual-<image>).
 #   bench         criterion benchmarks (1,000-row list) against the base
 #                 branch, failing above +50%, and a seeded 2x slowdown that
 #                 must fail (.github/scripts/bench-compare.sh)
@@ -136,12 +138,6 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # rust-cache restores main's target/ minus the visual harness's marker
-      # file, and the harness refuses to reuse an unmarked output dir.
-      - name: Drop restored visual output
-        shell: bash
-        run: rm -rf target/visual
-
       - name: rustfmt
         run: cargo fmt --all --check
 
@@ -199,16 +195,16 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: cargo test -p aluminium-core --features wire --locked
 
-      # The conformance and visual runners are self-contained (scenarios,
-      # expected-failure lists and examples are compiled in; the visual
-      # baselines are read from the checkout), so the native job runs these
-      # binaries without compiling.
+      # The conformance, visual and polish runners are self-contained
+      # (scenarios, expected-failure lists and examples are compiled in; the
+      # visual baselines and scene files are read from the checkout), so the
+      # native job runs these binaries without compiling.
       - name: Collect the conformance and visual test binaries
         if: ${{ !cancelled() }}
         shell: bash
         run: |
           mkdir -p conformance-bin
-          for test in conformance visual; do
+          for test in conformance visual polish_native; do
             exe=$(cargo test -p aluminium-testkit --test "$test" --no-run --locked \
                     --message-format=json \
                   | jq -r --arg t "$test" 'select(.reason == "compiler-artifact" and .target.name == $t
@@ -347,6 +343,10 @@ jobs:
           path: |
             target/debug/*-rs
             target/debug/*-rs.exe
+            target/debug/showcase-*
+            target/debug/showcase-*.exe
+            !target/debug/showcase-*.d
+            !target/debug/showcase-*.pdb
           if-no-files-found: error
           retention-days: 1
 
@@ -383,11 +383,15 @@ jobs:
           name: conformance-${{ runner.os }}
           path: conformance-bin
 
-      - name: Install the GTK 4 runtime, Xvfb and AT-SPI (Linux)
+      # Cantarell is GNOME's interface font; without it fontconfig falls
+      # back to DejaVu Sans and the captures stop looking like GNOME. The
+      # GTK layouts name the face fontconfig resolved in their header, so
+      # a missing font shows as a layout difference.
+      - name: Install the GTK 4 runtime, Xvfb, AT-SPI and Cantarell (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-1 xvfb at-spi2-core dbus
+          sudo apt-get install -y --no-install-recommends libgtk-4-1 xvfb at-spi2-core dbus fonts-cantarell
 
       - name: Run every example natively until its smoke timer quits it
         shell: bash
@@ -446,10 +450,33 @@ jobs:
             conformance-bin/conformance
           fi
 
-      # Report-only in wave 3 (decision D6): a differing scene is listed in
-      # the report, not failed. Pixels come from each backend's in-process
+      # The polish assertions (DESIGN_SYSTEM.md §9.1) on layouts read back
+      # from the native backend under the host's preset: each clean scene
+      # must pass (bar the listed known findings) and each seeded fault,
+      # among them a 2pt label misalignment and an off-scale gap, must fail
+      # its assertion. Blocking.
+      - name: Polish checks on the native backend
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          ALUMINIUM_POLISH: native
+          ALUMINIUM_TEST_OPAQUE_MATERIALS: "1"
+          GSK_RENDERER: cairo
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
+              conformance-bin/polish_native
+          else
+            conformance-bin/polish_native
+          fi
+
+      # Report-only (decision D6): a differing scene is listed in the
+      # report, not failed. Pixels come from the backend's
+      # BackendTestDriver::capture when it has one, else from in-process
       # rendering (AppKit layer caching, a GTK widget paintable, Win32
-      # PrintWindow), compared with tests/visual/baselines/<image>/.
+      # PrintWindow), compared with tests/visual/baselines/<image>/. The
+      # scenes are every example's initial window plus the named states in
+      # tests/visual/scenes/<example>.scenes, light and dark, at 1x.
       - name: Visual snapshots on the native backend (report-only)
         if: ${{ !cancelled() }}
         shell: bash
@@ -528,12 +555,6 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # rust-cache restores main's target/ minus the visual harness's marker
-      # file, and the harness refuses to reuse an unmarked output dir.
-      - name: Drop restored visual output
-        shell: bash
-        run: rm -rf target/visual
-
       - name: Benchmark the base
         shell: bash
         env:
@@ -600,12 +621,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      # rust-cache restores main's target/ minus the visual harness's marker
-      # file, and the harness refuses to reuse an unmarked output dir.
-      - name: Drop restored visual output
-        shell: bash
-        run: rm -rf target/visual
 
       # `check` does not link, so GTK need not be installed: DOCS_RS makes
       # the gtk-rs build scripts skip pkg-config. The Win32 and AppKit

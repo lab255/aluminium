@@ -18,6 +18,11 @@ pub struct Image {
     pub scale: f32,
     /// `width * height * 4` bytes: R, G, B, A.
     pub pixels: Vec<u8>,
+    /// Which capture path produced the pixels (for example
+    /// [`super::capture::DRIVER`]), when known. Kept in the PNG as a
+    /// `tEXt` chunk, so a baseline records it too; `None` for an image
+    /// from elsewhere (or a baseline written before it was recorded).
+    pub source: Option<String>,
 }
 
 impl fmt::Debug for Image {
@@ -41,6 +46,7 @@ impl Image {
             height,
             scale: 1.0,
             pixels,
+            source: None,
         }
     }
 
@@ -129,6 +135,16 @@ impl Image {
         phys.extend_from_slice(&ppm.to_be_bytes());
         phys.push(1); // metres
         chunk(&mut out, b"pHYs", &phys);
+        if let Some(source) = &self.source {
+            let mut text = SOURCE_KEYWORD.to_vec();
+            text.push(0);
+            text.extend(
+                source
+                    .chars()
+                    .map(|c| if c.is_ascii() { c as u8 } else { b'?' }),
+            );
+            chunk(&mut out, b"tEXt", &text);
+        }
         chunk(
             &mut out,
             b"IDAT",
@@ -146,6 +162,7 @@ impl Image {
         let mut pos = 8;
         let (mut width, mut height, mut channels) = (0u32, 0u32, 0usize);
         let mut scale = 1.0f32;
+        let mut source = None;
         let mut idat = Vec::new();
         while pos + 8 <= bytes.len() {
             let len = u32::from_be_bytes(bytes[pos..pos + 4].try_into().unwrap()) as usize;
@@ -173,6 +190,13 @@ impl Image {
                     if scale <= 0.0 {
                         scale = 1.0;
                     }
+                }
+                b"tEXt"
+                    if data.starts_with(SOURCE_KEYWORD)
+                        && data.get(SOURCE_KEYWORD.len()) == Some(&0) =>
+                {
+                    let text = &data[SOURCE_KEYWORD.len() + 1..];
+                    source = Some(text.iter().map(|&b| b as char).collect());
                 }
                 b"IDAT" => idat.extend_from_slice(data),
                 b"IEND" => break,
@@ -228,6 +252,7 @@ impl Image {
             height,
             scale,
             pixels,
+            source,
         })
     }
 
@@ -246,6 +271,9 @@ impl Image {
 
 /// 72 points per inch, in points per metre.
 const POINTS_PER_METRE: f32 = 72.0 / 0.0254;
+
+/// The `tEXt` keyword [`Image::source`] is stored under.
+const SOURCE_KEYWORD: &[u8] = b"aluminium-capture-source";
 
 const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 
@@ -322,6 +350,16 @@ mod tests {
         image.scale = 2.0;
         let decoded = Image::from_png(&image.to_png()).unwrap();
         assert_eq!(decoded, image);
+        assert_eq!(decoded.source, None);
+    }
+
+    #[test]
+    fn png_round_trips_the_capture_source() {
+        let mut image = Image::filled(3, 2, [1, 2, 3, 255]);
+        image.source = Some("test kit: PrintWindow".into());
+        let decoded = Image::from_png(&image.to_png()).unwrap();
+        assert_eq!(decoded.source.as_deref(), Some("test kit: PrintWindow"));
+        assert_eq!(decoded, image);
     }
 
     #[test]
@@ -341,6 +379,7 @@ mod tests {
             height: h,
             scale: 1.0,
             pixels: (0..w * h * 4).map(|i| (i * 7 % 251) as u8).collect(),
+            source: None,
         };
         for filter in 0u8..=4 {
             let stride = (w * 4) as usize;

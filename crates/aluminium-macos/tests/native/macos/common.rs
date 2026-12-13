@@ -72,7 +72,8 @@ pub fn headless_snapshot(widget: &FakeWidget) -> WidgetSnapshot {
         | WidgetKind::Button
         | WidgetKind::TextInput
         | WidgetKind::SecureInput
-        | WidgetKind::TextArea => snapshot.text = Some(widget.text.clone()),
+        | WidgetKind::TextArea
+        | WidgetKind::LogView => snapshot.text = Some(widget.text.clone()),
         WidgetKind::Checkbox => {
             snapshot.text = Some(widget.text.clone());
             snapshot.checked = Some(widget.checked);
