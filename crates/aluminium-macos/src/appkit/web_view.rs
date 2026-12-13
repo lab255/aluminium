@@ -25,7 +25,9 @@
 //! `postMessage(string)` goes to a script message handler and becomes
 //! `WebViewMessage`. `PostWebMessage` calls `window.aluminium.onmessage`
 //! with the message, if the page set it. Messages are queued while a page
-//! is loading and delivered in order once it has finished loading.
+//! is loading and delivered in order once it has finished loading; while a
+//! load the app started with `Url` is on its way, that means the page it
+//! loads (WebKit's `WKNavigation` for it), never the page being left.
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
@@ -88,6 +90,9 @@ pub(super) struct WebView {
     /// navigation to one of them loads without asking; it also retires
     /// the older ones, which a newer load superseded.
     expected: VecDeque<String>,
+    /// The navigation of the app's latest `Url` load until it finishes or
+    /// fails: messages queued meanwhile are that page's.
+    target: Option<Retained<WKNavigation>>,
     /// A main-frame navigation has started and not yet committed.
     provisional: bool,
     /// The current page has finished loading and no load is starting:
@@ -163,8 +168,8 @@ define_class!(
         }
 
         #[unsafe(method(webView:didFinishNavigation:))]
-        fn did_finish(&self, _web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
-            self.document_finished();
+        fn did_finish(&self, _web_view: &WKWebView, navigation: Option<&WKNavigation>) {
+            self.document_finished(navigation);
         }
 
         /// A committed page that failed to finish loading is still the page
@@ -173,17 +178,17 @@ define_class!(
         fn did_fail(
             &self,
             _web_view: &WKWebView,
-            _navigation: Option<&WKNavigation>,
+            navigation: Option<&WKNavigation>,
             _error: &objc2_foundation::NSError,
         ) {
-            self.document_finished();
+            self.document_finished(navigation);
         }
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
         fn did_fail_provisional(
             &self,
             _web_view: &WKWebView,
-            _navigation: Option<&WKNavigation>,
+            navigation: Option<&WKNavigation>,
             _error: &objc2_foundation::NSError,
         ) {
             // The page shown before is still shown. Unless another load
@@ -192,6 +197,11 @@ define_class!(
             // loaded page they are dropped, never handed to a later page.
             let ready = self.with_web(|web| {
                 web.provisional = false;
+                if !web.targets(navigation) {
+                    // Not the app's latest load, which is still coming.
+                    return None;
+                }
+                web.target = None;
                 // SAFETY: a plain property read on the main thread.
                 if unsafe { web.view.isLoading() } {
                     return None;
@@ -289,12 +299,15 @@ define_class!(
 impl WebDelegate {
     /// The committed page finished (or failed) loading: deliver what
     /// waited for it, unless a newer load is already starting over it.
-    fn document_finished(&self) {
+    fn document_finished(&self, navigation: Option<&WKNavigation>) {
         let ready = self.with_web(|web| {
             web.document_ready = true;
-            if web.provisional {
+            // A newer load is starting, or the app's `Url` load has not
+            // started yet (this is the page it replaces finishing).
+            if web.provisional || !web.targets(navigation) {
                 return None;
             }
+            web.target = None;
             web.loaded = true;
             Some((web.view.clone(), std::mem::take(&mut web.queued)))
         });
@@ -378,6 +391,7 @@ pub(super) fn create_web_view(
         held: HashMap::new(),
         next_navigation: 0,
         expected: VecDeque::new(),
+        target: None,
         provisional: false,
         loaded: false,
         document_ready: false,
@@ -399,11 +413,21 @@ impl WebView {
         // The page shown is on its way out: a message posted from here on
         // waits for the new page's `didFinish`, as the contract has it.
         self.loaded = false;
-        self.start(&ns);
+        self.target = self.start(&ns);
     }
 
-    /// Start loading `url` in the main frame.
-    fn start(&self, url: &NSURL) {
+    /// Whether `navigation` is the one queued messages wait for: the
+    /// app's latest `Url` load, or any navigation when none is pending.
+    fn targets(&self, navigation: Option<&WKNavigation>) -> bool {
+        match (&self.target, navigation) {
+            (None, _) => true,
+            (Some(target), Some(navigation)) => std::ptr::eq(&**target, navigation),
+            (Some(_), None) => false,
+        }
+    }
+
+    /// Start loading `url` in the main frame; WebKit's navigation for it.
+    fn start(&self, url: &NSURL) -> Option<Retained<WKNavigation>> {
         // SAFETY: loading a request on the main thread; a file URL gets
         // read access to its own directory, as a page needs for its
         // stylesheets, images and links next to it.
@@ -413,9 +437,9 @@ impl WebView {
                     .URLByDeletingLastPathComponent()
                     .unwrap_or_else(|| url.retain());
                 self.view
-                    .loadFileURL_allowingReadAccessToURL(url, &directory);
+                    .loadFileURL_allowingReadAccessToURL(url, &directory)
             } else {
-                self.view.loadRequest(&NSURLRequest::requestWithURL(url));
+                self.view.loadRequest(&NSURLRequest::requestWithURL(url))
             }
         }
     }
@@ -464,10 +488,48 @@ fn url_string(url: &NSURL) -> String {
         .unwrap_or_default()
 }
 
-/// Whether two absolute URLs name the same page: WebKit may report one
-/// with a trailing slash the app left out (`https://host`).
+/// Whether two absolute URLs name the same page, as WebKit reports a
+/// URL it was given: the scheme and host compared without case
+/// (`http://LOCALHOST` loads as `http://localhost`), a default port
+/// dropped, and an empty path as `/` (`https://host` loads as
+/// `https://host/`). Paths, queries and fragments must match exactly.
 fn same_url(a: &str, b: &str) -> bool {
-    a.trim_end_matches('/') == b.trim_end_matches('/')
+    canonical_url(a) == canonical_url(b)
+}
+
+/// `url` with the parts [`same_url`] ignores normalized.
+fn canonical_url(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    // User info keeps its case; the host and port do not have any.
+    let (user, host) = match authority.rsplit_once('@') {
+        Some((user, host)) => (Some(user), host),
+        None => (None, authority),
+    };
+    let mut host = host.to_ascii_lowercase();
+    let default_port = match scheme.as_str() {
+        "http" | "ws" => Some(":80"),
+        "https" | "wss" => Some(":443"),
+        _ => None,
+    };
+    if let Some(port) = default_port {
+        if let Some(stripped) = host.strip_suffix(port) {
+            host = stripped.to_string();
+        }
+    }
+    let path = if tail.is_empty() || tail.starts_with(['?', '#']) {
+        format!("/{tail}")
+    } else {
+        tail.to_string()
+    };
+    match user {
+        Some(user) => format!("{scheme}://{user}@{host}{path}"),
+        None => format!("{scheme}://{host}{path}"),
+    }
 }
 
 /// `text` as a JavaScript string literal.
@@ -670,7 +732,30 @@ impl Shared {
 
 #[cfg(test)]
 mod tests {
-    use super::js_string;
+    use super::{js_string, same_url};
+
+    #[test]
+    fn host_urls_match_as_webkit_reports_them() {
+        assert!(same_url(
+            "http://LOCALHOST:8080/dashboard",
+            "http://localhost:8080/dashboard"
+        ));
+        assert!(same_url("HTTPS://Example.COM", "https://example.com/"));
+        assert!(same_url(
+            "https://example.com:443/a",
+            "https://example.com/a"
+        ));
+        assert!(same_url(
+            "http://example.com?q=1",
+            "http://example.com/?q=1"
+        ));
+        assert!(same_url("file:///tmp/a.html", "file:///tmp/a.html"));
+        // Paths, queries and fragments keep their case and slashes.
+        assert!(!same_url("http://host/Dashboard", "http://host/dashboard"));
+        assert!(!same_url("http://host/a/", "http://host/a"));
+        assert!(!same_url("http://host/a?Q=1", "http://host/a?q=1"));
+        assert!(!same_url("http://host:8080/", "http://host/"));
+    }
 
     #[test]
     fn messages_become_javascript_string_literals() {

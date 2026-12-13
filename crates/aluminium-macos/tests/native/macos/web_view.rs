@@ -70,6 +70,22 @@ pub const TESTS: &[(&str, fn())] = &[
         two_quick_url_changes_load_the_second_without_asking,
     ),
     (
+        "web_view::a_message_for_the_next_page_never_reaches_the_page_being_left",
+        a_message_for_the_next_page_never_reaches_the_page_being_left,
+    ),
+    (
+        "web_view::a_url_whose_host_webkit_lowercases_loads_without_asking",
+        a_url_whose_host_webkit_lowercases_loads_without_asking,
+    ),
+    (
+        "web_view::return_in_a_textarea_is_a_newline_not_the_default_button",
+        return_in_a_textarea_is_a_newline_not_the_default_button,
+    ),
+    (
+        "web_view::return_the_page_leaves_unhandled_clicks_the_default_button",
+        return_the_page_leaves_unhandled_clicks_the_default_button,
+    ),
+    (
         "web_view::a_web_view_is_a_web_area_to_accessibility",
         a_web_view_is_a_web_area_to_accessibility,
     ),
@@ -126,6 +142,8 @@ struct Seen {
     navigated: RefCell<Vec<String>>,
     titles: RefCell<Vec<String>>,
     messages: RefCell<Vec<String>>,
+    /// Run once when the web view reports navigating to `b.html`.
+    on_b: RefCell<Option<Box<dyn FnOnce()>>>,
 }
 
 struct Page {
@@ -148,6 +166,11 @@ impl Drop for Page {
 /// A window with a "Run" button and a web view showing `a.html`, with
 /// `policy` as its navigation handler (none: the default policy).
 fn open(policy: Option<Policy>) -> Page {
+    open_with_role(policy, ButtonRole::Normal)
+}
+
+/// [`open`] with "Run" in `role`.
+fn open_with_role(policy: Option<Policy>, role: ButtonRole) -> Page {
     let dir = pages();
     let url = signal(file_url(&dir, "a.html"));
     let action: Action = Rc::default();
@@ -160,7 +183,15 @@ fn open(policy: Option<Policy>) -> Page {
             let (s1, s2, s3, s4) = (s.clone(), s.clone(), s.clone(), s.clone());
             let mut web = WebView::new(move || url.get())
                 .handle(&h)
-                .on_navigated(move |u| s2.navigated.borrow_mut().push(u))
+                .on_navigated(move |u| {
+                    if u.ends_with("b.html") {
+                        let next = s2.on_b.borrow_mut().take();
+                        if let Some(next) = next {
+                            next();
+                        }
+                    }
+                    s2.navigated.borrow_mut().push(u)
+                })
                 .on_title_changed(move |t| s3.titles.borrow_mut().push(t))
                 .on_message(move |m| s4.messages.borrow_mut().push(m));
             let policy = policy.clone();
@@ -175,7 +206,7 @@ fn open(policy: Option<Policy>) -> Page {
                 }
             });
             Column::new()
-                .child(Button::new("Run").on_click(move || {
+                .child(Button::new("Run").role(role).on_click(move || {
                     if let Some(f) = a.borrow_mut().as_mut() {
                         f();
                     }
@@ -596,4 +627,134 @@ fn two_quick_url_changes_load_the_second_without_asking() {
         "the app's own loads were asked about: {:?}",
         p.seen.requests.borrow()
     );
+}
+
+/// A message posted for page C, while page B (being left) has not yet
+/// finished loading, waits for C: WebKit finishing B before C's load
+/// starts must not hand B the message.
+fn a_message_for_the_next_page_never_reaches_the_page_being_left() {
+    let mut p = open(None);
+    let (url, b, c, handle) = (
+        p.url,
+        file_url(&p.dir, "b.html"),
+        file_url(&p.dir, "c.html"),
+        p.handle.clone(),
+    );
+    p.run(move || {
+        let handle = handle.clone();
+        effect(move || {
+            if url.get().ends_with("/c.html") {
+                assert!(handle.post_message("for c"));
+            }
+        });
+    });
+    // B commits (`on_navigated`), then C is requested at once: B's
+    // `didFinishNavigation` comes before C's `didStartProvisional…`.
+    *p.seen.on_b.borrow_mut() = Some(Box::new(move || url.set(c)));
+    p.run(move || url.set(b.clone()));
+    p.wait_loaded("c.html");
+    let seen = p.seen.clone();
+    p.driver
+        .pump_until(WAIT, |_| !seen.messages.borrow().is_empty());
+    p.settle(Duration::from_millis(300));
+    assert_eq!(*p.seen.messages.borrow(), ["c:for c"]);
+}
+
+/// The app's `Url` with an upper-case host (WebKit loads it lower-cased)
+/// is still the app's own load: the policy that refuses everything is not
+/// asked, and the page loads.
+fn a_url_whose_host_webkit_lowercases_loads_without_asking() {
+    use std::io::{Read, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = server.local_addr().expect("port").port();
+    std::thread::spawn(move || {
+        for mut conn in server.incoming().take(8).flatten() {
+            let mut request = [0u8; 2048];
+            let _ = conn.read(&mut request);
+            let body = "<title>served</title><p>here</p>";
+            let _ = write!(
+                conn,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let mut p = open(Some(Rc::new(|_| false)));
+    let url = p.url;
+    let target = format!("http://LOCALHOST:{port}/dashboard");
+    p.run(move || url.set(target.clone()));
+    let id = p.id;
+    let loaded = p.driver.pump_until(WAIT, |d| {
+        d.web_view_url(id)
+            .is_some_and(|u| u.ends_with("/dashboard"))
+    });
+    assert!(loaded, "the page did not load: {:?}", p.url());
+    let mut title = String::new();
+    for _ in 0..100 {
+        title = p.js("document.title");
+        if title == "served" {
+            break;
+        }
+        p.driver.pump(Duration::from_millis(50));
+    }
+    assert_eq!(title, "served");
+    assert!(
+        p.seen.requests.borrow().is_empty(),
+        "the app's own load was asked about: {:?}",
+        p.seen.requests.borrow()
+    );
+}
+
+/// [`open_with_role`] with a Default-role "Run" counting its clicks, and
+/// `#field` replaced with a textarea.
+fn open_with_default_button() -> (Page, Rc<std::cell::Cell<u32>>) {
+    let mut p = open_with_role(None, ButtonRole::Default);
+    p.js("document.getElementById('field').outerHTML = '<textarea id=\"field\"></textarea>'");
+    let pressed = Rc::new(std::cell::Cell::new(0));
+    let count = pressed.clone();
+    *p.action.borrow_mut() = Some(Box::new(move || count.set(count.get() + 1)));
+    (p, pressed)
+}
+
+fn press(p: &mut Page, key: aluminium_core::Key) {
+    p.driver
+        .key_press(p.window, key, aluminium_core::Modifiers::NONE)
+        .expect("key");
+}
+
+/// Return in a page's textarea is the page's: a newline, and the window's
+/// Default button is not clicked.
+fn return_in_a_textarea_is_a_newline_not_the_default_button() {
+    let (mut p, pressed) = open_with_default_button();
+    p.click_until("field", |p| p.js("document.activeElement.id") == "field");
+    press(&mut p, aluminium_core::Key::Character('x'));
+    press(&mut p, aluminium_core::Key::Enter);
+    let mut value = String::new();
+    for _ in 0..40 {
+        value = p.js("document.getElementById('field').value");
+        if value == "x\n" {
+            break;
+        }
+        p.driver.pump(Duration::from_millis(50));
+    }
+    p.settle(Duration::from_millis(300));
+    assert_eq!((value.as_str(), pressed.get()), ("x\n", 0));
+}
+
+/// Return the page does not handle (no field focused in it) comes back
+/// from WebKit and clicks the window's Default button, once.
+fn return_the_page_leaves_unhandled_clicks_the_default_button() {
+    let (mut p, pressed) = open_with_default_button();
+    p.click_until("field", |p| p.js("document.activeElement.id") == "field");
+    assert_eq!(
+        p.js("(function () { document.activeElement.blur(); return document.activeElement.tagName; })()"),
+        "BODY"
+    );
+    press(&mut p, aluminium_core::Key::Enter);
+    let count = pressed.clone();
+    p.driver.pump_until(WAIT, |_| count.get() > 0);
+    p.settle(Duration::from_millis(300));
+    assert_eq!(pressed.get(), 1, "the Default button, once");
+    assert_eq!(p.js("document.getElementById('field').value"), "");
 }

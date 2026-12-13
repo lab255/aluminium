@@ -626,7 +626,11 @@ define_class!(
                 return;
             };
             shared.state.borrow_mut().in_event += 1;
-            if event.r#type() == NSEventType::KeyDown && !self.already_seen(event) {
+            // WebKit sends a key the page left unhandled back here: the
+            // same event, dispatched again on purpose.
+            if event.r#type() == NSEventType::KeyDown
+                && (super::keyboard::is_web_resend(event) || !self.already_seen(event))
+            {
                 shared.handle_key(self, event, &native);
             } else if !shared.context_click(self, event) {
                 shared.route_pointer(self, event);

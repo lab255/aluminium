@@ -194,7 +194,7 @@ impl Shared {
 
     /// The widget a responder belongs to: the widget whose view it is, is
     /// inside, or (a field editor) is editing for.
-    fn widget_for_responder(&self, responder: &NSResponder) -> Option<WidgetId> {
+    pub(super) fn widget_for_responder(&self, responder: &NSResponder) -> Option<WidgetId> {
         let mut view: Retained<NSView> = match responder.downcast_ref::<NSTextView>() {
             Some(editor) if editor.isFieldEditor() => {
                 // SAFETY: `delegate` returns the text's delegate or nil.

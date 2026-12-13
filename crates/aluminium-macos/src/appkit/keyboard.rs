@@ -50,7 +50,7 @@ use aluminium_core::protocol::{ButtonRole, Event, Key, Modifiers, Shortcut, Widg
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
-use objc2::{define_class, msg_send, sel, ClassType, MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, msg_send, sel, ClassType, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSApplication, NSButton, NSEvent, NSEventModifierFlags, NSEventType, NSResponder,
     NSTextInputClient, NSTextView, NSView, NSWindow,
@@ -341,6 +341,23 @@ impl Shared {
         let Some((key, modifiers)) = key_of(event) else {
             return native();
         };
+        // A web page's own keyboard handling comes first (Return in a
+        // textarea is a newline). WebKit answers asynchronously, and sends
+        // a key the page left unhandled back through `NSApp sendEvent:`;
+        // that second pass runs the window's steps, then AppKit's.
+        if !is_command_key(event) && self.web_view_has_responder(window) {
+            if take_web_resend(event) {
+                return self.window_key(window, key, modifiers) || native();
+            }
+            WEB_KEYS.with(|keys| {
+                let mut keys = keys.borrow_mut();
+                if keys.len() == WEB_KEYS_KEPT {
+                    keys.remove(0);
+                }
+                keys.push(event.retain());
+            });
+            return native();
+        }
         let focused = self.focused_in(window);
         let mut handled = false;
         if let Some(id) = focused {
@@ -367,6 +384,28 @@ impl Shared {
                 Focused::Continue => {}
             }
         }
+        self.window_key(window, key, modifiers) || handled || native()
+    }
+
+    /// Whether the first responder of `window` is in a web view.
+    fn web_view_has_responder(&self, window: &NSWindow) -> bool {
+        let Some(responder) = window.firstResponder() else {
+            return false;
+        };
+        let Some(id) = self.widget_for_responder(&responder) else {
+            return false;
+        };
+        self.state
+            .borrow()
+            .widgets
+            .get(&id)
+            .is_some_and(|entry| entry.kind == WidgetKind::WebView)
+    }
+
+    /// The window's steps for a key no focused widget took: a button's
+    /// key equivalent, a menu shortcut, then the Default or Cancel role.
+    /// Returns whether one of them handled the key.
+    fn window_key(self: &Rc<Self>, window: &NSWindow, key: Key, modifiers: Modifiers) -> bool {
         let (by_equivalent, by_role) = self.buttons_for(window, key, modifiers);
         if let Some(button) = by_equivalent {
             // SAFETY: `performClick:` takes a nullable sender; the button
@@ -399,7 +438,7 @@ impl Shared {
             }
             _ => {}
         }
-        handled || native()
+        false
     }
 
     /// Whether the surface `id` still has focus after its `KeyDown` reply:
@@ -560,6 +599,38 @@ enum RoleTarget {
 
 /// Whether AppKit would deliver this key-down to `performKeyEquivalent:`
 /// first: one with Command held.
+/// How many keys passed to a web view are remembered for WebKit's resend.
+/// WebKit answers within a few events; older ones were handled.
+const WEB_KEYS_KEPT: usize = 16;
+
+thread_local! {
+    /// Keys passed to a web view first, which WebKit may send back
+    /// unhandled (the same `NSEvent`).
+    static WEB_KEYS: std::cell::RefCell<Vec<Retained<NSEvent>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Whether `event` is WebKit sending back a key passed to a web view
+/// first, which the page left unhandled. Forgets it.
+pub(super) fn take_web_resend(event: &NSEvent) -> bool {
+    WEB_KEYS.with(|keys| {
+        let mut keys = keys.borrow_mut();
+        match keys.iter().position(|k| std::ptr::eq(&**k, event)) {
+            Some(index) => {
+                keys.remove(index);
+                true
+            }
+            None => false,
+        }
+    })
+}
+
+/// Whether `event` is a key passed to a web view first (see
+/// [`take_web_resend`]), without forgetting it.
+pub(super) fn is_web_resend(event: &NSEvent) -> bool {
+    WEB_KEYS.with(|keys| keys.borrow().iter().any(|k| std::ptr::eq(&**k, event)))
+}
+
 pub(super) fn is_command_key(event: &NSEvent) -> bool {
     event
         .modifierFlags()
