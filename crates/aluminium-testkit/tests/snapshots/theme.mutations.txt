@@ -2300,6 +2300,59 @@ SetProp { id: WidgetId(168), prop: Text("1.25") }
 SetProp { id: WidgetId(180), prop: Selected(6) }
 SetProp { id: WidgetId(193), prop: Value(3.0) }
 SetProp { id: WidgetId(194), prop: Text("3 pt") }
+SetProp { id: WidgetId(367), prop: FontSize(15.0) }
+SetProp { id: WidgetId(367), prop: FontWeight(FontWeight(700)) }
+SetProp { id: WidgetId(496), prop: FontSize(15.0) }
+SetProp { id: WidgetId(496), prop: FontWeight(FontWeight(700)) }
+SetProp { id: WidgetId(497), prop: Background(Rgba(Rgba { r: 232, g: 89, b: 12, a: 255 })) }
+SetProp { id: WidgetId(499), prop: Background(Rgba(Rgba { r: 232, g: 89, b: 12, a: 255 })) }
+SetProp { id: WidgetId(501), prop: Background(Rgba(Rgba { r: 232, g: 89, b: 12, a: 255 })) }
+SetProp { id: WidgetId(503), prop: Background(Rgba(Rgba { r: 232, g: 89, b: 12, a: 255 })) }
+SetProp { id: WidgetId(505), prop: Background(Rgba(Rgba { r: 232, g: 89, b: 12, a: 255 })) }
+SetProp { id: WidgetId(507), prop: Background(Rgba(Rgba { r: 232, g: 89, b: 12, a: 255 })) }
+SetProp { id: WidgetId(509), prop: Background(Rgba(Rgba { r: 232, g: 89, b: 12, a: 255 })) }
+SetProp { id: WidgetId(511), prop: FontSize(15.0) }
+SetProp { id: WidgetId(511), prop: FontWeight(FontWeight(700)) }
+SetProp { id: WidgetId(512), prop: Text("Radii 6 / 999 / 24 / 36 · controls 31 / 39 / 47 · border 1 · focus ring 3 at 2") }
+SetProp { id: WidgetId(512), prop: TextColor(Some(Rgba(Rgba { r: 97, g: 89, b: 84, a: 255 }))) }
+SetProp { id: WidgetId(513), prop: FontSize(15.0) }
+SetProp { id: WidgetId(513), prop: FontWeight(FontWeight(700)) }
+SetProp { id: WidgetId(514), prop: BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 30 })) }
+SetProp { id: WidgetId(514), prop: CornerRadius(0.0) }
+SetProp { id: WidgetId(516), prop: BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 30 })) }
+SetProp { id: WidgetId(516), prop: CornerRadius(0.0) }
+SetProp { id: WidgetId(518), prop: BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 30 })) }
+SetProp { id: WidgetId(518), prop: CornerRadius(0.0) }
+SetProp { id: WidgetId(520), prop: BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 30 })) }
+SetProp { id: WidgetId(520), prop: CornerRadius(0.0) }
+SetProp { id: WidgetId(523), prop: FontSize(37.0) }
+SetProp { id: WidgetId(523), prop: FontWeight(FontWeight(700)) }
+SetProp { id: WidgetId(524), prop: Text("37 / 43  700") }
+SetProp { id: WidgetId(524), prop: TextColor(Some(Rgba(Rgba { r: 97, g: 89, b: 84, a: 255 }))) }
+SetProp { id: WidgetId(525), prop: FontSize(29.0) }
+SetProp { id: WidgetId(525), prop: FontWeight(FontWeight(700)) }
+SetProp { id: WidgetId(526), prop: Text("29 / 35  700") }
+SetProp { id: WidgetId(526), prop: TextColor(Some(Rgba(Rgba { r: 97, g: 89, b: 84, a: 255 }))) }
+SetProp { id: WidgetId(527), prop: FontSize(23.0) }
+SetProp { id: WidgetId(527), prop: FontWeight(FontWeight(700)) }
+SetProp { id: WidgetId(528), prop: Text("23 / 29  700") }
+SetProp { id: WidgetId(528), prop: TextColor(Some(Rgba(Rgba { r: 97, g: 89, b: 84, a: 255 }))) }
+SetProp { id: WidgetId(529), prop: FontSize(19.0) }
+SetProp { id: WidgetId(529), prop: FontWeight(FontWeight(700)) }
+SetProp { id: WidgetId(530), prop: Text("19 / 25  700") }
+SetProp { id: WidgetId(530), prop: TextColor(Some(Rgba(Rgba { r: 97, g: 89, b: 84, a: 255 }))) }
+SetProp { id: WidgetId(531), prop: FontSize(15.0) }
+SetProp { id: WidgetId(531), prop: FontWeight(FontWeight(700)) }
+SetProp { id: WidgetId(532), prop: Text("15 / 21  700") }
+SetProp { id: WidgetId(532), prop: TextColor(Some(Rgba(Rgba { r: 97, g: 89, b: 84, a: 255 }))) }
+SetProp { id: WidgetId(533), prop: FontSize(15.0) }
+SetProp { id: WidgetId(534), prop: Text("15 / 21  400") }
+SetProp { id: WidgetId(534), prop: TextColor(Some(Rgba(Rgba { r: 97, g: 89, b: 84, a: 255 }))) }
+SetProp { id: WidgetId(536), prop: TextColor(Some(Rgba(Rgba { r: 97, g: 89, b: 84, a: 255 }))) }
+SetProp { id: WidgetId(538), prop: TextColor(Some(Rgba(Rgba { r: 97, g: 89, b: 84, a: 255 }))) }
+SetProp { id: WidgetId(540), prop: TextColor(Some(Rgba(Rgba { r: 97, g: 89, b: 84, a: 255 }))) }
+SetMenuItemState { item: MenuItemId(20), enabled: true, checked: Some(false) }
+SetMenuItemState { item: MenuItemId(22), enabled: true, checked: Some(true) }
 SetProp { id: WidgetId(757), prop: BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 30 })) }
 SetProp { id: WidgetId(757), prop: CornerRadius(18.0) }
 SetProp { id: WidgetId(759), prop: FontSize(15.0) }
@@ -2375,8 +2428,6 @@ SetProp { id: WidgetId(824), prop: CornerRadius(6.0) }
 SetProp { id: WidgetId(825), prop: FontSize(15.0) }
 SetProp { id: WidgetId(826), prop: CornerRadius(6.0) }
 SetProp { id: WidgetId(827), prop: FontSize(15.0) }
-SetProp { id: WidgetId(367), prop: FontSize(15.0) }
-SetProp { id: WidgetId(367), prop: FontWeight(FontWeight(700)) }
 SetProp { id: WidgetId(368), prop: BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 30 })) }
 SetProp { id: WidgetId(368), prop: CornerRadius(0.0) }
 SetProp { id: WidgetId(369), prop: BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 30 })) }
@@ -2571,57 +2622,6 @@ SetProp { id: WidgetId(493), prop: BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, 
 SetProp { id: WidgetId(493), prop: CornerRadius(0.0) }
 SetProp { id: WidgetId(495), prop: Text("#1B1B1B 11%") }
 SetProp { id: WidgetId(495), prop: TextColor(Some(Rgba(Rgba { r: 97, g: 89, b: 84, a: 255 }))) }
-SetProp { id: WidgetId(496), prop: FontSize(15.0) }
-SetProp { id: WidgetId(496), prop: FontWeight(FontWeight(700)) }
-SetProp { id: WidgetId(497), prop: Background(Rgba(Rgba { r: 232, g: 89, b: 12, a: 255 })) }
-SetProp { id: WidgetId(499), prop: Background(Rgba(Rgba { r: 232, g: 89, b: 12, a: 255 })) }
-SetProp { id: WidgetId(501), prop: Background(Rgba(Rgba { r: 232, g: 89, b: 12, a: 255 })) }
-SetProp { id: WidgetId(503), prop: Background(Rgba(Rgba { r: 232, g: 89, b: 12, a: 255 })) }
-SetProp { id: WidgetId(505), prop: Background(Rgba(Rgba { r: 232, g: 89, b: 12, a: 255 })) }
-SetProp { id: WidgetId(507), prop: Background(Rgba(Rgba { r: 232, g: 89, b: 12, a: 255 })) }
-SetProp { id: WidgetId(509), prop: Background(Rgba(Rgba { r: 232, g: 89, b: 12, a: 255 })) }
-SetProp { id: WidgetId(511), prop: FontSize(15.0) }
-SetProp { id: WidgetId(511), prop: FontWeight(FontWeight(700)) }
-SetProp { id: WidgetId(512), prop: Text("Radii 6 / 999 / 24 / 36 · controls 31 / 39 / 47 · border 1 · focus ring 3 at 2") }
-SetProp { id: WidgetId(512), prop: TextColor(Some(Rgba(Rgba { r: 97, g: 89, b: 84, a: 255 }))) }
-SetProp { id: WidgetId(513), prop: FontSize(15.0) }
-SetProp { id: WidgetId(513), prop: FontWeight(FontWeight(700)) }
-SetProp { id: WidgetId(514), prop: BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 30 })) }
-SetProp { id: WidgetId(514), prop: CornerRadius(0.0) }
-SetProp { id: WidgetId(516), prop: BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 30 })) }
-SetProp { id: WidgetId(516), prop: CornerRadius(0.0) }
-SetProp { id: WidgetId(518), prop: BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 30 })) }
-SetProp { id: WidgetId(518), prop: CornerRadius(0.0) }
-SetProp { id: WidgetId(520), prop: BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 30 })) }
-SetProp { id: WidgetId(520), prop: CornerRadius(0.0) }
-SetProp { id: WidgetId(523), prop: FontSize(37.0) }
-SetProp { id: WidgetId(523), prop: FontWeight(FontWeight(700)) }
-SetProp { id: WidgetId(524), prop: Text("37 / 43  700") }
-SetProp { id: WidgetId(524), prop: TextColor(Some(Rgba(Rgba { r: 97, g: 89, b: 84, a: 255 }))) }
-SetProp { id: WidgetId(525), prop: FontSize(29.0) }
-SetProp { id: WidgetId(525), prop: FontWeight(FontWeight(700)) }
-SetProp { id: WidgetId(526), prop: Text("29 / 35  700") }
-SetProp { id: WidgetId(526), prop: TextColor(Some(Rgba(Rgba { r: 97, g: 89, b: 84, a: 255 }))) }
-SetProp { id: WidgetId(527), prop: FontSize(23.0) }
-SetProp { id: WidgetId(527), prop: FontWeight(FontWeight(700)) }
-SetProp { id: WidgetId(528), prop: Text("23 / 29  700") }
-SetProp { id: WidgetId(528), prop: TextColor(Some(Rgba(Rgba { r: 97, g: 89, b: 84, a: 255 }))) }
-SetProp { id: WidgetId(529), prop: FontSize(19.0) }
-SetProp { id: WidgetId(529), prop: FontWeight(FontWeight(700)) }
-SetProp { id: WidgetId(530), prop: Text("19 / 25  700") }
-SetProp { id: WidgetId(530), prop: TextColor(Some(Rgba(Rgba { r: 97, g: 89, b: 84, a: 255 }))) }
-SetProp { id: WidgetId(531), prop: FontSize(15.0) }
-SetProp { id: WidgetId(531), prop: FontWeight(FontWeight(700)) }
-SetProp { id: WidgetId(532), prop: Text("15 / 21  700") }
-SetProp { id: WidgetId(532), prop: TextColor(Some(Rgba(Rgba { r: 97, g: 89, b: 84, a: 255 }))) }
-SetProp { id: WidgetId(533), prop: FontSize(15.0) }
-SetProp { id: WidgetId(534), prop: Text("15 / 21  400") }
-SetProp { id: WidgetId(534), prop: TextColor(Some(Rgba(Rgba { r: 97, g: 89, b: 84, a: 255 }))) }
-SetProp { id: WidgetId(536), prop: TextColor(Some(Rgba(Rgba { r: 97, g: 89, b: 84, a: 255 }))) }
-SetProp { id: WidgetId(538), prop: TextColor(Some(Rgba(Rgba { r: 97, g: 89, b: 84, a: 255 }))) }
-SetProp { id: WidgetId(540), prop: TextColor(Some(Rgba(Rgba { r: 97, g: 89, b: 84, a: 255 }))) }
-SetMenuItemState { item: MenuItemId(20), enabled: true, checked: Some(false) }
-SetMenuItemState { item: MenuItemId(22), enabled: true, checked: Some(true) }
 SetProp { id: WidgetId(542), prop: TextColor(Some(Rgba(Rgba { r: 97, g: 89, b: 84, a: 255 }))) }
 SetProp { id: WidgetId(543), prop: TextColor(Some(Rgba(Rgba { r: 97, g: 89, b: 84, a: 255 }))) }
 SetProp { id: WidgetId(544), prop: TextColor(Some(Rgba(Rgba { r: 97, g: 89, b: 84, a: 255 }))) }
@@ -2819,6 +2819,15 @@ SetFrame { id: WidgetId(827), frame: Rect { x: 9.0, y: 10.0, width: 577.0, heigh
 SetToolbarItemState { window: WindowId(1), item: ToolbarItemId(3), enabled: true, checked: None }
 SetProp { id: WidgetId(8), prop: Selected(5) }
 SetProp { id: WidgetId(26), prop: Text("Custom") }
+SetProp { id: WidgetId(497), prop: Background(Rgba(Rgba { r: 214, g: 51, b: 108, a: 255 })) }
+SetProp { id: WidgetId(499), prop: Background(Rgba(Rgba { r: 214, g: 51, b: 108, a: 255 })) }
+SetProp { id: WidgetId(501), prop: Background(Rgba(Rgba { r: 214, g: 51, b: 108, a: 255 })) }
+SetProp { id: WidgetId(503), prop: Background(Rgba(Rgba { r: 214, g: 51, b: 108, a: 255 })) }
+SetProp { id: WidgetId(505), prop: Background(Rgba(Rgba { r: 214, g: 51, b: 108, a: 255 })) }
+SetProp { id: WidgetId(507), prop: Background(Rgba(Rgba { r: 214, g: 51, b: 108, a: 255 })) }
+SetProp { id: WidgetId(509), prop: Background(Rgba(Rgba { r: 214, g: 51, b: 108, a: 255 })) }
+SetMenuItemState { item: MenuItemId(19), enabled: true, checked: None }
+SetMenuItemState { item: MenuItemId(22), enabled: true, checked: Some(false) }
 SetProp { id: WidgetId(778), prop: Background(Rgba(Rgba { r: 214, g: 51, b: 108, a: 255 })) }
 SetProp { id: WidgetId(778), prop: BorderColor(Rgba(Rgba { r: 214, g: 51, b: 108, a: 255 })) }
 SetProp { id: WidgetId(787), prop: Background(Rgba(Rgba { r: 214, g: 51, b: 108, a: 255 })) }
@@ -2844,15 +2853,6 @@ SetProp { id: WidgetId(441), prop: Background(Rgba(Rgba { r: 255, g: 255, b: 255
 SetProp { id: WidgetId(443), prop: Text("#FFFFFF") }
 SetProp { id: WidgetId(489), prop: Background(Rgba(Rgba { r: 202, g: 37, b: 98, a: 255 })) }
 SetProp { id: WidgetId(491), prop: Text("#CA2562") }
-SetProp { id: WidgetId(497), prop: Background(Rgba(Rgba { r: 214, g: 51, b: 108, a: 255 })) }
-SetProp { id: WidgetId(499), prop: Background(Rgba(Rgba { r: 214, g: 51, b: 108, a: 255 })) }
-SetProp { id: WidgetId(501), prop: Background(Rgba(Rgba { r: 214, g: 51, b: 108, a: 255 })) }
-SetProp { id: WidgetId(503), prop: Background(Rgba(Rgba { r: 214, g: 51, b: 108, a: 255 })) }
-SetProp { id: WidgetId(505), prop: Background(Rgba(Rgba { r: 214, g: 51, b: 108, a: 255 })) }
-SetProp { id: WidgetId(507), prop: Background(Rgba(Rgba { r: 214, g: 51, b: 108, a: 255 })) }
-SetProp { id: WidgetId(509), prop: Background(Rgba(Rgba { r: 214, g: 51, b: 108, a: 255 })) }
-SetMenuItemState { item: MenuItemId(19), enabled: true, checked: None }
-SetMenuItemState { item: MenuItemId(22), enabled: true, checked: Some(false) }
 SetProp { id: WidgetId(901), prop: Text("5.01 ✓") }
 SetProp { id: WidgetId(904), prop: Text("8.47 ✓") }
 SetProp { id: WidgetId(907), prop: Text("5.31 ✓") }
@@ -2949,37 +2949,6 @@ SetProp { id: WidgetId(534), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b:
 SetProp { id: WidgetId(536), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
 SetProp { id: WidgetId(538), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
 SetProp { id: WidgetId(540), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(542), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(543), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(544), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(545), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(546), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(833), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(839), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(845), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(851), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(857), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(863), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(869), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(875), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(881), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(887), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(893), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(899), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(905), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(911), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(917), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(923), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(929), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(935), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(941), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(947), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(953), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(959), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(965), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(971), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(977), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
-SetProp { id: WidgetId(983), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
 SetProp { id: WidgetId(709), prop: Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 13 })) }
 SetProp { id: WidgetId(709), prop: BorderColor(Rgba(Rgba { r: 255, g: 255, b: 255, a: 15 })) }
 SetProp { id: WidgetId(727), prop: Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 18 })) }
@@ -3042,9 +3011,6 @@ SetProp { id: WidgetId(817), prop: BorderColor(Rgba(Rgba { r: 82, g: 169, b: 254
 SetProp { id: WidgetId(821), prop: TextColor(Some(Rgba(Rgba { r: 248, g: 248, b: 248, a: 255 }))) }
 SetProp { id: WidgetId(822), prop: Background(Rgba(Rgba { r: 27, g: 26, b: 24, a: 255 })) }
 SetProp { id: WidgetId(822), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 30 })) }
-SetProp { id: WidgetId(825), prop: TextColor(Some(Rgba(Rgba { r: 248, g: 248, b: 248, a: 255 }))) }
-SetProp { id: WidgetId(826), prop: Background(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
-SetProp { id: WidgetId(827), prop: TextColor(Some(Rgba(Rgba { r: 248, g: 248, b: 248, a: 255 }))) }
 SetProp { id: WidgetId(368), prop: Background(Rgba(Rgba { r: 27, g: 26, b: 24, a: 255 })) }
 SetProp { id: WidgetId(368), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 30 })) }
 SetProp { id: WidgetId(369), prop: Background(Rgba(Rgba { r: 248, g: 248, b: 248, a: 255 })) }
@@ -3235,6 +3201,40 @@ SetProp { id: WidgetId(493), prop: Background(Rgba(Rgba { r: 248, g: 248, b: 248
 SetProp { id: WidgetId(493), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 30 })) }
 SetProp { id: WidgetId(495), prop: Text("#F8F8F8 11%") }
 SetProp { id: WidgetId(495), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(542), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(543), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(544), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(545), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(546), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(833), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(839), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(845), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(851), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(857), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(863), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(869), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(875), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(881), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(887), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(893), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(899), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(905), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(911), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(917), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(923), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(929), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(935), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(941), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(947), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(953), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(959), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(965), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(971), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(977), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(983), prop: TextColor(Some(Rgba(Rgba { r: 171, g: 162, b: 156, a: 255 }))) }
+SetProp { id: WidgetId(825), prop: TextColor(Some(Rgba(Rgba { r: 248, g: 248, b: 248, a: 255 }))) }
+SetProp { id: WidgetId(826), prop: Background(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
+SetProp { id: WidgetId(827), prop: TextColor(Some(Rgba(Rgba { r: 248, g: 248, b: 248, a: 255 }))) }
 # step 9: snapshot "custom-dark"
 # step 10: Select(0) on test id "kit.preset"
 > SelectionChanged { id: WidgetId(8), index: 0 }
@@ -3267,6 +3267,63 @@ SetProp { id: WidgetId(168), prop: Text("1.20") }
 SetProp { id: WidgetId(180), prop: Selected(5) }
 SetProp { id: WidgetId(193), prop: Value(2.0) }
 SetProp { id: WidgetId(194), prop: Text("2 pt") }
+SetProp { id: WidgetId(367), prop: FontSize(14.0) }
+SetProp { id: WidgetId(367), prop: FontWeight(FontWeight(600)) }
+SetProp { id: WidgetId(496), prop: FontSize(14.0) }
+SetProp { id: WidgetId(496), prop: FontWeight(FontWeight(600)) }
+SetProp { id: WidgetId(497), prop: Background(Rgba(Rgba { r: 84, g: 122, b: 251, a: 255 })) }
+SetProp { id: WidgetId(499), prop: Background(Rgba(Rgba { r: 84, g: 122, b: 251, a: 255 })) }
+SetProp { id: WidgetId(501), prop: Background(Rgba(Rgba { r: 84, g: 122, b: 251, a: 255 })) }
+SetProp { id: WidgetId(503), prop: Background(Rgba(Rgba { r: 84, g: 122, b: 251, a: 255 })) }
+SetProp { id: WidgetId(505), prop: Background(Rgba(Rgba { r: 84, g: 122, b: 251, a: 255 })) }
+SetProp { id: WidgetId(507), prop: Background(Rgba(Rgba { r: 84, g: 122, b: 251, a: 255 })) }
+SetProp { id: WidgetId(509), prop: Background(Rgba(Rgba { r: 84, g: 122, b: 251, a: 255 })) }
+SetProp { id: WidgetId(511), prop: FontSize(14.0) }
+SetProp { id: WidgetId(511), prop: FontWeight(FontWeight(600)) }
+SetProp { id: WidgetId(512), prop: Text("Radii 4 / 8 / 16 / 24 · controls 24 / 30 / 36 · border 1 · focus ring 2 at 2") }
+SetProp { id: WidgetId(512), prop: TextColor(Some(Rgba(Rgba { r: 165, g: 170, b: 176, a: 255 }))) }
+SetProp { id: WidgetId(513), prop: FontSize(14.0) }
+SetProp { id: WidgetId(513), prop: FontWeight(FontWeight(600)) }
+SetProp { id: WidgetId(514), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
+SetProp { id: WidgetId(514), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
+SetProp { id: WidgetId(514), prop: CornerRadius(0.0) }
+SetProp { id: WidgetId(516), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
+SetProp { id: WidgetId(516), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
+SetProp { id: WidgetId(516), prop: CornerRadius(0.0) }
+SetProp { id: WidgetId(518), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
+SetProp { id: WidgetId(518), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
+SetProp { id: WidgetId(518), prop: CornerRadius(0.0) }
+SetProp { id: WidgetId(520), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
+SetProp { id: WidgetId(520), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
+SetProp { id: WidgetId(520), prop: CornerRadius(0.0) }
+SetProp { id: WidgetId(523), prop: FontSize(29.0) }
+SetProp { id: WidgetId(523), prop: FontWeight(FontWeight(600)) }
+SetProp { id: WidgetId(524), prop: Text("29 / 35  600") }
+SetProp { id: WidgetId(524), prop: TextColor(Some(Rgba(Rgba { r: 165, g: 170, b: 176, a: 255 }))) }
+SetProp { id: WidgetId(525), prop: FontSize(24.0) }
+SetProp { id: WidgetId(525), prop: FontWeight(FontWeight(600)) }
+SetProp { id: WidgetId(526), prop: Text("24 / 30  600") }
+SetProp { id: WidgetId(526), prop: TextColor(Some(Rgba(Rgba { r: 165, g: 170, b: 176, a: 255 }))) }
+SetProp { id: WidgetId(527), prop: FontSize(20.0) }
+SetProp { id: WidgetId(527), prop: FontWeight(FontWeight(600)) }
+SetProp { id: WidgetId(528), prop: Text("20 / 26  600") }
+SetProp { id: WidgetId(528), prop: TextColor(Some(Rgba(Rgba { r: 165, g: 170, b: 176, a: 255 }))) }
+SetProp { id: WidgetId(529), prop: FontSize(17.0) }
+SetProp { id: WidgetId(529), prop: FontWeight(FontWeight(600)) }
+SetProp { id: WidgetId(530), prop: Text("17 / 23  600") }
+SetProp { id: WidgetId(530), prop: TextColor(Some(Rgba(Rgba { r: 165, g: 170, b: 176, a: 255 }))) }
+SetProp { id: WidgetId(531), prop: FontSize(14.0) }
+SetProp { id: WidgetId(531), prop: FontWeight(FontWeight(600)) }
+SetProp { id: WidgetId(532), prop: Text("14 / 20  600") }
+SetProp { id: WidgetId(532), prop: TextColor(Some(Rgba(Rgba { r: 165, g: 170, b: 176, a: 255 }))) }
+SetProp { id: WidgetId(533), prop: FontSize(14.0) }
+SetProp { id: WidgetId(534), prop: Text("14 / 20  400") }
+SetProp { id: WidgetId(534), prop: TextColor(Some(Rgba(Rgba { r: 165, g: 170, b: 176, a: 255 }))) }
+SetProp { id: WidgetId(536), prop: TextColor(Some(Rgba(Rgba { r: 165, g: 170, b: 176, a: 255 }))) }
+SetProp { id: WidgetId(538), prop: TextColor(Some(Rgba(Rgba { r: 165, g: 170, b: 176, a: 255 }))) }
+SetProp { id: WidgetId(540), prop: TextColor(Some(Rgba(Rgba { r: 165, g: 170, b: 176, a: 255 }))) }
+SetMenuItemState { item: MenuItemId(19), enabled: false, checked: None }
+SetMenuItemState { item: MenuItemId(20), enabled: true, checked: Some(true) }
 SetProp { id: WidgetId(757), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(757), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(757), prop: CornerRadius(12.0) }
@@ -3347,8 +3404,6 @@ SetProp { id: WidgetId(824), prop: CornerRadius(4.0) }
 SetProp { id: WidgetId(825), prop: FontSize(14.0) }
 SetProp { id: WidgetId(826), prop: CornerRadius(4.0) }
 SetProp { id: WidgetId(827), prop: FontSize(14.0) }
-SetProp { id: WidgetId(367), prop: FontSize(14.0) }
-SetProp { id: WidgetId(367), prop: FontWeight(FontWeight(600)) }
 SetProp { id: WidgetId(368), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(368), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(368), prop: CornerRadius(0.0) }
@@ -3573,61 +3628,6 @@ SetProp { id: WidgetId(493), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 24
 SetProp { id: WidgetId(493), prop: CornerRadius(0.0) }
 SetProp { id: WidgetId(495), prop: Text("#F8F8F8 14%") }
 SetProp { id: WidgetId(495), prop: TextColor(Some(Rgba(Rgba { r: 165, g: 170, b: 176, a: 255 }))) }
-SetProp { id: WidgetId(496), prop: FontSize(14.0) }
-SetProp { id: WidgetId(496), prop: FontWeight(FontWeight(600)) }
-SetProp { id: WidgetId(497), prop: Background(Rgba(Rgba { r: 84, g: 122, b: 251, a: 255 })) }
-SetProp { id: WidgetId(499), prop: Background(Rgba(Rgba { r: 84, g: 122, b: 251, a: 255 })) }
-SetProp { id: WidgetId(501), prop: Background(Rgba(Rgba { r: 84, g: 122, b: 251, a: 255 })) }
-SetProp { id: WidgetId(503), prop: Background(Rgba(Rgba { r: 84, g: 122, b: 251, a: 255 })) }
-SetProp { id: WidgetId(505), prop: Background(Rgba(Rgba { r: 84, g: 122, b: 251, a: 255 })) }
-SetProp { id: WidgetId(507), prop: Background(Rgba(Rgba { r: 84, g: 122, b: 251, a: 255 })) }
-SetProp { id: WidgetId(509), prop: Background(Rgba(Rgba { r: 84, g: 122, b: 251, a: 255 })) }
-SetProp { id: WidgetId(511), prop: FontSize(14.0) }
-SetProp { id: WidgetId(511), prop: FontWeight(FontWeight(600)) }
-SetProp { id: WidgetId(512), prop: Text("Radii 4 / 8 / 16 / 24 · controls 24 / 30 / 36 · border 1 · focus ring 2 at 2") }
-SetProp { id: WidgetId(512), prop: TextColor(Some(Rgba(Rgba { r: 165, g: 170, b: 176, a: 255 }))) }
-SetProp { id: WidgetId(513), prop: FontSize(14.0) }
-SetProp { id: WidgetId(513), prop: FontWeight(FontWeight(600)) }
-SetProp { id: WidgetId(514), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
-SetProp { id: WidgetId(514), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
-SetProp { id: WidgetId(514), prop: CornerRadius(0.0) }
-SetProp { id: WidgetId(516), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
-SetProp { id: WidgetId(516), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
-SetProp { id: WidgetId(516), prop: CornerRadius(0.0) }
-SetProp { id: WidgetId(518), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
-SetProp { id: WidgetId(518), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
-SetProp { id: WidgetId(518), prop: CornerRadius(0.0) }
-SetProp { id: WidgetId(520), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
-SetProp { id: WidgetId(520), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
-SetProp { id: WidgetId(520), prop: CornerRadius(0.0) }
-SetProp { id: WidgetId(523), prop: FontSize(29.0) }
-SetProp { id: WidgetId(523), prop: FontWeight(FontWeight(600)) }
-SetProp { id: WidgetId(524), prop: Text("29 / 35  600") }
-SetProp { id: WidgetId(524), prop: TextColor(Some(Rgba(Rgba { r: 165, g: 170, b: 176, a: 255 }))) }
-SetProp { id: WidgetId(525), prop: FontSize(24.0) }
-SetProp { id: WidgetId(525), prop: FontWeight(FontWeight(600)) }
-SetProp { id: WidgetId(526), prop: Text("24 / 30  600") }
-SetProp { id: WidgetId(526), prop: TextColor(Some(Rgba(Rgba { r: 165, g: 170, b: 176, a: 255 }))) }
-SetProp { id: WidgetId(527), prop: FontSize(20.0) }
-SetProp { id: WidgetId(527), prop: FontWeight(FontWeight(600)) }
-SetProp { id: WidgetId(528), prop: Text("20 / 26  600") }
-SetProp { id: WidgetId(528), prop: TextColor(Some(Rgba(Rgba { r: 165, g: 170, b: 176, a: 255 }))) }
-SetProp { id: WidgetId(529), prop: FontSize(17.0) }
-SetProp { id: WidgetId(529), prop: FontWeight(FontWeight(600)) }
-SetProp { id: WidgetId(530), prop: Text("17 / 23  600") }
-SetProp { id: WidgetId(530), prop: TextColor(Some(Rgba(Rgba { r: 165, g: 170, b: 176, a: 255 }))) }
-SetProp { id: WidgetId(531), prop: FontSize(14.0) }
-SetProp { id: WidgetId(531), prop: FontWeight(FontWeight(600)) }
-SetProp { id: WidgetId(532), prop: Text("14 / 20  600") }
-SetProp { id: WidgetId(532), prop: TextColor(Some(Rgba(Rgba { r: 165, g: 170, b: 176, a: 255 }))) }
-SetProp { id: WidgetId(533), prop: FontSize(14.0) }
-SetProp { id: WidgetId(534), prop: Text("14 / 20  400") }
-SetProp { id: WidgetId(534), prop: TextColor(Some(Rgba(Rgba { r: 165, g: 170, b: 176, a: 255 }))) }
-SetProp { id: WidgetId(536), prop: TextColor(Some(Rgba(Rgba { r: 165, g: 170, b: 176, a: 255 }))) }
-SetProp { id: WidgetId(538), prop: TextColor(Some(Rgba(Rgba { r: 165, g: 170, b: 176, a: 255 }))) }
-SetProp { id: WidgetId(540), prop: TextColor(Some(Rgba(Rgba { r: 165, g: 170, b: 176, a: 255 }))) }
-SetMenuItemState { item: MenuItemId(19), enabled: false, checked: None }
-SetMenuItemState { item: MenuItemId(20), enabled: true, checked: Some(true) }
 SetProp { id: WidgetId(542), prop: TextColor(Some(Rgba(Rgba { r: 165, g: 170, b: 176, a: 255 }))) }
 SetProp { id: WidgetId(543), prop: TextColor(Some(Rgba(Rgba { r: 165, g: 170, b: 176, a: 255 }))) }
 SetProp { id: WidgetId(544), prop: TextColor(Some(Rgba(Rgba { r: 165, g: 170, b: 176, a: 255 }))) }
