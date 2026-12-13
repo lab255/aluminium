@@ -70,4 +70,9 @@ pub const COMPOSITES: &[&CompositeSpec] = &[
     &k::views::LOG_VIEW,
     &k::views::ICON,
     &k::views::SURFACE,
+    // App shell views.
+    &k::shell::NAVIGATION_SPLIT,
+    &k::shell::SIDEBAR,
+    &k::shell::TABS,
+    &k::shell::STATUS_BAR,
 ];

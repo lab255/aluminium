@@ -1514,6 +1514,78 @@ fn every_kind_with_default_props_matches_its_rust_builders_defaults() {
             || Group::new("Box").children(vec![Text::new("inside")]).into(),
         ),
         (
+            "StatusBar",
+            vec![
+                create(1, "StatusBar"),
+                prop(1, "text", text("12 items")),
+                prop(1, "trailingText", text("Synced")),
+            ],
+            || {
+                crate::components::shell::StatusBar::new()
+                    .text("12 items")
+                    .trailing_text("Synced")
+                    .into()
+            },
+        ),
+        (
+            "Sidebar",
+            vec![
+                create(1, "Sidebar"),
+                prop(1, "items", rows()),
+                prop(1, "selected", text("a")),
+            ],
+            || {
+                use crate::components::shell::{Sidebar, SidebarItem, SidebarSection};
+                Sidebar::new(signal(Some("a".to_string())))
+                    .section(
+                        SidebarSection::untitled()
+                            .item(SidebarItem::new("a".to_string(), "Alpha"))
+                            .item(SidebarItem::new("b".to_string(), "Beta")),
+                    )
+                    .into()
+            },
+        ),
+        (
+            "Tabs",
+            vec![
+                create(1, "Tabs"),
+                prop(1, "tabs", rows()),
+                prop(1, "selected", text("b")),
+                create(2, "Button"),
+                prop(2, "label", text("One")),
+                create(3, "Button"),
+                prop(3, "label", text("Two")),
+                slot(1, "content", 2),
+                slot(1, "content", 3),
+            ],
+            || {
+                use crate::components::shell::{Tab, Tabs};
+                Tabs::new(signal("b".to_string()))
+                    .tab(Tab::new("a".to_string(), "Alpha", || Button::new("One")))
+                    .tab(Tab::new("b".to_string(), "Beta", || Button::new("Two")))
+                    .into()
+            },
+        ),
+        (
+            "NavigationSplit",
+            vec![
+                create(1, "NavigationSplit"),
+                create(2, "Button"),
+                prop(2, "label", text("Side")),
+                create(3, "Button"),
+                prop(3, "label", text("Main")),
+                slot(1, "sidebar", 2),
+                slot(1, "content", 3),
+            ],
+            || {
+                crate::components::shell::NavigationSplit::new(
+                    || Button::new("Side"),
+                    || Button::new("Main"),
+                )
+                .into()
+            },
+        ),
+        (
             "Grid with no columns",
             [
                 vec![create(1, "Grid")],
@@ -1941,4 +2013,71 @@ fn a_control_inserted_later_under_a_control_size_scope_takes_its_size() {
     ui.flush();
     let late = ui.find_by_text("Late").unwrap();
     assert_eq!(ui.widget(late).control_size, ControlSize::Small);
+}
+
+// ---------------------------------------------------------------------------
+// App shell kinds
+
+fn selected_event(id: u64, keys: &[&str]) -> AppEvent {
+    AppEvent::Node {
+        id: NodeId(id),
+        seq: 0,
+        kind: NodeEventKind::Selected(keys.iter().map(|k| k.to_string()).collect()),
+    }
+}
+
+/// A sidebar shows its destinations and reports the user's choice, not
+/// the client's.
+#[test]
+fn a_sidebar_reports_the_users_choice_not_the_clients() {
+    let mut ui = client(&[
+        create(1, "Sidebar"),
+        prop(1, "items", rows()),
+        prop(1, "selected", text("a")),
+        Op::Listen {
+            id: NodeId(1),
+            events: EventMask::SELECTION,
+        },
+        open(1),
+    ]);
+    click_row(&mut ui, "Beta");
+    assert_eq!(ui.core().take_app_events(), [selected_event(1, &["b"])]);
+    ui.core()
+        .apply_ops(&[prop(1, "selected", text("a"))])
+        .unwrap();
+    ui.flush();
+    assert_eq!(ui.core().take_app_events(), [], "the client's own change");
+}
+
+/// Tabs show the selected tab's content, keep the others, and report the
+/// user's switch.
+#[test]
+fn tabs_show_the_selected_content_and_report_the_users_switch() {
+    let mut ui = client(&[
+        create(1, "Tabs"),
+        prop(1, "tabs", rows()),
+        prop(1, "selected", text("b")),
+        create(2, "Button"),
+        prop(2, "label", text("One")),
+        create(3, "Button"),
+        prop(3, "label", text("Two")),
+        slot(1, "content", 2),
+        slot(1, "content", 3),
+        Op::Listen {
+            id: NodeId(1),
+            events: EventMask::SELECTION,
+        },
+        open(1),
+    ]);
+    let shown = |ui: &HeadlessUi, title: &str| {
+        let w = ui.widget(ui.find_by_text(title).unwrap());
+        !w.hidden && w.frame.width > 0.0
+    };
+    assert!(shown(&ui, "Two") && !shown(&ui, "One"));
+    let one = ui.find_by_text("One").unwrap();
+    press(&mut ui, "Alpha");
+    ui.flush();
+    assert_eq!(ui.core().take_app_events(), [selected_event(1, &["a"])]);
+    assert!(shown(&ui, "One") && !shown(&ui, "Two"));
+    assert_eq!(ui.find_by_text("One"), Some(one), "kept, not rebuilt");
 }

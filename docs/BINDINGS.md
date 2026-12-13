@@ -179,6 +179,15 @@ bindings from it.
   `SetStyle` may carry token spacing too (`Style`'s token gap, padding,
   margin and row gap): it is resolved in the core against the node's theme.
 
+The app shell's views are composites too: `NavigationSplit` (`sidebar`,
+`content` and `inspector` slots), `Sidebar` (destinations as `items`
+records, grouped by their `section`; `selected` is bound and reports
+`Selected`), `Tabs` (`tabs` records, with the `content` slot child at each
+tab's index; `selected` is bound) and `StatusBar`. A `NavigationSplit`'s
+sidebar widths follow the theme. While its collapsed sidebar is shown over
+the content, a primitive placed in the `sidebar` slot moves to the overlay
+(a node has one place), so put a composite such as `Sidebar` there.
+
 A composite exists only inside a running core (`UiCore::apply_ops` and
 `UiHandle`): a standalone `tree::Ui` refuses composite ops with
 `OpError::NeedsRuntime`.

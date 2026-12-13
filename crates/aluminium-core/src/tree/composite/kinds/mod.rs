@@ -6,6 +6,7 @@
 pub(crate) mod content;
 pub(crate) mod controls;
 pub(crate) mod layout;
+pub(crate) mod shell;
 pub(crate) mod views;
 
 use super::{Composite, PropSpec};

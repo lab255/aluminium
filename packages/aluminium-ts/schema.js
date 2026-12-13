@@ -1965,6 +1965,214 @@ export const schema = {
         }
       ],
       "tag": 1984122524
+    },
+    {
+      "builder": "components::shell::NavigationSplit",
+      "doc": "A sidebar, content and an optional inspector on a split view. Below `collapseBelow` the sidebar collapses behind a button above the content.",
+      "events": [],
+      "name": "NavigationSplit",
+      "props": [
+        {
+          "bound": false,
+          "default": 600.0,
+          "doc": "The window width below which the sidebar collapses.",
+          "name": "collapseBelow",
+          "names": [],
+          "stream": false,
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": 1000.0,
+          "doc": "The window width below which the inspector hides.",
+          "name": "inspectorCollapseBelow",
+          "names": [],
+          "stream": false,
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "A name to save the divider positions under.",
+          "name": "autosave",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        }
+      ],
+      "slots": [
+        {
+          "doc": "The sidebar (a `Sidebar`, usually).",
+          "name": "sidebar"
+        },
+        {
+          "doc": "The content pane.",
+          "name": "content"
+        },
+        {
+          "doc": "The trailing inspector pane, if any.",
+          "name": "inspector"
+        }
+      ],
+      "tag": 1710884505
+    },
+    {
+      "builder": "components::shell::Sidebar",
+      "doc": "Sections of destinations with one selection. Reports `Selected` with the destination's key when the user chooses one.",
+      "events": [
+        "Selected"
+      ],
+      "name": "Sidebar",
+      "props": [
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The destinations: records with a `key` (its index when unset), `title`, `icon` (a symbol name), `badge` and `section` (consecutive items with the same section title share a section; none: untitled).",
+          "name": "items",
+          "names": [
+            "key",
+            "title",
+            "icon",
+            "badge",
+            "section"
+          ],
+          "stream": false,
+          "type": "Records"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Destinations pinned at the foot of the sidebar, sharing the selection.",
+          "name": "footer",
+          "names": [
+            "key",
+            "title",
+            "icon",
+            "badge",
+            "section"
+          ],
+          "stream": false,
+          "type": "Records"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The sidebar's accessible name.",
+          "name": "label",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": true,
+          "default": null,
+          "doc": "The current destination's key; the user's choice writes it back.",
+          "name": "selected",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        }
+      ],
+      "slots": [],
+      "tag": 2732971879
+    },
+    {
+      "builder": "components::shell::Tabs",
+      "doc": "Peer views, one current. Each tab's content is kept while another is current. Reports `Selected` with the tab's key when the user switches.",
+      "events": [
+        "Selected"
+      ],
+      "name": "Tabs",
+      "props": [
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The tabs: records with a `key` (its index when unset), `title` and `icon`; the `content` slot child at the same index is the tab's content.",
+          "name": "tabs",
+          "names": [
+            "key",
+            "title",
+            "icon"
+          ],
+          "stream": false,
+          "type": "Records"
+        },
+        {
+          "bound": true,
+          "default": "",
+          "doc": "The current tab's key; the user's choice writes it back. Set it to a tab's key.",
+          "name": "selected",
+          "names": [],
+          "stream": false,
+          "type": "Text"
+        },
+        {
+          "bound": false,
+          "default": "Automatic",
+          "doc": "How the tab strip is presented.",
+          "name": "style",
+          "names": [
+            "Automatic",
+            "Segmented",
+            "Bar"
+          ],
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": "Tabs",
+          "doc": "The tab strip's accessible name.",
+          "name": "label",
+          "names": [],
+          "stream": false,
+          "type": "Text"
+        }
+      ],
+      "slots": [
+        {
+          "doc": "The tabs' contents, in the order of `tabs`.",
+          "name": "content"
+        }
+      ],
+      "tag": 2395243085
+    },
+    {
+      "builder": "components::shell::StatusBar",
+      "doc": "Leading and trailing status items along the bottom of a window.",
+      "events": [],
+      "name": "StatusBar",
+      "props": [
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Leading status text, before the leading items.",
+          "name": "text",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Trailing status text, before the trailing items.",
+          "name": "trailingText",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        }
+      ],
+      "slots": [
+        {
+          "doc": "Leading status items.",
+          "name": "leading"
+        },
+        {
+          "doc": "Trailing status items.",
+          "name": "trailing"
+        }
+      ],
+      "tag": 515319088
     }
   ],
   "defaults": {
