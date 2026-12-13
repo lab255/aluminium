@@ -55,6 +55,7 @@ impl UiCore {
             return self.quit_batch();
         }
         let _dispatch = self.inner.borrow_mut().presentation.enter_dispatch();
+        self.run_abandoned_effects();
         // The legacy text event is a committed edit.
         // The legacy file-dialog event is a result with at most one path.
         let event = match event {

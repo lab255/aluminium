@@ -483,9 +483,19 @@ impl UiCore {
                 return self.quit_batch();
             }
             let _dispatch = self.inner.borrow_mut().presentation.enter_dispatch();
+            self.run_abandoned_effects();
             self.drain_queue();
             self.finish()
         })
+    }
+
+    /// Effects a panic left queued (it unwound out of the flush running
+    /// them, and an embedder caught it under `PanicPolicy::Unwind`) run
+    /// when the core is next entered, with this core current, so their
+    /// mutations join this batch (H10).
+    fn run_abandoned_effects(&self) {
+        let _current_core = context::CurrentCoreGuard::enter(&self.inner);
+        crate::reactive::flush_pending();
     }
 
     /// For a call made while quitting: `[Quit]` (after what is pending) if
@@ -642,6 +652,9 @@ fn teardown(inner: &Rc<RefCell<CoreInner>>) -> Option<Box<dyn Any + Send>> {
         guarded(&mut || drop(message.take()));
     }
     guarded(&mut || release_deferred_drops(inner));
+    // A panic that unwound out of a flush left the effects queued after
+    // the one that panicked; this core's are dead now (H10).
+    crate::reactive::discard_dead_pending();
     first
 }
 
