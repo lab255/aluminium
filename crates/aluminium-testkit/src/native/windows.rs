@@ -82,12 +82,30 @@ impl DriverHooks for Win32TestDriver {
             Input::SecondaryClick { id, x, y } => {
                 BackendTestDriver::secondary_click(self, *id, *x, *y)
             }
+            // The page events run script in the page, and WebView2 builds
+            // the page asynchronously after the widget is created: wait for
+            // it to load (as the backend's own web view tests do) before
+            // handing the event to the driver, which refuses a web view with
+            // no page yet.
+            Input::WebNavigate { id, .. }
+            | Input::WebSetPageTitle { id, .. }
+            | Input::WebPostFromPage { id, .. } => {
+                let id = *id;
+                if !self.web_view_unavailable() {
+                    self.pump_until(WEB_PAGE_WAIT, |driver| driver.web_view_idle(id));
+                }
+                super::hooks::by_name!(self, input).unwrap_or_else(|| refuse_unified(input))
+            }
             other => super::hooks::by_name!(self, other)
                 .or_else(|| super::hooks::forward_phase_d(self, other))
                 .unwrap_or_else(|| refuse_unified(other)),
         }
     }
 }
+
+/// How long a page event waits for WebView2 to load the web view's first
+/// page.
+const WEB_PAGE_WAIT: Duration = Duration::from_secs(10);
 
 /// The Win32 driver, with window actions through the top-level `HWND`.
 pub struct NativeDriver {
