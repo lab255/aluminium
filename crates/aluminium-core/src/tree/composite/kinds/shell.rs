@@ -48,7 +48,8 @@ pub(crate) static NAVIGATION_SPLIT: CompositeSpec = CompositeSpec::new(
 )
 .doc(
     "A sidebar, content and an optional inspector on a split view. Below \
-     `collapseBelow` the sidebar collapses behind a button above the content.",
+     `collapseBelow` the sidebar collapses; a Show Sidebar item in the window's \
+     toolbar (or, without one, a sidebar button above the content) shows it.",
 )
 .props(&[
     PropSpec::number(
@@ -248,7 +249,10 @@ pub(crate) static STATUS_BAR: CompositeSpec =
         }
         bar.into()
     })
-    .doc("Leading and trailing status items along the bottom of a window.")
+    .doc(
+        "Leading and trailing status items along the bottom of a window. Not shown \
+         on GNOME, which has no status bars.",
+    )
     .props(&[
         PropSpec::opt_text("text", "Leading status text, before the leading items."),
         PropSpec::opt_text(
