@@ -135,6 +135,8 @@ pub(crate) struct WindowShell {
 /// The toolbar's "Show Sidebar" item for a collapsed sidebar.
 #[derive(Clone)]
 pub(crate) struct SidebarToggle {
+    /// The split that offers it: only that split takes it back.
+    pub(crate) owner: u64,
     pub(crate) title: String,
     pub(crate) show: Rc<dyn Fn()>,
 }

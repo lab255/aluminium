@@ -610,3 +610,45 @@ fn a_sidebars_footer_action_sits_at_its_foot() {
         assert_eq!(log.get(), vec!["new".to_string()], "{name}");
     }
 }
+
+/// Review of #57 batch 2: two splits mounted in tabs share the window's
+/// one Show Sidebar item. It belongs to the split shown: after switching
+/// to tab B it shows B's sidebar, and back on A, A's; neither split's
+/// release clears the other's.
+#[test]
+fn the_toolbars_sidebar_item_shows_the_current_tabs_split() {
+    let current = signal(0u8);
+    let app = App::new().window(
+        Window::new("Notes", move || {
+            Tabs::new(current)
+                .tab(Tab::new(0, "A", || {
+                    NavigationSplit::new(|| Text::new("A sidebar"), || Text::new("A detail"))
+                }))
+                .tab(Tab::new(1, "B", || {
+                    NavigationSplit::new(|| Text::new("B sidebar"), || Text::new("B detail"))
+                }))
+                .into()
+        })
+        .size(1200.0, 500.0)
+        .toolbar(|| crate::components::shell::Toolbar::new().into()),
+    );
+    let mut ui = mount(app, Platform::MacOS, Caps::Full);
+    ui.resize(W, 500.0, 500.0);
+    let open = |ui: &mut HeadlessUi| {
+        let item = ui.toolbar_item(W, "Show Sidebar").expect("the item").id;
+        ui.click_toolbar(W, item).unwrap();
+        ui.flush();
+        (visible(ui, "A sidebar"), visible(ui, "B sidebar"))
+    };
+    current.set(1);
+    ui.flush();
+    assert_eq!(open(&mut ui), (0, 1), "tab B's sidebar");
+    current.set(0);
+    ui.flush();
+    assert_eq!(open(&mut ui), (1, 0), "tab A's sidebar");
+    ui.resize(W, 1200.0, 500.0);
+    assert!(
+        ui.toolbar_item(W, "Show Sidebar").is_none(),
+        "wide: no item"
+    );
+}

@@ -566,6 +566,24 @@ impl From<NavigationSplit> for View {
 // TODO(wave 5): a sidebar and inspector toggle in a wide window needs
 // `SplitView` controlled collapse; until then only the compact-width
 // overlay reveals a collapsed sidebar.
+/// Whether the views in this scope are shown, for the ones that act on
+/// the window while shown (a split's Show Sidebar item): `Tabs` provides it
+/// to each tab's content, which stays mounted while another tab is
+/// current. None provided: shown.
+#[derive(Clone)]
+pub(crate) struct Shown(Rc<dyn Fn() -> bool>);
+
+thread_local! {
+    static NEXT_SPLIT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn next_split_id() -> u64 {
+    NEXT_SPLIT.with(|n| {
+        n.set(n.get() + 1);
+        n.get()
+    })
+}
+
 fn build_split(split: NavigationSplit) -> View {
     let NavigationSplit {
         props,
@@ -646,11 +664,15 @@ fn build_split(split: NavigationSplit) -> View {
     // A widened window takes the sidebar back into its pane, and opening
     // the settings page hides it; it never outlives the split (the overlay
     // belongs to the window).
+    // Whether this split is shown (not in another tab, say).
+    let shown = crate::reactive::use_context::<Shown>();
+    let is_shown = move || shown.as_ref().is_none_or(|s| (s.0)());
     {
         let overlay = overlay.clone();
+        let is_shown = is_shown.clone();
         effect(move || {
             let settings = settings_open.is_some_and(|open| open.get());
-            if !compact.get() || settings {
+            if !compact.get() || settings || !is_shown() {
                 let handle = overlay.borrow_mut().take();
                 if let Some(h) = handle {
                     untrack(|| h.close());
@@ -670,23 +692,32 @@ fn build_split(split: NavigationSplit) -> View {
     // While collapsed, the window's toolbar shows the sidebar toggle (a
     // shell toolbar's leading item with the sidebar symbol); a window
     // without one shows the same symbol as a button above the content.
+    // The window has one toggle: the split shown takes it while collapsed
+    // (another tab's split, mounted but hidden, does not), and a split
+    // takes back only its own.
     let window_shell = shell_context().map(|c| c.window);
     let show_sidebar: Rc<dyn Fn()> = Rc::new(show_sidebar);
     if let Some(window) = window_shell.clone() {
+        let owner = next_split_id();
         let toggle = super::app::SidebarToggle {
+            owner,
             title: props.sidebar_title.clone(),
             show: show_sidebar.clone(),
         };
         let slot = window.sidebar_toggle;
+        let owns = move || slot.with(|t| t.as_ref().is_some_and(|t| t.owner == owner));
         effect(move || {
-            let next = compact.get().then(|| toggle.clone());
-            let had = untrack(|| slot.with(Option::is_some));
-            if had != next.is_some() {
-                untrack(|| slot.set(next));
-            }
+            let active = compact.get() && is_shown();
+            untrack(|| {
+                if active && !owns() {
+                    slot.set(Some(toggle.clone()));
+                } else if !active && owns() {
+                    slot.set(None);
+                }
+            });
         });
         crate::reactive::on_cleanup(move || {
-            if slot.try_get().flatten().is_some() {
+            if slot.try_with(|t| t.as_ref().is_some_and(|t| t.owner == owner)) == Ok(true) {
                 slot.set(None);
             }
         });
@@ -1020,13 +1051,26 @@ fn build_tabs<K: PartialEq + Clone + 'static>(tabs: Tabs<K>) -> View {
         }
     };
     let mut body = Column::new().grow();
+    let parent = crate::reactive::use_context::<Shown>();
     for tab in tabs {
         let key = tab.props.key.clone();
+        // The tab's content is shown while the tab is current (and the
+        // tabs are shown).
+        let shown_key = key.clone();
+        let parent = parent.clone();
+        // Its own scope, built as it mounts, so what it builds (also
+        // scoped, built later) finds the context.
+        let content = crate::components::content::scoped(move || {
+            crate::reactive::provide_context(Shown(Rc::new(move || {
+                selection.with(|s| *s == shown_key) && parent.as_ref().is_none_or(|p| (p.0)())
+            })));
+            crate::components::content::build_slot(&tab.content)
+        });
         body = body.child(
             Column::new()
                 .grow()
                 .hidden(move || selection.with(|s| *s != key))
-                .child(crate::components::content::build_slot(&tab.content)),
+                .child(content),
         );
     }
     Column::new()
