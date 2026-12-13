@@ -15,7 +15,3 @@
 # method for still fails, until the backend adopts the unified names in
 # wave 4.
 pointer: step 9 missing-hook pointer_cancel — MacosTestDriver has no way to take the pointer away, so a system cancel cannot be simulated (WS-1D's pointer_cancel; owner WS-4, wave 4)
-
-# WS-1D2: dismissing an alert is Escape, which answers with its Cancel-role
-# button on every backend (contract "Alerts"); the reference now does.
-alert: step 4 mismatch #2.text — the test kit's AlertResponse::Dismiss reaches MacosTestDriver::respond_to_next_alert(None), which closes the alert without a button, so the app gets None; the contract and the reference answer Escape with the Cancel-role button, Some(1). Fix: deliver Escape (respond_to_next_alert_with_key(Key::Escape), which NSAlert already answers with the Cancel button) for Dismiss (owner WS-4D, wave 4)

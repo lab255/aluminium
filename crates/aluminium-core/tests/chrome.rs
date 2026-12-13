@@ -2002,18 +2002,20 @@ fn announce_without_the_capability_sends_nothing() {
 fn a_fill_modal_overlay_gives_its_content_the_whole_window() {
     use aluminium_core::view::{show_modal_overlay, show_overlay, OverlayPlacement};
     for modal in [false, true] {
-        let mut ui = HeadlessUi::new(App::new().window(
-            Window::new("Sheet", move || {
-                let sheet = || Surface::new().grow().test_id("sheet").into();
-                if modal {
-                    let _ = show_modal_overlay(OverlayPlacement::Fill, sheet);
-                } else {
-                    let _ = show_overlay(OverlayPlacement::Fill, sheet);
-                }
-                Text::new("Behind").into()
-            })
-            .size(400.0, 300.0),
-        ));
+        let mut ui = HeadlessUi::new(
+            App::new().window(
+                Window::new("Sheet", move || {
+                    let sheet = || Surface::new().grow().test_id("sheet").into();
+                    if modal {
+                        let _ = show_modal_overlay(OverlayPlacement::Fill, sheet);
+                    } else {
+                        let _ = show_overlay(OverlayPlacement::Fill, sheet);
+                    }
+                    Text::new("Behind").into()
+                })
+                .size(400.0, 300.0),
+            ),
+        );
         let sheet = ui.find_by_test_id("sheet").expect("shown");
         let frame = ui.absolute_frame(sheet);
         assert_eq!(
