@@ -28,6 +28,7 @@ name = "alu"
 version = "0.1.0"
 dependencies = [
  "aluminium",
+ "aluminium-capi",
  "aluminium-js",
  "clap",
 ]

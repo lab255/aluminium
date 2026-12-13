@@ -15,4 +15,4 @@ try {
   };
 }
 
-export const { runEntry, openEntry, findNativeLibrary, currentPlatform, PLATFORMS } = shared;
+export const { runEntry, openEntry, findNativeLibrary, currentPlatform, cdylibName, PLATFORMS } = shared;

@@ -5,7 +5,21 @@
   "description": "TypeScript API for Aluminium apps: builders, reconciler and reactive runtime, emitting tree ops to a host",
   "license": "MIT",
   "type": "module",
+  "main": "./index.js",
   "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./reactive.js": {
+      "types": "./reactive.d.ts",
+      "default": "./reactive.js"
+    },
+    "./schema.js": "./schema.js",
+    "./host/*": "./host/*",
+    "./package.json": "./package.json"
+  },
   "files": [
     "index.js",
     "index.d.ts",
@@ -13,7 +27,10 @@
     "reactive.js",
     "reactive.d.ts",
     "schema.js",
-    "wire.d.ts"
+    "wire.d.ts",
+    "host/runner.js",
+    "host/worker.js",
+    "host/platform.js"
   ],
   "scripts": {
     "typecheck": "tsc -p ../../examples/tsconfig.json && tsc -p test/tsconfig.json && tsc -p test/tsconfig.nodenext.json && node test/doc-snippets.mjs",

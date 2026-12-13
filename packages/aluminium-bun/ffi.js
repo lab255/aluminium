@@ -1,0 +1,125 @@
+// bun:ffi bindings to the Aluminium C ABI (crates/aluminium-capi,
+// include/aluminium.h). The library comes from the @aluminium/bun-<platform>
+// package npm installed, a binary staged in npm/<platform>/, or a Cargo
+// build in the repository's target/; ALUMINIUM_CAPI_LIB names a file.
+// Loaded once per thread; every thread gets the same library image.
+
+import { dlopen, ptr, toArrayBuffer } from 'bun:ffi';
+import { findNativeLibrary, cdylibName } from './host.js';
+
+const FORMAT_JSON = 1;
+const STATUS = ['Ok', 'NullPointer', 'InvalidArgument', 'Decode', 'Op', 'Closed', 'WrongThread', 'Backend', 'Panic'];
+export const OK = 0;
+export const CLOSED = 5;
+
+let lib = null;
+
+function open() {
+  if (lib) return lib;
+  const path = findNativeLibrary({
+    env: 'ALUMINIUM_CAPI_LIB',
+    scope: '@aluminium/bun',
+    file: cdylibName('aluminium_capi'),
+    stem: 'aluminium_capi',
+    packageUrl: import.meta.url,
+  });
+  lib = dlopen(path, {
+    alu_protocol_version: { args: [], returns: 'u32' },
+    alu_last_error: { args: ['ptr', 'usize'], returns: 'usize' },
+    alu_app_new: { args: ['u32', 'ptr'], returns: 'i32' },
+    alu_app_free: { args: ['ptr'], returns: 'i32' },
+    alu_app_handle: { args: ['ptr', 'ptr'], returns: 'i32' },
+    alu_app_apply: { args: ['ptr', 'ptr', 'usize'], returns: 'i32' },
+    alu_app_set_event_callback: { args: ['ptr', 'function', 'ptr'], returns: 'i32' },
+    alu_app_run: { args: ['ptr', 'u32'], returns: 'i32' },
+    alu_app_drive_headless: { args: ['ptr', 'ptr'], returns: 'i32' },
+    alu_driver_command: { args: ['ptr', 'ptr', 'usize', 'ptr', 'ptr'], returns: 'i32' },
+    alu_driver_free: { args: ['ptr'], returns: 'i32' },
+    alu_handle_post: { args: ['ptr', 'ptr', 'usize'], returns: 'i32' },
+    alu_handle_free: { args: ['ptr'], returns: 'i32' },
+  }).symbols;
+  return lib;
+}
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+/** The calling thread's last error message. */
+function lastError() {
+  const c = open();
+  const len = Number(c.alu_last_error(null, 0));
+  const buf = new Uint8Array(len + 1);
+  c.alu_last_error(buf, buf.length);
+  return decoder.decode(buf.subarray(0, len));
+}
+
+/** Throw for a status other than Ok. */
+export function check(status, what) {
+  if (status !== OK) {
+    throw new Error(`aluminium: ${what} failed (${STATUS[status] ?? status}): ${lastError()}`);
+  }
+}
+
+/** A pointer written by the library through an out-parameter. */
+function outPointer(call) {
+  const out = new BigUint64Array(1);
+  call(ptr(out));
+  return Number(out[0]);
+}
+
+/** UTF-8 bytes of `text`, and their length (an empty batch is fine). */
+function bytes(text) {
+  const b = encoder.encode(text);
+  return [b.length ? b : null, b.length];
+}
+
+/** Decode `len` bytes at `pointer` (copied, so the library may free them). */
+export function readUtf8(pointer, len) {
+  const n = Number(len);
+  return n === 0 ? '' : decoder.decode(new Uint8Array(toArrayBuffer(pointer, 0, n)).slice());
+}
+
+export const capi = {
+  protocolVersion: () => open().alu_protocol_version(),
+  newApp() {
+    const c = open();
+    let status;
+    const app = outPointer((p) => (status = c.alu_app_new(FORMAT_JSON, p)));
+    check(status, 'alu_app_new');
+    const handle = outPointer((p) => (status = c.alu_app_handle(app, p)));
+    check(status, 'alu_app_handle');
+    return { app, handle };
+  },
+  apply(app, json) {
+    const [b, n] = bytes(json);
+    check(open().alu_app_apply(app, b, n), 'alu_app_apply');
+  },
+  setEventCallback: (app, callback) => check(open().alu_app_set_event_callback(app, callback, null), 'alu_app_set_event_callback'),
+  run: (app, backend) => check(open().alu_app_run(app, backend), 'alu_app_run'),
+  free: (app) => check(open().alu_app_free(app), 'alu_app_free'),
+  driveHeadless(app) {
+    const c = open();
+    let status;
+    const driver = outPointer((p) => (status = c.alu_app_drive_headless(app, p)));
+    check(status, 'alu_app_drive_headless');
+    return driver;
+  },
+  driverCommand(driver, json) {
+    const [b, n] = bytes(json);
+    const out = new BigUint64Array(2);
+    // out[0]: the result pointer, out[1]: its length.
+    const status = open().alu_driver_command(driver, b, n, ptr(out), ptr(out, 8));
+    check(status, 'alu_driver_command');
+    return readUtf8(Number(out[0]), out[1]);
+  },
+  driverFree: (driver) => check(open().alu_driver_free(driver), 'alu_driver_free'),
+  /** Post a batch from any thread; false once the app is over. */
+  post(handle, json) {
+    const [b, n] = bytes(json);
+    const status = open().alu_handle_post(handle, b, n);
+    if (status === CLOSED) return false;
+    check(status, 'alu_handle_post');
+    return true;
+  },
+  handleFree: (handle) => check(open().alu_handle_free(handle), 'alu_handle_free'),
+};
