@@ -788,13 +788,14 @@ A step sees only what is already on screen; a worker's result arrives
 later through a `UiHandle` post. `until::run_until(&mut ui, predicate,
 timeout)` drains posted work (`HeadlessUi::flush`) and advances the timers
 by the wall time that really passed, until the predicate holds.
-`until::run_until_idle(&mut ui, timeout)` does the same until nothing has
-happened for 100 ms: no posted work was drained (`UiCore::has_posted_work`,
-so a post that changes nothing visible still counts) and the widget tree
-did not change. `HeadlessUi` does not yet say whether timers are pending
-(a request to WS-1), so a quiet period is still needed. A worker that
-pauses longer than that between posts looks idle, so wait for its result
-with `run_until`.
+`until::run_until_idle(&mut ui, timeout)` runs posted work and timers
+exactly, through the core's `HeadlessUi::run_until_idle`: the headless
+clock jumps to each timer as it falls due (`next_timer_due`), so a long
+timeout finishes at once and a running interval is never idle
+(`has_timers`), whether or not it changes the screen. It then waits 100 ms
+of wall time for a worker thread to post (`UiCore::has_posted_work`), which
+starts the run again. A worker that takes longer than that to post looks
+idle, so wait for its result with `run_until`.
 
 ## CI (`.github/workflows/ci.yml`)
 
