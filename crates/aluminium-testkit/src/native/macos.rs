@@ -86,7 +86,7 @@ impl DriverHooks for MacosTestDriver {
             Input::PointerCancel { window } => self.take_pointer(*window),
             // WS-4D's native toolbar and split view (#40): the core's
             // BackendTestDriver methods.
-            other => super::hooks::toolbar_search!(self, other)
+            other => super::hooks::by_name!(self, other)
                 .or_else(|| super::hooks::forward_phase_d(self, other))
                 .unwrap_or_else(|| refuse_unified(other)),
         }
@@ -161,6 +161,12 @@ impl BackendTestDriver for NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
+    /// The URLs `OpenUrl` asked to open, from the driver's `opened_urls`
+    /// by name (a missing hook until it has one).
+    fn opened_urls(&self) -> Result<Vec<String>, String> {
+        super::hooks::opened_urls_by_name!(self.driver)
+    }
+
     /// The content view's bounds less `contentLayoutRect` (what AppKit
     /// says content can use unobscured), in whole half-points: the insets
     /// the backend reports for a full-size-content window.

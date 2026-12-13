@@ -27,7 +27,7 @@ impl DriverHooks for GtkTestDriver {
             // `PointerCancel` and `SimulateEnvironment`: GTK's driver has
             // no way to take the pointer away or to report another
             // environment.
-            other => super::hooks::toolbar_search!(self, other)
+            other => super::hooks::by_name!(self, other)
                 .or_else(|| super::hooks::forward_phase_d(self, other))
                 .unwrap_or_else(|| refuse_unified(other)),
         }
@@ -338,6 +338,12 @@ impl NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
+    /// The URLs `OpenUrl` asked to open, from the driver's `opened_urls`
+    /// by name (a missing hook until it has one).
+    fn opened_urls(&self) -> Result<Vec<String>, String> {
+        super::hooks::opened_urls_by_name!(self.driver)
+    }
+
     /// What the backend declared to its core, for the shadow.
     fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
         Some(self.driver.core().capabilities())
