@@ -134,11 +134,15 @@ fn grouped_rows_use_the_row_insets_and_row_height() {
         let group = ui.absolute_frame(group_surfaces(&ui)[0]);
         let label = frame_of(&ui, "Name");
         assert_eq!(label.x - group.x, layout.row_inset_horizontal, "{name}");
+        // The line's top: the label centres on its control, so whichever
+        // of the two is taller.
+        let input = ui.absolute_frame(ui.only(WidgetKind::TextInput));
+        let top = label.y.min(input.y);
         if cards {
             // A card taller than its content centres it.
-            assert!(label.y - group.y >= layout.row_inset_vertical, "{name}");
+            assert!(top - group.y >= layout.row_inset_vertical, "{name}");
         } else {
-            assert_eq!(label.y - group.y, layout.row_inset_vertical, "{name}");
+            assert_eq!(top - group.y, layout.row_inset_vertical, "{name}");
         }
         let select = ui.absolute_frame(ui.only(WidgetKind::Select));
         assert_eq!(
@@ -811,6 +815,55 @@ fn a_label_shares_its_controls_first_baseline_whatever_its_help() {
                 "the help is under the control"
             );
             assert!((h.x - input.x).abs() < 0.5, "at the control's edge");
+        }
+    }
+}
+
+/// In a grouped row too the label meets its control's first baseline
+/// whatever help it has: the help is in a row under the line, not beside
+/// the control with the label, which would lift the label by half the
+/// help's height (found by WS-4D on AppKit: "Name" 8 points above).
+#[test]
+fn a_grouped_label_meets_its_controls_baseline_whatever_its_help() {
+    use crate::style::Align;
+    use crate::view::Row;
+    for (name, theme) in IDIOMS {
+        let row = run(theme(), 560.0, 400.0, || {
+            Row::new()
+                .align(Align::Baseline)
+                .child(Text::new("Name"))
+                .child(TextInput::new())
+                .into()
+        });
+        let expected = frame_of(&row, "Name").y - ui_input(&row).y;
+        for help in [None, Some("Shown in the sidebar.")] {
+            let ui = run(theme(), 560.0, 400.0, move || {
+                let mut field = Field::new("Name", TextInput::new);
+                if let Some(help) = help {
+                    field = field.help(help);
+                }
+                Page::new()
+                    .child(
+                        Form::new()
+                            .style(FormStyle::Grouped)
+                            .section(Section::new("Account").field(field)),
+                    )
+                    .into()
+            });
+            let (label, input) = (frame_of(&ui, "Name"), ui_input(&ui));
+            let offset = label.y - input.y;
+            assert!(
+                (offset - expected).abs() <= 1.0,
+                "{name} help {help:?}: label {offset} from the control, expected {expected}"
+            );
+            if let Some(help) = help {
+                let h = frame_of(&ui, help);
+                assert!(
+                    h.y >= (label.y + label.height).max(input.y + input.height),
+                    "{name}: the help is under the line"
+                );
+                assert!((h.x - label.x).abs() < 0.5, "{name}: at the label's edge");
+            }
         }
     }
 }

@@ -960,20 +960,34 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: bool) -> R
     // A control that shows its own label (a checkbox) has none drawn: it
     // starts the line, in the control column.
     let unlabelled = label.is_empty();
-    let bare = unlabelled && help.is_none() && error.is_none();
 
-    // Children at their own width, so a label's frame is its text.
+    // The label beside the control in a grouped row, alone: help and
+    // errors go in a row under the line, so the label centres on the
+    // control and meets its baseline whatever help there is. Children at
+    // their own width, so a label's frame is its text.
     let mut lead = from_zero(Column::new())
-        .gap(Space::Xxs)
         .align(Align::Start)
         .margin(edge(zero, zero, Space::Control.into(), zero))
-        .hidden(move || stacked() || bare)
-        .children((!unlabelled).then(|| label_text(&label)))
-        .children(help.map(help_text))
-        .children(error.as_ref().map(error_text));
-    if !bare {
+        .hidden(move || stacked() || unlabelled)
+        .children((!unlabelled).then(|| label_text(&label)));
+    if !unlabelled {
         lead = lead.grow();
     }
+    let has_notes = help.is_some() || error.is_some();
+    let grouped_below = has_notes.then(|| {
+        let err = error.clone();
+        let has_help = help.is_some();
+        Column::new()
+            .gap(Space::Xxs)
+            .margin(edge(zero, Space::Xxs.into(), zero, zero))
+            // Shown in grouped rows with something to show, so an empty
+            // error leaves no gap.
+            .hidden(move || {
+                !grouped.get() || (!has_help && err.as_ref().is_none_or(|e| e().is_empty()))
+            })
+            .children(help.map(help_text))
+            .children(error.as_ref().map(error_text))
+    });
     let above = Column::new()
         .margin(edge(zero, zero, zero, Space::Related.into()))
         .hidden(move || unlabelled || grouped.get() || columns.get())
@@ -1001,7 +1015,7 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: bool) -> R
     };
     let filler = Column::new()
         .grow()
-        .hidden(move || (grouped.get() && !bare) || stretchy);
+        .hidden(move || (grouped.get() && !unlabelled) || stretchy);
     let line = Row::new()
         .align(Align::Center)
         .child(lead)
@@ -1023,6 +1037,7 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: bool) -> R
         ))
         .child(above)
         .child(line)
+        .children(grouped_below)
         .child(inset_spacer(
             edge(zero, zero, zero, Space::RowInsetVertical.into()),
             grouped,

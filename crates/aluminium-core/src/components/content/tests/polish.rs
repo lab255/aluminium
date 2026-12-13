@@ -50,7 +50,8 @@ fn all_tagged(ui: &HeadlessUi) -> Vec<WidgetId> {
 /// theme's scale.
 ///
 /// - Consecutive tagged native siblings, one below the other and
-///   overlapping horizontally: the vertical gap between them.
+///   overlapping horizontally: the vertical gap between them, unless a
+///   divider lies between them (the gap is two rows' insets).
 /// - Consecutive tagged native siblings side by side: the horizontal gap,
 ///   unless the second is pinned at its tagged container's trailing inset
 ///   (a grouped row's control), where the gap is the line's slack.
@@ -107,9 +108,23 @@ pub(super) fn spacing_on_scale(ui: &HeadlessUi, theme: &Theme) -> Result<(), Str
                 on_scale((outer.x + outer.width) - (f.x + f.width), &scale)
             })
         };
+        // A divider between two rows: from a widget on one row to one on
+        // the next is the rows' insets either side of it, not a gap of
+        // its own.
+        let divided = |a: crate::protocol::Rect, b: crate::protocol::Rect| {
+            ui.widgets.iter().any(|(id, w)| {
+                let d = ui.absolute_frame(*id);
+                w.kind == crate::protocol::WidgetKind::Divider
+                    && !ui.is_hidden(*id)
+                    && d.y >= a.y + a.height - EPSILON
+                    && d.y + d.height <= b.y + EPSILON
+                    && d.x < a.x + a.width
+                    && a.x < d.x + d.width
+            })
+        };
         for pair in &pairs {
             let (a, b) = (ui.absolute_frame(pair[0]), ui.absolute_frame(pair[1]));
-            let below = b.y >= a.y + a.height - EPSILON;
+            let below = b.y >= a.y + a.height - EPSILON && !divided(a, b);
             let overlap_x = b.x < a.x + a.width && a.x < b.x + b.width;
             let beside = b.x >= a.x + a.width - EPSILON;
             let overlap_y = b.y < a.y + a.height && a.y < b.y + b.height;
