@@ -5,7 +5,7 @@ use crate::components::content::{paint_component, slot_tagged};
 use crate::components::layout::ControlSizeScope;
 use crate::protocol::ControlSize;
 use crate::style::Align;
-use crate::theme::{ColorToken, Insets, Space, TextRole};
+use crate::theme::{use_theme, ColorToken, Insets, Platform, Space, TextRole};
 use crate::view::{Row, Spacer, Surface, Text, View};
 
 /// The props of a [`StatusBar`].
@@ -17,6 +17,11 @@ pub struct StatusBarProps {}
 /// (`DESIGN_SYSTEM.md` §5.2): composed on every platform, on the toolbar
 /// style, with small controls and footnote text in the secondary colour.
 /// Put it last in the window's content.
+///
+/// GNOME's apps have no status bar, so under the GNOME idiom it is hidden
+/// (it takes no space and is not in the accessibility tree): show what it
+/// says elsewhere there, such as a count in the list's header, where
+/// [`StatusBar::shown`] is false.
 ///
 /// ```
 /// use aluminium_core::prelude::*;
@@ -35,6 +40,12 @@ pub struct StatusBar {
 impl StatusBar {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Whether the idiom in scope shows a status bar: everywhere but
+    /// GNOME. Tracked, so a view that reads it follows an idiom change.
+    pub fn shown() -> bool {
+        use_theme().with(|t| shown_on(t.idiom.platform))
     }
 
     /// Append a leading item.
@@ -60,6 +71,12 @@ impl StatusBar {
     }
 }
 
+/// Whether `platform`'s idiom has status bars: GNOME's has none (the HIG
+/// puts counts and status in the content, a list's header or a banner).
+fn shown_on(platform: Platform) -> bool {
+    platform != Platform::Linux
+}
+
 fn status_text(text: String) -> Text {
     Text::new(text)
         .text_style(TextRole::Footnote)
@@ -68,6 +85,7 @@ fn status_text(text: String) -> Text {
 
 impl From<StatusBar> for View {
     fn from(bar: StatusBar) -> View {
+        let theme = use_theme();
         let mut row = Row::new().gap(Space::Control).align(Align::Center);
         for item in bar.leading {
             row = row.child(item);
@@ -79,6 +97,7 @@ impl From<StatusBar> for View {
         let surface = paint_component(
             Surface::new()
                 .padding(Insets::from((Space::RowInsetHorizontal, Space::Xs)))
+                .hidden(move || theme.with(|t| !shown_on(t.idiom.platform)))
                 .child(row),
             |c| c.toolbar,
         );
