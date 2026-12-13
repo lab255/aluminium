@@ -761,6 +761,41 @@ unsupported family. Layout and rendering therefore stay in step. The prop
 is still sent, so the backend can report it. Backends that ignore families
 altogether keep the default.
 
+## Platform metrics: baselines, placement and alignment
+
+`PlatformMetrics::control_metrics(kind, size)` reports, besides a control's
+chrome and sizes, three values that let layout align what the user sees
+rather than frames (`Align::Baseline`, `HStack`, form label columns). Each
+must describe the native control exactly as the backend draws it; a native
+test should measure them on a real control (`WidgetSnapshot::first_baseline`
+and `alignment_rect` read them back).
+
+* **`text_inset`**: from the top of the frame to the top of the first
+  line's text box, at the control's natural height (the height layout
+  gives it when nothing constrains it). The core adds the font's ascent
+  (`TextMeasurer::font_metrics`) to get the first baseline, so the inset
+  must hold at any font size. `None` for kinds without text.
+* **`content_placement`**: how the content moves when the frame is taller
+  (or shorter) than its natural height. `Top`: it stays at the top
+  (labels, radio groups). `Center`: it is centred, so it moves by half
+  the extra height (AppKit push buttons and checkboxes). `CenterPast(p)`:
+  it stays at the top until the frame has `p` points to spare, then is
+  centred in the rest (AppKit's text field cell, `CenterPast(8.0)`, which
+  centres only past its 4pt top and bottom inset).
+  `Bottom`: it moves by the whole extra height. The core computes the
+  baseline in any frame from these (`ControlMetrics::first_baseline_in`),
+  so a backend must not move content in a way its placement does not
+  describe; a control whose native placement is something else reports
+  the nearest variant and a note in its backend's metrics.
+* **`alignment_insets`**: how far the visible edge (bezel, glyph, focus
+  ring excluded) lies inside the frame on each side, as AppKit's
+  alignment-rect insets. Zero means the frame is the visible edge.
+
+`DefaultMetrics` carries AppKit's values, which GTK and Win32 inherit until
+they report their own (WS-5 and WS-6 Phase D). Metrics are not protocol: a
+change in them never needs a wire change, only `UiCore::set_metrics` (the
+core then re-lays out every window).
+
 ## Threading
 
 Everything — `init`, `handle_event`, mutation application, measurement — on
