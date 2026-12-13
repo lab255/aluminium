@@ -9,12 +9,13 @@
 # will likely look very different (and much more reasonable).
 # See Cargo.toml.orig for the original contents.
 
-# Vendored by Aluminium with a cache patch: see README.md.
+# Vendored by Aluminium with a cache patch, renamed aluminium-taffy (the
+# library is still `taffy`): see README.md.
 [package]
 edition = "2021"
 rust-version = "1.71"
-name = "taffy"
-version = "0.12.2"
+name = "aluminium-taffy"
+version = "0.12.2-alu.1"
 authors = [
     "Alice Cecile <alice.i.cecile@gmail.com>",
     "Johnathan Kelley <jkelleyrtp@gmail.com>",
@@ -23,16 +24,18 @@ authors = [
 build = false
 include = [
     "src/**/*",
-    "examples/**/*",
     "Cargo.toml",
     "README.md",
+    "README.upstream.md",
+    "LICENSE.md",
+    "rustfmt.toml",
 ]
 autolib = false
 autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "A flexible UI layout library "
+description = "taffy 0.12.2 (a flexible UI layout library) with a measure-cache fix for nested stretch layouts, vendored by Aluminium"
 readme = "README.md"
 keywords = [
     "cross-platform",

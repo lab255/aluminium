@@ -1,7 +1,7 @@
 //! Container builders: stacks, surfaces, spacers and scroll viewports.
 
 use super::{Element, ElementBuilder, ElementKind, View, ViewNode};
-use crate::protocol::{Material, Prop, SurfaceRole};
+use crate::protocol::{CornerRadii, Material, Prop, SurfaceRole};
 use crate::style::{Align, Dim, Justify, Style};
 use crate::theme::{self, Color, ColorToken, Length};
 use std::rc::Rc;
@@ -91,7 +91,8 @@ impl Surface {
     /// theme in scope and re-resolved when it changes. The last
     /// `corner_radius` or `corner_radii` call wins.
     pub fn corner_radius(mut self, v: impl Into<Length>) -> Self {
-        self.el.props.retain(|p| !matches!(p, Prop::CornerRadii(_)));
+        self.el
+            .clear_prop(Prop::CornerRadii(CornerRadii::default()));
         push_length_prop(&mut self.el, v.into(), Prop::CornerRadius);
         self
     }

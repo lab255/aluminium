@@ -1,13 +1,24 @@
 # Vendored taffy 0.12.2 with one cache patch
 
-This is [taffy](https://github.com/DioxusLabs/taffy) 0.12.2 (MIT, upstream
-licence in `Cargo.toml`, upstream readme in `README.upstream.md`), unchanged
-except for `src/tree/cache.rs`. Examples and the lockfile are removed; the
-`[[example]]` targets are dropped from `Cargo.toml`. The workspace uses it
-through `[patch.crates-io]` in the root `Cargo.toml` (WS-9 Phase D, approved
-by the wave-4 coordinator). Remove this directory and the patch entry when
-the workspace moves to a taffy release with the fix (0.16 rewrote the cache
-and does not need it; the upgrade is its own backlog item).
+This is [taffy](https://github.com/DioxusLabs/taffy) 0.12.2 (MIT; upstream
+licence and Visly attribution in `LICENSE.md`, upstream readme in
+`README.upstream.md`, upstream `rustfmt.toml`), unchanged except for
+`src/tree/cache.rs`. Examples
+and the lockfile are removed; the `[[example]]` targets are dropped from
+`Cargo.toml`.
+
+It is packaged as **`aluminium-taffy` 0.12.2-alu.1** (the library is still
+named `taffy`), and aluminium-core depends on it by path and exact version
+through the workspace's `taffy` dependency (WS-9 Phase D, approved by the
+wave-4 coordinator). A `[patch.crates-io]` in the workspace root would only
+reach builds rooted in this repository: an app depending on aluminium-core
+resolved registry taffy and lost the fix. `aluminium-core/tests/
+downstream_taffy.rs` checks what an app outside the workspace resolves. The
+directory is excluded from the workspace, so its lints and tests stay
+upstream's; `cargo fmt --all` still formats path dependencies, which is
+why upstream's `rustfmt.toml` is kept (with it the code is unchanged). Remove it when aluminium-core moves to a taffy release with the
+fix (0.16 rewrote the cache and does not need it; the upgrade is its own
+backlog item).
 
 ## The problem
 

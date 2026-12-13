@@ -193,6 +193,10 @@ pub(crate) struct GridCell {
     pub row_span: u16,
     /// Horizontal alignment in the cell; `None` stretches across it.
     pub justify: Option<Align>,
+    /// The cell lies behind the cells after it (a section's background,
+    /// see `GridItem::behind`): a stacked grid keeps it behind them rather
+    /// than giving it a row.
+    pub behind: bool,
 }
 
 /// The spacing fields of a [`Style`] that were set with theme tokens.

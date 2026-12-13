@@ -61,10 +61,10 @@ dependencies = [
 name = "aluminium-core"
 version = "0.1.0"
 dependencies = [
+ "aluminium-taffy",
  "postcard",
  "serde",
  "slotmap",
- "taffy",
  "thiserror 2.0.19",
  "toml 1.1.3+spec-1.1.0",
 ]
@@ -128,6 +128,16 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "serde_json",
+]
+
+[[package]]
+name = "aluminium-taffy"
+version = "0.12.2-alu.1"
+dependencies = [
+ "arrayvec",
+ "grid",
+ "serde",
+ "slotmap",
 ]
 
 [[package]]
@@ -2347,16 +2357,6 @@ dependencies = [
  "pkg-config",
  "toml 1.1.3+spec-1.1.0",
  "version-compare",
-]
-
-[[package]]
-name = "taffy"
-version = "0.12.2"
-dependencies = [
- "arrayvec",
- "grid",
- "serde",
- "slotmap",
 ]
 
 [[package]]

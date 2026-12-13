@@ -626,15 +626,28 @@ bar takes width from the viewport. The backend reports it with
 `PlatformMetrics::scroll_metrics()` (`ScrollMetrics { gutter, overlay }`;
 the default is an overlay, no gutter). When a scroll view's content is
 taller than its viewport, the core lays the content out `gutter` narrower,
-so nothing ends under the bar; content that fits keeps the full width. A
-backend that reserves its bar's width permanently reports it as the
+so nothing ends under the bar; content that fits keeps the full width.
+Whether it overflows is always decided from a layout at the full width, so
+a window that opened small and grew lays out like one that opened at the
+larger size. That costs one extra layout round when an overflowing scroll
+view's content changes (the second round finds every measurement cached).
+A backend that reserves its bar's width permanently reports it as the
 measurer's `scrollbar_inset()` instead, which applies whether or not the
 content overflows.
 
-Layout cost does not grow with nesting: a label in a dozen nested stacks is
-measured as often as in one, and changing one row of a long list measures
-that row only (`layout_cost_tests.rs`). The workspace patches taffy 0.12's
-measure cache for this (`vendor/taffy/README.md`).
+Layout cost does not grow with nesting or with list length
+(`layout_cost_tests.rs`):
+
+- A label in a dozen nested stacks is measured as often as in one.
+  aluminium-core depends on taffy 0.12 with a measure-cache fix, packaged as
+  `aluminium-taffy` (`vendor/taffy/README.md`), so apps built on the core get
+  it too.
+- Changing one row of a long list measures that row only.
+- The semantic passes (alignment rects, baselines, gutters, grid collapse)
+  visit only the path to what changed.
+- One layout is enough per update unless a baseline really moves: margins
+  that need no layout, and the baselines of rebuilt rows, are placed before
+  it.
 
 ## Responsive layout
 
