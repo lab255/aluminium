@@ -566,44 +566,91 @@ pub(crate) fn toolbar_search(handle: &HostHandle, item: ToolbarItemId, text: Str
 
 /// The toolbar composed from ordinary widgets, for a backend without
 /// `Capabilities::toolbars`: a row of buttons and search fields at the top
-/// of the window, rebuilt when the builder's signals change.
+/// of the window, rebuilt when the builder's signals change. Items keep
+/// their placement (navigation at the leading edge, principal items in
+/// the centre, the rest at the trailing edge with search last) and their
+/// enabled and checked state (a checked item is drawn prominent and
+/// marked selected).
 pub(crate) fn fallback_toolbar(builder: Rc<dyn Fn() -> Toolbar>) -> View {
     Dyn::new(move || {
         let toolbar = builder();
-        let mut row = Row::new().gap(8.0).padding(8.0);
+        let (mut leading, mut centre, mut trailing, mut search) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for item in toolbar.items {
-            let enabled = item.enabled;
-            row = row.child(match item.kind {
-                ToolbarItemKind::Button => {
-                    let mut button = Button::new(item.title).enabled(enabled);
-                    if let Some(f) = item.on_action {
-                        button = button.on_click(move || f());
-                    }
-                    if !item.tooltip.is_empty() {
-                        button = button.tooltip(item.tooltip);
-                    }
-                    View::from(button)
-                }
-                ToolbarItemKind::Search {
-                    placeholder,
-                    on_change,
-                } => {
-                    let mut input = TextInput::new()
-                        .placeholder(placeholder)
-                        .enabled(enabled)
-                        .width(180.0);
-                    if let Some(f) = on_change {
-                        input = input.on_input(move |text| f(text));
-                    }
-                    View::from(input)
-                }
-                ToolbarItemKind::FlexibleSpace => View::from(Spacer::new()),
-                ToolbarItemKind::Separator => View::from(Divider::new()),
-            });
+            let placement = item.placement;
+            let view = fallback_item(item);
+            match placement {
+                ToolbarPlacement::Navigation => leading.push(view),
+                ToolbarPlacement::Principal => centre.push(view),
+                ToolbarPlacement::Search => search.push(view),
+                _ => trailing.push(view),
+            }
+        }
+        let mut row = Row::new().gap(8.0).padding(8.0);
+        for view in leading {
+            row = row.child(view);
+        }
+        row = row.child(Spacer::new());
+        for view in centre {
+            row = row.child(view);
+        }
+        row = row.child(Spacer::new());
+        for view in trailing.into_iter().chain(search) {
+            row = row.child(view);
         }
         row.into()
     })
     .into()
+}
+
+/// One composed toolbar item.
+fn fallback_item(item: ToolbarItem) -> View {
+    let enabled = item.enabled;
+    match item.kind {
+        ToolbarItemKind::Button => {
+            let (title, tooltip, on_action) = (item.title, item.tooltip, item.on_action);
+            let enabled: Rc<dyn Fn() -> bool> = match enabled {
+                Reactive::Static(value) => Rc::new(move || value),
+                Reactive::Dynamic(f) => f,
+            };
+            let make = move |checked: bool| {
+                let enabled = enabled.clone();
+                let mut button = Button::new(title.clone()).enabled(move || enabled());
+                if checked {
+                    button = button.button_style(crate::protocol::ButtonStyle::Prominent);
+                }
+                if let Some(f) = on_action.clone() {
+                    button = button.on_click(move || f());
+                }
+                if !tooltip.is_empty() {
+                    button = button.tooltip(tooltip.clone());
+                }
+                button.a11y_selected(checked)
+            };
+            match item.checked {
+                None => View::from(make(false)),
+                Some(Reactive::Static(checked)) => View::from(make(checked)),
+                Some(Reactive::Dynamic(checked)) => {
+                    Dyn::new(move || View::from(make(checked()))).into()
+                }
+            }
+        }
+        ToolbarItemKind::Search {
+            placeholder,
+            on_change,
+        } => {
+            let mut input = TextInput::new()
+                .placeholder(placeholder)
+                .enabled(enabled)
+                .width(180.0);
+            if let Some(f) = on_change {
+                input = input.on_input(move |text| f(text));
+            }
+            View::from(input)
+        }
+        ToolbarItemKind::FlexibleSpace => View::from(Spacer::new()),
+        ToolbarItemKind::Separator => View::from(Divider::new()),
+    }
 }
 
 // ---------------------------------------------------------------------------

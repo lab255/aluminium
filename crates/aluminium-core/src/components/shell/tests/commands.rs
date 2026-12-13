@@ -387,3 +387,82 @@ fn a_command_disabled_while_its_confirmation_is_open_does_not_run() {
     ui.complete_alert(id, Some(erase));
     assert_eq!(ran.get(), 0, "disabled before the user confirmed");
 }
+
+#[test]
+fn a_composed_toolbar_keeps_command_state_and_placement() {
+    use crate::protocol::ButtonStyle;
+    let shown = signal(false);
+    let app = App::new()
+        .commands(move || {
+            Commands::new()
+                .command(
+                    CommandGroup::View,
+                    Command::new("view.inspector", "Inspector")
+                        .checked(shown)
+                        .on_invoke(move || shown.update(|v| *v = !*v)),
+                )
+                .command(
+                    CommandGroup::File,
+                    Command::new("file.back", "Back").on_invoke(|| {}),
+                )
+                .command(
+                    CommandGroup::View,
+                    Command::new("view.mode", "Mode").on_invoke(|| {}),
+                )
+        })
+        .window(
+            Window::new("Doc", || Column::new().into())
+                .toolbar(|| {
+                    Toolbar::new()
+                        .item(ToolbarItem::command("view.inspector"))
+                        .item(ToolbarItem::search("Search"))
+                        .item(
+                            ToolbarItem::command("view.mode")
+                                .placement(ToolbarPlacement::Principal),
+                        )
+                        .item(
+                            ToolbarItem::command("file.back")
+                                .placement(ToolbarPlacement::Navigation),
+                        )
+                        .into()
+                })
+                .size(900.0, 400.0),
+        );
+    let mut ui = mount(app, Platform::MacOS, Caps::NoToolbars);
+    let button = |ui: &crate::headless::HeadlessUi, title: &str| {
+        ui.widgets
+            .iter()
+            .find(|(id, w)| {
+                w.text == title
+                    && w.kind == crate::protocol::WidgetKind::Button
+                    && !ui.is_hidden(**id)
+            })
+            .map(|(id, _)| *id)
+            .unwrap_or_else(|| panic!("no {title}"))
+    };
+    let inspector = button(&ui, "Inspector");
+    assert_ne!(ui.widgets[&inspector].button_style, ButtonStyle::Prominent);
+    assert!(!ui.widgets[&inspector].chrome.a11y_selected);
+    shown.set(true);
+    ui.flush();
+    let inspector = button(&ui, "Inspector");
+    assert_eq!(
+        ui.widgets[&inspector].button_style,
+        ButtonStyle::Prominent,
+        "checked"
+    );
+    assert!(ui.widgets[&inspector].chrome.a11y_selected);
+
+    let x = |ui: &crate::headless::HeadlessUi, title: &str| ui.absolute_frame(button(ui, title)).x;
+    let search = ui.only(crate::protocol::WidgetKind::TextInput);
+    let search_x = ui.absolute_frame(search).x;
+    assert!(x(&ui, "Back") < x(&ui, "Mode"), "navigation leads");
+    assert!(
+        x(&ui, "Mode") < x(&ui, "Inspector"),
+        "principal in the centre"
+    );
+    assert!(x(&ui, "Inspector") < search_x, "search last");
+    let mode = ui.absolute_frame(button(&ui, "Mode"));
+    let centre = mode.x + mode.width / 2.0;
+    assert!((centre - 450.0).abs() < 150.0, "near the centre: {centre}");
+}
