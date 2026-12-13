@@ -448,7 +448,8 @@ export type Prop =
   | { FollowTail: boolean }
   | { AccessibilitySelected: boolean }
   | { AccessibilityRequired: boolean }
-  | { Backdrop: boolean };
+  | { Backdrop: boolean }
+  | { Modal: boolean };
 
 export interface Rgba {
   r: number;

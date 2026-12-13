@@ -1712,3 +1712,123 @@ fn radio_button_is_an_interactive_role_a_surface_can_carry() {
         ui.a11y_tree()
     );
 }
+
+// ---- WS-1D2: modal overlays (for WS-10B dialogs) --------------------------
+
+/// A window with its own default and cancel buttons and a Shortcut, and a
+/// button that opens a modal dialog with its own default and cancel.
+fn window_with_dialog(
+    caps: Option<aluminium_core::Capabilities>,
+) -> (HeadlessUi, Rc<RefCell<Vec<&'static str>>>) {
+    use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
+    let hits = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+    let h = hits.clone();
+    let view = move || {
+        let h = h.clone();
+        let (h1, h2, h3) = (h.clone(), h.clone(), h.clone());
+        Column::new()
+            .child(
+                Button::new("Window OK")
+                    .role(ButtonRole::Default)
+                    .on_click(move || h1.borrow_mut().push("window ok")),
+            )
+            .child(
+                Button::new("Window Cancel")
+                    .role(ButtonRole::Cancel)
+                    .on_click(move || h2.borrow_mut().push("window cancel")),
+            )
+            .child(
+                Button::new("Find")
+                    .shortcut(aluminium_core::Shortcut::primary('f'))
+                    .on_click(move || h3.borrow_mut().push("find")),
+            )
+            .child(Button::new("Open dialog").on_click(move || {
+                let h = h.clone();
+                let handle: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+                let slot = handle.clone();
+                *handle.borrow_mut() =
+                    Some(show_modal_overlay(OverlayPlacement::Center, move || {
+                        let (h1, h2) = (h.clone(), h.clone());
+                        let (s1, s2) = (slot.clone(), slot.clone());
+                        Column::new()
+                            .child(
+                                Button::new("Dialog OK")
+                                    .role(ButtonRole::Default)
+                                    .control_style(ControlStyle::Themed)
+                                    .on_click(move || {
+                                        h1.borrow_mut().push("dialog ok");
+                                        if let Some(d) = s1.borrow().as_ref() {
+                                            d.close();
+                                        }
+                                    }),
+                            )
+                            .child(
+                                Button::new("Dialog Cancel")
+                                    .role(ButtonRole::Cancel)
+                                    .on_click(move || {
+                                        h2.borrow_mut().push("dialog cancel");
+                                        if let Some(d) = s2.borrow().as_ref() {
+                                            d.close();
+                                        }
+                                    }),
+                            )
+                            .into()
+                    }));
+            }))
+            .into()
+    };
+    let app = App::new().window(Window::new("Main", view).size(400.0, 300.0));
+    let ui = match caps {
+        Some(caps) => HeadlessUi::with_capabilities(app, caps),
+        None => HeadlessUi::new(app),
+    };
+    (ui, hits)
+}
+
+#[test]
+fn a_modal_dialogs_default_and_cancel_beat_the_windows_and_its_shortcuts_go_quiet() {
+    let (mut ui, hits) = window_with_dialog(None);
+    ui.click("Open dialog");
+    let window = *ui.windows.keys().next().unwrap();
+    let modal: Vec<_> = ui
+        .widgets
+        .iter()
+        .filter(|(_, w)| w.chrome.modal)
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(modal.len(), 1, "one modal surface");
+    // Inside the dialog: Return presses its default and closes it.
+    press(&mut ui, Key::Enter);
+    // Closed: the window's own default is back.
+    press(&mut ui, Key::Enter);
+    ui.click("Open dialog");
+    // The window's key equivalent is inert under the dialog.
+    assert_eq!(
+        ui.press_key(window, Key::Character('f'), Modifiers::PRIMARY),
+        None
+    );
+    press(&mut ui, Key::Escape);
+    press(&mut ui, Key::Escape);
+    assert_eq!(
+        *hits.borrow(),
+        ["dialog ok", "window ok", "dialog cancel", "window cancel"]
+    );
+}
+
+#[test]
+fn without_modal_surfaces_a_dialog_leaves_return_to_the_window() {
+    let mut caps = aluminium_core::headless::headless_capabilities();
+    caps.modal_surfaces = false;
+    let (mut ui, hits) = window_with_dialog(Some(caps));
+    ui.click("Open dialog");
+    assert!(ui.widgets.values().all(|w| !w.chrome.modal), "not sent");
+    press(&mut ui, Key::Enter);
+    // Return: the dialog's themed default is a role surface, so it still
+    // comes first (topmost) and closes the dialog. Reopened, Escape
+    // reaches the window's native Cancel, first in document order, as
+    // without modality.
+    ui.click("Open dialog");
+    press(&mut ui, Key::Escape);
+    assert_eq!(*hits.borrow(), ["dialog ok", "window cancel"]);
+    assert_eq!(ui.alerts.len(), 0);
+}

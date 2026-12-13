@@ -248,6 +248,7 @@ fn index_prop(value: &Prop) -> u8 {
         Prop::AccessibilitySelected(..) => 60,
         Prop::AccessibilityRequired(..) => 61,
         Prop::Backdrop(..) => 62,
+        Prop::Modal(..) => 63,
     }
 }
 
@@ -1191,8 +1192,9 @@ fn every_variant_encodes_as_its_declaration_index() {
         Prop::AccessibilitySelected(false),
         Prop::AccessibilityRequired(false),
         Prop::Backdrop(false),
+        Prop::Modal(false),
     ];
-    assert_eq!(samples.len(), 63, "one sample per variant of Prop");
+    assert_eq!(samples.len(), 64, "one sample per variant of Prop");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_prop(value) as usize,

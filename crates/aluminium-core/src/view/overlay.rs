@@ -319,6 +319,55 @@ pub fn show_overlay(
     }
 }
 
+/// Show `content` as a modal overlay on the current window: a dialog
+/// drawn by the app. A transparent scrim under it takes the clicks meant
+/// for the content beneath, and `content` sits in a modal surface
+/// (`Prop::Modal`), so while it is shown Return, Escape and key
+/// equivalents reach only the buttons inside it: the dialog's default
+/// button beats the window's. Call it while building a window or handling
+/// one of its events; close it with [`OverlayHandle::close`].
+///
+/// Needs [`Capabilities::modal_surfaces`](crate::Capabilities::modal_surfaces)
+/// for the keyboard part; without it the core warns once and the overlay is
+/// shown without it (the window's default and cancel buttons keep Return
+/// and Escape). Focus is not trapped: give the dialog's first control
+/// `.autofocus()`.
+pub fn show_modal_overlay(
+    placement: OverlayPlacement,
+    content: impl Fn() -> View + 'static,
+) -> OverlayHandle {
+    let window = current_window().expect(
+        "show_modal_overlay() must be called while building a window or handling its events",
+    );
+    let size = window_size_signal(window);
+    let modal = super::chrome::supports(
+        |c| c.modal_surfaces,
+        "modal_surfaces",
+        "keyboard modality for a modal overlay",
+    );
+    let body: Rc<dyn Fn() -> View> = Rc::new(move || {
+        let mut scrim = Surface::new()
+            .on_click(|| {})
+            .focusable(false)
+            .a11y_hidden(true);
+        scrim.el_mut().style = fill();
+        let mut dialog = Surface::new().child(content());
+        if modal {
+            dialog.el_mut().push_static_prop(Prop::Modal(true));
+        }
+        Column::new()
+            .grow()
+            .child(scrim)
+            .child(place(dialog.into(), &placement, window, size))
+            .into()
+    });
+    let mount = mount_overlay(fill(), body).expect("the window has an overlay layer");
+    OverlayHandle {
+        mount,
+        on_close: None,
+    }
+}
+
 /// A popover: content in a platform-styled surface next to an anchor
 /// widget, dismissed by a click outside it, by Escape (from anywhere in
 /// it, including a focused text field), or by [`OverlayHandle::close`].

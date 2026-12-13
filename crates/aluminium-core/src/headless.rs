@@ -448,6 +448,7 @@ pub fn headless_capabilities() -> Capabilities {
         quit_requests: true,
         surface_button_roles: true,
         announcements: true,
+        modal_surfaces: true,
         ..Capabilities::default()
     }
 }
@@ -1503,6 +1504,18 @@ impl HeadlessUi {
         false
     }
 
+    /// Whether `id` lies in `ancestor`'s content, at any depth.
+    fn is_inside(&self, id: WidgetId, ancestor: WidgetId) -> bool {
+        let mut current = self.widgets.get(&id).and_then(|w| w.parent.container());
+        while let Some(c) = current {
+            if c == ancestor {
+                return true;
+            }
+            current = self.widgets.get(&c).and_then(|w| w.parent.container());
+        }
+        false
+    }
+
     /// The native children of `parent`, in native sibling order.
     pub fn native_children(&self, parent: NativeParent) -> Vec<WidgetId> {
         self.children.get(&parent).cloned().unwrap_or_default()
@@ -1656,6 +1669,9 @@ impl HeadlessUi {
     ///    plain Escape the cancel button, if visible and enabled: first a
     ///    clickable surface with that role (`surface_button_roles`), the
     ///    topmost first, then a native button, in document order.
+    ///
+    /// While a modal surface (`Prop::Modal`) is shown in `window`, steps 3
+    /// and 4 consider only the widgets inside the topmost one.
     pub fn press_key(
         &mut self,
         window: WindowId,
@@ -1752,7 +1768,17 @@ impl HeadlessUi {
         if !self.windows.get(&window).is_some_and(|w| w.open) {
             return None;
         }
-        let in_order = self.widgets_in_order(window);
+        let mut in_order = self.widgets_in_order(window);
+        // While a modal surface is shown, key equivalents and roles stay
+        // inside the topmost one (last in document order).
+        let modal = in_order
+            .iter()
+            .rev()
+            .copied()
+            .find(|id| self.widgets[id].chrome.modal && !self.is_hidden(*id));
+        if let Some(modal) = modal {
+            in_order.retain(|id| self.is_inside(*id, modal));
+        }
         // Role surfaces (a popover's scrim, a themed default or cancel
         // button): visible, enabled and clickable ones only, the topmost
         // (last in document order) first.

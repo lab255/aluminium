@@ -161,7 +161,8 @@ export const schema = {
     "FollowTail",
     "AccessibilitySelected",
     "AccessibilityRequired",
-    "Backdrop"
+    "Backdrop",
+    "Modal"
   ],
   "protocolVersion": 3,
   "registry": {
@@ -1719,6 +1720,11 @@ export const schema = {
         },
         "62": {
           "Backdrop": {
+            "NEWTYPE": "BOOL"
+          }
+        },
+        "63": {
+          "Modal": {
             "NEWTYPE": "BOOL"
           }
         },

@@ -576,6 +576,17 @@ consumes it ends dispatch. "Plain" means no modifiers.
    sends no role on a surface, and Return and Escape reach native buttons
    only.
 
+   **Modal surfaces.** With `modal_surfaces`, while a window shows a
+   visible `Surface` with `Modal(true)` (an in-window dialog on the overlay
+   layer, from `show_modal_overlay`), steps 3 and 4 consider only the
+   widgets inside the topmost such surface (the last in document order):
+   the dialog's default and cancel buttons take Return and Escape, and
+   the window's buttons, role surfaces and key equivalents beneath it are
+   inert until it closes. Menu shortcuts (step 3) still work. Focus is
+   not trapped by the protocol (the app autofocuses the dialog's first
+   control). Without the capability the core sends no `Modal`, and dispatch
+   runs over the whole window.
+
 **Who owns Return.** Each press of Return has exactly one owner. The
 focused widget gets the first claim. If it handles Return, it consumes the
 key and the window's default button does not fire. Otherwise the default
@@ -1781,6 +1792,7 @@ nothing; the headless reference records each message in
 | `clipboard_write`, `open_url` | `SetClipboardText`, `OpenUrl`. |
 | `surface_button_roles` | `ButtonRole` on a clickable Surface (keyboard dispatch step 4). |
 | `announcements` | Reads `Mutation::Announce` out ([Announcements](#announcements)). |
+| `modal_surfaces` | `Prop::Modal`: key equivalents and button roles stay inside the topmost modal surface (keyboard dispatch). |
 
 The headless reference claims all of these except `surface_roles` and
 `icons`. The wire format is `PROTOCOL_VERSION` 2 from this phase on:

@@ -945,6 +945,9 @@ pub struct Capabilities {
     /// technology (AppKit `NSAccessibilityAnnouncementRequestedNotification`,
     /// UIA `RaiseNotificationEvent`, GTK `gtk_accessible_announce`).
     pub announcements: bool,
+    /// Honours `Prop::Modal`: key equivalents and button roles stay inside
+    /// the topmost visible modal surface of the window.
+    pub modal_surfaces: bool,
 }
 
 /// A settable property of a native widget.
@@ -1168,6 +1171,13 @@ pub enum Prop {
     /// sibling is topmost for Tab and UI Automation order) keeps it at the
     /// bottom of its siblings' z-order. Only `Surface` takes it.
     Backdrop(bool),
+    /// A `Surface` that is modal in its window (an in-window dialog on the
+    /// overlay layer): while the topmost visible modal surface is shown,
+    /// key equivalents and button roles consider only the widgets inside
+    /// it, so the dialog's default button beats the content's (see
+    /// "Keyboard dispatch"). Needs `Capabilities::modal_surfaces`. Only
+    /// `Surface` takes it.
+    Modal(bool),
 }
 
 /// Where a native widget is attached and what its frames are relative to.

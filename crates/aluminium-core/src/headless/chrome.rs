@@ -42,6 +42,8 @@ pub struct WidgetChrome {
     pub a11y_required: bool,
     /// A surface behind its overlapping later siblings (`Prop::Backdrop`).
     pub backdrop: bool,
+    /// A modal surface (`Prop::Modal`).
+    pub modal: bool,
 }
 
 /// Phase D state of the fake app.
@@ -142,6 +144,10 @@ pub(super) fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         Prop::Backdrop(backdrop) => {
             expect_kind(w, "Backdrop", &[WidgetKind::Surface]);
             w.chrome.backdrop = backdrop;
+        }
+        Prop::Modal(modal) => {
+            expect_kind(w, "Modal", &[WidgetKind::Surface]);
+            w.chrome.modal = modal;
         }
         Prop::FollowTail(follow) => {
             expect_kind(w, "FollowTail", &[WidgetKind::LogView]);

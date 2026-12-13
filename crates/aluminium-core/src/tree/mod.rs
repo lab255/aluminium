@@ -72,8 +72,8 @@ pub(crate) use store::{TextOutcome, Tree};
 ///
 /// Version 3 (WS-1 Phase D2): `SystemColor` gained `TextOnAccent` and
 /// `SelectedContentText`; `AccessibilityRole` gained `RadioButton` and
-/// `Status`; `Mutation::Announce` and `Capabilities::announcements` are
-/// new.
+/// `Status`; `Mutation::Announce`, `Prop::Modal` and the capabilities
+/// `announcements` and `modal_surfaces` are new.
 pub const PROTOCOL_VERSION: u32 = 3;
 
 /// A node, named by the client. Ids are allocated by the client and never
