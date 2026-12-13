@@ -2632,3 +2632,74 @@ fn an_editor_in_transparent_resting_chrome_has_no_frame() {
         "the bare field draws no frame: {lefts:?}"
     );
 }
+
+/// Windows hands a disabled child window's presses to its parent: a press
+/// on a disabled themed control inside a clickable surface clicks neither.
+#[test]
+fn a_press_on_a_disabled_surface_does_not_click_the_surface_around_it() {
+    use aluminium_core::protocol::{Mutation, Prop};
+    let _serial = serial();
+    let hits: Hits = Default::default();
+    let h = hits.clone();
+    let mut driver = start(window(move || {
+        let (outer, inner) = (h.clone(), h.clone());
+        Surface::new()
+            .padding(20.0)
+            .a11y_role(AccessibilityRole::Button)
+            .a11y_label("Card")
+            .on_click(move || outer.borrow_mut().push("card"))
+            .child(
+                Surface::new()
+                    .width(80.0)
+                    .height(30.0)
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_label("Inner")
+                    .on_click(move || inner.borrow_mut().push("inner")),
+            )
+            .into()
+    }));
+    let inner = driver
+        .widgets()
+        .into_iter()
+        .find(|&id| {
+            driver
+                .snapshot(id)
+                .is_some_and(|s| s.a11y_label.as_deref() == Some("Inner"))
+        })
+        .expect("the inner surface");
+    let click = |driver: &mut Win32TestDriver| {
+        let window = WindowId(1);
+        let scale = driver.window_scale(window);
+        let top = driver.window_hwnd(window).unwrap();
+        let r = screen_rect(driver.hwnd(inner).unwrap());
+        let mut origin = windows::Win32::Foundation::POINT::default();
+        // SAFETY: plain coordinate query on a live window.
+        unsafe {
+            let _ = windows::Win32::Graphics::Gdi::ClientToScreen(top, &mut origin);
+        }
+        let at = (
+            ((r.left + r.right) / 2 - origin.x) as f32 / scale,
+            ((r.top + r.bottom) / 2 - origin.y) as f32 / scale,
+        );
+        driver
+            .pointer_down(window, at, PointerButton::Primary, Modifiers::default())
+            .unwrap();
+        driver
+            .pointer_up(window, at, PointerButton::Primary, Modifiers::default())
+            .unwrap();
+        driver.pump(SETTLE);
+    };
+    click(&mut driver);
+    assert_eq!(*hits.borrow(), ["inner"], "an enabled inner surface");
+    hits.borrow_mut().clear();
+    super::dispatch::apply_batch(
+        &driver.session().shared,
+        vec![Mutation::SetProp {
+            id: inner,
+            prop: Prop::Enabled(false),
+        }],
+    )
+    .expect("apply");
+    click(&mut driver);
+    assert!(hits.borrow().is_empty(), "clicked: {:?}", hits.borrow());
+}
