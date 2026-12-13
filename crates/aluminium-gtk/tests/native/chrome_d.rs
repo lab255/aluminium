@@ -363,7 +363,13 @@ fn toolbar_items_are_placed_in_the_header_bar_and_report() {
         let composed = driver
             .widgets()
             .into_iter()
-            .any(|(id, _)| driver.snapshot(id).and_then(|s| s.text).as_deref() == Some("Add"));
+            // An item with an icon is composed icon-only, named by its
+            // title (WS-10B2).
+            .any(|(id, _)| {
+                driver.snapshot(id).is_some_and(|s| {
+                    s.text.as_deref() == Some("Add") || s.a11y_label.as_deref() == Some("Add")
+                })
+            });
         assert!(composed, "the core composed the toolbar");
         return;
     }
