@@ -1429,7 +1429,13 @@ impl HeadlessUi {
             if self.quit {
                 return Ok(Duration::from_millis(elapsed));
             }
-            if self.has_posted_work() {
+            // Signal writes made outside an event leave mutations pending
+            // with nothing posted, so flush before every idle check: the
+            // app is idle only once a flush has nothing left to send.
+            let batch = self.core.flush();
+            let changed = !batch.is_empty();
+            self.apply(batch);
+            if changed || self.has_posted_work() {
                 drains += 1;
                 if drains > IDLE_DRAIN_LIMIT {
                     return Err(format!(
@@ -1437,14 +1443,17 @@ impl HeadlessUi {
                          at {elapsed} ms"
                     ));
                 }
-                self.flush();
                 continue;
             }
             drains = 0;
             let Some(due) = self.next_timer_due() else {
                 return Ok(Duration::from_millis(elapsed));
             };
-            if elapsed.saturating_add(due) > max_ms {
+            let remaining = max_ms - elapsed;
+            if due > remaining {
+                // Spend what is left of the budget, so a later call with
+                // more budget carries on from here rather than restarting.
+                self.advance_timers(remaining);
                 return Err(format!(
                     "{} timer(s) still running after {max_ms} ms of headless clock time; \
                      on screen: {:?}",
@@ -1461,9 +1470,10 @@ impl HeadlessUi {
     pub fn advance_timers(&mut self, elapsed_ms: u64) {
         let mut due = Vec::new();
         for (&id, (period, elapsed)) in &mut self.timers {
-            *elapsed += elapsed_ms;
-            let count = *elapsed / *period;
-            *elapsed %= *period;
+            // In u128: a period near `u64::MAX` plus a jump must not overflow.
+            let total = u128::from(*elapsed) + u128::from(elapsed_ms);
+            let count = total / u128::from(*period);
+            *elapsed = (total % u128::from(*period)) as u64;
             due.extend(std::iter::repeat_n(id, count as usize));
         }
         due.sort_unstable();

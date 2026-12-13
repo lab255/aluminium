@@ -310,3 +310,57 @@ fn run_until_idle_drains_posted_work_and_fails_on_a_timer_that_never_stops() {
     assert!(error.contains("still running"), "{error}");
     assert_eq!(ticks.get_untracked(), 103, "the post ran, then three ticks");
 }
+
+/// A signal written on the UI thread outside any event leaves mutations
+/// pending with nothing posted. Idle means a flush has nothing to send,
+/// so `run_until_idle` applies them rather than returning with the old
+/// text on screen.
+#[test]
+fn run_until_idle_flushes_signal_writes_made_outside_an_event() {
+    let shown = signal(String::from("before"));
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("Idle", move || {
+        Text::dynamic(move || shown.get()).into()
+    })));
+    shown.set("after".into());
+    assert!(!ui.has_posted_work(), "nothing is posted");
+    assert_eq!(ui.run_until_idle(Duration::ZERO).unwrap(), Duration::ZERO);
+    assert!(ui.has_text("after"), "{:?}", ui.texts());
+}
+
+/// A budget shorter than the next timer is spent, not discarded: a later
+/// call carries on, so repeated short calls make progress.
+#[test]
+fn run_until_idle_spends_a_short_budget_so_the_next_call_continues() {
+    let ticks = signal(0u32);
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("Clock", move || {
+        let timer: Rc<RefCell<Option<aluminium_core::IntervalHandle>>> = Rc::default();
+        let slot = timer.clone();
+        *timer.borrow_mut() = Some(interval(100, move || {
+            ticks.update(|t| *t += 1);
+            if let Some(t) = slot.borrow_mut().take() {
+                t.cancel();
+            }
+        }));
+        Text::dynamic(move || format!("{}", ticks.get())).into()
+    })));
+    let error = ui.run_until_idle(Duration::from_millis(75)).unwrap_err();
+    assert!(error.contains("still running"), "{error}");
+    assert_eq!(ui.next_timer_due(), Some(25), "75 ms of the 100 were spent");
+    assert_eq!(
+        ui.run_until_idle(Duration::from_millis(75)).unwrap(),
+        Duration::from_millis(25)
+    );
+    assert_eq!(ticks.get_untracked(), 1);
+}
+
+/// A repeating timer whose period is `u64::MAX` ms, under an unbounded
+/// budget, reports that it never stops instead of overflowing the clock.
+#[test]
+fn run_until_idle_does_not_overflow_on_a_maximal_timer() {
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("Forever", move || {
+        interval(u64::MAX, || {}).detach();
+        Text::new("x").into()
+    })));
+    let error = ui.run_until_idle(Duration::MAX).unwrap_err();
+    assert!(error.contains("still running"), "{error}");
+}
