@@ -1,0 +1,47 @@
+window "Dialogs"
+  split-group
+    group "Gallery"
+      scroll-area
+        text "Components"
+        list "Components" focusable
+          list-item "Controls"
+          list-item "Text"
+          list-item "Forms"
+          list-item "Lists"
+          list-item "Dialogs" selected
+          list-item "Navigation"
+          list-item "Feedback"
+        text "System"
+        list "System" focusable
+          list-item "Layout"
+          list-item "Design kit"
+    scroll-area
+      text "Dialogs" id="nav.dialogs"
+      text "Alerts"
+      group "Alerts"
+        button "Show Alert" id="dialogs.alert"
+        text "No result yet" id="dialogs.alert.result"
+        button "Show Destructive Alert" id="dialogs.alert-destructive"
+        text "No result yet" id="dialogs.alert-destructive.result"
+        button "Show Alert with Suppression" id="dialogs.alert-suppression"
+        text "No result yet" id="dialogs.alert-suppression.result"
+      text "Dialog with a form"
+      group "Dialog with a form"
+        button "Show Dialog" id="dialogs.dialog"
+        text "No result yet" id="dialogs.dialog.result"
+      text "File dialogs"
+      group "File dialogs"
+        button "Open…"
+        text "No result yet" id="dialogs.files.result"
+        button "Save…"
+      text "Popover"
+      group "Popover"
+        button "Show Popover"
+      text "Each idiom orders the buttons and binds Return and Escape: the default button trailing on macOS, leading on Windows, Cancel first on GNOME. A destructive button is never the default."
+  group
+    group "New Project" focusable focused
+      text "New Project"
+      text "Name"
+      text-field "Name" value="" placeholder="Untitled"
+      button "Cancel"
+      button "Create"

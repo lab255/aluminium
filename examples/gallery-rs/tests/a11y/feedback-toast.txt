@@ -1,0 +1,64 @@
+window "Feedback"
+  split-group
+    group "Gallery"
+      scroll-area
+        text "Components"
+        list "Components" focusable focused
+          list-item "Controls"
+          list-item "Text"
+          list-item "Forms"
+          list-item "Lists"
+          list-item "Dialogs"
+          list-item "Navigation"
+          list-item "Feedback" selected
+        text "System"
+        list "System" focusable
+          list-item "Layout"
+          list-item "Design kit"
+    scroll-area
+      text "Feedback" id="nav.feedback"
+      text "Banners"
+      group "A new version is available."
+        text "A new version is available."
+        button "Update"
+        button "Dismiss"
+      group "Your changes were saved."
+        text "Your changes were saved."
+        button "Dismiss"
+      group "Storage is almost full."
+        text "Storage is almost full."
+        button "Manage"
+        button "Dismiss"
+      group "Couldn’t connect to the server."
+        text "Couldn’t connect to the server."
+        button "Retry"
+        button "Dismiss"
+      text "Progress"
+      group "Progress"
+        text "Exporting…"
+        text "60%"
+        progress "Exporting…" value=0.6
+        text "Syncing…"
+        progress "Syncing…" value=indeterminate
+        progress value=0.25
+      text "Toasts"
+      group "Toasts"
+        button "Show Toast" id="feedback.toast"
+        button "Show Undo Toast" id="feedback.toast-undo"
+        text "Deleted the note" id="feedback.toast.result"
+      text "Empty state with an action"
+      image
+      text "No Documents"
+      text "Documents you create appear here."
+      button "New Document"
+      text "Empty state"
+      image
+      text "No Selection"
+      text "Select an item to see its details."
+      text "Status bar"
+      group
+        text "12 items"
+        text "Synced"
+  status "Note deleted"
+    text "Note deleted"
+    button "Undo"

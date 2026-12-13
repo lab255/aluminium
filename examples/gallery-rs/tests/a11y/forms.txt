@@ -31,6 +31,10 @@ window "Forms"
       text "Sync over mobile data"
       switch "Sync over mobile data" id="forms.mobile.disabled" help="Needs a signed-in account." disabled
       text "Needs a signed-in account."
+      text "Validation"
+      text "Email *"
+      text-field "Email" id="forms.email.error" value="" placeholder="name@example.com" required
+      text "The address is checked as you type."
       text "Columns"
       text "Name"
       text-field "Name" value="Ada"
@@ -45,7 +49,3 @@ window "Forms"
       text-field "Name" value="Ada"
       text "Email"
       text-field "Email" value="ada@example.com"
-      text "Validation"
-      text "Email *"
-      text-field "Email" id="forms.email.error" value="" placeholder="name@example.com" required
-      text "The address is checked as you type."

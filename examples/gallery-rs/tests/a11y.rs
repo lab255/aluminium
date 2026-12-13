@@ -66,6 +66,42 @@ fn each_page_matches_its_accessibility_snapshot() {
         go(&mut ui, page);
         check_snapshot(&format!("{}.txt", page.id()), &ui.a11y_tree());
     }
-    ui.resize(W, 480.0, 400.0);
-    check_snapshot("compact.txt", &ui.a11y_tree());
+}
+
+/// A scene's name, its page, and what reaches it from the page.
+type Scene = (&'static str, Destination, fn(&mut HeadlessUi));
+
+/// The scenes that are not a page at rest, each with its snapshot and no
+/// unlabelled control: the `compact` scene (Lists at the minimum size),
+/// the open dialog, the validation error and the Undo toast.
+#[test]
+fn each_transient_scene_matches_its_accessibility_snapshot() {
+    use aluminium::inspect::NativeAction;
+    let scenes: [Scene; 4] = [
+        ("compact", Destination::Lists, |ui| {
+            ui.resize(W, 480.0, 400.0)
+        }),
+        ("dialogs-dialog", Destination::Dialogs, |ui| {
+            let target = ui.find_by_test_id("dialogs.dialog").expect("the trigger");
+            ui.perform(target, &NativeAction::Click).expect("a click");
+        }),
+        ("forms-error", Destination::Forms, |ui| {
+            let field = ui.find_by_test_id("forms.email.error").expect("the field");
+            ui.perform(field, &NativeAction::SetText("not-an-email".into()))
+                .expect("typing");
+        }),
+        ("feedback-toast", Destination::Feedback, |ui| {
+            let target = ui
+                .find_by_test_id("feedback.toast-undo")
+                .expect("the trigger");
+            ui.perform(target, &NativeAction::Click).expect("a click");
+        }),
+    ];
+    for (name, page, act) in scenes {
+        let mut ui = mount();
+        go(&mut ui, page);
+        act(&mut ui);
+        assert_eq!(unlabeled(&ui), Vec::<String>::new(), "{name}");
+        check_snapshot(&format!("{name}.txt"), &ui.a11y_tree());
+    }
 }

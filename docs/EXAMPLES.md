@@ -297,10 +297,6 @@ show_alert(
 );
 ```
 
-Also note the `memo`-derived `visible` list: the filter, the list, and the
-empty state (which distinguishes "no contacts" from "no matches") all hang
-off one derived value.
-
 ## 8. gallery — every component in every state (Rust only)
 
 ```sh
@@ -319,8 +315,9 @@ and keeps its selection.
 
 Each page is a set of groups. The Controls page's groups are state
 matrices: a `Grid` with one column per state (rest, focused, disabled,
-small) and one row per variant; at compact width it shows two states at a
-time. Every cell has `test_id("<page>.<control>.<state>")` and every page
+small) and one row per variant; it shows as many states side by side as
+the detail pane has room for (all four at the default size, else two, else
+one), from the window's width less the sidebar beside it. Every cell has `test_id("<page>.<control>.<state>")` and every page
 heading `nav.<page>`. Everything runs under `Theme::system()`; only the
 Design kit page shows a kit (Aluminium, Graphite, Sorbet, Paper), each in a
 `ThemeScope` beside the platform's own controls. The Layout page's metrics

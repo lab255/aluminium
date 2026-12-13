@@ -18,6 +18,8 @@ scene controls-focus-buttons
   focus id controls.button-bordered.focused
   expect-shown "Buttons"
 
+# The focused field scrolls itself into view (the Text entry group is
+# below the fold).
 scene controls-focus-text
   focus id controls.text-field.focused
   expect-shown "Text entry"
@@ -43,15 +45,21 @@ scene lists
   key l
   expect-shown "Single selection"
 
+# The alerts: no native driver can hold an alert up for the capture yet
+# (alert hold, WS-7), so these show the page after the alert was
+# answered with Cancel, which the expectation checks; the alert itself is
+# not in the docs captures.
 scene dialogs-alert
   focus label "Components"
   key d
   click id dialogs.alert
+  expect-shown "Chose Cancel"
 
 scene dialogs-alert-destructive
   focus label "Components"
   key d
   click id dialogs.alert-destructive
+  expect-shown "Chose Cancel"
 
 scene dialogs-dialog
   focus label "Components"
@@ -91,6 +99,7 @@ scene layout-metrics
   focus label "System"
   key l
   toggle id layout.metrics.toggle
+  expect-shown "Each band is as large as the metric it names:"
 
 scene kit
   focus label "System"

@@ -43,7 +43,7 @@ pub const DEFAULT_SIZE: (f32, f32) = (960.0, 640.0);
 
 /// The window's minimum content size (WAVE4B §3.2: 480 × 400), in points:
 /// below the 600-point compact breakpoint, so the sidebar collapses.
-const MIN_SIZE: (f32, f32) = (480.0, 400.0);
+pub const MIN_SIZE: (f32, f32) = (480.0, 400.0);
 
 /// The height of a frame that holds a nested split view or an empty state
 /// on a scrolling page, in points. A frame inside a scroll view has no
@@ -196,6 +196,10 @@ pub struct Gallery {
     /// What the last sample command did (the context menu's commands).
     pub last_command: Signal<String>,
     controls: ControlsState,
+    /// The Design kit page's specimens: the platform's, then each of
+    /// [`kits`] in order. Kept here, as each page's state is, so edits
+    /// survive a visit to another page.
+    kit: [ControlsState; KIT_SPECIMENS],
     forms: FormsState,
     lists: ListsState,
     dialogs: DialogsState,
@@ -214,6 +218,7 @@ impl Gallery {
             overlay: signal(false),
             last_command: signal(String::new()),
             controls: ControlsState::new(),
+            kit: std::array::from_fn(|_| ControlsState::new()),
             forms: FormsState::new(),
             lists: ListsState::new(),
             dialogs: DialogsState::new(),
@@ -405,7 +410,7 @@ pub fn page(gallery: Gallery, destination: Destination) -> View {
         Destination::Navigation => navigation_page(gallery),
         Destination::Feedback => feedback_page(gallery.feedback),
         Destination::Layout => layout_page(gallery.overlay),
-        Destination::Kit => kit_page(),
+        Destination::Kit => kit_page(gallery.kit),
     };
     // The state matrices use the page's whole width; the rest keep a
     // readable column.
@@ -415,7 +420,10 @@ pub fn page(gallery: Gallery, destination: Destination) -> View {
     };
     // The heading is what `Page::title` builds (a `Title1` text first in the
     // column), written out so it can carry the destination's test id.
-    // TODO(WS-9): `Page::title` with a test id, or `Page::test_id`.
+    // TODO(WS-10): `Page::title` and `Page::test_id` exist now, but the
+    // title's heading carries a polish tag, and its label's 2pt alignment
+    // inset then reads as an off-scale inset (core layout, alignment
+    // rects): switch once that is fixed.
     let mut page = Page::new().width(width).child(
         Text::new(destination.title())
             .text_style(TextRole::Title1)
@@ -486,23 +494,20 @@ fn pair(left: impl Fn() -> View + 'static, right: impl Fn() -> View + 'static) -
 /// control needs a zero minimum width and a 100% width); the others keep
 /// their natural width at the column's leading edge.
 ///
-/// At compact width the states are shown two at a time: a header row and
-/// the variants for the first two states, then for the next two, so no
-/// column is narrower than its controls. The cells are built again when
-/// the breakpoint changes; their values live in signals created outside.
+/// The states are shown as many at a time as the detail pane has room
+/// for ([`states_per_row`]): all of them, or two (a header row and the
+/// variants for the first two states, then for the next two), or one, so
+/// no column is narrower than its controls. The cells are built again
+/// when that count changes; their values live in signals created outside.
 fn matrix(
     states: &'static [&'static str],
     variants: &'static [&'static str],
     stretch: impl Fn(usize) -> bool + 'static,
     cell: impl Fn(usize, usize) -> Option<View> + 'static,
 ) -> View {
-    let breakpoint = use_breakpoint();
+    let per_row = states_per_row(states.len());
     Dyn::new(move || {
-        let per_row = if breakpoint.get() == Breakpoint::Compact {
-            COMPACT_STATES
-        } else {
-            states.len()
-        };
+        let per_row = per_row.get();
         let columns = std::iter::once(GridColumn::fit())
             .chain((0..per_row).map(|_| GridColumn::fill()))
             .collect::<Vec<_>>();
@@ -556,6 +561,45 @@ fn matrix(
 /// The width, in percent, of a matrix cell's control that fills its
 /// column (text entries, sliders, number fields, progress bars).
 const WHOLE_COLUMN: f32 = 100.0;
+
+/// The width, in points, a state matrix takes beside its state columns:
+/// the column of variant names (up to "Checkbox off") and its group
+/// card's insets. No token measures a column of labels; the shell test
+/// `the_state_matrices_keep_their_cells_apart_across_the_breakpoint`
+/// holds it on every platform.
+const MATRIX_LEADING: f32 = 110.0;
+
+/// The narrowest a matrix's state column may be, in points: the widest
+/// control of fixed width in a cell (the three-segment control, 112pt)
+/// and the gap to the next column. No token measures a control; the same
+/// shell test holds it.
+const STATE_COLUMN: f32 = 118.0;
+
+/// How many of a matrix's `states` fit side by side in the detail pane:
+/// all, else [`COMPACT_STATES`], else one. The pane is the window less the
+/// sidebar beside it (at its platform's ideal width, which it opens at;
+/// the split reports no width the app could follow while it is dragged)
+/// and the page's margins. A memo: the matrix rebuilds only when the count changes.
+fn states_per_row(states: usize) -> Memo<usize> {
+    let size = use_window_size();
+    let theme = use_theme();
+    memo(move || {
+        let width = size.get().width;
+        let (sidebar, margin) =
+            theme.with(|t| (t.layout.sidebar_width.ideal, t.space(Space::WindowMargin)));
+        let beside = if Breakpoint::from_width(width) == Breakpoint::Compact {
+            0.0
+        } else {
+            sidebar
+        };
+        let room = width - beside - 2.0 * margin - MATRIX_LEADING;
+        let fit = (room / STATE_COLUMN).floor().max(1.0) as usize;
+        [states, COMPACT_STATES, 1]
+            .into_iter()
+            .find(|n| *n <= fit)
+            .unwrap_or(1)
+    })
+}
 
 /// How many states a matrix shows side by side at compact width.
 const COMPACT_STATES: usize = 2;
@@ -807,6 +851,17 @@ fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
             let text = state.texts[v * 4 + s];
             let id = cell_id(page, entries[v], CONTROL_STATES[s]);
             let label = format!("{}, {}", entries[v], CONTROL_STATES[s]);
+            // An entry focused below the fold (the `controls-focus-text`
+            // capture, or Tab) scrolls into view, so its focus shows.
+            let handle = FocusHandle::new();
+            let reveal = {
+                let handle = handle.clone();
+                move |focused: bool| {
+                    if focused {
+                        handle.scroll_to_visible();
+                    }
+                }
+            };
             let control: View = match v {
                 0 => TextInput::new()
                     .placeholder("Name")
@@ -814,6 +869,8 @@ fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
                     .enabled(enabled)
                     .a11y_label(label)
                     .test_id(id)
+                    .focus_handle(&handle)
+                    .on_focus(reveal)
                     .width_percent(WHOLE_COLUMN)
                     .min_width(0.0)
                     .into(),
@@ -823,6 +880,8 @@ fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
                     .enabled(enabled)
                     .a11y_label(label)
                     .test_id(id)
+                    .focus_handle(&handle)
+                    .on_focus(reveal)
                     .width_percent(WHOLE_COLUMN)
                     .min_width(0.0)
                     .into(),
@@ -847,6 +906,8 @@ fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
                     .enabled(enabled)
                     .a11y_label(label)
                     .test_id(id)
+                    .focus_handle(&handle)
+                    .on_focus(reveal)
                     .width_percent(WHOLE_COLUMN)
                     .min_width(0.0)
                     .into(),
@@ -1070,13 +1131,15 @@ fn forms_page(state: FormsState) -> Vec<View> {
                 .error_with(move || state.email.with(|e| email_error(e))),
             ),
     );
+    // Validation comes second, so its error shows in the window as it
+    // opens (the `forms-error` capture).
     vec![
         grouped.into(),
+        validation.into(),
         pair(
             move || specimen("Columns", columns()).into(),
             move || specimen("Stacked", stacked()).into(),
         ),
-        validation.into(),
     ]
 }
 
@@ -1103,6 +1166,10 @@ impl ListsState {
 }
 
 /// The single-selection specimen's rows: key, title, icon, unread count.
+///
+/// TODO(WS-10): WAVE4B §3.2 shows Archive disabled (a row that cannot be
+/// selected); `ListRow` has no disabled state yet, so it is an ordinary
+/// row until the List owner adds one.
 const MAILBOXES: [(&str, &str, Icon, &str); 4] = [
     ("inbox", "Inbox", Icon::Mail, "12"),
     ("drafts", "Drafts", Icon::Edit, "3"),
@@ -1216,6 +1283,9 @@ struct DialogsState {
     alert: Signal<String>,
     destructive: Signal<String>,
     suppress: Signal<bool>,
+    /// The choice "Don't ask again" was checked with: the trigger makes it
+    /// without asking from then on.
+    remembered: Signal<Option<usize>>,
     suppression: Signal<String>,
     dialog: Signal<String>,
     dialog_name: Signal<String>,
@@ -1229,6 +1299,7 @@ impl DialogsState {
             alert: none(),
             destructive: none(),
             suppress: signal(false),
+            remembered: signal(None),
             suppression: none(),
             dialog: none(),
             dialog_name: signal(String::new()),
@@ -1291,6 +1362,12 @@ fn dialogs_page(state: DialogsState) -> Vec<View> {
                 .test_id("dialogs.alert-suppression")
                 .on_click(move || {
                     let titles = ["Empty Trash", "Cancel"];
+                    // Asked not to ask again: make the remembered choice.
+                    if state.suppress.get_untracked() {
+                        let choice = chose(&titles, state.remembered.get_untracked());
+                        state.suppression.set(format!("{choice} without asking"));
+                        return;
+                    }
                     Alert::new("Empty the Trash?")
                         .message("Items in the Trash will be deleted.")
                         .action(AlertAction::destructive(titles[0]))
@@ -1298,6 +1375,7 @@ fn dialogs_page(state: DialogsState) -> Vec<View> {
                         .suppression("Don’t ask again", state.suppress)
                         .on_choose(move |i| {
                             let mut text = chose(&titles, i);
+                            state.remembered.set(i);
                             if state.suppress.get() {
                                 text.push_str(", won’t ask again");
                             }
@@ -1744,15 +1822,20 @@ fn layout_page(overlay: Signal<bool>) -> Vec<View> {
         )
         .child(metrics_reference(overlay));
 
+    // The overlay first, so it shows whole in the window as it opens
+    // (the `layout-metrics` capture).
     vec![
+        metrics.into(),
         vstack.into(),
         hstack.into(),
         grid.into(),
         widths.into(),
         inset.into(),
-        metrics.into(),
     ]
 }
+
+/// The overlay legend's heading, shown only while the overlay is on.
+pub const OVERLAY_LEGEND: &str = "Each band is as large as the metric it names:";
 
 /// The metrics the overlay draws, each with its tint.
 ///
@@ -1847,7 +1930,9 @@ fn metrics_reference(overlay: Signal<bool>) -> View {
                     .iter()
                     .zip(lengths)
                     .fold(
-                        VStack::new().spacing(Space::Related),
+                        VStack::new()
+                            .spacing(Space::Related)
+                            .child(note(OVERLAY_LEGEND)),
                         |legend, ((_, name, tint), length)| {
                             legend.child(
                                 HStack::new()
@@ -1890,27 +1975,27 @@ fn kits() -> Vec<(&'static str, Theme)> {
     ]
 }
 
-fn kit_page() -> Vec<View> {
+/// The Design kit page's specimens: the platform's controls and each kit's.
+const KIT_SPECIMENS: usize = 5;
+
+fn kit_page(state: [ControlsState; KIT_SPECIMENS]) -> Vec<View> {
     let mut views: Vec<View> = vec![specimen(
         "Platform",
-        VStack::new().spacing(Space::Group).children(
-            controls_page(ControlsState::new(), "kit.platform")
-                .into_iter()
-                .take(2),
-        ),
+        VStack::new()
+            .spacing(Space::Group)
+            .children(controls_page(state[0], "kit.platform").into_iter().take(2)),
     )
     .into()];
-    for (name, theme) in kits() {
+    for (i, (name, theme)) in kits().into_iter().enumerate() {
+        let kit_state = state[i + 1];
         views.push(
             specimen(
                 name,
                 ThemeScope::new_with(theme, move || {
                     let prefix = format!("kit.{}", name.to_lowercase());
-                    VStack::new().spacing(Space::Group).children(
-                        controls_page(ControlsState::new(), &prefix)
-                            .into_iter()
-                            .take(2),
-                    )
+                    VStack::new()
+                        .spacing(Space::Group)
+                        .children(controls_page(kit_state, &prefix).into_iter().take(2))
                 }),
             )
             .into(),

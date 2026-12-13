@@ -133,8 +133,19 @@ fn the_appearance_commands_force_the_window_appearance() {
     }
 }
 
+/// The overlay's bands are clear while it is off and tinted while it is
+/// on (each band's background: a fully transparent band passed when only
+/// the frames and the legend were checked), and keep their space.
 #[test]
 fn the_metrics_overlay_tints_bands_that_always_take_their_space() {
+    let tints = |ui: &aluminium::headless::HeadlessUi| {
+        ["windowmargin", "control", "group", "rowinsethorizontal"].map(|name| {
+            let band = ui
+                .find_by_test_id(&format!("layout.metrics.{name}"))
+                .unwrap_or_else(|| panic!("no {name} band"));
+            ui.widgets[&band].background.map_or(0, |c| c.a)
+        })
+    };
     let mut ui = mount();
     go(&mut ui, Destination::Layout);
     let band = ui
@@ -142,6 +153,7 @@ fn the_metrics_overlay_tints_bands_that_always_take_their_space() {
         .expect("a band");
     let before = ui.absolute_frame(band);
     assert!(!ui.texts().iter().any(|t| t.starts_with("WindowMargin:")));
+    assert_eq!(tints(&ui), [0; 4], "clear while off");
     ui.choose_menu_item(&["View", "Show Metrics Overlay"])
         .expect("the command");
     let band = ui
@@ -155,6 +167,11 @@ fn the_metrics_overlay_tints_bands_that_always_take_their_space() {
     assert!(
         ui.texts().iter().any(|t| t.starts_with("WindowMargin:")),
         "the legend shows"
+    );
+    assert!(
+        tints(&ui).iter().all(|a| *a > 0),
+        "tinted while on: {:?}",
+        tints(&ui)
     );
 }
 
@@ -303,4 +320,187 @@ fn the_dialog_triggers_keep_their_width() {
         popover < 2.0 * alert,
         "\"Show Popover\" is {popover}pt wide beside \"Show Alert\" at {alert}pt"
     );
+}
+
+/// The Controls page's state matrices keep their cells apart at every
+/// width on every platform: no visible control overlaps another that is
+/// neither inside it nor around it. At 600pt the sidebar comes back and
+/// takes its width from the detail pane, and four state columns of
+/// 112pt segmented controls overlapped by 50pt there (10pt at 760pt):
+/// the column count follows the detail pane's width, not the window's
+/// breakpoint alone.
+#[test]
+fn the_state_matrices_keep_their_cells_apart_across_the_breakpoint() {
+    use aluminium::protocol::{NativeParent, WidgetId, WidgetKind};
+    let ancestors = |ui: &aluminium::headless::HeadlessUi, id: WidgetId| {
+        let mut out = Vec::new();
+        let mut parent = ui.widget(id).parent;
+        loop {
+            let up = match parent {
+                NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) => p,
+                NativeParent::SplitPane { split, .. } => split,
+                _ => break,
+            };
+            out.push(up);
+            parent = ui.widget(up).parent;
+        }
+        out
+    };
+    for (name, platform) in PLATFORMS {
+        let mut width = gallery::MIN_SIZE.0;
+        while width <= gallery::DEFAULT_SIZE.0 {
+            for destination in [Destination::Controls, Destination::Kit] {
+                let mut ui = mount_on(platform, true);
+                ui.resize(W, width, gallery::DEFAULT_SIZE.1);
+                // The window opens on Controls.
+                if destination != Destination::Controls {
+                    if width < 600.0 {
+                        // The sidebar is collapsed: show it, choose, and
+                        // it hides again.
+                        ui.click("Show Sidebar");
+                    }
+                    go(&mut ui, destination);
+                }
+                // The controls of the matrices: everything visible but the
+                // containers and the labels.
+                let controls: Vec<(WidgetId, aluminium::Rect, Vec<WidgetId>)> = ui
+                    .widgets
+                    .iter()
+                    .filter(|(id, w)| {
+                        !ui.is_hidden(**id)
+                            && !matches!(
+                                w.kind,
+                                WidgetKind::Scroll | WidgetKind::Label | WidgetKind::SplitView
+                            )
+                            && w.frame.width > 0.0
+                    })
+                    .map(|(id, _)| (*id, ui.absolute_frame(*id), ancestors(&ui, *id)))
+                    .collect();
+                for (i, (a, fa, up_a)) in controls.iter().enumerate() {
+                    for (b, fb, up_b) in &controls[i + 1..] {
+                        if up_a.contains(b) || up_b.contains(a) {
+                            continue;
+                        }
+                        // A backdrop (an error row's tint, a group's card) lies
+                        // behind what it holds without being its parent.
+                        let holds = |o: &aluminium::Rect, i: &aluminium::Rect| {
+                            o.x <= i.x + 0.5
+                                && o.y <= i.y + 0.5
+                                && o.x + o.width >= i.x + i.width - 0.5
+                                && o.y + o.height >= i.y + i.height - 0.5
+                        };
+                        if holds(fa, fb) || holds(fb, fa) {
+                            continue;
+                        }
+                        let dx = (fa.x + fa.width).min(fb.x + fb.width) - fa.x.max(fb.x);
+                        let dy = (fa.y + fa.height).min(fb.y + fb.height) - fa.y.max(fb.y);
+                        assert!(
+                            dx <= 0.5 || dy <= 0.5,
+                            "{name} at {width}pt: {:?} {a:?} {fa:?} overlaps {:?} {b:?} {fb:?}",
+                            ui.widget(*a).kind,
+                            ui.widget(*b).kind,
+                        );
+                    }
+                }
+            }
+            width += 20.0;
+        }
+    }
+}
+
+/// At its default size the gallery shows every state of a matrix side by
+/// side on every platform (the narrower count is for narrower panes).
+#[test]
+fn the_default_window_shows_every_state_side_by_side() {
+    for (name, platform) in PLATFORMS {
+        let ui = mount_on(platform, true);
+        let row = |state: &str| {
+            let id = ui
+                .find_by_test_id(&format!(
+                    "controls.button-bordered.{}",
+                    state.to_lowercase()
+                ))
+                .unwrap_or_else(|| panic!("{name}: no {state} cell"));
+            ui.absolute_frame(id).y
+        };
+        let rest = row("Rest");
+        for state in ["Focused", "Disabled", "Small"] {
+            assert_eq!(row(state), rest, "{name}: {state} is not beside Rest");
+        }
+    }
+}
+
+/// "Don't ask again" holds: once it is checked and Empty Trash chosen,
+/// the trigger empties the Trash without asking (the click handler
+/// asked again: it never read the stored suppression).
+#[test]
+fn dont_ask_again_does_not_ask_again() {
+    let mut ui = mount();
+    go(&mut ui, Destination::Dialogs);
+    ui.click("Show Alert with Suppression");
+    assert!(
+        ui.find_by_text("Empty the Trash?").is_some(),
+        "it asks first"
+    );
+    ui.toggle("Don’t ask again");
+    ui.click("Empty Trash");
+    let result = |ui: &aluminium::headless::HeadlessUi| {
+        let id = ui
+            .find_by_test_id("dialogs.alert-suppression.result")
+            .expect("the result");
+        ui.widgets[&id].text.clone()
+    };
+    assert_eq!(result(&ui), "Chose Empty Trash, won’t ask again");
+    ui.click("Show Alert with Suppression");
+    assert!(
+        ui.find_by_text("Empty the Trash?").is_none(),
+        "it asked again"
+    );
+    assert_eq!(result(&ui), "Chose Empty Trash without asking");
+}
+
+/// A text entry focused below the fold scrolls itself into view, so the
+/// `controls-focus-text` capture shows its focus (the capture showed the
+/// page at rest: the Text entry group is below the window's height).
+#[test]
+fn a_focused_entry_scrolls_into_view() {
+    let mut ui = mount();
+    let field = ui
+        .find_by_test_id("controls.text-field.focused")
+        .expect("the focused-column text field");
+    ui.focus(field);
+    assert!(
+        ui.chrome.scrolled_into_view.contains(&field),
+        "no ScrollToVisible for the focused field: {:?}",
+        ui.chrome.scrolled_into_view
+    );
+}
+
+/// The Design kit page's controls keep their edits across a visit to
+/// another page (each specimen built fresh state inside the page). The
+/// platform specimen's checkbox is read back; the kits' themed ones share
+/// the same kept state, but a themed checkbox reports no checked state
+/// headless.
+#[test]
+fn the_kit_controls_keep_their_edits() {
+    let mut ui = mount();
+    go(&mut ui, Destination::Kit);
+    for id in [
+        "kit.platform.checkbox-off.rest",
+        "kit.platform.switch-off.rest",
+    ] {
+        let checkbox = ui.find_by_test_id(id).expect("the checkbox");
+        ui.perform(checkbox, &aluminium::inspect::NativeAction::Toggle)
+            .expect("a click");
+        assert!(ui.widgets[&checkbox].checked, "{id}: the click checks it");
+    }
+    go(&mut ui, Destination::Forms);
+    go(&mut ui, Destination::Kit);
+    for id in [
+        "kit.platform.checkbox-off.rest",
+        "kit.platform.switch-off.rest",
+    ] {
+        let checkbox = ui.find_by_test_id(id).expect("the checkbox");
+        assert!(ui.widgets[&checkbox].checked, "{id}: the edit was lost");
+    }
 }
