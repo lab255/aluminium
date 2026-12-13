@@ -2139,6 +2139,15 @@ impl ScenarioTarget for RecordingTarget {
             .ok_or_else(|| format!("{id} is not mounted"))
     }
 
+    fn context_menu_items(&self, window: WindowId) -> Result<Option<Vec<String>>, String> {
+        Ok(self
+            .mirror
+            .context_menu
+            .as_ref()
+            .filter(|shown| self.window_of(shown.widget) == Some(window))
+            .map(|shown| crate::scenario::menu_items(&shown.menu)))
+    }
+
     fn alert_titles(&self, window: WindowId) -> Result<Vec<String>, String> {
         Ok(self
             .mirror

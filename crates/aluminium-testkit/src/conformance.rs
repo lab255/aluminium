@@ -431,6 +431,7 @@ pub fn scenarios() -> Vec<Scenario> {
         key_equivalents_and_roles(),
         modal_dialog(),
         alert_held(),
+        context_menu_held(),
         button_styles(),
         control_sizes(),
         tooltips(),
@@ -1543,6 +1544,39 @@ fn context_menu() -> Scenario {
     .respond_to_next_context_menu(None)
     .secondary_click(Locator::test_id("card"), 10.0, 12.0)
     .expect_shown("renamed 1")
+}
+
+/// A held context menu: it stays up unanswered and the platform reads its
+/// items back (a submenu by its title, no separator). This is what a
+/// native visual scene captures with `context-menu L hold`.
+fn context_menu_held() -> Scenario {
+    Scenario::new("context-menu-held", || {
+        window("Held context menu", || {
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(
+                    Surface::new()
+                        .height(40.0)
+                        .test_id("card")
+                        .a11y_label("Card")
+                        .context_menu(|| {
+                            Menu::new("")
+                                .item(MenuItem::new("Rename", || {}))
+                                .separator()
+                                .submenu(
+                                    Menu::new("Move to")
+                                        .item(MenuItem::new("Inbox", || {}))
+                                        .item(MenuItem::new("Archive", || {})),
+                                )
+                        }),
+                )
+                .into()
+        })
+    })
+    .hold_next_context_menu()
+    .secondary_click(Locator::test_id("card"), 10.0, 12.0)
+    .expect_context_menu(&["Rename", "Move to ▸"])
 }
 
 /// `ShowAlert` and `AlertCompleted`: a chosen button, and an alert the

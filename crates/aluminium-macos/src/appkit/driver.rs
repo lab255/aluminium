@@ -1020,7 +1020,45 @@ impl MacosTestDriver {
             .borrow_mut()
             .context_menu_responses
             .get_or_insert_with(VecDeque::new)
-            .push_back(response);
+            .push_back(super::context_menu::MenuAnswer::Path(response));
+    }
+
+    /// Arm the next context menu to be held: AppKit tracks a menu in a
+    /// loop of its own, so the driver keeps what it shows once it is on
+    /// screen (its items and an image of its window) and then dismisses
+    /// it, which the core sees as the menu closed. The held menu is read
+    /// back with [`held_context_menu_items`](Self::held_context_menu_items)
+    /// and drawn into captures until the next context menu opens.
+    pub fn hold_next_context_menu(&mut self) {
+        self.shared
+            .state
+            .borrow_mut()
+            .context_menu_responses
+            .get_or_insert_with(VecDeque::new)
+            .push_back(super::context_menu::MenuAnswer::Hold);
+    }
+
+    /// The held context menu's top-level items (a submenu's title with
+    /// ` ▸`), if one was held over `window`.
+    pub fn held_context_menu_items(&self, window: WindowId) -> Option<Vec<String>> {
+        let st = self.shared.state.borrow();
+        let held = st.held_context_menu.as_ref()?;
+        (held.window == Some(window)).then(|| held.items.clone())
+    }
+
+    /// The held context menu's pixels and its window's frame on screen
+    /// (AppKit coordinates, origin bottom-left), if one was held over
+    /// `window` and AppKit drew it.
+    pub fn held_context_menu_image(
+        &self,
+        window: WindowId,
+    ) -> Option<(WindowCapture, objc2_foundation::NSRect)> {
+        let st = self.shared.state.borrow();
+        let held = st.held_context_menu.as_ref()?;
+        if held.window != Some(window) {
+            return None;
+        }
+        held.image.clone()
     }
 
     /// The last context menu shown, kept for inspection after it closed.
@@ -2244,6 +2282,30 @@ impl MacosTestDriver {
         let view = native
             .contentView()
             .ok_or("the window has no content view")?;
+        render_view(&native, &view, false)
+    }
+}
+
+/// A whole window (its frame view: a menu's, a panel's) as AppKit draws
+/// it, composited over its background colour.
+pub(super) fn render_window(native: &NSWindow) -> Result<WindowCapture, String> {
+    let content = native
+        .contentView()
+        .ok_or("the window has no content view")?;
+    // SAFETY: `superview` is a weak property; the window is on screen.
+    let frame = unsafe { content.superview() }.unwrap_or(content);
+    render_view(native, &frame, true)
+}
+
+/// `view` of `native` rendered with `cacheDisplayInRect:toBitmapImageRep:`,
+/// composited over the window's background colour, or with `clear_is_window`
+/// over the window background colour where that is clear (a menu's).
+fn render_view(
+    native: &NSWindow,
+    view: &NSView,
+    clear_is_window: bool,
+) -> Result<WindowCapture, String> {
+    {
         view.displayIfNeeded();
         let bounds = view.bounds();
         let rep = view
@@ -2251,10 +2313,17 @@ impl MacosTestDriver {
             .ok_or("AppKit gave no bitmap for the view")?;
         view.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
         let background = super::color::with_appearance(
-            &objc2_app_kit::NSAppearanceCustomization::effectiveAppearance(&*native),
+            &objc2_app_kit::NSAppearanceCustomization::effectiveAppearance(native),
             || {
-                native
-                    .backgroundColor()
+                // A menu's window is clear behind its material: its
+                // opaque fallback is the window background.
+                let colour = native.backgroundColor();
+                let colour = if clear_is_window && colour.alphaComponent() < 0.5 {
+                    objc2_app_kit::NSColor::windowBackgroundColor()
+                } else {
+                    colour
+                };
+                colour
                     .colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace())
                     .map(|c| [c.redComponent(), c.greenComponent(), c.blueComponent()])
             },

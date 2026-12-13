@@ -45,6 +45,7 @@
 //! | `wait MS` | let MS milliseconds pass |
 //! | `expect-shown "text"` | fail unless some widget shows exactly this text |
 //! | `expect-alert "Title"` | fail unless the window shows an alert with this title (an alert is no widget: hold it with `alert hold`) |
+//! | `expect-context-menu "Item" …` | fail unless the window shows a context menu with exactly these top-level items (a submenu as `"Title ▸"`; hold it with `context-menu L hold`) |
 //! | `expect-absent L` | fail if L matches anything |
 //!
 //! A locator `L` is `"text"` (the widget showing this text: a label, a
@@ -99,6 +100,7 @@ pub enum SceneStep {
     Wait(u64),
     ExpectShown(String),
     ExpectAlert(String),
+    ExpectContextMenu(Vec<String>),
     ExpectAbsent(Locator),
 }
 
@@ -339,6 +341,10 @@ pub fn apply(mut s: Scenario, steps: &[SceneStep]) -> Scenario {
             SceneStep::Wait(ms) => s.wait(ms),
             SceneStep::ExpectShown(text) => s.expect_shown(&text),
             SceneStep::ExpectAlert(title) => s.expect_alert(&title),
+            SceneStep::ExpectContextMenu(items) => {
+                let items: Vec<&str> = items.iter().map(String::as_str).collect();
+                s.expect_context_menu(&items)
+            }
             SceneStep::ExpectAbsent(l) => s.expect_absent(l),
         };
     }
@@ -610,6 +616,13 @@ fn step(verb: &str, args: &[Word]) -> Result<SceneStep, String> {
             [w] if w.quoted => SceneStep::ExpectAlert(w.text.clone()),
             _ => return Err("`expect-alert` takes a quoted title".into()),
         },
+        "expect-context-menu" => match args {
+            [] => return Err("`expect-context-menu` takes the menu's items, quoted".into()),
+            items if items.iter().all(|w| w.quoted) => {
+                SceneStep::ExpectContextMenu(items.iter().map(|w| w.text.clone()).collect())
+            }
+            _ => return Err("`expect-context-menu` takes quoted items".into()),
+        },
         other => return Err(format!("unknown step `{other}`")),
     })
 }
@@ -704,6 +717,23 @@ mod tests {
         assert_eq!(steps[11], SceneStep::Press(20.0, 30.0));
         assert_eq!(steps.len(), 14);
         assert!(states[1].1.is_empty());
+    }
+
+    /// A held context menu's items, quoted; nothing else.
+    #[test]
+    fn expect_context_menu_takes_quoted_items() {
+        let states = parse(
+            "scene menu\n  context-menu id card hold\n  \
+             expect-context-menu \"Rename\" \"Move to ▸\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            states[0].1[1],
+            SceneStep::ExpectContextMenu(vec!["Rename".into(), "Move to ▸".into()])
+        );
+        for bad in ["expect-context-menu", "expect-context-menu Rename"] {
+            assert!(parse(&format!("scene s\n  {bad}\n")).is_err(), "{bad}");
+        }
     }
 
     #[test]

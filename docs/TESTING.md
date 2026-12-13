@@ -689,14 +689,19 @@ or harness change). Each `scene <name>` block (lower-case letters, digits,
 elsewhere), `menu "View" "Toggle Sidebar"` (a menu bar item by its path),
 `toolbar-search "text"` (the toolbar's search field; `toolbar-search
 "Placeholder" "text"` picks one), `context-menu L "Item" …` (L's context
-menu, or its row's, and the item by its path; no path dismisses it),
+menu, or its row's, and the item by its path; no path dismisses it;
+`context-menu L hold` keeps it for `expect-context-menu` and the capture:
+GTK leaves the popover up; AppKit, whose menus track in a loop of their
+own, keeps what the menu showed and then dismisses it),
 `click-row L` (a pointer press and release at L's centre: a list row by
 its title), `alert N` / `alert dismiss` / `alert hold` (the answer to the next alert,
 given before the step that opens it; `hold` leaves it up for
 `expect-alert "Title"` and the capture: natively on macOS, where the
 shell's alerts are sheets, drawn over the window without the window
 server's shadow; an app-modal alert cannot be held), `resize W H`, `wait MS`,
-`expect-shown "text"`, `expect-absent L`. A locator `L` is `"text"`,
+`expect-shown "text"`, `expect-alert "Title"`, `expect-context-menu
+"Item" …` (a held menu's top-level items, a submenu as `"Title ▸"`),
+`expect-absent L`. A locator `L` is `"text"`,
 `placeholder "text"`, `id name` (a `.test_id()`), `label "name"` (the
 accessible name, `.a11y_label()`), `role default` /
 `role cancel` / `role destructive` (a dialog's button by its role) or

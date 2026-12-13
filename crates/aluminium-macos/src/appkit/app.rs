@@ -288,6 +288,8 @@ pub(super) struct State {
     /// last menu shown (`None` outside the driver).
     pub(super) context_menu_responses: Option<super::context_menu::MenuResponses>,
     pub(super) last_context_menu: Option<Retained<objc2_app_kit::NSMenu>>,
+    /// The context menu the test driver held, as it was on screen.
+    pub(super) held_context_menu: Option<super::context_menu::HeldMenu>,
     /// Each widget's outermost view pointer -> id, for hit testing.
     pub(super) widget_by_view: HashMap<usize, WidgetId>,
     /// See [`LaunchOptions::frame_autosave`].
@@ -450,6 +452,7 @@ impl Shared {
                 context_tracking: false,
                 context_menu_responses: options.test_driver.then(VecDeque::new),
                 last_context_menu: None,
+                held_context_menu: None,
                 widget_by_view: HashMap::new(),
                 frame_autosave: options.frame_autosave,
                 cascade_from: None,

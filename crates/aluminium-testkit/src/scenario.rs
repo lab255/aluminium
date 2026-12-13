@@ -492,6 +492,14 @@ pub enum Step {
     /// [`AlertResponse::Hold`] before the step that opens it
     /// ([`ScenarioTarget::alert_titles`]).
     ExpectAlert { window: WindowId, title: String },
+    /// `window` shows a context menu with exactly these top-level items
+    /// (a submenu as its title followed by ` ▸`, separators left out): a
+    /// menu is not a widget, so give [`Step::HoldNextContextMenu`] before
+    /// the step that opens it ([`ScenarioTarget::context_menu_items`]).
+    ExpectContextMenu {
+        window: WindowId,
+        items: Vec<String>,
+    },
     /// Some widget that is not hidden (by itself or a hidden ancestor)
     /// shows exactly this text ([`Scenario::expect_shown`]): a hidden
     /// label with the text, such as a list's unused empty slot, does not
@@ -671,6 +679,9 @@ impl fmt::Display for Step {
             }
             Step::ExpectAlert { window, title } => {
                 write!(f, "expect an alert {title:?} in window {}", window.0)
+            }
+            Step::ExpectContextMenu { window, items } => {
+                write!(f, "expect a context menu {items:?} in window {}", window.0)
             }
             // As `expect_text(text, text)` printed it, which the example
             // goldens record.
@@ -1087,6 +1098,15 @@ impl Scenario {
     /// ([`Step::HoldNextContextMenu`]).
     pub fn hold_next_context_menu(self) -> Self {
         self.step(Step::HoldNextContextMenu)
+    }
+
+    /// Expect the main window to show a context menu with these top-level
+    /// items ([`Step::ExpectContextMenu`]).
+    pub fn expect_context_menu(self, items: &[&str]) -> Self {
+        self.step(Step::ExpectContextMenu {
+            window: MAIN_WINDOW,
+            items: items.iter().map(|s| s.to_string()).collect(),
+        })
     }
 
     /// Expect the main window to show an alert titled `title`
@@ -2013,6 +2033,19 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                     Ok(())
                 }
             }
+            Step::ExpectContextMenu { window, items } => target
+                .context_menu_items(*window)
+                .and_then(|have| match have {
+                    Some(have) if have == *items => Ok(()),
+                    Some(have) => Err(format!(
+                        "expected a context menu {items:?} in window {}, but it shows {have:?}",
+                        window.0
+                    )),
+                    None => Err(format!(
+                        "expected a context menu {items:?} in window {}, but none is shown",
+                        window.0
+                    )),
+                }),
             Step::ExpectAlert { window, title } => target.alert_titles(*window).and_then(|have| {
                 if have.iter().any(|t| t == title) {
                     Ok(())
@@ -2230,4 +2263,19 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
         }
     }
     Ok(report)
+}
+
+/// A context menu's top-level items as [`Step::ExpectContextMenu`] lists
+/// them: items by title, a submenu by its title and ` ▸`, no separators.
+pub(crate) fn menu_items(menu: &aluminium_core::protocol::NativeMenu) -> Vec<String> {
+    menu.entries
+        .iter()
+        .filter_map(|entry| match entry {
+            aluminium_core::protocol::NativeMenuEntry::Item(item) => Some(item.title.clone()),
+            aluminium_core::protocol::NativeMenuEntry::Submenu(menu) => {
+                Some(format!("{} ▸", menu.title))
+            }
+            _ => None,
+        })
+        .collect()
 }

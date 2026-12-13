@@ -267,6 +267,13 @@ impl GtkTestDriver {
             .map(|c| (c.widget, c.opening))
     }
 
+    /// The context menu's popover, while it is on screen.
+    pub fn context_menu_popover(&self) -> Option<gtk4::PopoverMenu> {
+        menu::shown_context(&self.shared)
+            .filter(|c| c.popover().is_visible())
+            .map(|c| c.popover().clone())
+    }
+
     /// The context menu's lines (see `model_lines`).
     pub fn context_menu_lines(&self) -> Vec<String> {
         let Some(context) = menu::shown_context(&self.shared) else {

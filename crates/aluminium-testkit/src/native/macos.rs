@@ -33,6 +33,12 @@ impl DriverHooks for MacosTestDriver {
                 self.respond_to_next_context_menu(response.clone());
                 Ok(())
             }
+            // AppKit tracks a menu in its own loop: the driver keeps what
+            // it showed, then dismisses it (`hold_next_context_menu`).
+            Input::HoldNextContextMenu => {
+                self.hold_next_context_menu();
+                Ok(())
+            }
             Input::SecondaryClick { id, x, y } => self.context_click(*id, *x, *y, false),
             Input::RespondToNextAlert(response) => {
                 match response {
@@ -244,6 +250,13 @@ impl TestDriverExt for NativeDriver {
     /// one's (`MacosTestDriver::alert_titles`).
     fn alert_titles(&self, window: WindowId) -> Option<Vec<String>> {
         Some(self.driver.alert_titles(window))
+    }
+
+    /// The context menu held over `window`, as it was on screen
+    /// (`MacosTestDriver::held_context_menu_items`): AppKit cannot leave a
+    /// menu open while a test goes on.
+    fn context_menu_items(&self, window: WindowId) -> Option<Option<Vec<String>>> {
+        Some(self.driver.held_context_menu_items(window))
     }
 
     /// The table the backend's core lays out with (`UiCore::metrics`).
@@ -563,6 +576,18 @@ impl TestDriverExt for NativeDriver {
         if let Some(sheet) = native.attachedSheet() {
             draw_sheet(&mut image, &native, &view, &sheet)?;
         }
+        // A held context menu, where it was on screen.
+        if let Some((menu, at)) = self.driver.held_context_menu_image(window) {
+            let top = crate::visual::Image {
+                width: menu.width,
+                height: menu.height,
+                scale: image.scale,
+                pixels: menu.rgba,
+                source: None,
+            };
+            let (x, y) = screen_to_capture(&native, &view, at);
+            image.draw_over(&top, x, y);
+        }
         Ok(image)
     }
 
@@ -604,13 +629,24 @@ fn draw_sheet(
     // An alert's window is clear behind its material; the material's
     // opaque fallback is the window background, as under its parent.
     top.flatten_over(background_of(window));
+    let (x, y) = screen_to_capture(window, content, sheet.frame());
+    image.draw_over(&top, x, y);
+    Ok(())
+}
+
+/// Where the top-left corner of `at` (a frame on screen, AppKit's
+/// bottom-left origin) falls in a capture of `window`'s content view
+/// `content`, in device pixels.
+fn screen_to_capture(
+    window: &objc2_app_kit::NSWindow,
+    content: &objc2_app_kit::NSView,
+    at: objc2_foundation::NSRect,
+) -> (i64, i64) {
     let on_screen = window.convertRectToScreen(content.convertRect_toView(content.bounds(), None));
-    let at = sheet.frame();
     let scale = window.backingScaleFactor();
     let x = (at.origin.x - on_screen.origin.x) * scale;
     let y = ((on_screen.origin.y + on_screen.size.height) - (at.origin.y + at.size.height)) * scale;
-    image.draw_over(&top, x.round() as i64, y.round() as i64);
-    Ok(())
+    (x.round() as i64, y.round() as i64)
 }
 
 /// `rect` of `view` rendered with `cacheDisplayInRect:toBitmapImageRep:`.
