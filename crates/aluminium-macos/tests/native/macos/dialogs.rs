@@ -69,6 +69,10 @@ pub const TESTS: &[(&str, fn())] = &[
         "dialogs::a_sheet_waits_for_its_windows_app_modal_alert",
         a_sheet_waits_for_its_windows_app_modal_alert,
     ),
+    (
+        "dialogs::a_shell_alerts_cancel_action_keeps_escape",
+        a_shell_alerts_cancel_action_keeps_escape,
+    ),
 ];
 
 thread_local! {
@@ -204,6 +208,48 @@ fn a_sheet_alert_attaches_to_its_window() {
     assert!(
         driver.attached_sheet(WindowId(1)).is_none(),
         "the sheet ended"
+    );
+}
+
+/// A shell `Alert` with a destructive action and a cancel action titled
+/// "Keep" and no default (WS-10B review, round 2): the sheet's Keep
+/// button answers Escape and nothing answers Return, so Escape ends the
+/// sheet with Keep and Return can never choose Delete.
+fn a_shell_alerts_cancel_action_keeps_escape() {
+    use aluminium_core::components::shell::{ActionRole, Alert, AlertAction};
+    LOG.with(|l| l.borrow_mut().clear());
+    let app = App::new().window(
+        Window::new("Ask", || {
+            Button::new("Ask")
+                .on_click(|| {
+                    Alert::new("Delete the draft?")
+                        .action(AlertAction::destructive("Delete"))
+                        .action(AlertAction::new("Keep", ActionRole::Cancel))
+                        .on_choose(|choice| log(format!("alert 0: {choice:?}")))
+                        .show();
+                })
+                .into()
+        })
+        .size(480.0, 320.0),
+    );
+    let mut driver = driver(app);
+    driver.respond_to_next_alert_with_key(Key::Escape);
+    ask(&mut driver);
+    pump_for(&mut driver, 1);
+    assert_eq!(logged(), ["alert 0: Some(1)"], "Escape chose Keep");
+    let alert = driver.last_alert().expect("an alert was shown");
+    let keys: Vec<(String, String)> = alert
+        .buttons()
+        .iter()
+        .map(|b| (b.title().to_string(), b.keyEquivalent().to_string()))
+        .collect();
+    assert!(
+        keys.contains(&("Keep".into(), "\u{1b}".into())),
+        "Keep answers Escape: {keys:?}"
+    );
+    assert!(
+        keys.iter().all(|(_, k)| k != "\r"),
+        "nothing answers Return: {keys:?}"
     );
 }
 

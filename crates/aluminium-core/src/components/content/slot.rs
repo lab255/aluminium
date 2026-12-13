@@ -116,6 +116,12 @@ impl From<Option<String>> for Bound<Option<String>> {
     }
 }
 
+impl From<bool> for Bound<bool> {
+    fn from(v: bool) -> Self {
+        Bound::Value(v)
+    }
+}
+
 impl From<f64> for Bound<f64> {
     fn from(v: f64) -> Self {
         Bound::Value(v)
@@ -164,6 +170,8 @@ pub mod tags {
     /// The surface behind a section's rows (painted only in the grouped
     /// style).
     pub const FORM_GROUP: &str = "form.group";
+    /// A grouped row's own card (painted while rows are cards).
+    pub const FORM_CARD: &str = "form.card";
     /// The surface of a [`Group`](crate::components::content::Group).
     pub const GROUP: &str = "group";
     /// A group's title.
