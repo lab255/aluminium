@@ -39,6 +39,7 @@ use aluminium::components::shell::{
 };
 use aluminium::controls::Segmented;
 use aluminium::prelude::*;
+use aluminium::reactive::{create_scope, dispose_scope, Scope};
 use aluminium::view::icon;
 
 /// The window's default size (`WAVE4B.md` §3.4); no token sizes a window.
@@ -158,17 +159,30 @@ pub struct Account {
     pub sync_minutes: Signal<f64>,
     /// The account's sign-in has expired: the banner asks to sign in again.
     pub needs_sign_in: Signal<bool>,
+    /// Owns the signals above: removing the account disposes it, so the
+    /// account's data (its password included) goes with it.
+    scope: Scope,
 }
 
 impl Account {
     fn new(id: u32, name: &str, email: &str, needs_sign_in: bool) -> Self {
+        let (scope, (name, email, password, sync_minutes, needs_sign_in)) = create_scope(|| {
+            (
+                signal(name.to_string()),
+                signal(email.to_string()),
+                signal("correct horse".to_string()),
+                signal(15.0),
+                signal(needs_sign_in),
+            )
+        });
         Account {
             id,
-            name: signal(name.to_string()),
-            email: signal(email.to_string()),
-            password: signal("correct horse".to_string()),
-            sync_minutes: signal(15.0),
-            needs_sign_in: signal(needs_sign_in),
+            name,
+            email,
+            password,
+            sync_minutes,
+            needs_sign_in,
+            scope,
         }
     }
 }
@@ -349,6 +363,7 @@ impl Prefs {
     }
 
     fn remove_account(self, id: u32) {
+        let removed = self.account(id);
         batch(|| {
             self.accounts.update(|all| all.retain(|a| a.id != id));
             let first = self
@@ -356,6 +371,10 @@ impl Prefs {
                 .with_untracked(|all| all.first().map(|a| a.id));
             self.selected_account.set(first);
         });
+        // Once nothing shows it any more: its signals go with it.
+        if let Some(account) = removed {
+            dispose_scope(account.scope);
+        }
     }
 
     /// Ask before removing the selected account.
@@ -396,9 +415,22 @@ impl Default for Prefs {
 
 /// The Server URL row's error, if any.
 pub fn url_error(url: &str) -> Option<String> {
-    let url = url.trim();
-    let host = url.strip_prefix("https://").unwrap_or("");
-    (host.is_empty() || host.contains(' '))
+    let rest = url.trim().strip_prefix("https://").unwrap_or("");
+    // The authority: up to the path, query or fragment, after any user.
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    let host = match host_port.rsplit_once(':') {
+        Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => host,
+        _ => host_port,
+    };
+    let valid_host = !host.is_empty()
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        });
+    (!valid_host || rest.contains(char::is_whitespace))
         .then(|| "Enter a URL that starts with https://".to_string())
 }
 
@@ -614,9 +646,9 @@ fn swatches(accent: Signal<usize>) -> View {
             .justify(Justify::Center)
             .child(show(
                 move || accent.get() == i,
-                // The check fills most of the dot, centred.
                 || {
                     icon(Icon::Check)
+                        // The check fills most of the dot, centred.
                         .size(SWATCH * 0.6)
                         .color(ColorToken::OnAccent)
                         .into()
@@ -990,13 +1022,16 @@ pub fn ui(p: Prefs) -> View {
             }
         });
     }
+    // The window's own setter, taken while it is built: the effect also
+    // runs outside the window's handlers (a menu command, Reset's alert).
+    let set_appearance = use_appearance_setter();
     effect(move || {
         let appearance = match p.theme.get() {
             1 => WindowAppearance::Light,
             2 => WindowAppearance::Dark,
             _ => WindowAppearance::System,
         };
-        let _ = untrack(|| try_set_window_appearance(appearance));
+        untrack(|| set_appearance(appearance));
     });
     let timer = aluminium::interval(EXPORT_TICK_MS, move || p.advance_export());
     on_cleanup(move || timer.cancel());

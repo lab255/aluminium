@@ -249,6 +249,24 @@ fn validation_messages_match_the_spec() {
     assert!(settings::url_error("not a url").is_some());
     assert!(settings::url_error("http://insecure.example").is_some());
     assert!(settings::url_error("https://").is_some());
+    // A host is required: not just something after the scheme.
+    for no_host in [
+        "https://?x",
+        "https:///path",
+        "https://#top",
+        "https://:443",
+        "https://a..b",
+    ] {
+        assert!(settings::url_error(no_host).is_some(), "{no_host:?}");
+    }
+    for ok in [
+        "https://sync.example.com/",
+        "https://sync.example.com:8443/path?q=1",
+        "https://user@host",
+        "https://localhost",
+    ] {
+        assert_eq!(settings::url_error(ok), None, "{ok:?}");
+    }
     assert_eq!(settings::port_error("8443"), None);
     assert_eq!(settings::port_error("1"), None);
     assert_eq!(settings::port_error("65535"), None);
@@ -319,4 +337,137 @@ fn every_scene_name_is_known() {
         assert!(settings::scene(Prefs::new(), scene).is_some(), "{scene}");
     }
     assert_eq!(settings::scene(Prefs::new(), "nope"), None);
+}
+
+/// The visible widgets' text, for "is it in the sidebar" checks.
+fn shown(ui: &HeadlessUi, text: &str) -> bool {
+    ui.widgets
+        .iter()
+        .any(|(id, w)| w.text == text && !ui.is_hidden(*id))
+}
+
+#[test]
+fn typing_in_the_toolbar_search_field_filters_the_pane_list() {
+    let (mut ui, p) = launch();
+    let toolbar = ui.windows[&WINDOW].toolbar.clone().expect("a toolbar");
+    let search = toolbar
+        .items
+        .iter()
+        .find(|i| matches!(i.kind, aluminium::protocol::ToolbarItemKind::Search { .. }))
+        .expect("a search field in the toolbar")
+        .id;
+    assert!(shown(&ui, "Advanced"));
+    ui.deliver(aluminium::Event::ToolbarSearchChanged {
+        window: WINDOW,
+        item: search,
+        text: "notif".into(),
+    });
+    ui.flush();
+    assert_eq!(p.query.get(), "notif");
+    assert!(shown(&ui, "Notifications"));
+    assert!(!shown(&ui, "Advanced"), "the list follows the field");
+}
+
+#[test]
+fn the_theme_setting_sets_the_window_appearance() {
+    use aluminium::WindowAppearance;
+    let (mut ui, p) = launch();
+    go(&mut ui, p, Pane::Appearance);
+    assert_eq!(ui.windows[&WINDOW].appearance, WindowAppearance::System);
+    let theme = ui.find_by_text("Dark").map(|_| ());
+    assert!(theme.is_some(), "the Theme control offers Dark");
+    p.theme.set(2);
+    ui.flush();
+    assert_eq!(ui.windows[&WINDOW].appearance, WindowAppearance::Dark);
+    p.theme.set(1);
+    ui.flush();
+    assert_eq!(ui.windows[&WINDOW].appearance, WindowAppearance::Light);
+    p.theme.set(0);
+    ui.flush();
+    assert_eq!(ui.windows[&WINDOW].appearance, WindowAppearance::System);
+}
+
+/// The fill of the preview's prominent button: its own background, or the
+/// nearest painted ancestor's.
+fn preview_button_fill(ui: &HeadlessUi) -> Option<aluminium::Rgba> {
+    let id = ui.find_by_text("Button")?;
+    let mut at = Some(id);
+    while let Some(id) = at {
+        let w = ui.widget(id);
+        if let Some(fill) = w.background {
+            return Some(fill);
+        }
+        at = match w.parent {
+            aluminium::NativeParent::SurfaceContent(parent)
+            | aluminium::NativeParent::ScrollContent(parent) => Some(parent),
+            _ => None,
+        };
+    }
+    None
+}
+
+#[test]
+fn the_preview_follows_the_accent_colour() {
+    let (mut ui, p) = launch();
+    go(&mut ui, p, Pane::Appearance);
+    assert!(
+        preview_button_fill(&ui).is_some(),
+        "the preview button is filled"
+    );
+    // "System" is the theme's accent, which is blue by default: the five
+    // named colours must each fill the preview differently.
+    let mut fills = Vec::new();
+    for i in 1..settings::ACCENTS.len() {
+        p.accent.set(i);
+        ui.flush();
+        let fill = preview_button_fill(&ui).expect("filled");
+        assert!(
+            !fills.contains(&fill),
+            "accent {} ({}) fills the preview like an earlier one: {fill:?}",
+            i,
+            settings::ACCENTS[i].0
+        );
+        fills.push(fill);
+    }
+}
+
+#[test]
+fn the_banner_names_the_account_as_it_is_renamed() {
+    let (mut ui, p) = launch();
+    go(&mut ui, p, Pane::Accounts);
+    assert!(ui.has_text("Sign in again to keep “Work” in sync."));
+    let name = control(&ui, WidgetKind::TextInput, "Display name");
+    ui.type_text(name, "Office");
+    ui.flush();
+    assert!(
+        ui.has_text("Sign in again to keep “Office” in sync."),
+        "{:?}",
+        ui.texts()
+    );
+}
+
+#[test]
+fn removing_an_account_disposes_its_data() {
+    let (mut ui, p) = launch();
+    go(&mut ui, p, Pane::Accounts);
+    ui.click("Add Account…");
+    let account = p.selected().expect("the new account is selected");
+    let password = control(&ui, WidgetKind::SecureInput, "Password");
+    ui.type_text(password, "hunter2");
+    ui.flush();
+    assert_eq!(account.password.get_untracked(), "hunter2");
+    ui.click("Remove Account…");
+    let (id, alert) = ui.only_alert();
+    let remove = alert
+        .buttons
+        .iter()
+        .position(|b| b.title == "Remove")
+        .unwrap();
+    ui.complete_alert(id, Some(remove));
+    assert!(p.account(account.id).is_none());
+    assert!(
+        account.password.try_with(|_| ()).is_err(),
+        "the removed account's password is still alive"
+    );
+    assert!(account.name.try_with(|_| ()).is_err());
 }
