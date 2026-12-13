@@ -440,3 +440,147 @@ fn a_handle_applies_at_once_before_the_run_and_only_on_its_thread() {
     assert_eq!(handle_apply(handle, b"[]"), AluStatus::Closed);
     unsafe { alu_handle_free(handle) };
 }
+
+/// Run a driver command; the result as JSON, or the status and message.
+fn drive(driver: *mut AluDriver, command: &str) -> Result<serde_json::Value, (AluStatus, String)> {
+    let (mut out, mut out_len) = (std::ptr::null(), 0usize);
+    // SAFETY: a live driver; valid slice and out pointers.
+    let status = unsafe {
+        alu_driver_command(
+            driver,
+            command.as_ptr(),
+            command.len(),
+            &mut out,
+            &mut out_len,
+        )
+    };
+    if status != AluStatus::Ok {
+        return Err((status, last_error()));
+    }
+    // SAFETY: the driver owns the result until its next command.
+    let bytes = unsafe { std::slice::from_raw_parts(out, out_len) };
+    Ok(serde_json::from_slice(bytes).unwrap())
+}
+
+fn texts(dump: &serde_json::Value) -> Vec<String> {
+    dump["widgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w["text"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Counts the batches it hears and answers a click through the handle.
+static DRIVEN_EVENTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+unsafe extern "C" fn on_driven_events(user_data: *mut c_void, bytes: *const u8, len: usize) {
+    DRIVEN_EVENTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let events: Vec<serde_json::Value> =
+        serde_json::from_slice(unsafe { std::slice::from_raw_parts(bytes, len) }).unwrap();
+    if events.iter().any(|e| e["Node"]["kind"] == "Clicked") {
+        let answer = r#"[{"SetProp":{"id":2,"prop":{"Text":"count 1"}}}]"#;
+        assert_eq!(
+            handle_apply(user_data.cast(), answer.as_bytes()),
+            AluStatus::Ok
+        );
+    }
+}
+
+#[test]
+fn a_host_drives_a_headless_run_through_json_commands() {
+    let app = new_app(ALU_FORMAT_JSON);
+    let handle = handle_of(app);
+    // SAFETY: a live app; the handle outlives the run.
+    let status = unsafe { alu_app_set_event_callback(app, Some(on_driven_events), handle.cast()) };
+    assert_eq!(status, AluStatus::Ok);
+    assert_eq!(apply(app, COUNTER.as_bytes()), AluStatus::Ok);
+
+    let mut driver = std::ptr::null_mut();
+    // SAFETY: a live app, consumed; a valid out pointer.
+    assert_eq!(
+        unsafe { alu_app_drive_headless(app, &mut driver) },
+        AluStatus::Ok
+    );
+    // The first frame, read back.
+    let dump = drive(driver, r#"{"cmd":"dump"}"#).unwrap();
+    assert_eq!(dump["windows"][0]["title"], "Counter");
+    assert_eq!(texts(&dump), ["count 0", "+1"]);
+
+    // A click reaches the callback, whose answer is deferred to a flush.
+    drive(driver, r#"{"cmd":"click","label":"+1"}"#).unwrap();
+    assert!(DRIVEN_EVENTS.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+    assert_eq!(drive(driver, r#"{"cmd":"posted"}"#).unwrap(), true);
+    drive(driver, r#"{"cmd":"flush"}"#).unwrap();
+    assert_eq!(drive(driver, r#"{"cmd":"posted"}"#).unwrap(), false);
+    assert_eq!(
+        texts(&drive(driver, r#"{"cmd":"dump"}"#).unwrap()),
+        ["count 1", "+1"]
+    );
+
+    // A batch posted from another thread lands on the next flush.
+    let sendable = handle as usize;
+    std::thread::spawn(move || {
+        let batch = br#"[{"SetProp":{"id":2,"prop":{"Text":"from afar"}}}]"#;
+        // SAFETY: the handle lives until freed below.
+        let status =
+            unsafe { alu_handle_post(sendable as *const AluHandle, batch.as_ptr(), batch.len()) };
+        assert_eq!(status, AluStatus::Ok);
+    })
+    .join()
+    .unwrap();
+    drive(driver, r#"{"cmd":"flush"}"#).unwrap();
+    assert_eq!(
+        texts(&drive(driver, r#"{"cmd":"dump"}"#).unwrap())[0],
+        "from afar"
+    );
+
+    // Refused commands are errors with a message, not panics.
+    let (status, message) = drive(driver, r#"{"cmd":"click","label":"nope"}"#).unwrap_err();
+    assert_eq!(status, AluStatus::InvalidArgument);
+    assert!(message.contains("nope"), "{message}");
+    let (status, _) = drive(driver, r#"{"cmd":"warp"}"#).unwrap_err();
+    assert_eq!(status, AluStatus::InvalidArgument);
+    let (status, _) = drive(driver, "\u{0}not json").unwrap_err();
+    assert_eq!(status, AluStatus::InvalidArgument);
+
+    // Only on the app's thread.
+    let sendable = driver as usize;
+    std::thread::spawn(move || {
+        let driver = sendable as *mut AluDriver;
+        let (status, _) = drive(driver, r#"{"cmd":"dump"}"#).unwrap_err();
+        assert_eq!(status, AluStatus::WrongThread);
+        // SAFETY: a live driver; refused from this thread, so not freed.
+        assert_eq!(unsafe { alu_driver_free(driver) }, AluStatus::WrongThread);
+    })
+    .join()
+    .unwrap();
+
+    // Freeing the driver ends the app: its handle is closed.
+    assert!(unsafe { alu_handle_is_open(handle) });
+    // SAFETY: a live driver, freed once.
+    assert_eq!(unsafe { alu_driver_free(driver) }, AluStatus::Ok);
+    assert!(!unsafe { alu_handle_is_open(handle) });
+    let batch = br#"[]"#;
+    assert_eq!(
+        unsafe { alu_handle_post(handle, batch.as_ptr(), batch.len()) },
+        AluStatus::Closed
+    );
+    // SAFETY: null does nothing; the handle is freed once.
+    assert_eq!(
+        unsafe { alu_driver_free(std::ptr::null_mut()) },
+        AluStatus::Ok
+    );
+    unsafe { alu_handle_free(handle) };
+}
+
+#[test]
+fn driving_headless_needs_an_out_pointer_and_still_consumes_the_app() {
+    let app = new_app(ALU_FORMAT_JSON);
+    let handle = handle_of(app);
+    // SAFETY: a live app, consumed even though `out` is null.
+    let status = unsafe { alu_app_drive_headless(app, std::ptr::null_mut()) };
+    assert_eq!(status, AluStatus::NullPointer);
+    assert!(!unsafe { alu_handle_is_open(handle) });
+    unsafe { alu_handle_free(handle) };
+}

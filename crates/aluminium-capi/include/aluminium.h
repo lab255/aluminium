@@ -98,6 +98,11 @@ typedef enum AluStatus {
 // thread that created it.
 typedef struct AluApp AluApp;
 
+// An app running on the headless backend under a host's test
+// ([`alu_app_drive_headless`]), driven by JSON commands
+// ([`alu_driver_command`]; the commands are listed in [`driver`]).
+typedef struct AluDriver AluDriver;
+
 // A handle to an app: posts op batches to its UI thread from any thread,
 // and applies them and reads capabilities on the UI thread, during the
 // run included.
@@ -262,6 +267,44 @@ enum AluStatus alu_handle_free(struct AluHandle *handle);
 // `app` is a live app pointer, not used again unless the call returned
 // [`AluStatus::WrongThread`].
 enum AluStatus alu_app_run(struct AluApp *app, uint32_t backend);
+
+// Run the app on the headless backend for a host's own tests: its first
+// batch is built, validated and applied, and `*out` is set to a driver
+// that performs user actions and reads the widgets back
+// ([`alu_driver_command`]). Unlike [`alu_app_run`] this returns at once;
+// the app runs until [`alu_driver_free`]. The handle and the event
+// callback behave as during a run: [`alu_handle_apply`] defers, events
+// arrive during driver commands.
+//
+// Consumes the app as [`alu_app_run`] does (including when the call
+// fails), except from another thread ([`AluStatus::WrongThread`]).
+//
+// # Safety
+// `app` is a live app pointer, not used again unless the call returned
+// [`AluStatus::WrongThread`]; `out` is valid for writes.
+enum AluStatus alu_app_drive_headless(struct AluApp *app, struct AluDriver **out);
+
+// Run one driver command (UTF-8 JSON, see [`driver`]) and set `*out` to
+// its result, `*out_len` bytes of UTF-8 JSON owned by the driver and
+// valid until its next command or [`alu_driver_free`]. A command the
+// headless backend refuses fails with [`AluStatus::InvalidArgument`] and
+// a message for [`alu_last_error`]. On the app's thread only.
+//
+// # Safety
+// `driver` is a live driver pointer; `bytes` is valid for `len` bytes;
+// `out` and `out_len` are valid for writes.
+enum AluStatus alu_driver_command(struct AluDriver *driver,
+                                  const uint8_t *bytes,
+                                  size_t len,
+                                  const uint8_t **out,
+                                  size_t *out_len);
+
+// End a headless run and free its driver. Null does nothing. On the
+// app's thread only.
+//
+// # Safety
+// `driver` is null or a live driver pointer, not used again.
+enum AluStatus alu_driver_free(struct AluDriver *driver);
 
 #ifdef __cplusplus
 }  // extern "C"

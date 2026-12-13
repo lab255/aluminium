@@ -66,6 +66,16 @@
 //! from the callback behaves as it would outside it.
 //! [`alu_handle_capabilities`] reads the backend's capabilities live.
 //!
+//! # Headless driving
+//!
+//! A host's own tests run the app on the headless reference backend with
+//! [`alu_app_drive_headless`] instead of [`alu_app_run`]: it consumes the
+//! app the same way but returns at once with an [`AluDriver`], whose
+//! [`alu_driver_command`] takes JSON commands (click, type, resize, `dump`
+//! the widgets, `flush` posted work; see [`driver`]) and returns JSON. The
+//! handle and the callback behave as during a run. [`alu_driver_free`]
+//! ends the app. A driver belongs to the app's thread.
+//!
 //! # Errors and panics
 //!
 //! Every function returns an [`AluStatus`]. A failure's message is kept
