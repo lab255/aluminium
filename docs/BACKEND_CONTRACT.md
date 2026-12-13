@@ -907,7 +907,9 @@ never stops fails at `max`. Work a thread has not posted yet is invisible
 to it, so a test joins its threads first. For example binaries,
 `ALUMINIUM_HEADLESS_UNTIL_IDLE_MS=<n>` makes the `aluminium` facade run
 this way (`headless::HeadlessUntilIdle`) and print
-`ALUMINIUM_HEADLESS_IDLE_AFTER_MS=<ms>` on stderr.
+`ALUMINIUM_HEADLESS_IDLE_AFTER_MS=<ms>` on stderr. An app with a timer
+that never stops (the gallery's clock) is never idle; pair the variable
+with `ALUMINIUM_SMOKE_MS`, whose tick closes every window and quits.
 
 # Visual layer additions
 
