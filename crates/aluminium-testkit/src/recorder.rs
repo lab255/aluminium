@@ -159,6 +159,14 @@ pub struct Mirror {
     inset_reports: Vec<(WindowId, WindowInsets)>,
     /// Each window's native toolbar.
     pub toolbars: BTreeMap<WindowId, NativeToolbar>,
+    /// The text of each toolbar search field: what the app wrote
+    /// (`SetToolbarSearchText`) or the user typed.
+    pub toolbar_search_text: BTreeMap<(WindowId, ToolbarItemId), String>,
+    /// The toolbar search field holding each window's keyboard focus
+    /// (`FocusToolbarItem`), until a widget takes it.
+    pub focused_toolbar_item: BTreeMap<WindowId, ToolbarItemId>,
+    /// `FocusToolbarItem`s to apply after the batch, as focus requests are.
+    toolbar_focus_requests: Vec<(WindowId, ToolbarItemId)>,
     /// The status items shown.
     pub status_items: BTreeMap<StatusItemId, NativeStatusItem>,
     pub clipboard: Option<String>,
@@ -464,6 +472,20 @@ impl Mirror {
                             self.toolbars.remove(window);
                         }
                     }
+                    // A new toolbar has new fields.
+                    self.toolbar_search_text.retain(|(w, _), _| w != window);
+                    self.focused_toolbar_item.remove(window);
+                }
+                Mutation::SetToolbarSearchText { window, item, text } => {
+                    if self.is_toolbar_search(*window, *item) {
+                        self.toolbar_search_text
+                            .insert((*window, *item), text.clone());
+                    }
+                }
+                Mutation::FocusToolbarItem { window, item } => {
+                    if self.is_toolbar_search(*window, *item) {
+                        self.toolbar_focus_requests.push((*window, *item));
+                    }
                 }
                 Mutation::SetToolbarItemState {
                     window,
@@ -566,6 +588,15 @@ impl Mirror {
     /// The `Focus` requests of the batch just applied, in order.
     pub fn take_focus_requests(&mut self) -> Vec<WidgetId> {
         std::mem::take(&mut self.focus_requests)
+    }
+
+    /// Whether `item` is a search field of `window`'s current toolbar.
+    fn is_toolbar_search(&self, window: WindowId, item: ToolbarItemId) -> bool {
+        self.toolbars.get(&window).is_some_and(|t| {
+            t.items
+                .iter()
+                .any(|i| i.id == item && matches!(i.kind, ToolbarItemKind::Search { .. }))
+        })
     }
 
     /// The context menus the batch just applied closed, to report.
@@ -1321,6 +1352,9 @@ impl RecordingTarget {
                             window.0
                         )
                     })?;
+                self.mirror
+                    .toolbar_search_text
+                    .insert((*window, item), text.clone());
                 self.event(Event::ToolbarSearchChanged {
                     window: *window,
                     item,
@@ -1553,6 +1587,18 @@ impl RecordingTarget {
                 self.move_focus(Some(id));
             }
         }
+        // A toolbar search field takes focus from its window's widget (one
+        // focus owner), as the headless reference does.
+        for (window, item) in std::mem::take(&mut self.mirror.toolbar_focus_requests) {
+            if self
+                .mirror
+                .focused
+                .is_some_and(|id| self.window_of(id) == Some(window))
+            {
+                self.move_focus(None);
+            }
+            self.mirror.focused_toolbar_item.insert(window, item);
+        }
         for (window, appearance) in reports {
             self.event(Event::WindowAppearanceChanged { window, appearance });
         }
@@ -1581,6 +1627,10 @@ impl RecordingTarget {
             }
         }
         if let Some(id) = target.filter(|id| self.mirror.can_take_focus(*id)) {
+            // A widget taking focus takes it from a toolbar search field.
+            if let Some(window) = self.window_of(id) {
+                self.mirror.focused_toolbar_item.remove(&window);
+            }
             self.mirror.focused = Some(id);
             self.event(Event::FocusChanged { id, focused: true });
         }
