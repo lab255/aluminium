@@ -358,9 +358,9 @@ not the alert; WS-7). The
 | §5.2 row | Scene |
 |---|---|
 | App, Window | `gallery`, `gallery.compact` |
-| NavigationSplit, Sidebar | `gallery`, `gallery.compact`, `gallery.search`, `gallery.navigation` (nested) |
+| NavigationSplit, Sidebar | `gallery`, `gallery.compact`, `gallery.navigation` (nested); search in `tests/shell.rs` (no native capture yet, WS-7D) |
 | Tabs | `gallery.navigation` |
-| Toolbar | every scene (the window toolbar); `gallery.search` |
+| Toolbar | every scene (the window toolbar); toolbar search in `tests/shell.rs` |
 | Commands and menus | `gallery.navigation` (context menu, command button); the View menu |
 | Inspector | `gallery.navigation-inspector` |
 | Form, Section, Field | `gallery.forms`, `gallery.forms-error`, `gallery.dialogs-dialog` |

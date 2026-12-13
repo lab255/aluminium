@@ -113,7 +113,12 @@ scene compact
   resize 480 400
   expect-shown "Show Sidebar"
 
-# The toolbar's search field filters the sidebar.
-scene search
-  toolbar-search "li"
-  expect-absent "Forms"
+# These pass headless but cannot be captured natively yet (each line:
+# the scene's steps, then why). Restore each when its owner fixes it.
+#
+# TODO(WS-7D, WS-4D, WS-6): search (`toolbar-search "li"`, `expect-absent
+#   "Forms"`: the toolbar's search field filters the sidebar): AppKit's
+#   driver has no type_in_toolbar_search, GTK's composed toolbar search has
+#   no native widget, and Win32 has no toolbars; it waits for WS-7D's native
+#   visual-scene expected-fail list. Headless, the filter is covered by
+#   examples/gallery-rs/tests/shell.rs.
