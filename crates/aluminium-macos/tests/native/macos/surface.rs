@@ -1044,7 +1044,10 @@ fn an_editor_draws_no_native_frame_only_inside_field_chrome() {
         .expect("a text area's scroll view");
     assert_eq!(area.borderType(), objc2_app_kit::NSBorderType::NoBorder);
     assert!(!area.drawsBackground());
-    assert!(framed(&field(&driver, "panel-field")), "a plain panel keeps it");
+    assert!(
+        framed(&field(&driver, "panel-field")),
+        "a plain panel keeps it"
+    );
     assert!(framed(&field(&driver, "outside")));
 
     // The panel becomes field chrome, and stops being so.
@@ -1064,5 +1067,8 @@ fn an_editor_draws_no_native_frame_only_inside_field_chrome() {
         id: panel,
         prop: Prop::AccessibilityRole(AccessibilityRole::Button),
     }]);
-    assert!(framed(&field(&driver, "panel-field")), "not field chrome again");
+    assert!(
+        framed(&field(&driver, "panel-field")),
+        "not field chrome again"
+    );
 }

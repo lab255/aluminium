@@ -313,7 +313,13 @@ impl Shared {
         // (`SurfaceView::paints_field_chrome`; decided again as the
         // surface's props change, `refresh_field_chrome`).
         if let NativeParent::SurfaceContent(surface_id) = parent {
-            let chrome = match self.state.borrow().widgets.get(&surface_id).map(|e| &e.widget) {
+            let chrome = match self
+                .state
+                .borrow()
+                .widgets
+                .get(&surface_id)
+                .map(|e| &e.widget)
+            {
                 Some(NativeWidget::Surface(surface)) => surface.paints_field_chrome(),
                 _ => false,
             };

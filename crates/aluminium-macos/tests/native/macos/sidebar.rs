@@ -22,10 +22,17 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSPoint, NSRect};
 
-use super::common::{driver, make_key, only, SETTLE};
+use super::common::{driver, find_text, make_key, only, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
-    ("sidebar::zz_probe", zz_probe),
+    (
+        "sidebar::a_themed_shortcut_in_a_hosted_pane_answers",
+        a_themed_shortcut_in_a_hosted_pane_answers,
+    ),
+    (
+        "sidebar::a_split_views_accessibility_tree_is_the_headless_one_hosted_or_not",
+        a_split_views_accessibility_tree_is_the_headless_one_hosted_or_not,
+    ),
     (
         "sidebar::a_root_split_with_a_sidebar_gets_the_native_sidebar_layout",
         a_root_split_with_a_sidebar_gets_the_native_sidebar_layout,
@@ -491,7 +498,53 @@ fn an_inspector_pane_is_an_inspector_item() {
     assert_eq!(panes, [(0.0, 200.0), (201.0, 400.0), (602.0, 298.0)]);
 }
 
-fn zz_probe() {
+/// Keyboard dispatch walks the panes in document order, hosted or not: a
+/// themed button (a clickable surface with a shortcut) in the hosted
+/// sidebar answers its key equivalent.
+fn a_themed_shortcut_in_a_hosted_pane_answers() {
+    let app = App::new().window(
+        Window::new("Mailboxes", || {
+            let saves = signal(0);
+            SplitView::new()
+                .pane(
+                    Pane::new(
+                        Surface::new()
+                            .on_click(move || saves.set(saves.get() + 1))
+                            .child(Text::new("Save")),
+                    )
+                    .size(220.0)
+                    .sidebar(),
+                )
+                .pane(Pane::new(Text::dynamic(move || {
+                    format!("Saves: {}", saves.get())
+                })))
+                .into()
+        })
+        .size(800.0, 500.0),
+    );
+    let mut driver = driver(app);
+    make_key(&mut driver, WindowId(1));
+    assert!(driver.sidebar_controller(WindowId(1)).is_some(), "hosted");
+    let surface = only(&driver, WidgetKind::Surface);
+    driver.apply(vec![aluminium_core::protocol::Mutation::SetProp {
+        id: surface,
+        prop: aluminium_core::protocol::Prop::KeyEquivalent(aluminium_core::Shortcut::primary('s')),
+    }]);
+    driver
+        .key_press(
+            WindowId(1),
+            aluminium_core::Key::Character('s'),
+            aluminium_core::Modifiers::META,
+        )
+        .unwrap();
+    driver.pump(SETTLE);
+    find_text(&driver, "Saves: 1");
+}
+
+/// The accessibility tree lists a split view's panes under it, as the
+/// headless reference does, whether its panes are in the split view or
+/// hosted in the window's sidebar layout.
+fn a_split_views_accessibility_tree_is_the_headless_one_hosted_or_not() {
     for roles in [false, true] {
         let app = || {
             App::new().window(
@@ -500,7 +553,12 @@ fn zz_probe() {
         };
         let mut native = driver(app());
         native.pump(SETTLE);
-        let headless = aluminium_core::headless::HeadlessUi::new(app());
-        eprintln!("PROBE roles={roles}\n--- native ---\n{}\n--- headless ---\n{}", native.a11y_tree(), headless.a11y_tree());
+        assert_eq!(native.sidebar_controller(WindowId(1)).is_some(), roles);
+        let expected = aluminium_core::headless::HeadlessUi::new(app()).a11y_tree();
+        let actual = native.a11y_tree();
+        assert_eq!(
+            actual, expected,
+            "roles {roles}\n--- native ---\n{actual}\n--- headless ---\n{expected}"
+        );
     }
 }

@@ -784,7 +784,9 @@ impl EditorFrame {
             NativeWidget::TextInput(field) | NativeWidget::NumberInput { field, .. } => {
                 Some(Self::Field(field.clone()))
             }
-            NativeWidget::SecureInput(field) => Some(Self::Field(Retained::into_super(field.clone()))),
+            NativeWidget::SecureInput(field) => {
+                Some(Self::Field(Retained::into_super(field.clone())))
+            }
             NativeWidget::TextArea { scroll, text, .. } => {
                 Some(Self::Area(scroll.clone(), text.clone()))
             }
@@ -868,9 +870,7 @@ impl super::app::Shared {
             let editors: Vec<EditorFrame> = st
                 .widgets
                 .values()
-                .filter(|e| {
-                    children.contains(&(e.view() as *const objc2_app_kit::NSView as usize))
-                })
+                .filter(|e| children.contains(&(e.view() as *const objc2_app_kit::NSView as usize)))
                 .filter_map(|e| EditorFrame::of(&e.widget))
                 .collect();
             (surface.paints_field_chrome(), editors)
