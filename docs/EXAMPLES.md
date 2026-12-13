@@ -347,11 +347,11 @@ sidebar section and types the page's first letter), since a sidebar row
 selects on a press rather than a click. Native captures (the window's
 content, from the visual harness) are in
 [`docs/design/screens/wave4/gallery/`](design/screens/wave4/gallery/):
-macOS at the top level and GNOME (GTK 4 under Xvfb) in `gnome/`, as
+macOS at the top level, GNOME (GTK 4 under Xvfb) in `gnome/` and
+Windows (CI's native visual report, `windows-2025`) in `windows/`, as
 `<scene>.light.png` and `<scene>.dark.png`, with `initial.*` the initial
-window. Windows captures come from CI's native visual report. The
-`search` scene is not captured natively yet: no native test driver can
-type into the toolbar's search field. The
+window. The `search` scene is not captured natively yet: no native test
+driver can type into the toolbar's search field. The
 `DESIGN_SYSTEM.md` §5.2 rows the gallery covers:
 
 | §5.2 row | Scene |
