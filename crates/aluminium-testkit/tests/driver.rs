@@ -349,6 +349,20 @@ fn the_title_bar_check_reads_the_native_inset() {
     let mut target = DriverTarget::new(HeadlessDriver::new(app()).with_title_bar(20.0), app());
     let error = run(&scenario, &mut target).unwrap_err().to_string();
     assert!(error.contains("at least 28pt"), "{error}");
+    // A valid title bar with the label laid out under it (no safe area):
+    // the label must clear the inset, not only the inset be tall enough.
+    let under = || {
+        App::new().window(
+            Window::new("Insets", || Text::new("under").test_id("label").into())
+                .style(WindowStyle::FullSizeContent)
+                .size(420.0, 300.0),
+        )
+    };
+    let overlapping = Scenario::new("title-bar overlapped", under)
+        .expect_clears_title_bar(Locator::test_id("label"), 28.0);
+    let mut target = DriverTarget::new(HeadlessDriver::new(under()).with_title_bar(32.0), under());
+    let error = run(&overlapping, &mut target).unwrap_err().to_string();
+    assert!(error.contains("to clear the top inset 32"), "{error}");
 }
 
 /// `expect_shown` wants a widget that is shown: a hidden label with the

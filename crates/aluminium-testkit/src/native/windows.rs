@@ -158,6 +158,25 @@ impl BackendTestDriver for NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
+    /// The table the backend's core lays out with (`UiCore::metrics`).
+    fn installed_layout_metrics(
+        &self,
+    ) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
+        let metrics = self.driver.core().metrics();
+        Some((metrics.platform(), metrics.layout_metrics()))
+    }
+
+    /// Win32 maps the widget's rectangle into its window's client area
+    /// (`MapWindowPoints`, the driver's `window_frame`), which counts a
+    /// scroll view's offset and where a split view put its panes.
+    fn window_frame(&self, id: WidgetId) -> Option<Result<aluminium_core::Rect, String>> {
+        Some(
+            self.driver
+                .window_frame(id)
+                .ok_or_else(|| format!("{id} has no native window on Win32")),
+        )
+    }
+
     /// The messages the page received, from the driver's
     /// `page_messages(&self, WidgetId) -> Option<Vec<String>>` by name: not
     /// read back until the backend's bridge logs them.
