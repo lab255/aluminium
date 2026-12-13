@@ -90,4 +90,4 @@ window 1 "Lists" 480x400
         Label #311 "No Items" [179,98 83x24]
         Label #312 "Items you add appear here." [120,128 201x19]
         Button #313 "Add Item" [178,153 85x27]
-      Label #258 "A list shows its selection in the accent colours while it has focus and in the unfocused colours otherwise: click one list, and the others show the unfocused state." [18,377 444x48]
+      Label #258 "A list shows its selection in the accent colours while it has focus and in the unfocused colours otherwise: click one list, and the others show the unfocused state." [18,788 444x48]
