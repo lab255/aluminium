@@ -344,11 +344,15 @@ sidebar section and types the page's first letter), since a sidebar row
 selects on a press rather than a click. Native captures (the window's
 content, from the visual harness) are in
 [`docs/design/screens/wave4/gallery/`](design/screens/wave4/gallery/):
-macOS at the top level, GNOME (GTK 4 under Xvfb) in `gnome/` and
-Windows (CI's native visual report, `windows-2025`) in `windows/`, as
-`<scene>.light.png` and `<scene>.dark.png`, with `initial.*` the initial
-window. The `search` scene is not captured natively yet: no native test
-driver can type into the toolbar's search field. The
+macOS (local, macOS 27) at the top level, and GNOME (`ubuntu-26.04`) in
+`gnome/` and Windows (`windows-2025`) in `windows/` from CI's native
+visual report, as `<scene>.light.png` and `<scene>.dark.png`, with
+`initial.*` the initial window. Two kinds of scene are not in them yet:
+`search` (no native test driver can type into the toolbar's search
+field) and the alerts, `dialogs-alert` and `dialogs-alert-destructive`
+(no native driver can hold an alert up for the capture: their scenes
+answer the alert and check its result, so a capture would show the page,
+not the alert; WS-7). The
 `DESIGN_SYSTEM.md` §5.2 rows the gallery covers:
 
 | §5.2 row | Scene |
