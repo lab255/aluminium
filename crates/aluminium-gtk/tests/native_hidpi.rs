@@ -125,13 +125,15 @@ mod hidpi {
                         )
                         .into()
                 })
-                .size(200.0, 150.0),
+                // Wider than the header bar's own minimum (201 pt with
+                // libadwaita 1.5), so the window is the size asked for.
+                .size(320.0, 150.0),
             ),
         )
         .expect("GTK driver");
         driver.pump(Duration::from_millis(400));
         let capture = driver.capture(WindowId(1)).expect("a capture");
-        assert_eq!((capture.width, capture.height), (400, 300));
+        assert_eq!((capture.width, capture.height), (640, 300));
         // The 50-point square covers 100 device pixels.
         assert_eq!(capture.pixel(99, 99), Some(Rgba::rgb(255, 0, 0)));
         assert_ne!(capture.pixel(101, 99), Some(Rgba::rgb(255, 0, 0)));

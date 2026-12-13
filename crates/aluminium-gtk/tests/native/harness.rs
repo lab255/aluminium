@@ -63,8 +63,11 @@ pub fn run(cases: &[Case]) -> i32 {
     };
     let _bus = ensure_session_bus();
     if let Err(why) = probe_accessibility_bus() {
-        // GTK would warn on every window that it cannot reach the bus.
-        std::env::set_var("GTK_A11Y", "none");
+        // GTK would warn on every window that it cannot reach the bus
+        // (unless a suite chose a backend itself).
+        if std::env::var_os("GTK_A11Y").is_none() {
+            std::env::set_var("GTK_A11Y", "none");
+        }
         *A11Y_UNAVAILABLE.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
     }
     capture_warnings();
