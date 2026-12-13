@@ -68,12 +68,13 @@ fn the_starting_layout_tables_match_design_system_6_1() {
     let win = LayoutMetrics::windows();
     assert_eq!(
         (win.window_margin, win.control, win.related, win.group),
-        (24.0, 8.0, 4.0, 24.0)
+        // WS-9 Phase D: related 8, group 30 (WAVE4B §2.4).
+        (24.0, 8.0, 8.0, 30.0)
     );
-    assert_eq!((win.section_header, win.button), (8.0, 8.0));
+    assert_eq!((win.section_header, win.button), (6.0, 8.0));
     assert_eq!(
         (win.row_inset_horizontal, win.row_inset_vertical),
-        (16.0, 12.0)
+        (16.0, 16.0)
     );
     assert_eq!(win.row_height(ControlSize::Regular), 40.0);
     assert_eq!(win.content_max_width, Some(1000.0));
@@ -97,7 +98,8 @@ fn the_starting_layout_tables_match_design_system_6_1() {
     );
     assert_eq!(gnome.row_height(ControlSize::Regular), 50.0);
     assert_eq!(gnome.content_max_width, Some(600.0));
-    assert_eq!(gnome.sidebar_width, WidthRange::new(180.0, 240.0, 320.0));
+    // WS-9 Phase D: max-sidebar-width 280 (WAVE4B §2.5).
+    assert_eq!(gnome.sidebar_width, WidthRange::new(180.0, 240.0, 280.0));
     assert_eq!(gnome.min_hit_target, 34.0);
 
     assert_eq!(LayoutMetrics::for_platform(Platform::MacOS), mac);
@@ -346,7 +348,11 @@ fn token_padding_and_margin_resolve_against_the_theme() {
     assert_eq!(margined.y, padded.y + padded.height + 3.0);
     let row = frame(&ui, "row");
     assert_eq!(row.x, 24.0 + 16.0);
-    assert_eq!(row.y, margined.y + margined.height + 3.0 + 12.0);
+    let windows = LayoutMetrics::windows();
+    assert_eq!(
+        row.y,
+        margined.y + margined.height + 3.0 + windows.row_inset_vertical
+    );
 }
 
 #[test]
