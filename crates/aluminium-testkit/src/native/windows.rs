@@ -32,17 +32,17 @@ impl DriverHooks for Win32TestDriver {
                 Ok(())
             }
             Input::RespondToNextAlert(response) => {
-                // Win32TestDriver has no key answer yet (owner WS-5).
-                self.respond_to_next_alert(match response {
-                    AlertResponse::Button(index) => Some(*index),
-                    AlertResponse::Dismiss => None,
-                    AlertResponse::Key(_) => {
-                        return Err(aluminium_core::inspect::missing_hook(
-                            "respond_to_next_alert_with_key",
-                        ))
-                    }
-                });
-                Ok(())
+                // Win32TestDriver answers Return and Escape typed into the
+                // task dialog (WS-5D).
+                use aluminium_core::inspect::AlertResponse as Core;
+                BackendTestDriver::respond_to_next_alert(
+                    self,
+                    match response {
+                        AlertResponse::Button(index) => Core::Button(*index),
+                        AlertResponse::Key(key) => Core::Key(*key),
+                        AlertResponse::Dismiss => Core::Dismiss,
+                    },
+                )
             }
             Input::PointerDown {
                 window,
