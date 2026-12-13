@@ -1647,6 +1647,23 @@ fn native_only(locator: &Locator, tree: &Tree, step: &str) -> Result<WidgetId, S
     })
 }
 
+/// The composed toolbar's search field with placeholder `placeholder` in
+/// `window`: a `TextInput` widget, which a backend that does not declare
+/// `toolbars` shows in place of a native search item.
+fn composed_search(tree: &Tree, window: WindowId, placeholder: &str) -> Option<WidgetId> {
+    let reachable = tree.reachable_from(&[window]);
+    tree.nodes
+        .iter()
+        .find(|n| {
+            reachable.contains(&n.id)
+                && n.placeholder == placeholder
+                && n.state
+                    .as_ref()
+                    .is_some_and(|s| s.kind == aluminium_core::WidgetKind::TextInput)
+        })
+        .map(|n| n.id)
+}
+
 /// Run `scenario` against `target`, stopping at the first failing step.
 ///
 /// The target must have been built from `scenario.app()`.
@@ -1879,12 +1896,22 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                 window,
                 title,
                 text,
-            } => target.input(&Input::TypeInToolbarSearch {
-                window: *window,
-                title: title.clone(),
-                item: None,
-                text: text.clone(),
-            }),
+            } => {
+                // A backend without native toolbars (Win32, the composed
+                // toolbar) shows the search field as a TextInput: type into
+                // it through the normal text path. Only a native toolbar
+                // search field takes the driver's `type_in_toolbar_search`.
+                let tree = target.tree();
+                match composed_search(&tree, *window, title) {
+                    Some(id) => target.perform(id, &NativeAction::SetText(text.clone())),
+                    None => target.input(&Input::TypeInToolbarSearch {
+                        window: *window,
+                        title: title.clone(),
+                        item: None,
+                        text: text.clone(),
+                    }),
+                }
+            }
             Step::ClickStatusItem { title, button } => target.input(&Input::ClickStatusItem {
                 title: title.clone(),
                 item: None,

@@ -45,8 +45,7 @@ use aluminium_core::{
 use aluminium_testkit::examples::{capture_scenes, Example};
 use aluminium_testkit::polish::{
     check_layout, check_scene, form_columns_align, leading_edges_align, mount_with,
-    spacing_on_scale, window_margin, Layout, MountOptions, Node, Preset, PresetMetrics, Tag,
-    Violation,
+    spacing_on_scale, window_margin, Layout, MountOptions, Node, Preset, Tag, Violation,
 };
 use aluminium_testkit::{run, HeadlessTarget};
 use std::collections::HashMap;
@@ -72,9 +71,14 @@ struct Known {
 
 /// Known failures other than contrast (see [`WAIVERS`]), by owner.
 ///
-/// * `pixel_grid` on `0x0` frames (WS-7 / WS-10): a form keeps the cells
-///   of the presenters it is not using as hidden 0×0 labels, which the
-///   assertion still requires to sit on the device-pixel grid.
+/// * `spacing_on_scale` between crud's list and the empty state below it
+///   in the compact layout (WS-7): the gap is the stack's `Space::Group`
+///   plus the `EmptyState`'s own `Space::Group` padding, but the empty
+///   state's column is not a native view, so the polish model sees one
+///   off-scale gap. It needs the frames of layout-only containers.
+/// * `no_clipped_text` on temperature's "Fahrenheit" label at 200% text and
+///   the minimum width under GNOME (WS-11B): the word is wider than the
+///   label column leaves it.
 /// * `hit_targets` on the segmented control's segments (WS-2 / WS-7): each
 ///   segment is a clickable surface 23pt tall inside the 32pt (Fluent) or
 ///   34pt (GNOME) control, which is the hit target.
@@ -102,14 +106,14 @@ struct Known {
 ///   `window_margin` and `form_columns_align` measure the text.
 const KNOWN: &[Known] = &[
     Known {
-        example: "colors-rs",
-        assertion: "pixel_grid",
-        contains: " 0x0]]",
+        example: "crud-rs",
+        assertion: "spacing_on_scale",
+        contains: "\"No Contact Selected\"",
     },
     Known {
         example: "temperature-rs",
-        assertion: "pixel_grid",
-        contains: " 0x0]]",
+        assertion: "no_clipped_text",
+        contains: "the word \"Fahrenheit\"",
     },
     Known {
         example: "colors-rs",
@@ -423,10 +427,7 @@ fn tagged(
         ),
     );
     core.set_measurer(HeuristicMeasurer);
-    core.set_metrics(PresetMetrics {
-        preset: options.preset,
-        text_scale: options.text_scale,
-    });
+    core.set_metrics(options.metrics());
     core.set_capabilities(headless_capabilities());
     let mut test_ids = HashMap::new();
     for mutation in core.init() {

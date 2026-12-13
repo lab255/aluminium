@@ -349,3 +349,29 @@ fn the_pointer_entry_accepts_float_error_but_not_a_dropped_move() {
     );
     assert_eq!(conformance::pointer_coordinate(49.98_f64), "49.98");
 }
+
+/// The toolbar scenario's search step on a backend that does not declare
+/// `toolbars` (Win32, the composed toolbar) types into the composed search
+/// field through the normal text path, not the native-toolbar driver
+/// method, and the app sees the search; through a driver too.
+#[test]
+fn a_composed_toolbar_search_is_typed_into_as_text() {
+    let toolbar = scenarios()
+        .into_iter()
+        .find(|s| s.name == "toolbar")
+        .expect("the toolbar scenario");
+    let mut caps = toolbar.reference_capabilities();
+    caps.toolbars = false;
+    let app = toolbar.clone();
+    let search = Scenario::new("composed-search", move || app.app())
+        .type_in_toolbar_search("Search", "abc")
+        .expect_shown("toolbar search abc");
+    let mut target = HeadlessTarget::with_capabilities(search.app(), caps);
+    run(&search, &mut target).unwrap_or_else(|e| panic!("{e}"));
+    let driver = HeadlessDriver::with_capabilities(search.app(), caps);
+    let mut target = DriverTarget::new(driver, search.app());
+    run(&search, &mut target).unwrap_or_else(|e| panic!("{e}"));
+    // With native toolbars the step stays the native item's.
+    let mut target = HeadlessTarget::for_scenario(&toolbar);
+    run(&toolbar, &mut target).unwrap_or_else(|e| panic!("{e}"));
+}
