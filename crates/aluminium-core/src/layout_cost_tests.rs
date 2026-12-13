@@ -250,3 +250,152 @@ fn changing_one_row_of_a_long_list_measures_only_that_row() {
         "{batch:?}"
     );
 }
+
+/// Semantic-pass node visits so far on this thread.
+fn visits() -> u64 {
+    crate::layout::SEMANTIC_VISITS.with(|n| n.get())
+}
+
+/// The semantic passes visit the path to the change, not the list: one
+/// changed row of 500 visits as many nodes as one of 50, and few. (Before,
+/// the pass before the layout alone visited 505 nodes for 500 rows.)
+#[test]
+fn changing_one_row_of_a_long_list_visits_only_its_path() {
+    let change = change_visits(500);
+    assert_eq!(change, change_visits(50), "visits grow with the list");
+    assert!(change <= 16, "{change} visits for one changed row");
+}
+
+/// Semantic-pass visits for the change alone in [`one_row_change`].
+fn change_visits(rows: usize) -> u64 {
+    use crate::view::{list_keyed, Scroll};
+    let texts = signal((0..rows).map(|i| format!("row {i}")).collect::<Vec<_>>());
+    let app = App::new().window(Window::new("t", move || {
+        Scroll::new(Column::new().child(list_keyed(
+            move || (0..rows).collect::<Vec<_>>(),
+            |i| *i,
+            move |_, i| {
+                let i = *i;
+                Text::dynamic(move || texts.with(|t| t[i].clone())).into()
+            },
+        )))
+        .into()
+    }));
+    let core = UiCore::new(app);
+    core.set_measurer(HeuristicMeasurer);
+    core.init();
+    let start = visits();
+    texts.update(|t| t[rows / 2] = "a changed row".into());
+    core.flush();
+    visits() - start
+}
+
+/// Rows already aligned are left alone: changing one label of 500
+/// two-label baseline rows measures that row, not the other 499 (which the
+/// baseline prediction used to measure).
+#[test]
+fn changing_one_label_of_aligned_rows_measures_only_that_label() {
+    use crate::components::{HStack, VStack};
+    use crate::view::{list_keyed, Scroll};
+    let rows = 500;
+    let texts = signal((0..rows).map(|i| format!("row {i}")).collect::<Vec<_>>());
+    let app = App::new().window(Window::new("t", move || {
+        Scroll::new(VStack::new().child(list_keyed(
+            move || (0..rows).collect::<Vec<_>>(),
+            |i| *i,
+            move |_, i| {
+                let i = *i;
+                HStack::new()
+                    .child(Text::new(format!("label {i}")))
+                    .child(Text::dynamic(move || texts.with(|t| t[i].clone())))
+                    .into()
+            },
+        )))
+        .into()
+    }));
+    let core = UiCore::new(app);
+    let measured = Rc::new(std::cell::RefCell::new(Vec::new()));
+    core.set_measurer(Recording(measured.clone()));
+    core.init();
+    measured.borrow_mut().clear();
+    let start = visits();
+    texts.update(|t| t[rows / 2] = "a changed row".into());
+    core.flush();
+    let mut texts = measured.borrow().clone();
+    texts.sort();
+    texts.dedup();
+    // The changed row's other label is measured again by taffy (the row
+    // gives it new room); no other row is.
+    let partner = format!("label {}", rows / 2);
+    assert!(
+        texts
+            .iter()
+            .all(|t| t == "a changed row" || *t == partner || t.is_empty()),
+        "measured other rows: {texts:?}"
+    );
+    let visited = visits() - start;
+    assert!(visited <= 16, "{visited} visits for one changed label");
+}
+
+/// A platform whose scroll bars take 17pt from the viewport.
+struct Scrollbars;
+
+impl crate::metrics::PlatformMetrics for Scrollbars {
+    fn control_metrics(
+        &self,
+        kind: crate::protocol::WidgetKind,
+        size: crate::protocol::ControlSize,
+    ) -> crate::metrics::ControlMetrics {
+        crate::metrics::DefaultMetrics.control_metrics(kind, size)
+    }
+    fn body_font(&self) -> TextStyle {
+        crate::metrics::DefaultMetrics.body_font()
+    }
+    fn system_color(
+        &self,
+        color: crate::protocol::SystemColor,
+        appearance: crate::protocol::Appearance,
+    ) -> crate::protocol::Rgba {
+        crate::metrics::DefaultMetrics.system_color(color, appearance)
+    }
+    fn scroll_metrics(&self) -> crate::metrics::ScrollMetrics {
+        crate::metrics::ScrollMetrics {
+            gutter: 17.0,
+            overlay: false,
+        }
+    }
+}
+
+/// The gutter is decided at the gutter-less width, so a scroll bar cannot
+/// keep itself on screen: a wrapping label that fits a 100 × 96 viewport
+/// lays out the same whether the window opened at that size or grew to it
+/// from 100 × 20, where it overflowed and took the gutter.
+#[test]
+fn a_scroll_bar_does_not_keep_itself_on_screen() {
+    use crate::headless::HeadlessUi;
+    use crate::metrics::PlatformMetrics as _;
+    use crate::view::Scroll;
+    // 95pt tall at 100pt wide, 114pt at 83 (with the gutter).
+    const TEXT: &str = "ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab";
+    let app = |w: f32, h: f32| {
+        App::new().window(
+            Window::new("t", || {
+                Scroll::new(Column::new().child(Text::new(TEXT).wrap())).into()
+            })
+            .size(w, h),
+        )
+    };
+    let label = |ui: &HeadlessUi| ui.widget(ui.find_by_text(TEXT).expect("label")).frame;
+    let opened = HeadlessUi::with_metrics(app(100.0, 96.0), Scrollbars);
+    let fits = label(&opened);
+    assert!(fits.width > 90.0 && fits.height <= 96.0, "{fits:?}");
+    let mut grown = HeadlessUi::with_metrics(app(100.0, 20.0), Scrollbars);
+    let narrow = label(&grown);
+    assert!(
+        narrow.width < 90.0,
+        "a 20pt viewport overflows and takes the gutter: {narrow:?}"
+    );
+    grown.resize(crate::WindowId(1), 100.0, 96.0);
+    assert_eq!(label(&grown), fits);
+    let _ = Scrollbars.scroll_metrics();
+}

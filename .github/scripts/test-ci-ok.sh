@@ -69,6 +69,15 @@ decide "draft touching a list"           true  pull_request true  "" "tests/conf
 decide "draft touching a visual baseline" true pull_request true  "" "tests/visual/baselines/macos-26/gallery.light.png"
 decide "draft touching CI"               true  pull_request true  "" ".github/workflows/ci.yml"
 decide "draft touching the core only"    false pull_request true  "" "crates/aluminium-core/src/lib.rs"
+decide "draft touching a component"      true  pull_request true  "" "crates/aluminium-core/src/components/form.rs"
+decide "draft touching a control"        true  pull_request true  "" $'docs/x.md\ncrates/aluminium-core/src/controls/button.rs'
+decide "draft touching the theme"        true  pull_request true  "" "crates/aluminium-core/src/theme/kit.rs"
+decide "draft touching a Rust example"   true  pull_request true  "" "examples/counter-rs/src/main.rs"
+decide "draft touching a TS example"     true  pull_request true  "" "examples/todo.ts"
+decide "draft touching a visual scene"   true  pull_request true  "" "tests/visual/scenes/counter.scenes"
+decide "draft touching core layout only" false pull_request true  "" $'crates/aluminium-core/src/layout.rs\ncrates/aluminium-core/src/themes.rs'
+decide "draft, nested examples dir"      false pull_request true  "" "docs/examples/counter.md"
+decide "draft, components outside core"  false pull_request true  "" "crates/aluminium-ts/src/components/x.rs"
 
 # The workflow: ci-ok runs whatever happened (no label or event filter),
 # needs every required job, and no job filters on labels (a label event

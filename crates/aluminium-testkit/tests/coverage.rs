@@ -87,7 +87,7 @@ fn scenario_coverage() -> Coverage {
         // nothing.
         let mut steps = scenario.clone();
         steps.steps.retain(|s| !matches!(s, Step::A11y { .. }));
-        let mut recorder = RecordingTarget::new(scenario.app());
+        let mut recorder = RecordingTarget::for_scenario(&scenario);
         run(&steps, &mut recorder).unwrap_or_else(|e| panic!("{e}"));
         total.extend(recorder.coverage());
     }

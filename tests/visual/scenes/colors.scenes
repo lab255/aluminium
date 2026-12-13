@@ -1,0 +1,4 @@
+# Visual scenes for examples/colors-rs (docs/TESTING.md, "Visual snapshots").
+
+scene coral
+  click "Coral"

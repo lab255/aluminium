@@ -71,7 +71,7 @@ The platform presets' values (WS-9 Phase D, `docs/design/WAVE4B.md`
 | Preset | Sources | Notes |
 |---|---|---|
 | `macos()` | Apple's Human Interface Guidelines (the macOS typography table and layout guidance), AppKit's `NSFont.TextStyle` and `NSColor` semantics | Colours are system colours wherever AppKit has one. Group radius 10, grouped-form rows 36pt and `GroupBorder` at 6% black (6% white in dark) are recalled values still to be confirmed against native captures (WAVE4B marks them *confirm*). |
-| `fluent()` | WinUI 3 theme resources (`Common_themeresources_any.xaml`: colour and type ramps), WinUI Gallery's design pages, the Windows Community Toolkit `SettingsCard` for settings geometry | `AccentText` is the system link colour; `OnAccent` stays white until WS-1D2 adds a system colour for text on the accent. |
+| `fluent()` | WinUI 3 theme resources (`Common_themeresources_any.xaml`: colour and type ramps), WinUI Gallery's design pages, the Windows Community Toolkit `SettingsCard` for settings geometry | `AccentText` is the system link colour; `OnAccent` is `SystemColor::TextOnAccent` (WinUI's `TextOnAccentFillColorPrimary`). |
 | `adwaita()` | The libadwaita 1.5 stylesheet (`_colors.scss`, `_common.scss`, `_lists.scss`; the defaults of `AdwPreferencesPage`, `AdwActionRow`, `AdwNavigationSplitView`), the GNOME HIG | `AccentText` is the desktop's link colour (`accent_color`), not the accent fill. |
 
 ### Window backgrounds
@@ -250,7 +250,7 @@ exactly the native contrast. Each is a documented `NativeException`
 |---|---|---|
 | macOS | `SecondaryLabel` on the window, control and group backgrounds | `secondaryLabelColor`, 3.8–4.0:1 in light |
 | macOS | `Link` on `WindowBackground` | `linkColor`, 4.45:1 in light |
-| macOS | `OnAccent` on `Accent` | white on system blue, 4.0:1 light, 3.65:1 dark |
+| macOS | `OnAccent` on `Accent` | `SystemColor::TextOnAccent` (white) on system blue, 4.0:1 light, 3.65:1 dark |
 | macOS | `AccentText` on the window, control and group backgrounds | `controlAccentColor` as text: 3.4, 4.0 and 3.1:1 in light; 3.5 and 3.0:1 in dark |
 | Linux | `SecondaryLabel` on the window, control and group backgrounds | `.dim-label`, 3.2:1 in light |
 | Linux | `OnAccent` on `Accent` | white on `accent_bg_color` (#3584E4), 3.77:1 |

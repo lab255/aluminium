@@ -629,6 +629,57 @@ fn a_surface_with_token_radius_and_border_follows_the_theme_with_set_prop_only()
     assert!(el.props.contains(&Prop::BorderWidth(1.5)));
 }
 
+/// `corner_radii` after a token `corner_radius` wins outright: the token's
+/// reactive setter goes too, so a theme change does not bring back one
+/// uniform radius (Astra, #45 round 1).
+#[test]
+fn corner_radii_replace_a_token_corner_radius_for_good() {
+    use crate::protocol::CornerRadii;
+    let theme = signal(Theme::macos());
+    let radii = CornerRadii::new(1.0, 2.0, 3.0, 4.0);
+    let core = UiCore::new(
+        App::new()
+            .window(Window::new("t", move || {
+                Surface::new()
+                    .corner_radius(MetricToken::RadiusGroup)
+                    .corner_radii(radii)
+                    .child(Text::new("inside"))
+                    .into()
+            }))
+            .theme(theme),
+    );
+    core.set_measurer(HeuristicMeasurer);
+    let init = core.init();
+    let props = init
+        .iter()
+        .find_map(|m| match m {
+            Mutation::Create {
+                kind: WidgetKind::Surface,
+                props,
+                ..
+            } => Some(props.clone()),
+            _ => None,
+        })
+        .expect("the surface");
+    assert!(props.contains(&Prop::CornerRadii(radii)), "{props:?}");
+    assert!(
+        !props.iter().any(|p| matches!(p, Prop::CornerRadius(_))),
+        "{props:?}"
+    );
+    theme.update(|t| t.metrics.radius_group = 42.0);
+    let batch = core.flush();
+    assert!(
+        !batch.iter().any(|m| matches!(
+            m,
+            Mutation::SetProp {
+                prop: Prop::CornerRadius(_),
+                ..
+            }
+        )),
+        "{batch:?}"
+    );
+}
+
 /// WS-9 Phase D task 6: stacks and grids take token padding, which follows
 /// the theme in scope.
 #[test]

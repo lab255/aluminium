@@ -177,7 +177,11 @@ impl GridItem {
     /// [`GridItem::span`] and [`GridItem::row_span`], a background for a
     /// block of cells, such as a form section's group surface. A `Surface`
     /// cell becomes a backdrop (`Prop::Backdrop`, hidden from assistive
-    /// technology), so every backend draws it below the cells over it.
+    /// technology), so every backend draws it below the cells over it. It
+    /// fills its area (stretched both ways, out of the row's baseline
+    /// alignment) unless [`justify`](Self::justify) or
+    /// [`align`](Self::align) say otherwise, and a stacked grid keeps it
+    /// behind the same cells.
     pub fn behind(mut self) -> Self {
         self.behind = true;
         self.content = mark_backdrop(self.content);
@@ -327,8 +331,13 @@ impl From<Grid> for View {
             let row = u16::try_from(row).unwrap_or(u16::MAX);
             let mut column = 0u16;
             for item in items {
+                // A cell behind others is a background: it fills its area
+                // unless told otherwise, rather than taking the column's
+                // alignment or the row's baseline.
+                let stretch = item.behind.then_some(Align::Stretch);
                 let justify = item
                     .justify
+                    .or(stretch)
                     .or_else(|| props.columns.get(usize::from(column)).and_then(|c| c.align));
                 let cell = GridCell {
                     row,
@@ -336,8 +345,9 @@ impl From<Grid> for View {
                     span: item.span,
                     row_span: item.row_span,
                     justify,
+                    behind: item.behind,
                 };
-                let align = item.align;
+                let align = item.align.or(stretch);
                 cells.push(edit_style(item.content, move |s| {
                     s.semantics_mut().cell = Some(cell);
                     if let Some(align) = align {
