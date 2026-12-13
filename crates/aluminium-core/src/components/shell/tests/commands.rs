@@ -775,3 +775,38 @@ fn a_confirmation_built_per_invocation_names_what_it_acts_on() {
     assert!(ui.alerts.is_empty(), "nothing asked");
     assert_eq!(ran.get().len(), 2);
 }
+
+/// A toolbar choice: a toggle per option, the selected one pressed,
+/// picking one writes its index; in the centre unless placed.
+#[test]
+fn a_toolbar_choice_shows_and_writes_its_selection() {
+    for caps in [Caps::Full, Caps::NoToolbars] {
+        let mode = signal(0usize);
+        let app = App::new().window(Window::new("Gallery", || Text::new("x").into()).toolbar(
+            move || {
+                Toolbar::new()
+                    .item(
+                        ToolbarItem::choice("view.mode", ["Grid", "List"], mode)
+                            .icons([Icon::Grid, Icon::List]),
+                    )
+                    .into()
+            },
+        ));
+        let mut ui = mount(app, Platform::MacOS, caps);
+        if caps == Caps::Full {
+            let grid = ui.toolbar_item(W, "Grid").unwrap().clone();
+            let list = ui.toolbar_item(W, "List").unwrap().clone();
+            assert_eq!((grid.checked, list.checked), (Some(true), Some(false)));
+            assert_eq!(grid.placement, ToolbarPlacement::Principal);
+            assert_eq!(list.icon, Some(Icon::List));
+            ui.click_toolbar(W, list.id).unwrap();
+            ui.flush();
+            assert_eq!(mode.get(), 1);
+            assert_eq!(ui.toolbar_item(W, "List").unwrap().checked, Some(true));
+            assert_eq!(ui.toolbar_item(W, "Grid").unwrap().checked, Some(false));
+        } else {
+            ui.click("List");
+            assert_eq!(mode.get(), 1, "the composed toolbar's toggle");
+        }
+    }
+}

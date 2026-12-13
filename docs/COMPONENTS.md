@@ -220,7 +220,7 @@ A command is declared once, with an id, a title, an icon, a shortcut, a role, wh
 
 ## Toolbar
 
-`Window::toolbar(|| Toolbar::new().item(ToolbarItem::command("contact.new")).item(ToolbarItem::flexible_space()).item(ToolbarItem::search("Search").bind(query)).into())`. Items have a placement (`ToolbarPlacement`, including `Principal` and `Search`). The toolbar is the backend's own (`SetToolbar`) where it has toolbars and a composed row of buttons where it does not; both carry the same commands and states. Commands not in the toolbar are in a primary menu ("Main Menu") when the app has no menu bar, and the App and Help groups are on GNOME.
+`Window::toolbar(|| Toolbar::new().item(ToolbarItem::command("contact.new")).item(ToolbarItem::flexible_space()).item(ToolbarItem::search("Search").bind(query)).into())`. Items have a placement (`ToolbarPlacement`, including `Principal` and `Search`). `ToolbarItem::choice(id, ["Grid", "List"], mode).icons([..])` is a choice like a segmented control: a toolbar toggle per option, the one at `mode` pressed, and picking one writes its index. It is composed from toolbar buttons, so it is native wherever the toolbar is, and it goes in the centre unless placed. The toolbar is the backend's own (`SetToolbar`) where it has toolbars and a composed row of buttons where it does not; both carry the same commands and states. Commands not in the toolbar are in a primary menu ("Main Menu") when the app has no menu bar, and the App and Help groups are on GNOME.
 
 ## NavigationSplit, Sidebar, Inspector, Tabs
 
@@ -271,7 +271,7 @@ What WS-3 Phase B encodes for the bindings. `Bound<T>` is a value, or a signal t
 | `Banner` | `severity`, `title`, `message`, `icon`, `action`, `dismiss_title` | | `action`, `dismiss` |
 | `ProgressView` | `label`, `min`, `max`, `value: Option<Bound<f64>>` (`None`: indeterminate), `value_label: Option<Bound<String>>` | | |
 | `Command` | `id`, `title`, `icon`, `shortcut`, `role: CommandRole`, `enabled: Bound<bool>`, `checked: Option<Bound<bool>>`, `help`, `confirm: Option<AlertProps>` | | `invoke` |
-| `ToolbarItem` | `role: Command(id) \| Search { placeholder, text } \| FlexibleSpace \| Separator`, `placement` | | `search(text)` |
+| `ToolbarItem` | `role: Command(id) \| Search { placeholder, text } \| FlexibleSpace \| Separator \| Choice { id, options: Vec<(title, icon)>, selected: Signal<usize> }`, `placement` | | `search(text)` |
 | `Sidebar<K>` | `selection`, `label` | `sections`, `footer`, `actions` | `context_menu(key) -> Menu` |
 | `SidebarItem<K>` | `key`, `title`, `icon`, `badge: Option<Bound<String>>`, `test_id: Option<String>` | | |
 | `NavigationSplit` | `sidebar_width`, `collapse_below`, `autosave`, `sidebar_title` | `sidebar`, `content`, `inspector` | |
