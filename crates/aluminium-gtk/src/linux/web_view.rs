@@ -35,13 +35,16 @@
 //! `WebViewMessage`. `PostWebMessage` evaluates `onmessage(message)` in the
 //! page. Messages wait while a load is under way, delivered in order when
 //! it finishes, and for the app's own `Url` loads that means the page the
-//! newest load brings, never the page being left. The view keeps the
+//! newest load brings, never the page being left. [`Loads`] keeps the
 //! newest load it started until WebKit starts it (a newer one supersedes
 //! it, whether or not WebKit ever started the older one), and only a load
 //! finishing with none outstanding delivers (WebKit finishes a load it
-//! superseded mid-way, before starting the newer one). A load that fails
-//! with none outstanding drops the waiting messages, so they never reach
-//! WebKit's error page or a later page.
+//! superseded mid-way, before starting the newer one). A load of the
+//! committed document with another fragment starts no load: it is
+//! recognized against the committed document's URL (not the view's URI,
+//! which shows a provisional load's), and it retires any load it
+//! superseded. A load that fails with none outstanding drops the waiting
+//! messages, so they never reach WebKit's error page or a later page.
 //!
 //! **Focus and keys.** The view takes focus when clicked (WebKit grabs
 //! it) and keeps it; it is not reported focused, as the contract's
@@ -99,6 +102,97 @@ pub(crate) fn encode_non_ascii(url: &str) -> String {
     out
 }
 
+/// Which page waiting messages are for: the loads this backend started
+/// and WebKit's load events, as plain state (WebKit-free, so every trace
+/// is unit-tested). URLs are normalized.
+#[cfg_attr(not(feature = "webkit"), allow(dead_code))]
+#[derive(Default)]
+pub(crate) struct Loads {
+    /// The newest load this backend started, until WebKit starts it. A
+    /// newer load replaces it: WebKit may drop a load it superseded
+    /// without ever starting it (or reporting anything for it).
+    outstanding: Option<Outstanding>,
+    /// A load has started and not finished.
+    loading: bool,
+    /// The URL of the document WebKit last committed (or moved to within
+    /// itself), which the view's URI is not while a load is provisional.
+    committed: String,
+}
+
+#[cfg_attr(not(feature = "webkit"), allow(dead_code))]
+struct Outstanding {
+    url: String,
+    /// Its navigation policy request has been allowed: the next load
+    /// WebKit starts is this one. (The view's URI at `Started` is no
+    /// guide: after a superseded load it can still be the old page's.)
+    decided: bool,
+}
+
+#[cfg_attr(not(feature = "webkit"), allow(dead_code))]
+impl Loads {
+    /// The app loads `url`. A URL that differs from the committed
+    /// document's only by its fragment is a same-document navigation:
+    /// WebKit starts no load for it, and it retires any load it
+    /// superseded. Any other URL is outstanding until WebKit starts it,
+    /// in place of any older one.
+    pub(crate) fn request(&mut self, url: &str) {
+        let same_document = url.contains('#')
+            && !self.committed.is_empty()
+            && without_fragment(url) == without_fragment(&self.committed);
+        self.outstanding = (!same_document).then(|| Outstanding {
+            url: url.to_owned(),
+            decided: false,
+        });
+    }
+
+    /// WebKit's policy request for the app's load of `url` was allowed.
+    pub(crate) fn allowed(&mut self, url: &str) {
+        if let Some(outstanding) = self.outstanding.as_mut() {
+            if outstanding.url == url {
+                outstanding.decided = true;
+            }
+        }
+    }
+
+    /// `LoadEvent::Started`.
+    pub(crate) fn started(&mut self) {
+        if self.outstanding.as_ref().is_some_and(|o| o.decided) {
+            self.outstanding = None;
+        }
+        self.loading = true;
+    }
+
+    /// `LoadEvent::Committed`, with the view's URL then.
+    pub(crate) fn committed(&mut self, url: &str) {
+        self.committed = url.to_owned();
+    }
+
+    /// The view's URI changed. With no load under way or outstanding it
+    /// is the document moving within itself (a fragment, `pushState`).
+    pub(crate) fn uri_changed(&mut self, url: &str) {
+        if !self.loading && self.outstanding.is_none() {
+            self.committed = url.to_owned();
+        }
+    }
+
+    /// `LoadEvent::Finished`: whether the waiting messages go now.
+    pub(crate) fn finished(&mut self) -> bool {
+        self.loading = false;
+        self.outstanding.is_none()
+    }
+
+    /// A load failed: whether the waiting messages were for it (none is
+    /// outstanding), so they are dropped.
+    pub(crate) fn failed_drops(&self) -> bool {
+        self.outstanding.is_none()
+    }
+
+    /// Whether a message posted now goes at once.
+    pub(crate) fn ready(&self) -> bool {
+        self.outstanding.is_none() && !self.loading
+    }
+}
+
 /// `url` without its fragment.
 #[cfg_attr(not(feature = "webkit"), allow(dead_code))]
 pub(crate) fn without_fragment(url: &str) -> &str {
@@ -108,7 +202,7 @@ pub(crate) fn without_fragment(url: &str) -> &str {
 #[cfg(feature = "webkit")]
 mod imp {
     use super::super::{dispatch, Shared};
-    use super::{encode_non_ascii, js_string, without_fragment};
+    use super::{encode_non_ascii, js_string, Loads};
     use aluminium_core::protocol::{Event, NavigationKind, NavigationRequest, WidgetId};
     use gtk4::gio;
     use gtk4::glib;
@@ -138,16 +232,6 @@ mod imp {
         url: String,
     }
 
-    /// A load this backend started that WebKit has not started yet.
-    struct Outstanding {
-        /// Its normalized URL.
-        url: String,
-        /// Its navigation policy request has been allowed: the next load
-        /// WebKit starts is this one. (The view's URI at `Started` is no
-        /// guide: after a superseded load it can still be the old page's.)
-        decided: bool,
-    }
-
     /// A web view's navigation and message state.
     #[derive(Default)]
     pub(crate) struct WebState {
@@ -156,12 +240,8 @@ mod imp {
         /// Normalized URLs of loads this backend started (the app's `Url`s
         /// and allowed new-window requests), oldest first.
         expected: VecDeque<String>,
-        /// The newest load this backend started, until WebKit starts it.
-        /// A newer load replaces it: WebKit may drop a load it superseded
-        /// without ever starting it (or reporting anything for it).
-        outstanding: Option<Outstanding>,
-        /// A load has started and not finished.
-        loading: bool,
+        /// Which page waiting messages are for.
+        loads: Loads,
         /// Messages waiting for the page to finish loading, in order.
         queued: Vec<String>,
         /// The title last reported.
@@ -214,7 +294,7 @@ mod imp {
             let st = state.clone();
             view.connect_load_failed(move |_, _, uri, error| {
                 let mut state = st.borrow_mut();
-                if state.outstanding.is_none() && !state.queued.is_empty() {
+                if state.loads.failed_drops() && !state.queued.is_empty() {
                     eprintln!(
                         "aluminium-gtk: web view {id}: loading {uri:?} failed ({error}); \
                          dropping {} queued message(s)",
@@ -225,6 +305,11 @@ mod imp {
                 }
                 // WebKit's own error page.
                 false
+            });
+            let st = state.clone();
+            view.connect_uri_notify(move |view| {
+                let url = view.uri().map(|u| normalize(&u)).unwrap_or_default();
+                st.borrow_mut().loads.uri_changed(&url);
             });
             let (weak, st) = (Rc::downgrade(shared), state.clone());
             view.connect_title_notify(move |view| {
@@ -243,23 +328,11 @@ mod imp {
 
         /// `Prop::Url`: the app's own load, which is not asked about.
         pub(crate) fn load(&self, url: &str) {
-            let current = self.view.uri().map(|u| u.to_string()).unwrap_or_default();
             {
                 let mut state = self.state.borrow_mut();
                 let wanted = normalize(url);
                 state.expected.push_back(wanted.clone());
-                // A same-document load (only the fragment changes) starts
-                // no load; one that does, delays messages until it is in,
-                // and supersedes any older one still outstanding.
-                let same_document = url.contains('#')
-                    && !current.is_empty()
-                    && without_fragment(&wanted) == without_fragment(&normalize(&current));
-                if !same_document {
-                    state.outstanding = Some(Outstanding {
-                        url: wanted,
-                        decided: false,
-                    });
-                }
+                state.loads.request(&wanted);
             }
             self.view.load_uri(url);
         }
@@ -269,7 +342,7 @@ mod imp {
             let now = {
                 let mut state = self.state.borrow_mut();
                 state.queued.push(message);
-                if state.outstanding.is_none() && !state.loading {
+                if state.loads.ready() {
                     // Any left by a load stopped without a successor go
                     // first, in order.
                     std::mem::take(&mut state.queued)
@@ -416,21 +489,17 @@ mod imp {
     ) {
         match event {
             webkit6::LoadEvent::Started => {
-                let mut state = state.borrow_mut();
-                if state.outstanding.as_ref().is_some_and(|o| o.decided) {
-                    state.outstanding = None;
-                }
-                state.loading = true;
+                state.borrow_mut().loads.started();
             }
             webkit6::LoadEvent::Committed => {
                 let url = view.uri().map(|u| u.to_string()).unwrap_or_default();
+                state.borrow_mut().loads.committed(&normalize(&url));
                 send(shared, Event::WebViewNavigated { id, url });
             }
             webkit6::LoadEvent::Finished => {
                 let queued = {
                     let mut state = state.borrow_mut();
-                    state.loading = false;
-                    if state.outstanding.is_none() {
+                    if state.loads.finished() {
                         std::mem::take(&mut state.queued)
                     } else {
                         Vec::new()
@@ -490,11 +559,7 @@ mod imp {
             let wanted = normalize(&url);
             if let Some(at) = st.expected.iter().position(|e| *e == wanted) {
                 st.expected.drain(..=at);
-                if let Some(outstanding) = st.outstanding.as_mut() {
-                    if outstanding.url == wanted {
-                        outstanding.decided = true;
-                    }
-                }
+                st.loads.allowed(&wanted);
                 drop(st);
                 decision.use_();
                 return true;
@@ -578,6 +643,105 @@ mod tests {
             encode_non_ascii("a/caf\u{e9}?q=\u{2603}"),
             "a/caf%C3%A9?q=%E2%98%83"
         );
+    }
+
+    const A: &str = "file:///p/a.html";
+    const B: &str = "file:///p/b.html";
+    const C: &str = "file:///p/c.html";
+
+    /// A shown and idle.
+    fn at_a() -> Loads {
+        let mut loads = Loads::default();
+        loads.request(A);
+        loads.allowed(A);
+        loads.started();
+        loads.committed(A);
+        assert!(loads.finished());
+        assert!(loads.ready());
+        loads
+    }
+
+    #[test]
+    fn a_load_superseded_before_its_policy_request_is_retired() {
+        // B then C: WebKit drops B before asking about it, so only C's
+        // policy request and C's load events come.
+        let mut loads = at_a();
+        loads.request(B);
+        loads.request(C);
+        assert!(!loads.ready(), "messages wait for C");
+        loads.allowed(C);
+        loads.started();
+        loads.committed(C);
+        assert!(loads.finished(), "C finishing delivers");
+        assert!(loads.ready());
+    }
+
+    #[test]
+    fn a_load_superseded_after_its_policy_request_is_retired() {
+        let mut loads = at_a();
+        loads.request(B);
+        loads.allowed(B);
+        loads.request(C);
+        loads.allowed(C);
+        loads.started();
+        assert!(loads.finished());
+    }
+
+    #[test]
+    fn the_page_being_left_finishing_delivers_nothing() {
+        let mut loads = at_a();
+        loads.request(B);
+        loads.allowed(B);
+        loads.started();
+        loads.committed(B);
+        // While B still loads, the app sets C; B finishes first.
+        loads.request(C);
+        assert!(!loads.finished(), "B finishing keeps C's messages");
+        loads.allowed(C);
+        loads.started();
+        assert!(loads.finished());
+    }
+
+    #[test]
+    fn a_fragment_of_the_committed_page_starts_no_load_and_retires_the_pending_one() {
+        // A, then B (provisional: the view's URI is B already), then
+        // A#anchor: same-document for WebKit, which starts nothing.
+        let mut loads = at_a();
+        loads.request(B);
+        loads.uri_changed(B);
+        loads.request(&format!("{A}#anchor"));
+        assert!(loads.ready(), "nothing waits for B or for the anchor");
+    }
+
+    #[test]
+    fn a_fragment_of_another_page_is_a_new_document() {
+        let mut loads = at_a();
+        loads.request(&format!("{B}#x"));
+        assert!(!loads.ready());
+    }
+
+    #[test]
+    fn the_document_moving_within_itself_is_the_committed_one() {
+        let mut loads = at_a();
+        loads.uri_changed(&format!("{A}#top"));
+        loads.request(&format!("{A}#other"));
+        assert!(loads.ready(), "still the same document");
+        // A provisional load's URI is not.
+        loads.request(B);
+        loads.uri_changed(B);
+        loads.request(&format!("{B}#x"));
+        assert!(!loads.ready(), "B is not committed");
+    }
+
+    #[test]
+    fn a_failed_load_drops_only_its_own_messages() {
+        let mut loads = at_a();
+        loads.request(B);
+        loads.allowed(B);
+        loads.started();
+        assert!(loads.failed_drops());
+        loads.request(C);
+        assert!(!loads.failed_drops(), "a newer load is outstanding");
     }
 
     #[test]

@@ -79,6 +79,10 @@ pub const CASES: &[Case] = &[
         web_two_quick_url_changes_load_the_second_without_asking,
     ),
     (
+        "web_a_fragment_of_the_committed_page_after_a_pending_load_keeps_messages_flowing",
+        web_a_fragment_of_the_committed_page_after_a_pending_load_keeps_messages_flowing,
+    ),
+    (
         "web_a_url_whose_host_webkit_lowercases_loads_without_asking",
         web_a_url_whose_host_webkit_lowercases_loads_without_asking,
     ),
@@ -841,6 +845,37 @@ fn web_two_quick_url_changes_load_the_second_without_asking() {
     w.post("after c finished");
     w.driver.pump(Duration::from_millis(500));
     assert_eq!(w.got(), ["after c finished"], "delivered to c");
+}
+
+/// The round-2 review's case: A, then B, then `A#anchor` in successive
+/// flushes. When the anchor is set the view's URI already shows B (still
+/// provisional) while A is the committed document, so the anchor is a
+/// same-document navigation WebKit starts no load for. Messages posted
+/// once A shows its anchor still reach A.
+fn web_a_fragment_of_the_committed_page_after_a_pending_load_keeps_messages_flowing() {
+    let Some(mut w) = open_web(&url("a"), Some(|_| false)) else {
+        return;
+    };
+    w.post("before changes");
+    w.driver.pump(Duration::from_millis(300));
+    assert_eq!(w.got(), ["before changes"]);
+    let (sig, b, anchor) = (w.url, url("b"), format!("{}#anchor", url("a")));
+    let target = anchor.clone();
+    ui_now(&mut w.driver, move || sig.set(b));
+    ui_now(&mut w.driver, move || sig.set(target));
+    let deadline = Instant::now() + WEB;
+    while w.js("location.href") != anchor || w.js("document.readyState") != "complete" {
+        assert!(Instant::now() < deadline, "page A did not reach its anchor");
+        w.driver.pump(Duration::from_millis(20));
+    }
+    assert_eq!(w.page_title(), "Page a");
+    assert!(w.asked.borrow().is_empty(), "{:?}", w.asked.borrow());
+    w.post("after anchor");
+    let until = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < until && w.got().len() < 2 {
+        w.driver.pump(Duration::from_millis(20));
+    }
+    assert_eq!(w.got(), ["before changes", "after anchor"]);
 }
 
 /// A loopback HTTP server answering every request with a page titled
