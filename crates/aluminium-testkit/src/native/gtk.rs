@@ -27,9 +27,9 @@ impl DriverHooks for GtkTestDriver {
             // `PointerCancel` and `SimulateEnvironment`: GTK's driver has
             // no way to take the pointer away or to report another
             // environment.
-            other => {
-                super::hooks::forward_phase_d(self, other).unwrap_or_else(|| refuse_unified(other))
-            }
+            other => super::hooks::toolbar_search!(self, other)
+                .or_else(|| super::hooks::forward_phase_d(self, other))
+                .unwrap_or_else(|| refuse_unified(other)),
         }
     }
 }
@@ -158,7 +158,17 @@ impl NativeDriver {
             Input::RespondToNextAlert(response) => {
                 self.alert_answers.push_back(match response {
                     AlertResponse::Button(index) => Some(*index),
-                    AlertResponse::Dismiss => None,
+                    // The driver answers `None` by pressing Escape, with
+                    // real input; it cannot press Return in an alert yet
+                    // (owner WS-6).
+                    AlertResponse::Key(aluminium_core::Key::Escape) | AlertResponse::Dismiss => {
+                        None
+                    }
+                    AlertResponse::Key(_) => {
+                        return Some(Err(aluminium_core::inspect::missing_hook(
+                            "respond_to_next_alert_with_key",
+                        )))
+                    }
                 });
                 Ok(())
             }

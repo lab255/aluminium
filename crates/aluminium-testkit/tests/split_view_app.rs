@@ -135,8 +135,8 @@ impl<A: ScenarioTarget, B: ScenarioTarget> ScenarioTarget for Lockstep<A, B> {
         self.b.input(input)?;
         self.agree(&format!("{input:?}"))
     }
-    fn window_point(&self, id: WidgetId) -> Result<(WindowId, f32, f32), String> {
-        let (a, b) = (self.a.window_point(id)?, self.b.window_point(id)?);
+    fn window_frame(&self, id: WidgetId) -> Result<(WindowId, aluminium_core::Rect), String> {
+        let (a, b) = (self.a.window_frame(id)?, self.b.window_frame(id)?);
         if a == b {
             Ok(a)
         } else {

@@ -20,6 +20,11 @@ struct Faulty {
     /// Leave this widget out of the mounted native tree, as a backend that
     /// created it but never attached it to its window.
     unmounted: Option<WidgetId>,
+    /// Report this widget's native frame this far below the shadow's, as a
+    /// production capture may place it.
+    shifted: Option<(WidgetId, f32)>,
+    /// The pointer presses the driver received, in window coordinates.
+    presses: Vec<(f32, f32)>,
 }
 
 impl Faulty {
@@ -29,6 +34,8 @@ impl Faulty {
             ignore_close: false,
             no_window_readback: false,
             unmounted: None,
+            shifted: None,
+            presses: Vec::new(),
         }
     }
 }
@@ -38,7 +45,13 @@ impl BackendTestDriver for Faulty {
         self.inner.pump(max);
     }
     fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
-        self.inner.snapshot(id)
+        let mut snapshot = self.inner.snapshot(id)?;
+        if let Some((shifted, dy)) = self.shifted {
+            if shifted == id {
+                snapshot.frame.y += dy;
+            }
+        }
+        Some(snapshot)
     }
     fn perform(&mut self, id: WidgetId, action: NativeAction) {
         self.inner.perform(id, action);
@@ -62,6 +75,9 @@ impl TestDriverExt for Faulty {
         self.inner.advance(ms);
     }
     fn input(&mut self, input: &Input) -> Result<(), String> {
+        if let Input::PointerDown { x, y, .. } = input {
+            self.presses.push((*x, *y));
+        }
         self.inner.input(input)
     }
     fn native_tree(&self, windows: &[WindowId]) -> Option<Vec<(WidgetId, Option<NativeParent>)>> {
@@ -250,4 +266,87 @@ fn the_tree_shows_a_widget_the_native_side_never_mounted() {
         "{:?}",
         tree.problems
     );
+}
+
+/// A pointer click lands where the platform shows the widget: its native
+/// frame and its native ancestors', not the shadow's layout, which a
+/// production capture lets differ.
+#[test]
+fn a_pointer_click_lands_on_the_native_frame() {
+    let app = || {
+        App::new().window(
+            Window::new("w", || {
+                Column::new()
+                    .padding(8.0)
+                    .child(
+                        Surface::new()
+                            .test_id("row")
+                            .on_pointer(|_| {})
+                            .child(Text::new("Row")),
+                    )
+                    .into()
+            })
+            .size(480.0, 360.0),
+        )
+    };
+    let scenario = Scenario::new("native-click", app).pointer_click(Locator::test_id("row"));
+    let mut driver = Faulty::new(app());
+    let mut target = DriverTarget::new(Faulty::new(app()), app());
+    let row = Locator::test_id("row")
+        .resolve(&target.shadow.tree())
+        .expect("the row");
+    driver.shifted = Some((row, 100.0));
+    target.driver = driver;
+    target.compare = false;
+    let (_, shadow) = target
+        .shadow
+        .window_frame(row)
+        .expect("the shadow places it");
+    run(&scenario, &mut target).expect("the click runs");
+    assert_eq!(
+        target.driver.presses,
+        [(
+            shadow.x + shadow.width / 2.0,
+            shadow.y + 100.0 + shadow.height / 2.0
+        )],
+        "the press is at the native frame's centre"
+    );
+}
+
+/// The title-bar check holds a native window to its own inset: AppKit's
+/// 32pt and GTK's 46/45pt bands pass (at least the 28pt minimum, with
+/// the label below the band the platform reports, which the shadow lays
+/// out with too), and a band under 28pt fails.
+#[test]
+fn the_title_bar_check_reads_the_native_inset() {
+    let app = || {
+        App::new().window(
+            Window::new("Insets", || {
+                SafeArea::new(Text::new("below").test_id("label")).into()
+            })
+            .style(WindowStyle::FullSizeContent)
+            .size(420.0, 300.0),
+        )
+    };
+    let scenario = Scenario::new("title-bar", app)
+        .expect_clears_title_bar(Locator::test_id("label"), 28.0)
+        .snapshot("insets");
+    for top in [32.0, 46.0, 45.0] {
+        let driver = HeadlessDriver::new(app()).with_title_bar(top);
+        assert_eq!(driver.window_insets(WindowId(1)).map(|i| i.top), Some(top));
+        let mut target = DriverTarget::new(driver, app());
+        run(&scenario, &mut target).unwrap_or_else(|e| panic!("{top}pt: {e}"));
+        let label = Locator::test_id("label")
+            .resolve(&target.shadow.tree())
+            .unwrap();
+        let (_, frame) = target.shadow.window_frame(label).unwrap();
+        assert!(
+            frame.y >= top,
+            "{top}pt: the shadow lays the label out at {}",
+            frame.y
+        );
+    }
+    let mut target = DriverTarget::new(HeadlessDriver::new(app()).with_title_bar(20.0), app());
+    let error = run(&scenario, &mut target).unwrap_err().to_string();
+    assert!(error.contains("at least 28pt"), "{error}");
 }

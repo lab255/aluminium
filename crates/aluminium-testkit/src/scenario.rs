@@ -454,11 +454,29 @@ pub enum Step {
     /// The URLs the app opened since [`Step::InterceptOpenUrl`], in order.
     ExpectOpenedUrls(Vec<String>),
     /// Press and release the primary pointer button at the centre of the
-    /// located widget, in its window's coordinates (placed by the
-    /// reference layout, [`ScenarioTarget::window_point`]). For what takes
-    /// pointer events rather than clicks: a list row, located by its
-    /// title, gets the press its label lets through.
+    /// located widget, in its window's coordinates (where the target shows
+    /// it, [`ScenarioTarget::window_frame`]). For what takes pointer events
+    /// rather than clicks: a list row, located by its title, gets the press
+    /// its label lets through.
     PointerClick { target: Locator },
+    /// The located widget's window reports a top inset (its title bar, and
+    /// toolbar) of at least `bar` points, and the widget's top edge clears
+    /// it: content in a full-size-content window is not under the title
+    /// bar. Both read back from the target
+    /// ([`ScenarioTarget::window_insets`], [`ScenarioTarget::window_frame`]).
+    ExpectClearsTitleBar { target: Locator, bar: f32 },
+    /// Whether the located widget has been scrolled into view: the
+    /// reference records the `ScrollToVisible` it was sent, a native
+    /// driver reads whether the platform shows it within its scroll view
+    /// ([`ScenarioTarget::scrolled_into_view`]).
+    ExpectScrolledIntoView { target: Locator, shown: bool },
+    /// The messages the app posted to the located web view's page, in
+    /// order, as the page received them
+    /// ([`ScenarioTarget::web_messages`]).
+    ExpectWebMessages {
+        target: Locator,
+        messages: Vec<String>,
+    },
 }
 
 /// A pointer press: WS-1D's `inspect::PointerPress`, mirrored until that
@@ -492,14 +510,16 @@ impl PointerPress {
     }
 }
 
-/// How to answer an alert: WS-1D's `inspect::AlertResponse`, mirrored
-/// until that lands in the core (without its `Key` variant, which no
-/// scenario uses yet).
+/// How to answer an alert: WS-1D's `inspect::AlertResponse`, mirrored.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum AlertResponse {
     /// Click the button at this index into the alert's buttons as sent.
     Button(usize),
+    /// Press this key in the alert: Return answers with the
+    /// `Default`-role button and Escape with the `Cancel`-role one; with
+    /// no such button the alert closes without one.
+    Key(aluminium_core::Key),
     /// Close the alert without a button.
     Dismiss,
 }
@@ -610,6 +630,15 @@ impl fmt::Display for Step {
             Step::ExpectClipboard(text) => write!(f, "expect the clipboard to hold {text:?}"),
             Step::ExpectOpenedUrls(urls) => write!(f, "expect opened URLs {urls:?}"),
             Step::PointerClick { target } => write!(f, "pointer click at the centre of {target}"),
+            Step::ExpectClearsTitleBar { target, bar } => {
+                write!(f, "expect {target} below a title bar of at least {bar}pt")
+            }
+            Step::ExpectScrolledIntoView { target, shown } => {
+                write!(f, "expect {target} scrolled into view {shown}")
+            }
+            Step::ExpectWebMessages { target, messages } => {
+                write!(f, "expect {target}'s page to have received {messages:?}")
+            }
         }
     }
 }
@@ -1014,6 +1043,33 @@ impl Scenario {
         })
     }
 
+    /// Expect `target` below its window's title bar, which is at least
+    /// `bar` points tall ([`Step::ExpectClearsTitleBar`]).
+    pub fn expect_clears_title_bar(self, target: impl Into<Locator>, bar: f32) -> Self {
+        self.step(Step::ExpectClearsTitleBar {
+            target: target.into(),
+            bar,
+        })
+    }
+
+    /// Expect `target` scrolled into view, or not
+    /// ([`Step::ExpectScrolledIntoView`]).
+    pub fn expect_scrolled_into_view(self, target: impl Into<Locator>, shown: bool) -> Self {
+        self.step(Step::ExpectScrolledIntoView {
+            target: target.into(),
+            shown,
+        })
+    }
+
+    /// Expect `target`'s page to have received `messages`
+    /// ([`Step::ExpectWebMessages`]).
+    pub fn expect_web_messages(self, target: impl Into<Locator>, messages: &[&str]) -> Self {
+        self.step(Step::ExpectWebMessages {
+            target: target.into(),
+            messages: messages.iter().map(|m| m.to_string()).collect(),
+        })
+    }
+
     pub fn expect_opened_urls(self, urls: &[&str]) -> Self {
         self.step(Step::ExpectOpenedUrls(
             urls.iter().map(|u| u.to_string()).collect(),
@@ -1283,10 +1339,36 @@ pub trait ScenarioTarget {
         Err("this target cannot read the clipboard".to_string())
     }
 
-    /// Widget `id`'s centre in its window's content coordinates, and the
-    /// window ([`Step::PointerClick`]). The default refuses.
-    fn window_point(&self, id: WidgetId) -> Result<(WindowId, f32, f32), String> {
+    /// Widget `id`'s frame in its window's content coordinates, and the
+    /// window, as this target shows it ([`Step::PointerClick`],
+    /// [`Step::ExpectClearsTitleBar`]). The default refuses.
+    fn window_frame(&self, id: WidgetId) -> Result<(WindowId, Rect), String> {
         Err(format!("this target cannot place {id} in its window"))
+    }
+
+    /// Whether `id` has been scrolled into view
+    /// ([`Step::ExpectScrolledIntoView`]). The default cannot read it back.
+    fn scrolled_into_view(&self, id: WidgetId) -> Result<bool, String> {
+        let _ = id;
+        Err(crate::native::hooks::missing_readback_named(
+            "scrolled_into_view",
+        ))
+    }
+
+    /// The messages web view `id`'s page received from the app
+    /// ([`Step::ExpectWebMessages`]). The default cannot read them back.
+    fn web_messages(&self, id: WidgetId) -> Result<Vec<String>, String> {
+        let _ = id;
+        Err(crate::native::hooks::missing_readback_named("web_messages"))
+    }
+
+    /// The insets `window` reports ([`Step::ExpectClearsTitleBar`]). The
+    /// default cannot read them back.
+    fn window_insets(&self, window: WindowId) -> Result<aluminium_core::WindowInsets, String> {
+        let _ = window;
+        Err(crate::native::hooks::missing_readback_named(
+            "window_insets",
+        ))
     }
 
     /// The URLs opened since [`Step::InterceptOpenUrl`]
@@ -1714,7 +1796,8 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
             }
             Step::PointerClick { target: locator } => (|| {
                 let id = locator.resolve(&target.tree())?;
-                let (window, x, y) = target.window_point(id)?;
+                let (window, frame) = target.window_frame(id)?;
+                let (x, y) = (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0);
                 let press = PointerPress::new(aluminium_core::PointerButton::Primary);
                 target.input(&Input::PointerDown {
                     window,
@@ -1728,6 +1811,57 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                     y,
                     press,
                 })
+            })(),
+            Step::ExpectClearsTitleBar {
+                target: locator,
+                bar,
+            } => (|| {
+                let id = locator.resolve(&target.tree())?;
+                let (window, frame) = target.window_frame(id)?;
+                let insets = target.window_insets(window)?;
+                if insets.top < bar - 0.01 {
+                    return Err(format!(
+                        "expected a title bar of at least {bar}pt, but {window:?} reports a top \
+                         inset of {}",
+                        insets.top
+                    ));
+                }
+                if frame.y < insets.top - 0.01 {
+                    return Err(format!(
+                        "expected {id} to clear the top inset {}, but its top edge is at {}",
+                        insets.top, frame.y
+                    ));
+                }
+                Ok(())
+            })(),
+            Step::ExpectScrolledIntoView {
+                target: locator,
+                shown,
+            } => (|| {
+                let id = locator.resolve(&target.tree())?;
+                let have = target.scrolled_into_view(id)?;
+                if have == *shown {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "expected {id} scrolled into view {shown}, but it is {}",
+                        if have { "in view" } else { "out of view" }
+                    ))
+                }
+            })(),
+            Step::ExpectWebMessages {
+                target: locator,
+                messages,
+            } => (|| {
+                let id = locator.resolve(&target.tree())?;
+                let have = target.web_messages(id)?;
+                if have == *messages {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "expected {id}'s page to have received {messages:?}, but it has {have:?}"
+                    ))
+                }
             })(),
             Step::SimulateEnvironment(environment) => {
                 target.input(&Input::SimulateEnvironment(*environment))

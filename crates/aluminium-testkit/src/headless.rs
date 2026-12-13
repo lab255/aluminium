@@ -64,22 +64,27 @@ impl Armed {
 }
 
 /// The alert button an answer chooses, checked against the alert's
-/// buttons (their roles, in order). Dismissing an alert is pressing
-/// Escape in it: its Cancel-role button, if it has one, on every backend.
+/// buttons (their roles, in order): an index is checked against their
+/// count; Return chooses the `Default`-role button and Escape the
+/// `Cancel`-role one (none: no button), as the core's headless reference
+/// answers. Dismissing an alert is pressing Escape in it.
 pub(crate) fn alert_button(
     id: u64,
     response: Option<AlertResponse>,
     roles: &[ButtonRole],
 ) -> Result<Option<usize>, String> {
-    let buttons = roles.len();
+    let with_role = |role| roles.iter().position(|r| *r == role);
     match response {
-        Some(AlertResponse::Button(index)) if index < buttons => Ok(Some(index)),
+        Some(AlertResponse::Button(index)) if index < roles.len() => Ok(Some(index)),
         Some(AlertResponse::Button(index)) => Err(format!(
-            "alert {id} has {buttons} buttons, so button {index} cannot be chosen"
+            "alert {id} has {} buttons, so button {index} cannot be chosen",
+            roles.len()
         )),
-        Some(AlertResponse::Dismiss) | None => {
-            Ok(roles.iter().position(|r| *r == ButtonRole::Cancel))
+        Some(AlertResponse::Key(Key::Enter)) => Ok(with_role(ButtonRole::Default)),
+        Some(AlertResponse::Key(Key::Escape) | AlertResponse::Dismiss) | None => {
+            Ok(with_role(ButtonRole::Cancel))
         }
+        Some(AlertResponse::Key(key)) => Err(format!("alert {id} does not answer {key:?}")),
     }
 }
 
@@ -556,16 +561,28 @@ impl ScenarioTarget for HeadlessTarget {
         Ok(self.ui.chrome.clipboard.clone())
     }
 
-    fn window_point(&self, id: WidgetId) -> Result<(WindowId, f32, f32), String> {
+    fn window_frame(&self, id: WidgetId) -> Result<(WindowId, aluminium_core::Rect), String> {
         if !self.ui.widgets.contains_key(&id) {
             return Err(format!("{id} is not mounted"));
         }
-        let frame = self.ui.absolute_frame(id);
-        Ok((
-            self.ui.window_of(id),
-            frame.x + frame.width / 2.0,
-            frame.y + frame.height / 2.0,
-        ))
+        Ok((self.ui.window_of(id), self.ui.absolute_frame(id)))
+    }
+
+    fn scrolled_into_view(&self, id: WidgetId) -> Result<bool, String> {
+        self.widget(id)?;
+        Ok(self.ui.chrome.scrolled_into_view.contains(&id))
+    }
+
+    fn web_messages(&self, id: WidgetId) -> Result<Vec<String>, String> {
+        Ok(self.widget(id)?.chrome.posted_messages.clone())
+    }
+
+    fn window_insets(&self, window: WindowId) -> Result<aluminium_core::WindowInsets, String> {
+        self.ui
+            .windows
+            .get(&window)
+            .map(|w| w.insets)
+            .ok_or_else(|| format!("{window:?} is not open"))
     }
 
     fn opened_urls(&self) -> Result<Vec<String>, String> {

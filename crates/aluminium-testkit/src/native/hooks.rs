@@ -30,6 +30,7 @@
 //! | `fn button_style(&self, id: WidgetId) -> Option<ButtonStyle>` | [`Field::ButtonStyle`] |
 //! | `fn indeterminate(&self, id: WidgetId) -> Option<bool>` | [`Field::Indeterminate`] |
 //! | `fn opacity(&self, id: WidgetId) -> Option<f64>` | [`Field::Opacity`] (or `f32`) |
+//! | `fn type_in_toolbar_search(&mut self, window: WindowId, item: ToolbarItemId, text: &str) -> Result<(), String>` | [`Step::TypeInToolbarSearch`](crate::Step::TypeInToolbarSearch) on a native toolbar (through the `toolbar_search!` adapter) |
 //!
 //! The readback hooks return `None` when the property does not apply to
 //! the widget's kind, and read the value from the native control, never
@@ -150,6 +151,20 @@ pub trait DriverHooks {
         let _ = id;
         Err(missing_readback(Field::Opacity))
     }
+    /// Type `text` into the native toolbar search field `item` of
+    /// `window`, as the user would ([`Step::TypeInToolbarSearch`](crate::Step::TypeInToolbarSearch)).
+    /// Not in the core trait (a WS-1 request); the macOS (WS-4D) and GTK
+    /// (WS-6D) drivers add it as an inherent method of this signature,
+    /// which each backend module's `toolbar_search!` adapter then calls.
+    fn type_in_toolbar_search(
+        &mut self,
+        window: WindowId,
+        item: aluminium_core::protocol::ToolbarItemId,
+        text: &str,
+    ) -> Result<(), String> {
+        let _ = (window, item, text);
+        Err(missing_unified(TOOLBAR_SEARCH))
+    }
     /// The WS-1D inputs ([`unified_signature`]): a backend's module
     /// overrides this for its driver, forwarding each input to the method
     /// the backend has, and refusing the rest with [`refuse_unified`].
@@ -190,6 +205,12 @@ pub fn missing_readback(field: Field) -> String {
     )
 }
 
+/// The error for a value the driver cannot read back that is not a
+/// [`Field`] of a widget (a window's insets): `missing-readback <name>`.
+pub fn missing_readback_named(name: &str) -> String {
+    format!("{MISSING_READBACK}{name}` back (see aluminium_testkit::native::hooks)")
+}
+
 /// The WS-1D method an input needs, for the inputs that have no test-kit
 /// hook (see [`missing_unified`]).
 pub fn unified_signature(input: &crate::Input) -> Option<&'static str> {
@@ -215,9 +236,7 @@ pub fn unified_signature(input: &crate::Input) -> Option<&'static str> {
         Input::SimulateQuitRequest => "simulate_quit_request(&mut self)",
         // Not in the core trait yet (a request to WS-1): the names a
         // backend's driver would offer.
-        Input::TypeInToolbarSearch { .. } => {
-            "type_in_toolbar_search(&mut self, WindowId, ToolbarItemId, &str)"
-        }
+        Input::TypeInToolbarSearch { .. } => TOOLBAR_SEARCH,
         Input::WebNavigate { .. } => "web_navigate(&mut self, WidgetId, &str)",
         Input::WebSetPageTitle { .. } => "web_set_page_title(&mut self, WidgetId, &str)",
         Input::WebPostFromPage { .. } => "web_post_from_page(&mut self, WidgetId, &str)",
@@ -255,6 +274,34 @@ pub fn forward_phase_d<D: aluminium_core::inspect::BackendTestDriver + ?Sized>(
         _ => return None,
     })
 }
+
+/// The toolbar-search method a driver offers by name
+/// ([`DriverHooks::type_in_toolbar_search`]).
+const TOOLBAR_SEARCH: &str = "type_in_toolbar_search(&mut self, WindowId, ToolbarItemId, &str)";
+
+/// The adapter step for [`Input::TypeInToolbarSearch`], in a backend
+/// module's [`DriverHooks::unified_input`]: `$driver.type_in_toolbar_search`
+/// resolves to the driver's inherent method once it has one, and to the
+/// refusing fallback until then. A search field the reference has no
+/// native item for (the backend does not declare `toolbars`) refuses as
+/// the missing method. `None` for any other input.
+macro_rules! toolbar_search {
+    ($driver:expr, $input:expr) => {
+        match $input {
+            $crate::scenario::Input::TypeInToolbarSearch {
+                window,
+                item: Some(item),
+                text,
+                ..
+            } => Some($driver.type_in_toolbar_search(*window, *item, text)),
+            other @ $crate::scenario::Input::TypeInToolbarSearch { item: None, .. } => {
+                Some($crate::native::hooks::refuse_unified(other))
+            }
+            _ => None,
+        }
+    };
+}
+pub(crate) use toolbar_search;
 
 /// The hook a fallback's error names (`a11y_tree`, `key_press`, ...).
 pub fn missing_hook_name(message: &str) -> Option<&str> {
@@ -728,5 +775,58 @@ mod tests {
         }
         assert_eq!(missing_hook_name("the driver refused: x"), None);
         assert_eq!(missing_readback_field("expected tooltip"), None);
+    }
+
+    /// The toolbar-search adapter calls a driver's own
+    /// `type_in_toolbar_search` once it has one (WS-4D, WS-6D), refuses
+    /// with the owned missing-hook until then, and refuses a search field
+    /// with no native item; other inputs are not its.
+    #[test]
+    fn the_toolbar_search_adapter_reaches_the_drivers_method() {
+        use aluminium_core::protocol::ToolbarItemId;
+        struct Lacking;
+        impl DriverHooks for Lacking {}
+        #[derive(Default)]
+        struct Searching(Vec<(WindowId, ToolbarItemId, String)>);
+        impl DriverHooks for Searching {}
+        impl Searching {
+            fn type_in_toolbar_search(
+                &mut self,
+                window: WindowId,
+                item: ToolbarItemId,
+                text: &str,
+            ) -> Result<(), String> {
+                self.0.push((window, item, text.to_string()));
+                Ok(())
+            }
+        }
+        let search = |item| Input::TypeInToolbarSearch {
+            window: WindowId(1),
+            title: "Search".into(),
+            item,
+            text: "abc".into(),
+        };
+        let mut driver = Searching::default();
+        assert_eq!(
+            toolbar_search!(driver, &search(Some(ToolbarItemId(3)))),
+            Some(Ok(()))
+        );
+        assert_eq!(
+            driver.0,
+            [(WindowId(1), ToolbarItemId(3), "abc".to_string())]
+        );
+        let mut lacking = Lacking;
+        let refused = toolbar_search!(lacking, &search(Some(ToolbarItemId(3))))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(missing_hook_name(&refused), Some("type_in_toolbar_search"));
+        let refused = toolbar_search!(driver, &search(None)).unwrap().unwrap_err();
+        assert_eq!(missing_hook_name(&refused), Some("type_in_toolbar_search"));
+        assert_eq!(
+            driver.0.len(),
+            1,
+            "no native item: the driver is not called"
+        );
+        assert_eq!(toolbar_search!(driver, &Input::SimulateReopen), None);
     }
 }

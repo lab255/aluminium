@@ -63,6 +63,53 @@ impl<A: ScenarioTarget, B: ScenarioTarget> ScenarioTarget for Lockstep<A, B> {
             ))
         }
     }
+    fn window_frame(
+        &self,
+        id: WidgetId,
+    ) -> Result<(aluminium_core::WindowId, aluminium_core::Rect), String> {
+        let (a, b) = (self.a.window_frame(id)?, self.b.window_frame(id)?);
+        if a == b {
+            Ok(a)
+        } else {
+            Err(format!("targets place {id} at {a:?} and {b:?}"))
+        }
+    }
+    fn window_insets(
+        &self,
+        window: aluminium_core::WindowId,
+    ) -> Result<aluminium_core::WindowInsets, String> {
+        let (a, b) = (self.a.window_insets(window)?, self.b.window_insets(window)?);
+        if a == b {
+            Ok(a)
+        } else {
+            Err(format!(
+                "targets disagree on {window:?}'s insets: {a:?} and {b:?}"
+            ))
+        }
+    }
+    fn scrolled_into_view(&self, id: WidgetId) -> Result<bool, String> {
+        let (a, b) = (
+            self.a.scrolled_into_view(id)?,
+            self.b.scrolled_into_view(id)?,
+        );
+        if a == b {
+            Ok(a)
+        } else {
+            Err(format!(
+                "targets disagree on {id} scrolled into view: {a} and {b}"
+            ))
+        }
+    }
+    fn web_messages(&self, id: WidgetId) -> Result<Vec<String>, String> {
+        let (a, b) = (self.a.web_messages(id)?, self.b.web_messages(id)?);
+        if a == b {
+            Ok(a)
+        } else {
+            Err(format!(
+                "targets disagree on {id}'s page messages: {a:?} and {b:?}"
+            ))
+        }
+    }
     fn opened_urls(&self) -> Result<Vec<String>, String> {
         let (a, b) = (self.a.opened_urls()?, self.b.opened_urls()?);
         if a == b {

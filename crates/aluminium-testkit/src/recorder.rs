@@ -60,6 +60,8 @@ pub struct MirrorWidget {
     pub test_id: Option<String>,
     /// `Prop::AccessibilityLabel`, to locate a widget by it.
     pub a11y_label: Option<String>,
+    /// The messages the core posted to a web view's page.
+    pub posted_messages: Vec<String>,
     pub key_equivalent: Option<Shortcut>,
     pub button_role: ButtonRole,
     /// An input method has marked text in this input.
@@ -115,6 +117,10 @@ pub struct MirrorWindow {
     pub open: bool,
     pub appearance: WindowAppearance,
     pub effective: Appearance,
+    /// The insets the window reports (the recorder reports the headless
+    /// title bar for a full-size-content window, when the core was told
+    /// the backend reports insets).
+    pub insets: WindowInsets,
 }
 
 /// A validating model of the native tree, built only from mutations.
@@ -223,11 +229,13 @@ impl Mirror {
                             open: true,
                             appearance: *appearance,
                             effective,
+                            insets: WindowInsets::ZERO,
                         },
                     );
                     reports.push((*window, effective));
                     if *style == WindowStyle::FullSizeContent && self.window_insets {
                         self.inset_reports.push((*window, HEADLESS_TITLEBAR_INSETS));
+                        self.window_mut(*window).insets = HEADLESS_TITLEBAR_INSETS;
                     }
                 }
                 Mutation::SetWindowTitle { window, title } => {
@@ -273,6 +281,7 @@ impl Mirror {
                         clickable: false,
                         test_id: None,
                         a11y_label: None,
+                        posted_messages: Vec::new(),
                         key_equivalent: None,
                         button_role: ButtonRole::Normal,
                         composing: false,
@@ -504,13 +513,14 @@ impl Mirror {
                         "contract: navigation {navigation} decided twice"
                     );
                 }
-                Mutation::PostWebMessage { id, .. } => {
+                Mutation::PostWebMessage { id, message } => {
                     let w = self.widget_mut(*id, "PostWebMessage");
                     assert_eq!(
                         w.kind,
                         WidgetKind::WebView,
                         "contract: PostWebMessage to {id}"
                     );
+                    w.posted_messages.push(message.clone());
                 }
                 Mutation::AppendText { id, text } => {
                     let w = self.widget_mut(*id, "AppendText");
@@ -2043,16 +2053,34 @@ impl ScenarioTarget for RecordingTarget {
         Ok(self.mirror.clipboard.clone())
     }
 
-    fn window_point(&self, id: WidgetId) -> Result<(WindowId, f32, f32), String> {
+    fn window_frame(&self, id: WidgetId) -> Result<(WindowId, Rect), String> {
         let window = self
             .window_of(id)
             .ok_or_else(|| format!("{id} is in no window"))?;
-        let frame = self.mirror.absolute_frame(id);
-        Ok((
-            window,
-            frame.x + frame.width / 2.0,
-            frame.y + frame.height / 2.0,
-        ))
+        Ok((window, self.mirror.absolute_frame(id)))
+    }
+
+    fn scrolled_into_view(&self, id: WidgetId) -> Result<bool, String> {
+        if !self.mirror.widgets.contains_key(&id) {
+            return Err(format!("{id} is not mounted"));
+        }
+        Ok(self.mirror.scrolled_into_view.contains(&id))
+    }
+
+    fn web_messages(&self, id: WidgetId) -> Result<Vec<String>, String> {
+        self.mirror
+            .widgets
+            .get(&id)
+            .map(|w| w.posted_messages.clone())
+            .ok_or_else(|| format!("{id} is not mounted"))
+    }
+
+    fn window_insets(&self, window: WindowId) -> Result<WindowInsets, String> {
+        self.mirror
+            .windows
+            .get(&window)
+            .map(|w| w.insets)
+            .ok_or_else(|| format!("{window:?} is not open"))
     }
 
     fn opened_urls(&self) -> Result<Vec<String>, String> {

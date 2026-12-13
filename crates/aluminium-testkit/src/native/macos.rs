@@ -37,6 +37,7 @@ impl DriverHooks for MacosTestDriver {
             Input::RespondToNextAlert(response) => {
                 match response {
                     AlertResponse::Button(index) => self.respond_to_next_alert(Some(*index)),
+                    AlertResponse::Key(key) => self.respond_to_next_alert_with_key(*key),
                     // Dismissing is Escape: NSAlert answers it with the
                     // Cancel-role button (contract "Alerts").
                     AlertResponse::Dismiss => {
@@ -116,9 +117,9 @@ impl DriverHooks for MacosTestDriver {
             Input::InterceptOpenUrl => Ok(()),
             // WS-4D's native toolbar and split view (#40): the core's
             // BackendTestDriver methods.
-            other => {
-                super::hooks::forward_phase_d(self, other).unwrap_or_else(|| refuse_unified(other))
-            }
+            other => super::hooks::toolbar_search!(self, other)
+                .or_else(|| super::hooks::forward_phase_d(self, other))
+                .unwrap_or_else(|| refuse_unified(other)),
         }
     }
 }
@@ -259,6 +260,33 @@ impl TestDriverExt for NativeDriver {
     /// (never opened).
     fn opened_urls(&self) -> Result<Vec<String>, String> {
         Ok(self.driver.opened_urls())
+    }
+
+    /// Whether AppKit shows the widget's view within its clip views:
+    /// its `visibleRect` is not empty.
+    fn scrolled_into_view(&self, id: WidgetId) -> Option<bool> {
+        let view = self.driver.view(id)?;
+        let Some(scroll) = view.enclosingScrollView() else {
+            // Not in a scroll view: nothing scrolls it out of view.
+            return Some(true);
+        };
+        let document = scroll.documentView()?;
+        let shown = scroll.documentVisibleRect();
+        let frame = view.convertRect_toView(view.bounds(), Some(&document));
+        let overlap = |a0: f64, a1: f64, b0: f64, b1: f64| a0 < b1 && b0 < a1;
+        Some(
+            overlap(
+                frame.origin.x,
+                frame.origin.x + frame.size.width,
+                shown.origin.x,
+                shown.origin.x + shown.size.width,
+            ) && overlap(
+                frame.origin.y,
+                frame.origin.y + frame.size.height,
+                shown.origin.y,
+                shown.origin.y + shown.size.height,
+            ),
+        )
     }
 
     /// What the backend declared to its core, for the shadow.

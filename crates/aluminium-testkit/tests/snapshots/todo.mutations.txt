@@ -1,63 +1,115 @@
 # Mutation stream of todo-rs: init, then its scenario.
 > init
-CreateWindow { window: WindowId(1), title: "Todos", width: 380.0, height: 520.0, min_width: 300.0, min_height: 360.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "" }
+CreateWindow { window: WindowId(1), title: "Todos", width: 400.0, height: 520.0, min_width: 320.0, min_height: 380.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "" }
 Create { id: WidgetId(1), kind: Scroll, parent: Window(WindowId(1)), props: [], before: None }
 Create { id: WidgetId(2), kind: TextInput, parent: ScrollContent(WidgetId(1)), props: [Placeholder("What needs doing?"), Text("")], before: None }
 Create { id: WidgetId(3), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Add"), Enabled(false)], before: None }
-Create { id: WidgetId(4), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Nothing to do yet — type above and press Enter."), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
-Create { id: WidgetId(5), kind: Scroll, parent: ScrollContent(WidgetId(1)), props: [], before: None }
-Create { id: WidgetId(6), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("0 left · 0 done")], before: None }
-Create { id: WidgetId(7), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Clear completed"), Enabled(false)], before: None }
-SetFrame { id: WidgetId(1), frame: Rect { x: 0.0, y: 0.0, width: 380.0, height: 520.0 } }
-SetScrollContentSize { id: WidgetId(1), width: 380.0, height: 520.0 }
-SetFrame { id: WidgetId(2), frame: Rect { x: 16.0, y: 16.0, width: 293.0, height: 24.0 } }
-SetFrame { id: WidgetId(3), frame: Rect { x: 317.0, y: 16.0, width: 47.0, height: 27.0 } }
-SetFrame { id: WidgetId(4), frame: Rect { x: 16.0, y: 51.0, width: 348.0, height: 38.0 } }
-SetFrame { id: WidgetId(5), frame: Rect { x: 16.0, y: 97.0, width: 348.0, height: 372.0 } }
-SetScrollContentSize { id: WidgetId(5), width: 348.0, height: 372.0 }
-SetFrame { id: WidgetId(6), frame: Rect { x: 16.0, y: 481.0, width: 118.0, height: 19.0 } }
-SetFrame { id: WidgetId(7), frame: Rect { x: 226.0, y: 477.0, width: 138.0, height: 27.0 } }
+Create { id: WidgetId(4), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(List), AccessibilityLabel("Todos"), ContextMenu(true), Focusable(true), Background(System(ControlBackground)), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(6.0)], before: None }
+Create { id: WidgetId(5), kind: Scroll, parent: SurfaceContent(WidgetId(4)), props: [Hidden(true)], before: None }
+Create { id: WidgetId(6), kind: Image, parent: SurfaceContent(WidgetId(4)), props: [Symbol("checklist"), ImageTint(System(TertiaryLabel))], before: None }
+Create { id: WidgetId(7), kind: Label, parent: SurfaceContent(WidgetId(4)), props: [Text("Nothing to Do"), Align(Center), FontSize(17.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
+Create { id: WidgetId(8), kind: Label, parent: SurfaceContent(WidgetId(4)), props: [Text("Add a task above to get started."), Align(Center), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(9), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("0 todos left"), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(10), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Clear Completed"), Enabled(false)], before: None }
+SetMenuBar { menus: Some([NativeMenu { title: "File", entries: [Item(NativeMenuItem { id: MenuItemId(1), title: "Close Window", shortcut: <role default>, enabled: true, checked: None, role: Some(CloseWindow), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(2), title: "Quit", shortcut: <role default>, enabled: true, checked: None, role: Some(Quit), action: false })], role: None }, NativeMenu { title: "Edit", entries: [Item(NativeMenuItem { id: MenuItemId(3), title: "Undo", shortcut: <role default>, enabled: true, checked: None, role: Some(Undo), action: false }), Item(NativeMenuItem { id: MenuItemId(4), title: "Redo", shortcut: <role default>, enabled: true, checked: None, role: Some(Redo), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(5), title: "Cut", shortcut: <role default>, enabled: true, checked: None, role: Some(Cut), action: false }), Item(NativeMenuItem { id: MenuItemId(6), title: "Copy", shortcut: <role default>, enabled: true, checked: None, role: Some(Copy), action: false }), Item(NativeMenuItem { id: MenuItemId(7), title: "Paste", shortcut: <role default>, enabled: true, checked: None, role: Some(Paste), action: false }), Item(NativeMenuItem { id: MenuItemId(8), title: "Delete", shortcut: <role default>, enabled: true, checked: None, role: Some(Delete), action: false }), Item(NativeMenuItem { id: MenuItemId(9), title: "Select All", shortcut: <role default>, enabled: true, checked: None, role: Some(SelectAll), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(10), title: "Delete Todo", shortcut: Some(Shortcut { key: Backspace, modifiers: Modifiers(8) }), enabled: false, checked: None, role: None, action: true }), Item(NativeMenuItem { id: MenuItemId(11), title: "Clear Completed", shortcut: Some(Shortcut { key: Character('k'), modifiers: Modifiers(9) }), enabled: false, checked: None, role: None, action: true })], role: None }, NativeMenu { title: "Window", entries: [Item(NativeMenuItem { id: MenuItemId(12), title: "Minimize", shortcut: <role default>, enabled: true, checked: None, role: Some(Minimize), action: false }), Item(NativeMenuItem { id: MenuItemId(13), title: "Zoom", shortcut: <role default>, enabled: true, checked: None, role: Some(Zoom), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(14), title: "Bring All to Front", shortcut: <role default>, enabled: true, checked: None, role: Some(BringAllToFront), action: false })], role: Some(Window) }]) }
+SetFrame { id: WidgetId(1), frame: Rect { x: 0.0, y: 0.0, width: 400.0, height: 520.0 } }
+SetScrollContentSize { id: WidgetId(1), width: 400.0, height: 520.0 }
+SetFrame { id: WidgetId(2), frame: Rect { x: 20.0, y: 20.0, width: 305.0, height: 24.0 } }
+SetFrame { id: WidgetId(3), frame: Rect { x: 333.0, y: 20.0, width: 47.0, height: 27.0 } }
+SetFrame { id: WidgetId(4), frame: Rect { x: 20.0, y: 55.0, width: 360.0, height: 402.0 } }
+SetFrame { id: WidgetId(5), frame: Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(6), frame: Rect { x: 154.0, y: 148.0, width: 52.0, height: 52.0 } }
+SetFrame { id: WidgetId(7), frame: Rect { x: 114.0, y: 206.0, width: 133.0, height: 24.0 } }
+SetFrame { id: WidgetId(8), frame: Rect { x: 57.0, y: 236.0, width: 246.0, height: 19.0 } }
+SetFrame { id: WidgetId(9), frame: Rect { x: 20.0, y: 477.0, width: 95.0, height: 19.0 } }
+SetFrame { id: WidgetId(10), frame: Rect { x: 242.0, y: 473.0, width: 138.0, height: 27.0 } }
 > WindowAppearanceChanged { window: WindowId(1), appearance: Light }
-# step 0: SetText("Buy milk") on placeholder "What needs doing?"
+# step 0: expect "Nothing to Do" Text("Nothing to Do")
+# step 1: SetText("Buy milk") on placeholder "What needs doing?"
 > TextChanged { id: WidgetId(2), text: "Buy milk" }
 SetProp { id: WidgetId(3), prop: Enabled(true) }
-# step 1: Submit on placeholder "What needs doing?"
+# step 2: Submit on placeholder "What needs doing?"
 > Submitted { id: WidgetId(2) }
 SetProp { id: WidgetId(2), prop: Text("") }
 SetProp { id: WidgetId(3), prop: Enabled(false) }
-Destroy { id: WidgetId(4) }
-Create { id: WidgetId(8), kind: Checkbox, parent: ScrollContent(WidgetId(5)), props: [Text("Buy milk"), Checked(false)], before: None }
-Create { id: WidgetId(9), kind: Button, parent: ScrollContent(WidgetId(5)), props: [Text("✕")], before: None }
-SetProp { id: WidgetId(6), prop: Text("1 left · 0 done") }
-SetFrame { id: WidgetId(5), frame: Rect { x: 16.0, y: 59.0, width: 348.0, height: 410.0 } }
-SetScrollContentSize { id: WidgetId(5), width: 348.0, height: 410.0 }
-SetFrame { id: WidgetId(8), frame: Rect { x: 0.0, y: 6.0, width: 83.0, height: 19.0 } }
-SetFrame { id: WidgetId(9), frame: Rect { x: 316.0, y: 2.0, width: 32.0, height: 27.0 } }
-# step 2: SetText("Walk") on placeholder "What needs doing?"
+Create { id: WidgetId(11), kind: Surface, parent: ScrollContent(WidgetId(5)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Buy milk"), PointerEvents(PointerMask(3)), ContextMenu(true), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: None }
+Create { id: WidgetId(12), kind: Label, parent: SurfaceContent(WidgetId(11)), props: [Text("Buy milk"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(13), kind: Checkbox, parent: SurfaceContent(WidgetId(11)), props: [Text("Done"), AccessibilityLabel("Buy milk done"), Checked(false)], before: None }
+SetProp { id: WidgetId(9), prop: Text("1 todo left") }
+SetProp { id: WidgetId(5), prop: Hidden(false) }
+SetFrame { id: WidgetId(5), frame: Rect { x: 0.0, y: 0.0, width: 360.0, height: 402.0 } }
+SetScrollContentSize { id: WidgetId(5), width: 360.0, height: 402.0 }
+SetFrame { id: WidgetId(11), frame: Rect { x: 2.0, y: 2.0, width: 356.0, height: 28.0 } }
+SetFrame { id: WidgetId(12), frame: Rect { x: 8.0, y: 5.0, width: 279.0, height: 19.0 } }
+SetFrame { id: WidgetId(13), frame: Rect { x: 295.0, y: 5.0, width: 53.0, height: 19.0 } }
+SetProp { id: WidgetId(6), prop: Hidden(true) }
+SetProp { id: WidgetId(7), prop: Hidden(true) }
+SetProp { id: WidgetId(8), prop: Hidden(true) }
+SetFrame { id: WidgetId(9), frame: Rect { x: 20.0, y: 477.0, width: 87.0, height: 19.0 } }
+# step 3: SetText("Walk") on placeholder "What needs doing?"
 > TextChanged { id: WidgetId(2), text: "Walk" }
 SetProp { id: WidgetId(3), prop: Enabled(true) }
-# step 3: Click on "Add"
+# step 4: Click on "Add"
 > Clicked { id: WidgetId(3) }
 SetProp { id: WidgetId(2), prop: Text("") }
 SetProp { id: WidgetId(3), prop: Enabled(false) }
-Create { id: WidgetId(10), kind: Checkbox, parent: ScrollContent(WidgetId(5)), props: [Text("Walk"), Checked(false)], before: None }
-Create { id: WidgetId(11), kind: Button, parent: ScrollContent(WidgetId(5)), props: [Text("✕")], before: None }
-SetProp { id: WidgetId(6), prop: Text("2 left · 0 done") }
-SetFrame { id: WidgetId(10), frame: Rect { x: 0.0, y: 37.0, width: 53.0, height: 19.0 } }
-SetFrame { id: WidgetId(11), frame: Rect { x: 316.0, y: 33.0, width: 32.0, height: 27.0 } }
-# step 4: snapshot "two-todos"
-# step 5: Toggle on "Buy milk"
-> Toggled { id: WidgetId(8), value: true }
-SetProp { id: WidgetId(6), prop: Text("1 left · 1 done") }
-SetProp { id: WidgetId(7), prop: Enabled(true) }
-# step 6: Click on "Clear completed"
-> Clicked { id: WidgetId(7) }
-SetProp { id: WidgetId(8), prop: Text("Walk") }
-SetProp { id: WidgetId(8), prop: Checked(false) }
-Destroy { id: WidgetId(10) }
+Create { id: WidgetId(14), kind: Surface, parent: ScrollContent(WidgetId(5)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Walk"), PointerEvents(PointerMask(3)), ContextMenu(true), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: None }
+Create { id: WidgetId(15), kind: Label, parent: SurfaceContent(WidgetId(14)), props: [Text("Walk"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(16), kind: Checkbox, parent: SurfaceContent(WidgetId(14)), props: [Text("Done"), AccessibilityLabel("Walk done"), Checked(false)], before: None }
+SetProp { id: WidgetId(9), prop: Text("2 todos left") }
+SetFrame { id: WidgetId(14), frame: Rect { x: 2.0, y: 30.0, width: 356.0, height: 28.0 } }
+SetFrame { id: WidgetId(15), frame: Rect { x: 8.0, y: 5.0, width: 279.0, height: 19.0 } }
+SetFrame { id: WidgetId(16), frame: Rect { x: 295.0, y: 5.0, width: 53.0, height: 19.0 } }
+SetFrame { id: WidgetId(9), frame: Rect { x: 20.0, y: 477.0, width: 95.0, height: 19.0 } }
+# step 5: snapshot "two-todos"
+# step 6: Toggle on Checkbox[0]
+> Toggled { id: WidgetId(13), value: true }
+SetProp { id: WidgetId(9), prop: Text("1 todo left") }
+SetProp { id: WidgetId(10), prop: Enabled(true) }
+SetMenuItemState { item: MenuItemId(11), enabled: true, checked: None }
+SetFrame { id: WidgetId(9), frame: Rect { x: 20.0, y: 477.0, width: 87.0, height: 19.0 } }
+# step 7: expect Checkbox[0] Checked(true)
+# step 8: Click on "Clear Completed"
+> Clicked { id: WidgetId(10) }
+Destroy { id: WidgetId(12) }
+Destroy { id: WidgetId(13) }
 Destroy { id: WidgetId(11) }
-SetProp { id: WidgetId(6), prop: Text("1 left · 0 done") }
-SetProp { id: WidgetId(7), prop: Enabled(false) }
-SetFrame { id: WidgetId(8), frame: Rect { x: 0.0, y: 6.0, width: 53.0, height: 19.0 } }
-# step 7: expect no "Buy milk"
-# step 8: snapshot "cleared"
+Create { id: WidgetId(17), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityLabel("Cleared 1 completed todo"), Background(Rgba(Rgba { r: 0, g: 122, b: 255, a: 26 })), BorderColor(Rgba(Rgba { r: 0, g: 122, b: 255, a: 255 })), BorderWidth(1.0), CornerRadius(6.0)], before: Some(WidgetId(9)) }
+Create { id: WidgetId(18), kind: Label, parent: SurfaceContent(WidgetId(17)), props: [Text("Cleared 1 completed todo"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
+Create { id: WidgetId(19), kind: Button, parent: SurfaceContent(WidgetId(17)), props: [Text("Undo")], before: None }
+Create { id: WidgetId(20), kind: Button, parent: SurfaceContent(WidgetId(17)), props: [Text("Dismiss"), ButtonStyle(Plain)], before: None }
+SetProp { id: WidgetId(10), prop: Enabled(false) }
+SetMenuItemState { item: MenuItemId(11), enabled: false, checked: None }
+SetScrollContentSize { id: WidgetId(1), width: 410.0, height: 520.0 }
+SetFrame { id: WidgetId(4), frame: Rect { x: 20.0, y: 55.0, width: 360.0, height: 359.0 } }
+SetFrame { id: WidgetId(5), frame: Rect { x: 0.0, y: 0.0, width: 360.0, height: 359.0 } }
+SetScrollContentSize { id: WidgetId(5), width: 360.0, height: 359.0 }
+SetFrame { id: WidgetId(14), frame: Rect { x: 2.0, y: 2.0, width: 356.0, height: 28.0 } }
+SetFrame { id: WidgetId(17), frame: Rect { x: 20.0, y: 422.0, width: 360.0, height: 43.0 } }
+SetFrame { id: WidgetId(18), frame: Rect { x: 12.0, y: 12.0, width: 198.0, height: 19.0 } }
+SetFrame { id: WidgetId(19), frame: Rect { x: 218.0, y: 8.0, width: 55.0, height: 27.0 } }
+SetFrame { id: WidgetId(20), frame: Rect { x: 281.0, y: 8.0, width: 77.0, height: 27.0 } }
+# step 9: expect no "Buy milk"
+# step 10: expect "Cleared 1 completed todo" Text("Cleared 1 completed todo")
+# step 11: snapshot "cleared"
+# step 12: Click on "Undo"
+> Clicked { id: WidgetId(19) }
+Create { id: WidgetId(21), kind: Surface, parent: ScrollContent(WidgetId(5)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Buy milk"), PointerEvents(PointerMask(3)), ContextMenu(true), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: Some(WidgetId(14)) }
+Create { id: WidgetId(22), kind: Label, parent: SurfaceContent(WidgetId(21)), props: [Text("Buy milk"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(23), kind: Checkbox, parent: SurfaceContent(WidgetId(21)), props: [Text("Done"), AccessibilityLabel("Buy milk done"), Checked(true)], before: None }
+Destroy { id: WidgetId(18) }
+Destroy { id: WidgetId(19) }
+Destroy { id: WidgetId(20) }
+Destroy { id: WidgetId(17) }
+SetProp { id: WidgetId(10), prop: Enabled(true) }
+SetMenuItemState { item: MenuItemId(11), enabled: true, checked: None }
+SetScrollContentSize { id: WidgetId(1), width: 400.0, height: 520.0 }
+SetFrame { id: WidgetId(4), frame: Rect { x: 20.0, y: 55.0, width: 360.0, height: 402.0 } }
+SetFrame { id: WidgetId(5), frame: Rect { x: 0.0, y: 0.0, width: 360.0, height: 402.0 } }
+SetScrollContentSize { id: WidgetId(5), width: 360.0, height: 402.0 }
+SetFrame { id: WidgetId(21), frame: Rect { x: 2.0, y: 2.0, width: 356.0, height: 28.0 } }
+SetFrame { id: WidgetId(22), frame: Rect { x: 8.0, y: 5.0, width: 279.0, height: 19.0 } }
+SetFrame { id: WidgetId(23), frame: Rect { x: 295.0, y: 5.0, width: 53.0, height: 19.0 } }
+SetFrame { id: WidgetId(14), frame: Rect { x: 2.0, y: 30.0, width: 356.0, height: 28.0 } }
+# step 13: expect "Buy milk" Text("Buy milk")
+# step 14: expect no "Cleared 1 completed todo"

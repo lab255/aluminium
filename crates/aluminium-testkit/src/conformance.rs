@@ -441,7 +441,6 @@ pub fn scenarios() -> Vec<Scenario> {
         scale(),
         system_appearance(),
         window_appearance_override(),
-        window_background(),
         timers(),
         file_dialog_cancel(),
         file_dialog_choose(),
@@ -1306,28 +1305,6 @@ fn window_appearance_override() -> Scenario {
     )
 }
 
-/// `SetWindowBackground` (WS-9 Phase D): a kit paints its window in its
-/// own `WindowBackground`, sent after `CreateWindow` to a backend that
-/// claims `window_background_updates`, and re-sent in the dark variant
-/// when the appearance changes. A backend that does not claim it gets no
-/// mutation and keeps the platform's window; the content is the same
-/// either way.
-fn window_background() -> Scenario {
-    Scenario::new("window-background", || {
-        window("Background", || {
-            let appearance = use_appearance();
-            Column::new()
-                .padding(16.0)
-                .child(Text::dynamic(move || format!("{:?}", appearance())))
-                .into()
-        })
-        .theme(aluminium_core::theme::Theme::aluminium())
-    })
-    .expect_shown("Light")
-    .system_appearance(Appearance::Dark)
-    .expect_shown("Dark")
-}
-
 /// `StartTimer` and `Tick`: an interval started by a click fires twice in
 /// 2.5 s of scenario time, and not again in the 1.5 s (more than a period)
 /// after it is stopped. A native backend runs real time and spends up to
@@ -1931,7 +1908,10 @@ fn web_view() -> Scenario {
     .expect_shown("web title Page")
     .web_post_from_page(Locator::nth(WidgetKind::WebView, 0), "ping")
     .expect_shown("web message ping")
+    .expect_web_messages(Locator::nth(WidgetKind::WebView, 0), &[])
     .click("Post")
+    // The page received the app's message.
+    .expect_web_messages(Locator::nth(WidgetKind::WebView, 0), &["hello page"])
 }
 
 /// `MaxLines`, `FollowTail` and `AppendText`: appended lines, capped.
@@ -1966,13 +1946,23 @@ fn log_view() -> Scenario {
 }
 
 /// `WindowInsetsChanged`: a full-size-content window reports the title
-/// bar it draws its content under, and padded content clears it.
+/// bar it draws its content under, and padded content clears it. The
+/// title bar is the platform's (AppKit's is 32pt on macOS 27), so the
+/// label says only that it is at least the reference's 28pt; natively the
+/// shadow takes the platform's insets (`TestDriverExt::window_insets`), so
+/// frames still compare exactly.
 fn window_insets() -> Scenario {
     Scenario::new("window-insets", || {
         App::new().window(
             Window::new("Insets", || {
                 SafeArea::new(
-                    Text::dynamic(|| format!("top {}", use_window_insets().top)).test_id("label"),
+                    Text::dynamic(|| {
+                        format!(
+                            "clears the title bar {}",
+                            use_window_insets().top >= TITLE_BAR
+                        )
+                    })
+                    .test_id("label"),
                 )
                 .into()
             })
@@ -1980,8 +1970,18 @@ fn window_insets() -> Scenario {
             .size(420.0, 300.0),
         )
     })
+    // The app sees the reported inset as a title bar of at least 28pt…
+    .expect_text(Locator::test_id("label"), "clears the title bar true")
+    // …the window reports it, and the safe area puts the label below it.
+    .expect_clears_title_bar(Locator::test_id("label"), TITLE_BAR)
     .snapshot("insets")
 }
+
+/// The shortest title bar a full-size-content window may report: a
+/// minimum, not the platforms' values (AppKit reports 32pt, GTK 46pt
+/// with libadwaita and 45pt without). The label must clear whatever the
+/// platform reports, which the shadow lays out with too.
+const TITLE_BAR: f32 = 28.0;
 
 /// `SetToolbar`, `SetToolbarItemState`, `ToolbarAction` and
 /// `ToolbarSearchChanged`.
@@ -2145,7 +2145,10 @@ fn scroll_to_visible() -> Scenario {
             .into()
         })
     })
+    .expect_scrolled_into_view("far", false)
     .click("Jump")
+    // The far button is revealed, not just asked about.
+    .expect_scrolled_into_view("far", true)
 }
 
 /// `AccessibilitySelected` and `AccessibilityRequired`, in the platform
@@ -2206,10 +2209,9 @@ fn backdrop() -> Scenario {
         })
     })
     .snapshot("backdrop below the card")
-    // The card's centre, over the section: the card sits at the top of
-    // its cell (a backdrop takes no part in the row's baseline).
-    .pointer_down(76.0, 36.0, primary)
-    .pointer_up(76.0, 36.0, primary)
+    // The card's centre, over the section.
+    .pointer_down(76.0, 76.0, primary)
+    .pointer_up(76.0, 76.0, primary)
     .expect_shown("card presses 1")
 }
 

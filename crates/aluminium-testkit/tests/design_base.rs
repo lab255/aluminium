@@ -5,7 +5,7 @@
 //! lose them.
 
 use aluminium_core::headless::HeadlessUi;
-use aluminium_core::{DefaultMetrics, NativeParent, PlatformMetrics, Rect, WidgetKind, WindowId};
+use aluminium_core::{DefaultMetrics, NativeParent, PlatformMetrics, Rect, WindowId};
 use aluminium_testkit::examples::Example;
 use aluminium_testkit::headless::tree_of;
 
@@ -39,22 +39,32 @@ fn frame(ui: &HeadlessUi, text: &str) -> Rect {
     .frame
 }
 
-/// The frame of the one `Scroll` inside the window's root scroll view.
-fn list_scroll(ui: &HeadlessUi) -> Rect {
-    let root = ui.native_children(NativeParent::Window(WINDOW));
-    let [page] = root[..] else {
-        panic!("one root view, got {root:?}")
-    };
-    assert_eq!(ui.widget(page).kind, WidgetKind::Scroll, "the page scrolls");
+/// The one list's widget (its surface, with the list role).
+fn the_list(ui: &HeadlessUi) -> aluminium_core::WidgetId {
     let lists: Vec<_> = ui
-        .native_children(NativeParent::ScrollContent(page))
-        .into_iter()
-        .filter(|&id| ui.widget(id).kind == WidgetKind::Scroll)
+        .widgets
+        .iter()
+        .filter(|(_, w)| w.a11y_role == Some(aluminium_core::AccessibilityRole::List))
+        .map(|(&id, _)| id)
         .collect();
     let [list] = lists[..] else {
         panic!("one list, got {lists:?}")
     };
-    ui.widget(list).frame
+    list
+}
+
+/// Where `id`'s frame is in window coordinates: its own frame offset by
+/// every ancestor's (scroll views are unscrolled here).
+fn in_window(ui: &HeadlessUi, id: aluminium_core::WidgetId) -> Rect {
+    let mut f = ui.widget(id).frame;
+    let mut parent = ui.widget(id).parent;
+    while let NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) = parent {
+        let pf = ui.widget(p).frame;
+        f.x += pf.x;
+        f.y += pf.y;
+        parent = ui.widget(p).parent;
+    }
+    f
 }
 
 #[test]
@@ -62,7 +72,7 @@ fn counter_content_is_vertically_centred_at_all_three_sizes() {
     for (w, h, ui) in at_three_sizes("counter-rs") {
         // The counter centres its column of label, buttons and reset: the
         // block from the label's top to the reset button's bottom.
-        let label = frame(&ui, "Count: 0");
+        let label = frame(&ui, "0");
         let reset = frame(&ui, "Reset");
         let (top, bottom) = (label.y, reset.y + reset.height);
         let off = ((top + bottom) / 2.0 - h / 2.0).abs();
@@ -74,17 +84,22 @@ fn counter_content_is_vertically_centred_at_all_three_sizes() {
 }
 
 #[test]
-fn todo_scroll_has_room_and_the_footer_sits_at_the_bottom() {
+fn todo_list_has_room_and_the_footer_sits_at_the_bottom() {
+    // `HeadlessUi` lays out with `DefaultMetrics`, whatever the host, and
+    // the page's margin is the theme's window margin.
+    let margin = DefaultMetrics.layout_metrics().window_margin;
     for (w, h, ui) in at_three_sizes("todo-rs") {
-        // The list's scroll view, inside the page's own (since WS-9B a
-        // page's content is always in a scroll view).
-        let scroll = list_scroll(&ui);
-        assert!(scroll.height > 0.0, "{w}x{h}: {scroll:?}");
+        // The list (in window coordinates) takes the height the entry row
+        // and the footer leave.
+        let list = in_window(&ui, the_list(&ui));
+        assert!(list.height > 0.0, "{w}x{h}: {list:?}");
         // The footer row is the last thing in the window: its button's
-        // bottom edge is the window's bottom less the 16pt padding.
-        let clear = frame(&ui, "Clear completed");
-        assert_eq!(clear.y + clear.height, h - 16.0, "{w}x{h}: {clear:?}");
-        assert!(scroll.y + scroll.height <= clear.y, "{w}x{h}");
+        // bottom edge is the window's bottom less the page's margin.
+        let clear = frame(&ui, "Clear Completed");
+        assert_eq!(clear.y + clear.height, h - margin, "{w}x{h}: {clear:?}");
+        assert!(list.y + list.height <= clear.y, "{w}x{h}: {list:?}");
+        let add = frame(&ui, "Add");
+        assert!(list.y >= add.y + add.height, "{w}x{h}: {list:?}");
     }
 }
 
