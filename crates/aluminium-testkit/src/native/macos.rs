@@ -43,10 +43,9 @@ impl DriverHooks for MacosTestDriver {
                     AlertResponse::Dismiss => {
                         self.respond_to_next_alert_with_key(aluminium_core::Key::Escape)
                     }
-                    // The driver answers every alert; it cannot leave one up.
-                    AlertResponse::Hold => {
-                        return Err(aluminium_core::inspect::missing_hook("hold_next_alert"))
-                    }
+                    // Left up as a sheet (the shell's alerts on macOS) for
+                    // `expect-alert` and the capture.
+                    AlertResponse::Hold => self.hold_next_alert(),
                 }
                 Ok(())
             }
@@ -241,6 +240,12 @@ impl BackendTestDriver for NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
+    /// The alerts on screen for `window`: its sheet's and the app-modal
+    /// one's (`MacosTestDriver::alert_titles`).
+    fn alert_titles(&self, window: WindowId) -> Option<Vec<String>> {
+        Some(self.driver.alert_titles(window))
+    }
+
     /// The table the backend's core lays out with (`UiCore::metrics`).
     fn installed_layout_metrics(
         &self,
@@ -553,6 +558,11 @@ impl TestDriverExt for NativeDriver {
         // Composite over the window's background colour, resolved in the
         // window's effective appearance, as it appears on screen.
         image.flatten_over(background_of(&native));
+        // A sheet (a held alert) is a window of its own over this one: draw
+        // it where it is on screen, as a user sees the window.
+        if let Some(sheet) = native.attachedSheet() {
+            draw_sheet(&mut image, &native, &view, &sheet)?;
+        }
         Ok(image)
     }
 
@@ -576,6 +586,31 @@ fn scroll_pockets(
             scroll_pockets(&sub, out);
         }
     }
+}
+
+/// Draw `sheet`, rendered from its frame view, over `image` (the capture
+/// of `window`'s content view `content`) where it sits on screen.
+fn draw_sheet(
+    image: &mut crate::visual::Image,
+    window: &objc2_app_kit::NSWindow,
+    content: &objc2_app_kit::NSView,
+    sheet: &objc2_app_kit::NSWindow,
+) -> Result<(), String> {
+    let sheet_content = sheet.contentView().ok_or("the sheet has no content view")?;
+    // SAFETY: `superview` is a weak property; the sheet is on screen.
+    let frame_view = unsafe { sheet_content.superview() }.unwrap_or(sheet_content);
+    frame_view.displayIfNeeded();
+    let mut top = cache_display(&frame_view, frame_view.bounds())?;
+    // An alert's window is clear behind its material; the material's
+    // opaque fallback is the window background, as under its parent.
+    top.flatten_over(background_of(window));
+    let on_screen = window.convertRectToScreen(content.convertRect_toView(content.bounds(), None));
+    let at = sheet.frame();
+    let scale = window.backingScaleFactor();
+    let x = (at.origin.x - on_screen.origin.x) * scale;
+    let y = ((on_screen.origin.y + on_screen.size.height) - (at.origin.y + at.size.height)) * scale;
+    image.draw_over(&top, x.round() as i64, y.round() as i64);
+    Ok(())
 }
 
 /// `rect` of `view` rendered with `cacheDisplayInRect:toBitmapImageRep:`.

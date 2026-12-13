@@ -544,8 +544,9 @@ pub enum AlertResponse {
     Dismiss,
     /// Leave the alert up, unanswered, as a user who has not answered yet:
     /// it stays on screen for [`Step::ExpectAlert`] and captures, until a
-    /// later armed answer completes it. A native driver cannot hold an
-    /// alert yet (`hold_next_alert`, a missing hook).
+    /// later armed answer completes it. Natively, AppKit holds a sheet
+    /// (`MacosTestDriver::hold_next_alert`); a driver without that hook
+    /// fails the step as a missing hook (`hold_next_alert`).
     Hold,
 }
 

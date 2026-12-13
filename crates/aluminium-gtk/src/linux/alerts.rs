@@ -48,6 +48,8 @@ pub(crate) struct ShownAlert {
     pub order: Vec<usize>,
     /// The titles on screen, in order.
     pub titles: Vec<String>,
+    /// The alert's own title (its message).
+    pub title: String,
     /// The dialog's own window, once GTK created it.
     pub dialog: Option<gtk4::Window>,
     /// A sheet's window (`None`: app-modal).
@@ -196,6 +198,7 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
         cancellable,
         order,
         titles,
+        title: title.clone(),
         dialog: dialog_window,
         sheet,
     });

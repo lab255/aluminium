@@ -930,6 +930,26 @@ impl MacosTestDriver {
             .push_back(super::dialog::AlertAnswer::Key(key));
     }
 
+    /// Arm the next alert to stay up, unanswered, so a test can read it
+    /// back (`alert_titles`) and capture it. Only a sheet can be held (the
+    /// shell presents its alerts as sheets on macOS); an app-modal alert
+    /// would block the run loop, so it is ended with no button. A held
+    /// sheet ends when its window closes.
+    pub fn hold_next_alert(&mut self) {
+        self.shared
+            .state
+            .borrow_mut()
+            .alert_responses
+            .get_or_insert_with(VecDeque::new)
+            .push_back(super::dialog::AlertAnswer::Hold);
+    }
+
+    /// The titles of the alerts on screen for `window` (a sheet, an
+    /// app-modal alert), front first.
+    pub fn alert_titles(&self, window: WindowId) -> Vec<String> {
+        self.shared.alert_titles(window)
+    }
+
     /// The last alert shown, for reading back its buttons, text and style.
     pub fn last_alert(&self) -> Option<Retained<objc2_app_kit::NSAlert>> {
         self.shared.state.borrow().last_alert.clone()

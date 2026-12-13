@@ -693,7 +693,9 @@ menu, or its row's, and the item by its path; no path dismisses it),
 `click-row L` (a pointer press and release at L's centre: a list row by
 its title), `alert N` / `alert dismiss` / `alert hold` (the answer to the next alert,
 given before the step that opens it; `hold` leaves it up for
-`expect-alert "Title"` and the capture), `resize W H`, `wait MS`,
+`expect-alert "Title"` and the capture: natively on macOS, where the
+shell's alerts are sheets, drawn over the window without the window
+server's shadow; an app-modal alert cannot be held), `resize W H`, `wait MS`,
 `expect-shown "text"`, `expect-absent L`. A locator `L` is `"text"`,
 `placeholder "text"`, `id name` (a `.test_id()`), `label "name"` (the
 accessible name, `.a11y_label()`), `role default` /

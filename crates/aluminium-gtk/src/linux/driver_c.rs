@@ -328,6 +328,17 @@ impl GtkTestDriver {
             .collect()
     }
 
+    /// The title of alert `id`, while it is on screen.
+    pub fn alert_title(&self, id: u64) -> Option<String> {
+        self.shared
+            .alerts
+            .borrow()
+            .shown
+            .iter()
+            .find(|a| a.id == id)
+            .map(|a| a.title.clone())
+    }
+
     /// The window of alert `id` (GTK's dialog), while it is on screen.
     pub fn alert_window(&self, id: u64) -> Option<gtk4::Window> {
         self.shared

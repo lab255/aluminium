@@ -430,6 +430,7 @@ pub fn scenarios() -> Vec<Scenario> {
         insert_before(),
         key_equivalents_and_roles(),
         modal_dialog(),
+        alert_held(),
         button_styles(),
         control_sizes(),
         tooltips(),
@@ -1574,6 +1575,35 @@ fn alert() -> Scenario {
     .respond_to_next_alert(AlertResponse::Dismiss)
     .click("Ask")
     .expect_shown("answer Some(1)")
+}
+
+/// A held alert: the shell's alert (a sheet on macOS) stays up unanswered,
+/// the platform reads its title back, and the app has had no answer. This
+/// is what a native visual scene captures with `alert hold`.
+fn alert_held() -> Scenario {
+    use aluminium_core::components::shell::{Alert, AlertAction};
+    Scenario::new("alert-held", || {
+        window("Held alert", || {
+            let answer = signal(String::from("none yet"));
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Button::new("Ask").on_click(move || {
+                    Alert::new("Discard your changes?")
+                        .message("This cannot be undone.")
+                        .action(AlertAction::destructive("Discard"))
+                        .action(AlertAction::cancel())
+                        .on_choose(move |chosen| answer.set(format!("{chosen:?}")))
+                        .show();
+                }))
+                .child(Text::dynamic(move || format!("answer {}", answer.get())))
+                .into()
+        })
+    })
+    .respond_to_next_alert(AlertResponse::Hold)
+    .click("Ask")
+    .expect_alert("Discard your changes?")
+    .expect_shown("answer none yet")
 }
 
 /// `PointerEvents`, `Cursor` and `Pointer`: a hover move, a press that

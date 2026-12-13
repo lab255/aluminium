@@ -50,12 +50,20 @@ pub struct NativeDriver {
     /// Armed context menu answers (`Some(path)` chooses, `None`
     /// dismisses), used in order as menus open.
     context_answers: VecDeque<Option<Vec<String>>>,
-    /// Armed alert answers (`Some(index)` clicks that button, `None`
-    /// dismisses), used in order as alerts open.
-    alert_answers: VecDeque<Option<usize>>,
+    /// Armed alert answers, used in order as alerts open.
+    alert_answers: VecDeque<AlertAnswer>,
     /// The context menus (by opening) and alerts (by id) answered.
     answered_menus: HashSet<u64>,
     answered_alerts: HashSet<u64>,
+}
+
+/// An armed alert answer.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum AlertAnswer {
+    /// `Some(index)` clicks that button; `None` dismisses (Escape).
+    Respond(Option<usize>),
+    /// Leave the alert up, unanswered, for `expect-alert` and captures.
+    Hold,
 }
 
 /// Start `app` on GTK with the headless text measurer. Needs a display.
@@ -157,24 +165,19 @@ impl NativeDriver {
             }
             Input::RespondToNextAlert(response) => {
                 self.alert_answers.push_back(match response {
-                    AlertResponse::Button(index) => Some(*index),
+                    AlertResponse::Button(index) => AlertAnswer::Respond(Some(*index)),
                     // The driver answers `None` by pressing Escape, with
                     // real input; it cannot press Return in an alert yet
                     // (owner WS-6).
                     AlertResponse::Key(aluminium_core::Key::Escape) | AlertResponse::Dismiss => {
-                        None
+                        AlertAnswer::Respond(None)
                     }
                     AlertResponse::Key(_) => {
                         return Some(Err(aluminium_core::inspect::missing_hook(
                             "respond_to_next_alert_with_key",
                         )))
                     }
-                    // The driver answers every alert; it cannot leave one up.
-                    AlertResponse::Hold => {
-                        return Some(Err(aluminium_core::inspect::missing_hook(
-                            "hold_next_alert",
-                        )))
-                    }
+                    AlertResponse::Hold => AlertAnswer::Hold,
                 });
                 Ok(())
             }
@@ -280,8 +283,17 @@ impl NativeDriver {
             if self.answered_alerts.contains(&id) {
                 continue;
             }
-            let answer = self.alert_answers.front().copied().flatten();
-            if self.driver.respond_to_alert(id, answer).is_ok() {
+            let answer = self
+                .alert_answers
+                .front()
+                .copied()
+                .unwrap_or(AlertAnswer::Respond(None));
+            let answered = match answer {
+                // Held: counted as answered, and left up.
+                AlertAnswer::Hold => true,
+                AlertAnswer::Respond(button) => self.driver.respond_to_alert(id, button).is_ok(),
+            };
+            if answered {
                 self.alert_answers.pop_front();
                 self.answered_alerts.insert(id);
                 self.driver.pump(Duration::from_millis(50));
@@ -344,6 +356,20 @@ impl NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
+    /// The alerts on screen for `window`, oldest first
+    /// (`GtkTestDriver::alerts` and `alert_title`).
+    fn alert_titles(&self, window: WindowId) -> Option<Vec<String>> {
+        let mut shown: Vec<(u64, String)> = self
+            .driver
+            .alerts()
+            .into_iter()
+            .filter(|(_, w, _)| *w == window)
+            .filter_map(|(id, _, _)| Some((id, self.driver.alert_title(id)?)))
+            .collect();
+        shown.sort();
+        Some(shown.into_iter().map(|(_, title)| title).collect())
+    }
+
     /// The table the backend's core lays out with (`UiCore::metrics`).
     fn installed_layout_metrics(
         &self,
@@ -557,7 +583,24 @@ impl TestDriverExt for NativeDriver {
             || render(&native),
         );
         gtk4::style_context_remove_provider_for_display(&display, &caret);
-        image
+        let mut image = image?;
+        // A held alert is a window of its own: draw it centred over this
+        // one, where a compositing window manager attaches a modal dialog
+        // (under Xvfb with none, GTK leaves it at the screen's origin).
+        let held: Vec<gtk4::Window> = self
+            .driver
+            .alerts()
+            .into_iter()
+            .filter(|(_, w, _)| *w == window)
+            .filter_map(|(id, _, _)| self.driver.alert_window(id))
+            .collect();
+        for dialog in held {
+            let top = render_window(&dialog)?;
+            let x = (i64::from(image.width) - i64::from(top.width)) / 2;
+            let y = (i64::from(image.height) - i64::from(top.height)) / 2;
+            image.draw_over(&top, x, y);
+        }
+        Ok(image)
     }
 
     hooked_methods!(driver, before_input = adapt_input);
@@ -587,10 +630,34 @@ fn render(native: &gtk4::ApplicationWindow) -> Result<crate::visual::Image, Stri
         bounds.height() * scale,
     );
     let texture: gdk::Texture = renderer.render_texture(&node, Some(&viewport));
+    image_of_texture(&texture, scale)
+}
+
+/// A whole toplevel `window` (an alert's dialog) rendered in process.
+fn render_window(window: &gtk4::Window) -> Result<crate::visual::Image, String> {
+    use gtk4::{gdk, graphene};
+    let scale = window.scale_factor().max(1) as f32;
+    let (w, h) = (window.width() as f32, window.height() as f32);
+    let paintable = gtk4::WidgetPaintable::new(Some(window));
+    let snapshot = gtk4::Snapshot::new();
+    snapshot.scale(scale, scale);
+    paintable.snapshot(&snapshot, w as f64, h as f64);
+    let node = snapshot.to_node().ok_or("the dialog painted nothing")?;
+    let renderer = window.renderer().ok_or("the dialog has no renderer")?;
+    let viewport = graphene::Rect::new(0.0, 0.0, w * scale, h * scale);
+    let texture: gdk::Texture = renderer.render_texture(&node, Some(&viewport));
+    image_of_texture(&texture, scale)
+}
+
+/// A texture's pixels, un-premultiplied (GDK_MEMORY_DEFAULT: B, G, R, A).
+fn image_of_texture(
+    texture: &gtk4::gdk::Texture,
+    scale: f32,
+) -> Result<crate::visual::Image, String> {
+    use gtk4::prelude::TextureExt as _;
     let (w, h) = (texture.width() as usize, texture.height() as usize);
     let stride = w * 4;
     let mut data = vec![0u8; stride * h];
-    // GDK_MEMORY_DEFAULT: B, G, R, A in memory, premultiplied.
     texture.download(&mut data, stride);
     let mut pixels = Vec::with_capacity(w * h * 4);
     for px in data.as_chunks::<4>().0 {
