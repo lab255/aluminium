@@ -1470,3 +1470,28 @@ fn select_all_and_shift_ranges_leave_out_disabled_rows() {
     press(&mut ui, "vm 3", Modifiers::SHIFT);
     assert_eq!(selection.get(), vec![1, 3], "the range skips row 2");
 }
+
+#[test]
+fn a_pane_list_keeps_the_lists_background_without_its_box() {
+    use crate::components::content::ListStyle;
+    for (name, theme) in IDIOMS {
+        let surface = |style: ListStyle| {
+            let items = signal(vms(3));
+            let ui = ui_for(theme(), move || {
+                List::new(move || items.get(), |vm| vm.id, row)
+                    .style(style)
+                    .into()
+            });
+            let w = &ui.widgets[&list_widget(&ui)];
+            (w.background, w.border_width, w.corner_radius)
+        };
+        let (plain_bg, plain_border, plain_radius) = surface(ListStyle::Plain);
+        assert!(
+            plain_border > 0.0 || plain_radius > 0.0,
+            "{name}: a plain list is a box"
+        );
+        let (bg, border, radius) = surface(ListStyle::Pane);
+        assert_eq!(bg, plain_bg, "{name}: the list's background");
+        assert_eq!((border, radius), (0.0, 0.0), "{name}: no box");
+    }
+}

@@ -19,8 +19,8 @@ use crate::reactive::{effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 use crate::runtime::FocusHandle;
 use crate::style::Align;
 use crate::theme::{
-    use_theme, Color, ColorToken, ComponentStyle, ControlState, Length, Space, TextRole,
-    ThemeHandle,
+    use_theme, Color, ColorToken, ComponentStyle, ControlState, Length, Space, StateStyle,
+    TextRole, ThemeHandle,
 };
 use crate::view::{
     list_keyed, Column, ElementBuilder, Image, Menu, Row, Scroll, Surface, Text, View,
@@ -122,6 +122,10 @@ pub enum ListStyle {
     /// A sidebar's source list: the `sidebar_row` style, with no list
     /// surface of its own (the sidebar's background shows through).
     Sidebar,
+    /// A list that fills a split pane edge to edge, as a mail or notes
+    /// app's middle column: the `list` style's background without its box
+    /// (no border, no rounded corners), and `list_row` rows.
+    Pane,
 }
 
 /// How tall a [`List`] is.
@@ -1344,6 +1348,17 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
             |_| ComponentStyle::default(),
             || ControlState::Rest,
         ),
+        // The list's background, edge to edge: the pane's divider is its
+        // edge.
+        ListStyle::Pane => style::paint(
+            surface,
+            |c| {
+                let mut rest = StateStyle::default();
+                rest.background = c.list.rest.background;
+                ComponentStyle::new(rest)
+            },
+            || ControlState::Rest,
+        ),
     };
     tagged(surface, tags::LIST).into()
 }
@@ -1401,11 +1416,11 @@ impl RowLook {
             let styles = style::content_styles(t);
             (
                 match list_style {
-                    ListStyle::Plain => styles.list_row,
+                    ListStyle::Plain | ListStyle::Pane => styles.list_row,
                     ListStyle::Sidebar => styles.sidebar_row,
                 },
                 match list_style {
-                    ListStyle::Plain => t.layout.row_height(ControlSize::Regular),
+                    ListStyle::Plain | ListStyle::Pane => t.layout.row_height(ControlSize::Regular),
                     ListStyle::Sidebar => sidebar_row_height(t),
                 },
                 spaces,
