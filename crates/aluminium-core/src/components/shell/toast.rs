@@ -204,11 +204,15 @@ fn next(state: &Rc<RefCell<QueueState>>) {
         );
         slot_tagged(surface, tags::TOAST).into()
     });
+    // Owned by the queue, not the scope of whoever showed the toast (which
+    // may be gone before it fires): cancelled when the toast is dismissed.
     let weak = Rc::downgrade(state);
-    let timer = crate::timer::interval(props.timeout_ms, move || {
-        if let Some(state) = weak.upgrade() {
-            dismiss(&state);
-        }
+    let timer = crate::reactive::without_scope(|| {
+        crate::timer::interval(props.timeout_ms, move || {
+            if let Some(state) = weak.upgrade() {
+                dismiss(&state);
+            }
+        })
     });
     state.borrow_mut().current = Some((overlay, timer));
 }
