@@ -281,3 +281,26 @@ fn no_page_runs_past_the_content_pane() {
         }
     }
 }
+
+/// The Dialogs page's trigger buttons keep their own width: "Show
+/// Popover" sat straight in its group's column and stretched across the
+/// page.
+#[test]
+fn the_dialog_triggers_keep_their_width() {
+    let mut ui = mount();
+    go(&mut ui, Destination::Dialogs);
+    let width = |title: &str| {
+        let id = *ui
+            .widgets
+            .iter()
+            .find(|(id, w)| w.text == title && !ui.is_hidden(**id))
+            .unwrap_or_else(|| panic!("no {title:?}"))
+            .0;
+        ui.absolute_frame(id).width
+    };
+    let (popover, alert) = (width("Show Popover"), width("Show Alert"));
+    assert!(
+        popover < 2.0 * alert,
+        "\"Show Popover\" is {popover}pt wide beside \"Show Alert\" at {alert}pt"
+    );
+}

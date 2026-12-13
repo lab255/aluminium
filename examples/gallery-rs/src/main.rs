@@ -1361,8 +1361,10 @@ fn dialogs_page(state: DialogsState) -> Vec<View> {
     );
 
     let anchor = FocusHandle::new();
-    let popover =
-        Group::new("Popover").child(Button::new("Show Popover").focus_handle(&anchor).on_click(
+    // In a row of its own, so the button keeps its width (a group's
+    // column stretches its children).
+    let popover = Group::new("Popover").child(
+        HStack::new().child(Button::new("Show Popover").focus_handle(&anchor).on_click(
             move || {
                 Popover::new(|| {
                     VStack::new()
@@ -1374,7 +1376,8 @@ fn dialogs_page(state: DialogsState) -> Vec<View> {
                 .anchor(&anchor)
                 .show();
             },
-        ));
+        )),
+    );
 
     vec![
         alerts.into(),

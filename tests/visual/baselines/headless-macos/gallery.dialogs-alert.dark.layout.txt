@@ -54,5 +54,5 @@ window 1 "Dialogs" 960x640
         Button #214 "Save…" [193,8 62x27]
       Label #152 "Popover" [20,357 699x19]
       Surface #153 [20,382 699x43]
-        Button #215 "Show Popover" [12,8 675x27]
+        Button #215 "Show Popover" [12,8 115x27]
       Label #203 "Each idiom orders the buttons and binds Return and Escape: the default button trailing on macOS, leading on Windows, Cancel first on GNOME. A destructive button is never the default." [18,433 703x32]
