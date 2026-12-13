@@ -1377,3 +1377,67 @@ fn a_themed_button_keeps_its_shortcut() {
     ui.press_key(window, Key::Character('s'), Modifiers::PRIMARY);
     assert_eq!(saved.get(), 1);
 }
+
+/// Review round 2, finding 1 (#47): the focused-editor rule holds when a
+/// rebuild around the editor reused it (the reconciler keeps the widget,
+/// its focus and its composition, but the new build saw no focus report):
+/// a theme switch afterwards still leaves the editor alone until it loses
+/// focus.
+#[test]
+fn a_reused_focused_editor_keeps_its_tier_after_a_rebuild_around_it() {
+    use crate::protocol::WidgetKind;
+    use crate::view::{Checkbox, Dyn};
+    let theme = signal(Theme::macos());
+    let name = signal(String::from("Ada"));
+    let around = signal(0u32);
+    let mut ui = ui(move || {
+        crate::theme::ThemeScope::new(
+            theme,
+            Dyn::new(move || {
+                let _ = around.get();
+                Column::new()
+                    .child(
+                        TextInput::new()
+                            .bind(name)
+                            .a11y_label("Name")
+                            .test_id("name"),
+                    )
+                    .child(Checkbox::new("Notify").test_id("notify"))
+                    .into()
+            }),
+        )
+        .into()
+    });
+    let field = ui.find_by_test_id("name").unwrap();
+    ui.focus(field);
+    ui.compose_text(field, "Ada か");
+    ui.flush();
+    around.set(1);
+    ui.flush();
+    assert_eq!(
+        ui.find_by_test_id("name"),
+        Some(field),
+        "the rebuild reused the editor"
+    );
+    assert_eq!(ui.focused(), Some(field));
+
+    theme.set(Theme::aluminium());
+    ui.flush();
+    assert_eq!(
+        tier_of(&ui, "notify"),
+        WidgetKind::Surface,
+        "others change at once"
+    );
+    assert_eq!(ui.find_by_test_id("name"), Some(field), "the same editor");
+    assert!(ui.widget(field).composing, "the composition goes on");
+    assert_eq!(ui.focused(), Some(field));
+
+    ui.commit_text(field, "Ada 火");
+    ui.focus(ui.find_by_test_id("notify").unwrap());
+    ui.flush();
+    assert!(in_chrome(&ui, "name"), "changed once focus left");
+    assert_eq!(
+        ui.widget(ui.find_by_test_id("name").unwrap()).text,
+        "Ada 火"
+    );
+}

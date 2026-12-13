@@ -448,6 +448,28 @@ impl MacosTestDriver {
             .ok_or_else(|| format!("{kind:?} {id} has no field editor"))
     }
 
+    /// Select `len` UTF-16 units of the input `id`'s text from `start`, as
+    /// the user does with the mouse or Shift-arrows (focusing it first if
+    /// it has no field editor).
+    pub fn select_text(&mut self, id: WidgetId, start: usize, len: usize) -> Result<(), String> {
+        let editor = self.text_editor(id)?;
+        // SAFETY: `setSelectedRange:` is an NSText setter; the range is
+        // clamped by AppKit.
+        unsafe {
+            let _: () = msg_send![&*editor, setSelectedRange: NSRange::new(start, len)];
+        }
+        Ok(())
+    }
+
+    /// The input `id`'s selection as `(start, length)` in UTF-16 units,
+    /// read from its field editor (focusing it first if it has none).
+    pub fn text_selection(&mut self, id: WidgetId) -> Result<(usize, usize), String> {
+        let editor = self.text_editor(id)?;
+        // SAFETY: `selectedRange` is an NSText getter.
+        let range: NSRange = unsafe { msg_send![&*editor, selectedRange] };
+        Ok((range.location, range.length))
+    }
+
     /// Simulate an input method updating its marked text so that the
     /// input `id` reads `text` (the whole text, as
     /// `HeadlessUi::compose_text` takes it), with `setMarkedText:
