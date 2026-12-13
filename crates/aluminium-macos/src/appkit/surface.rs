@@ -85,6 +85,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             if let Some(layer) = backing_layer(view) {
                 let _: () = unsafe { msg_send![&*layer, setBorderWidth: f64::from(width)] };
             }
+            view.update_border_stroke();
         }
         Prop::CornerRadius(radius) => {
             view.ivars().radii.set(CornerRadii::all(radius));
@@ -237,6 +238,8 @@ pub(super) struct SurfaceViewIvars {
     /// `SurfaceRole`: the look painted where the app set none
     /// (`surface_role.rs`).
     role: Cell<Option<aluminium_core::SurfaceRole>>,
+    /// The border drawn along unequal corners (`update_border_stroke`).
+    border_stroke: RefCell<Option<Retained<CAShapeLayer>>>,
 }
 
 /// What a surface given a control's role reports as that control, from the
@@ -537,6 +540,7 @@ impl SurfaceView {
             explicit_help: Cell::new(false),
             control: RefCell::new(ControlState::default()),
             role: Cell::new(None),
+            border_stroke: RefCell::new(None),
         });
         unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
     }
@@ -805,6 +809,67 @@ impl SurfaceView {
             .as_ref()
             .map(|(c, _)| c.clone());
         set_layer_color(self, self, LayerColor::Shadow, shadow.as_deref());
+        self.update_border_stroke();
+    }
+
+    /// The border along unequal corners. The layer's own border follows
+    /// one radius for every corner, and the mask that rounds each corner
+    /// apart cuts it off at the corners; so with unequal corners the border
+    /// is a stroke of the same rounded path, twice its width and masked to
+    /// the path (the inner half shows, inside the bounds as a layer border
+    /// is), and the layer's own border is hidden so a translucent colour
+    /// does not draw twice.
+    fn update_border_stroke(&self) {
+        let Some(host) = self.layer() else {
+            return;
+        };
+        let radii = self.effective_radii();
+        let bounds = self.bounds();
+        let top_is_min_y = {
+            let top = self.convertPointToLayer(NSPoint::new(0.0, 0.0));
+            top.y <= bounds.size.height / 2.0
+        };
+        let width = host.borderWidth();
+        let border = self
+            .ivars()
+            .border
+            .borrow()
+            .clone()
+            .or_else(|| self.role_look()?.border);
+        let existing = self.ivars().border_stroke.borrow().clone();
+        let stroked = !CornerSpec::of(radii, top_is_min_y).uniform && width > 0.0;
+        let (Some(border), true) = (border.clone(), stroked) else {
+            if let Some(stroke) = existing {
+                stroke.removeFromSuperlayer();
+                *self.ivars().border_stroke.borrow_mut() = None;
+                // The layer's own border again.
+                if let Some(border) = &border {
+                    set_layer_color(self, self, LayerColor::Border, Some(border));
+                }
+            }
+            return;
+        };
+        let stroke = existing.unwrap_or_else(|| {
+            let stroke = CAShapeLayer::new();
+            // Above the content's layer, as the layer's own border is.
+            stroke.setZPosition(1000.0);
+            host.addSublayer(&stroke);
+            *self.ivars().border_stroke.borrow_mut() = Some(stroke.clone());
+            stroke
+        });
+        let path = rounded_path(bounds, radii, top_is_min_y);
+        stroke.setFrame(CGRect::new(CGPoint::new(0.0, 0.0), bounds.size));
+        stroke.setPath(Some(&path));
+        stroke.setLineWidth(width * 2.0);
+        stroke.setFillColor(None);
+        let mask = shape_mask(&path, bounds);
+        // SAFETY: the mask is a new layer with no superlayer, owned by the
+        // stroke from here on.
+        unsafe { stroke.setMask(Some(&mask)) };
+        super::color::with_appearance_of(self, || {
+            stroke.setStrokeColor(Some(&border.CGColor()));
+        });
+        set_layer_color(self, self, LayerColor::Border, None);
     }
 
     fn set_clickable(&self, enabled: bool) {
@@ -973,6 +1038,7 @@ impl SurfaceView {
                 host.setShadowPath(None);
             }
         }
+        self.update_border_stroke();
     }
 
     pub(super) fn is_clickable(&self) -> bool {
