@@ -145,6 +145,18 @@ pub(super) struct Painter {
     pub theme: ThemeHandle,
     pub pick: Pick,
     pub flags: Rc<dyn Fn() -> Flags>,
+    /// The part's height when the style does not fix it (a control's
+    /// outer surface: its control height), which bounds its corner radius.
+    pub cap: Option<Cap>,
+}
+
+/// A part's height under a theme (see [`Painter::cap`]).
+pub(super) type Cap = Rc<dyn Fn(&Theme) -> f32>;
+
+/// A painter's `cap` for a control's outer surface at `size`: half its
+/// control height bounds the radius.
+pub(super) fn control_cap(size: crate::protocol::ControlSize) -> Option<Cap> {
+    Some(Rc::new(move |t: &Theme| t.metrics.control_height(size)))
 }
 
 impl Painter {
@@ -152,6 +164,12 @@ impl Painter {
     pub fn style(&self) -> StateStyle {
         let flags = (self.flags)();
         self.theme.with(|t| layered(&(self.pick)(t), flags))
+    }
+
+    /// `f` of the part's style now and the theme (tracked).
+    fn with_style<R>(&self, f: impl FnOnce(&StateStyle, &Theme) -> R) -> R {
+        let flags = (self.flags)();
+        self.theme.with(|t| f(&layered(&(self.pick)(t), flags), t))
     }
 
     /// A length of the current style, in points (tracked).
@@ -170,7 +188,10 @@ impl Painter {
         let p = self.clone();
         theme::push_dynamic_color_prop(
             el,
-            move || p.style().background.unwrap_or(CLEAR),
+            move || {
+                p.with_style(|s, t| s.resolved_background(t))
+                    .unwrap_or(CLEAR)
+            },
             Prop::Background,
         );
         let p = self.clone();
@@ -188,12 +209,12 @@ impl Painter {
             None => p.length(|s| s.border_width),
         });
         let p = self.clone();
-        el.push_dynamic(Prop::CornerRadius, move || p.length(|s| s.radius));
+        el.push_dynamic(Prop::CornerRadius, move || p.radius());
         let p = self.clone();
         el.push_dyn_prop(
             Prop::Shadow(None),
             Rc::new(move || {
-                let shadow = p.style().shadow.map(|s| {
+                let shadow = p.with_style(|s, t| s.resolved_shadow(t)).map(|s| {
                     crate::protocol::Shadow::new(
                         p.theme.resolve(s.color),
                         s.offset_x,
@@ -204,6 +225,30 @@ impl Painter {
                 Prop::Shadow(shadow)
             }),
         );
+    }
+
+    /// The corner radius now, in points (tracked), at most half the part's
+    /// shorter fixed side (its style's width and height, else its `cap`).
+    /// A radius past that means "fully rounded", a capsule; it is never
+    /// sent larger, because a backend that clips content to the shape
+    /// (AppKit, with a continuous corner curve) draws nothing at all for
+    /// a radius beyond half the box: a pill design kit's
+    /// `RadiusMedium` of 999 made themed selects vanish.
+    pub fn radius(&self) -> f32 {
+        let flags = (self.flags)();
+        self.theme.with(|t| {
+            let style = layered(&(self.pick)(t), flags);
+            let radius = style.radius.map_or(0.0, |l| l.resolve(t));
+            let (w, h) = style.resolved_size(t);
+            let side = match (w, h.or_else(|| self.cap.as_ref().map(|c| c(t)))) {
+                (Some(w), Some(h)) => Some(w.min(h)),
+                (w, h) => w.or(h),
+            };
+            match side {
+                Some(side) => radius.min(side.max(0.0) / 2.0),
+                None => radius,
+            }
+        })
     }
 
     /// The focus ring's width when it should show instead of the border.

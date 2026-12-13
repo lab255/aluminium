@@ -387,6 +387,11 @@ impl Chrome {
         natural
     }
 
+    /// The insets last reported for the window (full-size windows).
+    pub(crate) fn reported_insets(&self) -> Option<WindowInsets> {
+        self.insets.get()
+    }
+
     /// The widget of toolbar item `item`, and the item.
     pub(crate) fn item(&self, item: ToolbarItemId) -> Option<(NativeToolbarItem, ItemWidget)> {
         self.items

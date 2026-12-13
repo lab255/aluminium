@@ -319,7 +319,7 @@ impl From<Grid> for View {
             .align(props.align)
             .children(cells);
         let view = edit_style(aligning_visible_edges(container.into()), move |s| {
-            s.grid_mut().columns = columns;
+            s.grid_mut().columns = columns.clone();
             s.set_row_gap(row_spacing);
         });
         match props.control_size {

@@ -453,6 +453,17 @@ impl GtkTestDriver {
         }
     }
 
+    /// The insets `window` last reported to its core with
+    /// `WindowInsetsChanged` (a full-size window's header bar band), or
+    /// `None` before it reported any.
+    pub fn reported_window_insets(
+        &self,
+        window: WindowId,
+    ) -> Option<aluminium_core::protocol::WindowInsets> {
+        let state = self.shared.state.borrow();
+        state.windows.get(&window)?.chrome.reported_insets()
+    }
+
     /// The symbolic icon name `icon` is shown with, and every icon the
     /// backend maps (for tests that load each).
     pub fn symbolic_icon_names() -> Vec<(Icon, &'static str)> {

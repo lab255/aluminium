@@ -36,9 +36,11 @@ mod macos {
     mod primitives;
     mod props;
     mod screenshots;
+    mod sidebar;
     mod status_item;
     mod surface;
     mod text;
+    mod themed;
     mod threading;
     mod timer;
     mod web_view;
@@ -71,9 +73,11 @@ mod macos {
         tests.extend_from_slice(popover::TESTS);
         tests.extend_from_slice(primitives::TESTS);
         tests.extend_from_slice(props::TESTS);
+        tests.extend_from_slice(sidebar::TESTS);
         tests.extend_from_slice(status_item::TESTS);
         tests.extend_from_slice(surface::TESTS);
         tests.extend_from_slice(text::TESTS);
+        tests.extend_from_slice(themed::TESTS);
         tests.extend_from_slice(threading::TESTS);
         tests.extend_from_slice(timer::TESTS);
         tests.extend_from_slice(web_view::TESTS);

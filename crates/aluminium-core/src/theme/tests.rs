@@ -1519,7 +1519,7 @@ fn component_styles_read_the_theme_metrics_when_resolved() {
     theme.metrics.radius.medium = 27.0;
     theme.metrics.radius.small = 3.0;
     theme.metrics.spacing.md = 21.0;
-    theme.metrics.border_width = 2.0;
+    theme.metrics.stroke.regular = 2.0;
     theme.metrics.control_height_small = 30.0;
     let m = &theme;
     let c = &theme.components;

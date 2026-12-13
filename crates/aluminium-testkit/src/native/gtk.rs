@@ -69,9 +69,9 @@ impl DriverHooks for GtkTestDriver {
             // (`GtkTestDriver::opened_urls`): interception is on from the
             // start.
             Input::InterceptOpenUrl => Ok(()),
-            other => {
-                super::hooks::forward_phase_d(self, other).unwrap_or_else(|| refuse_unified(other))
-            }
+            other => super::hooks::by_name!(self, other)
+                .or_else(|| super::hooks::forward_phase_d(self, other))
+                .unwrap_or_else(|| refuse_unified(other)),
         }
     }
 }
@@ -240,6 +240,12 @@ impl NativeDriver {
                     AlertResponse::Key(_) => {
                         return Some(Err(aluminium_core::inspect::missing_hook(
                             "respond_to_next_alert_with_key",
+                        )))
+                    }
+                    // The driver answers every alert; it cannot leave one up.
+                    AlertResponse::Hold => {
+                        return Some(Err(aluminium_core::inspect::missing_hook(
+                            "hold_next_alert",
                         )))
                     }
                 });
@@ -411,10 +417,85 @@ impl NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
-    /// The URLs `OpenUrl` asked to open, as the driver recorded them
-    /// (never opened).
+    /// The table the backend's core lays out with (`UiCore::metrics`).
+    fn installed_layout_metrics(
+        &self,
+    ) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
+        let metrics = self.driver.core().metrics();
+        Some((metrics.platform(), metrics.layout_metrics()))
+    }
+
+    /// GTK maps the widget's allocation origin (`compute_point`, which
+    /// counts each viewport's scroll offset and where a paned placed its
+    /// children) into the coordinate space of the top-level frames: that of
+    /// the parent of the outermost widget above it, the space the driver's
+    /// frames are read in. The size is the driver's frame's.
+    fn window_frame(&self, id: WidgetId) -> Option<Result<aluminium_core::Rect, String>> {
+        let widget = self.driver.native_widget(id)?;
+        let size = self.driver.snapshot(id)?.frame;
+        let natives: Vec<gtk4::Widget> = self
+            .driver
+            .widgets()
+            .into_iter()
+            .filter_map(|(w, _)| self.driver.native_widget(w))
+            .collect();
+        let mut outermost = widget.clone();
+        let mut up = widget.parent();
+        while let Some(ancestor) = up {
+            if natives.contains(&ancestor) {
+                outermost = ancestor.clone();
+            }
+            up = ancestor.parent();
+        }
+        let Some(base) = outermost.parent() else {
+            return Some(Err(format!("{id}'s widget is not in a window")));
+        };
+        // A widget's own coordinates start inside its CSS margin, border
+        // and padding; step back out to its allocation's origin, as the
+        // driver's frames do. (`GtkStyleContext` is deprecated, but it is
+        // the only way to read the computed boxes.)
+        #[allow(deprecated)]
+        let (dx, dy) = {
+            let style = widget.style_context();
+            let (m, b, p) = (style.margin(), style.border(), style.padding());
+            (
+                f32::from(m.left() + b.left() + p.left()),
+                f32::from(m.top() + b.top() + p.top()),
+            )
+        };
+        let Some(origin) = widget.compute_point(&base, &gtk4::graphene::Point::new(-dx, -dy))
+        else {
+            return Some(Err(format!("GTK cannot map {id} into its window")));
+        };
+        Some(Ok(aluminium_core::Rect::new(
+            origin.x(),
+            origin.y(),
+            size.width,
+            size.height,
+        )))
+    }
+
+    /// The insets GTK reported to its core (a full-size window's header
+    /// bar band), from the driver's `reported_window_insets` by name.
+    fn window_insets(&self, window: WindowId) -> Option<aluminium_core::WindowInsets> {
+        #[allow(unused_imports)]
+        use super::hooks::DriverHooks as _;
+        self.driver.reported_window_insets(window)
+    }
+
+    /// The messages the page received, from the driver's
+    /// `page_messages(&self, WidgetId) -> Option<Vec<String>>` by name: not
+    /// read back until the backend's bridge logs them.
+    fn web_messages(&self, id: WidgetId) -> Option<Vec<String>> {
+        #[allow(unused_imports)]
+        use super::hooks::DriverHooks as _;
+        self.driver.page_messages(id)
+    }
+
+    /// The URLs `OpenUrl` asked to open, from the driver's `opened_urls`
+    /// by name (a missing hook until it has one).
     fn opened_urls(&self) -> Result<Vec<String>, String> {
-        Ok(self.driver.opened_urls())
+        super::hooks::opened_urls_by_name!(self.driver)
     }
 
     /// What the backend declared to its core, for the shadow.

@@ -599,6 +599,20 @@ impl SurfaceView {
             .is_some_and(|r| r.is_interactive())
     }
 
+    /// Whether this surface is field chrome, a native editor's themed
+    /// frame (how `controls::field` builds it): an explicit `Group` role
+    /// and something painted, a background, a border colour or a surface
+    /// role's look. An editor inside draws no frame of its own
+    /// (`text::set_native_frame`); one in a plain panel, card or popover
+    /// keeps it.
+    pub(super) fn paints_field_chrome(&self) -> bool {
+        let ivars = self.ivars();
+        ivars.explicit_role.get() == Some(AccessibilityRole::Group)
+            && (ivars.background.borrow().is_some()
+                || ivars.border.borrow().is_some()
+                || ivars.role.get().is_some())
+    }
+
     /// Whether this is a presentational surface: an explicit `Group` role,
     /// no accessible name, help or test identifier, and nothing the user
     /// can do with it (not clickable or focusable, no pointer events):

@@ -63,6 +63,7 @@ mod pointer;
 mod range;
 mod services;
 mod shape;
+mod sidebar;
 mod split;
 mod status_item;
 mod surface;

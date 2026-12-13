@@ -1,5 +1,5 @@
 # Visual scenes for examples/todo-rs (docs/TESTING.md, "Visual snapshots").
-# The initial window is the empty list.
+# The initial window is the empty list (WS-11B's `todo-empty`).
 
 scene two-todos
   type placeholder "What needs doing?" "Buy milk"
@@ -7,3 +7,13 @@ scene two-todos
   type placeholder "What needs doing?" "Walk"
   click "Add"
   expect-shown "Walk"
+
+# Three todos, one done (WS-11B's `todo` capture scene).
+scene in-use
+  type placeholder "What needs doing?" "Buy milk"
+  submit placeholder "What needs doing?"
+  type placeholder "What needs doing?" "Walk the dog"
+  submit placeholder "What needs doing?"
+  type placeholder "What needs doing?" "Call the plumber"
+  submit placeholder "What needs doing?"
+  toggle Checkbox#0
