@@ -309,6 +309,7 @@ jobs:
           bun packages/aluminium-bun/test/examples.test.mjs
           node packages/aluminium-node/test/lifecycle.test.mjs
           bun packages/aluminium-bun/test/lifecycle.test.mjs
+          bun packages/aluminium-bun/test/adapter.test.mjs
           for example in examples/*.ts; do
             echo "alu-node run $example --headless"
             node packages/aluminium-node/bin/alu-node.js run "$example" --headless
