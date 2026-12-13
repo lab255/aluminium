@@ -720,3 +720,58 @@ fn without_a_menu_bar_command_shortcuts_still_work() {
         }
     }
 }
+
+/// `confirm_with` builds the alert as the command is invoked, so it names
+/// what it acts on; `None` runs the command without asking.
+#[test]
+fn a_confirmation_built_per_invocation_names_what_it_acts_on() {
+    let ran = signal(Vec::<String>::new());
+    let note = signal(Some("Groceries".to_string()));
+    let app = App::new()
+        .commands(move || {
+            Commands::new().command(
+                CommandGroup::Edit,
+                Command::new("note.delete", "Delete Note")
+                    .role(CommandRole::Destructive)
+                    .confirm_with(move || {
+                        // Untracked inside, but read here as plain state.
+                        let title = note.get()?;
+                        Some(
+                            Alert::new(format!("Delete “{title}”?"))
+                                .action(AlertAction::destructive("Delete"))
+                                .action(AlertAction::cancel()),
+                        )
+                    })
+                    .on_invoke(move || {
+                        let title = note.get_untracked().unwrap_or_default();
+                        ran.update(|r| r.push(title));
+                    }),
+            )
+        })
+        .window(Window::new("Notes", || Column::new().into()));
+    let mut ui = mount(app, Platform::MacOS, Caps::Full);
+    ui.choose_menu_item(&["Edit", "Delete Note"]).unwrap();
+    let (id, alert) = ui.only_alert();
+    assert_eq!(alert.title, "Delete “Groceries”?");
+    let delete = alert
+        .buttons
+        .iter()
+        .position(|b| b.title == "Delete")
+        .unwrap();
+    ui.complete_alert(id, Some(delete));
+    assert_eq!(ran.get(), vec!["Groceries".to_string()]);
+
+    // Built again, for the note selected now.
+    note.set(Some("Ideas".into()));
+    ui.choose_menu_item(&["Edit", "Delete Note"]).unwrap();
+    let (id, alert) = ui.only_alert();
+    assert_eq!(alert.title, "Delete “Ideas”?");
+    ui.complete_alert(id, None);
+    assert_eq!(ran.get().len(), 1, "cancelled");
+
+    // No alert: it runs without asking.
+    note.set(None);
+    ui.choose_menu_item(&["Edit", "Delete Note"]).unwrap();
+    assert!(ui.alerts.is_empty(), "nothing asked");
+    assert_eq!(ran.get().len(), 2);
+}
