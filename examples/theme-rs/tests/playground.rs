@@ -20,6 +20,7 @@ mod playground;
 use aluminium::headless::HeadlessUi;
 use aluminium::theme::{Accent, DesignKit, Easing, KitWarning, Platform};
 use aluminium::{Event, Key, Modifiers, Mutation, Rgba, WidgetId, WidgetKind, WindowId};
+use aluminium_testkit::polish::{Preset, PresetMetrics};
 use playground::{contrast_table, Param, CONDITIONS, CUSTOM, PRESETS, SECTIONS};
 
 const WINDOW: WindowId = WindowId(1);
@@ -274,6 +275,13 @@ fn reset_returns_to_the_preset_the_kit_started_from() {
     }
 }
 
+/// The platform the app sees: its core's, which is not the compile
+/// target's (`playground::platform()` called outside a core) on every host.
+/// The headless core reports its own default platform.
+fn app_platform(ui: &HeadlessUi) -> Platform {
+    ui.core().metrics().platform()
+}
+
 /// The contrast-warning scene's kit: Aluminium on the system accent. A
 /// seeded accent never fails, because the kit builder moves it along its
 /// lightness until every pair passes; the system accent is checked as the
@@ -283,10 +291,26 @@ fn weak_accent() -> DesignKit {
     DesignKit::aluminium().accent(Accent::System)
 }
 
+/// The app under each preset's metrics: the default headless core (macOS),
+/// then each platform the polish model stands in for, so a check that mixes
+/// the compile target's platform with the app's fails on every host.
+fn on_every_platform(test: impl Fn(HeadlessUi)) {
+    test(HeadlessUi::new(playground::app()));
+    for preset in Preset::ALL {
+        test(HeadlessUi::with_metrics(
+            playground::app(),
+            PresetMetrics::new(preset),
+        ));
+    }
+}
+
 #[test]
 fn the_status_bar_counts_what_validate_finds() {
-    let platform = playground::platform();
-    let mut ui = HeadlessUi::new(playground::app());
+    on_every_platform(status_bar_counts);
+}
+
+fn status_bar_counts(mut ui: HeadlessUi) {
+    let platform = app_platform(&ui);
     let preset = id(&ui, "kit.preset");
     let check = |ui: &HeadlessUi, kit: &DesignKit, what: &str| {
         let warnings = kit.validate_for(platform);
@@ -416,9 +440,12 @@ fn the_contrast_tab_fails_exactly_the_contrast_issues() {
 
 #[test]
 fn the_contrast_tab_shows_the_failing_cells() {
-    let mut ui = HeadlessUi::new(playground::app());
+    on_every_platform(contrast_tab_fails);
+}
+
+fn contrast_tab_fails(mut ui: HeadlessUi) {
     ui.type_text(id(&ui, "kit.accent"), "system");
-    let platform = playground::platform();
+    let platform = app_platform(&ui);
     let want = weak_accent()
         .build_for(platform)
         .contrast_issues(platform)
@@ -432,7 +459,7 @@ fn the_contrast_tab_shows_the_failing_cells() {
                 .ends_with('✗')
         })
         .count();
-    assert_eq!(failing, want);
+    assert_eq!(failing, want, "{platform:?}");
 }
 
 /// A polish violation in the kit column, by the sample controls it names.

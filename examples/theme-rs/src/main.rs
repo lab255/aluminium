@@ -1469,7 +1469,7 @@ pub fn cell_text(cell: Cell) -> String {
 fn contrast(state: State) -> View {
     let kit = state.kit;
     let os = platform();
-    let table = memo(move || kit.with(|k| contrast_table(&k.build(), os)));
+    let table = memo(move || kit.with(|k| contrast_table(&k.build_for(os), os)));
     let header = |text: &str| {
         Text::new(text)
             .text_style(TextRole::Footnote)
