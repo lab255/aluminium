@@ -117,3 +117,67 @@ fn a_rebuild_that_moves_nothing_lays_out_once() {
     );
     assert_eq!(extra_layouts(), start, "the rebuild laid out again");
 }
+
+/// The heuristic measurer, recording what it measured.
+struct Recording(Rc<std::cell::RefCell<Vec<String>>>);
+
+impl TextMeasurer for Recording {
+    fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
+        self.0.borrow_mut().push(text.to_owned());
+        HeuristicMeasurer.measure(text, style, max_width)
+    }
+}
+
+/// The texts measured when row `rows / 2` of a `rows`-row list in a
+/// scroll view changes its text, and the mutations that change emits.
+fn one_row_change(rows: usize) -> (Vec<String>, Vec<crate::protocol::Mutation>) {
+    use crate::view::{list_keyed, Scroll};
+    let texts = signal((0..rows).map(|i| format!("row {i}")).collect::<Vec<_>>());
+    let app = App::new().window(Window::new("t", move || {
+        Scroll::new(Column::new().child(list_keyed(
+            move || (0..rows).collect::<Vec<_>>(),
+            |i| *i,
+            move |_, i| {
+                let i = *i;
+                Text::dynamic(move || texts.with(|t| t[i].clone())).into()
+            },
+        )))
+        .into()
+    }));
+    let core = UiCore::new(app);
+    let measured = Rc::new(std::cell::RefCell::new(Vec::new()));
+    core.set_measurer(Recording(measured.clone()));
+    core.init();
+    measured.borrow_mut().clear();
+    texts.update(|t| t[rows / 2] = "a changed row".into());
+    let batch = core.flush();
+    let measured = measured.borrow().clone();
+    (measured, batch)
+}
+
+/// Changing one row of a long list in a scroll view measures that row and
+/// nothing else, however long the list is: the other rows' measurements
+/// come from taffy's cache.
+#[test]
+fn changing_one_row_of_a_long_list_measures_only_that_row() {
+    let (long, batch) = one_row_change(500);
+    let mut texts = long.clone();
+    texts.sort();
+    texts.dedup();
+    assert!(
+        texts.iter().all(|t| t == "a changed row" || t.is_empty()),
+        "measured other rows: {texts:?}"
+    );
+    assert_eq!(
+        one_row_change(50).0.len(),
+        long.len(),
+        "cost grows with the list"
+    );
+    // The row keeps its height, so nothing moves: the text is the change.
+    assert!(
+        batch
+            .iter()
+            .all(|m| matches!(m, crate::protocol::Mutation::SetProp { .. })),
+        "{batch:?}"
+    );
+}

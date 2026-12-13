@@ -599,3 +599,30 @@ fn every_kit_text_token_is_readable_on_every_label_background() {
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
+
+/// A link-style button's text is the accent's text variant, so it reads
+/// at 4.5:1 on the window in every kit; the `Accent` fill it used only
+/// reaches 3:1 there (2.8:1 to 3.6:1 in graphite and sorbet).
+#[test]
+fn a_link_button_reads_as_text_in_every_kit() {
+    use super::kit::color_space::contrast_ratio;
+    for row in &KITS {
+        let theme = (row.kit)().build_for(Platform::MacOS);
+        let text = theme
+            .components
+            .button
+            .link
+            .rest
+            .foreground
+            .expect("a colour");
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let rgba = |color: Color| match theme.resolve(color, appearance) {
+                ColorValue::Rgba(c) => c,
+                other => panic!("{other:?}"),
+            };
+            let ratio =
+                contrast_ratio(rgba(text), rgba(Color::Token(ColorToken::WindowBackground)));
+            assert!(ratio >= 4.5, "{} {appearance:?}: {ratio:.2}:1", row.name);
+        }
+    }
+}
