@@ -241,6 +241,48 @@ impl BackendTestDriver for NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
+    /// AppKit converts the widget's bounds (`convertRect:toView:`) into
+    /// the coordinate space of the top-level frames: that of the superview
+    /// of the outermost widget view above it. The conversion counts each
+    /// clip view's scroll offset and where a split view placed its panes.
+    fn window_frame(&self, id: WidgetId) -> Option<Result<aluminium_core::Rect, String>> {
+        let view = self.driver.view(id)?;
+        let widgets: Vec<Retained<NSView>> = self
+            .driver
+            .widget_ids()
+            .into_iter()
+            .filter_map(|w| self.driver.view(w))
+            .collect();
+        let is_widget = |v: &NSView| widgets.iter().any(|w| std::ptr::eq(&**w, v));
+        let mut outermost = view.clone();
+        // SAFETY: `superview` is a weak property; every view here is
+        // retained, and nothing runs that could change the hierarchy.
+        let mut up = unsafe { view.superview() };
+        while let Some(ancestor) = up {
+            if is_widget(&ancestor) {
+                outermost = ancestor.clone();
+            }
+            // SAFETY: as above.
+            up = unsafe { ancestor.superview() };
+        }
+        // SAFETY: as above.
+        let Some(base) = (unsafe { outermost.superview() }) else {
+            return Some(Err(format!("{id}'s view is not in a window")));
+        };
+        let r = view.convertRect_toView(view.bounds(), Some(&base));
+        let y = if base.isFlipped() {
+            r.origin.y
+        } else {
+            base.bounds().size.height - r.origin.y - r.size.height
+        };
+        Some(Ok(aluminium_core::Rect::new(
+            r.origin.x as f32,
+            y as f32,
+            r.size.width as f32,
+            r.size.height as f32,
+        )))
+    }
+
     /// The messages the page received, from the driver's
     /// `page_messages(&self, WidgetId) -> Option<Vec<String>>` by name: not
     /// read back until the backend's bridge logs them.
@@ -373,6 +415,8 @@ impl TestDriverExt for NativeDriver {
             // SAFETY: `superview` is a weak property; every view here is
             // retained, and nothing runs that could change the hierarchy.
             let mut up = unsafe { view.superview() };
+            // The view the walk came up through, below `up`.
+            let mut below: Retained<NSView> = view.clone();
             let parent = loop {
                 let Some(ancestor) = up else {
                     let window = view.window();
@@ -386,16 +430,25 @@ impl TestDriverExt for NativeDriver {
                     let in_windows = view
                         .window()
                         .is_some_and(|w| natives.iter().any(|(_, n)| std::ptr::eq(&*w, &**n)));
-                    let scroll = self
-                        .driver
-                        .snapshot(parent)
-                        .is_some_and(|s| s.kind == WidgetKind::Scroll);
-                    break in_windows.then_some(if scroll {
-                        NativeParent::ScrollContent(parent)
-                    } else {
-                        NativeParent::SurfaceContent(parent)
+                    let kind = self.driver.snapshot(parent).map(|s| s.kind);
+                    break in_windows.then_some(match kind {
+                        Some(WidgetKind::Scroll) => NativeParent::ScrollContent(parent),
+                        // A split view's panes are its subviews, in order:
+                        // the pane is the one the walk came up through.
+                        Some(WidgetKind::SplitView) => {
+                            let panes = ancestor.subviews();
+                            match panes.iter().position(|p| std::ptr::eq(&*p, &*below)) {
+                                Some(pane) => NativeParent::SplitPane {
+                                    split: parent,
+                                    pane: pane as u32,
+                                },
+                                None => NativeParent::SurfaceContent(parent),
+                            }
+                        }
+                        _ => NativeParent::SurfaceContent(parent),
                     });
                 }
+                below = ancestor.clone();
                 // SAFETY: as above.
                 up = unsafe { ancestor.superview() };
             };

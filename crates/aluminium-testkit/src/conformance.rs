@@ -471,6 +471,8 @@ pub fn scenarios() -> Vec<Scenario> {
         scroll_to_visible(),
         accessibility_states(),
         backdrop(),
+        pointer_scrolled(),
+        pointer_split_pane(),
         menu_item_state(),
         context_menu_closed_by_rebuild(),
         themed_accessibility(),
@@ -2213,6 +2215,76 @@ fn backdrop() -> Scenario {
     // scenario's: #45 moves it to the top of its cell).
     .pointer_click(Locator::test_id("card"))
     .expect_shown("card presses 1")
+}
+
+/// A pointer aimed at a button its scroll view scrolled into view lands
+/// in view: where the platform shows it, the scroll offset counted, not
+/// where it would be unscrolled (below the window). The reference keeps no
+/// scroll offset and its presses cannot reach scrolled content, so this
+/// checks the aim, not a press.
+fn pointer_scrolled() -> Scenario {
+    Scenario::new("pointer-scrolled", || {
+        window("Scrolled pointer", || {
+            let handle = FocusHandle::new();
+            let h = handle.clone();
+            Scroll::new(
+                Column::new()
+                    .padding(16.0)
+                    .child(Button::new("Jump").on_click(move || h.scroll_to_visible()))
+                    .child(Spacer::fixed(2000.0))
+                    .child(Button::new("far").focus_handle(&handle)),
+            )
+            .into()
+        })
+    })
+    .expect_pointer_in_view("Jump")
+    .click("Jump")
+    .expect_pointer_in_view("far")
+}
+
+/// A pad in a split view's second pane pressed with the pointer: the
+/// press lands in that pane (past the first pane and the divider), not at
+/// the same offset in the first.
+fn pointer_split_pane() -> Scenario {
+    Scenario::new("pointer-split-pane", || {
+        App::new().window(
+            Window::new("Split pointer", || {
+                let presses = signal(0u32);
+                SplitView::new()
+                    .pane(
+                        Pane::new(Text::new("left pane"))
+                            .size(200.0)
+                            .limits(150.0, 400.0),
+                    )
+                    .pane(
+                        Pane::new(
+                            Column::new()
+                                .child(
+                                    Surface::new()
+                                        .width(120.0)
+                                        .height(40.0)
+                                        .background(Rgba::rgb(220, 220, 220))
+                                        .a11y_label("Right pad")
+                                        .test_id("right")
+                                        .on_pointer_events(PointerMask::PRESS, move |e| {
+                                            if e.phase == PointerPhase::Down {
+                                                presses.update(|n| *n += 1);
+                                            }
+                                        }),
+                                )
+                                .child(Text::dynamic(move || {
+                                    format!("right presses {}", presses.get())
+                                })),
+                        )
+                        .limits(200.0, f32::INFINITY),
+                    )
+                    .into()
+            })
+            .size(600.0, 300.0),
+        )
+    })
+    .pointer_click(Locator::test_id("right"))
+    .expect_shown("right presses 1")
 }
 
 /// `SetMenuItemState`: a menu bar item follows its enabled signal.

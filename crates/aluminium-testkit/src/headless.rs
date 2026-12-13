@@ -633,11 +633,20 @@ impl ScenarioTarget for HeadlessTarget {
         Ok(self.ui.chrome.clipboard.clone())
     }
 
+    /// Where the widget shows in its window: scroll views taken as
+    /// scrolled to the last widget scrolled into view inside them
+    /// (`tree::revealed_frame`; the core keeps no scroll offset).
     fn window_frame(&self, id: WidgetId) -> Result<(WindowId, aluminium_core::Rect), String> {
         if !self.ui.widgets.contains_key(&id) {
             return Err(format!("{id} is not mounted"));
         }
-        Ok((self.ui.window_of(id), self.ui.absolute_frame(id)))
+        let frame = crate::tree::revealed_frame(
+            id,
+            |w| self.ui.widgets.get(&w).map(|w| w.parent),
+            |w| self.ui.absolute_frame(w),
+            &self.ui.chrome.scrolled_into_view,
+        );
+        Ok((self.ui.window_of(id), frame))
     }
 
     fn scrolled_into_view(&self, id: WidgetId) -> Result<bool, String> {

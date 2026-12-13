@@ -2073,7 +2073,13 @@ impl ScenarioTarget for RecordingTarget {
         let window = self
             .window_of(id)
             .ok_or_else(|| format!("{id} is in no window"))?;
-        Ok((window, self.mirror.absolute_frame(id)))
+        let frame = crate::tree::revealed_frame(
+            id,
+            |w| self.mirror.widgets.get(&w).map(|w| w.parent),
+            |w| self.mirror.absolute_frame(w),
+            &self.mirror.scrolled_into_view,
+        );
+        Ok((window, frame))
     }
 
     fn scrolled_into_view(&self, id: WidgetId) -> Result<bool, String> {

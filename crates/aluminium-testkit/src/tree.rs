@@ -420,3 +420,47 @@ pub(crate) fn container_of(parent: NativeParent) -> Option<WidgetId> {
         _ => None,
     }
 }
+
+/// Where widget `id` shows in its window, for a target that lays scroll
+/// content out unscrolled (the core keeps no scroll offset): each scroll
+/// view enclosing it is taken as scrolled the least that shows the last
+/// widget inside it in `revealed` (the `ScrollToVisible`s it was sent, in
+/// order), as a platform scrolls: content past the view's far edge moves
+/// just inside. `parent_of` gives a widget's native parent, `absolute` its
+/// unscrolled frame in window coordinates.
+pub(crate) fn revealed_frame(
+    id: WidgetId,
+    parent_of: impl Fn(WidgetId) -> Option<NativeParent>,
+    absolute: impl Fn(WidgetId) -> aluminium_core::Rect,
+    revealed: &[WidgetId],
+) -> aluminium_core::Rect {
+    let inside = |mut w: WidgetId, scroll: WidgetId| loop {
+        match parent_of(w) {
+            Some(NativeParent::ScrollContent(s)) if s == scroll => break true,
+            Some(up) => match container_of(up) {
+                Some(p) => w = p,
+                None => break false,
+            },
+            None => break false,
+        }
+    };
+    let past = |near: f32, extent: f32, view_near: f32, view_extent: f32| {
+        (near + extent - (view_near + view_extent)).max(0.0)
+    };
+    let mut frame = absolute(id);
+    let mut parent = parent_of(id);
+    while let Some(up) = parent {
+        let Some(container) = container_of(up) else {
+            break;
+        };
+        if let NativeParent::ScrollContent(scroll) = up {
+            if let Some(&shown) = revealed.iter().rev().find(|&&w| inside(w, scroll)) {
+                let (view, target) = (absolute(scroll), absolute(shown));
+                frame.x -= past(target.x, target.width, view.x, view.width);
+                frame.y -= past(target.y, target.height, view.y, view.height);
+            }
+        }
+        parent = parent_of(container);
+    }
+    frame
+}
