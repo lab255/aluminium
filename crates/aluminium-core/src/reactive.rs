@@ -1007,6 +1007,13 @@ pub(crate) fn call_state() -> (u32, bool, bool, Option<Scope>) {
     })
 }
 
+/// How many signals, effects and scopes are alive on this thread, for
+/// tests that check nothing accumulates.
+#[cfg(test)]
+pub(crate) fn live_counts() -> (usize, usize, usize) {
+    with_rt(|rt| (rt.signals.len(), rt.effects.len(), rt.scopes.len()))
+}
+
 /// The scope new signals/effects would currently be owned by.
 pub(crate) fn current_scope() -> Option<Scope> {
     with_rt(|rt| rt.current_scope.map(Scope))

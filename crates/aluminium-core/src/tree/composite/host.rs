@@ -32,12 +32,19 @@ pub(crate) struct HostState {
     /// Size and appearance of each ops-client window, for what its
     /// composites build (as a builder window's are).
     pub client_windows: HashMap<WindowId, (Signal<Size>, Signal<Appearance>)>,
+    /// The scope owning each client window's signals, disposed when it
+    /// closes.
+    window_scopes: HashMap<WindowId, Scope>,
     /// Per-widget state of detached nodes, until they are attached again.
     parked: HashMap<NodeId, Parked>,
     /// The effect resolving a client node's token style, by node.
     style_scopes: HashMap<NodeId, Scope>,
     /// Scopes to dispose once the core is not borrowed.
     dispose: Vec<Scope>,
+    /// Scopes owning signals that live composites may still read (a
+    /// removed theme, a closed window's size): disposed once the
+    /// composites have re-resolved, after `dispose`.
+    retire: Vec<Scope>,
     /// An op theme was added or removed while the core was borrowed.
     epoch_dirty: bool,
     /// The backend has declared its capabilities (or the core started):
@@ -51,6 +58,8 @@ struct Themes {
     app: Option<Signal<Theme>>,
     windows: HashMap<WindowId, Signal<Theme>>,
     nodes: HashMap<NodeId, Signal<Theme>>,
+    /// The scope owning each op theme's signal.
+    scopes: HashMap<ThemeTarget, Scope>,
     /// Bumped when an op theme is added or removed: composites re-resolve
     /// which theme is theirs.
     epoch: Option<Signal<u64>>,
@@ -127,6 +136,7 @@ impl HostState {
         if self.themes.nodes.remove(&node).is_some() {
             self.epoch_dirty = true;
         }
+        self.retire_theme(ThemeTarget::Node(node));
         match self.composites.remove(&node) {
             Some(state) => {
                 self.dispose.push(state.scope);
@@ -152,8 +162,19 @@ impl HostState {
     /// A window closed: drop what the host kept for it.
     pub(crate) fn forget_window(&mut self, window: WindowId) {
         self.client_windows.remove(&window);
+        if let Some(scope) = self.window_scopes.remove(&window) {
+            self.retire.push(scope);
+        }
         if self.themes.windows.remove(&window).is_some() {
             self.epoch_dirty = true;
+        }
+        self.retire_theme(ThemeTarget::Window(window));
+    }
+
+    /// Dispose the scope of `target`'s op theme once nothing reads it.
+    fn retire_theme(&mut self, target: ThemeTarget) {
+        if let Some(scope) = self.themes.scopes.remove(&target) {
+            self.retire.push(scope);
         }
     }
 
@@ -165,6 +186,7 @@ impl HostState {
     /// Everything the host owns, for teardown.
     pub(crate) fn take_scopes(&mut self) -> Vec<Scope> {
         let mut scopes = std::mem::take(&mut self.dispose);
+        scopes.append(&mut self.retire);
         scopes.extend(self.client_scope.take());
         scopes
     }
@@ -174,15 +196,19 @@ impl HostState {
 /// with the core not borrowed (`release_parked` does).
 pub(crate) fn settle(rc: &Rc<RefCell<CoreInner>>) {
     loop {
-        let (scopes, bump) = match rc.try_borrow_mut() {
+        let (scopes, bump, retired) = match rc.try_borrow_mut() {
             Ok(mut inner) => {
                 let host = &mut inner.composite;
                 let bump = std::mem::take(&mut host.epoch_dirty);
-                (std::mem::take(&mut host.dispose), bump)
+                (
+                    std::mem::take(&mut host.dispose),
+                    bump,
+                    std::mem::take(&mut host.retire),
+                )
             }
             Err(_) => return,
         };
-        if scopes.is_empty() && !bump {
+        if scopes.is_empty() && !bump && retired.is_empty() {
             return;
         }
         for scope in scopes {
@@ -190,6 +216,10 @@ pub(crate) fn settle(rc: &Rc<RefCell<CoreInner>>) {
         }
         if bump {
             bump_epoch(rc);
+        }
+        // The composites that read these have re-resolved.
+        for scope in retired {
+            crate::reactive::dispose_scope(scope);
         }
     }
 }
@@ -314,20 +344,22 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
                 options: options.clone(),
                 root,
             })?;
-            let scope = client_scope(rc);
-            let signals = run_in_scope(scope, || {
-                (
-                    signal(Size {
-                        width: options.width,
-                        height: options.height,
-                    }),
-                    signal(Appearance::Light),
-                )
+            let parent = client_scope(rc);
+            let (scope, signals) = run_in_scope(parent, || {
+                create_scope(|| {
+                    (
+                        signal(Size {
+                            width: options.width,
+                            height: options.height,
+                        }),
+                        signal(Appearance::Light),
+                    )
+                })
             });
-            rc.borrow_mut()
-                .composite
-                .client_windows
-                .insert(window, signals);
+            let mut inner = rc.borrow_mut();
+            inner.composite.client_windows.insert(window, signals);
+            inner.composite.window_scopes.insert(window, scope);
+            drop(inner);
             expand_attached(rc);
             bump_placed(rc);
             Ok(())
@@ -715,6 +747,7 @@ fn set_theme(
         (None, None) => false,
         (Some(_), None) => {
             let mut inner = rc.borrow_mut();
+            inner.composite.retire_theme(target);
             let themes = &mut inner.composite.themes;
             match target {
                 ThemeTarget::App => themes.app = None,
@@ -728,9 +761,10 @@ fn set_theme(
             true
         }
         (None, Some(theme)) => {
-            let scope = client_scope(rc);
-            let signal = run_in_scope(scope, || signal(theme));
+            let parent = client_scope(rc);
+            let (scope, signal) = run_in_scope(parent, || create_scope(|| signal(theme)));
             let mut inner = rc.borrow_mut();
+            inner.composite.themes.scopes.insert(target, scope);
             let themes = &mut inner.composite.themes;
             match target {
                 ThemeTarget::App => themes.app = Some(signal),
@@ -753,6 +787,7 @@ fn set_theme(
             }
         }
         batch(|| bump_epoch(rc));
+        settle(rc);
     }
     Ok(())
 }

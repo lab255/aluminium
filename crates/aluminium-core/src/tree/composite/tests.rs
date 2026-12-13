@@ -1193,3 +1193,54 @@ fn new_metrics_re_theme_an_ops_window() {
     ui.flush();
     assert_eq!(label_gap(&ui), 30.0);
 }
+
+// ---------------------------------------------------------------------------
+// Lifetimes
+
+/// Setting and clearing op themes, and opening and closing client
+/// windows, leave no signals, effects or scopes behind.
+#[test]
+fn theme_cycles_and_window_cycles_do_not_accumulate_reactive_state() {
+    use crate::reactive::live_counts;
+    let mut ui = client(&form_ops());
+    let kit_on = |target| Op::SetTheme {
+        target,
+        theme: ThemeSpec::Kit(Box::new(DesignKit::aluminium())),
+    };
+    let kit_off = |target| Op::SetTheme {
+        target,
+        theme: ThemeSpec::Inherit,
+    };
+    let cycle = |ui: &mut HeadlessUi, i: u64| {
+        let window = WindowId(100 + i as u32);
+        let root = 1000 + i;
+        ui.core()
+            .apply_ops(&[
+                kit_on(ThemeTarget::Node(NodeId(2))),
+                kit_on(ThemeTarget::Window(WindowId(1))),
+                create(root, "VStack"),
+                Op::OpenWindow {
+                    window,
+                    options: WindowOptions::new("Extra").size(200.0, 100.0),
+                    root: NodeId(root),
+                },
+                kit_on(ThemeTarget::Window(window)),
+            ])
+            .unwrap();
+        ui.flush();
+        ui.core()
+            .apply_ops(&[
+                kit_off(ThemeTarget::Node(NodeId(2))),
+                kit_off(ThemeTarget::Window(WindowId(1))),
+                Op::CloseWindow { window },
+            ])
+            .unwrap();
+        ui.flush();
+    };
+    cycle(&mut ui, 0);
+    let warm = live_counts();
+    for i in 1..=100 {
+        cycle(&mut ui, i);
+    }
+    assert_eq!(live_counts(), warm, "(signals, effects, scopes)");
+}

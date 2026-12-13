@@ -175,7 +175,7 @@ pub enum LengthSpec {
 }
 
 /// What [`Op::SetTheme`](super::Op::SetTheme) themes.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum ThemeTarget {
