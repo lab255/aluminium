@@ -46,6 +46,9 @@ use super::widget::{NativeWidget, WidgetEntry};
 /// subrole tells it apart (VoiceOver ignores subroles it does not know).
 pub(crate) const LIST_ITEM_SUBROLE: &str = "AXListItem";
 
+/// The subrole of a log view's text area: WebKit's for ARIA `log`.
+pub(crate) const LOG_SUBROLE: &str = "AXApplicationLog";
+
 /// The NSAccessibility role and subrole for a protocol role.
 pub(super) fn ns_role(
     role: AccessibilityRole,
@@ -118,6 +121,9 @@ pub(super) fn element(widget: &NativeWidget) -> &NSView {
         NativeWidget::Surface(view) => view,
         NativeWidget::Placeholder(view) => view,
         NativeWidget::Shape(view) => view,
+        NativeWidget::WebView(web) => &web.view,
+        // A log view is its text view, as a text area is.
+        NativeWidget::LogView(log) => &log.text,
         NativeWidget::SplitView(split) => split,
     }
 }
@@ -141,6 +147,7 @@ fn tooltip_views(widget: &NativeWidget) -> Vec<&NSView> {
             stepper,
             ..
         } => vec![container, field, stepper],
+        NativeWidget::LogView(log) => vec![&log.scroll, &log.text],
         other => vec![element(other)],
     }
 }
@@ -158,6 +165,7 @@ pub(super) fn configure(entry: &WidgetEntry) {
         | NativeWidget::Image(_)
         | NativeWidget::Shape(_)
         | NativeWidget::TextArea { .. }
+        | NativeWidget::LogView(_)
         | NativeWidget::RadioGroup { .. }
         | NativeWidget::NumberInput { .. } => element(&entry.widget).setAccessibilityEnabled(true),
         _ => {}
@@ -170,6 +178,13 @@ pub(super) fn configure(entry: &WidgetEntry) {
             switch.setAccessibilitySubrole(Some(unsafe { NSAccessibilitySwitchSubrole }));
         }
         NativeWidget::TextArea { scroll, .. } => scroll.setAccessibilityElement(false),
+        // A read-only text area with the log subrole, as WebKit exposes
+        // ARIA's `log` (VoiceOver reads it as text, line by line).
+        NativeWidget::LogView(log) => {
+            log.scroll.setAccessibilityElement(false);
+            log.text
+                .setAccessibilitySubrole(Some(&NSString::from_str(LOG_SUBROLE)));
+        }
         NativeWidget::RadioGroup { container, .. } => {
             container.setAccessibilityElement(true);
             container.setAccessibilityRole(Some(unsafe { NSAccessibilityRadioGroupRole }));
