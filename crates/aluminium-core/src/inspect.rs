@@ -337,8 +337,9 @@ pub enum AlertResponse {
     /// Press this key in the alert (Return for the default button, Escape
     /// for the cancel button).
     Key(Key),
-    /// Close the alert without a button (as Escape does when it has no
-    /// cancel button, or as closing its window does).
+    /// Dismiss the alert as a user does, with Escape: it answers with its
+    /// `Cancel`-role button if it has one, and closes without a button
+    /// (`None`) otherwise.
     Dismiss,
 }
 

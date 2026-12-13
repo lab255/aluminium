@@ -1095,7 +1095,13 @@ empty) and at least one button, in order. Each `AlertButton` has a
 `title` and a `role`:
 
 * `ButtonRole::Default` is the button Return chooses, drawn with emphasis.
-* `ButtonRole::Cancel` is the button Escape chooses.
+* `ButtonRole::Cancel` is the button Escape chooses: Escape on an alert
+  with a Cancel-role button completes it with that button's index, on
+  every backend (AppKit's `\e` key equivalent, `TaskDialog`'s or the
+  in-window dialog's cancel, `AdwAlertDialog`'s close response). An alert
+  with no Cancel-role button either ignores Escape or, where the platform
+  lets Escape close it, completes with `None`. Dismissing an alert in a
+  test driver (`AlertResponse::Dismiss`) is pressing Escape.
 * `ButtonRole::Destructive` is drawn as destructive where the platform has
   a style for it.
 
@@ -1117,8 +1123,9 @@ Rules:
   `sheets` presents a `Sheet` as `Modal`.
 * **Completion.** Deliver exactly one `Event::AlertCompleted { id, button }`
   per `ShowAlert`. `button` is `Some(index)` of the chosen button, or `None`
-  when the alert closed without one (a platform that lets the user dismiss
-  it otherwise). The core calls the app's callback once, with the same
+  when the alert closed without one (Escape on an alert with no
+  Cancel-role button, or a platform that lets the user dismiss it
+  otherwise). The core calls the app's callback once, with the same
   value; an index out of range reads as `None`.
 * **Closed window.** When `window` closes (a `CloseWindow` mutation) while
   its alert is pending or on screen, dismiss the alert and report nothing.

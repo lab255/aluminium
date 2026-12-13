@@ -74,6 +74,65 @@ fn an_alerts_completion_reaches_its_callback_exactly_once() {
     assert_eq!(*answers.borrow(), [Some(1)]);
 }
 
+/// WS-1D2 (coordinator ruling): Escape on an alert with a Cancel-role
+/// button returns that button, on every backend and in the reference;
+/// Return returns the Default-role button.
+#[test]
+fn escape_on_an_alert_returns_its_cancel_button_and_return_its_default() {
+    use aluminium_core::inspect::{AlertResponse, BackendTestDriver};
+    let answers: Answers = Rc::default();
+    let a = answers.clone();
+    let mut ui = app(move || {
+        alert_button(&a, || {
+            AlertOptions::new("Save changes?")
+                .button(AlertButton::new("Cancel").role(ButtonRole::Cancel))
+                .button(AlertButton::new("OK").role(ButtonRole::Default))
+        })
+    });
+    ui.click("Ask");
+    let (id, _) = ui.only_alert();
+    assert_eq!(ui.alert_button_for_key(id, Key::Escape), Some(0));
+    assert_eq!(ui.alert_button_for_key(id, Key::Enter), Some(1));
+    assert!(ui.press_alert_key(id, Key::Escape));
+    ui.click("Ask");
+    let (id, _) = ui.only_alert();
+    assert!(ui.press_alert_key(id, Key::Enter));
+    ui.click("Ask");
+    let (id, _) = ui.only_alert();
+    ui.dismiss_alert(id);
+    // Through the driver too: an armed Dismiss is Escape.
+    ui.respond_to_next_alert(AlertResponse::Dismiss).unwrap();
+    ui.click("Ask");
+    assert!(ui.alerts.is_empty());
+    assert_eq!(
+        *answers.borrow(),
+        [Some(0), Some(1), Some(0), Some(0)],
+        "Escape and Dismiss choose Cancel; Return chooses OK"
+    );
+}
+
+/// Without a Cancel-role button, Escape closes the alert with no button
+/// (`None`), and Return without a Default-role button leaves it up.
+#[test]
+fn escape_on_an_alert_without_a_cancel_button_returns_none() {
+    let answers: Answers = Rc::default();
+    let a = answers.clone();
+    let mut ui = app(move || {
+        alert_button(&a, || {
+            AlertOptions::new("Delete?")
+                .button(AlertButton::new("Delete").role(ButtonRole::Destructive))
+                .button(AlertButton::new("Keep"))
+        })
+    });
+    ui.click("Ask");
+    let (id, _) = ui.only_alert();
+    assert!(!ui.press_alert_key(id, Key::Enter), "no default button");
+    assert!(!ui.press_alert_key(id, Key::Tab), "not an alert key");
+    assert_eq!(ui.alerts.len(), 1, "still up");
+    assert!(ui.press_alert_key(id, Key::Escape));
+    assert_eq!(*answers.borrow(), [None]);
+}
+
 #[test]
 fn an_alert_closed_without_a_button_reports_none() {
     let answers: Answers = Rc::default();

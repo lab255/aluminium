@@ -2199,6 +2199,48 @@ impl HeadlessUi {
         self.event(Event::AlertCompleted { id, button });
     }
 
+    /// The button a plain key chooses on alert `id`, as every backend
+    /// answers it: Return its first `Default`-role button, Escape its
+    /// first `Cancel`-role button. `None` for any other key, or when the
+    /// alert has no button with that role.
+    pub fn alert_button_for_key(&self, id: u64, key: Key) -> Option<usize> {
+        let alert = self
+            .alerts
+            .get(&id)
+            .unwrap_or_else(|| panic!("no alert {id} on screen"));
+        let role = match key {
+            Key::Enter => ButtonRole::Default,
+            Key::Escape => ButtonRole::Cancel,
+            _ => return None,
+        };
+        alert.buttons.iter().position(|b| b.role == role)
+    }
+
+    /// Press a plain key in alert `id`, the front alert of its window.
+    /// Return chooses the `Default`-role button and Escape the
+    /// `Cancel`-role button ([`HeadlessUi::alert_button_for_key`]). Escape
+    /// on an alert with no Cancel-role button closes it without one
+    /// (`None`), as the platforms that let Escape close such an alert do.
+    /// Returns whether the key ended the alert; Return with no default
+    /// button, or another key, leaves it up.
+    pub fn press_alert_key(&mut self, id: u64, key: Key) -> bool {
+        match (key, self.alert_button_for_key(id, key)) {
+            (_, Some(button)) => self.complete_alert(id, Some(button)),
+            (Key::Escape, None) => self.complete_alert(id, None),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Dismiss alert `id` as a user does, with Escape: its `Cancel`-role
+    /// button if it has one, otherwise closed without a button. This is
+    /// the contract on every backend ("Alerts" in BACKEND_CONTRACT.md);
+    /// [`HeadlessUi::complete_alert`] with `None` models the other ways an
+    /// alert closes without a button.
+    pub fn dismiss_alert(&mut self, id: u64) {
+        self.press_alert_key(id, Key::Escape);
+    }
+
     /// The alert on screen in `window`: the earliest still pending there.
     pub fn front_alert(&self, window: WindowId) -> Option<u64> {
         self.alerts

@@ -341,7 +341,8 @@ impl HeadlessUi {
         match response {
             AlertResponse::Button(i) => Some(i),
             AlertResponse::Key(Key::Enter) => role(ButtonRole::Default),
-            AlertResponse::Key(Key::Escape) => role(ButtonRole::Cancel),
+            // Dismissing is Escape: the Cancel-role button, if any.
+            AlertResponse::Key(Key::Escape) | AlertResponse::Dismiss => role(ButtonRole::Cancel),
             _ => None,
         }
     }
