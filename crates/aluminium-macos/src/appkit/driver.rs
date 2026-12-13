@@ -66,8 +66,8 @@ thread_local! {
 /// Tests that create a driver must run on the process main thread: use a
 /// `harness = false` test target.
 pub struct MacosTestDriver {
-    shared: Rc<Shared>,
-    mtm: MainThreadMarker,
+    pub(super) shared: Rc<Shared>,
+    pub(super) mtm: MainThreadMarker,
     /// Each composing input's text before its composition began (see
     /// [`MacosTestDriver::compose_text`]).
     compositions: HashMap<WidgetId, String>,
@@ -258,7 +258,7 @@ impl MacosTestDriver {
     /// Run the loop for at most `max`, handling every event that arrives.
     /// Returns whether anything happened: an event was handled or the core
     /// received an event.
-    fn pump_slice(&mut self, max: Duration) -> bool {
+    pub(super) fn pump_slice(&mut self, max: Duration) -> bool {
         let app = NSApplication::sharedApplication(self.mtm);
         let before = self.shared.state.borrow().dispatches;
         let mut handled = false;
@@ -1369,6 +1369,27 @@ fn ns_frame(view: &NSView) -> Rect {
 impl BackendTestDriver for MacosTestDriver {
     /// Run the event loop until a slice of it passes with no event handled
     /// and no event sent to the core, or until `max` has elapsed.
+    fn simulate_reopen(&mut self) -> aluminium_core::inspect::DriverResult {
+        self.simulate_reopen_natively();
+        Ok(())
+    }
+
+    fn simulate_quit_request(&mut self) -> aluminium_core::inspect::DriverResult<bool> {
+        Ok(self.simulate_quit_natively())
+    }
+
+    fn click_status_item(
+        &mut self,
+        id: aluminium_core::protocol::StatusItemId,
+        button: PointerButton,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.click_status_item_natively(id, button)
+    }
+
+    fn clipboard_text(&self) -> aluminium_core::inspect::DriverResult<Option<String>> {
+        Ok(self.pasteboard_text())
+    }
+
     fn pump(&mut self, max: Duration) {
         let deadline = Instant::now() + max;
         loop {
@@ -1684,6 +1705,11 @@ impl BackendTestDriver for MacosTestDriver {
             // `Enabled` on a surface (a themed control) is what assistive
             // technology is told.
             NativeWidget::Surface(view) => snapshot.enabled = view.is_enabled(),
+            // A log's text, as the text storage holds it (what the
+            // conformance reference reports); a web view's page is the
+            // engine's.
+            NativeWidget::LogView(log) => snapshot.text = Some(log.string()),
+            NativeWidget::WebView(_) => {}
         }
         let (baseline, alignment) = super::metrics::readbacks(entry);
         snapshot.first_baseline = baseline;

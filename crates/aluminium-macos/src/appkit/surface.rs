@@ -32,9 +32,10 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityGroupRole, NSApplication, NSAutoresizingMaskOptions,
-    NSBezierPath, NSColor, NSControl, NSEvent, NSScrollView, NSTextField, NSTextInputClient,
-    NSTextView, NSTrackingArea, NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode,
-    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
+    NSBezierPath, NSColor, NSControl, NSEvent, NSFocusRingType, NSScrollView, NSTextField,
+    NSTextInputClient, NSTextView, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSWindow,
 };
 use objc2_foundation::{
     ns_string, NSArray, NSNumber, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString,
@@ -126,6 +127,12 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         }
         Prop::SurfaceRole(role) => {
             view.ivars().role.set(role);
+            let ring = view.role_look().is_none_or(|look| look.focus_ring);
+            view.setFocusRingType(if ring {
+                NSFocusRingType::Default
+            } else {
+                NSFocusRingType::None
+            });
             view.update_visual();
             view.update_shape();
             view.refresh_colors();
@@ -728,6 +735,15 @@ impl SurfaceView {
         self.ivars().role.get().map(super::surface_role::role_look)
     }
 
+    /// The `Shadow` prop, or the role's shadow when the app set none.
+    fn effective_shadow(&self) -> Option<(Retained<NSColor>, Shadow)> {
+        self.ivars()
+            .shadow
+            .borrow()
+            .clone()
+            .or_else(|| self.role_look()?.shadow)
+    }
+
     /// The `SurfaceRole` prop, for the test driver.
     pub(super) fn surface_role(&self) -> Option<aluminium_core::SurfaceRole> {
         self.ivars().role.get()
@@ -798,7 +814,7 @@ impl SurfaceView {
         // With a material, the background tints the effect; with a shadow,
         // this view's layer cannot clip, so the content's layer, which
         // does, carries the background.
-        let tinted = self.effective_material().is_some() || self.ivars().shadow.borrow().is_some();
+        let tinted = self.effective_material().is_some() || self.effective_shadow().is_some();
         let (own, tint) = if tinted {
             (None, background.as_deref())
         } else {
@@ -828,12 +844,7 @@ impl SurfaceView {
                 self.ivars().role_border_width.set(outlined);
             }
         }
-        let shadow = self
-            .ivars()
-            .shadow
-            .borrow()
-            .as_ref()
-            .map(|(c, _)| c.clone());
+        let shadow = self.effective_shadow().map(|(c, _)| c);
         set_layer_color(self, self, LayerColor::Shadow, shadow.as_deref());
         self.update_border_stroke();
     }
@@ -951,7 +962,7 @@ impl SurfaceView {
         let Some(host) = self.layer() else {
             return;
         };
-        let shadow = self.ivars().shadow.borrow().as_ref().map(|(_, s)| *s);
+        let shadow = self.effective_shadow().map(|(_, s)| s);
         let radii = self.effective_radii();
         let bounds = self.bounds();
         // Whether the layer's minimum y is the view's top edge, by AppKit's
