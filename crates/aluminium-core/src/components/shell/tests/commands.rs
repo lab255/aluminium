@@ -532,43 +532,45 @@ fn a_command_disabled_while_its_confirmation_is_open_does_not_run() {
 fn a_composed_toolbar_keeps_command_state_and_placement() {
     use crate::protocol::ButtonStyle;
     let shown = signal(false);
-    let app = App::new()
-        .commands(move || {
-            Commands::new()
-                .command(
-                    CommandGroup::View,
-                    Command::new("view.inspector", "Inspector")
-                        .checked(shown)
-                        .on_invoke(move || shown.update(|v| *v = !*v)),
-                )
-                .command(
-                    CommandGroup::File,
-                    Command::new("file.back", "Back").on_invoke(|| {}),
-                )
-                .command(
-                    CommandGroup::View,
-                    Command::new("view.mode", "Mode").on_invoke(|| {}),
-                )
-        })
-        .window(
-            Window::new("Doc", || Column::new().into())
-                .toolbar(|| {
-                    Toolbar::new()
-                        .item(ToolbarItem::command("view.inspector"))
-                        .item(ToolbarItem::search("Search"))
-                        .item(
-                            ToolbarItem::command("view.mode")
-                                .placement(ToolbarPlacement::Principal),
-                        )
-                        .item(
-                            ToolbarItem::command("file.back")
-                                .placement(ToolbarPlacement::Navigation),
-                        )
-                        .into()
-                })
-                .size(900.0, 400.0),
-        );
-    let mut ui = mount(app, Platform::MacOS, Caps::NoToolbars);
+    let make = move || {
+        App::new()
+            .commands(move || {
+                Commands::new()
+                    .command(
+                        CommandGroup::View,
+                        Command::new("view.inspector", "Inspector")
+                            .checked(shown)
+                            .on_invoke(move || shown.update(|v| *v = !*v)),
+                    )
+                    .command(
+                        CommandGroup::File,
+                        Command::new("file.back", "Back").on_invoke(|| {}),
+                    )
+                    .command(
+                        CommandGroup::View,
+                        Command::new("view.mode", "Mode").on_invoke(|| {}),
+                    )
+            })
+            .window(
+                Window::new("Doc", || Column::new().into())
+                    .toolbar(|| {
+                        Toolbar::new()
+                            .item(ToolbarItem::command("view.inspector"))
+                            .item(ToolbarItem::search("Search"))
+                            .item(
+                                ToolbarItem::command("view.mode")
+                                    .placement(ToolbarPlacement::Principal),
+                            )
+                            .item(
+                                ToolbarItem::command("file.back")
+                                    .placement(ToolbarPlacement::Navigation),
+                            )
+                            .into()
+                    })
+                    .size(900.0, 400.0),
+            )
+    };
+    let mut ui = mount(make(), Platform::MacOS, Caps::NoToolbars);
     let button = |ui: &crate::headless::HeadlessUi, title: &str| {
         ui.widgets
             .iter()
@@ -602,7 +604,22 @@ fn a_composed_toolbar_keeps_command_state_and_placement() {
         "principal in the centre"
     );
     assert!(x(&ui, "Inspector") < search_x, "search last");
+    // In the middle of the 900-point window: frames are whole points.
     let mode = ui.absolute_frame(button(&ui, "Mode"));
     let centre = mode.x + mode.width / 2.0;
-    assert!((centre - 450.0).abs() < 150.0, "near the centre: {centre}");
+    assert!((centre - 450.0).abs() <= 1.0, "centred: {centre}");
+
+    // On Windows the main commands start the command bar, after the
+    // navigation, and the principal item is still centred.
+    let ui = mount(make(), Platform::Windows, Caps::NoToolbars);
+    let (back, inspector, mode) = (
+        ui.absolute_frame(button(&ui, "Back")),
+        ui.absolute_frame(button(&ui, "Inspector")),
+        ui.absolute_frame(button(&ui, "Mode")),
+    );
+    assert!(back.x < inspector.x, "navigation first");
+    assert!(inspector.x < 450.0, "primary at the start: {}", inspector.x);
+    assert!(inspector.x < mode.x, "before the centre");
+    let centre = mode.x + mode.width / 2.0;
+    assert!((centre - 450.0).abs() <= 1.0, "centred: {centre}");
 }
