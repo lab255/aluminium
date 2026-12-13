@@ -91,6 +91,9 @@ pub(super) enum NativeWidget {
     /// Background, border, material and pointer state live on the view
     /// (see [`SurfaceView`]), which re-resolves its colours per appearance.
     Surface(Retained<SurfaceView>),
+    /// `SplitView`: an `NSSplitView` holding one container per pane
+    /// (`split.rs`).
+    SplitView(Retained<super::split::AluSplitView>),
 }
 
 pub(super) struct WidgetEntry {
@@ -153,6 +156,7 @@ impl WidgetEntry {
             NativeWidget::Surface(view) => view,
             NativeWidget::Placeholder(view) => view,
             NativeWidget::Shape(view) => view,
+            NativeWidget::SplitView(split) => split,
         }
     }
 
@@ -174,9 +178,10 @@ impl WidgetEntry {
             | NativeWidget::RadioGroup { .. }
             | NativeWidget::NumberInput { .. }
             | NativeWidget::Divider(_) => None,
-            NativeWidget::Surface(_) | NativeWidget::Placeholder(_) | NativeWidget::Shape(_) => {
-                None
-            }
+            NativeWidget::Surface(_)
+            | NativeWidget::Placeholder(_)
+            | NativeWidget::Shape(_)
+            | NativeWidget::SplitView(_) => None,
         }
     }
 
@@ -203,7 +208,7 @@ impl WidgetEntry {
             | NativeWidget::Image(_)
             | NativeWidget::ProgressBar(_)
             | NativeWidget::Divider(_) => Vec::new(),
-            NativeWidget::Surface(_) => Vec::new(),
+            NativeWidget::Surface(_) | NativeWidget::SplitView(_) => Vec::new(),
             _ => self
                 .control()
                 .map(|control| control.as_ref())
@@ -251,6 +256,7 @@ impl Shared {
             WidgetKind::Divider => container::create_divider(mtm),
             WidgetKind::Surface => surface::create_surface(mtm, Rc::downgrade(self), id),
             WidgetKind::Shape => super::shape::create_shape(mtm, Rc::downgrade(self)),
+            WidgetKind::SplitView => super::split::create_split(mtm, Rc::downgrade(self), id),
             other => {
                 // An empty view keeps the id valid for the frames, props and
                 // destroy the core will still send for it.
@@ -327,6 +333,29 @@ impl Shared {
                     }
                     None => {
                         violation(format_args!("Create {id} in unknown surface {surface_id}"));
+                        return;
+                    }
+                },
+                NativeParent::SplitPane { split, pane } => match st.widgets.get(&split) {
+                    Some(WidgetEntry {
+                        widget: NativeWidget::SplitView(view),
+                        ..
+                    }) => match view.panes().get(pane as usize) {
+                        Some(container) => ParentView::Flipped(container.clone()),
+                        None => {
+                            violation(format_args!(
+                                "Create {id} in pane {pane} of split view {split}, which has {} panes",
+                                view.panes().len()
+                            ));
+                            return;
+                        }
+                    },
+                    Some(_) => {
+                        violation(format_args!("Create {id} parent {split} not a SplitView"));
+                        return;
+                    }
+                    None => {
+                        violation(format_args!("Create {id} in unknown split view {split}"));
                         return;
                     }
                 },
@@ -610,6 +639,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         | Prop::Selected(_)
         | Prop::Source(_)
         | Prop::Symbol(_)
+        | Prop::Icon(_)
         | Prop::ImageTint(_)
         | Prop::Fit(_)
         | Prop::Background(_)
@@ -645,11 +675,20 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             // No family-specific prop applies to these.
             NativeWidget::Scroll { .. }
             | NativeWidget::Divider(_)
-            | NativeWidget::Placeholder(_) => {}
+            | NativeWidget::Placeholder(_)
+            | NativeWidget::SplitView(_) => {}
         },
         // Sibling order already draws a backdrop below the later siblings
         // over it (AppKit's z-order is sibling order).
         Prop::Backdrop(_) => {}
+        Prop::SplitPanes(panes) => match &entry.widget {
+            NativeWidget::SplitView(split) => split.set_panes(panes),
+            _ => violation(format_args!("SplitPanes on a {:?}", entry.kind)),
+        },
+        Prop::SplitAutosave(name) => match &entry.widget {
+            NativeWidget::SplitView(split) => split.set_autosave(name),
+            _ => violation(format_args!("SplitAutosave on a {:?}", entry.kind)),
+        },
         other => aluminium_core::unhandled!("appkit", "Prop", &other),
     }
 }

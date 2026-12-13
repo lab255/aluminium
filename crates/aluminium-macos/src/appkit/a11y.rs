@@ -32,9 +32,10 @@ use objc2_app_kit::{
     NSAccessibilityIncrementorRole, NSAccessibilityLinkRole, NSAccessibilityListRole,
     NSAccessibilityPopUpButtonRole, NSAccessibilityProgressIndicatorRole,
     NSAccessibilityRadioGroupRole, NSAccessibilityRole, NSAccessibilityScrollAreaRole,
-    NSAccessibilitySecureTextFieldSubrole, NSAccessibilitySliderRole, NSAccessibilitySplitterRole,
-    NSAccessibilityStaticTextRole, NSAccessibilitySubrole, NSAccessibilitySwitchSubrole,
-    NSAccessibilityTextAreaRole, NSAccessibilityTextFieldRole, NSControl, NSView,
+    NSAccessibilitySecureTextFieldSubrole, NSAccessibilitySliderRole,
+    NSAccessibilitySplitGroupRole, NSAccessibilitySplitterRole, NSAccessibilityStaticTextRole,
+    NSAccessibilitySubrole, NSAccessibilitySwitchSubrole, NSAccessibilityTextAreaRole,
+    NSAccessibilityTextFieldRole, NSControl, NSView,
 };
 use objc2_foundation::NSString;
 
@@ -82,6 +83,7 @@ pub(super) fn ns_role(
             AccessibilityRole::ScrollArea => (NSAccessibilityScrollAreaRole, None),
             AccessibilityRole::Separator => (NSAccessibilitySplitterRole, None),
             AccessibilityRole::List => (NSAccessibilityListRole, None),
+            AccessibilityRole::SplitGroup => (NSAccessibilitySplitGroupRole, None),
             AccessibilityRole::ListItem => {
                 return Some((
                     NSAccessibilityGroupRole.retain(),
@@ -116,6 +118,7 @@ pub(super) fn element(widget: &NativeWidget) -> &NSView {
         NativeWidget::Surface(view) => view,
         NativeWidget::Placeholder(view) => view,
         NativeWidget::Shape(view) => view,
+        NativeWidget::SplitView(split) => split,
     }
 }
 
