@@ -16,6 +16,7 @@
 # wave 4.
 pointer: step 2 mismatch #2.text — after the press GTK delivers a Move at the press position with the button held (the pad shows "Move 10,20 Some(Primary) ok" where the reference shows the Down), an extra event the contract does not allow; the later steps (pointer_cancel, which GtkTestDriver lacks) are not reached. GTK's float error in positions (49.999996 for 50) is within the scenario's 0.01 pt tolerance (owner WS-6, wave 4)
 environment: step 0 missing-hook simulate_environment — GtkTestDriver cannot report a simulated environment (WS-1D's simulate_environment; owner WS-6, wave 4)
+crud-rs: step 35 missing-hook respond_to_next_alert_with_key — GtkTestDriver answers an alert with Escape only, not Return; the explicit Delete click and the Escape steps before it run (owner WS-6, wave 4)
 
 # The WS-1 Phase D scenarios (WS-7 Phase D). No backend declares the Phase D
 # capabilities or implements the Phase D BackendTestDriver methods yet.

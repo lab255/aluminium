@@ -1,16 +1,28 @@
 ## x-wins
-window 1 "Tic-Tac-Toe" 340x460
-  Scroll #1 [0,0 340x460]
-    Label #2 "X wins — top row" [89,67 162x24]
-    Button #3 "X" [54,99 72x72] disabled
-    Button #4 "X" [134,99 72x72] disabled
-    Button #5 "X" [214,99 72x72] disabled
-    Button #6 "O" [54,179 72x72] disabled
-    Button #7 "O" [134,179 72x72] disabled
-    Button #8 "" [214,179 72x72] disabled
-    Button #9 "" [54,259 72x72] disabled
-    Button #10 "" [134,259 72x72] disabled
-    Button #11 "" [214,259 72x72] disabled
-    Button #12 "New round" [124,339 92x27]
-    Label #13 "X 1 · O 0 · draws 0" [96,374 148x19]
+window 1 "Tic-Tac-Toe" 380x480
+  Scroll #1 [0,0 380x480]
+    Surface #31 [20,20 340x54]
+      Label #32 "X wins" [12,8 208x19]
+      Label #33 "Three in the top row." [12,29 208x17]
+      Button #34 "Play Again" [228,14 100x27]
+    Surface #23 [62,94 80x80]
+      Label #24 "X" [30,22 20x37]
+    Surface #27 [150,94 80x80]
+      Label #28 "X" [30,22 20x37]
+    Surface #35 [238,94 80x80]
+      Label #36 "X" [30,22 20x37]
+    Surface #25 [62,182 80x80]
+      Label #26 "O" [30,22 20x37]
+    Surface #29 [150,182 80x80]
+      Label #30 "O" [30,22 20x37]
+    Surface #37 [238,182 80x80]
+      Label #38 "" [38,22 4x37]
+    Surface #39 [62,270 80x80]
+      Label #40 "" [38,22 4x37]
+    Surface #41 [150,270 80x80]
+      Label #42 "" [38,22 4x37]
+    Surface #43 [238,270 80x80]
+      Label #44 "" [38,22 4x37]
+    Label #21 "X 1 · O 0 · Draws 0" [20,437 148x19]
+    Button #22 "New Round" [268,433 92x27]
 

@@ -1,4 +1,5 @@
 # Visual scenes for examples/crud-rs (docs/TESTING.md, "Visual snapshots").
 
 scene filtered
-  type placeholder "Surname prefix" "Muster"
+  type placeholder "Filter by surname" "Muster"
+  expect-absent "Emil Hans"

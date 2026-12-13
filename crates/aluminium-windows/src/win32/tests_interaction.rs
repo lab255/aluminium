@@ -771,6 +771,12 @@ fn a_clickable_surface_reports_clicks_hover_and_space() {
         .take_events()
         .contains(&Event::Clicked { id: surface }));
 
+    // Start from outside: the real cursor may rest where the surface
+    // appeared, and Windows then reports a real move over it during the
+    // click, so the surface could already be hovered.
+    driver.perform(surface, NativeAction::Hover(false));
+    driver.pump(SETTLE);
+    driver.take_events();
     driver.perform(surface, NativeAction::Hover(true));
     driver.pump(SETTLE);
     assert!(driver.take_events().contains(&Event::HoverChanged {
@@ -1783,6 +1789,106 @@ fn a_backdrop_stays_below_the_rows_it_lies_behind() {
         children[rows..].iter().all(|id| backdrops.contains(id)),
         "the backdrops are at the bottom of the z-order"
     );
+    // ...and does not paint over the rows above it: it clips its siblings.
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, GWL_STYLE, WS_CLIPSIBLINGS,
+        };
+        let hwnd = driver.hwnd(backdrops[0]).unwrap();
+        // SAFETY: plain query on a live window.
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
+        assert_ne!(
+            style & WS_CLIPSIBLINGS.0 as isize,
+            0,
+            "the backdrop clips its siblings, so it never paints over the rows"
+        );
+    }
+    // The labels on it paint the fill of the visible backdrop below them
+    // (on Windows, their row's card), not the window's: the backdrop is
+    // their sibling, so their parent's background is the wrong answer to
+    // WM_CTLCOLORSTATIC. A hidden backdrop (the section background while
+    // rows are cards) paints nothing, so it is never the answer.
+    {
+        use windows::Win32::Graphics::Gdi::{GetDC, ReleaseDC};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowRect, SendMessageW, ShowWindow, SW_HIDE, SW_SHOWNA, WM_CTLCOLORSTATIC,
+        };
+        let brushes: Vec<isize> = {
+            let st = driver.session().shared.state.borrow();
+            backdrops
+                .iter()
+                .map(|id| st.widgets[&id.0].surface_brush.0 as isize)
+                .collect()
+        };
+        let rect = |hwnd: HWND| {
+            let mut r = RECT::default();
+            // SAFETY: a plain query on a live window.
+            unsafe { GetWindowRect(hwnd, &mut r) }.unwrap();
+            r
+        };
+        let labels: Vec<WidgetId> = driver
+            .widgets()
+            .into_iter()
+            .filter(|id| {
+                driver.snapshot(*id).is_some_and(|s| {
+                    s.kind == WidgetKind::Label && !s.hidden && s.text.as_deref() == Some("Name")
+                })
+            })
+            .collect();
+        assert!(!labels.is_empty(), "the Name label");
+        let ask = |hwnd: HWND| {
+            // SAFETY: the DC is released below; the label and its parent
+            // are live windows of this thread; the brush is compared, not
+            // kept.
+            unsafe {
+                let parent = GetParent(hwnd).expect("a parent");
+                let hdc = GetDC(Some(hwnd));
+                let answer = SendMessageW(
+                    parent,
+                    WM_CTLCOLORSTATIC,
+                    Some(WPARAM(hdc.0 as usize)),
+                    Some(LPARAM(hwnd.0 as isize)),
+                );
+                ReleaseDC(Some(hwnd), hdc);
+                answer.0
+            }
+        };
+        for id in &labels {
+            let hwnd = driver.hwnd(*id).unwrap();
+            let mine = rect(hwnd);
+            // The visible backdrop covering the label.
+            let below = backdrops
+                .iter()
+                .position(|b| {
+                    let shown = driver.snapshot(*b).is_some_and(|s| !s.hidden);
+                    let r = rect(driver.hwnd(*b).unwrap());
+                    shown
+                        && r.left <= mine.left
+                        && r.top <= mine.top
+                        && r.right >= mine.right
+                        && r.bottom >= mine.bottom
+                })
+                .expect("a visible backdrop below the label");
+            assert_ne!(brushes[below], 0, "the backdrop is painted");
+            assert_eq!(
+                ask(hwnd),
+                brushes[below],
+                "{id}: the label paints the visible backdrop's fill, not a hidden one's"
+            );
+            // Hide that backdrop too: no backdrop is shown below the label,
+            // so it paints its parent's background, no backdrop's fill.
+            let card = driver.hwnd(backdrops[below]).unwrap();
+            // SAFETY: a live window of this thread; shown again below.
+            let _ = unsafe { ShowWindow(card, SW_HIDE) };
+            let answer = ask(hwnd);
+            // SAFETY: as above.
+            let _ = unsafe { ShowWindow(card, SW_SHOWNA) };
+            assert!(
+                !brushes.contains(&answer),
+                "{id}: a hidden backdrop's fill is painted behind the label"
+            );
+        }
+    }
     let visible = |driver: &Win32TestDriver, kind: WidgetKind, text: Option<&str>| {
         driver
             .widgets()
