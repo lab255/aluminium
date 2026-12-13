@@ -20,6 +20,10 @@ use super::common::{driver, find_text, make_key, only, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
+        "focus::keys_stay_inside_the_topmost_modal_surface",
+        keys_stay_inside_the_topmost_modal_surface,
+    ),
+    (
         "focus::snapshots_report_one_focus_and_the_exposed_element",
         snapshots_report_one_focus_and_the_exposed_element,
     ),
@@ -745,4 +749,78 @@ fn snapshots_report_one_focus_and_the_exposed_element() {
         .filter(|&id| driver.snapshot(id).is_some_and(|s| s.focused))
         .collect();
     assert_eq!(focused_now, [there], "one focus, in the window it moved to");
+}
+
+/// A document with its own default and cancel buttons, under a modal
+/// overlay (`show_modal_overlay`, `Prop::Modal`) holding a field and its
+/// own default and cancel buttons.
+fn modal_dialog() -> App {
+    use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
+    App::new().window(
+        Window::new("Modal", move || {
+            let log = signal(Vec::<String>::new());
+            let push = move |s: &'static str| move || log.update(|l| l.push(s.into()));
+            show_modal_overlay(OverlayPlacement::Center, move || {
+                Column::new()
+                    .padding(12.0)
+                    .child(
+                        TextInput::new()
+                            .text(|| "dialog field".into())
+                            .on_submit(push("dialog-submit")),
+                    )
+                    .child(
+                        Button::new("Back")
+                            .role(ButtonRole::Cancel)
+                            .on_click(push("dialog-cancel")),
+                    )
+                    .child(
+                        Button::new("OK")
+                            .role(ButtonRole::Default)
+                            .on_click(push("ok")),
+                    )
+                    .into()
+            });
+            Column::new()
+                .child(
+                    TextInput::new()
+                        .text(|| "document field".into())
+                        .on_submit(push("document-submit")),
+                )
+                .child(
+                    Button::new("Cancel")
+                        .role(ButtonRole::Cancel)
+                        .on_click(push("cancel")),
+                )
+                .child(
+                    Button::new("Save")
+                        .role(ButtonRole::Default)
+                        .on_click(push("save")),
+                )
+                .child(Text::dynamic(move || {
+                    format!("Log:{}", log.get().join(" "))
+                }))
+                .into()
+        })
+        .size(400.0, 300.0),
+    )
+}
+
+/// While a modal surface is shown, Return from a field inside it reaches
+/// the dialog's default button, not the document's (which comes first in
+/// document order); Escape its cancel button; and a field behind it,
+/// focused before, gets no key.
+fn keys_stay_inside_the_topmost_modal_surface() {
+    let mut driver = driver(modal_dialog());
+    assert!(driver.core().capabilities().modal_surfaces);
+    let window = make_key(&mut driver, WindowId(1));
+    click_into(&mut driver, &window, "dialog field");
+    press(&mut driver, &window, "\r", 36, PLAIN);
+    assert_eq!(log(&driver), "Log:dialog-submit ok");
+    press(&mut driver, &window, "\u{1b}", 53, PLAIN);
+    assert_eq!(log(&driver), "Log:dialog-submit ok dialog-cancel");
+
+    // A field behind the modal is inert: Return goes to the dialog.
+    click_into(&mut driver, &window, "document field");
+    press(&mut driver, &window, "\r", 36, PLAIN);
+    assert_eq!(log(&driver), "Log:dialog-submit ok dialog-cancel ok");
 }

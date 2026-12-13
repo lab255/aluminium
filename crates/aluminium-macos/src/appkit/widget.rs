@@ -91,14 +91,20 @@ pub(super) enum NativeWidget {
     /// Background, border, material and pointer state live on the view
     /// (see [`SurfaceView`]), which re-resolves its colours per appearance.
     Surface(Retained<SurfaceView>),
+    /// `SplitView`: an `NSSplitView` holding one container per pane
+    /// (`split.rs`).
+    SplitView(Retained<super::split::AluSplitView>),
 }
 
 pub(super) struct WidgetEntry {
     pub(super) kind: WidgetKind,
     pub(super) widget: NativeWidget,
-    /// Current font parameters, so `FontSize` and `Bold` compose.
+    /// Current font parameters, so `FontSize`, `Bold` and `FontWeight`
+    /// compose (the later of `Bold` and `FontWeight` wins).
     pub(super) font_size: f32,
-    pub(super) bold: bool,
+    pub(super) weight: aluminium_core::FontWeight,
+    /// A label's `LineHeight` multiple (`text::apply_line_height`).
+    pub(super) line_height: Option<f32>,
     pub(super) family: aluminium_core::FontFamily,
     /// A programmatic `Text` that arrived while an input method was
     /// composing in this text input, secure input or text area. Writing it
@@ -153,6 +159,7 @@ impl WidgetEntry {
             NativeWidget::Surface(view) => view,
             NativeWidget::Placeholder(view) => view,
             NativeWidget::Shape(view) => view,
+            NativeWidget::SplitView(split) => split,
         }
     }
 
@@ -174,9 +181,10 @@ impl WidgetEntry {
             | NativeWidget::RadioGroup { .. }
             | NativeWidget::NumberInput { .. }
             | NativeWidget::Divider(_) => None,
-            NativeWidget::Surface(_) | NativeWidget::Placeholder(_) | NativeWidget::Shape(_) => {
-                None
-            }
+            NativeWidget::Surface(_)
+            | NativeWidget::Placeholder(_)
+            | NativeWidget::Shape(_)
+            | NativeWidget::SplitView(_) => None,
         }
     }
 
@@ -203,7 +211,7 @@ impl WidgetEntry {
             | NativeWidget::Image(_)
             | NativeWidget::ProgressBar(_)
             | NativeWidget::Divider(_) => Vec::new(),
-            NativeWidget::Surface(_) => Vec::new(),
+            NativeWidget::Surface(_) | NativeWidget::SplitView(_) => Vec::new(),
             _ => self
                 .control()
                 .map(|control| control.as_ref())
@@ -251,6 +259,7 @@ impl Shared {
             WidgetKind::Divider => container::create_divider(mtm),
             WidgetKind::Surface => surface::create_surface(mtm, Rc::downgrade(self), id),
             WidgetKind::Shape => super::shape::create_shape(mtm, Rc::downgrade(self)),
+            WidgetKind::SplitView => super::split::create_split(mtm, Rc::downgrade(self), id),
             other => {
                 // An empty view keeps the id valid for the frames, props and
                 // destroy the core will still send for it.
@@ -263,7 +272,8 @@ impl Shared {
             kind,
             widget,
             font_size: DEFAULT_FONT_SIZE,
-            bold: false,
+            weight: aluminium_core::FontWeight::REGULAR,
+            line_height: None,
             family: aluminium_core::FontFamily::System,
             deferred_text: None,
             has_a11y_help: false,
@@ -327,6 +337,29 @@ impl Shared {
                     }
                     None => {
                         violation(format_args!("Create {id} in unknown surface {surface_id}"));
+                        return;
+                    }
+                },
+                NativeParent::SplitPane { split, pane } => match st.widgets.get(&split) {
+                    Some(WidgetEntry {
+                        widget: NativeWidget::SplitView(view),
+                        ..
+                    }) => match view.panes().get(pane as usize) {
+                        Some(container) => ParentView::Flipped(container.clone()),
+                        None => {
+                            violation(format_args!(
+                                "Create {id} in pane {pane} of split view {split}, which has {} panes",
+                                view.panes().len()
+                            ));
+                            return;
+                        }
+                    },
+                    Some(_) => {
+                        violation(format_args!("Create {id} parent {split} not a SplitView"));
+                        return;
+                    }
+                    None => {
+                        violation(format_args!("Create {id} in unknown split view {split}"));
                         return;
                     }
                 },
@@ -579,8 +612,24 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         }
         Prop::Bold(bold) => {
             if matches!(entry.kind, WidgetKind::Label) {
-                entry.bold = bold;
+                entry.weight = if bold {
+                    aluminium_core::FontWeight::BOLD
+                } else {
+                    aluminium_core::FontWeight::REGULAR
+                };
                 update_font(entry);
+            }
+        }
+        Prop::FontWeight(weight) => {
+            if matches!(entry.kind, WidgetKind::Label) {
+                entry.weight = weight;
+                update_font(entry);
+            }
+        }
+        Prop::LineHeight(multiple) => {
+            if matches!(entry.kind, WidgetKind::Label) {
+                let was = std::mem::replace(&mut entry.line_height, multiple);
+                text::set_line_height(entry, was);
             }
         }
         Prop::FontFamily(family) => {
@@ -610,6 +659,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         | Prop::Selected(_)
         | Prop::Source(_)
         | Prop::Symbol(_)
+        | Prop::Icon(_)
         | Prop::ImageTint(_)
         | Prop::Fit(_)
         | Prop::Background(_)
@@ -617,6 +667,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         | Prop::BorderWidth(_)
         | Prop::CornerRadius(_)
         | Prop::Material(_)
+        | Prop::SurfaceRole(_)
         | Prop::Clickable(_)
         | Prop::Focusable(_)
         | Prop::Hoverable(_)
@@ -645,11 +696,25 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             // No family-specific prop applies to these.
             NativeWidget::Scroll { .. }
             | NativeWidget::Divider(_)
-            | NativeWidget::Placeholder(_) => {}
+            | NativeWidget::Placeholder(_)
+            | NativeWidget::SplitView(_) => {}
         },
         // Sibling order already draws a backdrop below the later siblings
         // over it (AppKit's z-order is sibling order).
         Prop::Backdrop(_) => {}
+        // Keyboard dispatch reads it (`keyboard.rs`).
+        Prop::Modal(modal) => match &entry.widget {
+            NativeWidget::Surface(surface) => surface.set_modal(modal),
+            _ => violation(format_args!("Modal on a {:?}", entry.kind)),
+        },
+        Prop::SplitPanes(panes) => match &entry.widget {
+            NativeWidget::SplitView(split) => split.set_panes(panes),
+            _ => violation(format_args!("SplitPanes on a {:?}", entry.kind)),
+        },
+        Prop::SplitAutosave(name) => match &entry.widget {
+            NativeWidget::SplitView(split) => split.set_autosave(name),
+            _ => violation(format_args!("SplitAutosave on a {:?}", entry.kind)),
+        },
         other => aluminium_core::unhandled!("appkit", "Prop", &other),
     }
 }
@@ -755,7 +820,7 @@ pub(super) fn update_font(entry: &WidgetEntry) {
     if let NativeWidget::TextArea { text, .. } = &entry.widget {
         text.setFont(Some(&system_font(
             entry.font_size,
-            entry.bold,
+            entry.weight,
             entry.family,
         )));
         return;
@@ -764,7 +829,7 @@ pub(super) fn update_font(entry: &WidgetEntry) {
     // group's rows change size with it, so they are re-placed too.
     match &entry.widget {
         NativeWidget::RadioGroup { buttons, .. } => {
-            let font = system_font(entry.font_size, entry.bold, entry.family);
+            let font = system_font(entry.font_size, entry.weight, entry.family);
             for button in buttons {
                 button.setFont(Some(&font));
             }
@@ -779,7 +844,7 @@ pub(super) fn update_font(entry: &WidgetEntry) {
         } => {
             field.setFont(Some(&system_font(
                 entry.font_size,
-                entry.bold,
+                entry.weight,
                 entry.family,
             )));
             // The field's natural bezel height tracks the font; re-center
@@ -793,8 +858,9 @@ pub(super) fn update_font(entry: &WidgetEntry) {
     if let Some(control) = entry.control() {
         control.setFont(Some(&system_font(
             entry.font_size,
-            entry.bold,
+            entry.weight,
             entry.family,
         )));
     }
+    text::apply_line_height(entry);
 }
