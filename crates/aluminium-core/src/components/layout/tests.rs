@@ -1569,3 +1569,112 @@ fn a_nested_row_led_by_a_slider_aligns_by_its_text() {
     });
     assert_baselines_meet(&ui, &[("outer", 13.0), ("inner", 13.0)], PIXEL);
 }
+
+/// WS-9 Phase D acceptance: a two-column grid narrower than its columns'
+/// minimums stacks its cells in row-major order; widening it restores the
+/// two columns, with no `Create` or `Destroy` either way. The decision is
+/// the grid's own width: in the same window, beside a sidebar, it stacks.
+#[test]
+fn a_collapsing_grid_stacks_when_narrow_and_restores_its_columns() {
+    use crate::protocol::{Event, Mutation, Prop, WidgetId};
+    use crate::view::TextInput;
+    use crate::{UiCore, WindowId};
+    use std::collections::HashMap;
+
+    struct Probe {
+        core: UiCore,
+        ids: HashMap<String, WidgetId>,
+        frames: HashMap<WidgetId, Rect>,
+    }
+    impl Probe {
+        fn new(sidebar: f32, width: f32) -> Self {
+            let core = UiCore::new(
+                App::new().window(
+                    Window::new("t", move || {
+                        HStack::new()
+                            .child(Column::new().width(sidebar))
+                            .child(
+                                Column::new().grow().min_width(0.0).child(
+                                    Grid::new()
+                                        .collapse(GridCollapse::Stack)
+                                        .row([
+                                            GridItem::new(Text::new("Display name:")),
+                                            GridItem::new(TextInput::new().width(220.0)),
+                                        ])
+                                        .row([
+                                            GridItem::new(Text::new("Email:")),
+                                            GridItem::new(TextInput::new().width(220.0)),
+                                        ]),
+                                ),
+                            )
+                            .into()
+                    })
+                    .size(width, 300.0),
+                ),
+            );
+            core.set_measurer(crate::protocol::HeuristicMeasurer);
+            let init = core.init();
+            let mut probe = Self {
+                core,
+                ids: HashMap::new(),
+                frames: HashMap::new(),
+            };
+            for m in &init {
+                if let Mutation::Create { id, props, .. } = m {
+                    for p in props {
+                        if let Prop::Text(t) = p {
+                            probe.ids.insert(t.clone(), *id);
+                        }
+                    }
+                }
+            }
+            probe.apply(&init);
+            probe
+        }
+        fn apply(&mut self, batch: &[Mutation]) {
+            assert!(
+                !batch.iter().any(|m| matches!(m, Mutation::Destroy { .. })),
+                "{batch:?}"
+            );
+            for m in batch {
+                if let Mutation::SetFrame { id, frame } = m {
+                    self.frames.insert(*id, *frame);
+                }
+            }
+        }
+        fn resize(&mut self, width: f32) {
+            let batch = self.core.handle_event(Event::WindowResized {
+                window: WindowId(1),
+                width,
+                height: 300.0,
+            });
+            assert!(
+                !batch.iter().any(|m| matches!(m, Mutation::Create { .. })),
+                "{batch:?}"
+            );
+            self.apply(&batch);
+        }
+        fn frame(&self, text: &str) -> Rect {
+            self.frames[&self.ids[text]]
+        }
+        fn stacked(&self) -> bool {
+            let (name, email) = (self.frame("Display name:"), self.frame("Email:"));
+            (name.x - email.x).abs() < 4.0 && email.y > name.y + name.height + 20.0
+        }
+    }
+
+    let mut grid = Probe::new(0.0, 600.0);
+    assert!(!grid.stacked(), "wide: two columns");
+    let wide = (grid.frame("Display name:"), grid.frame("Email:"));
+    // Narrower than the label column plus the 220pt fields.
+    grid.resize(250.0);
+    assert!(
+        grid.stacked(),
+        "narrow: one column, a field between the labels"
+    );
+    grid.resize(600.0);
+    assert_eq!((grid.frame("Display name:"), grid.frame("Email:")), wide);
+    // The grid's width, not the window's: a 400pt sidebar leaves it too
+    // little of the same 600pt window.
+    assert!(Probe::new(400.0, 600.0).stacked());
+}

@@ -73,6 +73,22 @@ impl GridColumn {
     }
 }
 
+/// What a [`Grid`] does when it is narrower than its columns need.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
+pub enum GridCollapse {
+    /// Keep the columns; cells shrink and may overflow.
+    #[default]
+    Never,
+    /// Lay the cells out as one column, in row-major order, while the
+    /// grid's own width is less than its columns' minimum widths plus the
+    /// gaps between them; back to columns when it is wide enough. The
+    /// decision uses the grid's width, not the window's, and no widget is
+    /// created or destroyed either way. A cell spanning rows (a section
+    /// background) spans the stacked rows of those rows.
+    Stack,
+}
+
 /// The props of a [`Grid`].
 #[derive(Clone, PartialEq, Debug)]
 #[non_exhaustive]
@@ -93,6 +109,8 @@ pub struct GridProps {
     /// The control size the grid's controls inherit (see
     /// [`ControlSizeScope`]); `None` leaves them as they are.
     pub control_size: Option<ControlSize>,
+    /// What the grid does when it is too narrow for its columns.
+    pub collapse: GridCollapse,
 }
 
 impl Default for GridProps {
@@ -104,6 +122,7 @@ impl Default for GridProps {
             padding: None,
             align: Align::Baseline,
             control_size: None,
+            collapse: GridCollapse::Never,
         }
     }
 }
@@ -286,6 +305,13 @@ impl Grid {
         self
     }
 
+    /// What the grid does when it is too narrow for its columns: with
+    /// [`GridCollapse::Stack`] its cells become one column.
+    pub fn collapse(mut self, collapse: GridCollapse) -> Self {
+        self.props.collapse = collapse;
+        self
+    }
+
     /// Append a row of cells.
     pub fn row(mut self, cells: impl IntoIterator<Item = impl Into<GridItem>>) -> Self {
         self.rows.push(cells.into_iter().map(Into::into).collect());
@@ -324,6 +350,7 @@ impl From<Grid> for View {
             }
         }
         let columns = props.columns;
+        let collapse = props.collapse;
         let row_spacing = props.row_spacing;
         let mut container = Column::new()
             .gap(props.column_spacing)
@@ -334,6 +361,7 @@ impl From<Grid> for View {
         }
         let view = edit_style(aligning_visible_edges(container.into()), move |s| {
             s.grid_mut().columns = columns;
+            s.grid_mut().collapse = collapse;
             s.set_row_gap(row_spacing);
         });
         match props.control_size {

@@ -16,6 +16,6 @@ pub use content::{
     Severity,
 };
 pub use layout::{
-    ColumnWidth, ControlSizeScope, Grid, GridColumn, GridItem, GridProps, HStack, Inset,
-    InsetProps, Page, PageProps, PageScroll, PageWidth, StackProps, VStack,
+    ColumnWidth, ControlSizeScope, Grid, GridCollapse, GridColumn, GridItem, GridProps, HStack,
+    Inset, InsetProps, Page, PageProps, PageScroll, PageWidth, StackProps, VStack,
 };

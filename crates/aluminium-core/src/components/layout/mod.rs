@@ -30,7 +30,7 @@ mod stack;
 mod tests;
 
 pub use control_size::{use_control_size, ControlSizeScope};
-pub use grid::{ColumnWidth, Grid, GridColumn, GridItem, GridProps};
+pub use grid::{ColumnWidth, Grid, GridCollapse, GridColumn, GridItem, GridProps};
 pub use inset::{Inset, InsetProps};
 pub use page::{Page, PageProps, PageScroll, PageWidth};
 pub use stack::{HStack, StackProps, VStack};
