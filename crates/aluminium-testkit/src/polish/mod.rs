@@ -530,7 +530,10 @@ pub fn form_columns_align(layout: &Layout) -> Vec<Violation> {
     for form in layout.groups_of("form.") {
         let tagged = |name: &str| layout.tagged(name, &form);
         let (labels, controls) = (tagged("form.label"), tagged("form.control"));
+        // Row containers: `form.row`, or `form.card` (a grouped row that is
+        // a card of its own, as Windows settings rows are).
         let mut rows = tagged("form.row");
+        rows.extend(tagged("form.card"));
         if rows.is_empty() {
             // The content components' grouped style: rows sit directly on
             // a painted `form.group` surface (it is there, unpainted, in

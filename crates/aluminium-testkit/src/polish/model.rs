@@ -304,6 +304,19 @@ pub fn mount_with(options: MountOptions, content: impl Fn() -> View + 'static) -
     core.set_capabilities(headless_capabilities());
     let mut model = Model::default();
     model.apply(core.init());
+    // A backend reports a window's effective appearance once it exists,
+    // which is what the core resolves the window's colours with (until
+    // then, light). Without it a dark mount pairs light fills and text
+    // colours with the dark defaults.
+    if options.appearance == Appearance::Dark {
+        let windows: Vec<WindowId> = model.windows.keys().copied().collect();
+        for window in windows {
+            model.apply(core.handle_event(Event::WindowAppearanceChanged {
+                window,
+                appearance: Appearance::Dark,
+            }));
+        }
+    }
     // Tags components set with `.polish_tag` (core-only metadata, never in
     // the mutation stream).
     let ids: Vec<WidgetId> = model.order.clone();
