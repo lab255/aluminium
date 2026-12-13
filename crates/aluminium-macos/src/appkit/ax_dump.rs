@@ -288,6 +288,19 @@ impl Shared {
         if !enabled {
             let _ = write!(out, " disabled");
         }
+        // SAFETY: BOOL accessibility getters with no arguments.
+        let (selected, required): (bool, bool) = unsafe {
+            (
+                msg_send![element, isAccessibilitySelected],
+                msg_send![element, isAccessibilityRequired],
+            )
+        };
+        if selected {
+            let _ = write!(out, " selected");
+        }
+        if required {
+            let _ = write!(out, " required");
+        }
         // A focusable surface (a clickable one is a button), unless the
         // app gave it a control's role (a themed control), which is
         // focusable as that control is. Read from the surface, not from

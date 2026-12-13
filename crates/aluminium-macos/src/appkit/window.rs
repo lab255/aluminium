@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use aluminium_core::protocol::{Event, WindowId};
+use aluminium_core::protocol::{Event, WindowId, WindowInsets, WindowStyle};
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -11,7 +11,7 @@ use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOn
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSBackingStoreType, NSColor, NSColorSpace, NSEvent, NSEventType, NSResponder, NSView, NSWindow,
-    NSWindowStyleMask, NSWindowTitleVisibility,
+    NSWindowStyleMask, NSWindowTitleVisibility, NSWindowToolbarStyle,
 };
 use objc2_foundation::{NSArray, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 
@@ -25,6 +25,18 @@ pub(super) struct WindowEntry {
     pub(super) root: Retained<FlippedView>,
     /// Content size requested by `CreateWindow`, to detect OS adjustments.
     pub(super) requested: (f32, f32),
+    /// The style it was created with.
+    pub(super) style: WindowStyle,
+    /// The insets last reported with `WindowInsetsChanged` (zero until
+    /// one is sent).
+    pub(super) insets: WindowInsets,
+    /// The content size the core last heard of (`CreateWindow`'s or a
+    /// `WindowResized`), so a change AppKit makes while a batch is
+    /// applied (a toolbar added to a window whose content sits below it)
+    /// is reported after the batch.
+    pub(super) content_size: (f32, f32),
+    /// The window's toolbar, from `SetToolbar` (see `toolbar.rs`).
+    pub(super) toolbar: Option<super::toolbar::Toolbar>,
 }
 
 impl Shared {
@@ -105,6 +117,8 @@ impl Shared {
         background: aluminium_core::WindowBackground,
         movable: bool,
         appearance: aluminium_core::WindowAppearance,
+        window_style: WindowStyle,
+        subtitle: &str,
     ) {
         let (mtm, delegate, autosave, cascade_from) = {
             let st = self.state.borrow();
@@ -123,7 +137,8 @@ impl Shared {
             | NSWindowStyleMask::Closable
             | NSWindowStyleMask::Miniaturizable
             | NSWindowStyleMask::Resizable;
-        if transparent {
+        let full_size = window_style == WindowStyle::FullSizeContent;
+        if transparent || full_size {
             style |= NSWindowStyleMask::FullSizeContentView;
         }
         let window = AluWindow::create(mtm, Rc::downgrade(self), content_rect, style);
@@ -138,6 +153,10 @@ impl Shared {
         if transparent {
             window.setTitlebarAppearsTransparent(true);
             window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        }
+        apply_window_style(&window, window_style);
+        if !subtitle.is_empty() {
+            window.setSubtitle(&NSString::from_str(subtitle));
         }
         match background {
             aluminium_core::WindowBackground::Default => {}
@@ -204,10 +223,94 @@ impl Shared {
                 window,
                 root,
                 requested: size,
+                style: window_style,
+                insets: WindowInsets::ZERO,
+                content_size: size,
+                toolbar: None,
             },
         );
         // Shown after the whole batch so the first paint is fully laid out.
         st.pending_show.push(id);
+    }
+
+    /// `SetWindowSubtitle`.
+    pub(super) fn set_window_subtitle(&self, id: WindowId, subtitle: &str) {
+        let window = self.native_window(id);
+        match window {
+            Some(window) => window.setSubtitle(&NSString::from_str(subtitle)),
+            None => violation(format_args!("SetWindowSubtitle for unknown {id:?}")),
+        }
+    }
+
+    /// The `NSWindow` of window `id`.
+    pub(super) fn native_window(&self, id: WindowId) -> Option<Retained<NSWindow>> {
+        self.state
+            .borrow()
+            .windows
+            .get(&id)
+            .map(|entry| entry.window.clone())
+    }
+
+    /// Report each `FullSizeContent` window whose insets differ from the
+    /// ones last reported (zero for a new window), as
+    /// `WindowInsetsChanged`; and each window whose content size AppKit
+    /// changed while a batch was applied, as `WindowResized`. Runs after
+    /// every batch, and when a window resizes, changes full screen or
+    /// moves to a display with another scale.
+    pub(super) fn report_chrome(self: &Rc<Self>) {
+        if self.state.borrow().applying {
+            return;
+        }
+        let windows = self
+            .state
+            .borrow()
+            .windows
+            .iter()
+            .map(|(&id, entry)| (id, entry.window.clone()))
+            .collect::<Vec<_>>();
+        for (id, native) in windows {
+            let content = native.contentRectForFrameRect(native.frame()).size;
+            let size = (content.width as f32, content.height as f32);
+            let resized = {
+                let mut st = self.state.borrow_mut();
+                let Some(entry) = st.windows.get_mut(&id) else {
+                    continue; // closed by an earlier report's reply
+                };
+                let last = entry.content_size;
+                entry.content_size = size;
+                (last.0 - size.0).abs() > 0.25 || (last.1 - size.1).abs() > 0.25
+            };
+            if resized {
+                self.dispatch(Event::WindowResized {
+                    window: id,
+                    width: size.0,
+                    height: size.1,
+                });
+            }
+            let insets = content_insets(&native);
+            let report = {
+                let mut st = self.state.borrow_mut();
+                let Some(entry) = st.windows.get_mut(&id) else {
+                    continue;
+                };
+                if entry.style != WindowStyle::FullSizeContent || entry.insets == insets {
+                    false
+                } else {
+                    entry.insets = insets;
+                    true
+                }
+            };
+            if report {
+                self.dispatch(Event::WindowInsetsChanged { window: id, insets });
+            }
+        }
+    }
+
+    /// Note a `WindowResized` the core is about to hear of.
+    pub(super) fn note_content_size(&self, id: WindowId, size: (f32, f32)) {
+        if let Some(entry) = self.state.borrow_mut().windows.get_mut(&id) {
+            entry.content_size = size;
+        }
     }
 
     pub(super) fn close_window(self: &Rc<Self>, id: WindowId) {
@@ -258,6 +361,40 @@ impl Shared {
         // core stops the timers that die with a window itself (see "Lifecycle
         // and quit policy" in `docs/BACKEND_CONTRACT.md`).
     }
+}
+
+/// Apply a `WindowStyle` to a new window. `Unified` and `FullSizeContent`
+/// share the title bar's row with the toolbar (`NSWindowToolbarStyle
+/// Unified`); `FullSizeContent` also runs the content under a transparent
+/// title bar (the style mask is set at creation). `Plain` keeps a toolbar
+/// in its own row below the title (`Expanded`).
+fn apply_window_style(window: &NSWindow, style: WindowStyle) {
+    match style {
+        WindowStyle::Unified => window.setToolbarStyle(NSWindowToolbarStyle::Unified),
+        WindowStyle::FullSizeContent => {
+            window.setToolbarStyle(NSWindowToolbarStyle::Unified);
+            window.setTitlebarAppearsTransparent(true);
+        }
+        WindowStyle::Plain => window.setToolbarStyle(NSWindowToolbarStyle::Expanded),
+        other => aluminium_core::unhandled!("appkit", "WindowStyle", &other),
+    }
+}
+
+/// The part of `window`'s content view that its title bar and toolbar
+/// cover: the content view's bounds less `contentLayoutRect`, the area
+/// AppKit says content can use unobscured. Zero for a window whose content
+/// starts below its title bar. Whole points: the title bar's height is.
+pub(super) fn content_insets(window: &NSWindow) -> WindowInsets {
+    let Some(content) = window.contentView() else {
+        return WindowInsets::ZERO;
+    };
+    let bounds = content.frame();
+    let layout = window.contentLayoutRect();
+    let top = bounds.size.height - (layout.origin.y + layout.size.height);
+    let leading = layout.origin.x - bounds.origin.x;
+    let trailing = bounds.size.width - (layout.origin.x + layout.size.width);
+    let clean = |v: f64| (v.max(0.0) * 2.0).round() as f32 / 2.0;
+    WindowInsets::new(clean(top), clean(leading), clean(trailing))
 }
 
 /// The user-defaults key a window's frame is saved under.
@@ -367,6 +504,7 @@ define_class!(
             };
             if let Some(shared) = weak.upgrade() {
                 shared.report_scales();
+                shared.report_chrome();
             }
         }
 
@@ -559,4 +697,12 @@ impl AluWindow {
         *seen = Some(event.retain());
         false
     }
+}
+
+/// The size of `window`'s content view, which is what the core lays out in.
+pub(super) fn content_size(window: &NSWindow) -> NSSize {
+    window
+        .contentView()
+        .map(|view| view.frame().size)
+        .unwrap_or_else(|| window.contentRectForFrameRect(window.frame()).size)
 }
