@@ -42,29 +42,6 @@ const ALL: &[Destination] = &Destination::ALL;
 /// Known failures, by owner. None is the gallery's own: each is a check
 /// the app cannot satisfy, or a model limit, and is logged with its owner.
 const KNOWN: &[Known] = &[
-    // WS-9D: the new kits' derived colours. Text on a kit's plain button
-    // and its secondary label are 3.4–4.45:1 against the kit's
-    // backgrounds (Graphite, Sorbet, Paper and Aluminium's derivations).
-    Known {
-        pages: &[D::Kit],
-        assertion: "contrast",
-        contains: "r: 141, g: 131, b: 125",
-    },
-    Known {
-        pages: &[D::Kit],
-        assertion: "contrast",
-        contains: "r: 125, g: 131, b: 137",
-    },
-    Known {
-        pages: &[D::Kit],
-        assertion: "contrast",
-        contains: "r: 123, g: 119, b: 112",
-    },
-    Known {
-        pages: &[D::Kit],
-        assertion: "contrast",
-        contains: "r: 122, g: 124, b: 126",
-    },
     // WS-7: the layout-level contrast check has no native-exception
     // waiver (backlog: "use `Theme::contrast_issues` for the contrast
     // assertion"), so the platforms' own secondary and tertiary labels,
@@ -94,21 +71,64 @@ const KNOWN: &[Known] = &[
         assertion: "hit_targets",
         contains: "Surface",
     },
-    // WS-7 / WS-10: a form keeps the cells of the presenters it is not
-    // using as hidden 0x0 widgets, which the pixel grid still checks.
-    Known {
-        pages: &[D::Controls, D::Forms, D::Navigation],
-        assertion: "pixel_grid",
-        contains: " 0x0]]",
-    },
     // WS-7: `spacing_on_scale` measures only tagged frames, so an untagged
     // label between two rows (a matrix's state header, a form's section
-    // title, a variant name taller than its row's controls) reads as an
-    // off-scale gap between the rows around it.
+    // title, a group's heading, a variant name taller than its row's
+    // controls) reads as an off-scale gap between the rows around it; so
+    // does an empty state centred in a fixed-height frame.
     Known {
-        pages: &[D::Controls, D::Forms, D::Kit],
+        pages: &[
+            D::Controls,
+            D::Forms,
+            D::Lists,
+            D::Navigation,
+            D::Feedback,
+            D::Kit,
+        ],
         assertion: "spacing_on_scale",
         contains: "vertical gap",
+    },
+    // WS-7D: the inset check measures a tagged widget against its nearest
+    // tagged container's edges, not the grid column, stack cell or
+    // centring it sits in: a matrix's second column, a result beside its
+    // button, a centred empty state and a banner's trailing button can
+    // have neither inset on the scale.
+    Known {
+        pages: &[
+            D::Controls,
+            D::Lists,
+            D::Dialogs,
+            D::Navigation,
+            D::Feedback,
+            D::Layout,
+            D::Kit,
+        ],
+        assertion: "spacing_on_scale",
+        contains: "is inset",
+    },
+    // WS-7D: the page's forms (the grouped Profile form, the Columns and
+    // Stacked forms, Validation) are read as one form, so their columns
+    // are compared with each other.
+    Known {
+        pages: &[D::Forms],
+        assertion: "form_columns_align",
+        contains: "form \"\"",
+    },
+    // WS-10A / WS-9D: under the Fluent and GNOME presets a grouped form
+    // row centres its label in the row, 3–4 pt off the control's first
+    // baseline.
+    Known {
+        pages: &[D::Forms],
+        assertion: "baselines_align",
+        contains: "form \"\"",
+    },
+    // WS-1D2: a split view's pane sizes are not rounded to the device
+    // pixel grid, so the Navigation page's nested split (and the labels in
+    // its panes) end between device pixels at 1.25x and 1.5x.
+    Known {
+        pages: &[D::Navigation],
+        assertion: "pixel_grid",
+        contains: "device pixels at",
     },
 ];
 

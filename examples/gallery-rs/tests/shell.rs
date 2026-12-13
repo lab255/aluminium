@@ -187,3 +187,22 @@ fn the_sidebar_fills_its_pane() {
         "the sidebar"
     );
 }
+
+/// The Feedback page's toast buttons show their toasts in the window's
+/// queue, after the page was rebuilt by a sidebar choice.
+#[test]
+fn the_toast_buttons_show_their_toasts() {
+    let mut ui = mount();
+    go(&mut ui, Destination::Feedback);
+    ui.click("Show Undo Toast");
+    assert!(ui.find_by_text("Note deleted").is_some(), "the undo toast");
+    // One toast at a time: the next waits in the queue, so the plain toast
+    // is checked in a window of its own.
+    let mut ui = mount();
+    go(&mut ui, Destination::Feedback);
+    ui.click("Show Toast");
+    assert!(
+        ui.find_by_text("Your note was shared.").is_some(),
+        "the toast"
+    );
+}

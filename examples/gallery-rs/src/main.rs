@@ -1539,6 +1539,10 @@ fn feedback_page(state: FeedbackState) -> Vec<View> {
         .child(ProgressView::new(0.25));
 
     let toast = state.toast;
+    // The window's toast queue, taken while the page is built (a click
+    // handler runs outside the build).
+    let queue = aluminium::components::shell::use_toasts();
+    let undo_queue = queue.clone();
     let toasts = Group::new("Toasts").child(
         HStack::new()
             .spacing(Space::Control)
@@ -1546,7 +1550,7 @@ fn feedback_page(state: FeedbackState) -> Vec<View> {
                 Button::new("Show Toast")
                     .test_id("feedback.toast")
                     .on_click(move || {
-                        use_toasts_show(Toast::new("Your note was shared."));
+                        queue.show(Toast::new("Your note was shared."));
                         toast.set("Showed a toast".to_string());
                     }),
             )
@@ -1554,10 +1558,10 @@ fn feedback_page(state: FeedbackState) -> Vec<View> {
                 Button::new("Show Undo Toast")
                     .test_id("feedback.toast-undo")
                     .on_click(move || {
-                        use_toasts_show(
-                            Toast::new("Note deleted")
-                                .action("Undo", move || toast.set("Restored the note".to_string())),
-                        );
+                        undo_queue
+                            .show(Toast::new("Note deleted").action("Undo", move || {
+                                toast.set("Restored the note".to_string())
+                            }));
                         toast.set("Deleted the note".to_string());
                     }),
             )
@@ -1608,11 +1612,6 @@ fn feedback_page(state: FeedbackState) -> Vec<View> {
         empty,
         status.into(),
     ]
-}
-
-/// Show `toast` in this window's queue.
-fn use_toasts_show(toast: Toast) {
-    aluminium::components::shell::use_toasts().show(toast);
 }
 
 // ---------------------------------------------------------------------------
