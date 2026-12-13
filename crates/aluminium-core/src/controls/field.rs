@@ -154,6 +154,7 @@ pub struct SearchField {
     on_submit: Option<Rc<dyn Fn()>>,
     a11y_label: Option<String>,
     test_id: Option<String>,
+    focus: Option<crate::view::FocusHandle>,
     style: Style,
 }
 
@@ -196,6 +197,7 @@ impl SearchField {
             on_submit: None,
             a11y_label: None,
             test_id: None,
+            focus: None,
             style: Style::default(),
         }
     }
@@ -243,6 +245,12 @@ impl SearchField {
         self.test_id = Some(id.into());
         self
     }
+    /// Bind a focus handle to the editor, so code elsewhere can move
+    /// focus to the field.
+    pub fn focus_handle(mut self, handle: &crate::view::FocusHandle) -> Self {
+        self.focus = Some(handle.clone());
+        self
+    }
     /// Grow along the parent's main axis.
     pub fn grow(mut self) -> Self {
         self.style.flex_grow = 1.0;
@@ -269,6 +277,7 @@ impl From<SearchField> for View {
             on_submit,
             a11y_label,
             test_id,
+            focus,
             style,
         } = f;
         let mut input = TextInput::new().placeholder(placeholder);
@@ -312,6 +321,9 @@ impl From<SearchField> for View {
         }
         if let Some(id) = test_id {
             input = input.test_id(id);
+        }
+        if let Some(handle) = &focus {
+            input = input.focus_handle(handle);
         }
         let mut editor = match View::from(input.control_style(ControlStyle::Native)).node {
             ViewNode::Element(el) => *el,

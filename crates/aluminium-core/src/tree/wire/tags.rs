@@ -3,6 +3,7 @@
 //! variant does not compile until it is listed here, and moving one fails
 //! the test. Generated from the enum declarations; keep them in step.
 
+use super::super::composite::*;
 use super::super::*;
 use super::encode;
 use crate::protocol::*;
@@ -27,6 +28,9 @@ fn index_op(value: &Op) -> u8 {
         Op::StopTimer { .. } => 9,
         Op::SetText { .. } => 10,
         Op::Focus { .. } => 11,
+        Op::SetCompositeProp { .. } => 12,
+        Op::InsertSlotChild { .. } => 13,
+        Op::SetTheme { .. } => 14,
     }
 }
 
@@ -50,6 +54,14 @@ fn index_node_event_kind(value: &NodeEventKind) -> u8 {
         NodeEventKind::HoverChanged(..) => 6,
         NodeEventKind::FocusChanged(..) => 7,
         NodeEventKind::KeyDown { .. } => 8,
+        NodeEventKind::Invoked => 9,
+        NodeEventKind::Selected(..) => 10,
+        NodeEventKind::Activated(..) => 11,
+        NodeEventKind::Dismissed => 12,
+        NodeEventKind::SplitChanged(..) => 13,
+        NodeEventKind::Navigated(..) => 14,
+        NodeEventKind::TitleChanged(..) => 15,
+        NodeEventKind::Message(..) => 16,
     }
 }
 
@@ -77,6 +89,12 @@ fn index_op_error(value: &OpError) -> u8 {
         OpError::DuplicateTimer(..) => 10,
         OpError::WindowNotOwned(..) => 11,
         OpError::Quitting => 12,
+        OpError::UnknownComposite(..) => 13,
+        OpError::NotAComposite(..) => 14,
+        OpError::UnknownProp { .. } => 15,
+        OpError::BadPropValue { .. } => 16,
+        OpError::UnknownSlot { .. } => 17,
+        OpError::NeedsRuntime(..) => 18,
     }
 }
 
@@ -101,6 +119,8 @@ fn index_node_kind(value: &NodeKind) -> u8 {
         NodeKind::Divider => 16,
         NodeKind::Surface => 17,
         NodeKind::SecureInput => 18,
+        NodeKind::Shape => 19,
+        NodeKind::Composite(..) => 20,
     }
 }
 
@@ -694,8 +714,23 @@ fn every_variant_encodes_as_its_declaration_index() {
             seq: 0,
         },
         Op::Focus { id: NodeId(1) },
+        Op::SetCompositeProp {
+            id: NodeId(1),
+            name: String::new(),
+            value: Value::Null,
+        },
+        Op::InsertSlotChild {
+            parent: NodeId(1),
+            slot: String::new(),
+            child: NodeId(1),
+            before: None,
+        },
+        Op::SetTheme {
+            target: ThemeTarget::App,
+            theme: ThemeSpec::Inherit,
+        },
     ];
-    assert_eq!(samples.len(), 12, "one sample per variant of Op");
+    assert_eq!(samples.len(), 15, "one sample per variant of Op");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_op(value) as usize,
@@ -748,8 +783,16 @@ fn every_variant_encodes_as_its_declaration_index() {
             key: Key::Enter,
             modifiers: Modifiers::NONE,
         },
+        NodeEventKind::Invoked,
+        NodeEventKind::Selected(Vec::new()),
+        NodeEventKind::Activated(Vec::new()),
+        NodeEventKind::Dismissed,
+        NodeEventKind::SplitChanged(SplitChange::new(WidgetId(1), Vec::new(), Vec::new())),
+        NodeEventKind::Navigated(String::new()),
+        NodeEventKind::TitleChanged(String::new()),
+        NodeEventKind::Message(String::new()),
     ];
-    assert_eq!(samples.len(), 9, "one sample per variant of NodeEventKind");
+    assert_eq!(samples.len(), 17, "one sample per variant of NodeEventKind");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_node_event_kind(value) as usize,
@@ -808,8 +851,23 @@ fn every_variant_encodes_as_its_declaration_index() {
         OpError::DuplicateTimer(0),
         OpError::WindowNotOwned(WindowId(1)),
         OpError::Quitting,
+        OpError::UnknownComposite(CompositeKind(0)),
+        OpError::NotAComposite(NodeId(1)),
+        OpError::UnknownProp {
+            id: NodeId(1),
+            name: String::new(),
+        },
+        OpError::BadPropValue {
+            id: NodeId(1),
+            name: String::new(),
+        },
+        OpError::UnknownSlot {
+            id: NodeId(1),
+            slot: String::new(),
+        },
+        OpError::NeedsRuntime(NodeId(1)),
     ];
-    assert_eq!(samples.len(), 13, "one sample per variant of OpError");
+    assert_eq!(samples.len(), 19, "one sample per variant of OpError");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_op_error(value) as usize,
@@ -842,8 +900,10 @@ fn every_variant_encodes_as_its_declaration_index() {
         NodeKind::Divider,
         NodeKind::Surface,
         NodeKind::SecureInput,
+        NodeKind::Shape,
+        NodeKind::Composite(CompositeKind(0)),
     ];
-    assert_eq!(samples.len(), 19, "one sample per variant of NodeKind");
+    assert_eq!(samples.len(), 21, "one sample per variant of NodeKind");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_node_kind(value) as usize,
@@ -1965,4 +2025,157 @@ fn every_variant_encodes_as_its_declaration_index() {
             "ActivationPolicy tag of {value:?}"
         );
     }
+}
+
+fn index_value(value: &Value) -> u8 {
+    match value {
+        Value::Null => 0,
+        Value::Bool(..) => 1,
+        Value::Int(..) => 2,
+        Value::Number(..) => 3,
+        Value::Text(..) => 4,
+        Value::Color(..) => 5,
+        Value::Length(..) => 6,
+        Value::List(..) => 7,
+        Value::Record(..) => 8,
+    }
+}
+
+fn index_color_spec(value: &ColorSpec) -> u8 {
+    match value {
+        ColorSpec::Rgba(..) => 0,
+        ColorSpec::Token(..) => 1,
+        ColorSpec::System(..) => 2,
+        ColorSpec::Adaptive { .. } => 3,
+    }
+}
+
+fn index_length_spec(value: &LengthSpec) -> u8 {
+    match value {
+        LengthSpec::Points(..) => 0,
+        LengthSpec::Space(..) => 1,
+        LengthSpec::Metric(..) => 2,
+    }
+}
+
+fn index_theme_target(value: &ThemeTarget) -> u8 {
+    match value {
+        ThemeTarget::App => 0,
+        ThemeTarget::Window(..) => 1,
+        ThemeTarget::Node(..) => 2,
+    }
+}
+
+fn index_theme_spec(value: &ThemeSpec) -> u8 {
+    match value {
+        ThemeSpec::Inherit => 0,
+        ThemeSpec::System => 1,
+        ThemeSpec::Preset(..) => 2,
+        ThemeSpec::Kit(..) => 3,
+    }
+}
+
+fn index_theme_preset(value: &ThemePreset) -> u8 {
+    match value {
+        ThemePreset::Macos => 0,
+        ThemePreset::Fluent => 1,
+        ThemePreset::Adwaita => 2,
+        ThemePreset::Aluminium => 3,
+    }
+}
+
+/// Check `samples` are one per variant, in declaration order, and encode
+/// as their index.
+fn check<T: serde::Serialize + std::fmt::Debug>(
+    name: &str,
+    count: usize,
+    samples: &[T],
+    index: fn(&T) -> u8,
+) {
+    assert_eq!(samples.len(), count, "one sample per variant of {name}");
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index(value) as usize,
+            i,
+            "{name} samples are in declaration order"
+        );
+        assert_eq!(tag(value), index(value), "{name} tag of {value:?}");
+    }
+}
+
+#[test]
+fn every_composite_variant_encodes_as_its_declaration_index() {
+    let rgba = Rgba::rgb(0, 0, 0);
+    check(
+        "Value",
+        9,
+        &[
+            Value::Null,
+            Value::Bool(false),
+            Value::Int(0),
+            Value::Number(0.0),
+            Value::Text(String::new()),
+            Value::Color(ColorSpec::Rgba(rgba)),
+            Value::Length(LengthSpec::Points(0.0)),
+            Value::List(Vec::new()),
+            Value::Record(Vec::new()),
+        ],
+        index_value,
+    );
+    check(
+        "ColorSpec",
+        4,
+        &[
+            ColorSpec::Rgba(rgba),
+            ColorSpec::Token(String::new()),
+            ColorSpec::System(SystemColor::Label),
+            ColorSpec::Adaptive {
+                light: rgba,
+                dark: rgba,
+            },
+        ],
+        index_color_spec,
+    );
+    check(
+        "LengthSpec",
+        3,
+        &[
+            LengthSpec::Points(0.0),
+            LengthSpec::Space(String::new(), 1.0),
+            LengthSpec::Metric(String::new(), 1.0),
+        ],
+        index_length_spec,
+    );
+    check(
+        "ThemeTarget",
+        3,
+        &[
+            ThemeTarget::App,
+            ThemeTarget::Window(WindowId(1)),
+            ThemeTarget::Node(NodeId(1)),
+        ],
+        index_theme_target,
+    );
+    check(
+        "ThemeSpec",
+        4,
+        &[
+            ThemeSpec::Inherit,
+            ThemeSpec::System,
+            ThemeSpec::Preset(ThemePreset::Macos),
+            ThemeSpec::Kit(Box::default()),
+        ],
+        index_theme_spec,
+    );
+    check(
+        "ThemePreset",
+        4,
+        &[
+            ThemePreset::Macos,
+            ThemePreset::Fluent,
+            ThemePreset::Adwaita,
+            ThemePreset::Aluminium,
+        ],
+        index_theme_preset,
+    );
 }
