@@ -55,6 +55,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_label_with_a_line_height_sits_on_the_shared_baseline,
     ),
     (
+        "chrome::a_composite_reports_its_text_bearing_childs_baseline",
+        a_composite_reports_its_text_bearing_childs_baseline,
+    ),
+    (
         "chrome::a_toolbar_click_runs_its_handler_and_a_disabled_item_does_not",
         a_toolbar_click_runs_its_handler_and_a_disabled_item_does_not,
     ),
@@ -583,7 +587,7 @@ fn a_split_coming_and_going_keeps_the_toolbar_and_its_search_text() {
         objc2_app_kit::NSWindowTitleVisibility::Visible
     );
 
-    let mut set = |driver: &mut MacosTestDriver, on: bool| {
+    let set = |driver: &mut MacosTestDriver, on: bool| {
         SPLIT_ON.with(|s| s.borrow().unwrap().set(on));
         let batch = driver.core().flush();
         driver.apply(batch);
@@ -831,6 +835,74 @@ fn alignment_rects_and_baselines_are_appkits() {
         assert!(baseline > rect.y && baseline <= rect.y + rect.height + 4.0);
     }
     assert!(insetted > 0, "AppKit insets some control's alignment rect");
+}
+
+/// A number input's baseline is its field's (not the wrapper's top), a
+/// radio group's its first row's, each where AppKit draws it, read in the
+/// window and compared with the readback in the widget's parent.
+fn a_composite_reports_its_text_bearing_childs_baseline() {
+    use objc2_app_kit::{NSButton, NSTextField};
+    let app = App::new().window(
+        Window::new("Composites", || {
+            Column::new()
+                .padding(20.0)
+                .gap(12.0)
+                .child(Text::new("Above"))
+                .child(NumberInput::new(0.0, 10.0).bind(signal(3.0)))
+                .child(RadioGroup::new(["Small", "Medium", "Large"]).bind(signal(0)))
+                .into()
+        })
+        .size(300.0, 300.0),
+    );
+    let driver = driver(app);
+    // The drawn baseline of `child` (a descendant of `view`), in window
+    // coordinates (y up).
+    let drawn = |child: &NSView| {
+        let rect = in_window(child);
+        rect.origin.y + rect.size.height - child.firstBaselineOffsetFromTop()
+    };
+    for kind in [WidgetKind::NumberInput, WidgetKind::RadioGroup] {
+        let id = only(&driver, kind);
+        let view = driver.view(id).unwrap();
+        let text: Retained<NSView> = match kind {
+            WidgetKind::NumberInput => find_subview::<NSTextField>(&view)
+                .expect("a field")
+                .into_super()
+                .into_super(),
+            _ => find_subview::<NSButton>(&view)
+                .expect("a radio row")
+                .into_super()
+                .into_super(),
+        };
+        let baseline = driver
+            .snapshot(id)
+            .unwrap()
+            .first_baseline
+            .unwrap_or_else(|| panic!("{kind:?} reports no baseline"));
+        // SAFETY: the view is in a window; its superview is valid.
+        let parent = unsafe { view.superview() }.unwrap();
+        let read = parent
+            .convertPoint_toView(NSPoint::new(0.0, f64::from(baseline)), None)
+            .y;
+        let expected = drawn(&text);
+        assert!(
+            (read - expected).abs() < 0.5,
+            "{kind:?}: read back at {read} in the window, drawn at {expected}"
+        );
+    }
+}
+
+/// The first subview of `view` (depth first, `view` excluded) of class `T`.
+fn find_subview<T: objc2::DowncastTarget>(view: &NSView) -> Option<Retained<T>> {
+    for sub in view.subviews().iter() {
+        if let Ok(found) = sub.clone().downcast::<T>() {
+            return Some(found);
+        }
+        if let Some(found) = find_subview::<T>(&sub) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 // ---- pointer ---------------------------------------------------------------------

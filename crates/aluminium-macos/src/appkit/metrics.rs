@@ -394,8 +394,25 @@ pub(crate) fn alignment_rect_of(view: &NSView) -> aluminium_core::Rect {
 pub(super) fn readbacks(
     entry: &super::widget::WidgetEntry,
 ) -> (Option<f32>, Option<aluminium_core::Rect>) {
+    use super::widget::NativeWidget;
     let view = entry.view();
-    let baseline = has_baseline(entry.kind)
-        .then(|| (view.frame().origin.y + view.firstBaselineOffsetFromTop()) as f32);
+    // A composite's baseline is its text-bearing child's: the number
+    // field's (beside its stepper), the first radio row's.
+    let text: Option<&NSView> = match &entry.widget {
+        NativeWidget::NumberInput { field, .. } => Some(field),
+        NativeWidget::RadioGroup { buttons, .. } => buttons.first().map(|b| -> &NSView { b }),
+        _ if has_baseline(entry.kind) => Some(view),
+        _ => None,
+    };
+    let baseline = text.map(|text| {
+        // The child's top in the widget's frame (the container is flipped,
+        // the child need not be), then AppKit's offset from it.
+        let top = if std::ptr::eq(text, view) {
+            0.0
+        } else {
+            text.convertRect_toView(text.bounds(), Some(view)).origin.y
+        };
+        (view.frame().origin.y + top + text.firstBaselineOffsetFromTop()) as f32
+    });
     (baseline, Some(alignment_rect_of(view)))
 }
