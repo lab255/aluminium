@@ -37,7 +37,7 @@
 //! | `select` | `id`, `index` | picks an option | `null` |
 //! | `spin` | `id`, `up` | clicks a number input's arrow | `null` |
 //! | `number` | `id`, `value` | commits a number input's value | `null` |
-//! | `resize` | `window`, `width`, `height` | resizes a window | `null` |
+//! | `resize` | `window`, `width`, `height` (points, `0..=f32::MAX`) | resizes a window | `null` |
 //! | `close` | `window` | asks to close a window | `null` |
 //! | `timers` | `ms` | advances the core's timers | `null` |
 //! | `quit` | | the platform's Quit | whether the core quit |
@@ -113,6 +113,21 @@ fn number(command: &Value, name: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("`{name}` must be a number"))
 }
 
+/// A window dimension in points: finite, not negative, and within `f32`
+/// (a finite `f64` such as `1e40` would become infinity).
+fn dimension(command: &Value, name: &str) -> Result<f32, String> {
+    let value = number(command, name)?;
+    let points = value as f32;
+    if value >= 0.0 && points.is_finite() {
+        Ok(points)
+    } else {
+        Err(format!(
+            "`{name}` must be a size in points, from 0 to {:e}; got {value}",
+            f32::MAX
+        ))
+    }
+}
+
 fn widget(ui: &HeadlessUi, command: &Value) -> Result<WidgetId, String> {
     let id = field(command, "id")?
         .as_u64()
@@ -183,8 +198,8 @@ fn run(ui: &mut HeadlessUi, command: &Value) -> Result<Value, String> {
         }
         "resize" => {
             let window = window(command)?;
-            let width = number(command, "width")? as f32;
-            let height = number(command, "height")? as f32;
+            let width = dimension(command, "width")?;
+            let height = dimension(command, "height")?;
             ui.resize(window, width, height);
         }
         "close" => ui.request_close(window(command)?),
