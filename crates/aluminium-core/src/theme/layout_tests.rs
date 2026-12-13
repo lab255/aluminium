@@ -580,7 +580,10 @@ fn a_surface_with_token_radius_and_border_follows_the_theme_with_set_prop_only()
                         });
                     }))
                     .child(
+                        // Tall enough for the radius: a corner radius is
+                        // capped at half the laid-out box (WS-2C).
                         Surface::new()
+                            .height(40.0)
                             .corner_radius(MetricToken::RadiusGroup)
                             .border_width(MetricToken::StrokeHairline)
                             .child(Text::new("inside")),

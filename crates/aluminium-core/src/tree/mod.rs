@@ -85,7 +85,12 @@ pub(crate) use store::{TextOutcome, Tree};
 /// token lengths and the layout primitives' semantics (alignment rects,
 /// grid tracks and cells).
 ///
-/// Version 6 (WS-9 Phase D; version 5 is WS-2C's):
+/// Version 5 (WS-2 Phase C): the capabilities `surface_key_equivalents`
+/// (`KeyEquivalent` on a clickable `Surface`, for themed buttons) and
+/// `surface_accessibility_state` (a themed control's state reported from
+/// its surface) are new.
+///
+/// Version 6 (WS-9 Phase D):
 /// `Mutation::SetWindowBackground` and
 /// `Capabilities::window_background_updates`; a style's grid carries its
 /// collapse (`GridCollapse::Stack`) and a grid cell whether it lies

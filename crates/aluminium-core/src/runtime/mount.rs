@@ -37,6 +37,7 @@ pub(super) fn mount_view_at(
             // Host container: a virtual column with the Dyn's style.
             let host = insert_node(rc, ElementKind::Column, &dv.style, Vec::new(), parent, at);
             set_host(rc, host, HostRole::Dyn);
+            set_transparent(rc, host, dv.transparent);
             spawn_dyn_effect(rc, host, dv.builder);
         }
         ViewNode::Keyed(kv) => {
@@ -55,6 +56,14 @@ pub(super) fn mount_view_at(
             in_view_scope(sv, |child| mount_view_at(rc, child, parent, at));
         }
         ViewNode::Adopt(adopt) => super::tree::composite::host::adopt(rc, adopt, parent, at),
+    }
+}
+
+/// Make a `Dyn` host lay out as if absent, or stop (`DynView::transparent`).
+pub(super) fn set_transparent(rc: &Rc<RefCell<CoreInner>>, host: NodeId, transparent: bool) {
+    let mut inner = rc.borrow_mut();
+    if let Ok(key) = inner.tree.key(host) {
+        inner.tree.set_layout_transparent(key, transparent);
     }
 }
 
@@ -205,6 +214,15 @@ pub(super) fn surface_props(el: &mut Element) -> bool {
         )
     {
         el.props.retain(|p| !matches!(p, Prop::ButtonRole(_)));
+    }
+    if el.props.iter().any(|p| matches!(p, Prop::KeyEquivalent(_)))
+        && !crate::view::chrome::supports(
+            |c| c.surface_key_equivalents,
+            "surface_key_equivalents",
+            "a keyboard shortcut on a surface",
+        )
+    {
+        el.props.retain(|p| !matches!(p, Prop::KeyEquivalent(_)));
     }
     let h = &el.handlers;
     let (click, key, hover) = (

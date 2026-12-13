@@ -1546,12 +1546,15 @@ impl SemanticPass<'_, '_> {
         if node.hidden {
             return Some(None);
         }
-        if node.children.is_empty() {
-            if self.leaf_baseline(key, 0.0, 0.0).is_none() {
+        // A leaf, or a transparent host around one (one box: its frame is
+        // the host's, its text the leaf's).
+        let leaf = self.through(key);
+        if nodes[leaf].children.is_empty() {
+            if nodes[leaf].hidden || self.leaf_baseline(leaf, 0.0, 0.0).is_none() {
                 return Some(None);
             }
             let size = self.predicted_size(key)?;
-            return Some(self.leaf_baseline(key, size.width, size.height));
+            return Some(self.leaf_baseline(leaf, size.width, size.height));
         }
         if node.kind == ElementKind::Scroll {
             return Some(None);
@@ -1604,8 +1607,15 @@ impl SemanticPass<'_, '_> {
 
     /// A leaf's frame size before a layout: its natural (one-line) size
     /// within its style's fixed and minimum sizes. `None` for a container.
+    ///
+    /// A transparent host around a leaf (a control that rebuilds itself on
+    /// a theme change, WS-2C) is that leaf's box: the store gave the host
+    /// the leaf's outer sizes and left the leaf filling it (`fill_host`), so
+    /// the fixed, minimum and maximum sizes are read from the host and the
+    /// content, padding and border from the leaf.
     fn predicted_size(&self, key: LKey) -> Option<taffy::Size<f32>> {
-        let node = &self.nodes[key];
+        let leaf_key = self.through(key);
+        let node = &self.nodes[leaf_key];
         if !node.children.is_empty() {
             return None;
         }
@@ -1615,11 +1625,12 @@ impl SemanticPass<'_, '_> {
             let size = self.layout(key).size;
             return Some(size);
         }
+        let outer = self.taffy.style(self.nodes[key].taffy).ok()?;
         let style = self.taffy.style(node.taffy).ok()?;
         let fixed = |d: taffy::Dimension| d.into_option();
         let known = taffy::Size {
-            width: fixed(style.size.width),
-            height: fixed(style.size.height),
+            width: fixed(outer.size.width),
+            height: fixed(outer.size.height),
         };
         let ctx = self.taffy.get_node_context(node.taffy);
         // Without a measure context the style sizes it; only the height
@@ -1648,8 +1659,8 @@ impl SemanticPass<'_, '_> {
             + edges(style.padding.top, style.padding.bottom)?
             + edges(style.border.top, style.border.bottom)?;
         Some(taffy::Size {
-            width: clamp(width, style.min_size.width, style.max_size.width),
-            height: clamp(height, style.min_size.height, style.max_size.height),
+            width: clamp(width, outer.min_size.width, outer.max_size.width),
+            height: clamp(height, outer.min_size.height, outer.max_size.height),
         })
     }
 
