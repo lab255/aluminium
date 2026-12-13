@@ -395,7 +395,11 @@ fn apply_grid(style: &mut taffy::Style, s: &Style) {
     };
     if let Some(grid) = &semantics.grid {
         style.display = Display::Grid;
-        style.grid_template_columns = grid.columns.iter().map(|c| c.track()).collect();
+        style.grid_template_columns = grid
+            .columns
+            .iter()
+            .map(|c| c.track(grid.collapse))
+            .collect();
         style.gap.height = length(grid.row_gap);
         // Rows are packed at the top at their content's height; a grid
         // taller than its rows (one that fills a window) does not spread

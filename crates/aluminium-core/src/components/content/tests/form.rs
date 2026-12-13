@@ -1555,3 +1555,163 @@ fn a_disabled_section_disables_its_rows() {
         assert_eq!(opened.get(), 1, "{name}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// A label word wider than its room stacks (batch 4, WS-11C4 temperature)
+
+/// `theme` with its text at 200%, as the 200% text check lays it out.
+fn at_200_percent(mut theme: Theme) -> Theme {
+    use crate::metrics::PlatformMetrics as _;
+    use crate::theme::TextRole;
+    let body = crate::metrics::DefaultMetrics.body_font();
+    let scale = theme.type_scale.clone();
+    for (role, slot) in [
+        (TextRole::LargeTitle, &mut theme.type_scale.large_title),
+        (TextRole::Title1, &mut theme.type_scale.title1),
+        (TextRole::Title2, &mut theme.type_scale.title2),
+        (TextRole::Title3, &mut theme.type_scale.title3),
+        (TextRole::Headline, &mut theme.type_scale.headline),
+        (TextRole::Body, &mut theme.type_scale.body),
+        (TextRole::Callout, &mut theme.type_scale.callout),
+        (TextRole::Footnote, &mut theme.type_scale.footnote),
+        (TextRole::Caption, &mut theme.type_scale.caption),
+    ] {
+        let mut style = scale.resolve(role, &body);
+        style.size *= 2.0;
+        style.line_height *= 2.0;
+        *slot = style;
+    }
+    theme.type_scale.relative_to_platform_body = false;
+    theme
+}
+
+fn temperature_ui(
+    theme: Theme,
+    word: &'static str,
+    context: FormContext,
+    style: Option<FormStyle>,
+    width: f32,
+) -> HeadlessUi {
+    run(theme, width, 600.0, move || {
+        let mut form = Form::new().context(context);
+        if let Some(style) = style {
+            form = form.style(style);
+        }
+        Page::new()
+            .child(
+                form.field(Field::new("Celsius", TextInput::new))
+                    .field(Field::new(word, TextInput::new)),
+            )
+            .into()
+    })
+}
+
+/// Whether `label`'s visible copy sits above `control` (stacked) rather
+/// than beside it.
+fn stacked_above(ui: &HeadlessUi, label: &str, control: crate::protocol::WidgetId) -> bool {
+    let l = frame_of(ui, label);
+    let c = ui.absolute_frame(control);
+    l.y + l.height <= c.y + 0.5
+}
+
+/// A label whose one word is wider than the room beside its control (a
+/// label column capped at 40% of the form, a grouped row's leading half)
+/// stacks above the control: on every preset, in every presenter and
+/// context, at every width, it is never clipped. "Fahrenheit" at 200% text
+/// clipped in a GNOME label column at 380 points (WS-11C4); a long German
+/// compound does at 100%. A label that fits keeps the presenter's layout.
+#[test]
+fn a_label_word_too_wide_for_its_room_stacks_and_is_never_clipped() {
+    let cases: [(&str, fn(Theme) -> Theme, &str); 2] = [
+        ("Fahrenheit", at_200_percent, "200%"),
+        ("Datenschutzeinstellungen", |t| t, "100%"),
+    ];
+    for (name, theme) in IDIOMS {
+        for (word, text, size) in cases {
+            for context in [FormContext::Page, FormContext::Dialog] {
+                for style in [
+                    None,
+                    Some(FormStyle::Grouped),
+                    Some(FormStyle::Columns),
+                    Some(FormStyle::Stacked),
+                ] {
+                    for width in [320.0, 380.0, 440.0, 520.0] {
+                        let theme = text(theme());
+                        let margin = theme.layout.window_margin;
+                        let ui = temperature_ui(theme, word, context, style, width);
+                        let what = format!("{name} {word} {size} {context:?} {style:?} at {width}");
+                        no_clipped_text(&ui).unwrap_or_else(|e| panic!("{what}: {e}"));
+                        let controls = tagged(&ui, tags::FORM_CONTROL);
+                        assert_eq!(controls.len(), 2, "{what}");
+                        let label = frame_of(&ui, word);
+                        let c = ui.absolute_frame(controls[1]);
+                        assert!(
+                            stacked_above(&ui, word, controls[1])
+                                || label.x + label.width <= c.x + 0.5,
+                            "{what}: {label:?} overlaps its control {c:?}"
+                        );
+                        // Beside its control, a label column keeps to its
+                        // share: a wider word stacks instead of squeezing
+                        // the controls.
+                        let share = ((width - 2.0 * margin) * 0.4).floor();
+                        assert!(
+                            style != Some(FormStyle::Columns)
+                                || stacked_above(&ui, word, controls[1])
+                                || label.width <= share + 0.5,
+                            "{what}: a {} pt label column beside its control (share {share})",
+                            label.width
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A label that fits beside its control stays there: stacking is for a
+/// word that does not fit, not for every narrow form.
+#[test]
+fn a_label_that_fits_keeps_its_column() {
+    for (name, theme) in IDIOMS {
+        let ui = temperature_ui(
+            theme(),
+            "Fahrenheit",
+            FormContext::Dialog,
+            Some(FormStyle::Columns),
+            520.0,
+        );
+        let controls = tagged(&ui, tags::FORM_CONTROL);
+        assert!(!stacked_above(&ui, "Fahrenheit", controls[1]), "{name}");
+        form_columns_align(&ui, FormLayout::Columns).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+/// A label of many words wider than the label column's share wraps inside
+/// it: the controls keep the rest of the form, and nothing stacks.
+#[test]
+fn a_long_label_wraps_inside_its_share() {
+    const LABEL: &str = "Show the temperature in the menu bar and on the lock screen";
+    for (name, theme) in IDIOMS {
+        let theme = theme();
+        let margin = theme.layout.window_margin;
+        let width = 640.0;
+        let ui = temperature_ui(
+            theme,
+            LABEL,
+            FormContext::Dialog,
+            Some(FormStyle::Columns),
+            width,
+        );
+        let controls = tagged(&ui, tags::FORM_CONTROL);
+        let label = frame_of(&ui, LABEL);
+        let share = ((width - 2.0 * margin) * 0.4).floor();
+        assert!(!stacked_above(&ui, LABEL, controls[1]), "{name}: stacked");
+        assert!(
+            label.width <= share + 0.5,
+            "{name}: a {} pt label beside its control (share {share})",
+            label.width
+        );
+        no_clipped_text(&ui).unwrap_or_else(|e| panic!("{name}: {e}"));
+        form_columns_align(&ui, FormLayout::Columns).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}

@@ -7,7 +7,7 @@
 //! | Presenter | Used for | Structure |
 //! |---|---|---|
 //! | Grouped rows | `Grouped`, and `Automatic` on every page | Each section's rows on one group surface, separated by inset dividers. A row has the label (and help) at the leading row inset and the control at the trailing one. |
-//! | Label column | `Columns` (`Automatic` in macOS dialogs) | One label column through the whole form, as wide as its widest label up to [`LABEL_COLUMN_SHARE`] of the form (longer labels wrap), labels at the idiom's [`LabelAlignment`] edge; every control starts at one edge, label and control on one first baseline; help and errors under the control. |
+//! | Label column | `Columns` (`Automatic` in macOS dialogs) | One label column through the whole form, as wide as its widest label up to [`LABEL_COLUMN_SHARE`] of the form (longer labels wrap; a label word wider than that stacks the form, `GridCollapse::Stack`, rather than being clipped), labels at the idiom's [`LabelAlignment`] edge; every control starts at one edge, label and control on one first baseline; help and errors under the control. |
 //! | Stacked labels | `Stacked`, and `Columns` in a window too narrow for a label column beside a [`MIN_CONTROL_WIDTH`] control | Each label above its control, [`Space::Related`] apart; help and errors under the control. |
 //!
 //! A form is one [`Grid`]: each row is a grid row of its label cell and
@@ -21,7 +21,7 @@
 
 use super::slot::{self, label_control, tagged, tags, Bound, ControlA11y, Slot};
 use super::style::{self, ContentStyles};
-use crate::components::layout::{ColumnWidth, Grid, GridColumn, GridItem};
+use crate::components::layout::{ColumnWidth, Grid, GridCollapse, GridColumn, GridItem};
 use crate::protocol::TextAlign;
 use crate::reactive::{memo, Memo, Signal};
 use crate::style::{Align, Dim};
@@ -529,9 +529,12 @@ struct Presentation {
     cards: Memo<bool>,
     /// The gap between cards.
     row_gap: Memo<f32>,
-    /// The widest a label in the label column may be, in points: labels
-    /// wrap rather than take the controls' width.
-    label_cap: Memo<f32>,
+    /// The narrowest the control column beside the label column may be,
+    /// in points: what the form's width leaves after the label column at
+    /// its widest ([`LABEL_COLUMN_SHARE`]) and the gap after it. Labels
+    /// wrap rather than take the controls' width, and a form whose grid
+    /// cannot give the widest word of a label beside it stacks.
+    control_floor: Memo<f32>,
     /// Labels in the label column sit against its trailing edge (the
     /// idiom's [`LabelAlignment`]).
     trailing: Memo<bool>,
@@ -558,6 +561,16 @@ fn form_width(width: f32, theme: &Theme) -> f32 {
 /// widest, the gap after it, and the narrowest control.
 fn label_column_fits(width: f32, theme: &Theme) -> bool {
     width * (1.0 - LABEL_COLUMN_SHARE) - theme.space(Space::Control) >= MIN_CONTROL_WIDTH
+}
+
+/// The control column's floor in a form `width` wide (see
+/// [`Presentation::control_floor`]); none without a width.
+fn control_floor(width: f32, theme: &Theme) -> f32 {
+    if !width.is_finite() {
+        return 0.0;
+    }
+    let label_column = (width * LABEL_COLUMN_SHARE).floor();
+    (width - label_column - theme.space(Space::Control)).max(0.0)
 }
 
 /// A view built at mount inside a reactive scope of its own, where the
@@ -609,13 +622,17 @@ impl From<Form> for View {
                 let theme = theme.clone();
                 memo(move || theme.with(row_gap))
             };
+            let floor = {
+                let theme = theme.clone();
+                memo(move || theme.with(|t| control_floor(width.get(), t)))
+            };
             let p = Presentation {
                 grouped,
                 columns: memo(move || presenter.get() == Presenter::Columns),
                 row_height: memo(move || theme.with(form_row_min_height)),
                 cards: memo(move || grouped.get() && row_gap.get() > 0.0),
                 row_gap,
-                label_cap: memo(move || (width.get() * LABEL_COLUMN_SHARE).floor()),
+                control_floor: floor,
                 trailing,
             };
             present_form(&form, p)
@@ -646,7 +663,8 @@ impl From<LabeledContent> for View {
 fn present_form(form: &Form, p: Presentation) -> View {
     let mut grid = Grid::new()
         .columns([GridColumn::new(ColumnWidth::Fit), GridColumn::fill()])
-        .spacing(Length::Points(0.0));
+        .spacing(Length::Points(0.0))
+        .collapse(GridCollapse::Stack);
     for (i, section) in form.sections.iter().enumerate() {
         grid = present_section(grid, section, p, i == 0);
     }
@@ -859,6 +877,7 @@ fn keyed_row(row: &FormRow, p: Presentation, last: Last, enabled: Option<Gate>) 
     let mut grid = Grid::new()
         .columns([GridColumn::new(ColumnWidth::Fit), GridColumn::fill()])
         .spacing(Length::Points(0.0))
+        .collapse(GridCollapse::Stack)
         .row([
             GridItem::new(tagged(
                 group_surface(cards).hidden(move || !cards.get()),
@@ -1253,16 +1272,18 @@ fn edge(left: Length, top: Length, right: Length, bottom: Length) -> Insets {
 }
 
 /// The label column's cell for `label`: shown only in that presenter,
-/// `Space::Control` before the control, at most [`Presentation::label_cap`]
-/// wide (it wraps) and against the edge the idiom puts labels at. Only
-/// text: it is rebuilt when the cap or the alignment changes.
+/// `Space::Control` before the control and against the edge the idiom
+/// puts labels at. The column is at most what the control column's floor
+/// ([`Presentation::control_floor`]) leaves, so a long label wraps; a
+/// word wider than that stacks the form instead of being clipped. Only
+/// text: it is rebuilt when the alignment changes.
 fn label_cell(label: &str, p: Presentation, enabled: Option<Gate>) -> View {
     let zero = Length::Points(0.0);
     if label.is_empty() {
         // Nothing to show: the control column still starts at the column.
         return Column::new().into();
     }
-    let (columns, cap, trailing) = (p.columns, p.label_cap, p.trailing);
+    let (columns, trailing) = (p.columns, p.trailing);
     let label = label.to_string();
     Column::new()
         .margin(edge(zero, zero, Space::Control.into(), zero))
@@ -1275,7 +1296,7 @@ fn label_cell(label: &str, p: Presentation, enabled: Option<Gate>) -> View {
             };
             Column::new()
                 .align(align)
-                .child(Column::new().max_width(cap.get()).child(label_text_aligned(
+                .child(Column::new().child(label_text_aligned(
                     &label,
                     text_align,
                     enabled.as_ref(),
@@ -1411,7 +1432,8 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
         .child(inset_spacer(
             edge(zero, zero, zero, Space::RowInsetVertical.into()),
             grouped,
-        ));
+        ))
+        .child(control_floor_strut(p));
     let field = Row::new()
         .align(Align::Center)
         .child(inset_spacer(
@@ -1462,6 +1484,21 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
         below,
         separator,
     }
+}
+
+/// The control column's floor in the label column presenter
+/// ([`Presentation::control_floor`]), as a strut no taller than nothing:
+/// the form grid keeps its fill column at least this wide, and stacks
+/// (`GridCollapse::Stack`) when a label's widest word does not fit beside
+/// it. Last in the line, so the line's first baseline stays the
+/// control's.
+fn control_floor_strut(p: Presentation) -> Column {
+    let (columns, floor) = (p.columns, p.control_floor);
+    Column::new()
+        .hidden(move || !columns.get())
+        .child(Dyn::new(move || {
+            Column::new().min_width(floor.get()).into()
+        }))
 }
 
 /// A navigable row's line as one button: named by its label, pressed like
