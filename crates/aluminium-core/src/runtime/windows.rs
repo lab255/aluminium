@@ -459,6 +459,7 @@ fn build_window_in(rc: &Rc<RefCell<CoreInner>>, spec: &Window, root_scope: bool)
         let app = rc.borrow().app.upgrade();
         if let Some(app) = app {
             crate::theme::provide_app_theme(&app);
+            crate::components::shell::provide_window_shell(&app);
         }
         // WS-1 Phase D: the overlay layer exists before the builder runs, so
         // the builder can show overlays; it goes when the window does.

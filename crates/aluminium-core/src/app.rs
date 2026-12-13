@@ -130,6 +130,9 @@ pub struct App {
     pub(crate) activation_policy: ActivationPolicy,
     /// Set with [`App::on_reopen`].
     pub(crate) on_reopen: Option<Rc<dyn Fn(bool)>>,
+    /// Name, commands and settings, set with `App::name`, `App::commands`
+    /// and `App::settings` (WS-10 Phase B, `components::shell`).
+    pub(crate) shell: crate::components::shell::AppShell,
 }
 
 impl App {

@@ -32,12 +32,16 @@ mod tests;
 pub use feedback::{
     Banner, BannerProps, EmptyState, EmptyStateProps, ProgressView, ProgressViewProps, Severity,
 };
+pub(crate) use form::scoped;
 pub use form::{
     Field, FieldProps, Form, FormProps, FormRow, LabeledContent, Section, SectionProps,
 };
 pub use group::{Group, GroupProps};
 pub use list::{
-    Accessory, List, ListItem, ListProps, ListRow, ListRowProps, Selection, SelectionMode,
+    Accessory, List, ListItem, ListProps, ListRow, ListRowProps, ListSizing, ListStyle, RowIcon,
+    Selection, SelectionMode, FALLBACK_ICON, ROW_ICON_SCALE,
 };
+pub(crate) use slot::{build as build_slot, tag as slot_tag, tagged as slot_tagged};
 pub use slot::{slot, tags, Bound, Slot};
 pub use style::{content_styles, ContentStyles};
+pub(crate) use style::{paint_component, paint_component_in};

@@ -1,0 +1,833 @@
+//! `NavigationSplit`, `Sidebar`, `Inspector` and `Tabs`: navigation is a
+//! selection plus a destination (`DESIGN_SYSTEM.md` §5.1, contract 3).
+
+use super::app::shell_context;
+use super::tags;
+use crate::components::content::{
+    paint_component_in, slot, slot_tagged, Bound, List, ListItem, ListRowProps, ListSizing,
+    ListStyle, Slot,
+};
+use crate::controls::Segmented;
+use crate::protocol::{ButtonStyle, Icon, Key, SurfaceRole};
+use crate::reactive::{effect, memo, untrack, Signal};
+use crate::style::{Align, Justify};
+use crate::theme::{
+    use_theme, ColorToken, ControlState, Platform, SettingsPresentation, Space, TextRole,
+    WidthRange,
+};
+use crate::view::{
+    show, show_overlay, Button, Column, ElementBuilder, OverlayHandle, OverlayPlacement, Pane, Row,
+    Scroll, SplitView, Surface, Text, View,
+};
+use std::cell::RefCell;
+use std::hash::Hash;
+use std::rc::Rc;
+
+/// The window width below which a [`NavigationSplit`] collapses its
+/// sidebar: the end of [`Breakpoint::Compact`](crate::Breakpoint::Compact)
+/// (600 points), which `responsive.rs` does not export as a constant.
+pub const COMPACT_WIDTH: f32 = 600.0;
+
+/// The window width below which an [`Inspector`] hides: the start of
+/// [`Breakpoint::Expanded`](crate::Breakpoint::Expanded) (1000 points). A
+/// sidebar, content and an inspector need an expanded window.
+pub const INSPECTOR_WIDTH: f32 = 1000.0;
+
+// ---------------------------------------------------------------------------
+// Sidebar
+
+/// The props of a [`SidebarItem`].
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct SidebarItemProps<K> {
+    pub key: K,
+    pub title: String,
+    pub icon: Option<Icon>,
+    /// A count or status at the trailing edge ("3").
+    pub badge: Option<Bound<String>>,
+}
+
+/// One destination in a [`Sidebar`]: an icon, a title and a badge.
+#[derive(Clone, Debug)]
+pub struct SidebarItem<K> {
+    pub props: SidebarItemProps<K>,
+}
+
+impl<K> SidebarItem<K> {
+    pub fn new(key: K, title: impl Into<String>) -> Self {
+        Self {
+            props: SidebarItemProps {
+                key,
+                title: title.into(),
+                icon: None,
+                badge: None,
+            },
+        }
+    }
+
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.props.icon = Some(icon);
+        self
+    }
+
+    /// A badge: a string, or a `Signal<String>` (empty hides it).
+    pub fn badge(mut self, badge: impl Into<Bound<String>>) -> Self {
+        self.props.badge = Some(badge.into());
+        self
+    }
+}
+
+/// A titled group of [`SidebarItem`]s.
+#[derive(Clone, Debug)]
+pub struct SidebarSection<K> {
+    pub title: Option<String>,
+    pub items: Vec<SidebarItem<K>>,
+}
+
+impl<K> SidebarSection<K> {
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: Some(title.into()),
+            items: Vec::new(),
+        }
+    }
+
+    /// A section without a header.
+    pub fn untitled() -> Self {
+        Self {
+            title: None,
+            items: Vec::new(),
+        }
+    }
+
+    pub fn item(mut self, item: SidebarItem<K>) -> Self {
+        self.items.push(item);
+        self
+    }
+}
+
+/// A sidebar: sections of destinations with one selection
+/// (`DESIGN_SYSTEM.md` §5.2): source-list rows on macOS, navigation items
+/// on Windows, `.navigation-sidebar` rows on GNOME, on the platform's
+/// sidebar background.
+///
+/// Each section is a [`List`] in the sidebar row style, and every section
+/// writes the same selection signal, so selecting in one deselects the
+/// others. Arrow keys move within a section; Tab moves to the next.
+///
+/// ```
+/// use aluminium_core::prelude::*;
+/// use aluminium_core::components::shell::{Sidebar, SidebarItem, SidebarSection};
+/// use aluminium_core::Icon;
+/// let current = signal(Some("inbox"));
+/// let sidebar: View = Sidebar::new(current)
+///     .section(SidebarSection::new("Mail")
+///         .item(SidebarItem::new("inbox", "Inbox").icon(Icon::Mail).badge("3"))
+///         .item(SidebarItem::new("sent", "Sent").icon(Icon::Send)))
+///     .into();
+/// ```
+pub struct Sidebar<K: 'static> {
+    pub sections: Vec<SidebarSection<K>>,
+    /// The current destination.
+    pub selection: Signal<Option<K>>,
+    /// The sidebar's accessible name.
+    pub label: Option<String>,
+    /// Items pinned at the foot of the sidebar (Settings, an account),
+    /// sharing the selection.
+    pub footer: Vec<SidebarItem<K>>,
+}
+
+impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
+    pub fn new(selection: Signal<Option<K>>) -> Self {
+        Self {
+            sections: Vec::new(),
+            selection,
+            label: None,
+            footer: Vec::new(),
+        }
+    }
+
+    /// Pin `item` at the foot of the sidebar.
+    pub fn footer(mut self, item: SidebarItem<K>) -> Self {
+        self.footer.push(item);
+        self
+    }
+
+    pub fn section(mut self, section: SidebarSection<K>) -> Self {
+        self.sections.push(section);
+        self
+    }
+
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+}
+
+impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
+    fn from(sidebar: Sidebar<K>) -> View {
+        let Sidebar {
+            sections,
+            selection,
+            label,
+            footer,
+        } = sidebar;
+        // Choosing a destination leaves a settings page shown in its place.
+        if let Some(shell) = shell_context().and_then(|c| c.app) {
+            let page = shell.settings.page();
+            let first = std::cell::Cell::new(true);
+            effect(move || {
+                selection.with(|_| ());
+                if !first.replace(false) {
+                    untrack(|| page.set(false));
+                }
+            });
+        }
+        // Shown over the content at compact width: choosing a destination
+        // hides it.
+        if let Some(TransientSidebar(close)) = crate::reactive::use_context::<TransientSidebar>() {
+            let first = std::cell::Cell::new(true);
+            effect(move || {
+                selection.with(|_| ());
+                if !first.replace(false) {
+                    let handle = close.borrow().clone();
+                    if let Some(h) = handle {
+                        untrack(|| h.close());
+                    }
+                }
+            });
+        }
+        let mut column = Column::new().gap(Space::SectionHeader).padding(Space::Xs);
+        for section in sections {
+            if let Some(title) = &section.title {
+                column = column.child(slot_tagged(
+                    Text::new(title.clone())
+                        .text_style(TextRole::Caption)
+                        .color(ColorToken::SecondaryLabel),
+                    tags::SIDEBAR_HEADER,
+                ));
+            }
+            let badges: Vec<(K, Bound<String>)> = section
+                .items
+                .iter()
+                .filter_map(|i| i.props.badge.clone().map(|b| (i.props.key.clone(), b)))
+                .collect();
+            let items: Vec<ListItem<K>> = section
+                .items
+                .into_iter()
+                .map(|i| {
+                    let mut row = ListRowProps::new(i.props.title);
+                    row.icon = i.props.icon.map(Into::into);
+                    ListItem::new(i.props.key, row)
+                })
+                .collect();
+            let mut list = List::from_items(items)
+                .selection(selection)
+                .style(ListStyle::Sidebar)
+                .sizing(ListSizing::FitContent);
+            if let Some(title) = section.title {
+                list = list.label(title);
+            }
+            if !badges.is_empty() {
+                list = list.accessory(move |key| {
+                    let badge = badges.iter().find(|(k, _)| k == key)?.1.clone();
+                    Some(badge_view(badge))
+                });
+            }
+            column = column.child(list);
+        }
+        let mut surface = Surface::new()
+            .role(SurfaceRole::Sidebar)
+            .grow()
+            .child(Scroll::new(column));
+        if !footer.is_empty() {
+            let items: Vec<ListItem<K>> = footer
+                .into_iter()
+                .map(|i| {
+                    let mut row = ListRowProps::new(i.props.title);
+                    row.icon = i.props.icon.map(Into::into);
+                    ListItem::new(i.props.key, row)
+                })
+                .collect();
+            surface = surface.child(
+                Column::new().padding(Space::Xs).child(
+                    List::from_items(items)
+                        .selection(selection)
+                        .style(ListStyle::Sidebar)
+                        .sizing(ListSizing::FitContent),
+                ),
+            );
+        }
+        if let Some(label) = label {
+            surface = surface.a11y_label(label);
+        }
+        surface.into()
+    }
+}
+
+/// A sidebar item's badge, on the theme's badge style; hidden while empty.
+fn badge_view(badge: Bound<String>) -> View {
+    let text = badge.clone();
+    let hidden = move || badge.get().is_empty();
+    let surface = crate::components::content::paint_component(
+        Surface::new()
+            .padding((Space::Xs, Space::Xxs))
+            .hidden(hidden)
+            .child(
+                Text::dynamic(move || text.get())
+                    .text_style(TextRole::Caption)
+                    .color(ColorToken::SecondaryLabel),
+            ),
+        |c| c.badge,
+    );
+    slot_tagged(surface, tags::SIDEBAR_BADGE).into()
+}
+
+// ---------------------------------------------------------------------------
+// NavigationSplit and Inspector
+
+/// The props of an [`Inspector`].
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[non_exhaustive]
+pub struct InspectorProps {
+    /// Its width range; `None`: the theme's sidebar width.
+    pub width: Option<WidthRange>,
+    /// The window width below which it hides ([`INSPECTOR_WIDTH`]).
+    pub collapse_below: f32,
+}
+
+impl Default for InspectorProps {
+    fn default() -> Self {
+        Self {
+            width: None,
+            collapse_below: INSPECTOR_WIDTH,
+        }
+    }
+}
+
+/// A trailing pane of a [`NavigationSplit`] (an inspector split item on
+/// macOS, a right pane on Windows, an overlay split on GNOME). It hides
+/// below [`InspectorProps::collapse_below`] and comes back, at the width it
+/// had, when the window widens. The user may collapse it by dragging its
+/// divider.
+pub struct Inspector {
+    pub props: InspectorProps,
+    /// The `content` slot.
+    pub content: Slot,
+}
+
+impl Inspector {
+    pub fn new<V: Into<View>>(content: impl Fn() -> V + 'static) -> Self {
+        Self {
+            props: InspectorProps::default(),
+            content: slot(content),
+        }
+    }
+
+    pub fn width(mut self, width: WidthRange) -> Self {
+        self.props.width = Some(width);
+        self
+    }
+
+    pub fn collapse_below(mut self, width: f32) -> Self {
+        self.props.collapse_below = width;
+        self
+    }
+}
+
+/// The props of a [`NavigationSplit`].
+#[derive(Clone, PartialEq, Debug)]
+#[non_exhaustive]
+pub struct NavigationSplitProps {
+    /// The sidebar's width range; `None`: the theme's
+    /// [`LayoutMetrics::sidebar_width`](crate::theme::LayoutMetrics).
+    pub sidebar_width: Option<WidthRange>,
+    /// The window width below which the sidebar collapses
+    /// ([`COMPACT_WIDTH`]).
+    pub collapse_below: f32,
+    /// Persist the divider positions across launches under this name.
+    pub autosave: Option<String>,
+    /// The title of the button that shows the collapsed sidebar.
+    pub sidebar_title: String,
+}
+
+impl Default for NavigationSplitProps {
+    fn default() -> Self {
+        Self {
+            sidebar_width: None,
+            collapse_below: COMPACT_WIDTH,
+            autosave: None,
+            sidebar_title: "Show Sidebar".to_string(),
+        }
+    }
+}
+
+/// A sidebar, content and an optional [`Inspector`], on a split view
+/// (`DESIGN_SYSTEM.md` §5.2).
+///
+/// Below [`NavigationSplitProps::collapse_below`] the sidebar collapses
+/// and the content takes the window; a button above the content then shows
+/// the sidebar over the content, and choosing a destination (any change of
+/// the selection the app binds) hides it again. The selection is the app's
+/// signal, so it survives collapsing; widening the window restores the
+/// sidebar at the divider position it had. On a backend without split
+/// views the panes are composed from surfaces with fixed dividers, with
+/// the same collapsing.
+///
+/// Where the idiom presents settings as a page (Windows), the content
+/// pane shows the app's [`Settings`](super::Settings) when they are
+/// opened, and the sidebar ends with a Settings button.
+///
+/// ```
+/// use aluminium_core::prelude::*;
+/// use aluminium_core::components::shell::{NavigationSplit, Sidebar, SidebarItem, SidebarSection};
+/// let current = signal(Some(1u32));
+/// let view: View = NavigationSplit::new(
+///     move || Sidebar::new(current)
+///         .section(SidebarSection::untitled().item(SidebarItem::new(1, "One")))
+///         .into(),
+///     move || Dyn::new(move || Text::new(format!("{:?}", current.get())).into()).into(),
+/// )
+/// .into();
+/// ```
+pub struct NavigationSplit {
+    pub props: NavigationSplitProps,
+    /// The `sidebar` slot. Built once, or twice while a collapsed sidebar
+    /// is shown over the content.
+    pub sidebar: Slot,
+    /// The `content` slot. Built once.
+    pub content: Slot,
+    /// The `inspector` slot.
+    pub inspector: Option<Inspector>,
+}
+
+impl NavigationSplit {
+    pub fn new<S: Into<View>, C: Into<View>>(
+        sidebar: impl Fn() -> S + 'static,
+        content: impl Fn() -> C + 'static,
+    ) -> Self {
+        Self {
+            props: NavigationSplitProps::default(),
+            sidebar: slot(sidebar),
+            content: slot(content),
+            inspector: None,
+        }
+    }
+
+    pub fn inspector(mut self, inspector: Inspector) -> Self {
+        self.inspector = Some(inspector);
+        self
+    }
+
+    pub fn sidebar_width(mut self, width: WidthRange) -> Self {
+        self.props.sidebar_width = Some(width);
+        self
+    }
+
+    pub fn collapse_below(mut self, width: f32) -> Self {
+        self.props.collapse_below = width;
+        self
+    }
+
+    pub fn autosave(mut self, name: impl Into<String>) -> Self {
+        self.props.autosave = Some(name.into());
+        self
+    }
+}
+
+impl From<NavigationSplit> for View {
+    fn from(split: NavigationSplit) -> View {
+        crate::components::content::scoped(move || build_split(split))
+    }
+}
+
+fn build_split(split: NavigationSplit) -> View {
+    let NavigationSplit {
+        props,
+        sidebar,
+        content,
+        inspector,
+    } = split;
+    let theme = use_theme();
+    let (sidebar_width, idiom) = theme.with(|t| (t.layout.sidebar_width, t.idiom));
+    let width = props.sidebar_width.unwrap_or(sidebar_width);
+    let size = crate::use_window_size();
+    let compact = memo(move || size.get().width < props.collapse_below);
+
+    // The settings page, where the idiom has one.
+    let context = shell_context();
+    let shell = context.and_then(|c| c.app);
+    let page_settings = shell
+        .as_ref()
+        .filter(|s| s.build_settings.borrow().is_some())
+        .filter(|_| idiom.settings_presentation == SettingsPresentation::Page)
+        .cloned();
+    let settings_open = match &page_settings {
+        Some(shell) => {
+            shell.settings.add_page_host();
+            let shell = shell.clone();
+            crate::reactive::on_cleanup(move || shell.settings.remove_page_host());
+            Some(shell_page(&page_settings))
+        }
+        None => None,
+    };
+
+    // The sidebar pane.
+    let mut sidebar_column = Column::new()
+        .grow()
+        .child(crate::components::content::build_slot(&sidebar));
+    if let Some(shell) = &page_settings {
+        let open = shell.settings.page();
+        let title = super::command::settings_title(&idiom);
+        sidebar_column = sidebar_column.child(
+            Row::new().padding(Space::Xs).child(
+                Button::new(title)
+                    .button_style(ButtonStyle::Plain)
+                    .on_click(move || open.set(true)),
+            ),
+        );
+    }
+
+    // The content pane, with the button that shows a collapsed sidebar.
+    let overlay: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+    let show_sidebar = {
+        let (overlay, sidebar) = (overlay.clone(), sidebar.clone());
+        move || {
+            if overlay.borrow().as_ref().is_some_and(|h| h.is_open()) {
+                return;
+            }
+            let close: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+            let sidebar = sidebar.clone();
+            let close_inner = close.clone();
+            let handle = show_overlay(OverlayPlacement::Fill, move || {
+                overlay_sidebar(&sidebar, close_inner.clone(), width.ideal)
+            });
+            *close.borrow_mut() = Some(handle.clone());
+            *overlay.borrow_mut() = Some(handle);
+        }
+    };
+    // A widened window takes the sidebar back into its pane.
+    {
+        let overlay = overlay.clone();
+        effect(move || {
+            if !compact.get() {
+                let handle = overlay.borrow_mut().take();
+                if let Some(h) = handle {
+                    h.close();
+                }
+            }
+        });
+    }
+    let sidebar_title = props.sidebar_title.clone();
+    let reveal = show(
+        move || compact.get(),
+        move || {
+            let show_sidebar = show_sidebar.clone();
+            Row::new()
+                .padding(Space::Xs)
+                .child(slot_tagged(
+                    Button::new(sidebar_title.clone())
+                        .button_style(ButtonStyle::Plain)
+                        .on_click(move || show_sidebar()),
+                    tags::SIDEBAR_SHOW,
+                ))
+                .into()
+        },
+    );
+
+    let mut content_column = Column::new()
+        .grow()
+        .child(reveal)
+        .child(match &settings_open {
+            Some(open) => {
+                let open = *open;
+                Column::new()
+                    .grow()
+                    .hidden(move || open.get())
+                    .child(crate::components::content::build_slot(&content))
+                    .into()
+            }
+            None => crate::components::content::build_slot(&content),
+        });
+    if let (Some(open), Some(shell)) = (settings_open, page_settings.clone()) {
+        content_column = content_column.child(show(
+            move || open.get(),
+            move || super::settings::page_view(&shell),
+        ));
+    }
+
+    let content_pane: View = match inspector {
+        None => content_column.into(),
+        Some(inspector) => {
+            let iw = inspector.props.width.unwrap_or(sidebar_width);
+            SplitView::new()
+                .pane(Pane::new(content_column).limits(width.min, f32::INFINITY))
+                .pane(
+                    Pane::new(
+                        Column::new()
+                            .grow()
+                            .child(crate::components::content::build_slot(&inspector.content)),
+                    )
+                    .size(iw.ideal)
+                    .limits(iw.min, iw.max)
+                    .collapsible(),
+                )
+                .collapse_below(inspector.props.collapse_below)
+                .into()
+        }
+    };
+    let mut view = SplitView::new()
+        .pane(
+            Pane::new(sidebar_column)
+                .size(width.ideal)
+                .limits(width.min, width.max)
+                .collapsible(),
+        )
+        .pane(Pane::new(content_pane).limits(width.min, f32::INFINITY))
+        .collapse_below(props.collapse_below);
+    if let Some(name) = props.autosave {
+        view = view.autosave(name);
+    }
+    view.into()
+}
+
+/// The settings-open signal of a page-presenting shell.
+fn shell_page(shell: &Option<Rc<super::app::ShellShared>>) -> Signal<bool> {
+    shell.as_ref().expect("a shell").settings.page()
+}
+
+/// Provided while a collapsed sidebar is shown over the content: how to
+/// hide it.
+#[derive(Clone)]
+struct TransientSidebar(Rc<RefCell<Option<OverlayHandle>>>);
+
+/// The sidebar shown over the content at compact width: the sidebar slot
+/// built again on the sidebar surface at the leading edge, above a scrim
+/// that hides it when clicked (or on Escape).
+fn overlay_sidebar(sidebar: &Slot, close: Rc<RefCell<Option<OverlayHandle>>>, width: f32) -> View {
+    let dismiss = {
+        let close = close.clone();
+        move || {
+            let handle = close.borrow().clone();
+            if let Some(h) = handle {
+                h.close();
+            }
+        }
+    };
+    let escape = dismiss.clone();
+    let mut scrim = Surface::new()
+        .background(ColorToken::Scrim)
+        .focusable(false)
+        .a11y_hidden(true)
+        .on_click(dismiss.clone());
+    scrim.el_mut().style = crate::style::Style {
+        absolute: Some([Some(0.0); 4]),
+        ..crate::style::Style::default()
+    };
+    let panel = Surface::new()
+        .role(SurfaceRole::Sidebar)
+        .width(width)
+        .on_key_down(move |key, _| {
+            if key == Key::Escape {
+                escape();
+            }
+        })
+        .child({
+            crate::reactive::provide_context(TransientSidebar(close));
+            crate::components::content::build_slot(sidebar)
+        });
+    Row::new()
+        .grow()
+        .align(Align::Stretch)
+        .child(scrim)
+        .child(panel)
+        .into()
+}
+
+// ---------------------------------------------------------------------------
+// Tabs
+
+/// How [`Tabs`] present their tab strip.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub enum TabsStyle {
+    /// By the idiom: a segmented control on macOS, a tab bar (Windows'
+    /// selector bar, GNOME's view switcher) elsewhere.
+    #[default]
+    Automatic,
+    /// A segmented control above the content.
+    Segmented,
+    /// A row of tabs with the current one marked.
+    Bar,
+}
+
+/// The props of a [`Tab`].
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct TabProps<K> {
+    pub key: K,
+    pub title: String,
+    pub icon: Option<Icon>,
+}
+
+/// One peer view of a [`Tabs`].
+pub struct Tab<K> {
+    pub props: TabProps<K>,
+    /// The `content` slot, built once.
+    pub content: Slot,
+}
+
+impl<K> Tab<K> {
+    pub fn new<V: Into<View>>(
+        key: K,
+        title: impl Into<String>,
+        content: impl Fn() -> V + 'static,
+    ) -> Self {
+        Self {
+            props: TabProps {
+                key,
+                title: title.into(),
+                icon: None,
+            },
+            content: slot(content),
+        }
+    }
+
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.props.icon = Some(icon);
+        self
+    }
+}
+
+/// Peer views, one current (`DESIGN_SYSTEM.md` §5.2). The app binds the
+/// current tab's key. Every tab's content is built once and kept while
+/// another tab is current, so its state (scroll position, an unsaved
+/// edit, focus) survives switching.
+///
+/// ```
+/// use aluminium_core::prelude::*;
+/// use aluminium_core::components::shell::{Tab, Tabs};
+/// let current = signal("general");
+/// let tabs: View = Tabs::new(current)
+///     .tab(Tab::new("general", "General", || Text::new("General")))
+///     .tab(Tab::new("advanced", "Advanced", || Text::new("Advanced")))
+///     .into();
+/// ```
+pub struct Tabs<K: 'static> {
+    pub selection: Signal<K>,
+    pub tabs: Vec<Tab<K>>,
+    pub style: TabsStyle,
+}
+
+impl<K: PartialEq + Clone + 'static> Tabs<K> {
+    pub fn new(selection: Signal<K>) -> Self {
+        Self {
+            selection,
+            tabs: Vec::new(),
+            style: TabsStyle::Automatic,
+        }
+    }
+
+    pub fn tab(mut self, tab: Tab<K>) -> Self {
+        self.tabs.push(tab);
+        self
+    }
+
+    pub fn style(mut self, style: TabsStyle) -> Self {
+        self.style = style;
+        self
+    }
+}
+
+impl<K: PartialEq + Clone + 'static> From<Tabs<K>> for View {
+    fn from(tabs: Tabs<K>) -> View {
+        crate::components::content::scoped(move || build_tabs(tabs))
+    }
+}
+
+fn build_tabs<K: PartialEq + Clone + 'static>(tabs: Tabs<K>) -> View {
+    let Tabs {
+        selection,
+        tabs,
+        style,
+    } = tabs;
+    let idiom = use_theme().with(|t| t.idiom);
+    let style = match style {
+        TabsStyle::Automatic if idiom.platform == Platform::MacOS => TabsStyle::Segmented,
+        TabsStyle::Automatic => TabsStyle::Bar,
+        other => other,
+    };
+    let keys: Rc<Vec<K>> = Rc::new(tabs.iter().map(|t| t.props.key.clone()).collect());
+    let strip: View = match style {
+        TabsStyle::Segmented => {
+            let keys_sel = keys.clone();
+            let keys_set = keys.clone();
+            Row::new()
+                .justify(Justify::Center)
+                .child(
+                    Segmented::new(tabs.iter().map(|t| t.props.title.clone()))
+                        .selected(move || {
+                            let k = selection.get();
+                            keys_sel.iter().position(|x| *x == k).unwrap_or(0)
+                        })
+                        .on_select(move |i| {
+                            if let Some(k) = keys_set.get(i) {
+                                selection.set(k.clone());
+                            }
+                        }),
+                )
+                .into()
+        }
+        _ => {
+            let mut row = Row::new().gap(Space::Xxs);
+            for tab in &tabs {
+                let key = tab.props.key.clone();
+                let key_sel = key.clone();
+                let selected = move || selection.with(|s| *s == key_sel);
+                let state = {
+                    let selected = selected.clone();
+                    move || {
+                        if selected() {
+                            ControlState::Selected
+                        } else {
+                            ControlState::Rest
+                        }
+                    }
+                };
+                let mut content = Row::new().gap(Space::Xs).align(Align::Center);
+                if let Some(icon) = tab.props.icon {
+                    content = content.child(crate::view::icon(icon));
+                }
+                content = content.child(Text::new(tab.props.title.clone()));
+                let surface = paint_component_in(
+                    Surface::new()
+                        .padding((Space::Md, Space::Xs))
+                        .a11y_label(tab.props.title.clone())
+                        .a11y_selected(selected)
+                        .on_click(move || selection.set(key.clone()))
+                        .child(content),
+                    |c| c.tab,
+                    state,
+                );
+                row = row.child(slot_tagged(surface, tags::TAB));
+            }
+            row.into()
+        }
+    };
+    let mut body = Column::new().grow();
+    for tab in tabs {
+        let key = tab.props.key.clone();
+        body = body.child(
+            Column::new()
+                .grow()
+                .hidden(move || selection.with(|s| *s != key))
+                .child(crate::components::content::build_slot(&tab.content)),
+        );
+    }
+    Column::new()
+        .grow()
+        .gap(Space::Control)
+        .child(strip)
+        .child(body)
+        .into()
+}

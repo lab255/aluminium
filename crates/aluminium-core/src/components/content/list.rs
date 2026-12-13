@@ -12,13 +12,16 @@ use super::form::scoped;
 use super::slot::{self, tagged, tags, Bound, Slot};
 use super::style;
 use crate::protocol::{
-    AccessibilityRole, ColorValue, ControlSize, Key, Modifiers, PointerButton, PointerEvent,
+    AccessibilityRole, ColorValue, ControlSize, Icon, Key, Modifiers, PointerButton, PointerEvent,
     PointerPhase, Prop,
 };
 use crate::reactive::{effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 use crate::runtime::FocusHandle;
 use crate::style::Align;
-use crate::theme::{use_theme, Color, ColorToken, ControlState, Space, TextRole, ThemeHandle};
+use crate::theme::{
+    use_theme, Color, ColorToken, ComponentStyle, ControlState, Length, Space, TextRole,
+    ThemeHandle,
+};
 use crate::view::{
     list_keyed, Column, ElementBuilder, Image, Menu, Row, Scroll, Surface, Text, View,
 };
@@ -101,6 +104,40 @@ pub struct ListProps<K: 'static> {
     pub items: Bound<Vec<ListItem<K>>>,
     /// The selection the list reads and writes.
     pub selection: Selection<K>,
+    /// How rows are drawn: a content list or a sidebar's source list.
+    pub style: ListStyle,
+    /// How tall the list is.
+    pub sizing: ListSizing,
+    /// Extra space between rows (`None`: rows touch, as platform lists do).
+    pub gap: Option<Length>,
+}
+
+/// How a [`List`] draws its rows.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub enum ListStyle {
+    /// A content list: the theme's `list` and `list_row` styles.
+    #[default]
+    Plain,
+    /// A sidebar's source list: the `sidebar_row` style, with no list
+    /// surface of its own (the sidebar's background shows through).
+    Sidebar,
+}
+
+/// How tall a [`List`] is.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub enum ListSizing {
+    /// Fill the height its container gives it (it grows in a column) and
+    /// scroll its rows.
+    #[default]
+    Fill,
+    /// As tall as its rows, without scrolling: a short list in a page or a
+    /// sidebar section, which an enclosing scroll view scrolls.
+    FitContent,
+    /// As tall as its rows up to this many rows (at the row height), then
+    /// scroll.
+    MaxVisibleRows(u16),
 }
 
 impl<K: Clone + 'static> Clone for ListProps<K> {
@@ -109,6 +146,9 @@ impl<K: Clone + 'static> Clone for ListProps<K> {
             label: self.label.clone(),
             items: self.items.clone(),
             selection: self.selection,
+            style: self.style,
+            sizing: self.sizing,
+            gap: self.gap,
         }
     }
 }
@@ -174,6 +214,9 @@ type Adapter<K> = Box<dyn FnOnce(Parts<K>) -> View>;
 /// Everything a list mounts with besides its rows.
 struct Parts<K: 'static> {
     label: Option<String>,
+    style: ListStyle,
+    sizing: ListSizing,
+    gap: Option<Length>,
     selection: Selection<K>,
     on_activate: Option<Rc<dyn Fn(Vec<K>)>>,
     context_menu: Option<Rc<dyn Fn(Vec<K>) -> Menu>>,
@@ -189,6 +232,9 @@ impl<K: Eq + Hash + Clone + 'static> List<K> {
                 label: None,
                 items: items.into(),
                 selection: Selection::None,
+                style: ListStyle::Plain,
+                sizing: ListSizing::Fill,
+                gap: None,
             },
             on_activate: None,
             context_menu: None,
@@ -212,6 +258,28 @@ impl<K: Eq + Hash + Clone + 'static> List<K> {
         let row: RowFn<T> = Rc::new(row);
         list.adapter = Some(Box::new(move |parts| mount(parts, items, key, row)));
         list
+    }
+
+    /// How rows are drawn (see [`ListStyle`]).
+    pub fn style(mut self, style: ListStyle) -> Self {
+        self.props.style = style;
+        self
+    }
+
+    /// How tall the list is (see [`ListSizing`]). A list in a [`Page`]
+    /// fills the height left over by default; a short list wants
+    /// `FitContent` or `MaxVisibleRows`.
+    ///
+    /// [`Page`]: crate::components::layout::Page
+    pub fn sizing(mut self, sizing: ListSizing) -> Self {
+        self.props.sizing = sizing;
+        self
+    }
+
+    /// Space between rows: a [`Space`] or points.
+    pub fn gap(mut self, gap: impl Into<Length>) -> Self {
+        self.props.gap = Some(gap.into());
+        self
     }
 
     /// The accessible name of the list.
@@ -284,9 +352,8 @@ pub struct ListRowProps {
     /// A second line in the secondary colour, and the row's accessible
     /// description.
     pub subtitle: Option<String>,
-    /// A platform symbol name at the leading edge (an SF Symbol on macOS;
-    /// the semantic `Icon` vocabulary replaces it in WS-1 Phase D).
-    pub icon: Option<String>,
+    /// The icon at the leading edge, at the row icon size.
+    pub icon: Option<RowIcon>,
 }
 
 impl ListRowProps {
@@ -302,10 +369,125 @@ impl ListRowProps {
         self
     }
 
-    /// A platform symbol name (see [`ListRowProps::icon`]).
-    pub fn icon(mut self, symbol: impl Into<String>) -> Self {
-        self.icon = Some(symbol.into());
+    /// The leading icon: a semantic [`Icon`], or its name (`"play"`; see
+    /// [`RowIcon`]).
+    pub fn icon(mut self, icon: impl Into<RowIcon>) -> Self {
+        self.icon = Some(icon.into());
         self
+    }
+
+    /// A platform symbol as the leading icon: the escape hatch for a symbol
+    /// the semantic set lacks (an SF Symbol name on macOS).
+    pub fn symbol(mut self, name: impl Into<String>) -> Self {
+        self.icon = Some(RowIcon::Symbol(name.into()));
+        self
+    }
+}
+
+/// A list row's icon. Every kind is drawn at the row icon size (the body
+/// text size scaled by [`ROW_ICON_SCALE`]), whatever the image's own size.
+#[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum RowIcon {
+    /// A semantic icon: the platform's own symbol where the backend has
+    /// [`Capabilities::icons`](crate::Capabilities::icons), the bundled
+    /// drawing otherwise.
+    Icon(Icon),
+    /// A platform symbol name (an SF Symbol on macOS), for backends with
+    /// [`Capabilities::symbol_images`](crate::Capabilities::symbol_images);
+    /// elsewhere the bundled fallback drawing, with a warning.
+    Symbol(String),
+}
+
+impl From<Icon> for RowIcon {
+    fn from(icon: Icon) -> Self {
+        RowIcon::Icon(icon)
+    }
+}
+
+impl From<&str> for RowIcon {
+    /// A semantic icon by its name ([`Icon::name`]). An unknown name warns
+    /// (in debug builds) and draws the bundled fallback; use
+    /// [`ListRow::symbol`] for a platform symbol name.
+    fn from(name: &str) -> Self {
+        match Icon::from_name(name) {
+            Some(icon) => RowIcon::Icon(icon),
+            None => {
+                if cfg!(debug_assertions) {
+                    eprintln!(
+                        "aluminium: {name:?} is not a semantic icon name; the row draws the \
+                         fallback icon (use `ListRow::symbol` for a platform symbol)"
+                    );
+                }
+                RowIcon::Icon(FALLBACK_ICON)
+            }
+        }
+    }
+}
+
+impl From<String> for RowIcon {
+    fn from(name: String) -> Self {
+        RowIcon::from(name.as_str())
+    }
+}
+
+/// The icon a row draws for a name it cannot show.
+pub const FALLBACK_ICON: Icon = Icon::File;
+
+/// A row icon's side as a multiple of the body text size: 16 points at
+/// AppKit's 13-point body, the size of a list or sidebar row's SF Symbol.
+/// No layout metric names a row icon yet (requested from WS-9).
+pub const ROW_ICON_SCALE: f32 = 16.0 / 13.0;
+
+/// The row icon size for a body text of `body` points, on the pixel grid.
+fn row_icon_size(body: f32) -> f32 {
+    (body * ROW_ICON_SCALE).round()
+}
+
+/// A row's icon at `size`, tinted with the row's title colour.
+fn row_icon(
+    icon: &RowIcon,
+    size: f32,
+    look: Memo<RowLook>,
+    row_state: &Rc<dyn Fn() -> ControlState>,
+) -> View {
+    let caps =
+        crate::runtime::with_current_host(|host, _, _| host.capabilities()).unwrap_or_default();
+    let native = |prop: Prop| -> View {
+        let mut image = Image::symbol(String::new()).width(size).height(size);
+        let el = image.el_mut();
+        el.props.retain(|p| !matches!(p, Prop::Symbol(_)));
+        el.style.flex_shrink = 0.0;
+        el.push_static_prop(prop);
+        row_prop(
+            image,
+            Prop::ImageTint(style::CLEAR.into()),
+            look,
+            row_state,
+            |p| Prop::ImageTint(p.title),
+        )
+        .a11y_hidden(true)
+        .into()
+    };
+    let drawn = |icon: Icon| -> View {
+        crate::view::icon(icon)
+            .size(size)
+            .color(ColorToken::SecondaryLabel)
+            .into()
+    };
+    match icon {
+        RowIcon::Icon(i) if caps.icons => native(Prop::Icon(Some(*i))),
+        RowIcon::Icon(i) => drawn(*i),
+        RowIcon::Symbol(name)
+            if crate::view::chrome::supports(
+                |c| c.symbol_images,
+                "symbol_images",
+                "a row's symbol",
+            ) =>
+        {
+            native(Prop::Symbol(name.clone()))
+        }
+        RowIcon::Symbol(_) => drawn(FALLBACK_ICON),
     }
 }
 
@@ -334,9 +516,15 @@ impl ListRow {
         self
     }
 
-    /// A platform symbol name (see [`ListRowProps::icon`]).
-    pub fn icon(mut self, symbol: impl Into<String>) -> Self {
-        self.props.icon = Some(symbol.into());
+    /// The leading icon (see [`ListRowProps::icon`]).
+    pub fn icon(mut self, icon: impl Into<RowIcon>) -> Self {
+        self.props.icon = Some(icon.into());
+        self
+    }
+
+    /// A platform symbol as the leading icon (see [`ListRowProps::symbol`]).
+    pub fn symbol(mut self, name: impl Into<String>) -> Self {
+        self.props.icon = Some(RowIcon::Symbol(name.into()));
         self
     }
 
@@ -739,9 +927,15 @@ impl<K: Eq + Hash + Clone + 'static> From<List<K>> for View {
             label,
             items,
             selection,
+            style: list_style,
+            sizing,
+            gap,
         } = props;
         let parts = Parts {
             label,
+            style: list_style,
+            sizing,
+            gap,
             selection,
             on_activate,
             context_menu,
@@ -774,13 +968,19 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
 ) -> View {
     let Parts {
         label,
+        style: list_style,
+        sizing,
+        gap,
         selection,
         on_activate,
         context_menu,
         empty,
     } = parts;
     let theme = use_theme();
-    let look = memo(move || RowLook::resolve(&theme));
+    let look = {
+        let theme = theme.clone();
+        memo(move || RowLook::resolve(&theme, list_style))
+    };
     // What a row's layout reads: a theme change that only repaints rows
     // leaves it equal, so no row is rebuilt.
     let metrics = memo(move || look.with(RowLook::metrics));
@@ -865,20 +1065,45 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
 
     let is_empty = move || keys.with(Vec::is_empty);
     let has_empty = empty.is_some();
-    let scroll = Scroll::new(
-        // Inset so a selected row's rounded fill clears the list's edge.
-        Column::new().padding(Space::Xxs).child(rows),
-    )
-    .hidden(move || has_empty && is_empty());
+    // Inset so a selected row's rounded fill clears the list's edge.
+    let mut column = Column::new().padding(Space::Xxs).child(rows);
+    if let Some(gap) = gap {
+        column = column.gap(gap);
+    }
+    let body: View = match sizing {
+        // As tall as its rows: no scroll view of its own.
+        ListSizing::FitContent => column.hidden(move || has_empty && is_empty()).into(),
+        _ => Scroll::new(column)
+            .hidden(move || has_empty && is_empty())
+            .into(),
+    };
 
     let mut surface = Surface::new()
-        .grow()
-        // Exactly as tall as it is given, so the rows scroll instead of
-        // stretching the list.
-        .min_height(0.0)
         .a11y_role(AccessibilityRole::List)
         .focus_handle(&state.focus)
-        .child(scroll);
+        .child(body);
+    surface = match sizing {
+        // Exactly as tall as it is given, so the rows scroll instead of
+        // stretching the list.
+        ListSizing::Fill => surface.grow().min_height(0.0),
+        ListSizing::FitContent => surface,
+        ListSizing::MaxVisibleRows(rows) => {
+            let (height, inset, between) = theme.with(|t| {
+                (
+                    t.layout.row_height(ControlSize::Regular),
+                    t.space(Space::Xxs),
+                    gap.map_or(0.0, |g| g.resolve(t)),
+                )
+            });
+            let rows = f32::from(rows.max(1));
+            // The rows' height, the gaps between them and the column's
+            // inset at each end.
+            let most = rows * height + (rows - 1.0) * between + 2.0 * inset;
+            let mut surface = surface.max_height(most).min_height(0.0);
+            surface.el_mut().style.flex_shrink = 1.0;
+            surface
+        }
+    };
     if let Some(label) = label {
         surface = surface.a11y_label(label);
     }
@@ -904,11 +1129,15 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
         let state = state.clone();
         surface = surface.context_menu(move || menu(state.targets()));
     }
-    tagged(
-        style::paint(surface, |c| c.list, || ControlState::Rest),
-        tags::LIST,
-    )
-    .into()
+    let surface = match list_style {
+        ListStyle::Plain => style::paint(surface, |c| c.list, || ControlState::Rest),
+        ListStyle::Sidebar => style::paint(
+            surface,
+            |_| ComponentStyle::default(),
+            || ControlState::Rest,
+        ),
+    };
+    tagged(surface, tags::LIST).into()
 }
 
 /// How rows are painted in each state, resolved once per list against
@@ -917,6 +1146,8 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct RowLook {
     height: f32,
+    /// The side of a row's icon, in points.
+    icon: f32,
     /// The row's padding and the gap between its parts, in points: rows
     /// are many, so their spacing is resolved here once rather than as
     /// token styles on every row.
@@ -942,19 +1173,24 @@ struct RowPaint {
 }
 
 impl RowLook {
-    fn resolve(theme: &ThemeHandle) -> Self {
+    fn resolve(theme: &ThemeHandle, list_style: ListStyle) -> Self {
         let (style, height, spaces) = theme.with(|t| {
             let spaces = (
                 t.space(Space::Sm),
                 t.space(Space::Xxs),
                 t.space(Space::Control),
             );
+            let styles = style::content_styles(t);
             (
-                style::content_styles(t).list_row,
+                match list_style {
+                    ListStyle::Plain => styles.list_row,
+                    ListStyle::Sidebar => styles.sidebar_row,
+                },
                 t.layout.row_height(ControlSize::Regular),
                 spaces,
             )
         });
+        let icon = row_icon_size(theme.type_style(TextRole::Body).size);
         let paint = |state: ControlState, subtitle: ColorToken| {
             let s = style.resolve(state);
             let (border_width, radius) = theme.with(|t| {
@@ -974,6 +1210,7 @@ impl RowLook {
         };
         Self {
             height,
+            icon,
             inset_horizontal: spaces.0,
             inset_vertical: spaces.1,
             gap: spaces.2,
@@ -996,6 +1233,7 @@ impl RowLook {
     fn metrics(&self) -> RowMetrics {
         RowMetrics {
             height: self.height,
+            icon: self.icon,
             inset_horizontal: self.inset_horizontal,
             inset_vertical: self.inset_vertical,
             gap: self.gap,
@@ -1008,6 +1246,7 @@ impl RowLook {
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct RowMetrics {
     height: f32,
+    icon: f32,
     inset_horizontal: f32,
     inset_vertical: f32,
     gap: f32,
@@ -1077,15 +1316,8 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
         surface.children(texts)
     } else {
         let mut content = Row::new().align(Align::Center).gap(l.gap);
-        if let Some(icon) = props.icon {
-            let image = row_prop(
-                Image::symbol(icon),
-                Prop::ImageTint(style::CLEAR.into()),
-                look,
-                &row_state,
-                |p| Prop::ImageTint(p.title),
-            );
-            content = content.child(image.a11y_hidden(true));
+        if let Some(icon) = &props.icon {
+            content = content.child(row_icon(icon, l.icon, look, &row_state));
         }
         content = content.child(Column::new().grow().children(texts));
         if let Some(accessory) = accessory {
