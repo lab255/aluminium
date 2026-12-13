@@ -73,6 +73,8 @@ pub(super) fn key_views(entry: &WidgetEntry) -> Vec<Retained<NSView>> {
             stepper.retain().into_super().into_super(),
         ],
         NativeWidget::Surface(surface) => vec![surface.retain().into_super()],
+        // The panes' widgets are their own key views.
+        NativeWidget::SplitView(_) => Vec::new(),
         NativeWidget::Label(_)
         | NativeWidget::Scroll { .. }
         | NativeWidget::Image(_)

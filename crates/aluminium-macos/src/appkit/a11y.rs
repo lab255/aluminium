@@ -32,9 +32,10 @@ use objc2_app_kit::{
     NSAccessibilityIncrementorRole, NSAccessibilityLinkRole, NSAccessibilityListRole,
     NSAccessibilityPopUpButtonRole, NSAccessibilityProgressIndicatorRole,
     NSAccessibilityRadioGroupRole, NSAccessibilityRole, NSAccessibilityScrollAreaRole,
-    NSAccessibilitySecureTextFieldSubrole, NSAccessibilitySliderRole, NSAccessibilitySplitterRole,
-    NSAccessibilityStaticTextRole, NSAccessibilitySubrole, NSAccessibilitySwitchSubrole,
-    NSAccessibilityTextAreaRole, NSAccessibilityTextFieldRole, NSControl, NSView,
+    NSAccessibilitySecureTextFieldSubrole, NSAccessibilitySliderRole,
+    NSAccessibilitySplitGroupRole, NSAccessibilitySplitterRole, NSAccessibilityStaticTextRole,
+    NSAccessibilitySubrole, NSAccessibilitySwitchSubrole, NSAccessibilityTextAreaRole,
+    NSAccessibilityTextFieldRole, NSControl, NSView,
 };
 use objc2_foundation::NSString;
 
@@ -82,6 +83,7 @@ pub(super) fn ns_role(
             AccessibilityRole::ScrollArea => (NSAccessibilityScrollAreaRole, None),
             AccessibilityRole::Separator => (NSAccessibilitySplitterRole, None),
             AccessibilityRole::List => (NSAccessibilityListRole, None),
+            AccessibilityRole::SplitGroup => (NSAccessibilitySplitGroupRole, None),
             AccessibilityRole::ListItem => {
                 return Some((
                     NSAccessibilityGroupRole.retain(),
@@ -116,6 +118,7 @@ pub(super) fn element(widget: &NativeWidget) -> &NSView {
         NativeWidget::Surface(view) => view,
         NativeWidget::Placeholder(view) => view,
         NativeWidget::Shape(view) => view,
+        NativeWidget::SplitView(split) => split,
     }
 }
 
@@ -334,6 +337,20 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: &Prop) -> bool {
                 }
                 NativeWidget::TextArea { text, .. } => text.setAccessibilityElement(!*hidden),
                 other => expose(element(other), !*hidden),
+            }
+        }
+        // `AXSelected` and `AXRequired`, on the view and its cell (which
+        // AppKit asks for a control's attributes).
+        Prop::AccessibilitySelected(selected) => {
+            for target in targets(view) {
+                // SAFETY: an NSAccessibility BOOL setter.
+                let _: () = unsafe { msg_send![&*target, setAccessibilitySelected: *selected] };
+            }
+        }
+        Prop::AccessibilityRequired(required) => {
+            for target in targets(view) {
+                // SAFETY: an NSAccessibility BOOL setter.
+                let _: () = unsafe { msg_send![&*target, setAccessibilityRequired: *required] };
             }
         }
         Prop::Tooltip(tooltip) => {
