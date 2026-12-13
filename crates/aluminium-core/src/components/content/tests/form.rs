@@ -1348,9 +1348,7 @@ fn keyed_rows_keep_their_controls_and_are_grouped_like_the_sections_rows() {
             Some("Account b"),
             "{name}"
         );
-        // TODO(core): a keyed row typed into loses its identity at the
-        // list's next change, in any `list_keyed` (reported to the
-        // coordinator); its text is checked here once that is fixed.
+        ui.type_text(b, "kept");
         let name_label = frame_of(&ui, "Name");
         let a_label = frame_of(&ui, "Account a");
         assert_eq!(a_label.x, name_label.x, "{name}: at the row inset");
@@ -1359,6 +1357,7 @@ fn keyed_rows_keep_their_controls_and_are_grouped_like_the_sections_rows() {
         accounts.set(vec!["c", "b"]);
         ui.flush();
         assert_eq!(ui.find_by_test_id("account.b"), Some(b), "{name}: kept");
+        assert_eq!(ui.widgets[&b].text, "kept", "{name}: with its text");
         assert!(ui.find_by_test_id("account.a").is_none(), "{name}");
         assert!(ui.has_text("Account c"), "{name}");
         assert_eq!(visible_dividers(&ui), separators, "{name}");

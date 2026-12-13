@@ -1120,12 +1120,13 @@ fn label_text_aligned(label: &str, align: TextAlign, enabled: Option<&Gate>) -> 
 }
 
 fn label_text_in(label: &str, align: Option<TextAlign>, enabled: Option<&Gate>) -> View {
-    let mut text = Text::new(label.to_string())
-        .text_style(TextRole::Body)
-        .wrap();
+    // The props in the order the label always had (align before wrap), so
+    // the mutation streams stay as they were.
+    let mut text = Text::new(label.to_string()).text_style(TextRole::Body);
     if let Some(align) = align {
         text = text.align_text(align);
     }
+    let mut text = text.wrap();
     if let Some(enabled) = enabled.cloned() {
         crate::theme::push_dynamic_color_prop(
             text.el_mut(),
