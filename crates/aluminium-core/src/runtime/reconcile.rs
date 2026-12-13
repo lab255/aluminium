@@ -131,7 +131,10 @@ fn try_patch(rc: &Rc<RefCell<CoreInner>>, key: NodeId, view: View) -> Result<(),
             Ok(())
         }
         // A client node a composite adopted, still in its place.
-        ViewNode::Adopt(id) if id == key => Ok(()),
+        ViewNode::Adopt(adopt) if adopt.id == key => {
+            super::tree::composite::host::adopt_defaults(rc, &adopt);
+            Ok(())
+        }
         node => Err(Box::new(View { node })),
     }
 }

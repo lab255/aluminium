@@ -27,7 +27,37 @@ pub(crate) enum ViewNode {
     /// renders it in one of its slots (`tree::composite`, WS-3 Phase B).
     /// The node keeps its widgets while it stays in place; transforms that
     /// restyle a view's root pass it through unchanged.
-    Adopt(crate::runtime::tree::NodeId),
+    Adopt(AdoptView),
+}
+
+/// An ops client's node placed by a composite (see [`ViewNode::Adopt`]),
+/// with what the components around it give a control they build: a
+/// field's accessible name, an inherited control size. The core applies
+/// these to the node's subtree unless the client set its own.
+#[derive(Clone)]
+pub(crate) struct AdoptView {
+    pub id: crate::runtime::tree::NodeId,
+    pub defaults: Vec<AdoptDefault>,
+}
+
+impl AdoptView {
+    pub(crate) fn new(id: crate::runtime::tree::NodeId) -> Self {
+        Self {
+            id,
+            defaults: Vec::new(),
+        }
+    }
+}
+
+/// A default for an adopted node's subtree (see [`AdoptView`]).
+#[derive(Clone)]
+pub(crate) enum AdoptDefault {
+    /// A prop for the first control, in document order.
+    Control(crate::protocol::Prop),
+    /// The first control's accessible description, reactively.
+    Description(std::rc::Rc<dyn Fn() -> String>),
+    /// The control size of every sized control.
+    ControlSize(crate::protocol::ControlSize),
 }
 
 /// Implements [`ElementBuilder`] for a builder struct with an `el: Element`

@@ -3,6 +3,7 @@
 
 use super::build::{Composite, CompositeState};
 use super::{CompositeKind, ThemeTarget, Value};
+use crate::protocol::Prop;
 use crate::protocol::{Appearance, Size, WidgetId, WindowId};
 use crate::reactive::{
     batch, create_scope, effect, memo, run_in_scope, scope_is_alive, signal, untrack,
@@ -15,9 +16,10 @@ use crate::runtime::tree::{AppEvent, EventMask, NodeEventKind, NodeId, NodeKind,
 use crate::runtime::{CoreInner, FocusHandle, HostRole};
 use crate::style::Style;
 use crate::theme::{Theme, ThemeScope, ThemeSource};
-use crate::view::{Handlers, View, ViewNode};
+use crate::view::{AdoptDefault, AdoptView, Handlers, View, ViewNode};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::mem::{discriminant, Discriminant};
 use std::rc::{Rc, Weak};
 
 /// The composite host's part of the core's state.
@@ -39,6 +41,10 @@ pub(crate) struct HostState {
     parked: HashMap<NodeId, Parked>,
     /// The effect resolving a client node's token style, by node.
     style_scopes: HashMap<NodeId, Scope>,
+    /// The props a composite's components gave adopted client nodes (see
+    /// [`AdoptView`]), by kind: the client's own `SetProp` takes the kind
+    /// back.
+    defaulted: HashMap<NodeId, HashSet<Discriminant<Prop>>>,
     /// Scopes to dispose once the core is not borrowed.
     dispose: Vec<Scope>,
     /// Scopes owning signals that live composites may still read (a
@@ -130,6 +136,7 @@ impl HostState {
     /// it (a composite's slots belong to it).
     pub(crate) fn forget_node(&mut self, node: NodeId) -> Vec<NodeId> {
         self.parked.remove(&node);
+        self.defaulted.remove(&node);
         if let Some(scope) = self.style_scopes.remove(&node) {
             self.dispose.push(scope);
         }
@@ -273,6 +280,7 @@ fn is_host_op(inner: &CoreInner, op: &Op) -> bool {
             composite(id) || style.has_tokens() || inner.composite.style_scopes.contains_key(id)
         }
         Op::Focus { id } | Op::SetText { id, .. } => composite(id),
+        Op::SetProp { id, .. } => inner.composite.defaulted.contains_key(id),
         _ => false,
     }
 }
@@ -410,6 +418,14 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
             Ok(())
         }
         Op::SetStyle { id, style } => set_style(rc, id, style),
+        Op::SetProp { id, prop } => {
+            // The client's own value: no longer a default.
+            let mut inner = rc.borrow_mut();
+            if let Some(kinds) = inner.composite.defaulted.get_mut(&id) {
+                kinds.remove(&discriminant(&prop));
+            }
+            inner.tree.apply_client_op(Op::SetProp { id, prop })
+        }
         Op::Focus { id } => focus(rc, id),
         Op::SetText { id, text, seq } => set_text(rc, id, text, seq),
         Op::SetTheme { target, theme } => set_theme(rc, target, theme),
@@ -970,7 +986,13 @@ fn outer_layout(own: &mut Style, client: &Style) {
 /// Place the client node `id` under `parent` at `at` (adopted by a
 /// composite's expansion). A node still attached elsewhere is detached
 /// first.
-pub(crate) fn adopt(rc: &Rc<RefCell<CoreInner>>, id: NodeId, parent: NodeId, at: Option<usize>) {
+pub(crate) fn adopt(
+    rc: &Rc<RefCell<CoreInner>>,
+    adopt: AdoptView,
+    parent: NodeId,
+    at: Option<usize>,
+) {
+    let id = adopt.id;
     let detached = {
         let mut inner = rc.borrow_mut();
         let Ok(key) = inner.tree.key(id) else {
@@ -990,8 +1012,125 @@ pub(crate) fn adopt(rc: &Rc<RefCell<CoreInner>>, id: NodeId, parent: NodeId, at:
     for (widget, handle) in focus {
         crate::runtime::focus::bind(rc, widget, Some(handle));
     }
+    adopt_defaults(rc, &adopt);
     crate::runtime::context::release_parked(rc);
     expand_attached(rc);
+}
+
+/// Give an adopted node's subtree the defaults of the components around
+/// it (see [`AdoptView`]), where the client has not set its own. Runs at
+/// each placement and re-render; a reactive default's effect belongs to
+/// the render placing it.
+pub(crate) fn adopt_defaults(rc: &Rc<RefCell<CoreInner>>, adopt: &AdoptView) {
+    if adopt.defaults.is_empty() {
+        return;
+    }
+    let mut description = None;
+    let control = {
+        let mut inner = rc.borrow_mut();
+        let Ok(key) = inner.tree.key(adopt.id) else {
+            return;
+        };
+        let control = first_control(&inner, key);
+        for default in &adopt.defaults {
+            match default {
+                AdoptDefault::Control(prop) => {
+                    if let Some(control) = control {
+                        set_default(&mut inner, control, prop.clone());
+                    }
+                }
+                AdoptDefault::Description(text) => description = Some(text.clone()),
+                AdoptDefault::ControlSize(size) => {
+                    for sized in sized_controls(&inner, key) {
+                        set_default(&mut inner, sized, Prop::ControlSize(*size));
+                    }
+                }
+            }
+        }
+        control.map(|key| inner.tree.nodes[key].id)
+    };
+    if let (Some(control), Some(text)) = (control, description) {
+        let weak = Rc::downgrade(rc);
+        effect(move || {
+            let help = Prop::AccessibilityHelp(text());
+            let Some(rc) = weak.upgrade() else { return };
+            let Ok(mut inner) = rc.try_borrow_mut() else {
+                return;
+            };
+            if let Ok(key) = inner.tree.key(control) {
+                set_default(&mut inner, key, help);
+            }
+        });
+    }
+}
+
+/// Set `prop` on `key` unless the client set a prop of its kind.
+fn set_default(inner: &mut CoreInner, key: LKey, prop: Prop) {
+    let id = inner.tree.nodes[key].id;
+    let kind = discriminant(&prop);
+    let ours = inner
+        .composite
+        .defaulted
+        .get(&id)
+        .is_some_and(|kinds| kinds.contains(&kind));
+    let set = inner.tree.nodes[key]
+        .applied_props
+        .iter()
+        .any(|p| discriminant(p) == kind);
+    if set && !ours {
+        return; // the client's
+    }
+    inner
+        .composite
+        .defaulted
+        .entry(id)
+        .or_default()
+        .insert(kind);
+    inner.tree.set_prop(key, prop);
+}
+
+/// Whether a node of `kind` is a control a field labels.
+fn is_control(kind: crate::view::ElementKind) -> bool {
+    use crate::view::ElementKind as K;
+    matches!(
+        kind,
+        K::Button
+            | K::TextInput
+            | K::SecureInput
+            | K::TextArea
+            | K::Checkbox
+            | K::Switch
+            | K::Slider
+            | K::Select
+            | K::RadioGroup
+            | K::NumberInput
+    )
+}
+
+/// The first control in `key`'s subtree, in document order.
+fn first_control(inner: &CoreInner, key: LKey) -> Option<LKey> {
+    let node = &inner.tree.nodes[key];
+    if is_control(node.kind) {
+        return Some(key);
+    }
+    node.children
+        .iter()
+        .find_map(|child| first_control(inner, *child))
+}
+
+/// Every control in `key`'s subtree that takes a control size.
+fn sized_controls(inner: &CoreInner, key: LKey) -> Vec<LKey> {
+    use crate::view::ElementKind as K;
+    let mut out = Vec::new();
+    let mut stack = vec![key];
+    while let Some(key) = stack.pop() {
+        let node = &inner.tree.nodes[key];
+        if is_control(node.kind) && !matches!(node.kind, K::TextArea) {
+            out.push(key);
+        }
+        stack.extend(node.children.iter().copied());
+    }
+    out
 }
 
 /// Give re-attached nodes their parked per-widget state back. Returns the

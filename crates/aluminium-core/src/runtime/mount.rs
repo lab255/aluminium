@@ -54,7 +54,7 @@ pub(super) fn mount_view_at(
         ViewNode::Scoped(sv) => {
             in_view_scope(sv, |child| mount_view_at(rc, child, parent, at));
         }
-        ViewNode::Adopt(id) => super::tree::composite::host::adopt(rc, id, parent, at),
+        ViewNode::Adopt(adopt) => super::tree::composite::host::adopt(rc, adopt, parent, at),
     }
 }
 

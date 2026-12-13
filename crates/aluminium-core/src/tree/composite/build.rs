@@ -341,7 +341,7 @@ impl SlotChild {
         match &self.composite {
             Some(state) => super::host::inline_view(&self.core, state.clone()),
             None => View {
-                node: crate::view::ViewNode::Adopt(self.id),
+                node: crate::view::ViewNode::Adopt(crate::view::AdoptView::new(self.id)),
             },
         }
     }

@@ -1420,3 +1420,91 @@ fn every_kind_with_default_props_matches_its_rust_builders_defaults() {
         assert_eq!(dump(&ui), dump(&builder), "{name}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Adopted primitives
+
+fn primitive(id: u64, kind: NodeKind) -> Op {
+    Op::CreateNode {
+        id: NodeId(id),
+        kind,
+    }
+}
+
+/// A field labels a primitive control the client put in it, as it labels
+/// a control it builds; the client's own label wins, and keeps winning
+/// across the field's re-renders.
+#[test]
+fn a_field_labels_a_primitive_control_unless_the_client_did() {
+    use crate::Prop;
+    let mut ui = client(&[
+        create(1, "Field"),
+        prop(1, "label", text("Password")),
+        prop(1, "help", text("At least 8 characters.")),
+        primitive(2, NodeKind::SecureInput),
+        slot(1, "control", 2),
+        open(1),
+    ]);
+    let input = ui.only(WidgetKind::SecureInput);
+    assert_eq!(ui.widget(input).a11y_label.as_deref(), Some("Password"));
+    assert_eq!(
+        ui.widget(input).a11y_help.as_deref(),
+        Some("At least 8 characters.")
+    );
+
+    // The field's label changes: the default follows.
+    ui.core()
+        .apply_ops(&[prop(1, "label", text("Passphrase"))])
+        .unwrap();
+    ui.flush();
+    let input = ui.only(WidgetKind::SecureInput);
+    assert_eq!(ui.widget(input).a11y_label.as_deref(), Some("Passphrase"));
+
+    // The client labels it: that sticks through re-renders.
+    ui.core()
+        .apply_ops(&[
+            Op::SetProp {
+                id: NodeId(2),
+                prop: Prop::AccessibilityLabel("Secret".into()),
+            },
+            prop(1, "label", text("Key")),
+        ])
+        .unwrap();
+    ui.flush();
+    let input = ui.only(WidgetKind::SecureInput);
+    assert_eq!(ui.widget(input).a11y_label.as_deref(), Some("Secret"));
+}
+
+/// A control size scope sizes a primitive control the client put in it,
+/// unless the client sized it.
+#[test]
+fn a_control_size_scope_sizes_primitive_controls_unless_the_client_did() {
+    use crate::protocol::ControlSize;
+    use crate::Prop;
+    let ui = client(&[
+        create(1, "ControlSizeScope"),
+        prop(1, "controlSize", text("Small")),
+        create(2, "VStack"),
+        primitive(3, NodeKind::Button),
+        Op::SetProp {
+            id: NodeId(3),
+            prop: Prop::Text("Inherits".into()),
+        },
+        primitive(4, NodeKind::Button),
+        Op::SetProp {
+            id: NodeId(4),
+            prop: Prop::Text("Own".into()),
+        },
+        Op::SetProp {
+            id: NodeId(4),
+            prop: Prop::ControlSize(ControlSize::Large),
+        },
+        slot(2, "children", 3),
+        slot(2, "children", 4),
+        slot(1, "content", 2),
+        open(1),
+    ]);
+    let size = |title| ui.widget(ui.find_by_text(title).unwrap()).control_size;
+    assert_eq!(size("Inherits"), ControlSize::Small);
+    assert_eq!(size("Own"), ControlSize::Large);
+}
