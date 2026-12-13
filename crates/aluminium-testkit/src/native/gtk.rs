@@ -346,6 +346,18 @@ impl NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
+    fn try_perform(&mut self, id: WidgetId, action: NativeAction) -> Result<(), String> {
+        self.driver.try_perform(id, action)
+    }
+
+    /// GNOME, where the backend's core runs on GTK's measured metrics
+    /// ([`launch_production`]); the core's defaults under [`launch`].
+    fn shadow_platform(&self) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
+        let metrics = self.driver.core().metrics();
+        (metrics.platform() == aluminium_core::Platform::Linux)
+            .then(|| (metrics.platform(), metrics.layout_metrics()))
+    }
+
     /// The table the backend's core lays out with (`UiCore::metrics`).
     fn installed_layout_metrics(
         &self,

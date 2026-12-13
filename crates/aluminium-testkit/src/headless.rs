@@ -191,6 +191,31 @@ impl HeadlessTarget {
         target
     }
 
+    /// [`with_capabilities`](Self::with_capabilities) on `platform`: the
+    /// core's default control sizes, fonts and colours, with `platform`'s
+    /// idiom and `layout` spacing (see
+    /// [`TestDriverExt::shadow_platform`](crate::TestDriverExt::shadow_platform)).
+    pub fn on_platform(
+        app: App,
+        capabilities: aluminium_core::Capabilities,
+        platform: aluminium_core::Platform,
+        layout: aluminium_core::LayoutMetrics,
+    ) -> Self {
+        let core = aluminium_core::UiCore::new(app);
+        core.set_metrics(PlatformDefaults { platform, layout });
+        let mut ui = HeadlessUi::from_core(core, capabilities);
+        let batch = ui.core().init();
+        ui.apply_mutations(batch);
+        let mut target = HeadlessTarget {
+            ui,
+            armed: Armed::default(),
+        };
+        target
+            .answer_pending()
+            .expect("nothing is armed before the first step");
+        target
+    }
+
     /// Answer everything on screen that waits for the user (see
     /// [`HeadlessTarget`]).
     fn answer_pending(&mut self) -> Result<(), String> {
@@ -805,6 +830,40 @@ pub(crate) fn tab_direction(key: Key, modifiers: Modifiers) -> Option<bool> {
         Key::Tab if modifiers.is_empty() => Some(true),
         Key::Tab if modifiers == Modifiers::SHIFT => Some(false),
         _ => None,
+    }
+}
+
+/// The core's default metrics ([`aluminium_core::DefaultMetrics`]) as
+/// another platform: its idiom and spacing table (see
+/// [`HeadlessTarget::on_platform`]).
+struct PlatformDefaults {
+    platform: aluminium_core::Platform,
+    layout: aluminium_core::LayoutMetrics,
+}
+
+impl aluminium_core::PlatformMetrics for PlatformDefaults {
+    fn control_metrics(
+        &self,
+        kind: aluminium_core::WidgetKind,
+        size: aluminium_core::ControlSize,
+    ) -> aluminium_core::ControlMetrics {
+        aluminium_core::DefaultMetrics.control_metrics(kind, size)
+    }
+    fn body_font(&self) -> aluminium_core::TextStyle {
+        aluminium_core::DefaultMetrics.body_font()
+    }
+    fn system_color(
+        &self,
+        color: aluminium_core::SystemColor,
+        appearance: aluminium_core::Appearance,
+    ) -> aluminium_core::Rgba {
+        aluminium_core::DefaultMetrics.system_color(color, appearance)
+    }
+    fn platform(&self) -> aluminium_core::Platform {
+        self.platform
+    }
+    fn layout_metrics(&self) -> aluminium_core::LayoutMetrics {
+        self.layout
     }
 }
 
