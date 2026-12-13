@@ -398,6 +398,12 @@ fn the_caption_buttons_hover_and_act_on_release() {
         unsafe { SendMessageW(caption, msg, Some(WPARAM(hit as usize)), Some(lparam(p))) };
     };
 
+    // The real cursor rests on the close button, so the leave tracking
+    // started by the hover does not end it at once.
+    // SAFETY: moves the cursor; no pointers involved.
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::SetCursorPos(at(2).x, at(2).y);
+    }
     send(WM_NCMOUSEMOVE, HTCLOSE, at(2));
     // Paint now: the capture reads what was last presented, and the leave
     // notification the hover tracking posts must not run first.
