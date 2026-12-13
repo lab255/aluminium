@@ -27,7 +27,7 @@ impl DriverHooks for GtkTestDriver {
             // `PointerCancel` and `SimulateEnvironment`: GTK's driver has
             // no way to take the pointer away or to report another
             // environment.
-            other => super::hooks::toolbar_search!(self, other)
+            other => super::hooks::by_name!(self, other)
                 .or_else(|| super::hooks::forward_phase_d(self, other))
                 .unwrap_or_else(|| refuse_unified(other)),
         }
@@ -167,6 +167,12 @@ impl NativeDriver {
                     AlertResponse::Key(_) => {
                         return Some(Err(aluminium_core::inspect::missing_hook(
                             "respond_to_next_alert_with_key",
+                        )))
+                    }
+                    // The driver answers every alert; it cannot leave one up.
+                    AlertResponse::Hold => {
+                        return Some(Err(aluminium_core::inspect::missing_hook(
+                            "hold_next_alert",
                         )))
                     }
                 });
@@ -338,6 +344,21 @@ impl NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
+    /// The messages the page received, from the driver's
+    /// `page_messages(&self, WidgetId) -> Option<Vec<String>>` by name: not
+    /// read back until the backend's bridge logs them.
+    fn web_messages(&self, id: WidgetId) -> Option<Vec<String>> {
+        #[allow(unused_imports)]
+        use super::hooks::DriverHooks as _;
+        self.driver.page_messages(id)
+    }
+
+    /// The URLs `OpenUrl` asked to open, from the driver's `opened_urls`
+    /// by name (a missing hook until it has one).
+    fn opened_urls(&self) -> Result<Vec<String>, String> {
+        super::hooks::opened_urls_by_name!(self.driver)
+    }
+
     /// What the backend declared to its core, for the shadow.
     fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
         Some(self.driver.core().capabilities())

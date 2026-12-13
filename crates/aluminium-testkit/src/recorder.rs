@@ -11,7 +11,7 @@
 //! requires identical trees after every step, so the mirror cannot drift
 //! from the reference.
 
-use crate::headless::{alert_button, field_of, tab_direction, Armed, FieldValues};
+use crate::headless::{field_of, tab_direction, Armed, FieldValues};
 use crate::scenario::{refuse_if_disabled, Field, Input, ScenarioTarget, WindowAction};
 use crate::tree::{document_positions, state_snapshot, NodeInfo, Tree, WindowInfo};
 use aluminium_core::headless::headless_capabilities;
@@ -152,6 +152,8 @@ pub struct Mirror {
     closed_menus: Vec<(WidgetId, u64)>,
     /// Alerts on screen or queued: id → (window, each button's role).
     pub alerts: BTreeMap<u64, (WindowId, Vec<ButtonRole>)>,
+    /// Each alert's title, by id, while it is in [`Mirror::alerts`].
+    pub alert_titles: BTreeMap<u64, String>,
     /// The widget holding the pointer capture.
     pub capture: Option<PointerCapture>,
     /// The widget a primary press started on, for a clickable surface's
@@ -451,8 +453,10 @@ impl Mirror {
                     id,
                     window,
                     buttons,
+                    title,
                     ..
                 } => {
+                    self.alert_titles.insert(*id, title.clone());
                     assert!(
                         self.windows.get(window).is_some_and(|w| w.open),
                         "contract: ShowAlert {id} for a window that is not open: {window:?}"
@@ -545,6 +549,17 @@ impl Mirror {
                 Mutation::ScrollToVisible { id } => {
                     self.widget_mut(*id, "ScrollToVisible");
                     self.scrolled_into_view.push(*id);
+                }
+                // An announcement is spoken, not shown: the mirror checks
+                // the window it names is open. (A toast sends one.)
+                Mutation::Announce { window, .. } => {
+                    if let Some(window) = window {
+                        assert!(
+                            self.windows.get(window).is_some_and(|w| w.open),
+                            "contract: Announce in window {} which is not open",
+                            window.0
+                        );
+                    }
                 }
                 other => panic!("mirror: no model for {other:?}; add it to recorder.rs"),
             }
@@ -1060,15 +1075,23 @@ impl RecordingTarget {
                     self.event(Event::FileDialogCompleted { id, path });
                 }
             } else if self.mirror.context_menu.is_some() {
-                match self.armed.context_menus.pop_front().flatten() {
-                    Some(path) => self.choose_context_menu_item(&path)?,
-                    None => self.dismiss_context_menu(),
+                match self.armed.answer_context_menu() {
+                    Some(Some(path)) => self.choose_context_menu_item(&path)?,
+                    Some(None) => self.dismiss_context_menu(),
+                    // Held: it stays up for the next armed answer.
+                    None => return Ok(()),
                 }
             } else if let Some((&id, (_, roles))) = self.mirror.alerts.iter().next() {
                 // The lowest id is the front alert of its window.
-                let button = alert_button(id, self.armed.alerts.pop_front(), roles)?;
-                self.mirror.alerts.remove(&id);
-                self.event(Event::AlertCompleted { id, button });
+                let roles = roles.clone();
+                match self.armed.answer_alert(id, &roles)? {
+                    Some(button) => {
+                        self.mirror.alerts.remove(&id);
+                        self.event(Event::AlertCompleted { id, button });
+                    }
+                    // Left up: it waits for the next armed answer.
+                    None => return Ok(()),
+                }
             } else {
                 return Ok(());
             }
@@ -1994,6 +2017,7 @@ impl ScenarioTarget for RecordingTarget {
             Input::RespondToNextFileDialog(_)
             | Input::RespondToNextFilePanel(_)
             | Input::RespondToNextContextMenu(_)
+            | Input::HoldNextContextMenu
             | Input::RespondToNextAlert(_) => {
                 self.armed.arm(input);
             }
@@ -2073,6 +2097,16 @@ impl ScenarioTarget for RecordingTarget {
             .get(&id)
             .map(|w| w.posted_messages.clone())
             .ok_or_else(|| format!("{id} is not mounted"))
+    }
+
+    fn alert_titles(&self, window: WindowId) -> Result<Vec<String>, String> {
+        Ok(self
+            .mirror
+            .alerts
+            .iter()
+            .filter(|(_, (w, _))| *w == window)
+            .filter_map(|(id, _)| self.mirror.alert_titles.get(id).cloned())
+            .collect())
     }
 
     fn window_insets(&self, window: WindowId) -> Result<WindowInsets, String> {

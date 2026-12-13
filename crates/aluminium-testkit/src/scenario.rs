@@ -358,6 +358,10 @@ pub enum Step {
     /// a menu opened with nothing armed is dismissed. WS-1D's
     /// `respond_to_next_context_menu`.
     RespondToNextContextMenu(Option<Vec<String>>),
+    /// Leave the next context menu up, unanswered, so a capture shows it
+    /// (a later armed answer closes it). A native driver cannot hold a
+    /// context menu yet (`hold_next_context_menu`, a missing hook).
+    HoldNextContextMenu,
     /// Ask for a widget's context menu with a secondary click at `(x, y)`
     /// relative to its frame. WS-1D's `secondary_click(id, x, y)`.
     SecondaryClick { target: Locator, x: f32, y: f32 },
@@ -477,6 +481,16 @@ pub enum Step {
         target: Locator,
         messages: Vec<String>,
     },
+    /// `window` shows an alert titled `title` (an alert is not a widget,
+    /// so [`Step::Expect`] cannot find it): give
+    /// [`AlertResponse::Hold`] before the step that opens it
+    /// ([`ScenarioTarget::alert_titles`]).
+    ExpectAlert { window: WindowId, title: String },
+    /// Some widget that is not hidden (by itself or a hidden ancestor)
+    /// shows exactly this text ([`Scenario::expect_shown`]): a hidden
+    /// label with the text, such as a list's unused empty slot, does not
+    /// count.
+    ExpectShown(String),
 }
 
 /// A pointer press: WS-1D's `inspect::PointerPress`, mirrored until that
@@ -522,6 +536,11 @@ pub enum AlertResponse {
     Key(aluminium_core::Key),
     /// Close the alert without a button.
     Dismiss,
+    /// Leave the alert up, unanswered, as a user who has not answered yet:
+    /// it stays on screen for [`Step::ExpectAlert`] and captures, until a
+    /// later armed answer completes it. A native driver cannot hold an
+    /// alert yet (`hold_next_alert`, a missing hook).
+    Hold,
 }
 
 impl fmt::Display for Step {
@@ -560,6 +579,7 @@ impl fmt::Display for Step {
                 write!(f, "choose menu item {path:?} in window {}", window.0)
             }
             Step::RespondToNextContextMenu(None) => write!(f, "dismiss the next context menu"),
+            Step::HoldNextContextMenu => write!(f, "hold the next context menu open"),
             Step::RespondToNextContextMenu(Some(path)) => {
                 write!(f, "choose {path:?} in the next context menu")
             }
@@ -638,6 +658,14 @@ impl fmt::Display for Step {
             }
             Step::ExpectWebMessages { target, messages } => {
                 write!(f, "expect {target}'s page to have received {messages:?}")
+            }
+            Step::ExpectAlert { window, title } => {
+                write!(f, "expect an alert {title:?} in window {}", window.0)
+            }
+            // As `expect_text(text, text)` printed it, which the example
+            // goldens record.
+            Step::ExpectShown(text) => {
+                write!(f, "expect {text:?} {:?}", Expect::Text(text.clone()))
             }
         }
     }
@@ -773,8 +801,10 @@ impl Scenario {
     }
 
     /// Assert that some widget shows exactly `text`.
+    /// Expect some visible widget to show exactly `text`
+    /// ([`Step::ExpectShown`]).
     pub fn expect_shown(self, text: &str) -> Self {
-        self.expect_text(text, text)
+        self.step(Step::ExpectShown(text.to_string()))
     }
 
     pub fn expect_absent(self, target: impl Into<Locator>) -> Self {
@@ -1043,6 +1073,21 @@ impl Scenario {
         })
     }
 
+    /// Leave the next context menu up, unanswered
+    /// ([`Step::HoldNextContextMenu`]).
+    pub fn hold_next_context_menu(self) -> Self {
+        self.step(Step::HoldNextContextMenu)
+    }
+
+    /// Expect the main window to show an alert titled `title`
+    /// ([`Step::ExpectAlert`]).
+    pub fn expect_alert(self, title: &str) -> Self {
+        self.step(Step::ExpectAlert {
+            window: MAIN_WINDOW,
+            title: title.to_string(),
+        })
+    }
+
     /// Expect `target` below its window's title bar, which is at least
     /// `bar` points tall ([`Step::ExpectClearsTitleBar`]).
     pub fn expect_clears_title_bar(self, target: impl Into<Locator>, bar: f32) -> Self {
@@ -1115,6 +1160,7 @@ pub enum Input {
         path: Vec<String>,
     },
     RespondToNextContextMenu(Option<Vec<String>>),
+    HoldNextContextMenu,
     SecondaryClick {
         id: WidgetId,
         x: f32,
@@ -1200,6 +1246,7 @@ impl Input {
             Input::RespondToNextFileDialog(_) => "answering file panels",
             Input::ChooseMenuItem { .. } => "choosing menu bar items",
             Input::RespondToNextContextMenu(_) => "answering context menus",
+            Input::HoldNextContextMenu => "holding context menus open",
             Input::SecondaryClick { .. } => "secondary clicks",
             Input::RespondToNextAlert(_) => "answering alerts",
             Input::PointerDown { .. }
@@ -1360,6 +1407,23 @@ pub trait ScenarioTarget {
     fn web_messages(&self, id: WidgetId) -> Result<Vec<String>, String> {
         let _ = id;
         Err(crate::native::hooks::missing_readback_named("web_messages"))
+    }
+
+    /// The item titles of the context menu open in `window`, in order
+    /// (`None`: no menu open), for captures. The default refuses as a
+    /// missing readback.
+    fn context_menu_items(&self, window: WindowId) -> Result<Option<Vec<String>>, String> {
+        let _ = window;
+        Err(crate::native::hooks::missing_readback_named(
+            "context_menu_items",
+        ))
+    }
+
+    /// The titles of the alerts `window` shows, front first
+    /// ([`Step::ExpectAlert`]). The default refuses as a missing readback.
+    fn alert_titles(&self, window: WindowId) -> Result<Vec<String>, String> {
+        let _ = window;
+        Err(crate::native::hooks::missing_readback_named("alert_titles"))
     }
 
     /// The insets `window` reports ([`Step::ExpectClearsTitleBar`]). The
@@ -1647,6 +1711,23 @@ fn native_only(locator: &Locator, tree: &Tree, step: &str) -> Result<WidgetId, S
     })
 }
 
+/// The composed toolbar's search field with placeholder `placeholder` in
+/// `window`: a `TextInput` widget, which a backend that does not declare
+/// `toolbars` shows in place of a native search item.
+fn composed_search(tree: &Tree, window: WindowId, placeholder: &str) -> Option<WidgetId> {
+    let reachable = tree.reachable_from(&[window]);
+    tree.nodes
+        .iter()
+        .find(|n| {
+            reachable.contains(&n.id)
+                && n.placeholder == placeholder
+                && n.state
+                    .as_ref()
+                    .is_some_and(|s| s.kind == aluminium_core::WidgetKind::TextInput)
+        })
+        .map(|n| n.id)
+}
+
 /// Run `scenario` against `target`, stopping at the first failing step.
 ///
 /// The target must have been built from `scenario.app()`.
@@ -1745,6 +1826,7 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                 window: *window,
                 path: path.clone(),
             }),
+            Step::HoldNextContextMenu => target.input(&Input::HoldNextContextMenu),
             Step::RespondToNextContextMenu(path) => {
                 target.input(&Input::RespondToNextContextMenu(path.clone()))
             }
@@ -1849,6 +1931,39 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                     ))
                 }
             })(),
+            Step::ExpectShown(text) => {
+                let tree = target.tree();
+                let showing: Vec<WidgetId> = tree
+                    .nodes
+                    .iter()
+                    .filter(|n| {
+                        n.state.as_ref().and_then(|s| s.text.as_deref()) == Some(text.as_str())
+                    })
+                    .map(|n| n.id)
+                    .collect();
+                if showing.is_empty() {
+                    Err(format!(
+                        "no widget matches {}",
+                        Locator::text(text.as_str())
+                    ))
+                } else if showing.iter().all(|id| tree.effectively_hidden(*id)) {
+                    Err(format!(
+                        "expected {text:?} shown, but every widget showing it is hidden: {showing:?}"
+                    ))
+                } else {
+                    Ok(())
+                }
+            }
+            Step::ExpectAlert { window, title } => target.alert_titles(*window).and_then(|have| {
+                if have.iter().any(|t| t == title) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "expected an alert {title:?} in window {}, but it shows {have:?}",
+                        window.0
+                    ))
+                }
+            }),
             Step::ExpectWebMessages {
                 target: locator,
                 messages,
@@ -1879,12 +1994,22 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                 window,
                 title,
                 text,
-            } => target.input(&Input::TypeInToolbarSearch {
-                window: *window,
-                title: title.clone(),
-                item: None,
-                text: text.clone(),
-            }),
+            } => {
+                // A backend without native toolbars (Win32, the composed
+                // toolbar) shows the search field as a TextInput: type into
+                // it through the normal text path. Only a native toolbar
+                // search field takes the driver's `type_in_toolbar_search`.
+                let tree = target.tree();
+                match composed_search(&tree, *window, title) {
+                    Some(id) => target.perform(id, &NativeAction::SetText(text.clone())),
+                    None => target.input(&Input::TypeInToolbarSearch {
+                        window: *window,
+                        title: title.clone(),
+                        item: None,
+                        text: text.clone(),
+                    }),
+                }
+            }
             Step::ClickStatusItem { title, button } => target.input(&Input::ClickStatusItem {
                 title: title.clone(),
                 item: None,
@@ -1980,7 +2105,15 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                             Ok(image) => (Some(image), None),
                             Err(why) => (None, Some(why)),
                         };
-                        let layout = target.tree().render_window(*window);
+                        let mut layout = target.tree().render_window(*window);
+                        // Alerts and menus are not widgets: list the ones on
+                        // screen.
+                        for title in target.alert_titles(*window).unwrap_or_default() {
+                            layout.push_str(&format!("  alert {title:?}\n"));
+                        }
+                        if let Ok(Some(items)) = target.context_menu_items(*window) {
+                            layout.push_str(&format!("  context menu {items:?}\n"));
+                        }
                         report.captures.push(crate::visual::Capture {
                             name: name.clone(),
                             layout,

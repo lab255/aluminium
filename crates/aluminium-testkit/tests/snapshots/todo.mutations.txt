@@ -11,16 +11,16 @@ Create { id: WidgetId(7), kind: Label, parent: SurfaceContent(WidgetId(4)), prop
 Create { id: WidgetId(8), kind: Label, parent: SurfaceContent(WidgetId(4)), props: [Text("Add a task above to get started."), Align(Center), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
 Create { id: WidgetId(9), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("0 todos left"), TextColor(Some(System(SecondaryLabel)))], before: None }
 Create { id: WidgetId(10), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Clear Completed"), Enabled(false)], before: None }
-SetMenuBar { menus: Some([NativeMenu { title: "File", entries: [Item(NativeMenuItem { id: MenuItemId(1), title: "Close Window", shortcut: <role default>, enabled: true, checked: None, role: Some(CloseWindow), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(2), title: "Quit", shortcut: <role default>, enabled: true, checked: None, role: Some(Quit), action: false })], role: None }, NativeMenu { title: "Edit", entries: [Item(NativeMenuItem { id: MenuItemId(3), title: "Undo", shortcut: <role default>, enabled: true, checked: None, role: Some(Undo), action: false }), Item(NativeMenuItem { id: MenuItemId(4), title: "Redo", shortcut: <role default>, enabled: true, checked: None, role: Some(Redo), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(5), title: "Cut", shortcut: <role default>, enabled: true, checked: None, role: Some(Cut), action: false }), Item(NativeMenuItem { id: MenuItemId(6), title: "Copy", shortcut: <role default>, enabled: true, checked: None, role: Some(Copy), action: false }), Item(NativeMenuItem { id: MenuItemId(7), title: "Paste", shortcut: <role default>, enabled: true, checked: None, role: Some(Paste), action: false }), Item(NativeMenuItem { id: MenuItemId(8), title: "Delete", shortcut: <role default>, enabled: true, checked: None, role: Some(Delete), action: false }), Item(NativeMenuItem { id: MenuItemId(9), title: "Select All", shortcut: <role default>, enabled: true, checked: None, role: Some(SelectAll), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(10), title: "Delete Todo", shortcut: Some(Shortcut { key: Backspace, modifiers: Modifiers(8) }), enabled: false, checked: None, role: None, action: true }), Item(NativeMenuItem { id: MenuItemId(11), title: "Clear Completed", shortcut: Some(Shortcut { key: Character('k'), modifiers: Modifiers(9) }), enabled: false, checked: None, role: None, action: true })], role: None }, NativeMenu { title: "Window", entries: [Item(NativeMenuItem { id: MenuItemId(12), title: "Minimize", shortcut: <role default>, enabled: true, checked: None, role: Some(Minimize), action: false }), Item(NativeMenuItem { id: MenuItemId(13), title: "Zoom", shortcut: <role default>, enabled: true, checked: None, role: Some(Zoom), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(14), title: "Bring All to Front", shortcut: <role default>, enabled: true, checked: None, role: Some(BringAllToFront), action: false })], role: Some(Window) }]) }
+SetMenuBar { menus: Some([NativeMenu { title: "Todos", entries: [Item(NativeMenuItem { id: MenuItemId(1), title: "About Todos", shortcut: <role default>, enabled: true, checked: None, role: Some(About), action: false }), Item(NativeMenuItem { id: MenuItemId(2), title: "Quit Todos", shortcut: <role default>, enabled: true, checked: None, role: Some(Quit), action: false })], role: None }, NativeMenu { title: "File", entries: [Separator, Item(NativeMenuItem { id: MenuItemId(3), title: "Close Window", shortcut: <role default>, enabled: true, checked: None, role: Some(CloseWindow), action: false })], role: None }, NativeMenu { title: "Edit", entries: [Item(NativeMenuItem { id: MenuItemId(4), title: "Undo", shortcut: <role default>, enabled: true, checked: None, role: Some(Undo), action: false }), Item(NativeMenuItem { id: MenuItemId(5), title: "Redo", shortcut: <role default>, enabled: true, checked: None, role: Some(Redo), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(6), title: "Cut", shortcut: <role default>, enabled: true, checked: None, role: Some(Cut), action: false }), Item(NativeMenuItem { id: MenuItemId(7), title: "Copy", shortcut: <role default>, enabled: true, checked: None, role: Some(Copy), action: false }), Item(NativeMenuItem { id: MenuItemId(8), title: "Paste", shortcut: <role default>, enabled: true, checked: None, role: Some(Paste), action: false }), Item(NativeMenuItem { id: MenuItemId(9), title: "Delete", shortcut: <role default>, enabled: true, checked: None, role: Some(Delete), action: false }), Item(NativeMenuItem { id: MenuItemId(10), title: "Select All", shortcut: <role default>, enabled: true, checked: None, role: Some(SelectAll), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(11), title: "Delete Todo", shortcut: Some(Shortcut { key: Backspace, modifiers: Modifiers(8) }), enabled: false, checked: None, role: None, action: true }), Item(NativeMenuItem { id: MenuItemId(12), title: "Clear Completed", shortcut: Some(Shortcut { key: Character('k'), modifiers: Modifiers(9) }), enabled: false, checked: None, role: None, action: true })], role: None }, NativeMenu { title: "Window", entries: [Item(NativeMenuItem { id: MenuItemId(13), title: "Minimize", shortcut: <role default>, enabled: true, checked: None, role: Some(Minimize), action: false }), Item(NativeMenuItem { id: MenuItemId(14), title: "Zoom", shortcut: <role default>, enabled: true, checked: None, role: Some(Zoom), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(15), title: "Bring All to Front", shortcut: <role default>, enabled: true, checked: None, role: Some(BringAllToFront), action: false })], role: Some(Window) }, NativeMenu { title: "Help", entries: [], role: Some(Help) }]) }
 SetFrame { id: WidgetId(1), frame: Rect { x: 0.0, y: 0.0, width: 400.0, height: 520.0 } }
 SetScrollContentSize { id: WidgetId(1), width: 400.0, height: 520.0 }
 SetFrame { id: WidgetId(2), frame: Rect { x: 20.0, y: 20.0, width: 305.0, height: 24.0 } }
 SetFrame { id: WidgetId(3), frame: Rect { x: 333.0, y: 20.0, width: 47.0, height: 27.0 } }
-SetFrame { id: WidgetId(4), frame: Rect { x: 20.0, y: 55.0, width: 360.0, height: 402.0 } }
+SetFrame { id: WidgetId(4), frame: Rect { x: 20.0, y: 55.0, width: 360.0, height: 410.0 } }
 SetFrame { id: WidgetId(5), frame: Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(6), frame: Rect { x: 154.0, y: 148.0, width: 52.0, height: 52.0 } }
-SetFrame { id: WidgetId(7), frame: Rect { x: 114.0, y: 206.0, width: 133.0, height: 24.0 } }
-SetFrame { id: WidgetId(8), frame: Rect { x: 57.0, y: 236.0, width: 246.0, height: 19.0 } }
+SetFrame { id: WidgetId(6), frame: Rect { x: 154.0, y: 152.0, width: 52.0, height: 52.0 } }
+SetFrame { id: WidgetId(7), frame: Rect { x: 114.0, y: 210.0, width: 133.0, height: 24.0 } }
+SetFrame { id: WidgetId(8), frame: Rect { x: 57.0, y: 240.0, width: 246.0, height: 19.0 } }
 SetFrame { id: WidgetId(9), frame: Rect { x: 20.0, y: 477.0, width: 95.0, height: 19.0 } }
 SetFrame { id: WidgetId(10), frame: Rect { x: 242.0, y: 473.0, width: 138.0, height: 27.0 } }
 > WindowAppearanceChanged { window: WindowId(1), appearance: Light }
@@ -37,8 +37,8 @@ Create { id: WidgetId(12), kind: Label, parent: SurfaceContent(WidgetId(11)), pr
 Create { id: WidgetId(13), kind: Checkbox, parent: SurfaceContent(WidgetId(11)), props: [Text("Done"), AccessibilityLabel("Buy milk done"), Checked(false)], before: None }
 SetProp { id: WidgetId(9), prop: Text("1 todo left") }
 SetProp { id: WidgetId(5), prop: Hidden(false) }
-SetFrame { id: WidgetId(5), frame: Rect { x: 0.0, y: 0.0, width: 360.0, height: 402.0 } }
-SetScrollContentSize { id: WidgetId(5), width: 360.0, height: 402.0 }
+SetFrame { id: WidgetId(5), frame: Rect { x: 0.0, y: 0.0, width: 360.0, height: 410.0 } }
+SetScrollContentSize { id: WidgetId(5), width: 360.0, height: 410.0 }
 SetFrame { id: WidgetId(11), frame: Rect { x: 2.0, y: 2.0, width: 356.0, height: 28.0 } }
 SetFrame { id: WidgetId(12), frame: Rect { x: 8.0, y: 5.0, width: 279.0, height: 19.0 } }
 SetFrame { id: WidgetId(13), frame: Rect { x: 295.0, y: 5.0, width: 53.0, height: 19.0 } }
@@ -66,50 +66,42 @@ SetFrame { id: WidgetId(9), frame: Rect { x: 20.0, y: 477.0, width: 95.0, height
 > Toggled { id: WidgetId(13), value: true }
 SetProp { id: WidgetId(9), prop: Text("1 todo left") }
 SetProp { id: WidgetId(10), prop: Enabled(true) }
-SetMenuItemState { item: MenuItemId(11), enabled: true, checked: None }
+SetMenuItemState { item: MenuItemId(12), enabled: true, checked: None }
 SetFrame { id: WidgetId(9), frame: Rect { x: 20.0, y: 477.0, width: 87.0, height: 19.0 } }
 # step 7: expect Checkbox[0] Checked(true)
 # step 8: Click on "Clear Completed"
 > Clicked { id: WidgetId(10) }
+Create { id: WidgetId(17), kind: Surface, parent: Window(WindowId(1)), props: [AccessibilityRole(Status), AccessibilityLabel("Cleared 1 completed todo"), Background(System(ControlBackground)), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(10.0)], before: None }
+Create { id: WidgetId(18), kind: Label, parent: SurfaceContent(WidgetId(17)), props: [Text("Cleared 1 completed todo"), Wrap(true), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(19), kind: Button, parent: SurfaceContent(WidgetId(17)), props: [Text("Undo"), ButtonStyle(Plain)], before: None }
+Announce { window: Some(WindowId(1)), message: "Cleared 1 completed todo" }
+StartTimer { id: 1, ms: 5000 }
 Destroy { id: WidgetId(12) }
 Destroy { id: WidgetId(13) }
 Destroy { id: WidgetId(11) }
-Create { id: WidgetId(17), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityLabel("Cleared 1 completed todo"), Background(Rgba(Rgba { r: 0, g: 122, b: 255, a: 26 })), BorderColor(Rgba(Rgba { r: 0, g: 122, b: 255, a: 255 })), BorderWidth(1.0), CornerRadius(6.0)], before: Some(WidgetId(9)) }
-Create { id: WidgetId(18), kind: Label, parent: SurfaceContent(WidgetId(17)), props: [Text("Cleared 1 completed todo"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
-Create { id: WidgetId(19), kind: Button, parent: SurfaceContent(WidgetId(17)), props: [Text("Undo")], before: None }
-Create { id: WidgetId(20), kind: Button, parent: SurfaceContent(WidgetId(17)), props: [Text("Dismiss"), ButtonStyle(Plain)], before: None }
 SetProp { id: WidgetId(10), prop: Enabled(false) }
-SetMenuItemState { item: MenuItemId(11), enabled: false, checked: None }
-SetScrollContentSize { id: WidgetId(1), width: 410.0, height: 520.0 }
-SetFrame { id: WidgetId(4), frame: Rect { x: 20.0, y: 55.0, width: 360.0, height: 359.0 } }
-SetFrame { id: WidgetId(5), frame: Rect { x: 0.0, y: 0.0, width: 360.0, height: 359.0 } }
-SetScrollContentSize { id: WidgetId(5), width: 360.0, height: 359.0 }
+SetMenuItemState { item: MenuItemId(12), enabled: false, checked: None }
 SetFrame { id: WidgetId(14), frame: Rect { x: 2.0, y: 2.0, width: 356.0, height: 28.0 } }
-SetFrame { id: WidgetId(17), frame: Rect { x: 20.0, y: 422.0, width: 360.0, height: 43.0 } }
-SetFrame { id: WidgetId(18), frame: Rect { x: 12.0, y: 12.0, width: 198.0, height: 19.0 } }
-SetFrame { id: WidgetId(19), frame: Rect { x: 218.0, y: 8.0, width: 55.0, height: 27.0 } }
-SetFrame { id: WidgetId(20), frame: Rect { x: 281.0, y: 8.0, width: 77.0, height: 27.0 } }
+SetFrame { id: WidgetId(17), frame: Rect { x: 64.0, y: 449.0, width: 272.0, height: 43.0 } }
+SetFrame { id: WidgetId(18), frame: Rect { x: 12.0, y: 12.0, width: 185.0, height: 19.0 } }
+SetFrame { id: WidgetId(19), frame: Rect { x: 205.0, y: 8.0, width: 55.0, height: 27.0 } }
 # step 9: expect no "Buy milk"
 # step 10: expect "Cleared 1 completed todo" Text("Cleared 1 completed todo")
 # step 11: snapshot "cleared"
 # step 12: Click on "Undo"
 > Clicked { id: WidgetId(19) }
-Create { id: WidgetId(21), kind: Surface, parent: ScrollContent(WidgetId(5)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Buy milk"), PointerEvents(PointerMask(3)), ContextMenu(true), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: Some(WidgetId(14)) }
-Create { id: WidgetId(22), kind: Label, parent: SurfaceContent(WidgetId(21)), props: [Text("Buy milk"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
-Create { id: WidgetId(23), kind: Checkbox, parent: SurfaceContent(WidgetId(21)), props: [Text("Done"), AccessibilityLabel("Buy milk done"), Checked(true)], before: None }
+StopTimer { id: 1 }
+Create { id: WidgetId(20), kind: Surface, parent: ScrollContent(WidgetId(5)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Buy milk"), PointerEvents(PointerMask(3)), ContextMenu(true), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: Some(WidgetId(14)) }
+Create { id: WidgetId(21), kind: Label, parent: SurfaceContent(WidgetId(20)), props: [Text("Buy milk"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(22), kind: Checkbox, parent: SurfaceContent(WidgetId(20)), props: [Text("Done"), AccessibilityLabel("Buy milk done"), Checked(true)], before: None }
+SetProp { id: WidgetId(10), prop: Enabled(true) }
+SetMenuItemState { item: MenuItemId(12), enabled: true, checked: None }
 Destroy { id: WidgetId(18) }
 Destroy { id: WidgetId(19) }
-Destroy { id: WidgetId(20) }
 Destroy { id: WidgetId(17) }
-SetProp { id: WidgetId(10), prop: Enabled(true) }
-SetMenuItemState { item: MenuItemId(11), enabled: true, checked: None }
-SetScrollContentSize { id: WidgetId(1), width: 400.0, height: 520.0 }
-SetFrame { id: WidgetId(4), frame: Rect { x: 20.0, y: 55.0, width: 360.0, height: 402.0 } }
-SetFrame { id: WidgetId(5), frame: Rect { x: 0.0, y: 0.0, width: 360.0, height: 402.0 } }
-SetScrollContentSize { id: WidgetId(5), width: 360.0, height: 402.0 }
-SetFrame { id: WidgetId(21), frame: Rect { x: 2.0, y: 2.0, width: 356.0, height: 28.0 } }
-SetFrame { id: WidgetId(22), frame: Rect { x: 8.0, y: 5.0, width: 279.0, height: 19.0 } }
-SetFrame { id: WidgetId(23), frame: Rect { x: 295.0, y: 5.0, width: 53.0, height: 19.0 } }
+SetFrame { id: WidgetId(20), frame: Rect { x: 2.0, y: 2.0, width: 356.0, height: 28.0 } }
+SetFrame { id: WidgetId(21), frame: Rect { x: 8.0, y: 5.0, width: 279.0, height: 19.0 } }
+SetFrame { id: WidgetId(22), frame: Rect { x: 295.0, y: 5.0, width: 53.0, height: 19.0 } }
 SetFrame { id: WidgetId(14), frame: Rect { x: 2.0, y: 30.0, width: 356.0, height: 28.0 } }
 # step 13: expect "Buy milk" Text("Buy milk")
 # step 14: expect no "Cleared 1 completed todo"

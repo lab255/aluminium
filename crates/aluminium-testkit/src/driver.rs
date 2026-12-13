@@ -127,6 +127,21 @@ pub trait TestDriverExt: BackendTestDriver {
         None
     }
 
+    /// The titles of the alerts `window` shows, front first, read from
+    /// the platform. `None` (the default): the driver cannot tell.
+    fn alert_titles(&self, window: WindowId) -> Option<Vec<String>> {
+        let _ = window;
+        None
+    }
+
+    /// The items of the context menu `window` shows (`Some(None)`: none
+    /// is open), read from the platform. `None` (the default): the driver
+    /// cannot tell.
+    fn context_menu_items(&self, window: WindowId) -> Option<Option<Vec<String>>> {
+        let _ = window;
+        None
+    }
+
     /// Whether the platform shows `id` within its scroll view (scrolled
     /// into view). `None` (the default): the driver cannot tell.
     fn scrolled_into_view(&self, id: WidgetId) -> Option<bool> {
@@ -667,6 +682,21 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
         }
     }
 
+    /// The alerts the platform shows ([`TestDriverExt::alert_titles`]).
+    fn alert_titles(&self, window: WindowId) -> Result<Vec<String>, String> {
+        self.driver
+            .alert_titles(window)
+            .ok_or_else(|| crate::native::hooks::missing_readback_named("alert_titles"))
+    }
+
+    /// The context menu the platform shows
+    /// ([`TestDriverExt::context_menu_items`]).
+    fn context_menu_items(&self, window: WindowId) -> Result<Option<Vec<String>>, String> {
+        self.driver
+            .context_menu_items(window)
+            .ok_or_else(|| crate::native::hooks::missing_readback_named("context_menu_items"))
+    }
+
     /// The insets the platform reports, read back through the driver
     /// ([`TestDriverExt::window_insets`]).
     fn window_insets(&self, window: WindowId) -> Result<aluminium_core::WindowInsets, String> {
@@ -898,6 +928,14 @@ impl TestDriverExt for HeadlessDriver {
 
     fn window_insets(&self, window: WindowId) -> Option<aluminium_core::WindowInsets> {
         self.target.window_insets(window).ok()
+    }
+
+    fn alert_titles(&self, window: WindowId) -> Option<Vec<String>> {
+        self.target.alert_titles(window).ok()
+    }
+
+    fn context_menu_items(&self, window: WindowId) -> Option<Option<Vec<String>>> {
+        self.target.context_menu_items(window).ok()
     }
 
     fn scrolled_into_view(&self, id: WidgetId) -> Option<bool> {

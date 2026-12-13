@@ -43,6 +43,10 @@ impl DriverHooks for MacosTestDriver {
                     AlertResponse::Dismiss => {
                         self.respond_to_next_alert_with_key(aluminium_core::Key::Escape)
                     }
+                    // The driver answers every alert; it cannot leave one up.
+                    AlertResponse::Hold => {
+                        return Err(aluminium_core::inspect::missing_hook("hold_next_alert"))
+                    }
                 }
                 Ok(())
             }
@@ -116,8 +120,8 @@ impl DriverHooks for MacosTestDriver {
             // from the start.
             Input::InterceptOpenUrl => Ok(()),
             // WS-4D's native toolbar and split view (#40): the core's
-            // BackendTestDriver methods.
-            other => super::hooks::toolbar_search!(self, other)
+            // BackendTestDriver methods; toolbar search by name.
+            other => super::hooks::by_name!(self, other)
                 .or_else(|| super::hooks::forward_phase_d(self, other))
                 .unwrap_or_else(|| refuse_unified(other)),
         }
@@ -237,6 +241,21 @@ impl BackendTestDriver for NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
+    /// The messages the page received, from the driver's
+    /// `page_messages(&self, WidgetId) -> Option<Vec<String>>` by name: not
+    /// read back until the backend's bridge logs them.
+    fn web_messages(&self, id: WidgetId) -> Option<Vec<String>> {
+        #[allow(unused_imports)]
+        use super::hooks::DriverHooks as _;
+        self.driver.page_messages(id)
+    }
+
+    /// The URLs `OpenUrl` asked to open, as the driver recorded them
+    /// (never opened).
+    fn opened_urls(&self) -> Result<Vec<String>, String> {
+        super::hooks::opened_urls_by_name!(self.driver)
+    }
+
     /// The content view's bounds less `contentLayoutRect` (what AppKit
     /// says content can use unobscured), in whole half-points: the insets
     /// the backend reports for a full-size-content window.
@@ -254,12 +273,6 @@ impl TestDriverExt for NativeDriver {
             clean(leading),
             clean(trailing),
         ))
-    }
-
-    /// The URLs `OpenUrl` asked to open, as the driver recorded them
-    /// (never opened).
-    fn opened_urls(&self) -> Result<Vec<String>, String> {
-        Ok(self.driver.opened_urls())
     }
 
     /// Whether AppKit shows the widget's view within its clip views:
