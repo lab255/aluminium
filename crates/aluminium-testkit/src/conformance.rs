@@ -2171,7 +2171,6 @@ fn accessibility_states() -> Scenario {
 /// it) stays below the card laid over it, which takes the pointer press
 /// (the card reports presses; the backdrop does not).
 fn backdrop() -> Scenario {
-    let primary = PointerPress::new(PointerButton::Primary);
     Scenario::new("backdrop", || {
         window("Backdrop", || {
             let clicks = signal(0u32);
@@ -2209,9 +2208,10 @@ fn backdrop() -> Scenario {
         })
     })
     .snapshot("backdrop below the card")
-    // The card's centre, over the section.
-    .pointer_down(76.0, 76.0, primary)
-    .pointer_up(76.0, 76.0, primary)
+    // The card's centre, over the section, read from the card's frame
+    // (where the row puts the card is the layout's business, not this
+    // scenario's: #45 moves it to the top of its cell).
+    .pointer_click(Locator::test_id("card"))
     .expect_shown("card presses 1")
 }
 
