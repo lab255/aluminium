@@ -28,6 +28,10 @@
 //!   `Shape` on a `CAShapeLayer`.
 //! * [`animation`] — transactions; [`environment`] — the user's
 //!   accessibility and display settings.
+//! * The app-level kinds (WS-4 Phase E): [`web_view`] (`WKWebView`),
+//!   [`log_view`], [`status_item`] (`NSStatusItem`), [`services`] (the
+//!   clipboard, opening URLs, the activation policy) and [`icons`] (the
+//!   semantic icons as SF Symbols).
 
 use std::fmt;
 
@@ -47,23 +51,30 @@ mod context_menu;
 mod delegate;
 mod dialog;
 mod driver;
+mod driver_kinds;
 mod environment;
 mod focus;
+mod icons;
 mod image;
 mod keyboard;
+mod log_view;
 mod menu;
 mod metrics;
 mod pointer;
 mod range;
+mod services;
 mod shape;
+mod status_item;
 mod surface;
 mod text;
 mod wake;
+mod web_view;
 mod widget;
 mod window;
 
 pub use app::MacosBackend;
 pub use driver::MacosTestDriver;
+pub use log_view::LogStats;
 
 /// Stand-in for an unbounded extent. Large enough for any real document,
 /// small enough to stay numerically safe as a `CGFloat`.

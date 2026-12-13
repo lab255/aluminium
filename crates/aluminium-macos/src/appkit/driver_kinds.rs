@@ -1,0 +1,380 @@
+//! The test driver's side of WS-4 Phase E: status items, quitting and
+//! reopening, the clipboard and URLs, web views and log views.
+
+use std::cell::Cell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use aluminium_core::inspect::DriverResult;
+use aluminium_core::protocol::{Icon, PointerButton, StatusItemId, WidgetId};
+use std::ptr::NonNull;
+
+use block2::{RcBlock, StackBlock};
+use objc2::msg_send;
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2_app_kit::{
+    NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSMenu, NSStatusItem, NSView,
+};
+use objc2_core_graphics::{CGEvent, CGScrollEventUnit};
+use objc2_foundation::{NSError, NSPoint, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer};
+
+use super::driver::MacosTestDriver;
+use super::log_view::LogStats;
+use super::widget::NativeWidget;
+
+thread_local! {
+    /// Answers armed for the next status item menus, in order.
+    static STATUS_MENU_ANSWERS: std::cell::RefCell<VecDeque<Option<Vec<String>>>> =
+        const { std::cell::RefCell::new(VecDeque::new()) };
+}
+
+impl MacosTestDriver {
+    // ---- status items, quitting, reopening -------------------------------
+
+    /// The native status item the core shows as `id`.
+    pub fn status_item(&self, id: StatusItemId) -> Option<Retained<NSStatusItem>> {
+        self.shared.status_item(id)
+    }
+
+    /// Ids of the status items on screen, ascending.
+    pub fn status_item_ids(&self) -> Vec<StatusItemId> {
+        let mut ids: Vec<StatusItemId> = self
+            .shared
+            .services
+            .borrow()
+            .status_items
+            .items
+            .keys()
+            .copied()
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// Arm the answer to the next status item menu that opens: the titles
+    /// of the item to choose (submenus, then the item), or `None` to
+    /// dismiss it. A menu opened with nothing armed is dismissed.
+    pub fn respond_to_next_status_menu(&mut self, path: Option<Vec<String>>) {
+        STATUS_MENU_ANSWERS.with(|a| a.borrow_mut().push_back(path));
+    }
+
+    /// Click status item `id` with a mouse press and release on its
+    /// button, delivered to the status bar window as AppKit delivers a
+    /// user's. An item with a menu must open it (answered as armed with
+    /// [`respond_to_next_status_menu`](Self::respond_to_next_status_menu));
+    /// one without must reach its action.
+    pub(super) fn click_status_item_natively(
+        &mut self,
+        id: StatusItemId,
+        button: PointerButton,
+    ) -> DriverResult {
+        let item = self
+            .status_item(id)
+            .ok_or_else(|| format!("no status item {id:?}"))?;
+        let control = item
+            .button(self.mtm)
+            .ok_or("the status item has no button")?;
+        let window = control.window().ok_or("the status item is not on screen")?;
+        let (down, up) = match button {
+            PointerButton::Secondary => (NSEventType::RightMouseDown, NSEventType::RightMouseUp),
+            PointerButton::Middle => (NSEventType::OtherMouseDown, NSEventType::OtherMouseUp),
+            _ => (NSEventType::LeftMouseDown, NSEventType::LeftMouseUp),
+        };
+        let centre = control.convertPoint_toView(
+            NSPoint::new(
+                control.bounds().size.width / 2.0,
+                control.bounds().size.height / 2.0,
+            ),
+            None,
+        );
+        let event = |kind| {
+            NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind,
+                centre,
+                NSEventModifierFlags::empty(),
+                0.0,
+                window.windowNumber(),
+                None,
+                0,
+                1,
+                1.0,
+            )
+            .ok_or_else(|| "no mouse event".to_string())
+        };
+        let (down, up) = (event(down)?, event(up)?);
+        // An item with a menu opens it in a tracking loop inside the press:
+        // a timer in the loop's mode answers it. One without a menu tracks
+        // the press until the release, which is posted for that loop.
+        let menu = item.menu(self.mtm);
+        let opened = Rc::new(Cell::new(false));
+        let timer = menu.as_ref().map(|menu| {
+            let path = STATUS_MENU_ANSWERS
+                .with(|a| a.borrow_mut().pop_front())
+                .flatten();
+            answer_menu(menu.clone(), path, opened.clone())
+        });
+        if menu.is_none() {
+            NSApplication::sharedApplication(self.mtm).postEvent_atStart(&up, false);
+        }
+        let before = self.shared.state.borrow().dispatches;
+        window.sendEvent(&down);
+        if let Some(timer) = timer {
+            timer.invalidate();
+        }
+        self.pump_slice(Duration::from_millis(50));
+        let reported = self.shared.state.borrow().dispatches != before;
+        match &menu {
+            Some(_) if !opened.get() => Err("the status item's menu did not open".into()),
+            None if !reported && button == PointerButton::Primary => {
+                Err("the status item's click reached no action".into())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Ask the app to quit as `applicationShouldTerminate:` does (calling
+    /// `terminate:` itself would end the test process). Returns whether
+    /// it quit.
+    pub(super) fn simulate_quit_natively(&mut self) -> bool {
+        let app = NSApplication::sharedApplication(self.mtm);
+        // SAFETY: `delegate` returns the application delegate or nil.
+        let delegate: Option<Retained<AnyObject>> = unsafe { msg_send![&*app, delegate] };
+        let Some(delegate) = delegate else {
+            return false;
+        };
+        // SAFETY: the backend's delegate implements
+        // `applicationShouldTerminate:`.
+        let reply: objc2_app_kit::NSApplicationTerminateReply =
+            unsafe { msg_send![&*delegate, applicationShouldTerminate: &*app] };
+        reply == objc2_app_kit::NSApplicationTerminateReply::TerminateNow
+    }
+
+    /// Ask the app to reopen as a click on its Dock icon does: AppKit
+    /// calls the delegate's `applicationShouldHandleReopen:…` with
+    /// whether any window is visible.
+    pub(super) fn simulate_reopen_natively(&mut self) {
+        let app = NSApplication::sharedApplication(self.mtm);
+        let visible = app.windows().iter().any(|w| w.isVisible());
+        // SAFETY: `delegate` returns the application delegate or nil.
+        let delegate: Option<Retained<AnyObject>> = unsafe { msg_send![&*app, delegate] };
+        if let Some(delegate) = delegate {
+            // SAFETY: the backend's delegate implements the method.
+            let _: bool = unsafe {
+                msg_send![&*delegate, applicationShouldHandleReopen: &*app, hasVisibleWindows: visible]
+            };
+        }
+    }
+
+    // ---- clipboard and URLs ------------------------------------------------
+
+    /// The text on the pasteboard the backend writes: the driver's private
+    /// one (see `services.rs`).
+    pub(super) fn pasteboard_text(&self) -> Option<String> {
+        self.shared.services.borrow().clipboard_text()
+    }
+
+    /// URLs `OpenUrl` asked to open, in order (recorded, never opened).
+    pub fn opened_urls(&self) -> Vec<String> {
+        self.shared.services.borrow().opened_urls()
+    }
+
+    /// Whether the running system can draw `icon` as an SF Symbol.
+    pub fn has_sf_symbol(icon: Icon) -> bool {
+        super::icons::has_symbol(icon)
+    }
+
+    /// The SF Symbol name this backend maps `icon` to.
+    pub fn sf_symbol_name(icon: Icon) -> Option<&'static str> {
+        super::icons::sf_symbol(icon)
+    }
+
+    /// Whether LaunchServices has an app to open `url` with, resolved for
+    /// exactly the `NSURL` that `OpenUrl` would pass to
+    /// `-[NSWorkspace openURL:]` (nothing is opened).
+    pub fn url_has_handler(url: &str) -> bool {
+        super::services::ns_url(url).is_some_and(|ns| {
+            objc2_app_kit::NSWorkspace::sharedWorkspace()
+                .URLForApplicationToOpenURL(&ns)
+                .is_some()
+        })
+    }
+
+    // ---- web views -----------------------------------------------------------
+
+    /// Run `script` in web view `id`'s page and return its result as a
+    /// string (`String(result)`), pumping the loop until WebKit answers or
+    /// `timeout` passes.
+    pub fn evaluate_js(
+        &mut self,
+        id: WidgetId,
+        script: &str,
+        timeout: Duration,
+    ) -> Result<String, String> {
+        let view = self
+            .with_web_view(id)
+            .ok_or_else(|| format!("{id} is not a web view"))?;
+        let result: Rc<std::cell::RefCell<Option<Result<String, String>>>> = Rc::default();
+        let slot = result.clone();
+        let wrapped = format!("String((function () {{ return ({script}); }})())");
+        let done = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
+            // SAFETY: WebKit passes a retained-for-the-call object or nil.
+            let answer = match unsafe { (value.as_ref(), error.as_ref()) } {
+                (_, Some(error)) => Err(error.localizedDescription().to_string()),
+                (Some(value), None) => Ok(value
+                    .downcast_ref::<NSString>()
+                    .map(|s| s.to_string())
+                    .unwrap_or_default()),
+                (None, None) => Ok(String::new()),
+            };
+            *slot.borrow_mut() = Some(answer);
+        });
+        // SAFETY: evaluating a script on the main thread; the block is
+        // copied by WebKit.
+        unsafe {
+            view.evaluateJavaScript_completionHandler(&NSString::from_str(&wrapped), Some(&done))
+        };
+        let deadline = Instant::now() + timeout;
+        while result.borrow().is_none() && Instant::now() < deadline {
+            self.pump_slice(Duration::from_millis(10));
+        }
+        let answer = result.borrow_mut().take();
+        answer.unwrap_or_else(|| Err("the script did not finish in time".into()))
+    }
+
+    /// Pump until `done` holds or `timeout` passes; returns whether it held.
+    pub fn pump_until(&mut self, timeout: Duration, mut done: impl FnMut(&Self) -> bool) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if done(self) {
+                return true;
+            }
+            self.pump_slice(Duration::from_millis(10));
+        }
+        done(self)
+    }
+
+    /// The URL web view `id` shows, as WebKit reports it.
+    pub fn web_view_url(&self, id: WidgetId) -> Option<String> {
+        let view = self.with_web_view(id)?;
+        // SAFETY: a plain property read on the main thread.
+        unsafe { view.URL() }
+            .and_then(|u| u.absoluteString())
+            .map(|s| s.to_string())
+    }
+
+    /// The outermost view of web view `id` (the `WKWebView`).
+    fn with_web_view(&self, id: WidgetId) -> Option<Retained<objc2_web_kit::WKWebView>> {
+        let st = self.shared.state.borrow();
+        match st.widgets.get(&id).map(|e| &e.widget) {
+            Some(NativeWidget::WebView(web)) => Some(web.view.clone()),
+            _ => None,
+        }
+    }
+
+    // ---- log views -----------------------------------------------------------
+
+    /// Log view `id`'s text, read from its text storage.
+    pub fn log_text(&self, id: WidgetId) -> Option<String> {
+        self.with_log(id, |log| log.string())
+    }
+
+    /// Log view `id`'s line count, as the core counts lines.
+    pub fn log_line_count(&self, id: WidgetId) -> Option<usize> {
+        self.with_log(id, |log| log.line_count())
+    }
+
+    /// The text storage operations log view `id` has seen.
+    pub fn log_stats(&self, id: WidgetId) -> Option<LogStats> {
+        self.with_log(id, |log| log.stats)
+    }
+
+    /// Whether log view `id` shows the end of its text.
+    pub fn log_at_end(&self, id: WidgetId) -> Option<bool> {
+        self.with_log(id, |log| log.at_end())
+    }
+
+    /// The vertical scroll offset of log view `id`.
+    pub fn log_scroll_offset(&self, id: WidgetId) -> Option<f64> {
+        self.with_log(id, |log| log.scroll.documentVisibleRect().origin.y)
+    }
+
+    /// The character at the top of log view `id`'s visible rect.
+    pub fn log_top_line(&self, id: WidgetId) -> Option<String> {
+        self.with_log(id, |log| {
+            let visible = log.scroll.documentVisibleRect();
+            let index = log
+                .text
+                .characterIndexForInsertionAtPoint(NSPoint::new(4.0, visible.origin.y + 6.0));
+            let text = log.string();
+            let units: Vec<u16> = text.encode_utf16().collect();
+            let start = units[..index.min(units.len())]
+                .iter()
+                .rposition(|&u| u == u16::from(b'\n'))
+                .map_or(0, |p| p + 1);
+            let end = units[start..]
+                .iter()
+                .position(|&u| u == u16::from(b'\n'))
+                .map_or(units.len(), |p| start + p);
+            String::from_utf16_lossy(&units[start..end])
+        })
+    }
+
+    /// Scroll log view `id` by `lines` wheel lines (negative: up, towards
+    /// the start), through the scroll view's own `scrollWheel:`, as a
+    /// mouse wheel or trackpad does.
+    pub fn log_scroll_wheel(&mut self, id: WidgetId, pixels: i32) -> Result<(), String> {
+        let scroll: Retained<NSView> = self
+            .with_log(id, |log| log.scroll.clone().into_super())
+            .ok_or_else(|| format!("{id} is not a log view"))?;
+        // Positive wheel deltas scroll towards the start.
+        let cg = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, -pixels, 0, 0)
+            .ok_or("no scroll event")?;
+        let event = NSEvent::eventWithCGEvent(&cg).ok_or("no NSEvent for the scroll")?;
+        scroll.scrollWheel(&event);
+        self.pump_slice(Duration::from_millis(20));
+        Ok(())
+    }
+
+    fn with_log<T>(
+        &self,
+        id: WidgetId,
+        f: impl FnOnce(&super::log_view::LogView) -> T,
+    ) -> Option<T> {
+        let st = self.shared.state.borrow();
+        match st.widgets.get(&id).map(|e| &e.widget) {
+            Some(NativeWidget::LogView(log)) => Some(f(log)),
+            _ => None,
+        }
+    }
+}
+
+/// A timer that answers the status item menu on screen from inside its
+/// tracking loop, as `context_menu.rs` answers context menus, and records
+/// in `opened` that the menu was tracking.
+fn answer_menu(
+    menu: Retained<NSMenu>,
+    path: Option<Vec<String>>,
+    opened: Rc<Cell<bool>>,
+) -> Retained<NSTimer> {
+    let answer = StackBlock::new(move |timer: NonNull<NSTimer>| {
+        // SAFETY: the timer is alive while its block runs.
+        unsafe { timer.as_ref() }.invalidate();
+        opened.set(true);
+        let target = path
+            .as_deref()
+            .and_then(|path| super::context_menu::find_item(&menu, path));
+        menu.cancelTrackingWithoutAnimation();
+        if let Some((owner, index)) = target {
+            owner.performActionForItemAtIndex(index);
+        }
+    })
+    .copy();
+    // SAFETY: the block takes the timer, as the API requires.
+    let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(0.05, false, &answer) };
+    // SAFETY: the mode is an immutable NSString constant exported by
+    // Foundation; the common modes include menu tracking.
+    unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+    timer
+}

@@ -571,6 +571,23 @@ define_class!(
             }
         }
 
+        // A click on the Dock icon, or the app launched again while it
+        // runs: report `Reopen`. Answering YES keeps AppKit's own part
+        // (deminiaturizing a minimized window); the app's `on_reopen` does
+        // the rest, such as opening a window when none is visible.
+        // SAFETY: the signature matches the protocol method.
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn application_should_handle_reopen(
+            &self,
+            _sender: &NSApplication,
+            has_visible_windows: bool,
+        ) -> bool {
+            if let Some(shared) = self.ivars().shared.upgrade() {
+                shared.dispatch(Event::Reopen { has_visible_windows });
+            }
+            true
+        }
+
         // Zero windows is a running state: the core, not AppKit, decides
         // when the app quits after its last window closes.
         // SAFETY: the signature matches the protocol method.

@@ -190,6 +190,16 @@ pub(super) fn capabilities() -> Capabilities {
     // reported with `composing`, and the end of a composition with
     // `discarded_text` and `cancelled` (see `text.rs`).
     capabilities.ime_composition = true;
+    // WS-4 Phase E: the app-level kinds (`web_view.rs`, `log_view.rs`,
+    // `status_item.rs`, `services.rs`) and quitting through the core.
+    capabilities.web_view = true;
+    capabilities.log_view = true;
+    capabilities.status_items = true;
+    capabilities.activation_policy = true;
+    capabilities.reopen = true;
+    capabilities.clipboard_write = true;
+    capabilities.open_url = true;
+    capabilities.quit_requests = true;
     capabilities
 }
 
@@ -352,6 +362,8 @@ pub(super) struct Shared {
     pub(super) text_measurers: Vec<MacTextMeasurer>,
     /// This controller's number in the waker's registry (`wake.rs`).
     pub(super) wake_key: Cell<u64>,
+    /// Status items, the clipboard and URL boundaries (`services.rs`).
+    pub(super) services: RefCell<super::services::Services>,
 }
 
 impl Drop for Shared {
@@ -452,6 +464,7 @@ impl Shared {
             metrics,
             text_measurers,
             wake_key: Cell::new(0),
+            services: RefCell::new(super::services::Services::new(options.test_driver)),
         });
         let delegate = AluDelegate::new(mtm, Rc::downgrade(&shared));
         shared.state.borrow_mut().delegate = Some(delegate.clone());
@@ -817,6 +830,13 @@ impl Shared {
                 ..
             } => self.show_context_menu(id, &menu, x, y, opening),
             Mutation::CloseContextMenu { id, opening, .. } => self.close_context_menu(id, opening),
+            mutation @ (Mutation::SetClipboardText { .. }
+            | Mutation::OpenUrl { .. }
+            | Mutation::SetActivationPolicy { .. }
+            | Mutation::SetStatusItem { .. }
+            | Mutation::AppendText { .. }
+            | Mutation::DecideNavigation { .. }
+            | Mutation::PostWebMessage { .. }) => self.apply_service_mutation(mutation),
             other => aluminium_core::unhandled!("appkit", "Mutation", &other),
         }
     }

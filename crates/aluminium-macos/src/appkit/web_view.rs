@@ -1,0 +1,608 @@
+//! `WidgetKind::WebView` on `WKWebView`.
+//!
+//! **Navigation policy.** The page the app sets with `Url` loads without
+//! asking. Every other main-frame navigation (a link, a form, a redirect,
+//! a script, back or forward) is held in WebKit's policy callback, whose
+//! decision handler is kept, and the core is asked with
+//! `NavigationRequested`; the core answers in that event's batch with
+//! `DecideNavigation`, which calls the handler. A redirect is a policy
+//! request while a main-frame navigation is still provisional. Subframes
+//! (iframes) load without asking.
+//!
+//! **New windows.** A request for a new window — a link with
+//! `target="_blank"` (a policy request with no target frame) or
+//! `window.open` (`createWebViewWithConfiguration:`) — is asked about with
+//! `new_window: true`; the core denies it unless the app allows it. A web
+//! view never opens a window: an allowed request is cancelled and its URL
+//! loaded in the same view, and `createWebView…` always returns nil.
+//!
+//! **Reports.** A committed main-frame navigation reports
+//! `WebViewNavigated` with the view's URL; the page title, observed with
+//! key-value observing, reports `WebViewTitleChanged` when it changes.
+//!
+//! **Messages.** A user script, injected at document start into the main
+//! frame of every page, defines `window.aluminium`:
+//! `postMessage(string)` goes to a script message handler and becomes
+//! `WebViewMessage`. `PostWebMessage` calls `window.aluminium.onmessage`
+//! with the message, if the page set it. Messages are queued while a page
+//! is loading and delivered in order once it has finished loading.
+
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::rc::{Rc, Weak};
+
+use aluminium_core::protocol::{Event, NavigationKind, NavigationRequest, Prop, WidgetId};
+use block2::{DynBlock, RcBlock};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2_foundation::{
+    NSKeyValueObservingOptions, NSObject, NSObjectNSKeyValueObserverRegistration, NSObjectProtocol,
+    NSRect, NSString, NSURLRequest, NSURL,
+};
+use objc2_web_kit::{
+    WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
+    WKNavigationType, WKScriptMessage, WKScriptMessageHandler, WKUIDelegate,
+    WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
+    WKWebViewConfiguration, WKWindowFeatures,
+};
+
+use super::app::Shared;
+use super::widget::{NativeWidget, WidgetEntry};
+
+/// The script message handler's name: `window.webkit.messageHandlers.<it>`.
+const HANDLER: &str = "aluminium";
+
+/// Defines `window.aluminium` before the page's own scripts run.
+const BRIDGE: &str = r#"(function () {
+  if (window.aluminium) { return; }
+  var handler = window.webkit.messageHandlers.aluminium;
+  window.aluminium = {
+    onmessage: null,
+    postMessage: function (message) { handler.postMessage(String(message)); }
+  };
+})();"#;
+
+/// The key path observed for title changes.
+const TITLE: &str = "title";
+
+/// A navigation held until the core decides it.
+struct Held {
+    /// WebKit's decision handler; `None` for `window.open`, which WebKit
+    /// asks about synchronously and which is always refused to WebKit.
+    handler: Option<RcBlock<dyn Fn(WKNavigationActionPolicy)>>,
+    new_window: bool,
+    request: Retained<NSURLRequest>,
+}
+
+/// A web view's native parts and its navigation state.
+pub(super) struct WebView {
+    pub(super) view: Retained<WKWebView>,
+    delegate: Retained<WebDelegate>,
+    controller: Retained<WKUserContentController>,
+    /// Navigations waiting for `DecideNavigation`, by id.
+    held: HashMap<u64, Held>,
+    next_navigation: u64,
+    /// The next main-frame navigation is one this backend started (the
+    /// app's `Url`, or a navigation the core allowed): it loads without
+    /// asking.
+    expected: bool,
+    /// A main-frame navigation has started and not yet committed.
+    provisional: bool,
+    /// The current page has finished loading: messages go straight in.
+    loaded: bool,
+    /// Messages waiting for the page to finish loading, in order.
+    queued: Vec<String>,
+    /// The title last reported.
+    title: String,
+    /// The URL the app set last.
+    pub(super) url: String,
+}
+
+pub(super) struct DelegateIvars {
+    shared: Weak<Shared>,
+    id: WidgetId,
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements; `WebDelegate` has
+    // no `Drop` impl.
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AluminiumWebViewDelegate"]
+    #[ivars = DelegateIvars]
+    /// One web view's navigation and UI delegate, script message handler
+    /// and title observer.
+    pub(super) struct WebDelegate;
+
+    // SAFETY: `NSObjectProtocol` has no safety requirements.
+    unsafe impl NSObjectProtocol for WebDelegate {}
+
+    // SAFETY: the methods below match the protocol's signatures.
+    unsafe impl WKNavigationDelegate for WebDelegate {
+        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+        fn decide_policy(
+            &self,
+            _web_view: &WKWebView,
+            action: &WKNavigationAction,
+            handler: &DynBlock<dyn Fn(WKNavigationActionPolicy)>,
+        ) {
+            let Some(shared) = self.ivars().shared.upgrade() else {
+                handler.call((WKNavigationActionPolicy::Cancel,));
+                return;
+            };
+            shared.navigation_action(self.ivars().id, action, Some(handler.copy()));
+        }
+
+        #[unsafe(method(webView:didStartProvisionalNavigation:))]
+        fn did_start(&self, _web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
+            self.with_web(|web| {
+                web.provisional = true;
+                web.loaded = false;
+            });
+        }
+
+        #[unsafe(method(webView:didCommitNavigation:))]
+        fn did_commit(&self, web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
+            self.with_web(|web| {
+                web.provisional = false;
+                web.loaded = false;
+            });
+            // SAFETY: a plain property read on the main thread.
+            let url = unsafe { web_view.URL() }
+                .and_then(|u| u.absoluteString())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            self.dispatch(|id| Event::WebViewNavigated { id, url });
+        }
+
+        #[unsafe(method(webView:didFinishNavigation:))]
+        fn did_finish(&self, _web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
+            let ready = self.with_web(|web| {
+                web.loaded = true;
+                (web.view.clone(), std::mem::take(&mut web.queued))
+            });
+            if let Some((view, queued)) = ready {
+                for message in queued {
+                    deliver(&view, &message);
+                }
+            }
+        }
+
+        #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+        fn did_fail_provisional(
+            &self,
+            _web_view: &WKWebView,
+            _navigation: Option<&WKNavigation>,
+            _error: &objc2_foundation::NSError,
+        ) {
+            self.with_web(|web| web.provisional = false);
+        }
+    }
+
+    // SAFETY: the method below matches the protocol's signature.
+    unsafe impl WKUIDelegate for WebDelegate {
+        #[unsafe(method(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
+        fn create_web_view(
+            &self,
+            _web_view: &WKWebView,
+            _configuration: &WKWebViewConfiguration,
+            action: &WKNavigationAction,
+            _features: &WKWindowFeatures,
+        ) -> *mut WKWebView {
+            if let Some(shared) = self.ivars().shared.upgrade() {
+                shared.navigation_action(self.ivars().id, action, None);
+            }
+            // Never a new view: an allowed request loaded in this one.
+            std::ptr::null_mut()
+        }
+    }
+
+    // SAFETY: the method below matches the protocol's signature.
+    unsafe impl WKScriptMessageHandler for WebDelegate {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn did_receive_message(
+            &self,
+            _controller: &WKUserContentController,
+            message: &WKScriptMessage,
+        ) {
+            // SAFETY: plain property reads on the main thread.
+            let (main, body) = unsafe { (message.frameInfo().isMainFrame(), message.body()) };
+            if !main {
+                return;
+            }
+            let Ok(text) = body.downcast::<NSString>() else {
+                return;
+            };
+            let message = text.to_string();
+            self.dispatch(|id| Event::WebViewMessage { id, message });
+        }
+    }
+
+    impl WebDelegate {
+        // Key-value observing of the web view's `title`.
+        // SAFETY: the signature matches NSObject's
+        // `observeValueForKeyPath:ofObject:change:context:`.
+        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+        fn observe_value(
+            &self,
+            key_path: Option<&NSString>,
+            _object: Option<&AnyObject>,
+            _change: Option<&AnyObject>,
+            _context: *mut c_void,
+        ) {
+            if key_path.is_none_or(|k| k.to_string() != TITLE) {
+                return;
+            }
+            let changed = self.with_web(|web| {
+                // SAFETY: a plain property read on the main thread.
+                let title = unsafe { web.view.title() }
+                    .map(|t| t.to_string())
+                    .unwrap_or_default();
+                (title != web.title).then(|| {
+                    web.title = title.clone();
+                    title
+                })
+            });
+            if let Some(Some(title)) = changed {
+                self.dispatch(|id| Event::WebViewTitleChanged { id, title });
+            }
+        }
+    }
+);
+
+impl WebDelegate {
+    fn new(mtm: MainThreadMarker, shared: Weak<Shared>, id: WidgetId) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(DelegateIvars { shared, id });
+        // SAFETY: `NSObject`'s `init` on an allocated instance with ivars.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    /// Run `f` on this delegate's web view state, if the view still exists.
+    fn with_web<T>(&self, f: impl FnOnce(&mut WebView) -> T) -> Option<T> {
+        let shared = self.ivars().shared.upgrade()?;
+        let mut st = shared.state.borrow_mut();
+        match st.widgets.get_mut(&self.ivars().id).map(|e| &mut e.widget) {
+            Some(NativeWidget::WebView(web)) => Some(f(web)),
+            _ => None,
+        }
+    }
+
+    fn dispatch(&self, event: impl FnOnce(WidgetId) -> Event) {
+        if let Some(shared) = self.ivars().shared.upgrade() {
+            let id = self.ivars().id;
+            if shared.state.borrow().widgets.contains_key(&id) {
+                shared.dispatch(event(id));
+            }
+        }
+    }
+}
+
+pub(super) fn create_web_view(
+    mtm: MainThreadMarker,
+    shared: Weak<Shared>,
+    id: WidgetId,
+) -> NativeWidget {
+    let delegate = WebDelegate::new(mtm, shared, id);
+    // SAFETY (the block): the configuration, controller and script are
+    // fresh objects configured on the main thread before the view exists;
+    // the handler and delegates are this module's `WebDelegate`, which the
+    // `WebView` keeps alive and detaches in `destroy` (the controller holds
+    // the handler strongly, the view its delegates weakly).
+    let (view, controller) = unsafe {
+        let configuration = WKWebViewConfiguration::new(mtm);
+        let controller = configuration.userContentController();
+        let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+            WKUserScript::alloc(mtm),
+            &NSString::from_str(BRIDGE),
+            WKUserScriptInjectionTime::AtDocumentStart,
+            true,
+        );
+        controller.addUserScript(&script);
+        controller.addScriptMessageHandler_name(
+            ProtocolObject::from_ref(&*delegate),
+            &NSString::from_str(HANDLER),
+        );
+        let view = WKWebView::initWithFrame_configuration(
+            WKWebView::alloc(mtm),
+            NSRect::ZERO,
+            &configuration,
+        );
+        view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        view.addObserver_forKeyPath_options_context(
+            &delegate,
+            &NSString::from_str(TITLE),
+            NSKeyValueObservingOptions::New,
+            std::ptr::null_mut(),
+        );
+        (view, controller)
+    };
+    NativeWidget::WebView(Box::new(WebView {
+        view,
+        delegate,
+        controller,
+        held: HashMap::new(),
+        next_navigation: 0,
+        expected: false,
+        provisional: false,
+        loaded: false,
+        queued: Vec::new(),
+        title: String::new(),
+        url: String::new(),
+    }))
+}
+
+impl WebView {
+    /// Load the app's `Url`.
+    fn load(&mut self, url: &str) {
+        self.url = url.to_string();
+        let Some(ns) = super::services::ns_url(url) else {
+            eprintln!("aluminium-macos: WebView: not a URL: {url:?}");
+            return;
+        };
+        self.expected = true;
+        self.start(&ns);
+    }
+
+    /// Start loading `url` in the main frame.
+    fn start(&self, url: &NSURL) {
+        // SAFETY: loading a request on the main thread; a file URL gets
+        // read access to its own directory, as a page needs for its
+        // stylesheets, images and links next to it.
+        unsafe {
+            if url.isFileURL() {
+                let directory = url
+                    .URLByDeletingLastPathComponent()
+                    .unwrap_or_else(|| url.retain());
+                self.view
+                    .loadFileURL_allowingReadAccessToURL(url, &directory);
+            } else {
+                self.view.loadRequest(&NSURLRequest::requestWithURL(url));
+            }
+        }
+    }
+
+    /// Detach everything that refers back to this backend, and cancel the
+    /// navigations still held (WebKit requires every decision handler to
+    /// be called once).
+    pub(super) fn destroy(&mut self) {
+        for (_, held) in self.held.drain() {
+            if let Some(handler) = held.handler {
+                handler.call((WKNavigationActionPolicy::Cancel,));
+            }
+        }
+        // SAFETY: detaching delegates, the handler and the observer this
+        // module attached, on the main thread.
+        unsafe {
+            self.view.stopLoading();
+            self.view.setNavigationDelegate(None);
+            self.view.setUIDelegate(None);
+            self.view
+                .removeObserver_forKeyPath(&self.delegate, &NSString::from_str(TITLE));
+            self.controller
+                .removeScriptMessageHandlerForName(&NSString::from_str(HANDLER));
+        }
+    }
+}
+
+use objc2::Message;
+
+/// Call the page's `window.aluminium.onmessage` with `message`.
+fn deliver(view: &WKWebView, message: &str) {
+    let script = format!(
+        "void (window.aluminium && typeof window.aluminium.onmessage === 'function' \
+         && window.aluminium.onmessage({}));",
+        js_string(message)
+    );
+    // SAFETY: evaluating a script on the main thread, with no completion
+    // handler.
+    unsafe { view.evaluateJavaScript_completionHandler(&NSString::from_str(&script), None) };
+}
+
+/// `text` as a JavaScript string literal.
+pub(super) fn js_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            // Line terminators in JavaScript, though not in JSON.
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Apply a prop that concerns web views.
+pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
+    if let (NativeWidget::WebView(web), Prop::Url(url)) = (&mut entry.widget, prop) {
+        web.load(&url);
+    }
+}
+
+fn kind_of(action: &WKNavigationAction, provisional: bool) -> NavigationKind {
+    // SAFETY: a plain property read on the main thread.
+    match unsafe { action.navigationType() } {
+        WKNavigationType::LinkActivated => NavigationKind::LinkActivated,
+        WKNavigationType::FormSubmitted | WKNavigationType::FormResubmitted => {
+            NavigationKind::FormSubmitted
+        }
+        WKNavigationType::BackForward => NavigationKind::BackForward,
+        WKNavigationType::Reload => NavigationKind::Reload,
+        _ if provisional => NavigationKind::Redirect,
+        _ => NavigationKind::Other,
+    }
+}
+
+impl Shared {
+    /// WebKit asks about a navigation (`handler` set) or a new window
+    /// (`window.open`, no handler): let the backend's own loads and
+    /// subframes through, and hold the rest for the core.
+    fn navigation_action(
+        self: &Rc<Self>,
+        id: WidgetId,
+        action: &WKNavigationAction,
+        handler: Option<RcBlock<dyn Fn(WKNavigationActionPolicy)>>,
+    ) {
+        // SAFETY: plain property reads on the main thread.
+        let (target_main, request) = unsafe {
+            (
+                action.targetFrame().map(|f| f.isMainFrame()),
+                action.request(),
+            )
+        };
+        // No target frame: the page wants a new window.
+        let new_window = handler.is_none() || target_main.is_none();
+        let allow = |handler: &Option<RcBlock<dyn Fn(WKNavigationActionPolicy)>>| {
+            if let Some(handler) = handler {
+                handler.call((WKNavigationActionPolicy::Allow,));
+            }
+        };
+        if target_main == Some(false) && handler.is_some() {
+            allow(&handler);
+            return;
+        }
+        let url = request
+            .URL()
+            .and_then(|u| u.absoluteString())
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        let navigation = {
+            let mut st = self.state.borrow_mut();
+            let Some(NativeWidget::WebView(web)) = st.widgets.get_mut(&id).map(|e| &mut e.widget)
+            else {
+                drop(st);
+                if let Some(handler) = handler {
+                    handler.call((WKNavigationActionPolicy::Cancel,));
+                }
+                return;
+            };
+            if !new_window && std::mem::take(&mut web.expected) {
+                drop(st);
+                allow(&handler);
+                return;
+            }
+            web.next_navigation += 1;
+            let navigation = web.next_navigation;
+            let kind = kind_of(action, web.provisional);
+            web.held.insert(
+                navigation,
+                Held {
+                    handler,
+                    new_window,
+                    request,
+                },
+            );
+            (navigation, kind)
+        };
+        let (navigation, kind) = navigation;
+        self.dispatch(Event::NavigationRequested(
+            NavigationRequest::new(id, navigation, url)
+                .kind(kind)
+                .new_window(new_window),
+        ));
+        // The core answers in that batch. Unanswered (the event was not
+        // delivered, or the policy removed the view), it is refused.
+        let unanswered = {
+            let mut st = self.state.borrow_mut();
+            match st.widgets.get_mut(&id).map(|e| &mut e.widget) {
+                Some(NativeWidget::WebView(web)) => web.held.remove(&navigation),
+                _ => None,
+            }
+        };
+        if let Some(Held {
+            handler: Some(handler),
+            ..
+        }) = unanswered
+        {
+            handler.call((WKNavigationActionPolicy::Cancel,));
+        }
+    }
+
+    /// `DecideNavigation`.
+    pub(super) fn decide_navigation(&self, id: WidgetId, navigation: u64, allow: bool) {
+        let decided = {
+            let mut st = self.state.borrow_mut();
+            match st.widgets.get_mut(&id).map(|e| &mut e.widget) {
+                Some(NativeWidget::WebView(web)) => {
+                    let held = web.held.remove(&navigation);
+                    // An allowed new window loads here instead: this load
+                    // is the backend's own, so it is not asked about again.
+                    if allow && held.as_ref().is_some_and(|h| h.new_window) {
+                        web.expected = true;
+                    }
+                    held.map(|held| (held, web.view.clone()))
+                }
+                _ => None,
+            }
+        };
+        let Some((held, view)) = decided else {
+            super::violation(format_args!(
+                "DecideNavigation for unknown navigation {navigation} of {id}"
+            ));
+            return;
+        };
+        if held.new_window {
+            if let Some(handler) = held.handler {
+                handler.call((WKNavigationActionPolicy::Cancel,));
+            }
+            if allow {
+                // SAFETY: loading a request on the main thread.
+                unsafe { view.loadRequest(&held.request) };
+            }
+        } else if let Some(handler) = held.handler {
+            handler.call((if allow {
+                WKNavigationActionPolicy::Allow
+            } else {
+                WKNavigationActionPolicy::Cancel
+            },));
+        }
+    }
+
+    /// `PostWebMessage`: deliver now, or once the page has loaded.
+    pub(super) fn post_web_message(&self, id: WidgetId, message: String) {
+        let now = {
+            let mut st = self.state.borrow_mut();
+            match st.widgets.get_mut(&id).map(|e| &mut e.widget) {
+                Some(NativeWidget::WebView(web)) if web.loaded && web.queued.is_empty() => {
+                    Some((web.view.clone(), message))
+                }
+                Some(NativeWidget::WebView(web)) => {
+                    web.queued.push(message);
+                    None
+                }
+                _ => {
+                    drop(st);
+                    super::violation(format_args!("PostWebMessage for non-web-view {id}"));
+                    None
+                }
+            }
+        };
+        if let Some((view, message)) = now {
+            deliver(&view, &message);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::js_string;
+
+    #[test]
+    fn messages_become_javascript_string_literals() {
+        assert_eq!(js_string("plain"), r#""plain""#);
+        assert_eq!(js_string("a\"b\\c"), r#""a\"b\\c""#);
+        assert_eq!(js_string("1\n2\u{2028}3"), r#""1\n2 3""#);
+        assert_eq!(js_string("\u{1}"), r#""\u0001""#);
+        assert_eq!(js_string("héllo 🌍"), "\"héllo 🌍\"");
+    }
+}

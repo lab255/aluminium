@@ -73,6 +73,9 @@ pub(super) fn key_views(entry: &WidgetEntry) -> Vec<Retained<NSView>> {
             stepper.retain().into_super().into_super(),
         ],
         NativeWidget::Surface(surface) => vec![surface.retain().into_super()],
+        // Not tab stops in the core's focus order (a page's own controls
+        // are the engine's).
+        NativeWidget::WebView(_) | NativeWidget::LogView(_) => Vec::new(),
         NativeWidget::Label(_)
         | NativeWidget::Scroll { .. }
         | NativeWidget::Image(_)
