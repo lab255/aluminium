@@ -226,7 +226,7 @@ pub fn unified_signature(input: &crate::Input) -> Option<&'static str> {
     })
 }
 
-/// Forward a WS-1 Phase D input to the core's [`BackendTestDriver`]
+/// Forward a WS-1 Phase D input to the core's [`BackendTestDriver`](aluminium_core::inspect::BackendTestDriver)
 /// method for it, for a backend driver that implements the trait (Win32,
 /// GTK). `None` for any other input. A toolbar or status item the
 /// reference has no native item for (the backend does not declare the

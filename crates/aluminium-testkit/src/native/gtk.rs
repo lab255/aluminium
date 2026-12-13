@@ -91,7 +91,7 @@ fn started(mut driver: GtkTestDriver) -> NativeDriver {
 /// reduced motion. GTK's driver cannot hold another environment, and the
 /// accent (the desktop portal's) is not read. Returns the lines recorded
 /// with each capture: the accent (not reported) and the font GTK draws
-/// text with ([`font_line`]), so a runner without the expected font shows
+/// text with (`font_line`), so a runner without the expected font shows
 /// up as a layout difference.
 pub fn steady_for_capture(native: &mut NativeDriver) -> String {
     if let Some(settings) = gtk4::Settings::default() {

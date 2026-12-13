@@ -218,7 +218,7 @@ pub fn reset_output_dir(dir: &Path) -> Result<(), String> {
 /// Whether `dir` holds only what the visual harness writes into its
 /// output directories: scene captures (`*.png`, `*.layout.txt`,
 /// `*.no-image.txt`, `*.source.txt`), report files (`index.html`,
-/// `review.md`, `review.json`), the [`OWNED`] marker, and subdirectories
+/// `review.md`, `review.json`), the `OWNED` marker, and subdirectories
 /// (the probe's and the calibration runs', at most two levels down) that
 /// hold only the same. A symlink, or any other file, makes it not the
 /// harness's.
