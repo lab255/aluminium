@@ -481,7 +481,11 @@ jobs:
           if [[ ! -f ../base/crates/aluminium-testkit/benches/list.rs ]]; then
             echo "::notice::the base has no benchmarks yet; nothing to compare"; exit 0
           fi
-          (cd ../base && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" $BENCH --save-baseline base)
+          # Its own target dir: in head's, cargo would take the base's
+          # aluminium-core as fresh for head (same package, same version)
+          # and head's test kit would fail on newer core API. The
+          # baselines still meet through the shared CRITERION_HOME.
+          (cd ../base && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/bench-base" $BENCH --save-baseline base)
 
       - name: Benchmark head against the base (fails above +50%)
         shell: bash
