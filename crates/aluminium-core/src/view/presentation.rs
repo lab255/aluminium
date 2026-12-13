@@ -267,6 +267,9 @@ pub(crate) fn install_menu_bar(handle: HostHandle, builder: Rc<dyn Fn() -> MenuB
     let Some(app_scope) = app_scope else {
         return;
     };
+    // A rebuild a signal causes outside any core entry point still has the
+    // core current, so `ui_handle()` works in the builder every time.
+    let context = crate::runtime::core_context();
     run_in_scope(app_scope, || {
         let current: Rc<RefCell<Option<Scope>>> = Rc::new(RefCell::new(None));
         effect(move || {
@@ -282,7 +285,10 @@ pub(crate) fn install_menu_bar(handle: HostHandle, builder: Rc<dyn Fn() -> MenuB
                 return;
             };
             let (scope, (menus, mut items)) = create_scope(|| {
-                let bar = builder();
+                let bar = match &context {
+                    Some(context) => context.enter(|| builder()),
+                    None => builder(),
+                };
                 let mut items = Vec::new();
                 let menus = bar
                     .menus

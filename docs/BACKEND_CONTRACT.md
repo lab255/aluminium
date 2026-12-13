@@ -49,6 +49,18 @@ quit:
   that closes the last window ends with `Quit`.
 * On `Quit` the core has already disposed every window's reactive state;
   destroy the native windows and widgets and return.
+* **Startup runs in `init`, windows or not.** `core.init()` runs the app's
+  start hooks (`App::on_start`) first, with the core current and no window
+  current, then builds the app's windows, menu bar and status items, all
+  with the core current (so `ui_handle()` works in every builder, and in
+  the menu-bar and status-item builders' later rebuilds too). A backend
+  needs nothing for this beyond the steps above: it must declare its
+  capabilities and install its measurer and metrics before `init`, because
+  a start hook may already open a window or start a timer, and the batch
+  `init` returns may hold no `CreateWindow` at all (a menu-bar app). Keep
+  the loop running in that case. Work a start hook's threads post before
+  the waker is installed is not lost: `set_waker` calls the new waker at
+  once when work is waiting.
 
 `UiCore` is `!Send`; everything happens on the main thread.
 
@@ -324,6 +336,31 @@ does, Win32 EN_CHANGE does), the backend must guard against it (e.g. a
   light/dark appearance, accent colour and increased contrast without the
   core re-sending anything.
 
+`SystemColor::Link` is the accent used as text: links, and text or
+glyphs in the accent hue on the window or a control background. Map it to
+the platform's accent-as-text colour (AppKit `linkColor`, WinUI
+`AccentTextFillColorPrimary`, libadwaita `accent_color`, which is lighter
+than `accent_bg_color` in dark mode), not to the accent fill, so it keeps
+text contrast on the window. `SystemColor::Accent` is the fill.
+
+Two system colours name the text that sits on a fill rather than on the
+window (WS-1 Phase D2, protocol version 3):
+
+* `SystemColor::TextOnAccent`: text and glyphs on an accent fill, such as
+  a prominent button's label (AppKit `alternateSelectedControlTextColor`,
+  WinUI `TextOnAccentFillColorPrimary`, libadwaita `accent_fg_color`).
+* `SystemColor::SelectedContentText`: text on
+  `SelectedContentBackground`, such as a selected row's title (AppKit
+  `alternateSelectedControlTextColor`, Win32 `COLOR_HIGHLIGHTTEXT`, GTK
+  `theme_selected_fg_color`).
+
+Map each to the platform's own colour for that pairing, so it reads on the
+fill it pairs with (`Accent`, `SelectedContentBackground`) in both
+appearances and in high contrast. Both are white in the placeholder
+tables. Selected text must meet the 4.5:1 text rule. Text on the accent
+has one native exception: white on macOS's dark accent is 3.65:1, the
+platform's own pairing, so that pair is held to 3:1 instead.
+
 A backend that does not map system colours yet resolves them through
 `SystemColor::placeholder_rgba`, a static light-appearance table, and must
 leave `Capabilities::system_colors` false. The headless backend does the
@@ -524,12 +561,39 @@ consumes it ends dispatch. "Plain" means no modifiers.
    dialog behaviour. On macOS (`ReturnKey::DefaultButton`) a focused push
    button does not take Return; Space presses it. The default button fires
    only when focus is on a widget that does not handle Return.
-   With `surface_button_roles`, a visible clickable Surface may carry
-   `ButtonRole::Default` or `ButtonRole::Cancel` too. Such surfaces come
-   first, topmost (last in document order) first, then buttons in document
-   order. The core gives a popover's scrim the Cancel role, so Escape
-   dismisses the popover from any control in it, once, and does not also
-   reach the window's Cancel button.
+   With `surface_button_roles`, a clickable Surface may carry
+   `ButtonRole::Default` or `ButtonRole::Cancel` too; it counts only while
+   visible and enabled (`Enabled(false)` takes it out, as for a button).
+   Such surfaces come first, topmost (last in document order) first, then
+   buttons in document order. The core gives a popover's scrim the Cancel
+   role, so Escape dismisses the popover from any control in it, once, and
+   does not also reach the window's Cancel button. Themed buttons
+   (`Theme::aluminium`, `ControlStyle::Themed`) are surfaces that carry
+   their button's role (`Surface::button_role`), so a themed default
+   button follows "Who owns Return" exactly as a native one: on macOS it
+   fires when the focused widget does not handle Return (a focused themed
+   button does not), and under `ReturnKey::FocusedControl` a focused
+   themed button takes Return first. Without the capability the core
+   sends no role on a surface, and Return and Escape reach native buttons
+   only.
+
+   **Modal surfaces.** With `modal_surfaces`, while a window shows a
+   visible `Surface` with `Modal(true)` (an in-window dialog on the overlay
+   layer, from `show_modal_overlay`), every step considers only the
+   widgets inside the topmost such surface (the last in document order):
+   the dialog's default and cancel buttons take Return and Escape, and
+   the window's buttons, role surfaces and key equivalents beneath it are
+   inert until it closes. A control behind the dialog that still has
+   focus gets no key at all (step 2 is skipped for it, so Return does not
+   press a focused button or submit a field beneath the dialog), and the
+   key goes on to the dialog's roles. One key has one owner: if a handler
+   run for the key (a field's `Submitted`, a surface's `KeyDown`) shows or
+   closes a modal surface, dispatch of that key ends there, so it neither
+   clicks the surface behind the new dialog nor presses the dialog's
+   default button. Menu shortcuts (step 3) still work. Focus is
+   not trapped by the protocol (the app autofocuses the dialog's first
+   control). Without the capability the core sends no `Modal`, and dispatch
+   runs over the whole window.
 
 **Who owns Return.** Each press of Return has exactly one owner. The
 focused widget gets the first claim. If it handles Return, it consumes the
@@ -723,6 +787,41 @@ unsupported family. Layout and rendering therefore stay in step. The prop
 is still sent, so the backend can report it. Backends that ignore families
 altogether keep the default.
 
+## Platform metrics: baselines, placement and alignment
+
+`PlatformMetrics::control_metrics(kind, size)` reports, besides a control's
+chrome and sizes, three values that let layout align what the user sees
+rather than frames (`Align::Baseline`, `HStack`, form label columns). Each
+must describe the native control exactly as the backend draws it; a native
+test should measure them on a real control (`WidgetSnapshot::first_baseline`
+and `alignment_rect` read them back).
+
+* **`text_inset`**: from the top of the frame to the top of the first
+  line's text box, at the control's natural height (the height layout
+  gives it when nothing constrains it). The core adds the font's ascent
+  (`TextMeasurer::font_metrics`) to get the first baseline, so the inset
+  must hold at any font size. `None` for kinds without text.
+* **`content_placement`**: how the content moves when the frame is taller
+  (or shorter) than its natural height. `Top`: it stays at the top
+  (labels, radio groups). `Center`: it is centred, so it moves by half
+  the extra height (AppKit push buttons and checkboxes). `CenterPast(p)`:
+  it stays at the top until the frame has `p` points to spare, then is
+  centred in the rest (AppKit's text field cell, `CenterPast(8.0)`, which
+  centres only past its 4pt top and bottom inset).
+  `Bottom`: it moves by the whole extra height. The core computes the
+  baseline in any frame from these (`ControlMetrics::first_baseline_in`),
+  so a backend must not move content in a way its placement does not
+  describe; a control whose native placement is something else reports
+  the nearest variant and a note in its backend's metrics.
+* **`alignment_insets`**: how far the visible edge (bezel, glyph, focus
+  ring excluded) lies inside the frame on each side, as AppKit's
+  alignment-rect insets. Zero means the frame is the visible edge.
+
+`DefaultMetrics` carries AppKit's values, which GTK and Win32 inherit until
+they report their own (WS-5 and WS-6 Phase D). Metrics are not protocol: a
+change in them never needs a wire change, only `UiCore::set_metrics` (the
+core then re-lays out every window).
+
 ## Threading
 
 Everything — `init`, `handle_event`, mutation application, measurement — on
@@ -805,6 +904,20 @@ native backend can be smoke-tested with the smoke hook: when
 user had closed each one, ending in `Quit`. A backend that runs timers and
 handles `Quit` therefore exits cleanly with no further support, for example
 `ALUMINIUM_SMOKE_MS=500 cargo run -p counter-rs`.
+
+**Idle.** The headless reference knows exactly when an app has nothing
+left to do: `HeadlessUi::has_posted_work()` (work posted through a
+`UiHandle` waiting to run) and `has_timers()` (a timer started and not
+stopped). `HeadlessUi::run_until_idle(max)` runs posted work, then jumps
+the headless clock to the next timer (`next_timer_due()`), until neither
+remains, and returns the clock time that took; an app with a timer that
+never stops fails at `max`. Work a thread has not posted yet is invisible
+to it, so a test joins its threads first. For example binaries,
+`ALUMINIUM_HEADLESS_UNTIL_IDLE_MS=<n>` makes the `aluminium` facade run
+this way (`headless::HeadlessUntilIdle`) and print
+`ALUMINIUM_HEADLESS_IDLE_AFTER_MS=<ms>` on stderr. An app with a timer
+that never stops (the gallery's clock) is never idle; pair the variable
+with `ALUMINIUM_SMOKE_MS`, whose tick closes every window and quits.
 
 # Visual layer additions
 
@@ -1083,7 +1196,13 @@ empty) and at least one button, in order. Each `AlertButton` has a
 `title` and a `role`:
 
 * `ButtonRole::Default` is the button Return chooses, drawn with emphasis.
-* `ButtonRole::Cancel` is the button Escape chooses.
+* `ButtonRole::Cancel` is the button Escape chooses: Escape on an alert
+  with a Cancel-role button completes it with that button's index, on
+  every backend (AppKit's `\e` key equivalent, `TaskDialog`'s or the
+  in-window dialog's cancel, `AdwAlertDialog`'s close response). An alert
+  with no Cancel-role button either ignores Escape or, where the platform
+  lets Escape close it, completes with `None`. Dismissing an alert in a
+  test driver (`AlertResponse::Dismiss`) is pressing Escape.
 * `ButtonRole::Destructive` is drawn as destructive where the platform has
   a style for it.
 
@@ -1105,8 +1224,9 @@ Rules:
   `sheets` presents a `Sheet` as `Modal`.
 * **Completion.** Deliver exactly one `Event::AlertCompleted { id, button }`
   per `ShowAlert`. `button` is `Some(index)` of the chosen button, or `None`
-  when the alert closed without one (a platform that lets the user dismiss
-  it otherwise). The core calls the app's callback once, with the same
+  when the alert closed without one (Escape on an alert with no
+  Cancel-role button, or a platform that lets the user dismiss it
+  otherwise). The core calls the app's callback once, with the same
   value; an index out of range reads as `None`.
 * **Closed window.** When `window` closes (a `CloseWindow` mutation) while
   its alert is pending or on screen, dismiss the alert and report nothing.
@@ -1382,7 +1502,15 @@ accessibility states need no capability.
 * `FullSizeContent` extends the content under the title bar (AppKit
   `NSWindowStyleMaskFullSizeContentView` with a transparent title bar).
   The backend must report the area the title bar and window buttons cover
-  as `WindowInsetsChanged { window, insets }`. It sends one report after
+  as `WindowInsetsChanged { window, insets }`. The insets cover the
+  content area only: `top` is the title bar's (and toolbar's) height, and
+  `leading` and `trailing` are what a control beside the content would
+  hide, not the window buttons inside the title bar band. `SafeArea` pads
+  content by all three, so on macOS, where the traffic lights sit in the
+  title bar above the content, `leading` is 0 and content is not pushed
+  right of them. (Custom content placed in the title bar band itself
+  would need a separate title-bar leading inset, which is not in the
+  protocol yet.) It sends one report after
   creating the window, and another whenever the area changes (a toolbar is
   set or removed, full screen, a scale change). It sends nothing while the
   area is unchanged.
@@ -1644,6 +1772,24 @@ sends it.
 * Polish tags (`.polish_tag(...)`) are core-only metadata and never reach a
   backend (see `inspect.rs`).
 
+## Announcements
+
+`Capabilities::announcements`. `Mutation::Announce { window, message }`
+asks assistive technology to read `message` out politely, after what it
+is reading and without moving focus (AppKit: post
+`NSAccessibilityAnnouncementRequestedNotification` with a medium priority
+on the window or the app; Win32: `UiaRaiseNotificationEvent` with
+`NotificationProcessing_All` on the window's provider; GTK 4.14:
+`gtk_accessible_announce` with a medium priority). `window`, when set, is
+open. Nothing is reported back, and with no screen reader running it does
+nothing. The core sends it for `announce(..)`: a toast or a finished task
+a screen reader would not otherwise notice. A view that shows such a
+message has `AccessibilityRole::Status`, a polite live region (AppKit's
+status subrole, UIA `LiveSetting::Polite`, GTK
+`GTK_ACCESSIBLE_ROLE_STATUS`). Without the capability the core sends
+nothing; the headless reference records each message in
+`AppChrome::announcements`.
+
 ## Phase D capabilities
 
 | Capability | Covers |
@@ -1663,9 +1809,14 @@ sends it.
 | `quit_requests` | `Event::QuitRequested`. |
 | `clipboard_write`, `open_url` | `SetClipboardText`, `OpenUrl`. |
 | `surface_button_roles` | `ButtonRole` on a clickable Surface (keyboard dispatch step 4). |
+| `announcements` | Reads `Mutation::Announce` out ([Announcements](#announcements)). |
+| `modal_surfaces` | `Prop::Modal`: key equivalents and button roles stay inside the topmost modal surface (keyboard dispatch). |
 
 The headless reference claims all of these except `surface_roles` and
-`icons`. The wire format is `PROTOCOL_VERSION` 2 from this phase on:
-`CreateWindow` and `WindowOptions` gained `style` and `subtitle`, so a
-version 1 message is refused with a version error. It validates both, but does not claim them, because it draws
-nothing.
+`icons`. It validates both, but does not claim them, because it draws
+nothing. The wire format is `PROTOCOL_VERSION` 3: version 2 added
+`style` and `subtitle` to `CreateWindow` and `WindowOptions`, and
+version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
+colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
+`Mutation::Announce`. A message with any other version is refused with
+a version error.
