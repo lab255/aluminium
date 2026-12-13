@@ -779,13 +779,15 @@ fn button_variants_reach_the_backend() {
             .tooltip("Deletes everything")
             .into()
     })));
+    // A backend with macOS' keyboard (as the headless ones): the host's
+    // primary arrives as ⌘ on every host. A bare core keeps the host's.
+    core.set_keyboard_platform(Platform::MacOS);
     let init = core.init();
     let props = props_of(&init, find_button(&init, "b"));
     for expected in [
         Prop::ButtonRole(ButtonRole::Destructive),
         Prop::ButtonStyle(ButtonStyle::Prominent),
         Prop::ControlSize(ControlSize::Large),
-        // The default metrics are macOS': the host's primary arrives as ⌘.
         Prop::KeyEquivalent(Shortcut::new(
             Key::Delete,
             Modifiers::primary_for(Platform::MacOS),

@@ -58,6 +58,8 @@ fn the_menu_bar_reaches_the_backend_as_plain_data() {
             }),
     );
     core.set_capabilities(aluminium_core::headless::headless_capabilities());
+    // A backend with macOS' keyboard (as the headless ones), on every host.
+    core.set_keyboard_platform(Platform::MacOS);
     let batch = core.init();
     let bars = set_menu_bars(&batch);
     assert_eq!(bars.len(), 1, "one SetMenuBar in the initial batch");
