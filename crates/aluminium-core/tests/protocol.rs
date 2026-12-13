@@ -92,20 +92,22 @@ fn text_on_accent_and_on_selection_are_system_colours_that_contrast_with_their_f
         let (x, y) = (lum(a), lum(b));
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
     }
-    for (text, fill) in [
-        (SystemColor::TextOnAccent, SystemColor::Accent),
+    // 4.5:1 (WCAG AA for body text), except white on the accent: macOS's
+    // dark accent gives 3.65:1, the platform's own pairing, so that one
+    // native exception is held to 3:1 and no other pair is.
+    for (text, fill, floor) in [
+        (SystemColor::TextOnAccent, SystemColor::Accent, 3.0),
         (
             SystemColor::SelectedContentText,
             SystemColor::SelectedContentBackground,
+            4.5,
         ),
     ] {
         for appearance in [Appearance::Light, Appearance::Dark] {
             let t = DefaultMetrics.system_color(text, appearance);
             let f = DefaultMetrics.system_color(fill, appearance);
-            // At least 3:1: white on macOS's dark accent is 3.65:1, the
-            // platform's own pairing (a native exception to 4.5:1).
             assert!(
-                contrast(t, f) >= 3.0,
+                contrast(t, f) >= floor,
                 "{text:?} on {fill:?} ({appearance:?}): {:.2}",
                 contrast(t, f)
             );

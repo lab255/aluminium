@@ -357,8 +357,9 @@ window (WS-1 Phase D2, protocol version 3):
 Map each to the platform's own colour for that pairing, so it reads on the
 fill it pairs with (`Accent`, `SelectedContentBackground`) in both
 appearances and in high contrast. Both are white in the placeholder
-tables (white on the dark placeholder accent is 3.65:1, macOS's own
-pairing: a native exception to the 4.5:1 text rule).
+tables. Selected text must meet the 4.5:1 text rule. Text on the accent
+has one native exception: white on macOS's dark accent is 3.65:1, the
+platform's own pairing, so that pair is held to 3:1 instead.
 
 A backend that does not map system colours yet resolves them through
 `SystemColor::placeholder_rgba`, a static light-appearance table, and must
