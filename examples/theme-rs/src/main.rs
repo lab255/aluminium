@@ -1384,12 +1384,13 @@ fn measure(
     let concrete = |token: ColorToken| match theme.resolve_with(token, appearance, high) {
         ColorValue::System(s) => reference_system_color(platform, s, appearance, high),
         ColorValue::Rgba(c) => c,
+        // Not reachable for a token; black is the safe measurement.
         _ => Rgba::rgb(0, 0, 0),
     };
     let base = match appearance {
         // The window's backdrop: black in dark, white in light.
         Appearance::Dark => Rgba::rgb(0, 0, 0),
-        _ => Rgba::rgb(255, 255, 255),
+        _ => Rgba::rgb(255, 255, 255), // the light backdrop, as the check uses
     };
     let window = composite(concrete(ColorToken::WindowBackground), base);
     let back = if bg == ColorToken::WindowBackground {
