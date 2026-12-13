@@ -175,7 +175,15 @@ pub fn launch_production(app: App) -> Result<NativeDriver, String> {
 /// the first window's Win32 palette (the user's accent from the registry,
 /// else Windows' default; the highlight colour under a contrast theme),
 /// so a runner with another accent shows up as a layout difference.
+///
+/// The real cursor is parked outside every window first: a runner's cursor
+/// left over a themed control would show its hover state, and whether the
+/// new window hears of it (a `WM_MOUSEMOVE` on showing) varies from run to
+/// run, so the same scene captured twice differed (a hovered text field's
+/// border, after `Auto` turned themed on Win32 in #47). Parked, a hover
+/// already shown ends (`WM_MOUSELEAVE`) and none starts.
 pub fn steady_for_capture(native: &mut NativeDriver) -> String {
+    native.park_cursor();
     native
         .driver
         .simulate_environment(Some(super::steady_environment()));
@@ -189,6 +197,56 @@ pub fn steady_for_capture(native: &mut NativeDriver) -> String {
 }
 
 impl NativeDriver {
+    /// Move the real cursor to a corner of the virtual screen that no
+    /// window of the app covers (left where it is if every corner is
+    /// covered), and let the backend see it leave.
+    fn park_cursor(&mut self) {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetSystemMetrics, SetCursorPos, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+            SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+        };
+        let rects: Vec<RECT> = self
+            .driver
+            .windows()
+            .into_iter()
+            .filter_map(|w| self.hwnd(w))
+            .filter_map(|hwnd| {
+                let mut rect = RECT::default();
+                // SAFETY: plain query of a live window into a local.
+                unsafe { GetWindowRect(hwnd, &mut rect) }.ok().map(|_| rect)
+            })
+            .collect();
+        // SAFETY: plain metric queries.
+        let (x, y, w, h) = unsafe {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            )
+        };
+        let corners = [
+            POINT {
+                x: x + w - 1,
+                y: y + h - 1,
+            },
+            POINT { x, y: y + h - 1 },
+            POINT { x: x + w - 1, y },
+            POINT { x, y },
+        ];
+        let covered = |p: &POINT| {
+            rects
+                .iter()
+                .any(|r| p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom)
+        };
+        if let Some(p) = corners.iter().find(|p| !covered(p)) {
+            // SAFETY: a plain cursor call.
+            let _ = unsafe { SetCursorPos(p.x, p.y) };
+            self.driver.pump(Duration::from_millis(200));
+        }
+    }
+
     fn hwnd(&self, window: WindowId) -> Option<HWND> {
         let hwnd = self.driver.window_hwnd(window)?;
         // SAFETY: plain query; a destroyed handle reports false.
@@ -484,6 +542,54 @@ mod tests {
     use crate::scenario::PointerPress;
     use aluminium_core::prelude::*;
     use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
+
+    /// A capture never shows hover left by the runner's cursor: with the
+    /// real cursor over a surface around a themed text field (hovered, as
+    /// the field's chrome is), steadying the capture parks the cursor and
+    /// the hover ends.
+    #[test]
+    fn steadying_a_capture_ends_a_hover_left_by_the_cursor() {
+        use aluminium_core::theme::{ControlStyle, ThemeScope};
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::Graphics::Gdi::ClientToScreen;
+        use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
+        let hovered = std::rc::Rc::new(std::cell::Cell::new(false));
+        let h = hovered.clone();
+        let app = App::new().window(
+            Window::new("Hover", move || {
+                let h = h.clone();
+                Column::new()
+                    .padding(20.0)
+                    .child(
+                        // Hover as the themed chrome has it: a surface's.
+                        Surface::new()
+                            .width(200.0)
+                            .height(40.0)
+                            .on_hover(move |inside| h.set(inside))
+                            .child(ThemeScope::control_style(
+                                ControlStyle::Themed,
+                                TextInput::new().a11y_label("Name"),
+                            )),
+                    )
+                    .into()
+            })
+            .size(300.0, 120.0),
+        );
+        let mut native = launch_production(app).expect("start the Win32 backend");
+        let hwnd = native.hwnd(WindowId(1)).expect("the window");
+        // Into the field: 20pt padding, then the field (at 1x on CI; the
+        // centre stays inside at any scale up to 2x).
+        let mut point = POINT { x: 60, y: 30 };
+        // SAFETY: plain window-manager and cursor calls on a live window.
+        unsafe {
+            let _ = ClientToScreen(hwnd, &mut point);
+            SetCursorPos(point.x, point.y).expect("SetCursorPos");
+        }
+        native.pump(Duration::from_millis(300));
+        assert!(hovered.get(), "the cursor over the field hovers it");
+        steady_for_capture(&mut native);
+        assert!(!hovered.get(), "a steadied capture shows no hover");
+    }
 
     /// The scenario adapter forwards `PointerCancel`'s window: cancelling
     /// another window leaves a drag in the first one going.

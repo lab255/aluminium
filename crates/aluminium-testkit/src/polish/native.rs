@@ -20,8 +20,9 @@
 //! `native::launch`), so text boxes and baselines are modelled with the
 //! metrics the frames came from.
 
+use super::model::mount_app;
 use super::model::RESIZES;
-use super::{mount_with, Controls, Layout, MountOptions};
+use super::{Controls, Layout, MountOptions};
 use crate::driver::{TestDriverExt, WindowReadback};
 use crate::scenario::WindowAction;
 use aluminium_core::{App, NativeParent, Rect, View, WidgetId, WindowId};
@@ -68,7 +69,12 @@ pub fn mount_native<D: TestDriverExt>(
         Some(capabilities) => options.capabilities(capabilities),
         None => options,
     };
-    let mut layout = mount_with(options, content);
+    // And it is the app the driver launched, adjusted as the driver
+    // adjusted that (a pinned control tier): Windows resolves `Auto`
+    // themed, so an unpinned shadow composed themed controls (their chrome
+    // surfaces too) the pinned app does not have.
+    let app = driver.shadow_app(options.app(content));
+    let mut layout = mount_app(options, app);
     layout.installed = driver.installed_layout_metrics();
     // The widgets the shadow has after each resize (resized in lockstep,
     // as below): what the backend must show at that size. A widget the app
