@@ -1771,221 +1771,6 @@ fn gallery_accessibility() -> Scenario {
     .a11y("gallery")
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names_are_unique_words() {
-        let names = scenario_names();
-        let mut sorted = names.clone();
-        sorted.sort();
-        sorted.dedup();
-        assert_eq!(sorted.len(), names.len(), "duplicate scenario names");
-        assert!(names
-            .iter()
-            .all(|n| !n.is_empty() && !n.contains(char::is_whitespace)));
-    }
-
-    fn entry(step: usize, kind: &str) -> ExpectedFailure {
-        ExpectedFailure {
-            step,
-            kind: FailureKind::parse(kind).unwrap(),
-            reason: "r".into(),
-        }
-    }
-
-    fn failed(step: usize, kind: &str) -> Outcome {
-        Outcome::Failed(Failure {
-            cause: Cause::Step {
-                step,
-                kind: FailureKind::parse(kind).unwrap(),
-            },
-            message: format!("failed at {step}"),
-        })
-    }
-
-    #[test]
-    fn list_format() {
-        let list = ExpectedFailures::parse(
-            "# c\n\nform: step 3 missing-hook a11y_tree — WS-4 Phase B\n\
-             b: step 0 mismatch #1.frame,#2.text — two fields\n",
-        )
-        .unwrap();
-        assert_eq!(list.entries["form"], {
-            let mut e = entry(3, "missing-hook a11y_tree");
-            e.reason = "WS-4 Phase B".into();
-            e
-        });
-        assert_eq!(
-            list.entries["b"].kind.to_string(),
-            "mismatch #1.frame,#2.text"
-        );
-        for bad in [
-            "form",
-            "form:",
-            "form: no reason yet",
-            "two words: step 1 expectation — x",
-            "form: step 1 expectation —",
-            "form: 1 expectation — x",
-            "form: step one expectation — x",
-            "form: step 1 — x",
-            "form: step 1 crashed — x",
-            "form: step 1 other — x",
-            "form: step 1 missing-hook — x",
-            "form: step 1 expectation extra — x",
-            "form: step 1 mismatch #2.text,#1.frame — unsorted",
-            "form: step 1 mismatch text — no subject",
-            "form: step 1 mismatch focus-log.text — not an id",
-            "a: step 1 expectation — x\na: step 2 expectation — y",
-        ] {
-            assert!(ExpectedFailures::parse(bad).is_err(), "{bad:?} parsed");
-        }
-    }
-
-    #[test]
-    fn the_failure_kinds_round_trip() {
-        for text in [
-            "missing-hook a11y_tree",
-            "missing-readback tooltip",
-            "mismatch #3.frame",
-            "mismatch #2.hidden,#2.text,window1.size",
-            "expectation",
-            "a11y-mismatch 5c1e0f6d2b9a8e47",
-            "refused",
-            "other",
-        ] {
-            assert_eq!(FailureKind::parse(text).unwrap().to_string(), text);
-        }
-        assert!(!FailureKind::Other.listable());
-        for bad in [
-            "a11y-mismatch",
-            "a11y-mismatch 5C1E0F6D2B9A8E47",
-            "a11y-mismatch 5c1e",
-        ] {
-            assert!(FailureKind::parse(bad).is_err(), "{bad:?} parsed");
-        }
-    }
-
-    #[test]
-    fn an_a11y_entry_accepts_only_its_differences() {
-        let missing = "window \"Shapes\": children are [], expected [image \"Triangle\"]";
-        let renamed = "window \"Shapes\" > button \"Go\" #0: name is None, expected Some(\"Go\")";
-        let message = |lines: &[&str]| {
-            format!(
-                "{} from the reference:\n{}\nplatform:\nwindow \"Shapes\"\nreference:\n",
-                crate::driver::A11Y_DIFFERS,
-                lines.join("\n")
-            )
-        };
-        let print = FailureKind::a11y_fingerprint(&[missing]);
-        assert_eq!(
-            FailureKind::of_message(&message(&[missing])),
-            FailureKind::A11yMismatch(print.clone())
-        );
-        let listed = ExpectedFailures {
-            entries: [("s".to_string(), entry(1, &format!("a11y-mismatch {print}")))].into(),
-        };
-        let names = vec!["s".to_string()];
-        let judge = |lines: &[&str]| {
-            let kind = FailureKind::of_message(&message(lines));
-            let outcome = Outcome::Failed(Failure {
-                cause: Cause::Step { step: 1, kind },
-                message: message(lines),
-            });
-            verdict("macos", vec![("s".into(), outcome)], &listed, &names)
-        };
-        let same = judge(&[missing]);
-        assert!(same.passed(), "{same}");
-        assert!(same.to_string().contains(missing), "{same}");
-        // One more difference, or another one, is another failure.
-        assert!(!judge(&[missing, renamed]).passed());
-        assert!(!judge(&[renamed]).passed());
-    }
-
-    #[test]
-    fn verdict_rules() {
-        let list = ExpectedFailures {
-            entries: [
-                ("b", entry(1, "missing-hook a11y_tree")),
-                ("c", entry(1, "missing-hook a11y_tree")),
-                ("e", entry(2, "missing-hook a11y_tree")),
-                ("f", entry(2, "missing-hook a11y_tree")),
-                ("g", entry(2, "missing-hook a11y_tree")),
-                ("gone", entry(0, "expectation")),
-            ]
-            .into_iter()
-            .map(|(n, e)| (n.to_string(), e))
-            .collect(),
-        };
-        let names: Vec<String> = ["a", "b", "c", "d", "e", "f", "g"]
-            .map(String::from)
-            .to_vec();
-        let v = verdict(
-            "macos",
-            vec![
-                ("a".into(), Outcome::Passed),
-                ("b".into(), failed(1, "missing-hook a11y_tree")),
-                ("c".into(), Outcome::Passed),
-                ("d".into(), failed(0, "expectation")),
-                // Listed, but failed at an earlier step.
-                ("e".into(), failed(1, "missing-hook a11y_tree")),
-                // Listed, but failed differently at the listed step.
-                ("f".into(), failed(2, "a11y-mismatch 5c1e0f6d2b9a8e47")),
-                // Listed, but the process crashed.
-                (
-                    "g".into(),
-                    Outcome::Failed(Failure::process("crashed (exit code 42)", "")),
-                ),
-            ],
-            &list,
-            &names,
-        );
-        assert!(!v.passed());
-        let judgement = |name: &str| &v.judgements.iter().find(|(n, _)| n == name).unwrap().1;
-        assert_eq!(*judgement("a"), Judgement::Passed);
-        assert!(matches!(judgement("b"), Judgement::ExpectedFailure { .. }));
-        assert!(matches!(judgement("c"), Judgement::UnexpectedPass { .. }));
-        for name in ["d", "e", "f", "g"] {
-            assert!(
-                matches!(judgement(name), Judgement::Failed { .. }),
-                "{name}: {:?}",
-                judgement(name)
-            );
-        }
-        assert_eq!(v.stale_entries, ["gone"]);
-        let text = v.to_string();
-        assert!(text
-            .contains("UNEXPECTED PASS: remove it from tests/conformance/expected-fail/macos.txt"));
-        assert!(text.contains("lists \"gone\", which is not a scenario"));
-        assert!(text.contains(
-            "lists `step 2 missing-hook a11y_tree`, but it failed with \
-             `step 2 a11y-mismatch 5c1e0f6d2b9a8e47`"
-        ));
-        assert!(text.contains("FAILED (process failure: crashed (exit code 42))"));
-
-        let ok = verdict(
-            "linux",
-            vec![("b".into(), failed(1, "missing-hook a11y_tree"))],
-            &ExpectedFailures {
-                entries: [("b".to_string(), entry(1, "missing-hook a11y_tree"))].into(),
-            },
-            &names,
-        );
-        assert!(ok.passed(), "{ok}");
-    }
-
-    /// Every list's entries name real scenarios with a specific failure.
-    #[test]
-    fn the_checked_in_lists_parse() {
-        let names = scenario_names();
-        for platform in PLATFORMS {
-            let list = expected_failures(platform).unwrap();
-            assert!(list.unknown(&names).is_empty(), "{platform}");
-        }
-    }
-}
-
 // ---- WS-1 Phase D (WS-7 Phase D) -------------------------------------------
 //
 // One scenario per feature, against the `BackendTestDriver` methods in
@@ -2454,4 +2239,219 @@ fn context_menu_closed_by_rebuild() -> Scenario {
     .respond_to_next_context_menu(None)
     .secondary_click(Locator::test_id("card"), 10.0, 12.0)
     .expect_shown("generation 1")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_unique_words() {
+        let names = scenario_names();
+        let mut sorted = names.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), names.len(), "duplicate scenario names");
+        assert!(names
+            .iter()
+            .all(|n| !n.is_empty() && !n.contains(char::is_whitespace)));
+    }
+
+    fn entry(step: usize, kind: &str) -> ExpectedFailure {
+        ExpectedFailure {
+            step,
+            kind: FailureKind::parse(kind).unwrap(),
+            reason: "r".into(),
+        }
+    }
+
+    fn failed(step: usize, kind: &str) -> Outcome {
+        Outcome::Failed(Failure {
+            cause: Cause::Step {
+                step,
+                kind: FailureKind::parse(kind).unwrap(),
+            },
+            message: format!("failed at {step}"),
+        })
+    }
+
+    #[test]
+    fn list_format() {
+        let list = ExpectedFailures::parse(
+            "# c\n\nform: step 3 missing-hook a11y_tree — WS-4 Phase B\n\
+             b: step 0 mismatch #1.frame,#2.text — two fields\n",
+        )
+        .unwrap();
+        assert_eq!(list.entries["form"], {
+            let mut e = entry(3, "missing-hook a11y_tree");
+            e.reason = "WS-4 Phase B".into();
+            e
+        });
+        assert_eq!(
+            list.entries["b"].kind.to_string(),
+            "mismatch #1.frame,#2.text"
+        );
+        for bad in [
+            "form",
+            "form:",
+            "form: no reason yet",
+            "two words: step 1 expectation — x",
+            "form: step 1 expectation —",
+            "form: 1 expectation — x",
+            "form: step one expectation — x",
+            "form: step 1 — x",
+            "form: step 1 crashed — x",
+            "form: step 1 other — x",
+            "form: step 1 missing-hook — x",
+            "form: step 1 expectation extra — x",
+            "form: step 1 mismatch #2.text,#1.frame — unsorted",
+            "form: step 1 mismatch text — no subject",
+            "form: step 1 mismatch focus-log.text — not an id",
+            "a: step 1 expectation — x\na: step 2 expectation — y",
+        ] {
+            assert!(ExpectedFailures::parse(bad).is_err(), "{bad:?} parsed");
+        }
+    }
+
+    #[test]
+    fn the_failure_kinds_round_trip() {
+        for text in [
+            "missing-hook a11y_tree",
+            "missing-readback tooltip",
+            "mismatch #3.frame",
+            "mismatch #2.hidden,#2.text,window1.size",
+            "expectation",
+            "a11y-mismatch 5c1e0f6d2b9a8e47",
+            "refused",
+            "other",
+        ] {
+            assert_eq!(FailureKind::parse(text).unwrap().to_string(), text);
+        }
+        assert!(!FailureKind::Other.listable());
+        for bad in [
+            "a11y-mismatch",
+            "a11y-mismatch 5C1E0F6D2B9A8E47",
+            "a11y-mismatch 5c1e",
+        ] {
+            assert!(FailureKind::parse(bad).is_err(), "{bad:?} parsed");
+        }
+    }
+
+    #[test]
+    fn an_a11y_entry_accepts_only_its_differences() {
+        let missing = "window \"Shapes\": children are [], expected [image \"Triangle\"]";
+        let renamed = "window \"Shapes\" > button \"Go\" #0: name is None, expected Some(\"Go\")";
+        let message = |lines: &[&str]| {
+            format!(
+                "{} from the reference:\n{}\nplatform:\nwindow \"Shapes\"\nreference:\n",
+                crate::driver::A11Y_DIFFERS,
+                lines.join("\n")
+            )
+        };
+        let print = FailureKind::a11y_fingerprint(&[missing]);
+        assert_eq!(
+            FailureKind::of_message(&message(&[missing])),
+            FailureKind::A11yMismatch(print.clone())
+        );
+        let listed = ExpectedFailures {
+            entries: [("s".to_string(), entry(1, &format!("a11y-mismatch {print}")))].into(),
+        };
+        let names = vec!["s".to_string()];
+        let judge = |lines: &[&str]| {
+            let kind = FailureKind::of_message(&message(lines));
+            let outcome = Outcome::Failed(Failure {
+                cause: Cause::Step { step: 1, kind },
+                message: message(lines),
+            });
+            verdict("macos", vec![("s".into(), outcome)], &listed, &names)
+        };
+        let same = judge(&[missing]);
+        assert!(same.passed(), "{same}");
+        assert!(same.to_string().contains(missing), "{same}");
+        // One more difference, or another one, is another failure.
+        assert!(!judge(&[missing, renamed]).passed());
+        assert!(!judge(&[renamed]).passed());
+    }
+
+    #[test]
+    fn verdict_rules() {
+        let list = ExpectedFailures {
+            entries: [
+                ("b", entry(1, "missing-hook a11y_tree")),
+                ("c", entry(1, "missing-hook a11y_tree")),
+                ("e", entry(2, "missing-hook a11y_tree")),
+                ("f", entry(2, "missing-hook a11y_tree")),
+                ("g", entry(2, "missing-hook a11y_tree")),
+                ("gone", entry(0, "expectation")),
+            ]
+            .into_iter()
+            .map(|(n, e)| (n.to_string(), e))
+            .collect(),
+        };
+        let names: Vec<String> = ["a", "b", "c", "d", "e", "f", "g"]
+            .map(String::from)
+            .to_vec();
+        let v = verdict(
+            "macos",
+            vec![
+                ("a".into(), Outcome::Passed),
+                ("b".into(), failed(1, "missing-hook a11y_tree")),
+                ("c".into(), Outcome::Passed),
+                ("d".into(), failed(0, "expectation")),
+                // Listed, but failed at an earlier step.
+                ("e".into(), failed(1, "missing-hook a11y_tree")),
+                // Listed, but failed differently at the listed step.
+                ("f".into(), failed(2, "a11y-mismatch 5c1e0f6d2b9a8e47")),
+                // Listed, but the process crashed.
+                (
+                    "g".into(),
+                    Outcome::Failed(Failure::process("crashed (exit code 42)", "")),
+                ),
+            ],
+            &list,
+            &names,
+        );
+        assert!(!v.passed());
+        let judgement = |name: &str| &v.judgements.iter().find(|(n, _)| n == name).unwrap().1;
+        assert_eq!(*judgement("a"), Judgement::Passed);
+        assert!(matches!(judgement("b"), Judgement::ExpectedFailure { .. }));
+        assert!(matches!(judgement("c"), Judgement::UnexpectedPass { .. }));
+        for name in ["d", "e", "f", "g"] {
+            assert!(
+                matches!(judgement(name), Judgement::Failed { .. }),
+                "{name}: {:?}",
+                judgement(name)
+            );
+        }
+        assert_eq!(v.stale_entries, ["gone"]);
+        let text = v.to_string();
+        assert!(text
+            .contains("UNEXPECTED PASS: remove it from tests/conformance/expected-fail/macos.txt"));
+        assert!(text.contains("lists \"gone\", which is not a scenario"));
+        assert!(text.contains(
+            "lists `step 2 missing-hook a11y_tree`, but it failed with \
+             `step 2 a11y-mismatch 5c1e0f6d2b9a8e47`"
+        ));
+        assert!(text.contains("FAILED (process failure: crashed (exit code 42))"));
+
+        let ok = verdict(
+            "linux",
+            vec![("b".into(), failed(1, "missing-hook a11y_tree"))],
+            &ExpectedFailures {
+                entries: [("b".to_string(), entry(1, "missing-hook a11y_tree"))].into(),
+            },
+            &names,
+        );
+        assert!(ok.passed(), "{ok}");
+    }
+
+    /// Every list's entries name real scenarios with a specific failure.
+    #[test]
+    fn the_checked_in_lists_parse() {
+        let names = scenario_names();
+        for platform in PLATFORMS {
+            let list = expected_failures(platform).unwrap();
+            assert!(list.unknown(&names).is_empty(), "{platform}");
+        }
+    }
 }
