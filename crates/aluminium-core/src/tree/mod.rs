@@ -84,9 +84,9 @@ pub(crate) use store::{TextOutcome, Tree};
 /// the composite errors; and `Style` carries numeric weight, line height,
 /// token lengths and the layout primitives' semantics (alignment rects,
 /// grid tracks and cells).
-/// Version 5 (WS-4D2): `SplitPane` gained `role`, a new `PaneRole`
-/// (content, sidebar or inspector).
-pub const PROTOCOL_VERSION: u32 = 5;
+/// TODO(WS-4D2, at merge): the next free version: `SplitPane` gained
+/// `role`, a new `PaneRole` (content, sidebar or inspector).
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust
