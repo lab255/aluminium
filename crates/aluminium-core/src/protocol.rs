@@ -906,9 +906,11 @@ pub struct Capabilities {
     /// core's answer.
     pub quit_requests: bool,
     /// Accepts `ButtonRole::Default` and `ButtonRole::Cancel` on a clickable
-    /// `Surface`: plain Return or Escape clicks the topmost such surface
-    /// before any button (see "Keyboard dispatch"). The core gives a
-    /// popover's scrim the Cancel role, so Escape dismisses it.
+    /// `Surface`: plain Return or Escape clicks the topmost visible,
+    /// enabled such surface before any button, unless the focused widget
+    /// took the key (see "Keyboard dispatch"). The core gives a popover's
+    /// scrim the Cancel role, so Escape dismisses it, and themed buttons
+    /// their own role, so Return and Escape reach them as native ones.
     pub surface_button_roles: bool,
 }
 

@@ -1582,7 +1582,9 @@ impl HeadlessUi {
     /// 3. **Key equivalents.** A visible, enabled button whose
     ///    `KeyEquivalent` matches is clicked.
     /// 4. **Button roles.** Plain Return clicks the default button and
-    ///    plain Escape the cancel button, if visible and enabled.
+    ///    plain Escape the cancel button, if visible and enabled: first a
+    ///    clickable surface with that role (`surface_button_roles`), the
+    ///    topmost first, then a native button, in document order.
     pub fn press_key(
         &mut self,
         window: WindowId,
@@ -1680,8 +1682,9 @@ impl HeadlessUi {
             return None;
         }
         let in_order = self.widgets_in_order(window);
-        // Role surfaces (a popover's scrim): the topmost, last in document
-        // order, comes first.
+        // Role surfaces (a popover's scrim, a themed default or cancel
+        // button): visible, enabled and clickable ones only, the topmost
+        // (last in document order) first.
         let role_surfaces: Vec<WidgetId> = in_order
             .iter()
             .rev()
@@ -1690,6 +1693,7 @@ impl HeadlessUi {
                 let w = &self.widgets[id];
                 w.kind == WidgetKind::Surface
                     && w.clickable
+                    && w.enabled
                     && w.button_role != ButtonRole::Normal
                     && !self.is_hidden(*id)
             })

@@ -536,12 +536,21 @@ consumes it ends dispatch. "Plain" means no modifiers.
    dialog behaviour. On macOS (`ReturnKey::DefaultButton`) a focused push
    button does not take Return; Space presses it. The default button fires
    only when focus is on a widget that does not handle Return.
-   With `surface_button_roles`, a visible clickable Surface may carry
-   `ButtonRole::Default` or `ButtonRole::Cancel` too. Such surfaces come
-   first, topmost (last in document order) first, then buttons in document
-   order. The core gives a popover's scrim the Cancel role, so Escape
-   dismisses the popover from any control in it, once, and does not also
-   reach the window's Cancel button.
+   With `surface_button_roles`, a clickable Surface may carry
+   `ButtonRole::Default` or `ButtonRole::Cancel` too; it counts only while
+   visible and enabled (`Enabled(false)` takes it out, as for a button).
+   Such surfaces come first, topmost (last in document order) first, then
+   buttons in document order. The core gives a popover's scrim the Cancel
+   role, so Escape dismisses the popover from any control in it, once, and
+   does not also reach the window's Cancel button. Themed buttons
+   (`Theme::aluminium`, `ControlStyle::Themed`) are surfaces that carry
+   their button's role (`Surface::button_role`), so a themed default
+   button follows "Who owns Return" exactly as a native one: on macOS it
+   fires when the focused widget does not handle Return (a focused themed
+   button does not), and under `ReturnKey::FocusedControl` a focused
+   themed button takes Return first. Without the capability the core
+   sends no role on a surface, and Return and Escape reach native buttons
+   only.
 
 **Who owns Return.** Each press of Return has exactly one owner. The
 focused widget gets the first claim. If it handles Return, it consumes the

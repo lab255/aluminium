@@ -269,6 +269,35 @@ impl Surface {
         }));
         self
     }
+    /// The surface's role in its window's keyboard model, as
+    /// [`Button::role`] gives a native button: with
+    /// [`ButtonRole::Default`], plain Return clicks it when the focused
+    /// widget does not take the key; with [`ButtonRole::Cancel`], plain
+    /// Escape does. The surface must be clickable (`on_click`) and is
+    /// skipped while hidden or disabled. Among several, the topmost
+    /// surface (last in document order, such as a popover's) wins, ahead
+    /// of the window's native buttons. Themed buttons set this from their
+    /// role. See "Keyboard dispatch" in `docs/BACKEND_CONTRACT.md`.
+    ///
+    /// Needs [`Capabilities::surface_button_roles`]; without it the core
+    /// warns once and sends nothing. `Normal` and `Destructive` have no
+    /// keyboard meaning on a surface and send nothing either.
+    ///
+    /// [`Capabilities::surface_button_roles`]: crate::Capabilities::surface_button_roles
+    pub fn button_role(mut self, role: ButtonRole) -> Self {
+        if !matches!(role, ButtonRole::Default | ButtonRole::Cancel) {
+            return self;
+        }
+        let supported = super::chrome::supports(
+            |c| c.surface_button_roles,
+            "surface_button_roles",
+            "a default or cancel role on a surface",
+        );
+        if supported {
+            self.el_mut().push_static_prop(Prop::ButtonRole(role));
+        }
+        self
+    }
     /// [`Surface::on_key_down`] for a surface that claims keys: return
     /// `true` to consume the key, and the backend does nothing more with
     /// it (Space does not click the surface; Return does not fire the

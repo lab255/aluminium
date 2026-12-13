@@ -1410,3 +1410,235 @@ fn an_explicit_opt_out_beats_a_key_handler_in_either_order() {
         ui.flush();
     }
 }
+
+// ---- WS-1D2: default and cancel roles on themed buttons -------------------
+
+use aluminium_core::Platform;
+
+/// Metrics that report `platform`, so headless follows its keyboard
+/// conventions (`ReturnKey`).
+struct On(Platform);
+impl aluminium_core::PlatformMetrics for On {
+    fn control_metrics(
+        &self,
+        kind: WidgetKind,
+        size: aluminium_core::ControlSize,
+    ) -> aluminium_core::ControlMetrics {
+        aluminium_core::DefaultMetrics.control_metrics(kind, size)
+    }
+    fn body_font(&self) -> aluminium_core::TextStyle {
+        aluminium_core::DefaultMetrics.body_font()
+    }
+    fn system_color(
+        &self,
+        color: aluminium_core::SystemColor,
+        appearance: aluminium_core::Appearance,
+    ) -> aluminium_core::Rgba {
+        aluminium_core::DefaultMetrics.system_color(color, appearance)
+    }
+    fn platform(&self) -> Platform {
+        self.0
+    }
+}
+
+struct Counts {
+    preview: Rc<std::cell::Cell<u32>>,
+    save: Rc<std::cell::Cell<u32>>,
+    cancel: Rc<std::cell::Cell<u32>>,
+    submitted: Rc<std::cell::Cell<u32>>,
+}
+
+/// A themed dialog under `Theme::aluminium`: a field, a plain button, a
+/// default button (enabled while `can_save`) and a cancel button.
+fn themed_dialog(platform: Platform, can_save: Signal<bool>) -> (HeadlessUi, Counts) {
+    let counts = Counts {
+        preview: Rc::default(),
+        save: Rc::default(),
+        cancel: Rc::default(),
+        submitted: Rc::default(),
+    };
+    let (p, s, c, sub) = (
+        counts.preview.clone(),
+        counts.save.clone(),
+        counts.cancel.clone(),
+        counts.submitted.clone(),
+    );
+    let app = App::new()
+        .theme(Theme::aluminium())
+        .window(Window::new("Dialog", move || {
+            let (p, s, c, sub) = (p.clone(), s.clone(), c.clone(), sub.clone());
+            Column::new()
+                .child(
+                    TextInput::new()
+                        .test_id("name")
+                        .on_submit(move || sub.set(sub.get() + 1)),
+                )
+                .child(
+                    Button::new("Preview")
+                        .test_id("preview")
+                        .on_click(move || p.set(p.get() + 1)),
+                )
+                .child(
+                    Button::new("Cancel")
+                        .role(ButtonRole::Cancel)
+                        .test_id("cancel")
+                        .on_click(move || c.set(c.get() + 1)),
+                )
+                .child(
+                    Button::new("Save")
+                        .role(ButtonRole::Default)
+                        .test_id("save")
+                        .enabled(move || can_save.get())
+                        .on_click(move || s.set(s.get() + 1)),
+                )
+                .into()
+        }));
+    (HeadlessUi::with_metrics(app, On(platform)), counts)
+}
+
+fn press(ui: &mut HeadlessUi, key: Key) -> Option<WidgetId> {
+    let window = *ui.windows.keys().next().unwrap();
+    ui.press_key(window, key, Modifiers::NONE)
+}
+
+#[test]
+fn themed_default_and_cancel_buttons_are_surfaces_carrying_their_roles() {
+    let (ui, _) = themed_dialog(Platform::MacOS, signal(true));
+    for (id, role) in [
+        ("save", ButtonRole::Default),
+        ("cancel", ButtonRole::Cancel),
+    ] {
+        let w = ui.widget(ui.find_by_test_id(id).unwrap());
+        assert_eq!(w.kind, WidgetKind::Surface, "{id} is themed");
+        assert_eq!(w.button_role, role, "{id}");
+    }
+    let preview = ui.widget(ui.find_by_test_id("preview").unwrap());
+    assert_eq!(preview.button_role, ButtonRole::Normal);
+}
+
+/// macOS (`ReturnKey::DefaultButton`): Return goes to the themed default
+/// button when nothing focused claims it, even from a focused themed
+/// button; Space presses the focused one.
+#[test]
+fn return_presses_the_themed_default_button_on_macos() {
+    let (mut ui, n) = themed_dialog(Platform::MacOS, signal(true));
+    let save = ui.find_by_test_id("save").unwrap();
+    assert_eq!(press(&mut ui, Key::Enter), Some(save), "nothing focused");
+    let preview = ui.find_by_test_id("preview").unwrap();
+    ui.focus(preview);
+    assert_eq!(press(&mut ui, Key::Enter), Some(save), "focused button");
+    assert_eq!(press(&mut ui, Key::Space), Some(preview));
+    // Return in a text field submits it, then reaches the default button.
+    let name = ui.find_by_test_id("name").unwrap();
+    ui.focus(name);
+    assert_eq!(press(&mut ui, Key::Enter), Some(save));
+    assert_eq!(
+        (n.save.get(), n.preview.get(), n.submitted.get()),
+        (3, 1, 1)
+    );
+}
+
+/// Windows and GNOME (`ReturnKey::FocusedControl`): a focused themed
+/// button takes Return itself and the default button does not fire; the
+/// default fires only when the focused control does not handle Return.
+#[test]
+fn return_goes_to_the_focused_themed_button_first_where_the_platform_says_so() {
+    for platform in [Platform::Windows, Platform::Linux] {
+        let (mut ui, n) = themed_dialog(platform, signal(true));
+        let save = ui.find_by_test_id("save").unwrap();
+        let preview = ui.find_by_test_id("preview").unwrap();
+        ui.focus(preview);
+        assert_eq!(press(&mut ui, Key::Enter), None, "{platform:?}: consumed");
+        assert_eq!((n.preview.get(), n.save.get()), (1, 0), "{platform:?}");
+        // A text input does not handle Return (it submits, and the key
+        // continues), so the default button has it.
+        let name = ui.find_by_test_id("name").unwrap();
+        ui.focus(name);
+        assert_eq!(press(&mut ui, Key::Enter), Some(save), "{platform:?}");
+        ui.blur();
+        assert_eq!(press(&mut ui, Key::Enter), Some(save), "{platform:?}");
+        assert_eq!((n.save.get(), n.submitted.get()), (2, 1), "{platform:?}");
+    }
+}
+
+#[test]
+fn escape_presses_the_themed_cancel_button_on_every_platform() {
+    for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+        let (mut ui, n) = themed_dialog(platform, signal(true));
+        let cancel = ui.find_by_test_id("cancel").unwrap();
+        assert_eq!(press(&mut ui, Key::Escape), Some(cancel), "{platform:?}");
+        let name = ui.find_by_test_id("name").unwrap();
+        ui.focus(name);
+        assert_eq!(press(&mut ui, Key::Escape), Some(cancel), "{platform:?}");
+        assert_eq!(n.cancel.get(), 2, "{platform:?}");
+        // A modified Escape is not the cancel key.
+        assert_eq!(
+            ui.press_key(ui.window_of(cancel), Key::Escape, Modifiers::SHIFT),
+            None
+        );
+    }
+}
+
+#[test]
+fn a_disabled_themed_default_button_ignores_return() {
+    let can_save = signal(false);
+    let (mut ui, n) = themed_dialog(Platform::MacOS, can_save);
+    assert_eq!(press(&mut ui, Key::Enter), None);
+    assert_eq!(n.save.get(), 0, "disabled");
+    can_save.set(true);
+    ui.flush();
+    assert!(press(&mut ui, Key::Enter).is_some());
+    assert_eq!(n.save.get(), 1, "enabled again");
+}
+
+/// A themed default button ahead of a native one: role surfaces come
+/// first, topmost first. A hidden role surface is skipped.
+#[test]
+fn a_role_surface_wins_over_a_native_default_button_unless_hidden() {
+    let shown = signal(true);
+    let hits = Rc::new(RefCell::new(Vec::<&str>::new()));
+    let (h1, h2) = (hits.clone(), hits.clone());
+    let mut ui = app(move || {
+        let (h1, h2) = (h1.clone(), h2.clone());
+        Column::new()
+            .child(
+                Button::new("Native")
+                    .role(ButtonRole::Default)
+                    .on_click(move || h1.borrow_mut().push("native")),
+            )
+            .child(
+                Surface::new()
+                    .button_role(ButtonRole::Default)
+                    .hidden(move || !shown.get())
+                    .on_click(move || h2.borrow_mut().push("surface"))
+                    .child(Text::new("Themed")),
+            )
+            .into()
+    });
+    press(&mut ui, Key::Enter);
+    shown.set(false);
+    ui.flush();
+    press(&mut ui, Key::Enter);
+    assert_eq!(*hits.borrow(), ["surface", "native"]);
+}
+
+/// Without `surface_button_roles` a surface's role is not sent (and the
+/// native button keeps Return).
+#[test]
+fn without_the_capability_a_surface_role_is_not_sent() {
+    let mut caps = aluminium_core::headless::headless_capabilities();
+    caps.surface_button_roles = false;
+    let ui = HeadlessUi::with_capabilities(
+        App::new().window(Window::new("t", || {
+            Surface::new()
+                .button_role(ButtonRole::Default)
+                .test_id("s")
+                .on_click(|| {})
+                .child(Text::new("x"))
+                .into()
+        })),
+        caps,
+    );
+    let s = ui.find_by_test_id("s").unwrap();
+    assert_eq!(ui.widget(s).button_role, ButtonRole::Normal);
+}
