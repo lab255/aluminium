@@ -1,16 +1,19 @@
 //! The model the polish assertions read: a view mounted on a [`UiCore`]
 //! under a [`Preset`], reduced to window-relative frames, text and tags.
 
-use super::{align_offset, measure, window_name, Preset, Tag};
+use super::{align_offset, measure, window_name, Command, PlatformReference, Preset, Tag};
 use aluminium_core::headless::headless_capabilities;
-use aluminium_core::metrics::{ControlMetrics, DefaultMetrics, PlatformMetrics};
+use aluminium_core::metrics::{ContentPlacement, ControlMetrics, DefaultMetrics, PlatformMetrics};
+use aluminium_core::protocol::NativeToolbar;
 use aluminium_core::theme::{ColorToken, LayoutMetrics, Platform, Theme};
 use aluminium_core::{
-    App, Appearance, ButtonRole, ColorValue, ControlSize, Event, HeuristicMeasurer, Mutation,
-    NativeParent, Prop, Rect, Rgba, Size, SystemColor, TextAlign, TextStyle, Truncation, UiCore,
-    View, WidgetId, WidgetKind, Window, WindowAppearance, WindowBackground, WindowId,
+    App, Appearance, ButtonRole, ColorValue, ControlSize, Event, HeuristicMeasurer, MenuBar,
+    Mutation, NativeMenu, NativeParent, Prop, Rect, Rgba, Shortcut, Size, SystemColor, TextAlign,
+    TextMeasurer, TextStyle, Toolbar, Truncation, UiCore, View, WidgetId, WidgetKind, Window,
+    WindowAppearance, WindowBackground, WindowId,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
 
 /// Control sizes for a [`Preset`]: stand-ins until the backends report
 /// measured metrics (their Phase D).
@@ -23,10 +26,29 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 /// box and radio rows, switches and sliders. `text_scale` multiplies the
 /// body font, which is how the 200% text check is laid out (the core does
 /// not scale fonts with `Environment::text_scale` yet).
+///
+/// With [`Controls::CoreDefault`] they are the core's [`DefaultMetrics`]
+/// throughout (control sizes, body font, system colours and the platform
+/// it reports), whatever the preset: what a native backend's test driver
+/// lays out with when it measures text with the headless heuristic
+/// (`native::launch`), so a layout read back from it is modelled with the
+/// metrics it was laid out with.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct PresetMetrics {
     pub preset: Preset,
     pub text_scale: f32,
+    pub controls: Controls,
+}
+
+/// Which control metrics a [`PresetMetrics`] reports.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Controls {
+    /// The preset's stand-ins (see [`PresetMetrics`]).
+    #[default]
+    Preset,
+    /// The core's [`DefaultMetrics`], as a native test driver in heuristic
+    /// mode uses them.
+    CoreDefault,
 }
 
 impl PresetMetrics {
@@ -34,11 +56,16 @@ impl PresetMetrics {
         Self {
             preset,
             text_scale: 1.0,
+            controls: Controls::Preset,
         }
     }
 
-    /// The standard control height, `None` for macOS (keep the defaults).
+    /// The standard control height, `None` for macOS and for the core's
+    /// defaults (keep the defaults).
     fn control_height(&self) -> Option<f32> {
+        if self.controls == Controls::CoreDefault {
+            return None;
+        }
         match self.preset {
             Preset::MacOS => None,
             Preset::Windows => Some(32.0),
@@ -86,6 +113,9 @@ impl PlatformMetrics for PresetMetrics {
     }
 
     fn platform(&self) -> Platform {
+        if self.controls == Controls::CoreDefault {
+            return DefaultMetrics.platform();
+        }
         match self.preset {
             Preset::MacOS => Platform::MacOS,
             Preset::Windows => Platform::Windows,
@@ -94,12 +124,15 @@ impl PlatformMetrics for PresetMetrics {
     }
 
     fn layout_metrics(&self) -> LayoutMetrics {
+        if self.controls == Controls::CoreDefault {
+            return DefaultMetrics.layout_metrics();
+        }
         self.preset.layout_metrics()
     }
 }
 
 /// How to mount a view for the polish assertions.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct MountOptions {
     pub preset: Preset,
     /// The window's content size, in points.
@@ -111,6 +144,38 @@ pub struct MountOptions {
     pub appearance: Appearance,
     /// The theme; `None` for the preset's ([`Preset::theme`]).
     pub theme: Option<Theme>,
+    /// The control metrics laid out with (see [`PresetMetrics`]).
+    pub controls: Controls,
+    /// The app's menu bar ([`App::menu_bar`]), for
+    /// [`command_reachability`](super::command_reachability).
+    pub menu_bar: Option<Rc<dyn Fn() -> MenuBar>>,
+    /// The window's toolbar ([`Window::toolbar`]).
+    pub toolbar: Option<Rc<dyn Fn() -> Toolbar>>,
+    /// The commands the app declares, each of which must be reachable
+    /// ([`command_reachability`](super::command_reachability)).
+    pub commands: Vec<Command>,
+    /// What the platform's own containers produce, for
+    /// [`metric_matches_platform`](super::metric_matches_platform); `None`
+    /// for the values the preset declares ([`PlatformReference::of`]).
+    pub reference: Option<PlatformReference>,
+}
+
+impl std::fmt::Debug for MountOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MountOptions")
+            .field("preset", &self.preset)
+            .field("size", &self.size)
+            .field("scale", &self.scale)
+            .field("text_scale", &self.text_scale)
+            .field("appearance", &self.appearance)
+            .field("theme", &self.theme.as_ref().map(|t| t.name.clone()))
+            .field("controls", &self.controls)
+            .field("menu_bar", &self.menu_bar.is_some())
+            .field("toolbar", &self.toolbar.is_some())
+            .field("commands", &self.commands)
+            .field("reference", &self.reference)
+            .finish()
+    }
 }
 
 impl MountOptions {
@@ -122,7 +187,80 @@ impl MountOptions {
             text_scale: 1.0,
             appearance: Appearance::Light,
             theme: None,
+            controls: Controls::Preset,
+            menu_bar: None,
+            toolbar: None,
+            commands: Vec::new(),
+            reference: None,
         }
+    }
+
+    pub fn controls(mut self, controls: Controls) -> Self {
+        self.controls = controls;
+        self
+    }
+
+    /// Install a menu bar, as [`App::menu_bar`] does.
+    pub fn menu_bar(mut self, build: impl Fn() -> MenuBar + 'static) -> Self {
+        self.menu_bar = Some(Rc::new(build));
+        self
+    }
+
+    /// Give the window a toolbar, as [`Window::toolbar`] does.
+    pub fn toolbar(mut self, build: impl Fn() -> Toolbar + 'static) -> Self {
+        self.toolbar = Some(Rc::new(build));
+        self
+    }
+
+    /// Declare the app's commands.
+    pub fn commands(mut self, commands: impl IntoIterator<Item = Command>) -> Self {
+        self.commands = commands.into_iter().collect();
+        self
+    }
+
+    /// Compare produced metrics with `reference` instead of the preset's
+    /// declared values (a native harness's readback of the platform's own
+    /// containers).
+    pub fn reference(mut self, reference: PlatformReference) -> Self {
+        self.reference = Some(reference);
+        self
+    }
+
+    /// The theme laid out with: [`MountOptions::theme`], else the
+    /// preset's.
+    pub fn resolved_theme(&self) -> Theme {
+        self.theme.clone().unwrap_or_else(|| self.preset.theme())
+    }
+
+    /// The metrics laid out with.
+    pub fn metrics(&self) -> PresetMetrics {
+        PresetMetrics {
+            preset: self.preset,
+            text_scale: self.text_scale,
+            controls: self.controls,
+        }
+    }
+
+    /// The app these options mount `content` in: one window of
+    /// [`MountOptions::size`] in the options' appearance, with the theme,
+    /// menu bar and toolbar. A native harness launches the same app.
+    pub fn app(&self, content: impl Fn() -> View + 'static) -> App {
+        let appearance = match self.appearance {
+            Appearance::Dark => WindowAppearance::Dark,
+            _ => WindowAppearance::Light,
+        };
+        let (width, height) = self.size;
+        let mut window = Window::new("Polish", content)
+            .size(width, height)
+            .appearance(appearance);
+        if let Some(toolbar) = self.toolbar.clone() {
+            window = window.toolbar(move || toolbar());
+        }
+        let mut app = App::new().theme(self.resolved_theme()).window(window);
+        if let Some(menu_bar) = self.menu_bar.clone() {
+            app = app.menu_bar(move || menu_bar());
+        }
+        app
     }
 
     pub fn scale(mut self, scale: f32) -> Self {
@@ -153,30 +291,43 @@ pub fn mount(preset: Preset, size: (f32, f32), content: impl Fn() -> View + 'sta
 
 /// Mount `content` as `options` say.
 pub fn mount_with(options: MountOptions, content: impl Fn() -> View + 'static) -> Layout {
-    let theme = options
-        .theme
-        .clone()
-        .unwrap_or_else(|| options.preset.theme());
-    let metrics = PresetMetrics {
-        preset: options.preset,
-        text_scale: options.text_scale,
-    };
-    let appearance = match options.appearance {
-        Appearance::Dark => WindowAppearance::Dark,
-        _ => WindowAppearance::Light,
-    };
+    let theme = options.resolved_theme();
+    let metrics = options.metrics();
     let (width, height) = options.size;
-    let app = App::new().theme(theme.clone()).window(
-        Window::new("Polish", content)
-            .size(width, height)
-            .appearance(appearance),
-    );
+    let app = options.app(content);
     let core = UiCore::new(app);
     core.set_measurer(HeuristicMeasurer);
     core.set_metrics(metrics);
     core.set_capabilities(headless_capabilities());
     let mut model = Model::default();
     model.apply(core.init());
+    // Tags components set with `.polish_tag` (core-only metadata, never in
+    // the mutation stream).
+    let ids: Vec<WidgetId> = model.order.clone();
+    for id in ids {
+        if let Some(tag) = core.polish_tag(id) {
+            model.polish_tags.insert(id, tag);
+        }
+    }
+    // Every context menu, as the user would open it: requested, shown,
+    // dismissed.
+    let with_menus: Vec<WidgetId> = model
+        .order
+        .iter()
+        .copied()
+        .filter(|id| {
+            last_bool(&model.widgets[id].props, |p| match p {
+                Prop::ContextMenu(c) => Some(*c),
+                _ => None,
+            })
+        })
+        .collect();
+    for id in with_menus {
+        model.apply(core.handle_event(Event::ContextMenuRequested { id, x: 0.0, y: 0.0 }));
+        if let Some(opening) = model.opening.take() {
+            model.apply(core.handle_event(Event::ContextMenuClosed { id, opening }));
+        }
+    }
     if options.scale != 1.0 {
         let windows: Vec<WindowId> = model.windows.keys().copied().collect();
         for window in windows {
@@ -213,13 +364,19 @@ pub fn mount_with(options: MountOptions, content: impl Fn() -> View + 'static) -
 }
 
 /// The window size changes [`Layout::resized`] holds frames for.
-const RESIZES: [(f32, f32); 2] = [(61.0, 47.0), (-37.0, -29.0)];
+pub(crate) const RESIZES: [(f32, f32); 2] = [(61.0, 47.0), (-37.0, -29.0)];
 
 #[derive(Default)]
 struct Model {
     windows: BTreeMap<WindowId, WindowLayout>,
     widgets: HashMap<WidgetId, Widget>,
     order: Vec<WidgetId>,
+    polish_tags: HashMap<WidgetId, &'static str>,
+    menu_bar: Vec<NativeMenu>,
+    toolbars: BTreeMap<WindowId, NativeToolbar>,
+    context_menus: Vec<(WidgetId, NativeMenu)>,
+    /// The context menu opening last shown, until it is closed.
+    opening: Option<u64>,
 }
 
 struct Widget {
@@ -293,6 +450,25 @@ impl Model {
                 }
                 Mutation::CloseWindow { window } => {
                     self.windows.remove(&window);
+                }
+                Mutation::SetMenuBar { menus, .. } => {
+                    self.menu_bar = menus.unwrap_or_default();
+                }
+                Mutation::SetToolbar {
+                    window, toolbar, ..
+                } => match toolbar {
+                    Some(toolbar) => {
+                        self.toolbars.insert(window, toolbar);
+                    }
+                    None => {
+                        self.toolbars.remove(&window);
+                    }
+                },
+                Mutation::ShowContextMenu {
+                    id, menu, opening, ..
+                } => {
+                    self.context_menus.push((id, menu));
+                    self.opening = Some(opening);
                 }
                 _ => {}
             }
@@ -370,9 +546,20 @@ impl Model {
                 clickable: false,
                 focusable: false,
                 content_size: w.content_size,
+                key_equivalent: None,
+                native_first_baseline: None,
+                native_alignment_rect: None,
+                body_size: metrics.body_font().size,
             };
             for prop in &w.props {
                 node.apply(prop);
+            }
+            if let Some(tag) = self.polish_tags.get(id) {
+                for parsed in Tag::parse_all(tag) {
+                    if !node.tags.contains(&parsed) {
+                        node.tags.push(parsed);
+                    }
+                }
             }
             node.metrics = metrics.control_metrics(node.kind, node.control_size);
             node.interactive = node.clickable
@@ -395,6 +582,10 @@ impl Model {
         }
         Layout {
             preset: options.preset,
+            reference: options
+                .reference
+                .clone()
+                .unwrap_or_else(|| PlatformReference::of(options.preset)),
             theme,
             metrics,
             appearance: options.appearance,
@@ -402,6 +593,10 @@ impl Model {
             nodes,
             index_of,
             resized: Vec::new(),
+            menu_bar: self.menu_bar.clone(),
+            toolbars: self.toolbars.clone().into_iter().collect(),
+            context_menus: self.context_menus.clone(),
+            commands: options.commands.clone(),
         }
     }
 }
@@ -453,6 +648,17 @@ pub struct Node {
     pub metrics: ControlMetrics,
     /// A scroll view's scrollable content size, as the core set it.
     pub content_size: Option<(f32, f32)>,
+    /// The shortcut that activates it (`.shortcut()`), if any.
+    pub key_equivalent: Option<Shortcut>,
+    /// The first baseline a native backend read back
+    /// (`WidgetSnapshot::first_baseline`), in window coordinates; `None`
+    /// headless or when the backend reports none.
+    pub native_first_baseline: Option<f32>,
+    /// The alignment rect a native backend read back
+    /// (`WidgetSnapshot::alignment_rect`), in window coordinates.
+    pub native_alignment_rect: Option<Rect>,
+    /// The body font size of the metrics laid out with.
+    pub body_size: f32,
     clickable: bool,
     focusable: bool,
 }
@@ -476,6 +682,7 @@ impl Node {
             Prop::ControlSize(s) => self.control_size = *s,
             Prop::Clickable(c) => self.clickable = *c,
             Prop::Focusable(f) => self.focusable = *f,
+            Prop::KeyEquivalent(s) => self.key_equivalent = Some(*s),
             _ => {}
         }
     }
@@ -524,9 +731,12 @@ impl Node {
         Rect::new(x, y, width, size.height.min(room_h))
     }
 
-    /// The visible edge of the control: its frame less the kind's
-    /// alignment insets.
+    /// The visible edge of the control: the native readback where there is
+    /// one, else its frame less the kind's alignment insets.
     pub fn alignment_rect(&self) -> Rect {
+        if let Some(rect) = self.native_alignment_rect {
+            return rect;
+        }
         let i = self.metrics.alignment_insets;
         Rect::new(
             self.frame.x + i.left,
@@ -534,6 +744,57 @@ impl Node {
             self.frame.width - i.left - i.right,
             self.frame.height - i.top - i.bottom,
         )
+    }
+
+    /// The y of the first text baseline in window coordinates: the native
+    /// readback where there is one, else what the control draws by its
+    /// metrics (the text inset moved by the content placement, plus the
+    /// heuristic font's ascent; a control without a text inset is assumed
+    /// to centre one line), as the core's baseline alignment computes it.
+    /// `None` for a kind that draws no text.
+    pub fn first_baseline(&self) -> Option<f32> {
+        if let Some(y) = self.native_first_baseline {
+            return Some(y);
+        }
+        let draws_text = matches!(
+            self.kind,
+            WidgetKind::Label
+                | WidgetKind::Button
+                | WidgetKind::Checkbox
+                | WidgetKind::RadioGroup
+                | WidgetKind::Select
+                | WidgetKind::TextInput
+                | WidgetKind::SecureInput
+                | WidgetKind::NumberInput
+        );
+        if !draws_text {
+            return None;
+        }
+        let font = HeuristicMeasurer.font_metrics(&self.font);
+        let line = measure("", &self.font, None).height;
+        let m = self.metrics;
+        let height = self.frame.height;
+        if m.text_inset.is_none() {
+            let box_height = if self.kind == WidgetKind::RadioGroup {
+                height.min(line + m.chrome.height)
+            } else {
+                height
+            };
+            return Some(self.frame.y + (box_height - line) / 2.0 + font.ascent);
+        }
+        let natural = match m.content_placement {
+            ContentPlacement::Top => height,
+            _ => m
+                .default_height_for(self.font.size, self.body_size)
+                .unwrap_or_else(|| {
+                    let room = (self.frame.width - m.chrome.width).max(0.0);
+                    self.measure(if self.wrap { Some(room) } else { None })
+                        .height
+                        + m.chrome.height
+                }),
+        };
+        m.first_baseline_in(height, natural, &font)
+            .map(|b| self.frame.y + b)
     }
 
     pub fn has_tag(&self, name: &str, group: &str) -> bool {
@@ -556,6 +817,19 @@ pub struct Layout {
     /// by each of a few deltas, for [`Layout::follows_the_window`]. Empty
     /// for a layout not built by [`mount_with`].
     pub resized: Vec<HashMap<WidgetId, Rect>>,
+    /// What the platform's own containers produce, which
+    /// [`metric_matches_platform`](super::metric_matches_platform) compares
+    /// the layout's metrics with.
+    pub reference: PlatformReference,
+    /// The app's menu bar as the core sent it (`SetMenuBar`).
+    pub menu_bar: Vec<NativeMenu>,
+    /// Each window's toolbar as the core sent it (`SetToolbar`).
+    pub toolbars: Vec<(WindowId, NativeToolbar)>,
+    /// Every widget's context menu, as shown when requested
+    /// (`ShowContextMenu`).
+    pub context_menus: Vec<(WidgetId, NativeMenu)>,
+    /// The commands the app declares ([`MountOptions::commands`]).
+    pub commands: Vec<Command>,
 }
 
 impl Layout {
