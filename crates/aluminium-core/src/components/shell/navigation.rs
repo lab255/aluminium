@@ -465,6 +465,8 @@ fn build_split(split: NavigationSplit) -> View {
         .as_ref()
         .filter(|s| s.build_settings.borrow().is_some())
         .filter(|_| idiom.settings_presentation == SettingsPresentation::Page)
+        // Not inside the settings window itself.
+        .filter(|_| crate::reactive::use_context::<super::settings::InSettings>().is_none())
         .cloned();
     let settings_open = match &page_settings {
         Some(shell) => {

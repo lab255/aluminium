@@ -203,3 +203,43 @@ fn an_app_may_choose_its_settings_presentation() {
     assert_eq!(open_windows(&ui).len(), 1);
     assert_eq!(tagged(&ui, tags::DIALOG).len(), 1);
 }
+
+#[test]
+fn settings_as_the_only_scene_open_at_launch_and_once() {
+    for (name, platform) in PLATFORMS {
+        let app = App::new().name("Companion").settings_scene(settings);
+        let mut ui = mount(app, platform, Caps::Full);
+        assert_eq!(open_windows(&ui), vec![W], "{name}: the settings window");
+        assert_eq!(ui.windows[&W].title, "General", "{name}");
+        assert!(visible(&ui, "general pane"), "{name}");
+        shortcut(&mut ui);
+        assert_eq!(open_windows(&ui), vec![W], "{name}: not a second window");
+        assert!(tagged(&ui, tags::DIALOG).is_empty(), "{name}: nor a dialog");
+        let mut path = menu_path(platform);
+        if platform == Platform::MacOS {
+            path[0] = "Companion";
+        }
+        assert!(ui.menu_item(&path).is_some(), "{name}: in the menu");
+    }
+}
+
+#[test]
+fn a_settings_window_with_many_panes_has_a_sidebar_and_no_settings_entry_of_its_own() {
+    let many = || {
+        (0..9).fold(Settings::new(), |s, i| {
+            s.pane(SettingsPane::new(
+                format!("Pane {i}"),
+                Icon::Settings,
+                move || Text::new(format!("pane {i} body")),
+            ))
+        })
+    };
+    let app = App::new().settings_scene(many);
+    let ui = mount(app, Platform::Windows, Caps::Full);
+    assert!(visible(&ui, "Pane 8"), "a sidebar lists every pane");
+    assert!(visible(&ui, "pane 0 body"));
+    assert!(
+        !visible(&ui, "Settings"),
+        "no Settings button in the settings window"
+    );
+}
