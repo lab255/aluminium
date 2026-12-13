@@ -25,7 +25,7 @@ use super::{mount_with, Controls, Layout, MountOptions};
 use crate::driver::{TestDriverExt, WindowReadback};
 use crate::scenario::WindowAction;
 use aluminium_core::{App, NativeParent, Rect, View, WidgetId, WindowId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 /// How long the native loop is pumped after launching and after each
@@ -62,14 +62,29 @@ pub fn mount_native<D: TestDriverExt>(
     options: MountOptions,
     content: impl Fn() -> View + Clone + 'static,
 ) -> Result<Layout, String> {
+    // The shadow composes what the backend composes: told the driver's
+    // capabilities, it gives each widget the backend's id.
+    let options = match driver.capabilities() {
+        Some(capabilities) => options.capabilities(capabilities),
+        None => options,
+    };
     let mut layout = mount_with(options, content);
+    layout.installed = driver.installed_layout_metrics();
+    // The widgets the shadow has after each resize (resized in lockstep,
+    // as below): what the backend must show at that size. A widget the app
+    // removes at a size (a responsive layout) is not expected there.
+    let expected: Vec<HashSet<WidgetId>> = layout
+        .resized
+        .iter()
+        .map(|frames| frames.keys().copied().collect())
+        .collect();
     layout.resized.clear();
     driver.pump(SETTLE);
     read_back(driver, &mut layout)?;
     // The same window at the other sizes, natively, so flexible space is
     // told from fixed gaps by what the backend shows.
     for window in layout.windows.clone() {
-        for (dw, dh) in RESIZES {
+        for (i, (dw, dh)) in RESIZES.into_iter().enumerate() {
             driver.perform_window(
                 window.id,
                 &WindowAction::Resize {
@@ -78,7 +93,7 @@ pub fn mount_native<D: TestDriverExt>(
                 },
             );
             driver.pump(SETTLE);
-            let frames = frames(driver, &layout, &[window.id])?;
+            let frames = frames(driver, &layout, &[window.id], expected.get(i))?;
             layout
                 .resized
                 .push(frames.into_iter().map(|(id, f)| (id, f.0)).collect());
@@ -119,7 +134,7 @@ fn read_back<D: TestDriverExt>(driver: &mut D, layout: &mut Layout) -> Result<()
         }
         window.scale = driver.window_scale(window.id);
     }
-    let frames = frames(driver, layout, &ids)?;
+    let frames = frames(driver, layout, &ids, None)?;
     for node in &mut layout.nodes {
         let Some((frame, hidden, origin)) = frames.get(&node.id).copied() else {
             continue;
@@ -141,25 +156,45 @@ fn read_back<D: TestDriverExt>(driver: &mut D, layout: &mut Layout) -> Result<()
 /// Each widget's frame in window coordinates as the driver reads it back,
 /// whether it or a native ancestor is hidden, and the window-relative
 /// origin of its native parent's space (where its frame, baseline and
-/// alignment rect are measured from).
+/// alignment rect are measured from). With `expected` (the shadow's tree
+/// at this size), exactly the widgets in it must be there: those of the
+/// initial layout it still has, and those the app adds at this size.
 #[allow(clippy::type_complexity)]
 fn frames<D: TestDriverExt>(
     driver: &D,
     layout: &Layout,
     windows: &[WindowId],
+    expected: Option<&HashSet<WidgetId>>,
 ) -> Result<HashMap<WidgetId, (Rect, bool, (f32, f32))>, String> {
+    let wanted = |id: WidgetId| expected.is_none_or(|e| e.contains(&id));
     let shadow_parent: HashMap<WidgetId, NativeParent> =
         layout.nodes.iter().map(|n| (n.id, n.parent)).collect();
     let mut parent = shadow_parent.clone();
+    // Widgets the shadow has at this size that the initial layout does not
+    // (a responsive layout adding them when wider, say).
+    let mut added: Vec<WidgetId> = expected
+        .map(|e| {
+            e.iter()
+                .copied()
+                .filter(|id| !shadow_parent.contains_key(id))
+                .collect()
+        })
+        .unwrap_or_default();
+    added.sort();
     if let Some(tree) = driver.native_tree(windows) {
         let listed: std::collections::HashSet<WidgetId> = tree.iter().map(|(id, _)| *id).collect();
         for node in &layout.nodes {
-            if windows.contains(&node.window) && !listed.contains(&node.id) {
+            if windows.contains(&node.window) && wanted(node.id) && !listed.contains(&node.id) {
                 return Err(format!(
                     "{:?} {} is not in the native tree",
                     node.kind, node.id
                 ));
             }
+        }
+        if let Some(id) = added.iter().find(|id| !listed.contains(id)) {
+            return Err(format!(
+                "{id}, which the layout adds at this size, is not in the native tree"
+            ));
         }
         for (id, native) in tree {
             if let Some(native) = native {
@@ -168,11 +203,21 @@ fn frames<D: TestDriverExt>(
         }
     }
     let mut local: HashMap<WidgetId, (Rect, bool)> = HashMap::new();
-    for node in layout.nodes.iter().filter(|n| windows.contains(&n.window)) {
+    for node in layout
+        .nodes
+        .iter()
+        .filter(|n| windows.contains(&n.window) && wanted(n.id))
+    {
         let snapshot = driver
             .snapshot(node.id)
             .ok_or_else(|| format!("{:?} {} has no native widget", node.kind, node.id))?;
         local.insert(node.id, (snapshot.frame, snapshot.hidden));
+    }
+    for &id in &added {
+        let snapshot = driver.snapshot(id).ok_or_else(|| {
+            format!("{id}, which the layout adds at this size, has no native widget")
+        })?;
+        local.insert(id, (snapshot.frame, snapshot.hidden));
     }
     let mut out = HashMap::new();
     for id in local.keys() {
