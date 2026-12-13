@@ -834,6 +834,29 @@ fn error_text(error: &Rc<dyn Fn() -> String>) -> View {
 /// Whether `view` is a text field, secure field or text area the app gave
 /// no width: under a stacked label it spans the form, as data-entry forms
 /// do on every platform. Other controls keep their own size.
+/// Whether `view` is a control that draws a line of text, and so has a
+/// first baseline for a label beside it to meet.
+fn has_first_baseline(view: &View) -> bool {
+    let text = |kind: ElementKind| {
+        matches!(
+            kind,
+            ElementKind::Label
+                | ElementKind::Button
+                | ElementKind::TextInput
+                | ElementKind::SecureInput
+                | ElementKind::NumberInput
+                | ElementKind::Select
+                | ElementKind::Checkbox
+                | ElementKind::RadioGroup
+        )
+    };
+    match &view.node {
+        ViewNode::Element(el) => text(el.kind),
+        ViewNode::Scoped(sv) => sv.control.is_some_and(|(kind, _)| text(kind)),
+        _ => false,
+    }
+}
+
 fn is_stretchy_entry(view: &View) -> bool {
     let entry = |kind: ElementKind, width: Dim| {
         matches!(
@@ -1008,6 +1031,13 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: bool) -> R
             .into()
     });
     let stretchy = is_stretchy_entry(&control);
+    // The label meets a control's first baseline (§6.4); a control that
+    // draws no text (a switch, a slider) has none, and centres instead.
+    let line_align = if has_first_baseline(&control) {
+        Align::Baseline
+    } else {
+        Align::Center
+    };
     let control = if stretchy {
         from_zero(Column::new()).grow().child(stretch(control))
     } else {
@@ -1017,7 +1047,7 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: bool) -> R
         .grow()
         .hidden(move || (grouped.get() && !unlabelled) || stretchy);
     let line = Row::new()
-        .align(Align::Center)
+        .align(line_align)
         .child(lead)
         .child(control)
         .child(filler);

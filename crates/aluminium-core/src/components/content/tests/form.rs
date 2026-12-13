@@ -827,6 +827,9 @@ fn a_label_shares_its_controls_first_baseline_whatever_its_help() {
 fn a_grouped_label_meets_its_controls_baseline_whatever_its_help() {
     use crate::style::Align;
     use crate::view::Row;
+    // Frames are whole points: a fractional baseline offset (a Windows
+    // card centres its line on a half point) rounds either way.
+    const ROUNDING: f32 = 1.0;
     for (name, theme) in IDIOMS {
         let row = run(theme(), 560.0, 400.0, || {
             Row::new()
@@ -853,7 +856,7 @@ fn a_grouped_label_meets_its_controls_baseline_whatever_its_help() {
             let (label, input) = (frame_of(&ui, "Name"), ui_input(&ui));
             let offset = label.y - input.y;
             assert!(
-                (offset - expected).abs() <= 1.0,
+                (offset - expected).abs() <= ROUNDING,
                 "{name} help {help:?}: label {offset} from the control, expected {expected}"
             );
             if let Some(help) = help {
@@ -865,6 +868,71 @@ fn a_grouped_label_meets_its_controls_baseline_whatever_its_help() {
                 assert!((h.x - label.x).abs() < 0.5, "{name}: at the label's edge");
             }
         }
+        // A large field: centring would put the label well off its
+        // baseline.
+        let big = || TextInput::new().font_size(28.0);
+        let row = run(theme(), 560.0, 400.0, move || {
+            Row::new()
+                .align(Align::Baseline)
+                .child(Text::new("Name"))
+                .child(big())
+                .into()
+        });
+        let expected = frame_of(&row, "Name").y - ui_input(&row).y;
+        let ui = run(theme(), 560.0, 400.0, move || {
+            Page::new()
+                .child(
+                    Form::new()
+                        .style(FormStyle::Grouped)
+                        .section(Section::new("Account").field(Field::new("Name", big))),
+                )
+                .into()
+        });
+        let offset = frame_of(&ui, "Name").y - ui_input(&ui).y;
+        assert!(
+            (offset - expected).abs() <= ROUNDING,
+            "{name}: large field label {offset}, expected {expected}"
+        );
+        // A pop-up meets the label's baseline too; a switch, which draws
+        // no text, centres on it.
+        let row = run(theme(), 560.0, 400.0, || {
+            Row::new()
+                .align(Align::Baseline)
+                .child(Text::new("Size"))
+                .child(Select::new(["Small", "Large"]))
+                .into()
+        });
+        let select = |ui: &HeadlessUi| ui.absolute_frame(ui.only(WidgetKind::Select));
+        let expected = frame_of(&row, "Size").y - select(&row).y;
+        let on = signal(false);
+        let ui = run(theme(), 560.0, 400.0, move || {
+            Page::new()
+                .child(
+                    Form::new().style(FormStyle::Grouped).section(
+                        Section::new("Account")
+                            .field(
+                                Field::new("Size", || Select::new(["Small", "Large"]))
+                                    .help("Shown in the sidebar."),
+                            )
+                            .field(Field::toggle("Sync", on).help("Over mobile data.")),
+                    ),
+                )
+                .into()
+        });
+        let offset = frame_of(&ui, "Size").y - select(&ui).y;
+        assert!(
+            (offset - expected).abs() <= ROUNDING,
+            "{name}: select label {offset}, expected {expected}"
+        );
+        let (label, switch) = (
+            frame_of(&ui, "Sync"),
+            ui.absolute_frame(ui.only(WidgetKind::Switch)),
+        );
+        let centre = |r: crate::protocol::Rect| r.y + r.height / 2.0;
+        assert!(
+            (centre(label) - centre(switch)).abs() <= ROUNDING,
+            "{name}: the switch centres on its label"
+        );
     }
 }
 
