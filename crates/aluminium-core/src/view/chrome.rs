@@ -771,12 +771,70 @@ pub(crate) fn fallback_toolbar(builder: Rc<dyn Fn() -> Toolbar>) -> View {
     .into()
 }
 
+/// A composed toolbar button with an icon: the icon alone, as native
+/// toolbars show it, with the title as its accessible name and tooltip
+/// (the item's tooltip if it has one); a checked item (a choice's
+/// selected segment) in the toolbar item style's selected state.
+fn fallback_icon_item(item: ToolbarItem, icon: crate::protocol::Icon) -> View {
+    let enabled: Rc<dyn Fn() -> bool> = match item.enabled {
+        Reactive::Static(value) => Rc::new(move || value),
+        Reactive::Dynamic(f) => f,
+    };
+    let checked: Rc<dyn Fn() -> bool> = match item.checked {
+        None => Rc::new(|| false),
+        Some(Reactive::Static(value)) => Rc::new(move || value),
+        Some(Reactive::Dynamic(f)) => f,
+    };
+    let tooltip = if item.tooltip.is_empty() {
+        item.title.clone()
+    } else {
+        item.tooltip
+    };
+    let mut surface = crate::view::Surface::new()
+        .a11y_role(crate::protocol::AccessibilityRole::Button)
+        .a11y_label(item.title)
+        .tooltip(tooltip)
+        .padding(crate::theme::Space::Xxs)
+        .child(crate::view::icons::icon(icon));
+    {
+        let (on, checked) = (enabled.clone(), checked.clone());
+        surface = surface.a11y_selected(move || checked());
+        surface.el_mut().push_dyn_prop(
+            crate::protocol::Prop::Enabled(true),
+            Rc::new(move || crate::protocol::Prop::Enabled(on())),
+        );
+    }
+    if let Some(f) = item.on_action {
+        let on = enabled.clone();
+        surface = surface.on_click(move || {
+            if on() {
+                f()
+            }
+        });
+    }
+    let state = move || {
+        if !enabled() {
+            crate::theme::ControlState::Disabled
+        } else if checked() {
+            crate::theme::ControlState::Selected
+        } else {
+            crate::theme::ControlState::Rest
+        }
+    };
+    crate::components::content::paint_component_in(surface, |c| c.toolbar_item, state)
+        .polish_tag(FALLBACK_TOOLBAR_ITEM)
+        .into()
+}
+
 /// One composed toolbar item.
 /// The polish tag of a button the composed toolbar made from a toolbar
 /// item, so assertions can tell it from a content button.
 pub(crate) const FALLBACK_TOOLBAR_ITEM: &str = "toolbar.fallback.item";
 
 fn fallback_item(item: ToolbarItem) -> View {
+    if let (ToolbarItemKind::Button, Some(icon)) = (&item.kind, item.icon) {
+        return fallback_icon_item(item, icon);
+    }
     let enabled = item.enabled;
     match item.kind {
         ToolbarItemKind::Button => {

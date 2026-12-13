@@ -90,7 +90,14 @@ fn assert_presented(ui: &HeadlessUi, platform: Platform, caps: Caps, name: &str)
                 if caps.capabilities().toolbars {
                     assert!(ui.toolbar_item(settings, pane).is_some(), "{name}");
                 } else {
-                    assert!(visible(ui, pane), "{name}: a composed toolbar");
+                    // An icon item, named by the pane's title.
+                    assert!(
+                        ui.widgets
+                            .iter()
+                            .any(|(id, w)| w.a11y_label.as_deref() == Some(pane)
+                                && !ui.is_hidden(*id)),
+                        "{name}: a composed toolbar"
+                    );
                 }
             }
             assert!(visible(ui, "general pane"), "{name}");

@@ -529,6 +529,14 @@ fn a_composed_toolbar_has_the_sidebar_item_while_collapsed() {
     let found = shows(&ui);
     assert_eq!(found.len(), 1, "one control: the toolbar's");
     assert!(tagged(&ui, tags::SIDEBAR_SHOW).is_empty());
+    // The sidebar symbol alone, named "Show Sidebar" (review of #57).
+    assert!(!ui.has_text("Show Sidebar"), "no title shown");
+    assert!(
+        ui.widgets.values().any(|w| w.parent
+            == crate::protocol::NativeParent::SurfaceContent(found[0])
+            && w.kind == WidgetKind::Shape),
+        "the sidebar symbol"
+    );
     ui.click_id(found[0]);
     assert_eq!(visible(&ui, "Inbox"), 1, "shown over the content");
 }

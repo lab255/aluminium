@@ -111,7 +111,13 @@ pub fn command_reachability(
             .widgets_with_polish_tag(crate::view::chrome::FALLBACK_TOOLBAR_ITEM)
             .into_iter()
             .filter(|id| !ui.is_hidden(*id) && ui.window_of(*id) == window)
-            .filter_map(|id| ui.widgets.get(&id).map(|w| w.text.clone()))
+            // A button's title, or an icon item's accessible name.
+            .filter_map(|id| {
+                ui.widgets.get(&id).map(|w| match &w.a11y_label {
+                    Some(label) if w.text.is_empty() => label.clone(),
+                    _ => w.text.clone(),
+                })
+            })
             .collect();
         if let Some((shown, menu)) = reach.toolbars.get(&window) {
             if native.is_some() || !composed.is_empty() {

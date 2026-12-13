@@ -809,8 +809,29 @@ fn a_toolbar_choice_shows_and_writes_its_selection() {
             assert_eq!(ui.toolbar_item(W, "List").unwrap().checked, Some(true));
             assert_eq!(ui.toolbar_item(W, "Grid").unwrap().checked, Some(false));
         } else {
-            ui.click("List");
+            // Composed: each option is its icon alone, named by its title,
+            // the selected one marked selected.
+            let segment = |ui: &crate::headless::HeadlessUi, title: &str| {
+                ui.widgets
+                    .iter()
+                    .find(|(id, w)| w.a11y_label.as_deref() == Some(title) && !ui.is_hidden(**id))
+                    .map(|(id, _)| *id)
+                    .unwrap_or_else(|| panic!("no composed {title}"))
+            };
+            assert!(!ui.has_text("List"), "icons, not titles");
+            let list = segment(&ui, "List");
+            assert!(
+                ui.widgets.values().any(|w| w.parent
+                    == crate::protocol::NativeParent::SurfaceContent(list)
+                    && w.kind == crate::protocol::WidgetKind::Shape),
+                "the icon is inside"
+            );
+            assert!(ui.widgets[&segment(&ui, "Grid")].chrome.a11y_selected);
+            ui.click_id(list);
+            ui.flush();
             assert_eq!(mode.get(), 1, "the composed toolbar's toggle");
+            assert!(ui.widgets[&segment(&ui, "List")].chrome.a11y_selected);
+            assert!(!ui.widgets[&segment(&ui, "Grid")].chrome.a11y_selected);
         }
     }
 }
