@@ -1,7 +1,8 @@
 //! The semantic [`Icon`] names (design decision D8) as SF Symbols.
 //!
 //! One table for every place this backend draws an `Icon`: status items
-//! today, `Prop::Icon` on images and toolbar items with WS-4 Phase D. Each
+//! (WS-4 Phase E), and `Prop::Icon` on images and toolbar items (WS-4
+//! Phase D extends this module for them). Each
 //! name is checked against the running system by the native test
 //! `every_icon_has_an_sf_symbol`.
 
@@ -36,7 +37,9 @@ pub(crate) fn sf_symbol(icon: Icon) -> Option<&'static str> {
         Icon::Filter => "line.3.horizontal.decrease.circle",
         Icon::Sort => "arrow.up.arrow.down",
         Icon::More => "ellipsis",
-        Icon::MoreVertical => "ellipsis.vertical",
+        // SF Symbols has no vertical ellipsis (macOS draws "more" as
+        // a horizontal one in every layout).
+        Icon::MoreVertical => "ellipsis",
         Icon::Menu => "line.3.horizontal",
         Icon::Sidebar => "sidebar.left",
         Icon::Inspector => "sidebar.right",
