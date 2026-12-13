@@ -806,6 +806,10 @@ impl CommandButton for Button {
             }
         });
         crate::components::content::slot_tag(button.el_mut(), super::tags::COMMAND_BUTTON);
-        button
+        // Reachability matches the button by command id; a focus handle
+        // the app binds later replaces this one.
+        let handle = crate::runtime::FocusHandle::new();
+        super::reachability::register_surface(&command.props.id, &handle);
+        button.focus_handle(&handle)
     }
 }

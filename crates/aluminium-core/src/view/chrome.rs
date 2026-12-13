@@ -604,6 +604,10 @@ pub(crate) fn fallback_toolbar(builder: Rc<dyn Fn() -> Toolbar>) -> View {
 }
 
 /// One composed toolbar item.
+/// The polish tag of a button the composed toolbar made from a toolbar
+/// item, so assertions can tell it from a content button.
+pub(crate) const FALLBACK_TOOLBAR_ITEM: &str = "toolbar.fallback.item";
+
 fn fallback_item(item: ToolbarItem) -> View {
     let enabled = item.enabled;
     match item.kind {
@@ -625,7 +629,9 @@ fn fallback_item(item: ToolbarItem) -> View {
                 if !tooltip.is_empty() {
                     button = button.tooltip(tooltip.clone());
                 }
-                button.a11y_selected(checked)
+                button
+                    .a11y_selected(checked)
+                    .polish_tag(FALLBACK_TOOLBAR_ITEM)
             };
             match item.checked {
                 None => View::from(make(false)),

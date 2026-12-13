@@ -155,6 +155,33 @@ fn reachability_reports_a_command_no_surface_shows() {
     );
 }
 
+/// A plain button titled like a command is not the command: reachability
+/// matches surfaces by command id, so `doc.save`, which no surface
+/// shows, is reported though a "Save" button is on screen.
+#[test]
+fn reachability_matches_by_id_not_title() {
+    let mut ui = mount(
+        App::new()
+            .commands(|| {
+                Commands::new().group(
+                    CommandGroup::Custom("Document".into()),
+                    [Command::new("doc.save", "Save")],
+                )
+            })
+            .window(Window::new("Doc", || {
+                Column::new().child(Button::new("Save")).into()
+            })),
+        Platform::Windows,
+        Caps::Full,
+    );
+    ui.menu_bar = None;
+    let declared = vec![("doc.save".to_string(), "Save".to_string())];
+    assert_eq!(
+        command_reachability(&mut ui, W, &declared),
+        vec!["Save".to_string()]
+    );
+}
+
 #[test]
 fn the_menu_bar_follows_the_idiom() {
     for (name, platform) in PLATFORMS {
