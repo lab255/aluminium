@@ -3,7 +3,7 @@
 
 use super::build::{Composite, CompositeState};
 use super::{CompositeKind, ThemeTarget, Value};
-use crate::protocol::{Appearance, Size, WindowId};
+use crate::protocol::{Appearance, Size, WidgetId, WindowId};
 use crate::reactive::{
     batch, create_scope, effect, memo, run_in_scope, scope_is_alive, signal, untrack,
     without_scope, Scope, Signal,
@@ -194,7 +194,7 @@ fn is_host_op(inner: &CoreInner, op: &Op) -> bool {
         | Op::OpenWindow { .. } => true,
         Op::InsertChild { .. } => true,
         Op::SetStyle { id, style } => composite(id) || style.has_tokens(),
-        Op::Focus { id } => composite(id),
+        Op::Focus { id } | Op::SetText { id, .. } => composite(id),
         _ => false,
     }
 }
@@ -321,19 +321,68 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
             Ok(())
         }
         Op::SetStyle { id, style } => set_style(rc, id, style),
-        Op::Focus { id } => {
-            let mut inner = rc.borrow_mut();
-            let key = owned(&inner, id)?;
-            if let Some(widget) = first_focusable(&inner, key) {
-                if !inner.tree.pending_focus.contains(&widget) {
-                    inner.tree.pending_focus.push(widget);
-                }
-            }
-            Ok(())
-        }
+        Op::Focus { id } => focus(rc, id),
+        Op::SetText { id, text, seq } => set_text(rc, id, text, seq),
         Op::SetTheme { target, theme } => set_theme(rc, target, theme),
         other => rc.borrow_mut().tree.apply_client_op(other),
     }
+}
+
+/// Focus a composite: the control its kind bound its focus handle to
+/// (wherever it rendered, inlined in an owner too), else the first
+/// focusable widget of its expansion. A control not mounted yet takes
+/// focus when it is.
+fn focus(rc: &Rc<RefCell<CoreInner>>, id: NodeId) -> Result<(), OpError> {
+    let state = composite_of(&rc.borrow(), id)?;
+    if state.focus.widget().is_none() {
+        let mut inner = rc.borrow_mut();
+        let key = owned(&inner, id)?;
+        if let Some(widget) = first_focusable(&inner, key) {
+            if !inner.tree.pending_focus.contains(&widget) {
+                inner.tree.pending_focus.push(widget);
+            }
+            return Ok(());
+        }
+    }
+    state.focus.focus();
+    Ok(())
+}
+
+/// The editor a text composite renders, with its node, if mounted.
+fn editor(inner: &CoreInner, state: &CompositeState) -> Option<(WidgetId, LKey)> {
+    let widget = state.focus.widget()?;
+    let key = *inner.tree.widget_lookup.get(&widget)?;
+    Some((widget, key))
+}
+
+/// `Op::SetText` on a text composite: the client's answer to the edit
+/// `seq`. Written to the bound `text` unless the user has edited the
+/// editor since (the client is answering stale text), as for a primitive.
+fn set_text(
+    rc: &Rc<RefCell<CoreInner>>,
+    id: NodeId,
+    text: String,
+    seq: u64,
+) -> Result<(), OpError> {
+    let state = composite_of(&rc.borrow(), id)?;
+    let Some(signal) = state.bound.get("text").copied() else {
+        return Err(OpError::UnknownProp {
+            id,
+            name: "text".to_string(),
+        });
+    };
+    let current = {
+        let inner = rc.borrow();
+        editor(&inner, &state).map_or(0, |(_, key)| inner.tree.nodes[key].text_seq)
+    };
+    if seq < current {
+        return Ok(());
+    }
+    let value = Value::Text(text);
+    if untrack(|| signal.with(|v| *v != value)) {
+        batch(|| signal.set(value));
+    }
+    Ok(())
 }
 
 /// The key of a node the client owns.
@@ -397,6 +446,7 @@ fn create(rc: &Rc<RefCell<CoreInner>>, id: NodeId, kind: CompositeKind) -> Resul
         owner: Cell::new(None),
         scope,
         style: RefCell::new(None),
+        focus: FocusHandle::new(),
     });
     rc.borrow_mut().composite.composites.insert(id, state);
     Ok(())
@@ -956,11 +1006,29 @@ pub(crate) fn emit(core: &Weak<RefCell<CoreInner>>, id: NodeId, kind: NodeEventK
     let Ok(key) = inner.tree.key(id) else {
         return;
     };
-    let node = &inner.tree.nodes[key];
-    if !node.listen.contains(mask_of(&kind)) {
+    if !inner.tree.nodes[key].listen.contains(mask_of(&kind)) {
         return;
     }
-    let seq = node.text_seq;
+    // A text kind's events carry its editor's edit count (what the
+    // client's `SetText` answers) and composition state.
+    let editor = inner
+        .composite
+        .composites
+        .get(&id)
+        .and_then(|state| editor(&inner, state));
+    let (seq, kind) = match editor {
+        Some((widget, editor)) => {
+            let kind = match kind {
+                NodeEventKind::TextChanged { text, .. } => NodeEventKind::TextChanged {
+                    text,
+                    composing: inner.tree.composition.contains_key(&widget),
+                },
+                other => other,
+            };
+            (inner.tree.nodes[editor].text_seq, kind)
+        }
+        None => (inner.tree.nodes[key].text_seq, kind),
+    };
     inner.app_events.push(AppEvent::Node { id, seq, kind });
 }
 

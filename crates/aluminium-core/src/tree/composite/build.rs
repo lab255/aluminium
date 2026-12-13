@@ -33,6 +33,10 @@ pub(crate) struct CompositeState {
     /// The layout style the client set (`Op::SetStyle`): its outer layout
     /// (size, flex, margins, alignment) is applied to the expansion's root.
     pub style: RefCell<Option<Style>>,
+    /// Bound to the control the kind renders, across renders: the client's
+    /// `Focus` reaches it, and its events carry the editor's edit count
+    /// and composition state.
+    pub focus: crate::view::FocusHandle,
 }
 
 impl CompositeState {
@@ -90,6 +94,13 @@ impl Composite {
     /// The composite's node.
     pub fn id(&self) -> NodeId {
         self.state.id
+    }
+
+    /// A focus handle that lives as long as the node. A kind binds it to
+    /// the control a client's `Focus` should reach (and, for a text kind,
+    /// the editor whose edits it reports).
+    pub fn focus(&self) -> &crate::view::FocusHandle {
+        &self.state.focus
     }
 
     /// The composite's kind.

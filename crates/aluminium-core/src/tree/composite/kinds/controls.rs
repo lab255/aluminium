@@ -40,7 +40,7 @@ fn tier(c: &Composite) -> Option<ControlStyle> {
 macro_rules! common {
     ($c:expr, $b:expr) => {{
         let c: &Composite = $c;
-        let mut b = $b.enabled(c.flag("enabled"));
+        let mut b = $b.enabled(c.flag("enabled")).focus_handle(c.focus());
         if let Some(size) = control_size(c) {
             b = b.control_size(size);
         }
@@ -162,7 +162,8 @@ pub(crate) static SEARCH_FIELD: CompositeSpec =
             .placeholder(c.text("placeholder"))
             .on_input(c.emitter_with(text_changed))
             .on_submit(c.emitter(NodeEventKind::Submitted))
-            .enabled(c.flag("enabled"));
+            .enabled(c.flag("enabled"))
+            .focus_handle(c.focus());
         if let Some(label) = c.opt_text("a11yLabel") {
             b = b.a11y_label(label);
         }

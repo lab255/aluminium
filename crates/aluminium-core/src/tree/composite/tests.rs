@@ -826,15 +826,118 @@ fn new_capabilities_re_render_expanded_composites() {
     core.init();
     core.apply_ops(&[create(1, "WebView"), open(1)]).unwrap();
     let first = core.flush();
-    assert!(!first
-        .iter()
-        .any(|m| matches!(m, Mutation::Create { kind: WidgetKind::WebView, .. })));
+    assert!(!first.iter().any(|m| matches!(
+        m,
+        Mutation::Create {
+            kind: WidgetKind::WebView,
+            ..
+        }
+    )));
     core.set_capabilities(headless_capabilities());
     let batch = core.flush();
     assert!(
-        batch
-            .iter()
-            .any(|m| matches!(m, Mutation::Create { kind: WidgetKind::WebView, .. })),
+        batch.iter().any(|m| matches!(
+            m,
+            Mutation::Create {
+                kind: WidgetKind::WebView,
+                ..
+            }
+        )),
         "{batch:?}"
     );
+}
+
+fn set_text(id: u64, text: &str, seq: u64) -> Op {
+    Op::SetText {
+        id: NodeId(id),
+        text: text.into(),
+        seq,
+    }
+}
+
+/// A text composite's events come from its editor: the composition state
+/// and edit count are the native editor's, and `SetText` on the
+/// composite's id answers them as on a primitive, stale answers dropped.
+#[test]
+fn a_text_composite_reports_its_editors_composition_and_edit_count() {
+    for name in ["TextInput", "SecureInput", "SearchField"] {
+        let mut ui = client(&[
+            create(1, name),
+            Op::Listen {
+                id: NodeId(1),
+                events: EventMask::TEXT,
+            },
+            open(1),
+        ]);
+        let kind = if name == "SecureInput" {
+            WidgetKind::SecureInput
+        } else {
+            WidgetKind::TextInput
+        };
+        let input = ui.only(kind);
+        let changed = |seq, text: &str, composing| AppEvent::Node {
+            id: NodeId(1),
+            seq,
+            kind: NodeEventKind::TextChanged {
+                text: text.into(),
+                composing,
+            },
+        };
+
+        ui.compose_text(input, "ni");
+        assert_eq!(
+            ui.core().take_app_events(),
+            [changed(1, "ni", true)],
+            "{name}: composing"
+        );
+        ui.commit_text(input, "你");
+        assert_eq!(
+            ui.core().take_app_events(),
+            [changed(2, "你", false)],
+            "{name}: committed"
+        );
+
+        // A current answer reaches the editor.
+        ui.core().apply_ops(&[set_text(1, "你好", 2)]).unwrap();
+        ui.flush();
+        assert_eq!(ui.widget(input).text, "你好", "{name}: current answer");
+
+        // The user typed again: an answer to the older edit is stale.
+        ui.type_text(input, "abc");
+        assert_eq!(ui.core().take_app_events(), [changed(3, "abc", false)]);
+        ui.core().apply_ops(&[set_text(1, "stale", 2)]).unwrap();
+        ui.flush();
+        assert_eq!(ui.widget(input).text, "abc", "{name}: stale answer dropped");
+        ui.core().apply_ops(&[set_text(1, "fresh", 3)]).unwrap();
+        ui.flush();
+        assert_eq!(ui.widget(input).text, "fresh", "{name}: current again");
+    }
+
+    // A composite with no text refuses it.
+    let ui = client(&[create(1, "Switch"), open(1)]);
+    assert_eq!(
+        ui.core().apply_ops(&[set_text(1, "x", 0)]),
+        Err(OpError::UnknownProp {
+            id: NodeId(1),
+            name: "text".into()
+        })
+    );
+}
+
+/// A composite rendered inside its owner (a text input in a field in a
+/// form) has no expansion of its own: `Focus` on its id still reaches
+/// its control.
+#[test]
+fn focus_reaches_a_composite_rendered_inside_its_owner() {
+    let mut ui = client(&form_ops());
+    let input = ui.only(WidgetKind::TextInput);
+    assert_ne!(ui.focused(), Some(input));
+    ui.core().apply_ops(&[Op::Focus { id: NodeId(5) }]).unwrap();
+    ui.flush();
+    assert_eq!(ui.focused(), Some(input));
+
+    // Before the control is mounted, the request waits for it.
+    let mut ui = client(&[create(1, "TextInput"), Op::Focus { id: NodeId(1) }, open(1)]);
+    ui.flush();
+    assert_eq!(ui.focused(), Some(ui.only(WidgetKind::TextInput)));
 }
