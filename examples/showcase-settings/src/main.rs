@@ -31,6 +31,7 @@
 //! Run natively:            cargo run -p showcase-settings
 //! Validate without a GUI:  ALUMINIUM_HEADLESS=1 cargo run -p showcase-settings
 
+use aluminium::components::layout::{Grid, GridCollapse, GridColumn};
 use aluminium::components::shell::{
     Alert, AlertAction, Command, CommandButton, CommandGroup, CommandRole, Commands,
     NavigationSplit, Settings, SettingsPane, Sidebar, SidebarItem, SidebarSection, Toolbar,
@@ -690,20 +691,24 @@ fn accounts(p: Prefs) -> View {
     let banner = show(
         move || !p.banner_dismissed.get() && p.expired().is_some(),
         move || {
-            let name = p
-                .expired()
-                .map(|a| a.name.get_untracked())
-                .unwrap_or_default();
-            Banner::new(
-                Severity::Info,
-                format!("Sign in again to keep “{name}” in sync."),
-            )
-            .action("Sign In", move || {
-                if let Some(account) = p.expired() {
-                    account.needs_sign_in.set(false);
-                }
+            // A short title, and the account in a message that wraps, so
+            // the actions stay in the window at its minimum width. The
+            // message follows the account's name (the banner is rebuilt
+            // when it changes).
+            // TODO(WS-10A): a banner whose title wraps and whose actions
+            // stack under its text when narrow.
+            Dyn::new(move || {
+                let name = p.expired().map(|a| a.name.get()).unwrap_or_default();
+                Banner::new(Severity::Info, "Sign-in needed")
+                    .message(format!("Sign in again to keep “{name}” in sync."))
+                    .action("Sign In", move || {
+                        if let Some(account) = p.expired() {
+                            account.needs_sign_in.set(false);
+                        }
+                    })
+                    .on_dismiss(move || p.banner_dismissed.set(true))
+                    .into()
             })
-            .on_dismiss(move || p.banner_dismissed.set(true))
             .into()
         },
     );
@@ -880,27 +885,36 @@ fn advanced(p: Prefs) -> View {
                     )
                 })),
         )
-        .section(Section::new("Diagnostics").content(LabeledContent::new(
-            "Export diagnostics",
-            move || {
-                HStack::new()
+        // The row is "Export" under "Diagnostics": "diagnostics" at 200%
+        // text is a word too wide for the label column at the minimum size.
+        .section(
+            Section::new("Diagnostics").content(LabeledContent::new("Export", move || {
+                // The progress and its Cancel side by side, Cancel under
+                // the progress when the row is too narrow for both.
+                Grid::new()
+                    .columns([GridColumn::fill(), GridColumn::fit()])
+                    .spacing(Space::Control)
                     .align(Align::Center)
-                    .child(show(exporting, move || {
-                        ProgressView::tracking(move || p.export.get().unwrap_or(0.0))
-                            .value_label_with(move || {
-                                format!("{:.0}%", p.export.get().unwrap_or(0.0) * 100.0)
-                            })
-                            .into()
-                    }))
-                    .child(show(exporting, || {
-                        Button::command("diagnostics.cancel").into()
-                    }))
-                    .child(show(
-                        move || !exporting(),
-                        || Button::command("diagnostics.export").into(),
-                    ))
-            },
-        )))
+                    .collapse(GridCollapse::Stack)
+                    .row([
+                        show(exporting, move || {
+                            ProgressView::tracking(move || p.export.get().unwrap_or(0.0))
+                                .value_label_with(move || {
+                                    format!("{:.0}%", p.export.get().unwrap_or(0.0) * 100.0)
+                                })
+                                .into()
+                        }),
+                        show(exporting, || Button::command("diagnostics.cancel").into()),
+                    ])
+                    .row([
+                        View::from(Spacer::new()),
+                        show(
+                            move || !exporting(),
+                            || Button::command("diagnostics.export").into(),
+                        ),
+                    ])
+            })),
+        )
         .section(
             Section::new("Reset")
                 .footer("Your accounts are kept.")

@@ -8,6 +8,7 @@
 #[path = "../src/main.rs"]
 mod settings;
 
+use aluminium::headless::HeadlessUi;
 use aluminium_testkit::polish::{self, Preset};
 use settings::{Pane, Prefs};
 
@@ -51,6 +52,16 @@ const KNOWN: &[(&str, &str, &str, &str)] = &[
         "\"https://sync.example.com\" [[",
         "WS-10B2",
     ),
+    // The polish mount has no `App::commands`, so a command button shows
+    // its id: at 200% text in the 420pt window, "diagnostics.cancel" (18
+    // characters) needs more than the button's 213-247pt, which the
+    // title "Cancel Export" (13) does not.
+    (
+        "*",
+        "no_clipped_text",
+        "\"diagnostics.cancel\"",
+        "WS-7D (a polish mount with the app's commands)",
+    ),
     // Zero-size frames (a form's hidden help and error labels, a list's
     // hidden accessories) checked against the pixel grid.
     (
@@ -69,18 +80,49 @@ fn known(preset: Preset, message: &str) -> Option<usize> {
     })
 }
 
+/// The size the current pane gets in the assembled window (the sidebar,
+/// the toolbar and the commands included) under `preset` at window size
+/// `size`: the frame of its page, the trailing scroll view.
+fn pane_size(preset: Preset, size: (f32, f32)) -> (f32, f32) {
+    let p = Prefs::new();
+    let app = settings::app_sized(p, size).theme(preset.theme());
+    let mut ui = HeadlessUi::with_metrics(app, polish::PresetMetrics::new(preset));
+    ui.flush();
+    let page = ui
+        .widgets
+        .iter()
+        .filter(|(id, w)| w.kind == aluminium::WidgetKind::Scroll && !ui.is_hidden(**id))
+        .map(|(id, _)| ui.absolute_frame(*id))
+        .max_by(|a, b| a.x.total_cmp(&b.x))
+        .expect("the page's scroll view");
+    (page.width, page.height)
+}
+
+/// Every pane, at the size it gets in the assembled window at the minimum
+/// and at the default window size, under every preset. (The polish model
+/// does not look inside split panes, so the panes are checked at the size
+/// the window gives them, measured from the running app by [`pane_size`];
+/// it has no app commands, so command buttons show their ids here.
+/// `every_control_of_the_assembled_window_fits_at_minimum_and_default_sizes`
+/// runs the whole app.)
 #[test]
 fn every_pane_passes_polish_under_every_preset() {
     let mut failures = Vec::new();
     let mut matched = vec![false; KNOWN.len()];
     for preset in Preset::ALL {
-        for pane in Pane::ALL {
-            let p = Prefs::new();
-            for v in polish::check_scene(preset, SIZE, move || settings::pane_view(p, pane)) {
-                let message = v.to_string();
-                match known(preset, &message) {
-                    Some(i) => matched[i] = true,
-                    None => failures.push(format!("{preset} {pane:?}: {message}")),
+        for window in [MIN, SIZE] {
+            let size = pane_size(preset, window);
+            for pane in Pane::ALL {
+                let p = Prefs::new();
+                for v in polish::check_scene(preset, size, move || settings::pane_view(p, pane)) {
+                    let message = v.to_string();
+                    match known(preset, &message) {
+                        Some(i) => matched[i] = true,
+                        None => failures.push(format!(
+                            "{preset} window {}x{} (pane {}x{}) {pane:?}: {message}",
+                            window.0, window.1, size.0, size.1
+                        )),
+                    }
                 }
             }
         }
@@ -234,4 +276,58 @@ fn grouped_rows_follow_the_preset_row_metrics() {
             }
         }
     }
+}
+
+/// The window's minimum size (`WAVE4B.md` §3.4).
+const MIN: (f32, f32) = (420.0, 480.0);
+
+/// Every visible control of the assembled window (sidebar, toolbar,
+/// commands and the pane) under `preset` at `size`, on `pane`, whose frame
+/// leaves the window's content horizontally: `(kind, text, left, right)`.
+fn outside_the_window(
+    preset: Preset,
+    size: (f32, f32),
+    pane: Pane,
+) -> Vec<(aluminium::WidgetKind, String, f32, f32)> {
+    let p = Prefs::new();
+    p.pane.set(Some(pane));
+    let app = settings::app_sized(p, size).theme(preset.theme());
+    let mut ui = HeadlessUi::with_metrics(app, polish::PresetMetrics::new(preset));
+    ui.flush();
+    let window = ui.widgets.keys().next().map(|id| ui.window_of(*id));
+    assert!(window.is_some(), "{preset} {pane:?}: a window with widgets");
+    let mut out: Vec<_> = ui
+        .widgets
+        .iter()
+        .filter(|(id, w)| w.has_frame && w.frame.width > 0.0 && !ui.is_hidden(**id))
+        .filter_map(|(id, w)| {
+            let f = ui.absolute_frame(*id);
+            let (left, right) = (f.x, f.x + f.width);
+            (left < -polish::EPSILON || right > size.0 + polish::EPSILON)
+                .then(|| (w.kind, w.text.clone(), left, right))
+        })
+        .collect();
+    out.sort_by(|a, b| a.2.total_cmp(&b.2));
+    out
+}
+
+/// At the minimum and the default size, under every preset, on every
+/// pane, no control lies outside the window (the banner's actions and the
+/// export's Cancel wrap under their text when the row is narrow).
+#[test]
+fn every_control_of_the_assembled_window_fits_at_minimum_and_default_sizes() {
+    let mut failures = Vec::new();
+    for preset in Preset::ALL {
+        for size in [MIN, SIZE] {
+            for pane in Pane::ALL {
+                for (kind, text, left, right) in outside_the_window(preset, size, pane) {
+                    failures.push(format!(
+                        "{preset} {}x{} {pane:?}: {kind:?} {text:?} spans x={left}..{right}",
+                        size.0, size.1
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
