@@ -453,7 +453,10 @@ code and checks that the resize took effect before the loop ended.
 The worker writes `console` output synchronously (a worker's own stdout
 goes through the main thread, which is in the run loop). An uncaught error
 in the app is reported with the `aluminium:` prefix, as under `alu run`,
-and makes the exit code 1.
+and makes the exit code 1. A worker that exits while the app runs (app
+code calling `process.exit`, say) can no longer answer its windows: its
+exit hook ends the app natively (`alu_handle_quit`), the run returns at
+once, and the exit code is 1.
 
 ### Testing on Node and Bun
 
@@ -462,7 +465,10 @@ backend and returns a session: `command(cmd)` sends one of the headless
 driver's commands (`click`, `type`, `resize`, `dump`, …; see
 `aluminium_capi::driver`), `settle()` waits until the worker has handled
 every event batch and the core has drained its posted ops, `act(cmd)` is
-both, and `close()` ends the app. The example suite
+both (for `quit` it resolves to whether the app had quit once it
+settled), and `close()` ends the app; after it, every other method
+throws. Both packages ship TypeScript declarations for `run`, `open` and
+the session (`aluminium/host/runner.d.ts`). The example suite
 (`packages/aluminium-ts/test/example-sessions.mjs`) plays the same
 session for each example on every host and compares each first frame with
 QuickJS's, widget for widget (`alu run --headless --dump`):
