@@ -1175,15 +1175,20 @@ fn title_changed(shared: &Rc<Shared>, id: WidgetId) {
 }
 
 /// Whether WebView2's `title` for a page at `url` is the page's own: for
-/// a page with no (or an empty) `<title>` it reports the URL instead,
-/// which AppKit and the headless reference do not report as a title.
+/// a page with no (or an empty) `<title>` it reports the URL instead (a
+/// file's name for a file), which AppKit and the headless reference do not report as a title.
 fn is_page_title(title: &str, url: &str) -> bool {
     fn bare(s: &str) -> &str {
         s.split_once("://")
             .map_or(s, |(_, rest)| rest)
             .trim_start_matches('/')
     }
-    !title.is_empty() && title != url && bare(title) != bare(url)
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let name = path.rsplit('/').next().unwrap_or(path);
+    !title.is_empty()
+        && title != url
+        && bare(title) != bare(url)
+        && !(url.starts_with("file:") && title == name)
 }
 
 fn message_received(
@@ -1469,6 +1474,8 @@ mod title_tests {
         assert!(!is_page_title(url, url));
         assert!(!is_page_title("C:/Temp/pages/untitled.html", url));
         assert!(!is_page_title("", url));
+        assert!(!is_page_title("untitled.html", url));
+        assert!(is_page_title("a", "https://example.com/a"));
         assert!(!is_page_title("example.com/a", "https://example.com/a"));
         assert!(is_page_title("Untitled", url));
         assert!(is_page_title("Example", "https://example.com/a"));
