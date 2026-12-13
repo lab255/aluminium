@@ -575,17 +575,7 @@ fn a_composed_toolbar_keeps_command_state_and_placement() {
             )
     };
     let mut ui = mount(make(), Platform::MacOS, Caps::NoToolbars);
-    let button = |ui: &crate::headless::HeadlessUi, title: &str| {
-        ui.widgets
-            .iter()
-            .find(|(id, w)| {
-                w.text == title
-                    && w.kind == crate::protocol::WidgetKind::Button
-                    && !ui.is_hidden(**id)
-            })
-            .map(|(id, _)| *id)
-            .unwrap_or_else(|| panic!("no {title}"))
-    };
+    let button = |ui: &crate::headless::HeadlessUi, title: &str| composed_item(ui, title);
     let inspector = button(&ui, "Inspector");
     assert_ne!(ui.widgets[&inspector].button_style, ButtonStyle::Prominent);
     assert!(!ui.widgets[&inspector].chrome.a11y_selected);
@@ -626,6 +616,102 @@ fn a_composed_toolbar_keeps_command_state_and_placement() {
     assert!(inspector.x < mode.x, "before the centre");
     let centre = mode.x + mode.width / 2.0;
     assert!((centre - 450.0).abs() <= 1.0, "centred: {centre}");
+}
+
+/// The visible composed toolbar item titled `title`: a native button, or
+/// a subtle item (a surface named by its title).
+fn composed_item(ui: &crate::headless::HeadlessUi, title: &str) -> crate::protocol::WidgetId {
+    let tag = crate::view::chrome::FALLBACK_TOOLBAR_ITEM;
+    ui.widgets
+        .iter()
+        .find(|(id, w)| {
+            !ui.is_hidden(**id)
+                && ((w.text == title && w.kind == crate::protocol::WidgetKind::Button)
+                    || (ui.core().polish_tag(**id) == Some(tag)
+                        && w.a11y_label.as_deref() == Some(title)))
+        })
+        .map(|(id, _)| *id)
+        .unwrap_or_else(|| panic!("no {title}"))
+}
+
+/// WS-10B2 batch 4: on the Windows idiom the composed toolbar (a backend
+/// with no native toolbar, Win32 today) draws its title buttons subtle,
+/// like a Fluent command bar: no border or fill at rest, the theme's
+/// subtle fill under the pointer and a stronger one while pressed, the
+/// label dimmed while disabled. macOS and GNOME keep bordered push
+/// buttons there.
+#[test]
+fn the_windows_composed_toolbar_draws_subtle_buttons() {
+    use crate::protocol::{ButtonStyle, PointerButton, WidgetKind};
+    let make = || {
+        App::new()
+            .commands(|| {
+                Commands::new()
+                    .command(
+                        CommandGroup::File,
+                        Command::new("file.new", "New").on_invoke(|| {}),
+                    )
+                    .command(
+                        CommandGroup::Edit,
+                        Command::new("edit.delete", "Delete")
+                            .enabled(false)
+                            .on_invoke(|| {}),
+                    )
+            })
+            .window(
+                Window::new("Doc", || Column::new().into())
+                    .toolbar(|| {
+                        Toolbar::new()
+                            .item(ToolbarItem::command("file.new"))
+                            .item(ToolbarItem::command("edit.delete"))
+                            .into()
+                    })
+                    .size(600.0, 400.0),
+            )
+    };
+    let clear = |c: Option<crate::protocol::Rgba>| c.is_none_or(|c| c.a == 0);
+    for (what, platform) in PLATFORMS {
+        let mut ui = mount(make(), platform, Caps::NoToolbars);
+        let new = composed_item(&ui, "New");
+        if platform != Platform::Windows {
+            let w = &ui.widgets[&new];
+            assert_eq!(w.kind, WidgetKind::Button, "{what}: a push button");
+            assert_eq!(w.button_style, ButtonStyle::Bordered, "{what}");
+            continue;
+        }
+        let w = &ui.widgets[&new];
+        assert_ne!(w.kind, WidgetKind::Button, "{what}: not a push button");
+        assert!(clear(w.background), "{what}: no fill at rest");
+        assert!(
+            w.border_width == 0.0 || clear(w.border_color),
+            "{what}: no border at rest"
+        );
+        assert!(ui.has_text("New"), "{what}: its title is drawn");
+        ui.hover(new, true);
+        ui.flush();
+        let hover = ui.widgets[&new].background;
+        assert!(!clear(hover), "{what}: a fill under the pointer");
+        let f = ui.absolute_frame(new);
+        let window = ui.window_of(new);
+        let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+        ui.pointer_down(window, x, y, PointerButton::Primary);
+        ui.flush();
+        let pressed = ui.widgets[&new].background;
+        assert!(!clear(pressed) && pressed != hover, "{what}: pressed");
+        ui.pointer_up(window, x, y, PointerButton::Primary);
+        ui.flush();
+        assert_eq!(ui.widgets[&new].background, hover, "{what}: released");
+        ui.hover(new, false);
+        ui.flush();
+        assert!(clear(ui.widgets[&new].background), "{what}: at rest again");
+        // A disabled item: not enabled, its title dimmed.
+        let delete = composed_item(&ui, "Delete");
+        assert!(!ui.widgets[&delete].enabled, "{what}: disabled");
+        let colour = |ui: &crate::headless::HeadlessUi, text: &str| {
+            ui.widgets[&ui.find_by_text(text).expect(text)].text_color
+        };
+        assert_ne!(colour(&ui, "Delete"), colour(&ui, "New"), "{what}: dimmed");
+    }
 }
 
 /// `app` mounted on a backend with `caps` but no menu bar.

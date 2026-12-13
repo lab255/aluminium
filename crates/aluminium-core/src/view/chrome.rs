@@ -732,7 +732,9 @@ pub(crate) fn fallback_toolbar(builder: Rc<dyn Fn() -> Toolbar>) -> View {
             (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for item in toolbar.items {
             let placement = item.placement;
-            let view = fallback_item(item);
+            // Windows draws its command bar's buttons subtle (Fluent):
+            // borderless until hovered, like its icon buttons.
+            let view = fallback_item(item, primary_leads);
             match placement {
                 ToolbarPlacement::Navigation => leading.push(view),
                 ToolbarPlacement::Primary if primary_leads => main.push(view),
@@ -773,9 +775,23 @@ pub(crate) fn fallback_toolbar(builder: Rc<dyn Fn() -> Toolbar>) -> View {
 
 /// A composed toolbar button with an icon: the icon alone, as native
 /// toolbars show it, with the title as its accessible name and tooltip
-/// (the item's tooltip if it has one); a checked item (a choice's
-/// selected segment) in the toolbar item style's selected state.
+/// (the item's tooltip if it has one).
 fn fallback_icon_item(item: ToolbarItem, icon: crate::protocol::Icon) -> View {
+    let tooltip = if item.tooltip.is_empty() {
+        item.title.clone()
+    } else {
+        item.tooltip.clone()
+    };
+    fallback_subtle_item(item, crate::view::icons::icon(icon).into(), tooltip)
+}
+
+/// A composed toolbar button drawn subtle, in the theme's toolbar item
+/// style: no border or fill at rest, the subtle fill under the pointer and
+/// while pressed, and a checked item (a choice's selected segment) in the
+/// selected state. `content` is its icon or its title; its title is its
+/// accessible name.
+fn fallback_subtle_item(item: ToolbarItem, content: View, tooltip: String) -> View {
+    use crate::theme::ControlState;
     let enabled: Rc<dyn Fn() -> bool> = match item.enabled {
         Reactive::Static(value) => Rc::new(move || value),
         Reactive::Dynamic(f) => f,
@@ -785,17 +801,26 @@ fn fallback_icon_item(item: ToolbarItem, icon: crate::protocol::Icon) -> View {
         Some(Reactive::Static(value)) => Rc::new(move || value),
         Some(Reactive::Dynamic(f)) => f,
     };
-    let tooltip = if item.tooltip.is_empty() {
-        item.title.clone()
-    } else {
-        item.tooltip
-    };
+    let (hovered, pressed) = (
+        crate::reactive::signal(false),
+        crate::reactive::signal(false),
+    );
     let mut surface = crate::view::Surface::new()
         .a11y_role(crate::protocol::AccessibilityRole::Button)
         .a11y_label(item.title)
-        .tooltip(tooltip)
         .padding(crate::theme::Space::Xxs)
-        .child(crate::view::icons::icon(icon));
+        .on_hover(move |inside| hovered.set(inside))
+        .on_pointer(move |event| match event.phase {
+            crate::protocol::PointerPhase::Down => pressed.set(true),
+            crate::protocol::PointerPhase::Up | crate::protocol::PointerPhase::Cancel => {
+                pressed.set(false)
+            }
+            _ => {}
+        })
+        .child(content);
+    if !tooltip.is_empty() {
+        surface = surface.tooltip(tooltip);
+    }
     {
         let (on, checked) = (enabled.clone(), checked.clone());
         surface = surface.a11y_selected(move || checked());
@@ -814,11 +839,15 @@ fn fallback_icon_item(item: ToolbarItem, icon: crate::protocol::Icon) -> View {
     }
     let state = move || {
         if !enabled() {
-            crate::theme::ControlState::Disabled
+            ControlState::Disabled
+        } else if pressed.get() {
+            ControlState::Pressed
         } else if checked() {
-            crate::theme::ControlState::Selected
+            ControlState::Selected
+        } else if hovered.get() {
+            ControlState::Hover
         } else {
-            crate::theme::ControlState::Rest
+            ControlState::Rest
         }
     };
     crate::components::content::paint_component_in(surface, |c| c.toolbar_item, state)
@@ -831,9 +860,29 @@ fn fallback_icon_item(item: ToolbarItem, icon: crate::protocol::Icon) -> View {
 /// item, so assertions can tell it from a content button.
 pub(crate) const FALLBACK_TOOLBAR_ITEM: &str = "toolbar.fallback.item";
 
-fn fallback_item(item: ToolbarItem) -> View {
+fn fallback_item(item: ToolbarItem, subtle: bool) -> View {
     if let (ToolbarItemKind::Button, Some(icon)) = (&item.kind, item.icon) {
         return fallback_icon_item(item, icon);
+    }
+    if subtle && matches!(item.kind, ToolbarItemKind::Button) {
+        // The title in the item's foreground: the label colour, dimmed
+        // while disabled.
+        let on: Rc<dyn Fn() -> bool> = match &item.enabled {
+            Reactive::Static(value) => {
+                let value = *value;
+                Rc::new(move || value)
+            }
+            Reactive::Dynamic(f) => f.clone(),
+        };
+        let title = crate::view::Text::new(item.title.clone()).dynamic_color(move || {
+            if on() {
+                crate::theme::ColorToken::Label
+            } else {
+                crate::theme::ColorToken::TertiaryLabel
+            }
+        });
+        let tooltip = item.tooltip.clone();
+        return fallback_subtle_item(item, title.into(), tooltip);
     }
     let enabled = item.enabled;
     match item.kind {
