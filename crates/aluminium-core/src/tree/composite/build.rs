@@ -242,11 +242,12 @@ impl Composite {
                 typed.set(v);
             }
         });
+        // Compared as `T`: an unset source already means its default, so
+        // the first read (`Null` as `[]`) is no change to write or report.
         effect(move || {
             let typed_value = typed.get();
-            let v = typed_value.to_value();
-            if untrack(|| source.with(|s| *s != v)) {
-                source.set(v);
+            if untrack(|| source.with(read) != typed_value) {
+                source.set(typed_value.to_value());
                 untrack(|| report(typed_value));
             }
         });

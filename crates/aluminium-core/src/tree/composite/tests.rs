@@ -64,8 +64,17 @@ fn client(ops: &[Op]) -> HeadlessUi {
     ui.flush();
     ui.core().apply_ops(ops).unwrap();
     ui.flush();
-    // Window reports (appearance) are not what these tests are about.
-    ui.core().take_app_events();
+    // Window reports (appearance) are not what these tests are about;
+    // node events at mount are, and stay.
+    let events = ui.core().take_app_events();
+    let node_events: Vec<AppEvent> = events
+        .into_iter()
+        .filter(|e| matches!(e, AppEvent::Node { .. }))
+        .collect();
+    assert!(
+        node_events.is_empty(),
+        "nothing reports at mount: {node_events:?}"
+    );
     ui
 }
 
@@ -402,31 +411,79 @@ fn a_slotted_primitive_keeps_its_widget_when_its_owner_re_renders() {
     assert!(ui.has_text("State"));
 }
 
+/// Click the list row titled `title`.
+fn click_row(ui: &mut HeadlessUi, title: &str) {
+    use crate::protocol::{Modifiers, PointerButton};
+    let tag = crate::components::content::tags::LIST_ROW;
+    let id = *ui
+        .widgets
+        .iter()
+        .find(|(id, w)| {
+            ui.core().polish_tag(**id) == Some(tag) && w.a11y_label.as_deref() == Some(title)
+        })
+        .unwrap_or_else(|| panic!("no row {title:?}"))
+        .0;
+    let f = ui.absolute_frame(id);
+    let window = ui.window_of(id);
+    let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+    let hit = ui.pointer_down_with(
+        window,
+        x,
+        y,
+        PointerButton::Primary,
+        Modifiers::default(),
+        1,
+    );
+    assert_eq!(hit, Some(id), "the row takes the press");
+    ui.pointer_up(window, x, y, PointerButton::Primary);
+}
+
+/// A list reports the user's selections only: not the client's own
+/// `selected`, and not its normalisation at mount. Without a `selection`
+/// mode it selects nothing, as `List::from_items` does.
 #[test]
 fn a_list_reports_the_users_selection_not_the_clients() {
-    let row = |key: &str, title: &str| {
-        Value::Record(vec![
-            ("key".into(), text(key)),
-            ("title".into(), text(title)),
-        ])
+    let listen = Op::Listen {
+        id: NodeId(1),
+        events: EventMask::SELECTION,
     };
-    let ui = client(&[
+    let selected = |keys: &[&str]| AppEvent::Node {
+        id: NodeId(1),
+        seq: 0,
+        kind: NodeEventKind::Selected(keys.iter().map(|k| k.to_string()).collect()),
+    };
+    // `client` asserts nothing was reported at mount.
+    let mut ui = client(&[
         create(1, "List"),
-        prop(
-            1,
-            "items",
-            Value::List(vec![row("a", "Alpha"), row("b", "Beta")]),
-        ),
+        prop(1, "items", rows()),
+        prop(1, "selection", text("Single")),
         prop(1, "selected", Value::List(vec![text("b")])),
-        Op::Listen {
-            id: NodeId(1),
-            events: EventMask::SELECTION,
-        },
+        listen.clone(),
         open(1),
     ]);
-    assert!(ui.has_text("Alpha") && ui.has_text("Beta"));
-    let echoed = ui.core().take_app_events();
-    assert!(echoed.is_empty(), "{echoed:?}");
+    ui.core()
+        .apply_ops(&[prop(1, "selected", Value::List(vec![]))])
+        .unwrap();
+    ui.flush();
+    assert_eq!(ui.core().take_app_events(), [], "the client's own change");
+    click_row(&mut ui, "Alpha");
+    assert_eq!(ui.core().take_app_events(), [selected(&["a"])]);
+
+    // Unset `selected`, single selection: still nothing at mount.
+    let mut ui = client(&[
+        create(1, "List"),
+        prop(1, "items", rows()),
+        prop(1, "selection", text("Single")),
+        listen.clone(),
+        open(1),
+    ]);
+    click_row(&mut ui, "Beta");
+    assert_eq!(ui.core().take_app_events(), [selected(&["b"])]);
+
+    // The default: no selection.
+    let mut ui = client(&[create(1, "List"), prop(1, "items", rows()), listen, open(1)]);
+    click_row(&mut ui, "Alpha");
+    assert_eq!(ui.core().take_app_events(), []);
 }
 
 // ---------------------------------------------------------------------------
@@ -1243,4 +1300,123 @@ fn theme_cycles_and_window_cycles_do_not_accumulate_reactive_state() {
         cycle(&mut ui, i);
     }
     assert_eq!(live_counts(), warm, "(signals, effects, scopes)");
+}
+
+// ---------------------------------------------------------------------------
+// Defaults
+
+fn row(key: &str, title: &str) -> Value {
+    Value::Record(vec![
+        ("key".into(), text(key)),
+        ("title".into(), text(title)),
+    ])
+}
+
+fn rows() -> Value {
+    Value::List(vec![row("a", "Alpha"), row("b", "Beta")])
+}
+
+fn rust_rows() -> Vec<crate::components::content::ListItem<String>> {
+    use crate::components::content::{ListItem, ListRowProps};
+    vec![
+        ListItem::new("a".to_string(), ListRowProps::new("Alpha")),
+        ListItem::new("b".to_string(), ListRowProps::new("Beta")),
+    ]
+}
+
+/// A kind with only its required props set builds what its Rust builder
+/// builds with its defaults, and its slots fill the builder's slots: the
+/// registry's defaults and slots cannot drift from the builders'.
+#[test]
+fn every_kind_with_default_props_matches_its_rust_builders_defaults() {
+    use crate::components::content::{Banner, EmptyState, Group, List, ProgressView, Severity};
+    type Rust = fn() -> View;
+    let cases: Vec<(&str, Vec<Op>, Rust)> = vec![
+        (
+            "Button",
+            vec![create(1, "Button"), prop(1, "label", text("OK"))],
+            || Button::new("OK").into(),
+        ),
+        ("TextInput", vec![create(1, "TextInput")], || {
+            TextInput::new().into()
+        }),
+        (
+            "Checkbox",
+            vec![create(1, "Checkbox"), prop(1, "label", text("Agree"))],
+            || Checkbox::new("Agree").into(),
+        ),
+        ("Slider", vec![create(1, "Slider")], || {
+            Slider::new(0.0, 1.0).into()
+        }),
+        ("ProgressView", vec![create(1, "ProgressView")], || {
+            ProgressView::new(0.0).into()
+        }),
+        (
+            "Banner",
+            vec![create(1, "Banner"), prop(1, "title", text("Saved"))],
+            || Banner::new(Severity::Info, "Saved").into(),
+        ),
+        (
+            "EmptyState",
+            vec![create(1, "EmptyState"), prop(1, "title", text("Nothing"))],
+            || EmptyState::new("Nothing").into(),
+        ),
+        (
+            "Group",
+            [
+                vec![create(1, "Group"), prop(1, "title", text("Box"))],
+                label(2, "inside"),
+                vec![slot(1, "children", 2)],
+            ]
+            .concat(),
+            || Group::new("Box").children(vec![Text::new("inside")]).into(),
+        ),
+        (
+            "List",
+            vec![create(1, "List"), prop(1, "items", rows())],
+            || List::from_items(rust_rows()).into(),
+        ),
+        (
+            "List with an empty slot",
+            vec![
+                create(1, "List"),
+                create(2, "EmptyState"),
+                prop(2, "title", text("No rows")),
+                slot(1, "empty", 2),
+            ],
+            || {
+                List::<String>::from_items(Vec::new())
+                    .empty(|| EmptyState::new("No rows"))
+                    .into()
+            },
+        ),
+        (
+            "List with accessories",
+            [
+                vec![
+                    create(1, "List"),
+                    prop(1, "items", rows()),
+                    prop(1, "accessoryKeys", Value::List(vec![text("b")])),
+                ],
+                label(2, "new"),
+                vec![slot(1, "accessory", 2)],
+            ]
+            .concat(),
+            || {
+                List::from_items(rust_rows())
+                    .accessory(|key: &String| (key == "b").then(|| Text::new("new").into()))
+                    .into()
+            },
+        ),
+    ];
+    for (name, mut ops, rust) in cases {
+        // In a stack, as a window's root fills the window.
+        ops.extend([create(100, "VStack"), slot(100, "children", 1), open(100)]);
+        let ui = client(&ops);
+        let mut builder = HeadlessUi::new(App::new().window(
+            Window::new("Settings", move || VStack::new().child(rust()).into()).size(480.0, 360.0),
+        ));
+        builder.flush();
+        assert_eq!(dump(&ui), dump(&builder), "{name}");
+    }
 }

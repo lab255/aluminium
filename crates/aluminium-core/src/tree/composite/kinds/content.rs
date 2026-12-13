@@ -248,6 +248,24 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
             }
             _ => {}
         }
+        if let Some(empty) = c.first("empty").map(Rc::new) {
+            list = list.empty(move || empty.view());
+        }
+        // Each accessory slot child is the trailing view of the row whose
+        // key is at its index in `accessoryKeys`.
+        let accessories: Vec<(String, Rc<SlotChild>)> = c
+            .texts("accessoryKeys")
+            .into_iter()
+            .zip(c.slot("accessory").into_iter().map(Rc::new))
+            .collect();
+        if !accessories.is_empty() {
+            list = list.accessory(move |key: &String| {
+                accessories
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, child)| child.view())
+            });
+        }
         list.into()
     },
 )
@@ -267,7 +285,7 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
     PropSpec::choice(
         "selection",
         &["None", "Single", "Multiple"],
-        "Single",
+        "None",
         "How many rows can be selected.",
     ),
     PropSpec::new(
@@ -277,6 +295,19 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
         "The selected rows' keys; the user's selection writes it back.",
     )
     .bound(),
+    PropSpec::new(
+        "accessoryKeys",
+        PropType::TextList,
+        PropDefault::Null,
+        "The row key of each `accessory` slot child, in order.",
+    ),
+])
+.slots(&[
+    SlotSpec::new("empty", "Shown instead of the rows while there are none."),
+    SlotSpec::new(
+        "accessory",
+        "Trailing views for data rows, matched to rows by `accessoryKeys`.",
+    ),
 ])
 .events(&["Selected", "Activated"]);
 
