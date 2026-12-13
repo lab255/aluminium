@@ -122,7 +122,7 @@ pub fn bespoke_scenario(example: Example) -> Option<Scenario> {
         "theme-rs" => s
             .snapshot("aluminium")
             .select(Locator::test_id("kit.preset"), 2)
-            .expect(Locator::test_id("kit.radius.style"), Expect::Selected(2))
+            .expect(Locator::test_id("kit.name"), Expect::Text("Sorbet".into()))
             .snapshot("sorbet")
             .type_text(Locator::test_id("kit.accent"), "#D6336C")
             .expect(Locator::test_id("kit.preset"), Expect::Selected(5))
@@ -130,7 +130,7 @@ pub fn bespoke_scenario(example: Example) -> Option<Scenario> {
             .key(Key::End)
             .snapshot("custom-dark")
             .select(Locator::test_id("kit.preset"), 0)
-            .expect(Locator::test_id("kit.radius.style"), Expect::Selected(1))
+            .expect(Locator::test_id("kit.name"), Expect::Text("Aluminium".into()))
             .snapshot("aluminium-dark"),
         "todo-rs" => s
             .type_text(Locator::placeholder("What needs doing?"), "Buy milk")
