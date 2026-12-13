@@ -1,0 +1,41 @@
+{
+  "name": "@aluminium/bun",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Run Aluminium apps on Bun: native UI on the main thread over bun:ffi, the app in a worker",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "alu-bun": "./bin/alu-bun.js"
+  },
+  "files": [
+    "index.js",
+    "host.js",
+    "ffi.js",
+    "main-native.js",
+    "worker-native.js",
+    "bin/alu-bun.js"
+  ],
+  "engines": {
+    "bun": ">=1.2"
+  },
+  "scripts": {
+    "test": "bun test/examples.test.mjs"
+  },
+  "dependencies": {
+    "aluminium": "0.1.0"
+  },
+  "optionalDependencies": {
+    "@aluminium/bun-darwin-arm64": "0.1.0",
+    "@aluminium/bun-darwin-x64": "0.1.0",
+    "@aluminium/bun-linux-x64-gnu": "0.1.0",
+    "@aluminium/bun-linux-arm64-gnu": "0.1.0",
+    "@aluminium/bun-win32-x64-msvc": "0.1.0",
+    "@aluminium/bun-win32-arm64-msvc": "0.1.0"
+  }
+}

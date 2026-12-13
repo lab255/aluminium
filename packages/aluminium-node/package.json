@@ -1,0 +1,42 @@
+{
+  "name": "@aluminium/node",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Run Aluminium apps on Node.js: native UI on the main thread, the app in a worker",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "alu-node": "./bin/alu-node.js"
+  },
+  "files": [
+    "index.js",
+    "host.js",
+    "native.js",
+    "main-native.js",
+    "worker-native.js",
+    "bin/alu-node.js"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node test/examples.test.mjs",
+    "test:native": "node test/native-macos.test.mjs"
+  },
+  "dependencies": {
+    "aluminium": "0.1.0"
+  },
+  "optionalDependencies": {
+    "@aluminium/node-darwin-arm64": "0.1.0",
+    "@aluminium/node-darwin-x64": "0.1.0",
+    "@aluminium/node-linux-x64-gnu": "0.1.0",
+    "@aluminium/node-linux-arm64-gnu": "0.1.0",
+    "@aluminium/node-win32-x64-msvc": "0.1.0",
+    "@aluminium/node-win32-arm64-msvc": "0.1.0"
+  }
+}

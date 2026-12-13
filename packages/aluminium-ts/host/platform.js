@@ -5,7 +5,7 @@
 // (`@aluminium/node-<key>`, `@aluminium/bun-<key>`) holding that
 // platform's prebuilt library; npm installs only the one whose `os` and
 // `cpu` match. Inside the repository the hosts fall back to a binary staged
-// in their own `npm/<key>/` directory, then to Cargo's `target/` build.
+// in their own `npm/<key>/` directory or Cargo's `target/` build, the newest.
 
 import { existsSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -61,16 +61,15 @@ export function findNativeLibrary({ env, scope, file, stem, packageUrl }) {
     } catch {
       tried.push(`the ${name} package`);
     }
-    const staged = join(packageDir, 'npm', target.key, file);
-    if (existsSync(staged)) return staged;
-    tried.push(staged);
   } else {
     tried.push(`a prebuilt package (none for ${process.platform}-${process.arch})`);
   }
-  // A checkout of the repository: Cargo's own output, the newest build.
+  // A checkout of the repository: a library staged in npm/<key>/ by
+  // packages/scripts/stage.mjs, or Cargo's own output, whichever is newest
+  // (so a stale staged copy never shadows a fresh `cargo build`).
   const targetDir = process.env.CARGO_TARGET_DIR || join(packageDir, '..', '..', 'target');
-  const builds = ['debug', 'release']
-    .map((profile) => join(targetDir, profile, cdylibName(stem)))
+  const staged = target ? [join(packageDir, 'npm', target.key, file)] : [];
+  const builds = [...staged, ...['debug', 'release'].map((profile) => join(targetDir, profile, cdylibName(stem)))]
     .filter((path) => {
       tried.push(path);
       return existsSync(path);

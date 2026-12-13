@@ -1,0 +1,98 @@
+// The npm layout: the per-platform packages stay in sync with PLATFORMS, and
+// a host finds the right native library. Runs under Node and Bun:
+//   node packages/scripts/test/stage.test.mjs
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { test, run } from '../../aluminium-ts/test/harness.mjs';
+import { PLATFORMS, cdylibName, currentPlatform, findNativeLibrary } from '../../aluminium-ts/host/platform.js';
+import { HOSTS, expectedManifests, platformManifest } from '../stage.mjs';
+
+test('every committed npm manifest matches PLATFORMS (stage.mjs manifests --check)', () => {
+  for (const { path, text } of expectedManifests()) {
+    assert.ok(existsSync(path), `${path} is missing`);
+    assert.equal(readFileSync(path, 'utf8'), text, `${path} is out of date`);
+  }
+});
+
+test('each platform package is installable only where it runs and ships one library', () => {
+  for (const host of HOSTS) {
+    for (const platform of PLATFORMS) {
+      const m = platformManifest(host, platform);
+      assert.deepEqual(m.os, [platform.os]);
+      assert.deepEqual(m.cpu, [platform.cpu]);
+      assert.equal(m.libc?.[0], platform.os === 'linux' ? 'glibc' : undefined, m.name);
+      assert.deepEqual(m.files, [m.main]);
+    }
+  }
+  assert.equal(platformManifest(HOSTS[1], PLATFORMS.find((p) => p.os === 'win32')).main, 'aluminium_capi.dll');
+  assert.equal(platformManifest(HOSTS[0], PLATFORMS[0]).main, 'aluminium.node');
+});
+
+test('every file a package lists exists, and its bin and main are among them', () => {
+  for (const dir of ['aluminium-ts', ...HOSTS.map((h) => h.dir)]) {
+    const root = new URL(`../../${dir}/`, import.meta.url);
+    const pkg = JSON.parse(readFileSync(new URL('package.json', root), 'utf8'));
+    for (const file of pkg.files) assert.ok(existsSync(new URL(file, root)), `${dir}: ${file} is listed but missing`);
+    const shipped = new Set(pkg.files.map((f) => f.replace(/^\.\//, '')));
+    for (const file of [pkg.main, ...Object.values(pkg.bin ?? {})]) {
+      assert.ok(shipped.has(file.replace(/^\.\//, '')), `${dir}: ${file} is not in files`);
+    }
+  }
+});
+
+test('platform keys are unique and the current platform has a package', () => {
+  assert.equal(new Set(PLATFORMS.map((p) => p.key)).size, PLATFORMS.length);
+  assert.equal(new Set(PLATFORMS.map((p) => p.rust)).size, PLATFORMS.length);
+  assert.ok(currentPlatform(), `no package for ${process.platform}-${process.arch}`);
+});
+
+function fakeCheckout() {
+  const root = mkdtempSync(join(tmpdir(), 'alu-stage-'));
+  const pkg = join(root, 'packages', 'host');
+  const key = currentPlatform().key;
+  mkdirSync(join(pkg, 'npm', key), { recursive: true });
+  mkdirSync(join(root, 'target', 'debug'), { recursive: true });
+  return {
+    packageUrl: pathToFileURL(join(pkg, 'index.js')).href,
+    staged: join(pkg, 'npm', key, 'lib.bin'),
+    built: join(root, 'target', 'debug', cdylibName('fake_host')),
+    targetDir: join(root, 'target'),
+  };
+}
+
+function find(c) {
+  const saved = process.env.CARGO_TARGET_DIR;
+  process.env.CARGO_TARGET_DIR = c.targetDir;
+  try {
+    return findNativeLibrary({ env: 'ALU_FAKE_UNSET', scope: '@aluminium-test/none', file: 'lib.bin', stem: 'fake_host', packageUrl: c.packageUrl });
+  } finally {
+    if (saved === undefined) delete process.env.CARGO_TARGET_DIR;
+    else process.env.CARGO_TARGET_DIR = saved;
+  }
+}
+
+test('a fresh cargo build wins over an older staged library', () => {
+  const c = fakeCheckout();
+  writeFileSync(c.staged, 'staged');
+  writeFileSync(c.built, 'built');
+  utimesSync(c.staged, new Date(1_000_000), new Date(1_000_000));
+  assert.equal(find(c), c.built);
+});
+
+test('a freshly staged library wins over an older cargo build', () => {
+  const c = fakeCheckout();
+  writeFileSync(c.staged, 'staged');
+  writeFileSync(c.built, 'built');
+  utimesSync(c.built, new Date(1_000_000), new Date(1_000_000));
+  assert.equal(find(c), c.staged);
+});
+
+test('with nothing built the error names every place it looked', () => {
+  const c = fakeCheckout();
+  assert.throws(() => find(c), (e) => e.message.includes(c.staged) && e.message.includes(c.built) && e.message.includes('cargo build -p fake-host'));
+});
+
+await run();
