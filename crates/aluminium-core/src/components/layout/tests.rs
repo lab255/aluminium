@@ -1045,7 +1045,15 @@ fn a_settled_tree_takes_no_extra_layout_round() {
             }))
             .into()
     })));
-    assert!(rounds() > start, "the first layout moved children");
+    // The rows need baseline margins (the 17pt button's text sits lower
+    // than the label's), and even the first layout places them without a
+    // second round: they are predicted before it.
+    assert_ne!(
+        frame(&ui, "label 3").y,
+        frame(&ui, "button 3").y,
+        "the rows align baselines, not tops"
+    );
+    assert_eq!(rounds(), start, "the first layout needed no second round");
     let settled = rounds();
     ui.resize(crate::WindowId(1), 700.0, 500.0);
     assert_eq!(rounds(), settled, "a resize that keeps row heights");

@@ -118,6 +118,75 @@ fn a_rebuild_that_moves_nothing_lays_out_once() {
     assert_eq!(extra_layouts(), start, "the rebuild laid out again");
 }
 
+/// The same for rows that align first baselines, which need computed
+/// frames: a rebuilt row's children are new, with no baseline margin yet,
+/// so it is predicted from their natural sizes before the layout (and the
+/// pass after it checks the prediction). Labels, fields, buttons and
+/// checkboxes beside each other, a label in a column beside a control (a
+/// form row's line), a row with a switch centred on the text, and a grid.
+#[test]
+fn a_rebuilt_baseline_row_lays_out_once() {
+    use crate::components::{Grid, GridColumn, GridItem, HStack, VStack};
+    use crate::view::{Button, Checkbox, Dyn, Switch};
+    let again = signal(0u32);
+    let mut ui = crate::headless::HeadlessUi::new(App::new().window(Window::new("t", move || {
+        VStack::new()
+            .child(Dyn::new(move || {
+                again.get();
+                VStack::new()
+                    .child(
+                        HStack::new()
+                            .child(Text::new("Big").font_size(30.0))
+                            .child(TextInput::new())
+                            .child(Button::new("A button"))
+                            .child(Checkbox::new("A checkbox")),
+                    )
+                    .child(
+                        HStack::new()
+                            .child(VStack::new().child(Text::new("Label")))
+                            .child(Button::new("Beside")),
+                    )
+                    .child(
+                        HStack::new()
+                            .child(Text::new("Switch"))
+                            .child(Switch::new()),
+                    )
+                    .child(
+                        Grid::new()
+                            .columns([GridColumn::fit(), GridColumn::fill()])
+                            .row([
+                                GridItem::new(Text::new("Name")),
+                                GridItem::new(TextInput::new()),
+                            ]),
+                    )
+                    .into()
+            }))
+            .into()
+    })));
+    let frames = |ui: &crate::headless::HeadlessUi| {
+        [
+            "Big",
+            "A button",
+            "A checkbox",
+            "Label",
+            "Beside",
+            "Switch",
+            "Name",
+        ]
+        .map(|t| ui.widget(ui.find_by_text(t).expect(t)).frame)
+    };
+    let before = frames(&ui);
+    let start = extra_layouts();
+    again.set(1);
+    ui.flush();
+    assert_eq!(frames(&ui), before);
+    assert_eq!(
+        extra_layouts(),
+        start,
+        "the rebuilt baseline rows laid out again"
+    );
+}
+
 /// The heuristic measurer, recording what it measured.
 struct Recording(Rc<std::cell::RefCell<Vec<String>>>);
 
