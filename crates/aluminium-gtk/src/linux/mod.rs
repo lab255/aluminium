@@ -51,6 +51,7 @@
 //!   alerts and system colours.
 
 mod a11y;
+mod accent;
 mod alerts;
 mod animate;
 mod appearance;
@@ -122,6 +123,8 @@ pub(crate) struct Shared {
     /// may substitute the headless heuristic.
     layout_measurer: Rc<dyn TextMeasurer>,
     system_appearance: appearance::SystemAppearance,
+    /// The desktop's accent over the theme's named colours.
+    accent: accent::AccentCss,
     /// Orders appearance overrides: the most recent one wins.
     override_seq: Cell<u64>,
     /// True while [`sync_appearance`] is delivering reports; a nested call
@@ -376,6 +379,11 @@ impl Shared {
         // the core's default metrics, so frames equal the headless
         // backend's.
         let css = css::AppCss::new();
+        let system_appearance = appearance::SystemAppearance::new();
+        let accent = accent::AccentCss::new();
+        let accent_color = system_appearance.environment().accent;
+        palette::set_accent(accent_color);
+        accent.apply(accent_color, system_appearance.system() == Appearance::Dark);
         // Before any window: the read flips the theme's variant.
         let palette = palette::Palette::read();
         palette::install(palette);
@@ -395,7 +403,8 @@ impl Shared {
             css,
             measurer,
             layout_measurer,
-            system_appearance: appearance::SystemAppearance::new(),
+            system_appearance,
+            accent,
             override_seq: Cell::new(0),
             syncing_appearance: Cell::new(false),
             quit: Cell::new(false),
@@ -1143,7 +1152,12 @@ pub(crate) fn sync_environment(shared: &Rc<Shared>) {
         return;
     }
     let environment = shared.system_appearance.environment();
-    if shared.environment.replace(environment) != environment {
+    let was = shared.environment.replace(environment);
+    if was.accent != environment.accent {
+        // The accent is a system colour: repaint before the report.
+        refresh_palette(shared);
+    }
+    if was != environment {
         dispatch(shared, Event::EnvironmentChanged(environment));
     }
 }
@@ -1192,13 +1206,23 @@ fn sync_appearance(shared: &Rc<Shared>) {
             );
         }
     }
-    // System colours paint the variant the windows render.
-    if let Some(effective) = effective_appearance(shared) {
-        if palette::refresh(effective == Appearance::Dark) {
-            refresh_system_colors(shared);
-        }
-    }
+    refresh_palette(shared);
     shared.syncing_appearance.set(false);
+}
+
+/// Make system colours paint the variant the windows render, with the
+/// desktop's accent; re-apply every prop that holds one if they changed.
+fn refresh_palette(shared: &Rc<Shared>) {
+    let Some(effective) = effective_appearance(shared) else {
+        return;
+    };
+    let dark = effective == Appearance::Dark;
+    let accent = shared.system_appearance.environment().accent;
+    palette::set_accent(accent);
+    shared.accent.apply(accent, dark);
+    if palette::refresh(dark) {
+        refresh_system_colors(shared);
+    }
 }
 
 /// Re-apply every prop that paints a system colour (the appearance

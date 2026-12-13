@@ -57,6 +57,14 @@ pub const CASES: &[Case] = &[
         "scroll_to_visible_scrolls_the_least_distance",
         scroll_to_visible_scrolls_the_least_distance,
     ),
+    (
+        "accent_is_the_fill_and_link_the_text_variant_in_both_appearances",
+        accent_is_the_fill_and_link_the_text_variant_in_both_appearances,
+    ),
+    (
+        "an_accent_change_repaints_system_colours",
+        an_accent_change_repaints_system_colours,
+    ),
 ];
 
 const MAIN: WindowId = WindowId(1);
@@ -530,4 +538,141 @@ fn scroll_to_visible_scrolls_the_least_distance() {
     // Row 2 (40..60) is above: its top at the view's top.
     show(&mut driver, 2);
     assert_eq!(scroll_value(&driver, scroll), 40.0);
+}
+
+// ---- accent ------------------------------------------------------------------
+
+fn swatch_app() -> App {
+    App::new().window(
+        Window::new("Accent", || {
+            Row::new()
+                .padding(12.0)
+                .gap(8.0)
+                .child(
+                    Surface::new()
+                        .width(40.0)
+                        .height(40.0)
+                        .background(SystemColor::Accent)
+                        .test_id("accent"),
+                )
+                .child(
+                    Surface::new()
+                        .width(40.0)
+                        .height(40.0)
+                        .background(SystemColor::Link)
+                        .test_id("link"),
+                )
+                .into()
+        })
+        .size(200.0, 100.0),
+    )
+}
+
+/// A named colour of the theme as GTK resolves it now.
+fn theme_color(name: &str) -> Option<Rgba> {
+    let label = gtk4::Label::new(None);
+    #[allow(deprecated)]
+    let color = label.style_context().lookup_color(name)?;
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Some(Rgba::new(
+        byte(color.red()),
+        byte(color.green()),
+        byte(color.blue()),
+        byte(color.alpha()),
+    ))
+}
+
+/// The theme's accent as a fill: `accent_bg_color` (libadwaita), else the
+/// classic selection colour.
+fn theme_accent() -> Option<Rgba> {
+    theme_color("accent_bg_color").or_else(|| theme_color("theme_selected_bg_color"))
+}
+
+/// The theme's accent as text: `accent_color` (libadwaita), else the
+/// classic link colour.
+fn theme_link() -> Option<Rgba> {
+    theme_color("accent_color")
+        .or_else(|| theme_color("link_color"))
+        .or_else(|| theme_color("theme_selected_bg_color"))
+}
+
+fn paints(driver: &GtkTestDriver, id: WidgetId) -> Option<Rgba> {
+    driver.surface_paint(id).unwrap().background
+}
+
+/// `SystemColor::Accent` is Adwaita's `accent_bg_color` (the accent as a
+/// fill) and `SystemColor::Link` its `accent_color` (the accent as text on
+/// the window, lighter in dark so it stays legible): pinned, in both
+/// appearances. A theme without libadwaita's names (GTK's built-in
+/// Adwaita before libadwaita loads its own) falls back to the classic
+/// selection and link colours; the dark text check needs the former.
+fn accent_is_the_fill_and_link_the_text_variant_in_both_appearances() {
+    let mut driver = boot(swatch_app());
+    let accent = by_test_id(swatch_app(), "accent");
+    let link = by_test_id(swatch_app(), "link");
+    let mut seen = Vec::new();
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        driver.simulate_system_appearance(Some(appearance));
+        driver.pump(SETTLE);
+        let (fill, text) = (theme_accent(), theme_link());
+        assert!(fill.is_some() && text.is_some(), "the theme names both");
+        assert_eq!(paints(&driver, accent), fill, "Accent in {appearance:?}");
+        assert_eq!(paints(&driver, link), text, "Link in {appearance:?}");
+        seen.push((fill, text));
+    }
+    driver.simulate_system_appearance(None);
+    driver.pump(SETTLE);
+    if theme_color("accent_color").is_some() {
+        let (_, light_text) = seen[0];
+        let (dark_fill, dark_text) = seen[1];
+        assert_ne!(dark_text, dark_fill, "dark accent text is not the fill");
+        assert_ne!(dark_text, light_text, "the text follows the appearance");
+    }
+}
+
+/// The desktop's accent changing (the portal's `accent-color`, simulated)
+/// repaints every system colour that comes from it, before the app hears
+/// of it, in the variant the window renders; and native widgets see the
+/// same named colours. Without the accent in the palette's key the
+/// palette would not be re-read and the swatches would keep the theme's.
+fn an_accent_change_repaints_system_colours() {
+    let mut driver = boot(swatch_app());
+    let accent = by_test_id(swatch_app(), "accent");
+    let link = by_test_id(swatch_app(), "link");
+    let red = Rgba::rgb(0xe0, 0x1b, 0x24);
+    assert_ne!(theme_accent(), Some(red));
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        driver.simulate_system_appearance(Some(appearance));
+        driver.pump(SETTLE);
+        let mut environment = Environment::default();
+        environment.accent = Some(red);
+        driver.simulate_environment(Some(environment)).unwrap();
+        driver.pump(SETTLE);
+        assert_eq!(
+            paints(&driver, accent),
+            Some(red),
+            "Accent in {appearance:?}"
+        );
+        assert_eq!(theme_color("accent_bg_color"), Some(red), "native fill");
+        let text = paints(&driver, link).unwrap();
+        assert_eq!(Some(text), theme_color("accent_color"), "native text");
+        assert_ne!(text, red, "Link is the text variant");
+        let lum = |c: Rgba| u32::from(c.r) * 3 + u32::from(c.g) * 6 + u32::from(c.b);
+        if appearance == Appearance::Dark {
+            assert!(lum(text) > lum(red), "lighter on dark: {text:?}");
+        } else {
+            assert!(lum(text) < lum(red), "darker on light: {text:?}");
+        }
+        driver.simulate_environment(None).unwrap();
+        driver.pump(SETTLE);
+        let restored = theme_accent();
+        assert_ne!(restored, Some(red), "the theme's accent is back");
+        assert_eq!(
+            paints(&driver, accent),
+            restored,
+            "repainted with the theme's"
+        );
+    }
+    driver.simulate_system_appearance(None);
+    driver.pump(SETTLE);
 }

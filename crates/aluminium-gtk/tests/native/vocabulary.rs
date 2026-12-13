@@ -61,8 +61,8 @@ pub const CASES: &[Case] = &[
         return_and_escape_click_the_default_and_cancel_buttons,
     ),
     (
-        "a_focused_button_takes_space_but_not_return",
-        a_focused_button_takes_space_but_not_return,
+        "a_focused_button_takes_space_and_return",
+        a_focused_button_takes_space_and_return,
     ),
     (
         "key_equivalents_click_their_buttons",
@@ -491,9 +491,11 @@ fn return_and_escape_click_the_default_and_cancel_buttons() {
     assert_eq!(text_of(&driver, area), "\n");
 }
 
-/// Space clicks a focused button; Return still goes to the default button
-/// (a focused push button does not take Return).
-fn a_focused_button_takes_space_but_not_return() {
+/// Space clicks a focused button, and so does Return: GNOME's idiom is
+/// `ReturnKey::FocusedControl` (BACKEND_CONTRACT "Who owns Return"), so a
+/// focused push button owns Return before the default button. (Under the
+/// macOS idiom Return goes to the default button: see `phase_d`.)
+fn a_focused_button_takes_space_and_return() {
     let mut driver = boot(dialog());
     let plain = find_text(&driver, "Plain");
     let ok = find_text(&driver, "OK");
@@ -503,7 +505,16 @@ fn a_focused_button_takes_space_but_not_return() {
     driver.clear_events();
     press(&mut driver, Key::Space, Modifiers::NONE);
     press(&mut driver, Key::Enter, Modifiers::NONE);
-    assert_eq!(clicks(&driver), [plain, ok]);
+    assert_eq!(clicks(&driver), [plain, plain]);
+    // Away from a push button, Return is the default button's again.
+    driver.perform(ok, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let input = placeholder_input(&driver, "name");
+    driver.perform(input, NativeAction::Focus);
+    driver.pump(SETTLE);
+    driver.clear_events();
+    press(&mut driver, Key::Enter, Modifiers::NONE);
+    assert_eq!(clicks(&driver), [ok]);
 }
 
 fn key_equivalents_click_their_buttons() {

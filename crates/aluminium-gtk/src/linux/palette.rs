@@ -12,6 +12,12 @@
 //! placeholder's, 0.5; the insensitive colour or 0.3). A colour the theme
 //! names under none of them keeps the core's placeholder.
 //!
+//! The accent has two colours, pinned: [`SystemColor::Accent`] is the
+//! accent as a fill (`accent_bg_color`), [`SystemColor::Link`] the accent
+//! as text on the window (`accent_color`, lighter in dark so it stays
+//! legible). The desktop's accent, when the backend defines it over the
+//! theme's (see `accent`), is laid over both and keys the cache.
+//!
 //! Widgets paint system colours for the appearance they render (see
 //! [`refresh`]); when it flips, or the theme changes, the backend re-reads
 //! that variant and re-applies every prop that holds one, so they follow
@@ -55,8 +61,10 @@ thread_local! {
     static DARK: Cell<bool> = const { Cell::new(false) };
     /// The style context reads go through.
     static PROBE: RefCell<Option<gtk4::Label>> = const { RefCell::new(None) };
-    /// The theme and variant the painted table was last read for.
-    static READ_FOR: RefCell<Option<(String, bool)>> = const { RefCell::new(None) };
+    /// The theme, variant and accent the painted table was last read for.
+    static READ_FOR: RefCell<Option<(String, bool, Option<Rgba>)>> = const { RefCell::new(None) };
+    /// The accent the backend defines over the theme's (see `accent`).
+    static ACCENT: Cell<Option<Rgba>> = const { Cell::new(None) };
     /// How many tables were read (each resolves every named colour).
     static READS: Cell<usize> = const { Cell::new(0) };
 }
@@ -91,9 +99,9 @@ impl Palette {
         };
         let was = settings.is_gtk_application_prefer_dark_theme();
         settings.set_gtk_application_prefer_dark_theme(false);
-        let light = read_table();
+        let light = read_table(false);
         settings.set_gtk_application_prefer_dark_theme(true);
-        let dark = read_table();
+        let dark = read_table(true);
         settings.set_gtk_application_prefer_dark_theme(was);
         PROBE.with(|p| p.borrow_mut().take());
         Palette { light, dark }
@@ -116,8 +124,10 @@ impl Palette {
     }
 }
 
-/// The current theme's table, by named-colour lookups.
-fn read_table() -> Table {
+/// The current theme's table, by named-colour lookups, for the `dark` or
+/// light variant. An accent the backend defines (see [`set_accent`]) is
+/// laid over what the theme reports.
+fn read_table(dark: bool) -> Table {
     READS.with(|r| r.set(r.get() + 1));
     let lookup = |names: &[&str]| names.iter().find_map(|name| lookup_color(name));
     let label = lookup(&["window_fg_color", "theme_fg_color"]);
@@ -138,8 +148,20 @@ fn read_table() -> Table {
             }
             _ => None,
         };
+        let accent = ACCENT.with(Cell::get);
+        let found = match (color, accent) {
+            (SystemColor::Accent | SystemColor::SelectedContentBackground, Some(a)) => Some(a),
+            (SystemColor::Link, Some(a)) => Some(super::accent::standalone(a, dark)),
+            _ => found,
+        };
         found.unwrap_or_else(|| color.placeholder_rgba())
     })
+}
+
+/// Define `accent` over the theme's (`None`: the theme's own). The next
+/// [`refresh`] re-reads the table when it changed.
+pub(crate) fn set_accent(accent: Option<Rgba>) {
+    ACCENT.with(|a| a.set(accent));
 }
 
 /// A named colour of the theme as it is loaded now.
@@ -189,12 +211,12 @@ pub(crate) fn install(palette: Palette) {
 /// ordinary batch costs nothing. Whether what widgets paint changed.
 pub(crate) fn refresh(dark: bool) -> bool {
     let flipped = DARK.with(|d| d.replace(dark)) != dark;
-    let key = (theme_name(), dark);
+    let key = (theme_name(), dark, ACCENT.with(Cell::get));
     if READ_FOR.with(|r| r.borrow().as_ref() == Some(&key)) {
         return flipped;
     }
     READ_FOR.with(|r| *r.borrow_mut() = Some(key));
-    let table = read_table();
+    let table = read_table(dark);
     PROBE.with(|p| p.borrow_mut().take());
     let reread = PALETTE.with(|p| {
         let mut palette = p.get().unwrap_or_else(Palette::placeholders);
