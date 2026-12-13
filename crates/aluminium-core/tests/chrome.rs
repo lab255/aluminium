@@ -52,6 +52,17 @@ fn a_full_size_content_window_reports_its_insets() {
     assert_eq!(snapshot.insets, HEADLESS_TITLEBAR_INSETS);
 }
 
+/// The macOS-idiom reference: content in a `SafeArea` starts below the
+/// title bar at the leading edge. The window buttons sit in the title bar,
+/// not beside the content, so they push nothing right.
+#[test]
+fn a_safe_area_clears_the_title_bar_but_not_the_window_buttons() {
+    let ui = full_size_app();
+    let label = ui.find_by_test_id("label").unwrap();
+    let frame = ui.absolute_frame(label);
+    assert_eq!((frame.x, frame.y), (0.0, 28.0), "{frame:?}");
+}
+
 #[test]
 fn a_view_padded_by_the_insets_clears_the_title_bar_at_two_inset_values() {
     let mut ui = full_size_app();
@@ -1938,4 +1949,130 @@ fn headless_claims_only_the_snapshot_fields_it_fills() {
     assert!(fields.contains(SnapshotFields::TOOLTIP));
     assert!(!fields.contains(SnapshotFields::FIRST_BASELINE));
     assert!(!fields.contains(SnapshotFields::ALIGNMENT_RECT));
+}
+
+// ---- announcements (WS-1D2, for WS-10B toasts) ------------------------------
+
+#[test]
+fn announce_sends_a_polite_message_for_the_current_window() {
+    use aluminium_core::{announce, AccessibilityRole};
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("Main", || {
+        Column::new()
+            .child(Button::new("Save").on_click(|| {
+                assert!(announce("Saved"));
+                assert!(!announce(""), "an empty message is not sent");
+            }))
+            .child(
+                Surface::new()
+                    .a11y_role(AccessibilityRole::Status)
+                    .a11y_label("Saved")
+                    .child(Text::new("Saved").a11y_hidden(true)),
+            )
+            .into()
+    })));
+    assert!(ui.chrome.announcements.is_empty());
+    ui.click("Save");
+    let window = *ui.windows.keys().next().unwrap();
+    assert_eq!(
+        ui.chrome.announcements,
+        [(Some(window), "Saved".to_string())]
+    );
+    assert!(
+        ui.a11y_tree().contains("  status \"Saved\"\n"),
+        "{}",
+        ui.a11y_tree()
+    );
+    assert!(!AccessibilityRole::Status.is_interactive());
+}
+
+#[test]
+fn announce_without_the_capability_sends_nothing() {
+    use aluminium_core::announce;
+    let mut caps = aluminium_core::headless::headless_capabilities();
+    caps.announcements = false;
+    let sent = Rc::new(Cell::new(None));
+    let s = sent.clone();
+    let mut ui = HeadlessUi::with_capabilities(
+        App::new().window(Window::new("Main", move || {
+            let s = s.clone();
+            Button::new("Go")
+                .on_click(move || s.set(Some(announce("Done"))))
+                .into()
+        })),
+        caps,
+    );
+    ui.click("Go");
+    assert_eq!(sent.get(), Some(false));
+    assert!(ui.chrome.announcements.is_empty());
+}
+
+/// A full-window modal sheet: `show_modal_overlay(Fill, ..)` gives its
+/// content the whole window, as `show_overlay(Fill, ..)` does, rather than
+/// collapsing a growing child to its natural (zero) height.
+#[test]
+fn a_fill_modal_overlay_gives_its_content_the_whole_window() {
+    use aluminium_core::view::{show_modal_overlay, show_overlay, OverlayPlacement};
+    for modal in [false, true] {
+        let ui = HeadlessUi::new(
+            App::new().window(
+                Window::new("Sheet", move || {
+                    let sheet = || Surface::new().grow().test_id("sheet").into();
+                    if modal {
+                        let _ = show_modal_overlay(OverlayPlacement::Fill, sheet);
+                    } else {
+                        let _ = show_overlay(OverlayPlacement::Fill, sheet);
+                    }
+                    Text::new("Behind").into()
+                })
+                .size(400.0, 300.0),
+            ),
+        );
+        let sheet = ui.find_by_test_id("sheet").expect("shown");
+        let frame = ui.absolute_frame(sheet);
+        assert_eq!(
+            (frame.x, frame.y, frame.width, frame.height),
+            (0.0, 0.0, 400.0, 300.0),
+            "modal: {modal}"
+        );
+    }
+}
+
+/// A split view fills its window, not its tallest pane: a page of sixty
+/// lines in a 640-point window leaves the split 640 tall, with the page's
+/// scroll view 640 tall and its content taller, so it scrolls.
+#[test]
+fn a_split_view_is_as_tall_as_its_window_and_a_tall_pane_scrolls() {
+    use aluminium_core::components::layout::Page;
+    let mut ui = HeadlessUi::new(
+        App::new().window(
+            Window::new("t", || {
+                let mut page = Page::new();
+                for i in 0..60 {
+                    page = page.child(Text::new(format!("line {i}")));
+                }
+                SplitView::new()
+                    .pane(Pane::new(Text::new("side")))
+                    .pane(Pane::new(page))
+                    .into()
+            })
+            .size(960.0, 640.0),
+        ),
+    );
+    ui.resize(WindowId(1), 960.0, 640.0);
+    let find = |kind| {
+        *ui.widgets
+            .iter()
+            .find(|(_, w)| w.kind == kind)
+            .expect("present")
+            .0
+    };
+    let split = find(WidgetKind::SplitView);
+    assert_eq!(ui.absolute_frame(split).height, 640.0);
+    let scroll = find(WidgetKind::Scroll);
+    assert_eq!(ui.absolute_frame(scroll).height, 640.0);
+    let last = ui.find_by_text("line 59").expect("the last line");
+    assert!(
+        ui.absolute_frame(last).y > 640.0,
+        "the page's content is taller than the window, so it scrolls"
+    );
 }

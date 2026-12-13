@@ -1450,8 +1450,9 @@ fn context_menu() -> Scenario {
     .expect_shown("renamed 1")
 }
 
-/// `ShowAlert` and `AlertCompleted`: a chosen button, and an alert closed
-/// without one.
+/// `ShowAlert` and `AlertCompleted`: a chosen button, and an alert the
+/// user dismisses, which (Escape) answers with its Cancel-role button on
+/// every backend.
 fn alert() -> Scenario {
     Scenario::new("alert", || {
         window("Alerts", || {
@@ -1478,7 +1479,7 @@ fn alert() -> Scenario {
     .expect_shown("answer Some(0)")
     .respond_to_next_alert(AlertResponse::Dismiss)
     .click("Ask")
-    .expect_shown("answer None")
+    .expect_shown("answer Some(1)")
 }
 
 /// `PointerEvents`, `Cursor` and `Pointer`: a hover move, a press that
