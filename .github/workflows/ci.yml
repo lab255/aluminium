@@ -132,6 +132,12 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # rust-cache restores main's target/ minus the visual harness's marker
+      # file, and the harness refuses to reuse an unmarked output dir.
+      - name: Drop restored visual output
+        shell: bash
+        run: rm -rf target/visual
+
       - name: rustfmt
         run: cargo fmt --all --check
 
@@ -436,6 +442,12 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # rust-cache restores main's target/ minus the visual harness's marker
+      # file, and the harness refuses to reuse an unmarked output dir.
+      - name: Drop restored visual output
+        shell: bash
+        run: rm -rf target/visual
+
       - name: Benchmark the base
         shell: bash
         env:
@@ -502,6 +514,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # rust-cache restores main's target/ minus the visual harness's marker
+      # file, and the harness refuses to reuse an unmarked output dir.
+      - name: Drop restored visual output
+        shell: bash
+        run: rm -rf target/visual
 
       # `check` does not link, so GTK need not be installed: DOCS_RS makes
       # the gtk-rs build scripts skip pkg-config. The Win32 and AppKit
