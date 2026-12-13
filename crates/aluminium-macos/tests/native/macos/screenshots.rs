@@ -1,7 +1,9 @@
 //! Screenshots of the appliance kinds for review: not a test. Run with
 //! `ALUMINIUM_NATIVE_SCENARIO=screenshots ALUMINIUM_SCREENSHOT_DIR=<dir>`
 //! from a shell that may record the screen; writes `popover.png`,
-//! `web-view.png` and `status-menu.png` there. The menu is its own
+//! `web-view.png`, `status-menu.png`, and the hosted sidebar layout with
+//! its icon-only toolbar as `sidebar-light.png` and `sidebar-dark.png`
+//! there. The menu is its own
 //! window, so `status-menu.png` is the whole screen: crop it to the menu
 //! (and the status item) before sharing it.
 
@@ -12,7 +14,7 @@ use std::time::Duration;
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::{Edge, Icon, WindowId};
+use aluminium_core::{Edge, Icon, WindowAppearance, WindowId};
 use aluminium_macos::MacosTestDriver;
 use block2::StackBlock;
 use objc2::MainThreadMarker;
@@ -27,7 +29,13 @@ pub fn run() -> i32 {
         return 2;
     };
     let _ = std::fs::create_dir_all(&dir);
-    let ok = [popover(&dir), web_view(&dir), status_menu(&dir)];
+    let ok = [
+        popover(&dir),
+        web_view(&dir),
+        status_menu(&dir),
+        sidebar(&dir, WindowAppearance::Light, "sidebar-light.png"),
+        sidebar(&dir, WindowAppearance::Dark, "sidebar-dark.png"),
+    ];
     if ok.iter().all(|&ok| ok) {
         0
     } else {
@@ -54,6 +62,47 @@ fn capture_window(driver: &MacosTestDriver, path: &Path) -> bool {
     let ok = status.is_ok_and(|s| s.success()) && path.exists();
     eprintln!("{}: {}", path.display(), if ok { "ok" } else { "FAILED" });
     ok
+}
+
+/// A mail-style window: a sidebar pane (`Pane::sidebar`, hosted in an
+/// `NSSplitViewController`), content, and a toolbar with the sidebar
+/// toggle, an action and a search field.
+fn sidebar(dir: &Path, appearance: WindowAppearance, name: &str) -> bool {
+    let app = App::new().window(
+        Window::new("Mailboxes", || {
+            let mut mailboxes = Column::new().padding(12.0).gap(6.0);
+            for name in ["Inbox", "Drafts", "Sent", "Archive", "Trash"] {
+                mailboxes = mailboxes.child(Text::new(name));
+            }
+            SplitView::new()
+                .pane(Pane::new(mailboxes).size(220.0).collapsible().sidebar())
+                .pane(Pane::new(
+                    Column::new()
+                        .padding(20.0)
+                        .gap(8.0)
+                        .child(Text::new("Inbox").bold())
+                        .child(Text::new("No message selected")),
+                ))
+                .into()
+        })
+        .style(WindowStyle::Unified)
+        .appearance(appearance)
+        .size(800.0, 500.0)
+        .toolbar(|| {
+            Toolbar::new()
+                .item(
+                    ToolbarItem::button("Sidebar")
+                        .icon(Icon::Sidebar)
+                        .placement(ToolbarPlacement::Navigation),
+                )
+                .item(ToolbarItem::flexible_space())
+                .item(ToolbarItem::button("New Message").icon(Icon::Add))
+                .item(ToolbarItem::search("Search"))
+        }),
+    );
+    let mut driver = driver(app);
+    front(&mut driver);
+    capture_window(&driver, &dir.join(name))
 }
 
 fn popover(dir: &Path) -> bool {

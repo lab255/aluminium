@@ -83,6 +83,10 @@ pub const TESTS: &[(&str, fn())] = &[
         typing_in_the_toolbar_search_field_reports_its_text,
     ),
     (
+        "chrome::a_toolbar_is_icon_only_and_keeps_its_labels",
+        a_toolbar_is_icon_only_and_keeps_its_labels,
+    ),
+    (
         "chrome::the_driver_types_in_the_toolbar_search_field",
         the_driver_types_in_the_toolbar_search_field,
     ),
@@ -405,6 +409,27 @@ fn typing_in_the_toolbar_search_field_reports_its_text() {
     unsafe { editor.insertText(&NSString::from_str("abc")) };
     driver.pump(SETTLE);
     assert_eq!(take_log().last().map(String::as_str), Some("search abc"));
+}
+
+/// A toolbar is icon-only, as macOS 11 and later draw one: no label
+/// under an item. Each item keeps its label (the overflow menu's) and
+/// its title as the image's accessibility description.
+fn a_toolbar_is_icon_only_and_keeps_its_labels() {
+    use objc2_app_kit::NSToolbarDisplayMode;
+    let driver = driver(toolbar_app());
+    let window = WindowId(1);
+    let toolbar = driver.window(window).unwrap().toolbar().unwrap();
+    assert_eq!(toolbar.displayMode(), NSToolbarDisplayMode::IconOnly);
+    let add = driver
+        .toolbar_item(window, item_id(&driver, "Add"))
+        .unwrap();
+    assert_eq!(add.label().to_string(), "Add");
+    assert!(add.isBordered());
+    let image = add.image().expect("the item's icon");
+    assert_eq!(
+        image.accessibilityDescription().map(|d| d.to_string()),
+        Some("Add".to_string())
+    );
 }
 
 /// `MacosTestDriver::type_in_toolbar_search` types into the native
