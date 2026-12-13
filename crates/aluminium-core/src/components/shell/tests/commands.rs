@@ -309,3 +309,48 @@ fn a_toggle_command_shows_its_checked_state() {
     );
     assert_eq!(ui.toolbar_item(W, "Sidebar").unwrap().checked, Some(true));
 }
+
+#[test]
+fn a_confirmation_with_suppression_stops_asking_once_confirmed_with_the_box_checked() {
+    let ran = signal(0u32);
+    let suppressed = signal(false);
+    let app = App::new()
+        .commands(move || {
+            Commands::new().command(
+                CommandGroup::Edit,
+                Command::new("note.erase", "Erase Note")
+                    .role(CommandRole::Destructive)
+                    .confirm(
+                        Alert::new("Erase the note?")
+                            .action(AlertAction::destructive("Erase"))
+                            .action(AlertAction::cancel())
+                            .suppression("Don't ask again", suppressed),
+                    )
+                    .on_invoke(move || ran.update(|n| *n += 1)),
+            )
+        })
+        .window(Window::new("Notes", || Column::new().into()));
+    let mut ui = mount(app, Platform::MacOS, Caps::Full);
+    let dialogs = |ui: &crate::headless::HeadlessUi| {
+        super::tagged(ui, crate::components::shell::tags::DIALOG).len()
+    };
+
+    // Checked, then cancelled: nothing runs and it asks again.
+    ui.choose_menu_item(&["Edit", "Erase Note"]).unwrap();
+    assert_eq!(dialogs(&ui), 1, "asks, with the checkbox");
+    ui.toggle("Don't ask again");
+    ui.press_key(W, Key::Escape, Modifiers::NONE);
+    assert_eq!(ran.get(), 0);
+    assert!(!suppressed.get(), "a cancelled alert keeps asking");
+
+    // Checked, then confirmed: it runs, and stops asking.
+    ui.choose_menu_item(&["Edit", "Erase Note"]).unwrap();
+    assert_eq!(dialogs(&ui), 1, "asks again");
+    ui.toggle("Don't ask again");
+    ui.click("Erase");
+    assert_eq!(ran.get(), 1);
+    assert!(suppressed.get());
+    ui.choose_menu_item(&["Edit", "Erase Note"]).unwrap();
+    assert_eq!(dialogs(&ui), 0, "no longer asks");
+    assert_eq!(ran.get(), 2);
+}
