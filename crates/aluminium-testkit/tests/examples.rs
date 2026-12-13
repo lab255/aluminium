@@ -45,7 +45,7 @@ fn every_example_on_disk_is_compiled_in() {
         std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples"))
             .unwrap()
             .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .filter(|name| name.ends_with("-rs"))
+            .filter(|name| name.ends_with("-rs") || name.starts_with("showcase-"))
             .collect();
     on_disk.sort();
     let compiled: Vec<&str> = ALL.iter().map(|e| e.name).collect();

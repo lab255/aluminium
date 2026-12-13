@@ -1,0 +1,4 @@
+# Visual scenes for examples/crud-rs (docs/TESTING.md, "Visual snapshots").
+
+scene filtered
+  type placeholder "Surname prefix" "Muster"

@@ -15,3 +15,15 @@
 # method for still fails, until the backend adopts the unified names in
 # wave 4.
 pointer: step 9 missing-hook pointer_cancel — MacosTestDriver has no way to take the pointer away, so a system cancel cannot be simulated (WS-1D's pointer_cancel; owner WS-4, wave 4)
+
+# The WS-1 Phase D scenarios (WS-7 Phase D). No backend declares the Phase D
+# capabilities or implements the Phase D BackendTestDriver methods yet.
+split-view: step 0 missing-hook drag_split_divider — AppKit does not declare `split_views`, so the core composes the split view from widgets and there is no native divider to drag (owner WS-4, wave 4)
+web-view: step 0 missing-hook web_navigate — AppKit does not declare `web_view` (the core shows the URL as a label), and no driver can simulate page events yet (the core trait has no web-page methods: WS-1 request; owner WS-4, wave 4)
+toolbar: step 0 missing-hook click_toolbar_item — AppKit does not declare `toolbars`, so the core composes the toolbar from widgets and MacosTestDriver has no `click_toolbar_item` (owner WS-4, wave 4)
+status-item: step 0 missing-hook click_status_item — AppKit does not declare `status_items`, so no status item is shown and MacosTestDriver has no `click_status_item` (owner WS-4, wave 4)
+reopen: step 0 missing-hook simulate_reopen — MacosTestDriver has no `simulate_reopen` (WS-1D's BackendTestDriver method; owner WS-4, wave 4)
+quit-request: step 0 missing-hook simulate_quit_request — MacosTestDriver has no `simulate_quit_request` (WS-1D's BackendTestDriver method; owner WS-4, wave 4)
+clipboard: step 1 missing-hook clipboard_text — AppKit does not declare `clipboard_write` and MacosTestDriver cannot read the clipboard back (WS-1D's `clipboard_text`; owner WS-4, wave 4)
+open-url: step 0 missing-hook intercept_open_url — MacosTestDriver cannot intercept `OpenUrl`, so the scenario stops before anything could launch a browser (the core trait has no interception method: WS-1 request; owner WS-4, wave 4)
+accessibility-states: step 0 a11y-mismatch 91e7b2cbb6abfb71 — AppKit does not expose AccessibilitySelected or AccessibilityRequired: `button "Row" #0: flags are [], expected [selected]` and `text-field "Name" #1: flags are [], expected [required]` (owner WS-4, wave 4)
