@@ -857,6 +857,15 @@ impl BackendTestDriver for GtkTestDriver {
         self.window_capture(window)
     }
 
+    fn resize_window(
+        &mut self,
+        window: WindowId,
+        width: f32,
+        height: f32,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.resize_content(window, width, height)
+    }
+
     fn click_toolbar_item(
         &mut self,
         window: WindowId,

@@ -343,26 +343,20 @@ impl TestDriverExt for NativeDriver {
     /// answer to reach the core as `WindowResized`; close through
     /// `close-request`, as the window manager does.
     fn perform_window(&mut self, window: WindowId, action: &WindowAction) {
-        let Some(native) = self.driver.window(window) else {
+        if self.driver.window(window).is_none() {
             return;
-        };
+        }
         match action {
             WindowAction::Resize { width, height } => {
                 self.driver.clear_events();
-                // The default size includes whatever sits above the canvas
-                // (a menu bar since WS-6C), so add it: the content area is
-                // what the core lays out and what the scenario asked for.
-                let (extra_w, extra_h) = match native.child() {
-                    Some(child) => {
-                        let (cw, ch) = Self::content_size(&native);
-                        (child.width() as f32 - cw, child.height() as f32 - ch)
-                    }
-                    None => (0.0, 0.0),
-                };
-                native.set_default_size(
-                    (*width + extra_w.max(0.0)).round() as i32,
-                    (*height + extra_h.max(0.0)).round() as i32,
-                );
+                // The driver resizes by the content's difference: the
+                // default size also counts the header bar, the menu bar
+                // and the client-side frame (WS-6D).
+                if BackendTestDriver::resize_window(&mut self.driver, window, *width, *height)
+                    .is_err()
+                {
+                    return;
+                }
                 let want = (*width, *height);
                 let deadline = Instant::now() + RESIZE_TIMEOUT;
                 while Instant::now() < deadline {

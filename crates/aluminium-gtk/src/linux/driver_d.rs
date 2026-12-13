@@ -164,6 +164,43 @@ impl GtkTestDriver {
 
     // ---- chrome -----------------------------------------------------------
 
+    /// Resize `window` so its content (the root canvas) is `width` x
+    /// `height`, as dragging its edge would, and wait for the allocation.
+    /// The default size is the whole window (header bar, menu bar and the
+    /// client-side frame), so it changes by the content's difference.
+    pub(super) fn resize_content(
+        &mut self,
+        window: WindowId,
+        width: f32,
+        height: f32,
+    ) -> DriverResult {
+        let (gtk_window, root) = {
+            let state = self.shared.state.borrow();
+            let entry = state
+                .windows
+                .get(&window)
+                .ok_or_else(|| format!("no window {window:?}"))?;
+            (entry.window.clone(), entry.root.clone())
+        };
+        let want = (width.round() as i32, height.round() as i32);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        // Twice at most: a first step can land on a size the window
+        // manager or a minimum adjusts.
+        for _ in 0..2 {
+            let (dw, dh) = (want.0 - root.width(), want.1 - root.height());
+            if (dw, dh) == (0, 0) {
+                break;
+            }
+            let (default_w, default_h) = gtk_window.default_size();
+            gtk_window.set_default_size(default_w + dw, default_h + dh);
+            while std::time::Instant::now() < deadline && (root.width(), root.height()) != want {
+                self.pump(std::time::Duration::from_millis(20));
+            }
+        }
+        self.pump(std::time::Duration::from_millis(20));
+        Ok(())
+    }
+
     /// Click toolbar item `item` of `window` as the user would: a button
     /// is clicked, a toggle flipped, a primary-menu entry activated, a
     /// search field's Return pressed. A disabled item does nothing.
