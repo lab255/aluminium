@@ -1214,7 +1214,7 @@ fn controls_get_the_size_windows_measures_for_them() {
 }
 
 #[test]
-fn the_body_font_is_the_system_message_font() {
+fn the_body_font_is_fluents_14_scaled_by_the_message_font_in_the_ui_face() {
     let _serial = serial();
     let driver = start(window(|| Column::new().child(Button::new("Body")).into()));
     let hwnd = driver.hwnd(nth(&driver, WidgetKind::Button, 0)).unwrap();
@@ -1235,6 +1235,18 @@ fn the_body_font_is_the_system_message_font() {
             Some(&mut lf as *mut _ as *mut std::ffi::c_void),
         );
         assert!(n > 0, "the button has no font");
+        let len = lf.lfFaceName.iter().position(|&u| u == 0).unwrap_or(32);
+        let face = super::text::ui_font_face();
+        let ui_len = face.iter().position(|&u| u == 0).unwrap_or(32);
+        println!(
+            "body face {:?}",
+            String::from_utf16_lossy(&lf.lfFaceName[..len])
+        );
+        assert_eq!(
+            lf.lfFaceName[..len],
+            face[..ui_len],
+            "controls use the UI face"
+        );
         (dpi, lf.lfHeight.abs())
     };
     let mut ncm = windows::Win32::UI::WindowsAndMessaging::NONCLIENTMETRICSW {
@@ -1253,10 +1265,13 @@ fn the_body_font_is_the_system_message_font() {
         )
     }
     .expect("SPI_GETNONCLIENTMETRICS");
+    // Fluent's 14 at the stock 9pt message font, scaled with it.
+    let message_em = crate::logic::to_pt(ncm.lfMessageFont.lfHeight.abs(), dpi);
+    let body = crate::logic::fluent_body(message_em);
     assert_eq!(
         font_height,
-        ncm.lfMessageFont.lfHeight.abs(),
-        "controls draw in the message font's size at {dpi} DPI"
+        crate::logic::font_height_px(body, dpi),
+        "controls draw at Fluent's {body}pt body ({message_em}pt message font) at {dpi} DPI"
     );
 }
 

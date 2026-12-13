@@ -81,6 +81,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// The dark window colour (the Windows 11 dark "Mica alt" fallback).
 pub(super) const DARK_FACE: Rgba = Rgba::rgb(32, 32, 32);
+/// The light window colour: WinUI's `SolidBackgroundFillColorBase`
+/// (#F3F3F3, the Fluent preset's window colour and Mica's light fallback),
+/// in place of the classic button face (#F0F0F0).
+pub(super) const LIGHT_FACE: Rgba = Rgba::rgb(243, 243, 243);
 /// The dark control (edit) background.
 pub(super) const DARK_CONTROL: Rgba = Rgba::rgb(43, 43, 43);
 /// Text on dark windows.
@@ -214,7 +218,8 @@ impl Palette {
     pub(super) fn face(self) -> Rgba {
         match self {
             Palette::Dark => DARK_FACE,
-            _ => sys_color(COLOR_BTNFACE),
+            Palette::Light => LIGHT_FACE,
+            Palette::HighContrast => sys_color(COLOR_BTNFACE),
         }
     }
 
@@ -266,7 +271,7 @@ pub(super) fn system_rgba(color: SystemColor, palette: Palette) -> Rgba {
             S::PlaceholderText => Rgba::new(0, 0, 0, 158),
             S::Link => Rgba::rgb(0, 95, 184),
             S::Accent => accent(),
-            S::WindowBackground => sys_color(COLOR_BTNFACE),
+            S::WindowBackground => LIGHT_FACE,
             S::ControlBackground => sys_color(COLOR_WINDOW),
             S::Separator => Rgba::new(0, 0, 0, 41),
             S::SelectedContentBackground => sys_color(COLOR_HIGHLIGHT),

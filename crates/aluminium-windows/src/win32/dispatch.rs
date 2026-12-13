@@ -435,6 +435,7 @@ pub(super) fn create_window(
                 palette: Palette::Light,
                 style,
                 insets: None,
+                caption_buttons: Default::default(),
                 subtitle,
             },
         );

@@ -83,6 +83,8 @@ mod tests_menus;
 mod tests_primitives;
 #[cfg(test)]
 mod tests_states;
+#[cfg(test)]
+mod tests_type;
 mod text;
 mod tooltip;
 mod transactions;
@@ -106,7 +108,7 @@ use comctl::VisualStyles;
 use dispatch::{apply_batch, pump, show_created_windows, Dispatching};
 use procs::{group_proc, scroll_proc, surface_proc, take_panic, window_proc};
 use state::{Shared, State};
-use text::{message_font_face, Win32Measurer};
+use text::{ui_font_face, Win32Measurer};
 use util::colorref;
 
 use windows::core::{w, PCWSTR};
@@ -216,6 +218,11 @@ fn capabilities() -> Capabilities {
     // reporting its insets (`chrome.rs`).
     c.window_styles = true;
     c.window_insets = true;
+    // Numeric weights on the UI face (Segoe UI Variable's named instances)
+    // and line height, painted by `label_paint` (`text.rs` measures the
+    // same lines).
+    c.font_weights = true;
+    c.line_height = true;
     // Off, so the core composes them: Win32 has no native toolbar or
     // navigation pane worth using (DESIGN_REVIEW WS-5 Phase D), and the
     // Appliance kinds (web view, log view, status items, clipboard, URLs)
@@ -264,7 +271,7 @@ impl Session {
         let hinstance = HINSTANCE::from(module);
         register_classes(hinstance)?;
 
-        let face = message_font_face();
+        let face = ui_font_face();
         // SAFETY: plain query.
         let measure_dpi = Rc::new(Cell::new(unsafe { GetDpiForSystem() }.max(1)));
         // The body font the core measures unsized text with; widgets start
@@ -301,6 +308,8 @@ impl Session {
                 backdrops: HashMap::new(),
                 reveal: Vec::new(),
                 // SAFETY: plain GDI object creation; owned by the state.
+                light_face_brush: unsafe { CreateSolidBrush(colorref(appearance::LIGHT_FACE)) },
+                // SAFETY: as above.
                 dark_face_brush: unsafe { CreateSolidBrush(colorref(appearance::DARK_FACE)) },
                 dark_control_brush: unsafe { CreateSolidBrush(colorref(appearance::DARK_CONTROL)) },
             }),

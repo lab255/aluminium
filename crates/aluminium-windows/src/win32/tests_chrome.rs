@@ -10,7 +10,6 @@ use super::driver::Win32TestDriver;
 use super::tests::{native, nth, screen_rect, serial, SETTLE};
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CAPTION_BUTTON_BOUNDS};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::{
     SendMessageW, HTBOTTOM, HTCAPTION, HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON,
@@ -73,25 +72,21 @@ fn client_point(hwnd: HWND, x: i32, y: i32) -> POINT {
     p
 }
 
-/// The caption buttons' rectangle on the screen, as the DWM reports it.
-fn caption_buttons(hwnd: HWND) -> RECT {
-    let mut bounds = RECT::default();
-    // SAFETY: bounds is valid for writes, of the size passed.
+/// The caption buttons' rectangle on the screen: Fluent's three 46-point
+/// buttons at the client's trailing edge, as tall as the band.
+fn caption_buttons(hwnd: HWND, scale: f32, band: i32) -> RECT {
+    let mut client = RECT::default();
+    // SAFETY: plain query on a live window.
     unsafe {
-        DwmGetWindowAttribute(
-            hwnd,
-            DWMWA_CAPTION_BUTTON_BOUNDS,
-            &mut bounds as *mut RECT as *mut _,
-            std::mem::size_of::<RECT>() as u32,
-        )
+        let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut client);
     }
-    .expect("DWMWA_CAPTION_BUTTON_BOUNDS");
-    let window = screen_rect(hwnd);
+    let top_left = client_point(hwnd, 0, 0);
+    let right = top_left.x + client.right;
     RECT {
-        left: window.left + bounds.left,
-        top: window.top + bounds.top,
-        right: window.left + bounds.right,
-        bottom: window.top + bounds.bottom,
+        left: right - 3 * (46.0 * scale).round() as i32,
+        top: top_left.y,
+        right,
+        bottom: top_left.y + band,
     }
 }
 
@@ -128,9 +123,9 @@ fn assert_band_hit_tests(driver: &Win32TestDriver) {
         "{}",
         label("the top edge")
     );
-    // The caption buttons, in thirds of the DWM's rectangle: minimise,
-    // maximise (whose HTMAXBUTTON opens the snap-layout flyout) and close.
-    let buttons = caption_buttons(hwnd);
+    // The caption buttons, in thirds: minimise, maximise (whose
+    // HTMAXBUTTON opens the snap-layout flyout) and close.
+    let buttons = caption_buttons(hwnd, scale, band);
     let third = (buttons.right - buttons.left) / 3;
     let y = (buttons.top + buttons.bottom) / 2 + 2;
     for (i, expected) in [HTMINBUTTON, HTMAXBUTTON, HTCLOSE].into_iter().enumerate() {
@@ -295,4 +290,133 @@ fn a_capture_holds_the_whole_content_area_including_the_band() {
         [capture.rgba[i], capture.rgba[i + 1], capture.rgba[i + 2]]
     };
     assert_eq!(at(20, (10.0 * scale) as u32), [10, 120, 200]);
+}
+
+/// W4 (wave 4b design pass): the window paints Fluent's window colour,
+/// #F3F3F3 light and #202020 dark, not the classic button face.
+#[test]
+fn the_window_paints_fluents_window_colour_in_both_appearances() {
+    let _serial = serial();
+    let mut driver = super::tests::start(super::tests::window(|| {
+        Column::new()
+            .padding(12.0)
+            .child(Text::new("Colour"))
+            .into()
+    }));
+    for (appearance, expected) in [
+        (Appearance::Light, [243, 243, 243]),
+        (Appearance::Dark, [32, 32, 32]),
+    ] {
+        driver.set_system_appearance(Some(appearance));
+        driver.pump(SETTLE);
+        let capture = driver.capture(W).expect("PrintWindow capture");
+        // An empty spot well away from the label.
+        let (x, y) = (capture.width - 8, capture.height - 8);
+        let i = ((y * capture.width + x) * 4) as usize;
+        assert_eq!(
+            [capture.rgba[i], capture.rgba[i + 1], capture.rgba[i + 2]],
+            expected,
+            "{appearance:?} window colour"
+        );
+    }
+}
+
+/// W4: a translucent border (a kit's hairline separator) blends with the
+/// surface under it rather than drawing opaque.
+#[test]
+fn a_translucent_border_blends_with_the_fill_under_it() {
+    let _serial = serial();
+    let driver = super::tests::start(super::tests::window(|| {
+        Column::new()
+            .padding(12.0)
+            .child(
+                Surface::new()
+                    .width(120.0)
+                    .height(40.0)
+                    .background(Rgba::rgb(255, 255, 255))
+                    .border_color(Rgba::new(0, 0, 0, 41))
+                    .border_width(1.0),
+            )
+            .into()
+    }));
+    let capture = driver.capture(W).expect("PrintWindow capture");
+    let scale = driver.window_scale(W);
+    // The surface's left border, halfway down.
+    let (x, y) = ((12.0 * scale) as u32, ((12.0 + 20.0) * scale) as u32);
+    let i = ((y * capture.width + x) * 4) as usize;
+    let got = [capture.rgba[i], capture.rgba[i + 1], capture.rgba[i + 2]];
+    // 16% black over white: 214.
+    assert!(
+        got.iter().all(|&c| (210..=218).contains(&c)),
+        "border pixel {got:?}"
+    );
+}
+
+/// The custom band draws Fluent's caption buttons itself: the close
+/// button turns red under the pointer, and a press and release on the
+/// maximise button maximises (and restores) the window. Content in the
+/// band keeps its own colour (no compositor wash-out).
+#[test]
+fn the_caption_buttons_hover_and_act_on_release() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsZoomed, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSEMOVE,
+    };
+    let _serial = serial();
+    let (mut driver, _) = launch(chrome_app(WindowStyle::FullSizeContent));
+    let hwnd = driver.window_hwnd(W).unwrap();
+    let scale = driver.window_scale(W);
+    let band = (driver.window_snapshot(W).unwrap().insets.top * scale).round() as i32;
+    let buttons = caption_buttons(hwnd, scale, band);
+    let third = (buttons.right - buttons.left) / 3;
+    let at = |i: i32| POINT {
+        x: buttons.left + third * i + third / 2,
+        y: (buttons.top + buttons.bottom) / 2,
+    };
+    let lparam = |p: POINT| LPARAM(((p.y as u16 as isize) << 16) | (p.x as u16 as isize));
+    let send = |msg: u32, hit: u32, p: POINT| {
+        // SAFETY: synchronous messages to a live window of this thread.
+        unsafe { SendMessageW(hwnd, msg, Some(WPARAM(hit as usize)), Some(lparam(p))) };
+    };
+
+    send(WM_NCMOUSEMOVE, HTCLOSE, at(2));
+    let capture = driver.capture(W).expect("PrintWindow capture");
+    let origin = client_point(hwnd, 0, 0);
+    let pixel = |p: POINT, dy: i32| {
+        let (x, y) = ((p.x - origin.x) as u32, (p.y - origin.y + dy) as u32);
+        let i = ((y * capture.width + x) * 4) as usize;
+        [capture.rgba[i], capture.rgba[i + 1], capture.rgba[i + 2]]
+    };
+    // Beside the glyph, inside the hovered close button.
+    assert_eq!(
+        pixel(at(2), band / 3),
+        [196, 43, 28],
+        "hovered close button"
+    );
+    // The surface under the band keeps its colour.
+    let surface = POINT {
+        x: origin.x + 20,
+        y: origin.y,
+    };
+    assert_eq!(pixel(surface, (10.0 * scale) as i32), [10, 120, 200]);
+
+    send(WM_NCLBUTTONDOWN, HTMAXBUTTON, at(1));
+    // SAFETY: plain query.
+    assert!(
+        !unsafe { IsZoomed(hwnd) }.as_bool(),
+        "acts on release, not press"
+    );
+    send(WM_NCLBUTTONUP, HTMAXBUTTON, at(1));
+    // SAFETY: plain query.
+    assert!(unsafe { IsZoomed(hwnd) }.as_bool(), "maximised");
+    driver.pump(SETTLE);
+    let band = (driver.window_snapshot(W).unwrap().insets.top * scale).round() as i32;
+    let buttons = caption_buttons(hwnd, scale, band);
+    let restore = POINT {
+        x: buttons.left + third + third / 2,
+        y: (buttons.top + buttons.bottom) / 2,
+    };
+    send(WM_NCLBUTTONDOWN, HTMAXBUTTON, restore);
+    send(WM_NCLBUTTONUP, HTMAXBUTTON, restore);
+    // SAFETY: plain query.
+    assert!(!unsafe { IsZoomed(hwnd) }.as_bool(), "restored");
 }

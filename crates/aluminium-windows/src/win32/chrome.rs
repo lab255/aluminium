@@ -8,14 +8,18 @@
 //!   and bottom (the resize borders) but gives the caption to the client
 //!   area: the client's top is the window's top. A maximised window hangs
 //!   its frame off the monitor, so its client starts that far down.
-//! * **Caption buttons.** `DwmExtendFrameIntoClientArea` extends the frame
-//!   down over the title band, so the desktop window manager keeps drawing
-//!   the minimise, maximise and close buttons, and `DwmDefWindowProc`
-//!   hit-tests and animates them. Because the maximise button is the
-//!   system's (`HTMAXBUTTON`), Windows 11's snap-layout flyout opens over
-//!   it. The window paints the buttons' rectangle black (transparent to
-//!   the compositor) so they show; the rest of the band is the window's
-//!   background, with the title drawn at its leading edge.
+//! * **Caption buttons.** The window draws Fluent's minimise, maximise
+//!   (restore) and close buttons itself: 46 × 32 epx at the trailing edge,
+//!   Segoe Fluent Icons glyphs (Segoe MDL2 Assets before Windows 11), a
+//!   subtle fill on hover and press, and the close button's red. They are
+//!   hit-tested as `HTMINBUTTON`, `HTMAXBUTTON` and `HTCLOSE`, so Windows
+//!   11's snap-layout flyout opens over the maximise button, and act on
+//!   release with the matching `WM_SYSCOMMAND`. The frame is *not*
+//!   extended over the band for the DWM to draw its buttons: GDI paints
+//!   with alpha 0, which the compositor would add to its frame, washing
+//!   out (in light mode, whiting out) whatever the app places in the band
+//!   and the title itself. The band is the window's background, with the
+//!   title drawn at its leading edge.
 //! * **Hit testing.** Over the band, `WM_NCHITTEST` answers `HTCAPTION`
 //!   (drag, double-click to maximise, the system menu on a right click)
 //!   and, along the top edge of a restored window, the top resize borders.
@@ -45,31 +49,45 @@ use super::dispatch::dispatch_event;
 use super::state::{Shared, State};
 use super::util::{colorref, key, wide};
 
+use aluminium_core::protocol::Rgba;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{
-    DwmDefWindowProc, DwmExtendFrameIntoClientArea, DwmGetWindowAttribute,
-    DWMWA_CAPTION_BUTTON_BOUNDS,
-};
+use windows::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea;
 use windows::Win32::Graphics::Gdi::{
-    CreateFontIndirectW, DeleteObject, DrawTextW, FillRect, GetStockObject, InvalidateRect,
-    SelectObject, SetBkMode, SetTextColor, BLACK_BRUSH, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
-    DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC, TRANSPARENT,
+    CreateFontIndirectW, CreateSolidBrush, DeleteObject, DrawTextW, FillRect, InvalidateRect,
+    SelectObject, SetBkMode, SetTextColor, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
+    DT_SINGLELINE, DT_VCENTER, HDC, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetSystemMetricsForDpi, SystemParametersInfoForDpi,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetMenu, GetWindowRect, IsZoomed, HTCAPTION, HTCLIENT, HTTOP, HTTOPLEFT,
-    HTTOPRIGHT, NCCALCSIZE_PARAMS, NONCLIENTMETRICSW, SM_CXPADDEDBORDER, SM_CXSIZE, SM_CYCAPTION,
+    DefWindowProcW, GetMenu, GetWindowRect, IsZoomed, SendMessageW, HTCAPTION, HTCLIENT, HTCLOSE,
+    HTMAXBUTTON, HTMINBUTTON, HTTOP, HTTOPLEFT, HTTOPRIGHT, NCCALCSIZE_PARAMS, NONCLIENTMETRICSW,
+    SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SM_CXPADDEDBORDER, SM_CYCAPTION,
     SM_CYSIZEFRAME, SPI_GETNONCLIENTMETRICS, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE,
-    WM_NCCALCSIZE, WM_NCHITTEST,
+    WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+    WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_SYSCOMMAND,
 };
 
 /// The title's leading padding in the band, in logical points (WinUI's
 /// title bar puts its title 16 epx from the leading edge when it shows no
 /// icon).
 const TITLE_PADDING_PT: f32 = 16.0;
+
+/// A caption button's width and the band's least height, in logical
+/// points (WinUI's title bar: 46 × 32 epx buttons).
+const BUTTON_WIDTH_PT: f32 = 46.0;
+const BAND_MIN_PT: f32 = 32.0;
+
+/// The caption buttons' glyph size, in logical points.
+const GLYPH_PT: f32 = 10.0;
+
+/// The caption buttons, leading to trailing, as their hit-test codes.
+const BUTTONS: [u32; 3] = [HTMINBUTTON, HTMAXBUTTON, HTCLOSE];
 
 /// Whether the window `hwnd` (style `style`) draws its own title band:
 /// `FullSizeContent` without a menu bar.
@@ -134,62 +152,49 @@ fn band_px(hwnd: HWND, dpi: u32) -> i32 {
     } else {
         caption + frame_px(dpi)
     };
-    // The caption buttons must fit: DWM sizes them from its own metrics.
-    band.max(buttons(hwnd, dpi).bottom)
+    band.max((BAND_MIN_PT * dpi.max(1) as f32 / 96.0).round() as i32)
 }
 
-/// The caption buttons' rectangle in client pixels (`left` is where they
-/// start, `bottom` where they end), as the DWM reports it; three standard
-/// caption buttons at the trailing edge when it does not.
+/// The caption buttons' rectangle in client pixels: three buttons at the
+/// trailing edge, as tall as the band.
 fn buttons(hwnd: HWND, dpi: u32) -> RECT {
-    let mut bounds = RECT::default();
-    // SAFETY: bounds is valid for writes, of the size passed.
-    let ok = unsafe {
-        DwmGetWindowAttribute(
-            hwnd,
-            DWMWA_CAPTION_BUTTON_BOUNDS,
-            &mut bounds as *mut RECT as *mut _,
-            std::mem::size_of::<RECT>() as u32,
-        )
-    }
-    .is_ok();
     let mut client = RECT::default();
     // SAFETY: plain query on a live window.
     unsafe {
         let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut client);
     }
-    if ok && bounds.right > bounds.left {
-        // Relative to the window's rectangle; the client's top and right
-        // match the window's for a custom band, but not the left frame.
-        let mut window = RECT::default();
-        let mut origin = windows::Win32::Foundation::POINT::default();
-        // SAFETY: plain coordinate queries on a live window.
-        unsafe {
-            let _ = GetWindowRect(hwnd, &mut window);
-            let _ = windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut origin);
-        }
-        let dx = window.left - origin.x;
-        let dy = window.top - origin.y;
-        return RECT {
-            left: bounds.left + dx,
-            top: bounds.top + dy,
-            right: bounds.right + dx,
-            bottom: bounds.bottom + dy,
-        };
-    }
-    // SAFETY: plain metric queries.
-    let (w, h) = unsafe {
-        (
-            GetSystemMetricsForDpi(SM_CXSIZE, dpi),
-            GetSystemMetricsForDpi(SM_CYCAPTION, dpi),
-        )
-    };
+    let width = button_width(dpi);
     RECT {
-        left: client.right - 3 * w,
+        left: client.right - 3 * width,
         top: 0,
         right: client.right,
-        bottom: h,
+        bottom: band_px(hwnd, dpi),
     }
+}
+
+fn button_width(dpi: u32) -> i32 {
+    (BUTTON_WIDTH_PT * dpi.max(1) as f32 / 96.0).round() as i32
+}
+
+/// The rectangle of caption button `hit` (`HTMINBUTTON`, `HTMAXBUTTON`,
+/// `HTCLOSE`) in client pixels.
+pub(super) fn button_rect(hwnd: HWND, dpi: u32, hit: u32) -> RECT {
+    let all = buttons(hwnd, dpi);
+    let i = BUTTONS.iter().position(|&b| b == hit).unwrap_or(0) as i32;
+    let width = button_width(dpi);
+    RECT {
+        left: all.left + i * width,
+        right: all.left + (i + 1) * width,
+        ..all
+    }
+}
+
+/// The caption button at client point `(x, y)`, if any.
+fn button_at(hwnd: HWND, dpi: u32, x: i32, y: i32) -> Option<u32> {
+    BUTTONS.into_iter().find(|&hit| {
+        let r = button_rect(hwnd, dpi, hit);
+        x >= r.left && x < r.right && y >= r.top && y < r.bottom
+    })
 }
 
 /// The insets of window `window` as last reported (zero for a window
@@ -223,7 +228,7 @@ fn measure(hwnd: HWND, style: WindowStyle, dpi: u32) -> WindowInsets {
     )
 }
 
-/// Extend the frame over the band (so the DWM draws the caption buttons),
+/// Keep the frame unextended (see the module docs on the caption buttons),
 /// and report the window's insets if they changed. Called after creation,
 /// on activation, on a resize and on a DPI change.
 pub(super) fn refresh(shared: &Rc<Shared>, hwnd: HWND) {
@@ -233,11 +238,7 @@ pub(super) fn refresh(shared: &Rc<Shared>, hwnd: HWND) {
     if style != WindowStyle::FullSizeContent {
         return;
     }
-    let custom = custom(style, hwnd);
-    let margins = MARGINS {
-        cyTopHeight: if custom { band_px(hwnd, dpi) } else { 0 },
-        ..Default::default()
-    };
+    let margins = MARGINS::default();
     // SAFETY: plain DWM call on a live top-level window.
     unsafe {
         let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
@@ -250,7 +251,7 @@ pub(super) fn refresh(shared: &Rc<Shared>, hwnd: HWND) {
             .is_some_and(|w| w.insets.replace(insets) != Some(insets))
     };
     if changed {
-        // The band and the buttons' black rectangle move with the insets.
+        // The band and the caption buttons move with the insets.
         // SAFETY: plain invalidation of a live window.
         unsafe {
             let _ = InvalidateRect(Some(hwnd), None, true);
@@ -276,13 +277,59 @@ pub(super) fn handle(
         }
         dpi
     };
-    // The caption buttons: hover, press and their hit tests.
-    let mut result = LRESULT(0);
-    // SAFETY: forwards this message to the DWM for a live window.
-    if unsafe { DwmDefWindowProc(hwnd, msg, wparam, lparam, &mut result) }.as_bool() {
-        return Some(result);
-    }
+    let on_button = BUTTONS.contains(&(wparam.0 as u32));
     match msg {
+        // The caption buttons: hover, press and release. The default
+        // procedure would draw classic buttons over them.
+        WM_NCMOUSEMOVE => {
+            let hover = on_button.then_some(wparam.0 as u32);
+            set_button_state(shared, hwnd, dpi, |b| b.hover = hover);
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE | TME_NONCLIENT,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            // SAFETY: track is a valid, sized TRACKMOUSEEVENT.
+            unsafe {
+                let _ = TrackMouseEvent(&mut track);
+            }
+            on_button.then_some(LRESULT(0))
+        }
+        WM_NCMOUSELEAVE => {
+            set_button_state(shared, hwnd, dpi, |b| *b = CaptionButtons::default());
+            None
+        }
+        WM_NCLBUTTONDOWN if on_button => {
+            set_button_state(shared, hwnd, dpi, |b| b.pressed = Some(wparam.0 as u32));
+            Some(LRESULT(0))
+        }
+        WM_NCLBUTTONDBLCLK if on_button => Some(LRESULT(0)),
+        WM_NCLBUTTONUP if on_button => {
+            let hit = wparam.0 as u32;
+            let pressed = button_state(shared, hwnd).pressed;
+            set_button_state(shared, hwnd, dpi, |b| b.pressed = None);
+            if pressed == Some(hit) {
+                // SAFETY: plain query on a live window.
+                let maximised = unsafe { IsZoomed(hwnd) }.as_bool();
+                let command = match hit {
+                    HTMINBUTTON => SC_MINIMIZE,
+                    HTMAXBUTTON if maximised => SC_RESTORE,
+                    HTMAXBUTTON => SC_MAXIMIZE,
+                    _ => SC_CLOSE,
+                };
+                // SAFETY: a system command to a live window of this thread.
+                unsafe {
+                    SendMessageW(
+                        hwnd,
+                        WM_SYSCOMMAND,
+                        Some(WPARAM(command as usize)),
+                        Some(lparam),
+                    );
+                }
+            }
+            Some(LRESULT(0))
+        }
         WM_NCCALCSIZE if wparam.0 != 0 => {
             // SAFETY: for WM_NCCALCSIZE with wParam TRUE, lParam points at
             // a mutable NCCALCSIZE_PARAMS; the default procedure fills in
@@ -347,6 +394,9 @@ fn hit_test(hwnd: HWND, dpi: u32, lparam: LPARAM) -> u32 {
         }
         return HTTOP;
     }
+    if let Some(hit) = button_at(hwnd, dpi, x - origin.x, local_y) {
+        return hit;
+    }
     if local_y < band_px(hwnd, dpi) {
         return HTCAPTION;
     }
@@ -363,12 +413,149 @@ fn invalidate_band(hwnd: HWND, dpi: u32) {
     }
 }
 
-/// After the window's background is erased: the caption buttons'
-/// rectangle in black (transparent to the compositor, so the DWM's
-/// buttons show) and the title at the band's leading edge. Nothing for a
-/// window without a custom band.
+/// The caption buttons' hover and press, per window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct CaptionButtons {
+    pub(super) hover: Option<u32>,
+    pub(super) pressed: Option<u32>,
+}
+
+fn button_state(shared: &Shared, hwnd: HWND) -> CaptionButtons {
+    let st = shared.state.borrow();
+    st.window_ids
+        .get(&key(hwnd))
+        .and_then(|id| st.windows.get(&id.0))
+        .map(|w| w.caption_buttons)
+        .unwrap_or_default()
+}
+
+/// Change the caption buttons' state, repainting them if it changed.
+fn set_button_state(
+    shared: &Shared,
+    hwnd: HWND,
+    dpi: u32,
+    change: impl FnOnce(&mut CaptionButtons),
+) {
+    let changed = {
+        let mut st = shared.state.borrow_mut();
+        let id = st.window_ids.get(&key(hwnd)).copied();
+        id.and_then(|id| st.windows.get_mut(&id.0))
+            .is_some_and(|w| {
+                let before = w.caption_buttons;
+                change(&mut w.caption_buttons);
+                w.caption_buttons != before
+            })
+    };
+    if changed {
+        let rect = buttons(hwnd, dpi);
+        // SAFETY: plain invalidation of a live window.
+        unsafe {
+            let _ = InvalidateRect(Some(hwnd), Some(&rect), true);
+        }
+    }
+}
+
+/// A caption button's fill and glyph colour in `palette`, over `face`.
+fn button_colors(
+    palette: super::appearance::Palette,
+    face: Rgba,
+    hit: u32,
+    state: CaptionButtons,
+    glyph: Rgba,
+) -> (Rgba, Rgba) {
+    use super::widgets::composite;
+    let pressed = state.pressed == Some(hit) && state.hover == Some(hit);
+    let hover = state.hover == Some(hit);
+    if hit == HTCLOSE && (pressed || hover) {
+        // WinUI's close button: #C42B1C, 90% while pressed, white glyph.
+        let red = Rgba::rgb(196, 43, 28);
+        let fill = if pressed {
+            composite(Rgba::new(196, 43, 28, 230), face)
+        } else {
+            red
+        };
+        return (fill, Rgba::rgb(255, 255, 255));
+    }
+    // WinUI's subtle fills: secondary on hover, tertiary while pressed.
+    let tint = |a: u8| {
+        if palette.is_dark() {
+            Rgba::new(255, 255, 255, a)
+        } else {
+            Rgba::new(0, 0, 0, a)
+        }
+    };
+    let fill = match (pressed, hover) {
+        (true, _) => composite(tint(if palette.is_dark() { 10 } else { 6 }), face),
+        (false, true) => composite(tint(if palette.is_dark() { 15 } else { 9 }), face),
+        _ => face,
+    };
+    (fill, glyph)
+}
+
+/// The icon font for the caption glyphs: Segoe Fluent Icons, else Segoe
+/// MDL2 Assets.
+fn glyph_face() -> [u16; 32] {
+    let fluent = super::text::face_buffer("Segoe Fluent Icons");
+    if super::text::face_installed(&fluent) {
+        fluent
+    } else {
+        super::text::face_buffer("Segoe MDL2 Assets")
+    }
+}
+
+/// Paint the three caption buttons.
+fn paint_buttons(
+    hwnd: HWND,
+    hdc: HDC,
+    dpi: u32,
+    palette: super::appearance::Palette,
+    state: CaptionButtons,
+    glyph: Rgba,
+) {
+    let face = palette.face();
+    // SAFETY: plain query on a live window.
+    let maximised = unsafe { IsZoomed(hwnd) }.as_bool();
+    let font = super::text::create_font(&glyph_face(), GLYPH_PT, 400, dpi);
+    // SAFETY: GDI calls on the caller's DC; every object created here is
+    // deleted before returning, the font after it is deselected.
+    unsafe {
+        let old = (!font.0.is_null()).then(|| SelectObject(hdc, font.into()));
+        SetBkMode(hdc, TRANSPARENT);
+        for hit in BUTTONS {
+            let mut rect = button_rect(hwnd, dpi, hit);
+            let (fill, color) = button_colors(palette, face, hit, state, glyph);
+            let brush = CreateSolidBrush(colorref(fill));
+            FillRect(hdc, &rect, brush);
+            let _ = DeleteObject(brush.into());
+            let symbol: u16 = match hit {
+                HTMINBUTTON => 0xE921,
+                HTMAXBUTTON if maximised => 0xE923,
+                HTMAXBUTTON => 0xE922,
+                _ => 0xE8BB,
+            };
+            SetTextColor(hdc, colorref(color));
+            let mut text = [symbol];
+            DrawTextW(
+                hdc,
+                &mut text,
+                &mut rect,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+        }
+        if let Some(old) = old {
+            SelectObject(hdc, old);
+        }
+        if !font.0.is_null() {
+            let _ = DeleteObject(font.into());
+        }
+    }
+}
+
+/// After the window's background is erased: the caption buttons and the
+/// title at the band's leading edge. Nothing for a window without a
+/// custom band.
 pub(super) fn paint_band(shared: &Shared, hwnd: HWND, hdc: HDC, active: bool) {
-    let (title_color, dpi) = {
+    let (title_color, dpi, palette, state) = {
         let st = shared.state.borrow();
         if !has_custom_title_bar(&st, hwnd) {
             return;
@@ -381,7 +568,17 @@ pub(super) fn paint_band(shared: &Shared, hwnd: HWND, hdc: HDC, active: bool) {
             .get(&id.0)
             .map(|w| w.palette)
             .unwrap_or(super::appearance::Palette::Light);
-        (super::appearance::title_text_color(palette, active), dpi)
+        let state = st
+            .windows
+            .get(&id.0)
+            .map(|w| w.caption_buttons)
+            .unwrap_or_default();
+        (
+            super::appearance::title_text_color(palette, active),
+            dpi,
+            palette,
+            state,
+        )
     };
     let band = band_px(hwnd, dpi);
     let buttons = buttons(hwnd, dpi);
@@ -402,8 +599,7 @@ pub(super) fn paint_band(shared: &Shared, hwnd: HWND, hdc: HDC, active: bool) {
     // SAFETY: GDI calls on the DC the caller's WM_ERASEBKGND handed over;
     // every object created here is deleted before returning.
     unsafe {
-        let black = HBRUSH(GetStockObject(BLACK_BRUSH).0);
-        FillRect(hdc, &buttons, black);
+        paint_buttons(hwnd, hdc, dpi, palette, state, title_color);
         if title.is_empty() {
             return;
         }

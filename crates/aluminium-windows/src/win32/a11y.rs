@@ -407,7 +407,8 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
     // UIA has no heading control type: a heading is a Text element whose
     // localized control type says so (as a Switch is a check box), with a
     // HeadingLevel from its provider (`uia_provider.rs`).
-    let localized = if kind == WidgetKind::Switch {
+    // A themed Switch is a surface with the Switch role: the same.
+    let localized = if kind == WidgetKind::Switch || role == Some(AccessibilityRole::Switch) {
         Some(SWITCH_CONTROL_TYPE)
     } else if role == Some(AccessibilityRole::Heading) {
         Some(HEADING_CONTROL_TYPE)

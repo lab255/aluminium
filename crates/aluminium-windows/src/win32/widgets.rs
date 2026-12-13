@@ -240,7 +240,7 @@ pub(super) fn create_widget(
                 window,
                 frame: Rect::default(),
                 font_size: shared.body_size,
-                bold: false,
+                weight: 400,
                 color: None,
                 align: TextAlign::Start,
                 wrap: false,
@@ -285,6 +285,7 @@ pub(super) fn create_widget(
                 key_equivalent: None,
                 truncation: Truncation::None,
                 line_limit: 0,
+                line_height: None,
                 rendered: None,
                 focusable: false,
                 clickable: false,
@@ -651,10 +652,13 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         }
         Prop::Bold(bold) => {
             if matches!(kind, K::Label | K::Button) {
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
-                    w.bold = bold;
-                }
-                apply_font(shared, id);
+                set_weight(shared, id, if bold { 700 } else { 400 });
+            }
+        }
+        // Supersedes Bold (the later wins), so both write the one weight.
+        Prop::FontWeight(weight) => {
+            if kind == K::Label {
+                set_weight(shared, id, weight.0);
             }
         }
         Prop::TextColor(color) => {
@@ -985,6 +989,18 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 }
             }
         }
+        Prop::LineHeight(line_height) => {
+            if kind == K::Label {
+                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    w.line_height = line_height;
+                }
+                // Painted by `label_paint` while it is not the natural one.
+                // SAFETY: hwnd is a live label of this thread.
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), None, true);
+                }
+            }
+        }
         Prop::LineLimit(lines) => {
             if kind == K::Label {
                 if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
@@ -1177,7 +1193,7 @@ pub(super) fn get_window_text(hwnd: HWND) -> String {
 /// (Re-)send WM_SETFONT with the widget's effective font at its window DPI.
 /// A radio group's rows render the text, so they receive the font too.
 pub(super) fn apply_font(shared: &Rc<Shared>, id: WidgetId) {
-    let (targets, size, bold, dpi) = {
+    let (targets, size, weight, dpi) = {
         let st = shared.state.borrow();
         let Some(w) = st.widgets.get(&id.0) else {
             return;
@@ -1187,9 +1203,9 @@ pub(super) fn apply_font(shared: &Rc<Shared>, id: WidgetId) {
         if let Some(r) = w.radio.as_ref() {
             targets.extend(r.buttons.iter().copied());
         }
-        (targets, w.font_size, w.bold, dpi)
+        (targets, w.font_size, w.weight, dpi)
     };
-    let Some((font, _)) = get_font(shared, size, bold, dpi) else {
+    let Some((font, _)) = get_font(shared, size, weight, dpi) else {
         return; // font creation failed; the control keeps the system font
     };
     let radio = shared
@@ -1257,20 +1273,28 @@ pub(super) fn fit_select_field(shared: &Rc<Shared>, id: WidgetId) {
     }
 }
 
-/// Cached control font for (size, bold) at `dpi`, with its line height
+/// A label's or button's numeric weight, then its font.
+fn set_weight(shared: &Rc<Shared>, id: WidgetId, weight: u16) {
+    if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+        w.weight = weight;
+    }
+    apply_font(shared, id);
+}
+
+/// Cached control font for (size, weight) at `dpi`, with its line height
 /// (`tmHeight`) in pixels.
 pub(super) fn get_font(
     shared: &Rc<Shared>,
     size: f32,
-    bold: bool,
+    weight: u16,
     dpi: u32,
 ) -> Option<(HFONT, i32)> {
     let mut st = shared.state.borrow_mut();
-    let cache_key = (size.to_bits(), bold, dpi);
+    let cache_key = (size.to_bits(), weight, dpi);
     if let Some(entry) = st.fonts.get(&cache_key) {
         return Some(*entry);
     }
-    let font = create_font(&st.face, size, bold, dpi);
+    let font = create_font(&st.face, size, weight, dpi);
     if font.0.is_null() {
         return None;
     }
@@ -1551,7 +1575,7 @@ fn theme_for_window(shared: &Shared, id: WidgetId) {
 /// the bottom. Row coordinates are relative to the group container, so
 /// scroll offsets never apply.
 pub(super) fn layout_radio_rows(shared: &Rc<Shared>, id: WidgetId) {
-    let (buttons, frame, dpi, size, bold) = {
+    let (buttons, frame, dpi, size, weight) = {
         let st = shared.state.borrow();
         let Some(w) = st.widgets.get(&id.0) else {
             return;
@@ -1560,12 +1584,12 @@ pub(super) fn layout_radio_rows(shared: &Rc<Shared>, id: WidgetId) {
             return;
         };
         let dpi = st.windows.get(&w.window.0).map(|d| d.dpi).unwrap_or(96);
-        (r.buttons.clone(), w.frame, dpi, w.font_size, w.bold)
+        (r.buttons.clone(), w.frame, dpi, w.font_size, w.weight)
     };
     if buttons.is_empty() {
         return;
     }
-    let row_h_pt = get_font(shared, size, bold, dpi)
+    let row_h_pt = get_font(shared, size, weight, dpi)
         .map(|(_, line_px)| to_pt(line_px, dpi))
         .unwrap_or_else(|| (size * 1.4).ceil());
     let frame_w = to_px(frame.width, dpi);

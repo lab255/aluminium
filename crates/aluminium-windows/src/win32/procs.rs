@@ -331,11 +331,12 @@ fn background_brush(st: &State, hwnd: HWND) -> HBRUSH {
             _ => None,
         };
     }
-    if palette_at(st, hwnd).is_dark() {
-        return st.dark_face_brush;
+    match palette_at(st, hwnd) {
+        Palette::Dark => st.dark_face_brush,
+        Palette::Light => st.light_face_brush,
+        // SAFETY: system brushes are owned by the OS and never deleted.
+        Palette::HighContrast => unsafe { GetSysColorBrush(COLOR_BTNFACE) },
     }
-    // SAFETY: system brushes are owned by the OS and never deleted.
-    unsafe { GetSysColorBrush(COLOR_BTNFACE) }
 }
 
 /// The colour `background_brush` paints for `hwnd`.
@@ -544,17 +545,28 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND) {
     if paint_with_d2d(shared, hwnd) {
         return;
     }
-    let (fill, border, width, dpi, face) = {
+    let (fill, border, width, dpi) = {
         let st = shared.state.borrow();
         let face = palette_at(&st, hwnd).face();
-        st.widget_ids
+        let behind = color_behind(&st, hwnd);
+        let (fill, border, width, dpi) = st
+            .widget_ids
             .get(&key(hwnd))
             .and_then(|id| st.widgets.get(&id.0))
             .map(|w| {
                 let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
-                (w.surface_fill, w.border_color, w.border_width, dpi, face)
+                (w.surface_fill, w.border_color, w.border_width, dpi)
             })
-            .unwrap_or((None, None, 0.0, 96, face))
+            .unwrap_or((None, None, 0.0, 96));
+        // GDI has no alpha: a translucent fill is composited over what the
+        // parent paints, and a translucent border (a kit's hairline
+        // separator) over the fill, as Direct2D would blend them.
+        let fill = fill.map_or(face, |f| super::widgets::composite(f, behind));
+        let border = super::widgets::composite(
+            border.unwrap_or(aluminium_core::protocol::Rgba::rgb(128, 128, 128)),
+            fill,
+        );
+        (fill, border, width, dpi)
     };
     let mut paint = PAINTSTRUCT::default();
     // SAFETY: hwnd is live and this is its WM_PAINT; every GDI object
@@ -563,13 +575,11 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND) {
         let hdc = BeginPaint(hwnd, &mut paint);
         let mut rect = RECT::default();
         let _ = GetClientRect(hwnd, &mut rect);
-        let bg = CreateSolidBrush(colorref(fill.unwrap_or(face)));
+        let bg = CreateSolidBrush(colorref(fill));
         FillRect(hdc, &rect, bg);
         let _ = DeleteObject(bg.into());
         if width > 0.0 {
-            let brush = CreateSolidBrush(colorref(
-                border.unwrap_or(aluminium_core::protocol::Rgba::rgb(128, 128, 128)),
-            ));
+            let brush = CreateSolidBrush(colorref(border));
             for _ in 0..to_px(width, dpi).max(1) {
                 FrameRect(hdc, &rect, brush);
                 rect.left += 1;

@@ -10,6 +10,13 @@
 //! string (it is the accessible name). Every other label is drawn by the
 //! STATIC itself.
 //!
+//! A label with a line height other than the font's natural one
+//! (`Prop::LineHeight`) is painted here too, since a STATIC has no line
+//! spacing: each line sits in a box `factor × tmHeight` tall, centred in
+//! it (CSS's half-leading). The measurer breaks lines with the same
+//! [`wrap_lines`], so the frame the core lays out holds exactly the lines
+//! drawn.
+//!
 //! The lines last painted are kept on the widget (`WidgetData::rendered`)
 //! for the test driver's readbacks.
 
@@ -45,7 +52,28 @@ pub(super) struct RenderedLabel {
 
 /// Whether a label with these props is painted here (see the module docs).
 pub(super) fn paints_itself(w: &WidgetData) -> bool {
-    w.wrap && w.line_limit > 1 && w.truncation == Truncation::End
+    (w.wrap && w.line_limit > 1 && w.truncation == Truncation::End)
+        || spacing(w.line_height).is_some()
+}
+
+/// A line-height factor that changes anything (not `None` or 1).
+pub(super) fn spacing(line_height: Option<f32>) -> Option<f32> {
+    line_height.filter(|f| f.is_finite() && *f > 0.0 && (f - 1.0).abs() > 1e-4)
+}
+
+/// The pixel height of one line box: `factor × tm_height`, at least 1.
+pub(super) fn line_step(tm_height: i32, factor: f32) -> i32 {
+    ((tm_height as f32 * factor).round() as i32).max(1)
+}
+
+/// How many lines a self-painted label lays out to: its line limit when
+/// it wraps (unlimited at 0), one when it does not.
+fn line_budget(w: &WidgetData) -> u32 {
+    match (w.wrap, w.line_limit) {
+        (false, _) => 1,
+        (true, 0) => u32::MAX,
+        (true, n) => n,
+    }
 }
 
 /// Break `text` into at most `limit` lines that each satisfy `fits`,
@@ -246,7 +274,8 @@ unsafe extern "system" fn label_proc(
             let mut st = shared.state.borrow_mut();
             st.widgets.get_mut(&id.0).and_then(|w| {
                 if paints_itself(w) {
-                    Some((w.line_limit, w.align))
+                    let factor = spacing(w.line_height).unwrap_or(1.0);
+                    Some((line_budget(w), w.align, factor))
                 } else {
                     w.rendered = None;
                     None
@@ -254,8 +283,8 @@ unsafe extern "system" fn label_proc(
             })
         };
         match mode {
-            Some((limit, align)) if !panicked(&shared) => {
-                let lines = paint(hwnd, limit, align);
+            Some((limit, align, factor)) if !panicked(&shared) => {
+                let lines = paint(hwnd, limit, align, factor);
                 if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                     w.rendered = Some(RenderedLabel { lines, limit });
                 }
@@ -268,7 +297,7 @@ unsafe extern "system" fn label_proc(
 }
 
 /// Paint the label (this is its `WM_PAINT`) and return the lines drawn.
-fn paint(hwnd: HWND, limit: u32, align: TextAlign) -> Vec<String> {
+fn paint(hwnd: HWND, limit: u32, align: TextAlign, factor: f32) -> Vec<String> {
     let text = get_window_text(hwnd);
     let mut ps = PAINTSTRUCT::default();
     // SAFETY: hwnd is live and this is its WM_PAINT; the DC is released by
@@ -306,8 +335,10 @@ fn paint(hwnd: HWND, limit: u32, align: TextAlign) -> Vec<String> {
             TextAlign::End => DT_RIGHT,
             _ => DT_LEFT,
         };
+        let step = line_step(tm.tmHeight, factor);
+        let half_leading = (step - tm.tmHeight) / 2;
         for (i, line) in lines.iter().enumerate() {
-            let top = client.top + i as i32 * tm.tmHeight;
+            let top = client.top + i as i32 * step + half_leading;
             let mut rect = RECT {
                 left: client.left,
                 top,
@@ -331,7 +362,7 @@ fn paint(hwnd: HWND, limit: u32, align: TextAlign) -> Vec<String> {
 }
 
 /// The width of `s` in `hdc`'s font, in pixels.
-fn text_width(hdc: HDC, s: &str) -> i32 {
+pub(super) fn text_width(hdc: HDC, s: &str) -> i32 {
     let units: Vec<u16> = s.encode_utf16().collect();
     let mut size = SIZE::default();
     // SAFETY: the buffer and size are valid for the call.

@@ -1506,7 +1506,7 @@ impl Win32TestDriver {
     }
 
     /// The lines a Label that paints itself (a multi-line limit with `End`
-    /// truncation) drew, top to bottom, the last ending with `…` when text
+    /// truncation, or a line height) drew, top to bottom, the last ending with `…` when text
     /// was left over; `None` for any other label or kind. Repaints first.
     pub fn rendered_lines(&self, id: WidgetId) -> Option<Vec<String>> {
         self.rendered(id).map(|r| r.lines)

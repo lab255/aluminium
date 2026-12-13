@@ -53,6 +53,8 @@ pub(super) struct WindowData {
     /// The insets last reported with `WindowInsetsChanged`; `None` before
     /// the first report (`chrome.rs`).
     pub(super) insets: Option<WindowInsets>,
+    /// The custom title band's caption buttons (`chrome.rs`).
+    pub(super) caption_buttons: super::chrome::CaptionButtons,
     /// The subtitle (`CreateWindow`, `SetWindowSubtitle`), drawn after the
     /// title in a custom title band (`chrome.rs`).
     pub(super) subtitle: String,
@@ -113,7 +115,8 @@ pub(super) struct WidgetData {
     pub(super) window: WindowId,
     pub(super) frame: Rect,
     pub(super) font_size: f32,
-    pub(super) bold: bool,
+    /// Numeric font weight (400 regular, 700 bold).
+    pub(super) weight: u16,
     pub(super) color: Option<Rgba>,
     pub(super) align: TextAlign,
     pub(super) wrap: bool,
@@ -159,6 +162,8 @@ pub(super) struct WidgetData {
     /// A Label's text policy.
     pub(super) truncation: Truncation,
     pub(super) line_limit: u32,
+    /// `Prop::LineHeight`: a multiple of the natural line height.
+    pub(super) line_height: Option<f32>,
     /// What the label last painted when it paints itself (a final
     /// ellipsis under a line limit; `label_paint.rs`), else `None`.
     pub(super) rendered: Option<super::label_paint::RenderedLabel>,
@@ -255,7 +260,7 @@ impl Default for ThemedState {
 
 /// Fonts keyed by (size in points as `f32` bits, bold, dpi), each with its
 /// line height (`tmHeight`) in pixels.
-pub(super) type FontCache = HashMap<(u32, bool, u32), (HFONT, i32)>;
+pub(super) type FontCache = HashMap<(u32, u16, u32), (HFONT, i32)>;
 
 /// Mutable maps behind the shared controller.
 pub(super) struct State {
@@ -291,15 +296,20 @@ pub(super) struct State {
     /// `ScrollToVisible` requests of the batch being applied, revealed
     /// once its frames are flushed (`frames::scroll_to_visible`).
     pub(super) reveal: Vec<WidgetId>,
-    /// Owned brushes of the dark window and control colours
-    /// (`appearance.rs`).
+    /// Owned brushes of the light and dark window colours and the dark
+    /// control colour (`appearance.rs`).
+    pub(super) light_face_brush: HBRUSH,
     pub(super) dark_face_brush: HBRUSH,
     pub(super) dark_control_brush: HBRUSH,
 }
 
 impl Drop for State {
     fn drop(&mut self) {
-        for brush in [self.dark_face_brush, self.dark_control_brush] {
+        for brush in [
+            self.light_face_brush,
+            self.dark_face_brush,
+            self.dark_control_brush,
+        ] {
             if !brush.0.is_null() {
                 // SAFETY: owned brushes; every window that painted with
                 // them is gone.
