@@ -63,7 +63,10 @@ fn x_button(button: PointerButton) -> DriverResult<u8> {
 
 impl GtkTestDriver {
     /// `window`'s root canvas and the XTEST pointer of its display.
-    fn content_pointer(&self, window: WindowId) -> DriverResult<(gtk4::Widget, xtest::Pointer)> {
+    pub(super) fn content_pointer(
+        &self,
+        window: WindowId,
+    ) -> DriverResult<(gtk4::Widget, xtest::Pointer)> {
         let root = self
             .shared
             .state

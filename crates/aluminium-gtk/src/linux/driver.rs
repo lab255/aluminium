@@ -73,6 +73,8 @@ impl GtkTestDriver {
             Rc::new(FrameCheck::default()),
         );
         shared.event_log.replace(Some(Vec::new()));
+        // Clipboard writes and opened URLs never leave the process.
+        shared.services.borrow_mut().stub = Some(super::services::Stub::default());
         shared.boot();
         Ok(GtkTestDriver {
             shared,
@@ -711,6 +713,7 @@ impl BackendTestDriver for GtkTestDriver {
             Native::Radio { rows, .. } => {
                 snapshot.selected = rows.iter().position(|(row, _)| row.is_active());
             }
+            Native::Log(log) => snapshot.text = Some(log.text()),
             _ => {}
         }
         Some(snapshot)
@@ -890,6 +893,23 @@ impl BackendTestDriver for GtkTestDriver {
         position: f32,
     ) -> aluminium_core::inspect::DriverResult {
         self.drag_divider(id, divider, position)
+    }
+
+    // WS-6E (`driver_e`).
+    fn click_status_item(
+        &mut self,
+        id: aluminium_core::protocol::StatusItemId,
+        button: aluminium_core::protocol::PointerButton,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.click_status_item_e(id, button)
+    }
+
+    fn simulate_quit_request(&mut self) -> aluminium_core::inspect::DriverResult<bool> {
+        self.simulate_quit_request_e()
+    }
+
+    fn clipboard_text(&self) -> aluminium_core::inspect::DriverResult<Option<String>> {
+        self.clipboard_text_e()
     }
 
     fn click_toolbar_item(

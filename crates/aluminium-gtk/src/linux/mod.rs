@@ -64,12 +64,14 @@ mod dialogs;
 mod driver;
 mod driver_c;
 mod driver_d;
+mod driver_e;
 mod focus;
 mod font;
 mod icons;
 mod ime;
 mod keys;
 mod layout;
+mod log_view;
 mod measure;
 mod menu;
 mod metrics;
@@ -79,17 +81,21 @@ mod palette;
 mod pointer;
 mod props;
 mod scroll;
+mod services;
 mod shape;
 mod sheets;
 mod split;
+mod status_item;
 mod test_im;
 mod waker;
+mod web_view;
 mod xtest;
 
 pub use check::{AllocationMismatch, CHECK_FRAMES_ENV};
 pub use driver::GtkTestDriver;
 pub use driver_c::{Capture, ShapeColors, SurfacePaint};
 pub use driver_d::SplitFrames;
+pub use driver_e::LogCounters;
 #[cfg(feature = "libadwaita")]
 pub use layout::adw::Sources as LayoutSources;
 
@@ -180,6 +186,12 @@ pub(crate) struct Shared {
     /// This instance's entry in the waker registry ([`waker`]); 0 before
     /// `boot`.
     waker_id: Cell<u64>,
+    /// WS-6E: where clipboard writes and opened URLs go (`services`).
+    services: RefCell<services::Services>,
+    /// WS-6E: whether a StatusNotifierItem host was found at startup, and
+    /// the items shown (`status_item`).
+    status_supported: Cell<bool>,
+    status_items: RefCell<status_item::StatusItems>,
 }
 
 impl Drop for Shared {
@@ -269,6 +281,10 @@ pub(crate) struct WidgetState {
     key_equivalent: Option<Shortcut>,
     /// Buttons and clickable surfaces.
     button_role: ButtonRole,
+    /// `Prop::Enabled(false)`: kept for kinds whose native widget stays
+    /// sensitive (a surface's children keep their own enabled state), so
+    /// a disabled role surface never takes Return or Escape.
+    disabled: bool,
     /// Surfaces: an in-window modal (`Prop::Modal`).
     modal: bool,
     button_style: ButtonStyle,
@@ -364,6 +380,16 @@ fn capabilities() -> Capabilities {
     caps.modal_surfaces = true;
     caps.surface_button_roles = true;
     caps.announcements = true;
+    // WS-6E: see `web_view`, `log_view`, `status_item` and `services`.
+    // `status_items` is decided at startup (`Shared::boot`). There is no
+    // GTK 4 way to keep a window off the taskbar, nor a second launch of a
+    // non-unique app to report as `Reopen`, so `activation_policy` and
+    // `reopen` stay off.
+    caps.web_view = web_view::AVAILABLE;
+    caps.log_view = true;
+    caps.clipboard_write = true;
+    caps.open_url = true;
+    caps.quit_requests = true;
     caps
 }
 
@@ -468,6 +494,9 @@ impl Shared {
             defaults_dirty: Cell::new(false),
             metrics,
             waker_id: Cell::new(0),
+            services: RefCell::new(services::Services::default()),
+            status_supported: Cell::new(status_item::supported()),
+            status_items: RefCell::new(status_item::StatusItems::default()),
             menus: RefCell::new(menu::Menus::default()),
             alerts: RefCell::new(alerts::Alerts::default()),
             sheets: RefCell::new(sheets::Sheets::default()),
@@ -481,7 +510,9 @@ impl Shared {
     /// Contract order: capabilities and measurer, then `init`, then apply
     /// (which presents the windows only after the whole batch is in place).
     fn boot(self: &Rc<Self>) {
-        self.core.set_capabilities(capabilities());
+        let mut caps = capabilities();
+        caps.status_items = self.status_supported.get();
+        self.core.set_capabilities(caps);
         self.core
             .set_measurer(MeasurerHandle(self.layout_measurer.clone()));
         self.core.set_metrics(self.metrics.clone());
@@ -945,7 +976,10 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             item,
             enabled,
             checked,
-        } => menu::set_item_state(shared, item, enabled, checked),
+        } => {
+            menu::set_item_state(shared, item, enabled, checked);
+            status_item::set_item_state(shared, item, enabled, checked);
+        }
         Mutation::ShowContextMenu {
             id,
             menu,
@@ -955,6 +989,17 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
         } => menu::show_context(shared, id, menu, x, y, opening),
         Mutation::CloseContextMenu { id, opening } => menu::close_context(shared, id, opening),
         Mutation::Transaction { duration_ms, curve } => animate::begin(shared, duration_ms, curve),
+        // WS-6E's kinds and services.
+        Mutation::DecideNavigation {
+            id,
+            navigation,
+            allow,
+        } => native::decide_navigation(shared, id, navigation, allow),
+        Mutation::PostWebMessage { id, message } => native::post_web_message(shared, id, message),
+        Mutation::AppendText { id, text } => native::append_text(shared, id, &text),
+        Mutation::SetStatusItem { id, item } => status_item::set(shared, id, item),
+        Mutation::SetClipboardText { text } => services::set_clipboard_text(shared, text),
+        Mutation::OpenUrl { url } => services::open_url(shared, url),
         other => aluminium_core::unhandled!("gtk", "Mutation", &other),
     }
 }
@@ -999,6 +1044,8 @@ fn quit(shared: &Rc<Shared>) {
         );
     }
     shared.quit.set(true);
+    // The tray icons go with the app, not with the process's exit.
+    drop(std::mem::take(&mut *shared.status_items.borrow_mut()));
     // Only `Quit` may end the loop; dropping the guard keeps the use count
     // balanced, and `quit()` is authoritative either way.
     shared.hold.borrow_mut().take();
@@ -1009,26 +1056,16 @@ fn quit(shared: &Rc<Shared>) {
 
 /// The platform asked to quit the whole app (the `Quit` role without a
 /// handler, Ctrl-Q with the standard bar, the application's `quit`
-/// action): ask the core to close every open window, in ascending id
-/// order, until a `Quit` has been applied. A window the app keeps open
-/// refuses the quit ("Termination" in the contract).
+/// action): `QuitRequested`, the batched
+/// form of the contract's termination sequence. The core asks every open
+/// window to close, in ascending id order, and the batch ends with `Quit`
+/// unless one refuses, whether or not the app keeps running without
+/// windows ("Quit requests" in the contract).
 pub(crate) fn terminate(shared: &Rc<Shared>) {
-    let mut open: Vec<WindowId> = shared.state.borrow().windows.keys().copied().collect();
-    open.sort();
-    for window in open {
-        if shared.quit.get() {
-            return;
-        }
-        if shared.state.borrow().windows.contains_key(&window) {
-            dispatch(shared, Event::WindowCloseRequested { window });
-        }
+    if shared.quit.get() {
+        return;
     }
-    // No window refused (none is left open) but the app did not quit: its
-    // policy keeps it running without windows. A platform quit request
-    // still ends the app, whether or not windows are open.
-    if !shared.quit.get() && shared.state.borrow().windows.is_empty() {
-        quit(shared);
-    }
+    dispatch(shared, Event::QuitRequested);
 }
 
 /// Whether widget `id` is hidden, itself or through a native ancestor

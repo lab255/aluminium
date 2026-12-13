@@ -175,6 +175,38 @@ fn is_editing_key(key: Key, modifiers: Modifiers) -> bool {
     }
 }
 
+/// Whether a focused web or log view takes this key. A page takes typing,
+/// editing keys, Space and Return (a form field's newline or submit, a
+/// focused link's activation: WebKit does not say whether the page used
+/// it, so the page owns it); Escape, Tab and other shortcuts go on to
+/// dispatch. A log takes only what reading and copying need, so Return
+/// still reaches the default button.
+fn content_view_owns(kind: WidgetKind, key: Key, modifiers: Modifiers) -> bool {
+    let shift_only = (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT;
+    match kind {
+        WidgetKind::WebView => {
+            is_editing_key(key, modifiers) || (matches!(key, Key::Enter | Key::Space) && shift_only)
+        }
+        WidgetKind::LogView => match key {
+            Key::ArrowLeft
+            | Key::ArrowRight
+            | Key::ArrowUp
+            | Key::ArrowDown
+            | Key::Home
+            | Key::End
+            | Key::PageUp
+            | Key::PageDown => true,
+            Key::Character(c) => {
+                (modifiers == Modifiers::PRIMARY
+                    || modifiers == (Modifiers::PRIMARY | Modifiers::SHIFT))
+                    && matches!(c, 'a' | 'c')
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 /// Run dispatch for one key in `window`. `true` when the key is consumed.
 pub(super) fn on_key(
     shared: &Rc<Shared>,
@@ -197,6 +229,14 @@ pub(super) fn on_key(
     // (the key goes on to the modal's roles), and key equivalents and
     // button roles stay inside it.
     let modal = topmost_modal(shared, window);
+    // WS-6E: a focused web or log view (never reported focused) has first
+    // claim on the keys it owns, as a focused control does.
+    if let Some((id, kind)) = focus::focused_content_view(shared, window) {
+        let reachable = modal.as_ref().is_none_or(|m| inside(shared, id, m));
+        if reachable && content_view_owns(kind, key, modifiers) {
+            return false;
+        }
+    }
     let all_focused = focused_in(shared, window);
     let focused =
         all_focused.filter(|(id, _)| modal.as_ref().is_none_or(|m| inside(shared, *id, m)));
@@ -205,7 +245,7 @@ pub(super) fn on_key(
     let return_to_focused =
         key == Key::Enter && plain && shared.core.return_key() == ReturnKey::FocusedControl;
     if let Some((id, kind)) = focused {
-        let (focusable, clickable, entry_widget) = {
+        let (focusable, clickable, disabled, entry_widget) = {
             let state = shared.state.borrow();
             let Some(entry) = state.widgets.get(&id) else {
                 return false;
@@ -225,7 +265,12 @@ pub(super) fn on_key(
                 }
                 _ => None,
             };
-            (entry.state.focusable, entry.state.clickable, entry_widget)
+            (
+                entry.state.focusable,
+                entry.state.clickable,
+                entry.state.disabled,
+                entry_widget,
+            )
         };
         let text_entry = matches!(
             kind,
@@ -287,7 +332,8 @@ pub(super) fn on_key(
                 // Space presses it everywhere; Return where the platform
                 // gives Return to the focused control.
                 let presses = key == Key::Space && plain || return_to_focused;
-                if clickable && presses && still_focused(shared, id) {
+                // A disabled surface that kept GTK's focus is not pressed.
+                if clickable && !disabled && presses && still_focused(shared, id) {
                     dispatch(shared, Event::Clicked { id });
                     return true;
                 }
@@ -526,6 +572,7 @@ fn role_target(
                 matches!(entry.native, Native::Surface { .. })
                     && entry.state.clickable
                     && entry.state.button_role == role
+                    && !entry.state.disabled
                     && entry.native.root().is_sensitive()
             })
         })
