@@ -35,8 +35,10 @@ scene tokens
 scene type
   click "Type"
 
-# A deliberately weak accent: the status bar reports the issues and the
-# Contrast tab marks the failing cells.
+# A deliberately weak accent: the system accent, which the kit checks as
+# the platform reports it, with white text on it (a seeded accent never
+# fails: the kit builder moves it until every pair passes). The status
+# bar reports the issues and the Contrast tab marks the failing cells.
 scene contrast-warning
-  type id kit.accent "#FFD8E4"
+  type id kit.accent "system"
   click "Contrast"

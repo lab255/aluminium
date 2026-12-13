@@ -31,7 +31,7 @@ use aluminium::components::shell::{
     AlertAction, Command, CommandGroup, Commands, Dialog, NavigationSplit, StatusBar, Tab, Tabs,
     Toast, Toolbar, ToolbarItem,
 };
-use aluminium::controls::Segmented;
+use aluminium::controls::{SearchField, Segmented};
 use aluminium::prelude::*;
 use aluminium::theme::kit::{reference_system_color, CONTRAST_PAIRS};
 use aluminium::theme::{
@@ -1016,7 +1016,7 @@ fn side_by_side(with_kit: impl Fn(View) -> View) -> View {
             .into_view()
     };
     let native = Sample::new("native");
-    let themed = Sample::new("kit");
+    let themed = Sample::new("themed");
     // The two columns share the width (they grow along the row) and keep
     // their natural height: no cross-axis stretch, which taffy pays for
     // twice per level.
@@ -1055,15 +1055,15 @@ fn side_by_side(with_kit: impl Fn(View) -> View) -> View {
 /// The kit column's sample on its own (the polish tests mount it under
 /// each built-in kit).
 pub fn sample_column() -> View {
-    let sample = Sample::new("kit");
+    let sample = Sample::new("themed");
     VStack::new()
         .spacing(Space::Group)
         .children((0..SAMPLE_PARTS).map(|p| sample.part(p)))
         .into()
 }
 
-/// The sample both columns show: a small form, buttons, choices, progress,
-/// a banner and a list. Its state is its own, per column.
+/// The sample both columns show: a small form, a search field and buttons,
+/// choices, progress, a banner and a list. Its state is its own, per column.
 #[derive(Clone, Copy)]
 struct Sample {
     /// Prefixes its test ids.
@@ -1077,6 +1077,7 @@ struct Sample {
     segment: Signal<usize>,
     banner: Signal<bool>,
     row: Signal<Option<u32>>,
+    query: Signal<String>,
 }
 
 impl Sample {
@@ -1092,6 +1093,7 @@ impl Sample {
             segment: signal(0),
             banner: signal(true),
             row: signal(Some(2)),
+            query: signal(String::new()),
         }
     }
 
@@ -1107,6 +1109,7 @@ impl Sample {
             segment,
             banner,
             row,
+            query,
         } = self;
         match part {
             0 => Form::new()
@@ -1118,11 +1121,21 @@ impl Sample {
                         .bind(size)
                         .test_id(format!("{side}.size"))
                 }))
-                .field(Field::toggle("Sync", sync))
+                .field(Field::new("Sync", move || {
+                    Switch::new().bind(sync).test_id(format!("{side}.sync"))
+                }))
                 .into(),
             1 => HStack::new()
                 .spacing(Space::Button)
-                .child(Spacer::new())
+                .align(Align::Center)
+                .child(
+                    SearchField::new()
+                        .bind(query)
+                        .placeholder("Search")
+                        .a11y_label("Search")
+                        .test_id(format!("{side}.search"))
+                        .grow(),
+                )
                 .child(Button::new("Cancel").test_id(format!("{side}.cancel")))
                 .child(
                     Button::new("Save")
@@ -1133,15 +1146,32 @@ impl Sample {
             2 => HStack::new()
                 .spacing(Space::Control)
                 .align(Align::Center)
-                .child(Checkbox::new("Check").bind(check))
-                .child(RadioGroup::new(["Radio", "Other"]).bind(radio))
-                .child(Slider::new(0.0, 1.0).bind(level).grow())
+                .child(
+                    Checkbox::new("Check")
+                        .bind(check)
+                        .test_id(format!("{side}.check")),
+                )
+                .child(
+                    RadioGroup::new(["Radio", "Other"])
+                        .bind(radio)
+                        .test_id(format!("{side}.radio")),
+                )
+                .child(
+                    Slider::new(0.0, 1.0)
+                        .bind(level)
+                        .test_id(format!("{side}.level"))
+                        .grow(),
+                )
                 .into(),
             3 => HStack::new()
                 .spacing(Space::Control)
                 .align(Align::Center)
                 .child(ProgressBar::new().value(move || level.get()).grow())
-                .child(Segmented::new(["A", "B", "C"]).bind(segment))
+                .child(
+                    Segmented::new(["A", "B", "C"])
+                        .bind(segment)
+                        .test_id(format!("{side}.segment")),
+                )
                 .into(),
             4 => Column::new()
                 .hidden(move || !banner.get())
@@ -1151,14 +1181,20 @@ impl Sample {
                         .on_dismiss(move || banner.set(false)),
                 )
                 .into(),
-            _ => List::new(
-                || vec![(1u32, "List row"), (2, "Selected row")],
-                |(key, _)| *key,
-                |(_, title)| ListRow::new(*title),
-            )
-            .selection(row)
-            .label("Sample list")
-            .into(),
+            // Kept at its rows' height: a tall kit (Sorbet) would otherwise
+            // squeeze the list, the column's only shrinkable part, to nothing.
+            _ => Column::new()
+                .flex_shrink(0.0)
+                .child(
+                    List::new(
+                        || vec![(1u32, "List row"), (2, "Selected row")],
+                        |(key, _)| *key,
+                        |(_, title)| ListRow::new(*title),
+                    )
+                    .selection(row)
+                    .label("Sample list"),
+                )
+                .into(),
         }
     }
 }
@@ -1256,18 +1292,14 @@ impl<T: Into<View>> IntoViewExt for T {
 /// A colour token: a chip in the colour, its name and its value.
 fn swatch(token: ColorToken) -> View {
     let theme = use_theme();
-    // The chip's radius and border are read once: `Surface` takes plain
-    // points until its radius and border take tokens.
-    // TODO(WS-9D): `RadiusSmall` and `StrokeHairline` as tokens.
-    let (radius, border) = theme.with(|t| (t.metrics.radius.small, t.metrics.border_width));
     Group::untitled()
         .spacing(Space::Related)
         .child(
             Surface::new()
                 .background(token)
                 .border_color(ColorToken::Separator)
-                .border_width(border)
-                .corner_radius(radius)
+                .border_width(MetricToken::StrokeHairline)
+                .corner_radius(MetricToken::RadiusSmall)
                 // The chip's height: tall enough to read as a patch of
                 // colour; no token describes a sample's size.
                 .height(28.0)
