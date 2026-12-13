@@ -128,6 +128,10 @@ impl Win32TestDriver {
         *session.shared.context_responses.borrow_mut() = Some(Default::default());
         // And an alert nobody armed an answer for is dismissed.
         *session.shared.alert_responses.borrow_mut() = Some(Default::default());
+        // Pages report what they receive (`page_messages`). Web views get
+        // their page API once WebView2's controller is ready, through the
+        // message loop, which has not run yet.
+        session.shared.appliance.web.borrow_mut().log_received = true;
         let driver = Win32TestDriver {
             session,
             composition_base: HashMap::new(),

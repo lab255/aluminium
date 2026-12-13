@@ -463,6 +463,11 @@ fn messages_travel_both_ways_in_order() {
         *p.seen.messages.borrow(),
         ["from page", "a:one", "a:two \"quoted\"", "a:three\nlines"]
     );
+    // What the page took, logged by the driver as its page API received it.
+    assert_eq!(
+        p.driver.page_messages(p.id).expect("a web view"),
+        ["one", "two \"quoted\"", "three\nlines"]
+    );
 }
 
 #[test]
