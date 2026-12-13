@@ -1,0 +1,42 @@
+# Visual scenes for examples/theme-rs, the kit playground (WAVE4B.md §3.5;
+# docs/TESTING.md, "Visual snapshots"). The initial window (theme.light,
+# theme.dark) is the Aluminium kit on the Preview tab. The window is the
+# platform default, so the preset picker is a native pop-up; the
+# parameter form's controls are `id kit.<key>`.
+
+# The five built-in kits.
+scene aluminium
+  select id kit.preset 0
+
+scene graphite
+  select id kit.preset 1
+
+scene sorbet
+  select id kit.preset 2
+
+scene paper
+  select id kit.preset 3
+
+scene fluent
+  select id kit.preset 4
+
+# A fixed custom kit: a rose accent, pill corners, compact density.
+scene custom
+  type id kit.accent "#D6336C"
+  focus id kit.radius.style
+  key End
+  focus id kit.density
+  key Home
+
+# The built theme's tokens and type ramp, under Aluminium.
+scene tokens
+  click "Tokens"
+
+scene type
+  click "Type"
+
+# A deliberately weak accent: the status bar reports the issues and the
+# Contrast tab marks the failing cells.
+scene contrast-warning
+  type id kit.accent "#FFD8E4"
+  click "Contrast"

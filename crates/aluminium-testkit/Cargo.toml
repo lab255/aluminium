@@ -9,7 +9,8 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-aluminium-core = { workspace = true }
+# `wire`: the theme-rs example compiled in here exports its kit as TOML.
+aluminium-core = { workspace = true, features = ["wire"] }
 # No fork/timeout machinery, which keeps the dependency tree (and CI build
 # time) small. `handle-panics` silences the panic message of every shrinking
 # step; the final report still carries it.
