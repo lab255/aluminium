@@ -202,6 +202,9 @@ pub(super) fn capabilities() -> Capabilities {
     // `Prop::Modal`: keys stay inside the topmost modal surface (see
     // `keyboard.rs`).
     capabilities.modal_surfaces = true;
+    // A themed control's state reaches VoiceOver from its surface's props
+    // (see `surface.rs`).
+    capabilities.surface_accessibility_state = true;
     capabilities
 }
 

@@ -945,6 +945,13 @@ pub struct Capabilities {
     /// clicks it as a button's does (keyboard dispatch step 3, in document
     /// order with the buttons). Themed buttons carry their shortcut so.
     pub surface_key_equivalents: bool,
+    /// Reports a clickable `Surface`'s accessibility state from the props a
+    /// themed control sets on it, as for its native twin: `Checked` and
+    /// `Indeterminate`, `Value` and `Range`, `Items` and `Selected`, and
+    /// `Enabled`. Without it, `Auto` keeps controls with such state
+    /// (checkbox, switch, radio group, slider, progress bar, select)
+    /// native.
+    pub surface_accessibility_state: bool,
     /// Reads `Mutation::Announce` messages out through assistive
     /// technology (AppKit `NSAccessibilityAnnouncementRequestedNotification`,
     /// UIA `RaiseNotificationEvent`, GTK `gtk_accessible_announce`).

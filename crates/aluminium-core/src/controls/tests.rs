@@ -297,6 +297,57 @@ pub(super) fn windows_like() -> Capabilities {
     }
 }
 
+/// What the Win32 backend declares (`aluminium-windows`'s
+/// `capabilities()`, with its comctl32 and layered-window checks passing):
+/// no `surface_button_roles`, `surface_key_equivalents` or
+/// `surface_accessibility_state`.
+pub(super) fn win32() -> Capabilities {
+    let mut c = Capabilities::default();
+    c.sibling_order = true;
+    c.hidden = true;
+    c.accessibility = true;
+    c.focus = true;
+    c.key_events = true;
+    c.key_equivalents = true;
+    c.button_roles = true;
+    c.tooltips = true;
+    c.text_truncation = true;
+    c.ime_composition = true;
+    c.window_scale = true;
+    c.surface_pointer = true;
+    c.window_appearance_reports = true;
+    c.window_appearance_override = true;
+    c.system_colors = true;
+    c.file_dialogs = true;
+    c.timers = true;
+    c.menu_bar = true;
+    c.context_menus = true;
+    c.alerts = true;
+    c.sheets = true;
+    c.pointer_events = true;
+    c.cursors = true;
+    c.environment = true;
+    c.file_dialog_multiple = true;
+    c.file_dialog_directories = true;
+    c.surface_corner_radii = true;
+    c.surface_shadow = true;
+    c.shapes = true;
+    c.transactions = true;
+    c.surface_opacity = true;
+    c
+}
+
+/// What the AppKit backend declares, as far as tiers go: native controls
+/// that meet the bar, and no `surface_button_roles` or
+/// `surface_key_equivalents` yet.
+pub(super) fn appkit_like() -> Capabilities {
+    Capabilities {
+        surface_button_roles: false,
+        surface_key_equivalents: false,
+        ..mac_like()
+    }
+}
+
 pub(super) fn minimal() -> Capabilities {
     Capabilities::default()
 }

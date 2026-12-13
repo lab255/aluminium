@@ -1446,6 +1446,130 @@ fn auto_keeps_return_escape_and_shortcuts_working_on_every_backend() {
     }
 }
 
+/// Review round 2, finding 3 (#47): keyboard beats appearance. On a
+/// backend whose themed surfaces cannot take Return, Escape or a shortcut
+/// (AppKit today), a default, cancel or shortcut button stays native even
+/// under a theme that names the themed tier (`Theme::aluminium`) or its
+/// own explicit `Themed`; a plain button is themed. Return and Escape from
+/// a text field click OK and Cancel once each, the shortcut Save.
+#[test]
+fn an_explicit_themed_theme_keeps_keyboard_buttons_native_where_surfaces_lack_keys() {
+    use crate::protocol::{Shortcut, WidgetKind};
+    use crate::theme::ControlStyle;
+    let save_key = Shortcut::primary('s');
+    let (ok, on_ok) = counter();
+    let (cancel, on_cancel) = counter();
+    let (saved, on_save) = counter();
+    let mut ui = HeadlessUi::with_capabilities(
+        App::new().window(Window::new("t", move || {
+            crate::theme::ThemeScope::new(
+                signal(Theme::aluminium()),
+                Column::new()
+                    .child(TextInput::new().a11y_label("Name").test_id("name"))
+                    .child(Button::new("Plain").test_id("plain"))
+                    .child(
+                        Button::new("Save")
+                            .shortcut(save_key)
+                            .on_click(on_save.clone())
+                            .test_id("save"),
+                    )
+                    .child(
+                        Button::new("Cancel")
+                            .role(ButtonRole::Cancel)
+                            .on_click(on_cancel.clone())
+                            .test_id("cancel"),
+                    )
+                    .child(
+                        Button::new("OK")
+                            .role(ButtonRole::Default)
+                            .control_style(ControlStyle::Themed)
+                            .on_click(on_ok.clone())
+                            .test_id("ok"),
+                    ),
+            )
+            .into()
+        })),
+        super::tests::appkit_like(),
+    );
+    assert_eq!(tier_of(&ui, "plain"), WidgetKind::Surface, "themed");
+    for t in ["save", "cancel", "ok"] {
+        assert_eq!(tier_of(&ui, t), WidgetKind::Button, "{t} stays native");
+    }
+    let name = ui.find_by_test_id("name").unwrap();
+    ui.focus(name);
+    let window = ui.window_of(name);
+    ui.press_key(window, Key::Enter, Modifiers::NONE);
+    ui.press_key(window, Key::Escape, Modifiers::NONE);
+    ui.press_key(window, save_key.key, save_key.modifiers);
+    assert_eq!((ok.get(), cancel.get(), saved.get()), (1, 1, 1));
+}
+
+/// Review round 2, finding 4 (#47): accessibility beats appearance. On
+/// Win32, whose themed surfaces cannot report a control's state to
+/// assistive technology, `Auto` keeps the checkbox, switch, radio group,
+/// slider, progress bar and select native (a button and a text field are
+/// themed); a theme that names the themed tier still themes them all.
+/// `resolve_tier` says the same.
+#[test]
+fn auto_keeps_stateful_controls_native_where_surfaces_cannot_report_state() {
+    use super::{resolve_tier, ControlKind, Tier};
+    use crate::protocol::WidgetKind;
+    use crate::theme::{ControlStyle, ThemeScope};
+    use crate::view::{Checkbox, ProgressBar, RadioGroup, Select, Slider, Switch};
+    let caps = super::tests::win32();
+    let stateful = [
+        ("checkbox", WidgetKind::Checkbox, ControlKind::Checkbox),
+        ("switch", WidgetKind::Switch, ControlKind::Switch),
+        ("radio", WidgetKind::RadioGroup, ControlKind::RadioGroup),
+        ("slider", WidgetKind::Slider, ControlKind::Slider),
+        (
+            "progress",
+            WidgetKind::ProgressBar,
+            ControlKind::ProgressBar,
+        ),
+        ("select", WidgetKind::Select, ControlKind::Select),
+    ];
+    let controls = || {
+        Column::new()
+            .child(Button::new("Plain").test_id("plain"))
+            .child(TextInput::new().a11y_label("Name").test_id("name"))
+            .child(Checkbox::new("Cb").test_id("checkbox"))
+            .child(Switch::new().a11y_label("Sw").test_id("switch"))
+            .child(RadioGroup::new(["X", "Y"]).a11y_label("R").test_id("radio"))
+            .child(Slider::new(0.0, 1.0).a11y_label("Sl").test_id("slider"))
+            .child(ProgressBar::new().a11y_label("P").test_id("progress"))
+            .child(
+                Select::new(["One", "Two"])
+                    .a11y_label("S")
+                    .test_id("select"),
+            )
+    };
+    let auto = super::tests::ui_with(caps.clone(), move || {
+        ThemeScope::control_style(ControlStyle::Auto, controls()).into()
+    });
+    assert_eq!(tier_of(&auto, "plain"), WidgetKind::Surface);
+    assert!(in_chrome(&auto, "name"), "the text field is themed");
+    for (t, native, kind) in stateful {
+        assert_eq!(tier_of(&auto, t), native, "{t} stays native under Auto");
+        assert_eq!(
+            resolve_tier(kind, None, ControlStyle::Auto, &caps),
+            Tier::Native,
+            "{t}"
+        );
+    }
+    let themed = super::tests::ui_with(caps.clone(), move || {
+        ThemeScope::new(signal(Theme::aluminium()), controls()).into()
+    });
+    for (t, _, kind) in stateful {
+        assert_eq!(tier_of(&themed, t), WidgetKind::Surface, "{t} is themed");
+        assert_eq!(
+            resolve_tier(kind, None, ControlStyle::Themed, &caps),
+            Tier::Themed,
+            "{t}"
+        );
+    }
+}
+
 /// A themed button keeps its shortcut (`Theme::aluminium` names the
 /// themed tier): it fires from anywhere in the window, as a native one.
 #[test]

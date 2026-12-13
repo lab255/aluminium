@@ -448,6 +448,7 @@ pub fn headless_capabilities() -> Capabilities {
         quit_requests: true,
         surface_button_roles: true,
         surface_key_equivalents: true,
+        surface_accessibility_state: true,
         announcements: true,
         modal_surfaces: true,
         ..Capabilities::default()

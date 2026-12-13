@@ -1812,16 +1812,19 @@ nothing; the headless reference records each message in
 | `reopen` | `Event::Reopen`. |
 | `quit_requests` | `Event::QuitRequested`. |
 | `clipboard_write`, `open_url` | `SetClipboardText`, `OpenUrl`. |
-| `surface_button_roles` | `ButtonRole` on a clickable Surface (keyboard dispatch step 4). Without it, `Auto` keeps a default or cancel button native. |
-| `surface_key_equivalents` | `KeyEquivalent` on a clickable Surface (keyboard dispatch step 3). |
+| `surface_button_roles` | `ButtonRole` on a clickable Surface (keyboard dispatch step 4). Without it, a default or cancel button stays native, even under an explicit `Themed`. |
+| `surface_key_equivalents` | `KeyEquivalent` on a clickable Surface (keyboard dispatch step 3). Without it, a button with a shortcut stays native. |
+| `surface_accessibility_state` | A Surface with a control's role reports that control's state from `Checked`/`Indeterminate`, `Value`/`Range`, `Items`/`Selected` and `Enabled`, as its native twin. Without it, `Auto` keeps the checkbox, switch, radio group, slider, progress bar and select native. |
 | `announcements` | Reads `Mutation::Announce` out ([Announcements](#announcements)). |
 | `modal_surfaces` | `Prop::Modal`: key equivalents and button roles stay inside the topmost modal surface (keyboard dispatch). |
 
 The headless reference claims all of these except `surface_roles` and
 `icons`. It validates both, but does not claim them, because it draws
-nothing. The wire format is `PROTOCOL_VERSION` 3: version 2 added
-`style` and `subtitle` to `CreateWindow` and `WindowOptions`, and
+nothing. The wire format is `PROTOCOL_VERSION` 4: version 2 added
+`style` and `subtitle` to `CreateWindow` and `WindowOptions`,
 version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
 colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
-`Mutation::Announce`. A message with any other version is refused with
+`Mutation::Announce`, and version 4 (WS-2 Phase C) added the
+`surface_key_equivalents` and `surface_accessibility_state`
+capabilities. A message with any other version is refused with
 a version error.

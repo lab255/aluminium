@@ -75,8 +75,10 @@ pub(crate) use store::{TextOutcome, Tree};
 /// `Status`; `Mutation::Announce`, `Prop::Modal` and the capabilities
 /// `announcements` and `modal_surfaces` are new.
 ///
-/// Version 4 (WS-2 Phase C): the capability `surface_key_equivalents` is
-/// new (`KeyEquivalent` on a clickable `Surface`, for themed buttons).
+/// Version 4 (WS-2 Phase C): the capabilities `surface_key_equivalents`
+/// (`KeyEquivalent` on a clickable `Surface`, for themed buttons) and
+/// `surface_accessibility_state` (a themed control's state reported from
+/// its surface) are new.
 pub const PROTOCOL_VERSION: u32 = 4;
 
 /// A node, named by the client. Ids are allocated by the client and never
