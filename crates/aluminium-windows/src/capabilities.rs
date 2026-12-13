@@ -5,8 +5,10 @@ use aluminium_core::Capabilities;
 
 /// What the Win32 backend supports beyond the base protocol. `alerts` and
 /// `surface_opacity` depend on the executable: task dialogs need comctl32
-/// 6.0 and layered child windows a Windows 8 manifest.
-pub(crate) fn declared(alerts: bool, surface_opacity: bool) -> Capabilities {
+/// 6.0 and layered child windows a Windows 8 manifest. `web_view` depends
+/// on the system: the Evergreen WebView2 runtime must be installed (it is
+/// part of Windows 11; nothing is bundled).
+pub(crate) fn declared(alerts: bool, surface_opacity: bool, web_view: bool) -> Capabilities {
     let mut c = Capabilities::default();
     c.sibling_order = true;
     c.hidden = true;
@@ -58,14 +60,22 @@ pub(crate) fn declared(alerts: bool, surface_opacity: bool) -> Capabilities {
     c.surface_button_roles = true;
     c.modal_surfaces = true;
     // Off, so the core composes them: Win32 has no native toolbar or
-    // navigation pane worth using (DESIGN_REVIEW WS-5 Phase D), and the
-    // Appliance kinds (web view, log view, status items, clipboard, URLs)
-    // come in wave 4b (WS-5E).
+    // navigation pane worth using (DESIGN_REVIEW WS-5 Phase D).
     c.toolbars = false;
-    c.web_view = false;
-    c.log_view = false;
-    c.status_items = false;
-    c.clipboard_write = false;
-    c.open_url = false;
+    // The Appliance kinds (WS-5 Phase E): WebView2 when the runtime is
+    // there (`web_view.rs`), a read-only EDIT log (`log_view.rs`), tray
+    // icons (`tray.rs`), the clipboard, `ShellExecuteW` and an owned
+    // window for the accessory policy (`services.rs`), and the platform's quit
+    // requests as `QuitRequested` (`lifecycle.rs`).
+    c.web_view = web_view;
+    c.log_view = true;
+    c.status_items = true;
+    c.clipboard_write = true;
+    c.open_url = true;
+    c.activation_policy = true;
+    c.quit_requests = true;
+    // Off: Windows has no Dock icon to click, and a second launch is a
+    // second process the backend does not hand over to the first.
+    c.reopen = false;
     c
 }
