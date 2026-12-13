@@ -222,6 +222,9 @@ pub(super) struct SurfaceViewIvars {
     /// Whether the layer's border colour is the role's, to take away with
     /// the role.
     role_border_color: Cell<bool>,
+    /// `Modal`: while this is the window's topmost visible modal surface,
+    /// keys stay inside it (`keyboard.rs`).
+    modal: Cell<bool>,
     tracking: RefCell<Option<Retained<NSTrackingArea>>>,
     /// The `Material` prop; `None` draws `background` on this view's layer.
     material: Cell<Option<aluminium_core::Material>>,
@@ -543,6 +546,7 @@ impl SurfaceView {
             explicit_border_width: Cell::new(false),
             role_border_width: Cell::new(false),
             role_border_color: Cell::new(false),
+            modal: Cell::new(false),
             tracking: RefCell::new(None),
             material: Cell::new(None),
             pending_material: Cell::new(None),
@@ -1065,6 +1069,15 @@ impl SurfaceView {
 
     pub(super) fn is_clickable(&self) -> bool {
         self.ivars().clickable.get()
+    }
+
+    /// `Modal`.
+    pub(super) fn set_modal(&self, modal: bool) {
+        self.ivars().modal.set(modal);
+    }
+
+    pub(super) fn is_modal(&self) -> bool {
+        self.ivars().modal.get()
     }
 
     /// The label set on the surface (`AccessibilityLabel`), without the

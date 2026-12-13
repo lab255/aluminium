@@ -199,6 +199,9 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.font_weights = true;
     capabilities.line_height = true;
     capabilities.surface_roles = true;
+    // `Prop::Modal`: keys stay inside the topmost modal surface (see
+    // `keyboard.rs`).
+    capabilities.modal_surfaces = true;
     capabilities
 }
 

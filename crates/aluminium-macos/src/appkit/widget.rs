@@ -702,6 +702,11 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         // Sibling order already draws a backdrop below the later siblings
         // over it (AppKit's z-order is sibling order).
         Prop::Backdrop(_) => {}
+        // Keyboard dispatch reads it (`keyboard.rs`).
+        Prop::Modal(modal) => match &entry.widget {
+            NativeWidget::Surface(surface) => surface.set_modal(modal),
+            _ => violation(format_args!("Modal on a {:?}", entry.kind)),
+        },
         Prop::SplitPanes(panes) => match &entry.widget {
             NativeWidget::SplitView(split) => split.set_panes(panes),
             _ => violation(format_args!("SplitPanes on a {:?}", entry.kind)),
