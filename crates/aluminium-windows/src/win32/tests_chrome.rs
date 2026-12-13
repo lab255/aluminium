@@ -410,6 +410,8 @@ fn the_caption_buttons_hover_and_act_on_release() {
     // SAFETY: a synchronous paint of a live window of this thread.
     unsafe {
         let _ = windows::Win32::Graphics::Gdi::UpdateWindow(caption);
+        // The capture reads the composed frame: wait for one.
+        let _ = windows::Win32::Graphics::Dwm::DwmFlush();
     }
     let capture = driver.capture(W).expect("PrintWindow capture");
     let origin = client_point(hwnd, 0, 0);
