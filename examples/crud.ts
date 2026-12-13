@@ -8,6 +8,10 @@
 // Run natively:            cargo run -p alu -- run examples/crud.ts
 // Validate without a GUI:  cargo run -p alu -- run examples/crud.ts --headless
 
+// Layout values are the default macOS theme's, as the Rust twin gets them
+// from tokens (window margin 20, group spacing 20, control spacing 8, button
+// spacing 12) until the design kit reaches TypeScript (WS-8 Phase D).
+
 import {
   signal,
   computed,
@@ -115,7 +119,7 @@ run({ title: 'Contacts', width: 560, height: 420, minWidth: 340, minHeight: 380 
               contacts.get().length === 0
                 ? 'No contacts yet — use the form to add one.'
                 : 'No contacts match the filter.',
-            ).color('#828282'),
+            ).color({ system: 'secondaryLabel' }),
         ),
         List(
           () => visible.get(),
@@ -127,11 +131,9 @@ run({ title: 'Contacts', width: 560, height: 420, minWidth: 340, minHeight: 380 
   // The name form: labeled inputs two-way bound to the draft signals.
   const form = () =>
     Column(
-      Text('Name').bold(),
-      TextInput().placeholder('Name').bind(draftName),
-      Text('Surname').bold(),
-      TextInput().placeholder('Surname').bind(draftSurname),
-    ).gap(6);
+      Column(Text('Name'), TextInput().placeholder('Name').bind(draftName)).gap(6),
+      Column(Text('Surname'), TextInput().placeholder('Surname').bind(draftSurname)).gap(6),
+    ).gap(8);
 
   return Column(
     // Filter row: the prefix applies live through the two-way binding.
@@ -142,8 +144,10 @@ run({ title: 'Contacts', width: 560, height: 420, minWidth: 340, minHeight: 380 
     // Responsive body: only the arrangement lives inside the Dyn.
     Dyn(() =>
       bp.get() === 'compact'
-        ? Column(contactList(), form()).gap(12)
-        : Row(contactList().grow(), form().width(220)).gap(16),
+        ? Column(contactList(), form()).gap(20)
+        : Row(contactList().grow(), form().width(220))
+            .gap(20)
+            .align('stretch'),
     ).grow(),
 
     // Action row: each button enables itself only when it would do something.
@@ -155,8 +159,8 @@ run({ title: 'Contacts', width: 560, height: 420, minWidth: 340, minHeight: 380 
       Button('Delete')
         .onClick(remove)
         .enabled(() => selected.get() !== null),
-    ).gap(8),
+    ).gap(12),
   )
-    .padding(16)
-    .gap(12);
+    .padding(20)
+    .gap(8);
 });

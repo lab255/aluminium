@@ -1,0 +1,98 @@
+// The main thread's native adapter for the shared runner
+// (packages/aluminium-ts/host/runner.js documents the interface), over the
+// C ABI.
+//
+// The C ABI delivers event batches to a callback on the UI thread, here
+// the main thread, which is inside alu_app_run while the app runs: Bun
+// calls the JSCallback re-entrantly, and it forwards each batch to the
+// worker as a message without waiting for it. The batch's bytes are valid
+// only during the call, so they are decoded into a string first.
+//
+// The runner's `app` is an object of this adapter's own, one per launch:
+// it carries the AluApp pointer, the callback and the delivery count. They
+// cannot be keyed by the pointer, because alu_app_run and
+// alu_app_drive_headless free the AluApp at once and the allocator hands
+// the same address to the next app while the first still runs.
+
+import { JSCallback } from 'bun:ffi';
+import { capi as realCapi, readUtf8 } from './ffi.js';
+
+const BACKEND_PLATFORM = 0;
+const BACKEND_HEADLESS = 1;
+
+/**
+ * The adapter over `capi` (ffi.js's bindings; a test passes a stand-in,
+ * for instance one that hands every app the same address).
+ */
+export function createMainNative(capi) {
+  return {
+    workerAdapter: new URL('./worker-native.js', import.meta.url).href,
+    createApp() {
+      const { app, handle } = capi.newApp();
+      return { app: { pointer: app, callback: null, delivered: 0 }, handle };
+    },
+    applyOps: (app, json) => capi.apply(app.pointer, json),
+    forward(app, send) {
+      const callback = new JSCallback(
+        (_userData, pointer, len) => {
+          try {
+            app.delivered += 1;
+            send(readUtf8(pointer, len));
+          } catch (e) {
+            // Never unwind into the library.
+            process.stderr.write(`aluminium: cannot forward an event batch: ${e}\n`);
+          }
+        },
+        { args: ['ptr', 'ptr', 'usize'], returns: 'void' },
+      );
+      app.callback = callback;
+      capi.setEventCallback(app.pointer, callback.ptr);
+    },
+    run(app, headless) {
+      try {
+        capi.run(app.pointer, headless ? BACKEND_HEADLESS : BACKEND_PLATFORM);
+      } finally {
+        release(app);
+      }
+    },
+    drive(app) {
+      let driver;
+      try {
+        driver = capi.driveHeadless(app.pointer);
+      } catch (e) {
+        // The C ABI consumed the app even so.
+        release(app);
+        throw e;
+      }
+      return {
+        command: (json) => capi.driverCommand(driver, json),
+        free() {
+          try {
+            capi.driverFree(driver);
+          } finally {
+            release(app);
+          }
+        },
+      };
+    },
+    delivered: (app) => app.delivered,
+    free(app) {
+      try {
+        capi.free(app.pointer);
+      } finally {
+        release(app);
+      }
+    },
+    closeHandle: (handle) => capi.handleFree(handle),
+  };
+}
+
+export default createMainNative(realCapi);
+
+/** The app is over: its callback is no longer called. */
+function release(app) {
+  app.pointer = 0;
+  const callback = app.callback;
+  app.callback = null;
+  if (callback) callback.close();
+}

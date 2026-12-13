@@ -1,0 +1,17 @@
+{
+  "name": "@aluminium/bun-win32-arm64-msvc",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The C ABI library for bun:ffi of @aluminium/bun for win32-arm64-msvc (aarch64-pc-windows-msvc)",
+  "license": "MIT",
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "main": "aluminium_capi.dll",
+  "files": [
+    "aluminium_capi.dll"
+  ]
+}

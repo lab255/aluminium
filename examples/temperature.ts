@@ -9,6 +9,11 @@
 // Run natively:            cargo run -p alu -- run examples/temperature.ts
 // Validate without a GUI:  cargo run -p alu -- run examples/temperature.ts --headless
 
+// Layout values are the default macOS theme's, as the Rust twin gets them
+// from tokens (window margin 20, control spacing 8, button spacing 12; text
+// roles as point sizes) until the design kit reaches TypeScript (WS-8
+// Phase D).
+
 import { signal, batch, Column, Row, Text, Button, TextInput, Show, run } from 'aluminium';
 
 type Field = 'Celsius' | 'Fahrenheit';
@@ -68,8 +73,6 @@ run({ title: 'Temperature', width: 440, height: 180, minWidth: 320, minHeight: 1
     });
 
   return Column(
-    Text('Temperature converter').fontSize(22).bold(),
-
     // The converter row, straight from the 7GUIs spec.
     Row(
       TextInput()
@@ -93,7 +96,7 @@ run({ title: 'Temperature', width: 440, height: 180, minWidth: 320, minHeight: 1
       Button('100 °C').onClick(() => preset(100)),
       Button('98.6 °F').onClick(() => preset(37)),
       Button('-40°').onClick(() => preset(-40)),
-    ).gap(8),
+    ).gap(12),
 
     // The hint mounts only while a field is unparseable and names it.
     Show(
@@ -105,10 +108,11 @@ run({ title: 'Temperature', width: 440, height: 180, minWidth: 320, minHeight: 1
           const other = f === 'Celsius' ? 'Fahrenheit' : 'Celsius';
           return `${f} doesn't parse as a number — ${other} keeps its last value.`;
         })
+          // The warning colour (no system colour names it in TypeScript yet).
           .color('#b26c00')
           .wrap(),
     ),
   )
-    .padding(16)
-    .gap(12);
+    .padding(20)
+    .gap(8);
 });
