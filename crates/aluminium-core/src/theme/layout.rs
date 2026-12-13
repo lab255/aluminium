@@ -36,6 +36,9 @@ pub enum Space {
     RowInsetHorizontal,
     /// Inside a grouped row, vertically.
     RowInsetVertical,
+    /// Content to the window's top and bottom edges (a page's block
+    /// margin). [`Space::WindowMargin`] is the leading and trailing value.
+    WindowMarginBlock,
     // Scale steps (`ThemeMetrics::spacing`), for bespoke layouts.
     Xxs,
     Xs,
@@ -48,7 +51,7 @@ pub enum Space {
 
 impl Space {
     /// Every space, semantic names first.
-    pub const ALL: [Space; 15] = [
+    pub const ALL: [Space; 16] = [
         Space::WindowMargin,
         Space::Control,
         Space::Related,
@@ -57,6 +60,7 @@ impl Space {
         Space::Button,
         Space::RowInsetHorizontal,
         Space::RowInsetVertical,
+        Space::WindowMarginBlock,
         Space::Xxs,
         Space::Xs,
         Space::Sm,
@@ -129,6 +133,19 @@ pub struct LayoutMetrics {
     pub sidebar_width: WidthRange,
     /// The smallest extent of anything clickable.
     pub min_hit_target: f32,
+    /// [`Space::WindowMarginBlock`]: content to the window's top and bottom
+    /// edges. `window_margin` is the leading and trailing value.
+    pub window_margin_block: f32,
+    /// The minimum height of a row in a grouped form.
+    pub form_row_min_height: f32,
+    /// The height of a sidebar row.
+    pub sidebar_row_height: f32,
+    /// The gap between the rows of a grouped form. Zero
+    /// means rows join inside one group with separators; non-zero means
+    /// each row is its own card.
+    pub row_gap: f32,
+    /// The side of a row's leading icon (sidebar, list and form rows).
+    pub row_icon_size: f32,
 }
 
 impl LayoutMetrics {
@@ -150,6 +167,16 @@ impl LayoutMetrics {
             content_max_width: None,
             sidebar_width: WidthRange::new(180.0, 220.0, 320.0),
             min_hit_target: 20.0,
+            // HIG: 20pt window margins on every edge.
+            window_margin_block: 20.0,
+            // System Settings rows (WAVE4B §2.3, confirmed side by side).
+            form_row_min_height: 36.0,
+            // Source-list medium rows; WS-4D reports the user's size.
+            sidebar_row_height: 28.0,
+            // Rows join inside one group.
+            row_gap: 0.0,
+            // Source-list and table row icons at the medium size.
+            row_icon_size: 16.0,
         }
     }
 
@@ -171,6 +198,16 @@ impl LayoutMetrics {
             // A navigation pane: 48 compact, 320 open.
             sidebar_width: WidthRange::new(48.0, 320.0, 320.0),
             min_hit_target: 32.0,
+            // WinUI layout guidance: 24 on every edge.
+            window_margin_block: 24.0,
+            // `SettingsCard` MinHeight.
+            form_row_min_height: 68.0,
+            // `NavigationViewItem` height (40 pitch with its 4px margin).
+            sidebar_row_height: 36.0,
+            // Settings cards are separate cards 4px apart.
+            row_gap: 4.0,
+            // `NavigationViewItem` and `SettingsCard` header icons are 16px.
+            row_icon_size: 16.0,
         }
     }
 
@@ -192,6 +229,16 @@ impl LayoutMetrics {
             content_max_width: Some(600.0),
             sidebar_width: WidthRange::new(180.0, 240.0, 320.0),
             min_hit_target: 34.0,
+            // `AdwPreferencesPage`: 24 above and below (12 at the sides).
+            window_margin_block: 24.0,
+            // `AdwActionRow` minimum height.
+            form_row_min_height: 50.0,
+            // `.navigation-sidebar` rows.
+            sidebar_row_height: 36.0,
+            // Boxed list: rows join with separators.
+            row_gap: 0.0,
+            // Symbolic icons are 16px.
+            row_icon_size: 16.0,
         }
     }
 
@@ -226,6 +273,7 @@ impl LayoutMetrics {
             Space::Button => self.button,
             Space::RowInsetHorizontal => self.row_inset_horizontal,
             Space::RowInsetVertical => self.row_inset_vertical,
+            Space::WindowMarginBlock => self.window_margin_block,
             _ => return None,
         })
     }
@@ -242,6 +290,7 @@ impl LayoutMetrics {
             Space::Button => &mut self.button,
             Space::RowInsetHorizontal => &mut self.row_inset_horizontal,
             Space::RowInsetVertical => &mut self.row_inset_vertical,
+            Space::WindowMarginBlock => &mut self.window_margin_block,
             _ => return,
         };
         *slot = value;
