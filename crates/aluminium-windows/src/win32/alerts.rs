@@ -9,8 +9,12 @@
 //!   its message the content, under the owner window's title. `style` picks
 //!   the main icon (information, warning, error). Buttons are custom task
 //!   dialog buttons in Windows order: the `Cancel` button last, the others
-//!   as sent; the `Default` button is the default (Return). Windows has no
-//!   destructive button style, so `Destructive` looks like any other. The
+//!   as sent. The default (Return) is the `Default` button; without one,
+//!   the `Cancel` button; without either, the first button that is not
+//!   `Destructive`. A `Destructive` button is never the default
+//!   (coordinator ruling), though Windows would default to the first
+//!   button, often the destructive one. Windows has no destructive button
+//!   style, so `Destructive` looks like any other. The
 //!   reported index is always into the buttons as sent.
 //! * **Dismissal.** Escape and the close box are allowed: they choose the
 //!   `Cancel` button when there is one, else report `None`.
@@ -22,6 +26,7 @@
 //!   dropped; destroying the window destroys the dialog it owns, and then
 //!   nothing is reported, as the contract asks.
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -40,12 +45,14 @@ use windows::core::{HRESULT, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, S_OK, WPARAM};
 use windows::Win32::UI::Controls::{
     TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TASKDIALOG_FLAGS, TASKDIALOG_NOTIFICATIONS,
-    TDF_ALLOW_DIALOG_CANCELLATION, TDF_POSITION_RELATIVE_TO_WINDOW, TDM_CLICK_BUTTON, TDN_CREATED,
-    TDN_DESTROYED,
+    TDF_ALLOW_DIALOG_CANCELLATION, TDF_CALLBACK_TIMER, TDF_POSITION_RELATIVE_TO_WINDOW,
+    TDM_CLICK_BUTTON, TDN_CREATED, TDN_DESTROYED, TDN_TIMER,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, GetFocus, IsWindowEnabled, VK_ESCAPE, VK_RETURN,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    PostMessageW, RegisterWindowMessageW, IDCANCEL, WM_NULL,
+    DestroyWindow, PostMessageW, RegisterWindowMessageW, IDCANCEL, WM_KEYDOWN, WM_KEYUP, WM_NULL,
 };
 
 /// The first custom button id; button `i` as sent is `FIRST_BUTTON + i`.
@@ -180,12 +187,27 @@ pub(super) fn reported_button(buttons: &[AlertButton], pressed: i32) -> Option<u
         .filter(|i| *i < buttons.len())
 }
 
+/// A test driver's armed answer, as the callback carries it out.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Answer {
+    /// Click the button with this id.
+    Click(i32),
+    /// Press this key in the dialog, as the user would.
+    Key(u16),
+}
+
 /// What the task dialog's callback needs.
 struct CallbackData<'a> {
     shared: &'a Shared,
-    /// A test driver's armed answer: the button id to press.
-    answer: Option<i32>,
+    answer: Option<Answer>,
+    /// Timer notifications seen (a key answer is sent on the first).
+    ticks: Cell<u32>,
 }
+
+/// Timer ticks (about 200 ms each) after which a key that closed nothing
+/// gives up: the dialog is destroyed and reports no button, so a test
+/// fails rather than hangs.
+const KEY_GIVE_UP_TICKS: u32 = 25;
 
 unsafe extern "system" fn callback(
     hwnd: HWND,
@@ -203,7 +225,7 @@ unsafe extern "system" fn callback(
             if let Ok(mut alerts) = data.shared.alerts.try_borrow_mut() {
                 alerts.dialog = Some(hwnd);
             }
-            if let Some(button) = data.answer {
+            if let Some(Answer::Click(button)) = data.answer {
                 // SAFETY: a message to the live dialog of this thread,
                 // handled by its own loop: the same as a click.
                 unsafe {
@@ -213,6 +235,29 @@ unsafe extern "system" fn callback(
                         WPARAM(button as usize),
                         LPARAM(0),
                     );
+                }
+            }
+        } else if msg == TDN_TIMER {
+            if let Some(Answer::Key(vk)) = data.answer {
+                let ticks = data.ticks.get() + 1;
+                data.ticks.set(ticks);
+                // SAFETY: messages to live windows of this thread: the
+                // dialog's focused window receives the key as typed.
+                unsafe {
+                    if ticks == 1 {
+                        let focus = GetFocus();
+                        let target = if focus.0.is_null() { hwnd } else { focus };
+                        let _ =
+                            PostMessageW(Some(target), WM_KEYDOWN, WPARAM(vk.into()), LPARAM(1));
+                        let _ = PostMessageW(
+                            Some(target),
+                            WM_KEYUP,
+                            WPARAM(vk.into()),
+                            LPARAM(0xC000_0001u32 as isize),
+                        );
+                    } else if ticks == KEY_GIVE_UP_TICKS {
+                        let _ = DestroyWindow(hwnd);
+                    }
                 }
             }
         } else if msg == TDN_DESTROYED {
@@ -248,10 +293,8 @@ fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: HWND) -> Option<usize>
             pszButtonText: PCWSTR(labels[i].as_ptr()),
         })
         .collect();
-    let default = alert
-        .buttons
-        .iter()
-        .position(|b| b.role == ButtonRole::Default)
+    let roles: Vec<ButtonRole> = alert.buttons.iter().map(|b| b.role).collect();
+    let default = crate::logic::alert_default(&roles, &display_order(&alert.buttons))
         .map_or(0, |i| FIRST_BUTTON + i as i32);
     // TD_INFORMATION_ICON, TD_WARNING_ICON, TD_ERROR_ICON
     // (MAKEINTRESOURCEW(-3), (-1), (-2)).
@@ -261,25 +304,35 @@ fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: HWND) -> Option<usize>
         _ => -3,
     };
     // A test driver's armed answer (or a cancel when none is armed).
-    let answer = shared.alert_responses.borrow_mut().as_mut().map(|armed| {
-        match armed.pop_front() {
-            Some(ArmedAlert::Button(index)) if index < alert.buttons.len() => {
-                FIRST_BUTTON + index as i32
-            }
-            // Return presses the default button, else the one the dialog
-            // focuses first (the first in display order).
-            Some(ArmedAlert::Return) if default != 0 => default,
-            Some(ArmedAlert::Return) => buttons.first().map_or(IDCANCEL.0, |b| b.nButtonID),
-            _ => IDCANCEL.0,
-        }
-    });
-    let data = CallbackData { shared, answer };
+    // Return and Escape are typed into the dialog, so the dialog's own
+    // default and cancel handling answers.
+    let answer =
+        shared
+            .alert_responses
+            .borrow_mut()
+            .as_mut()
+            .map(|armed| match armed.pop_front() {
+                Some(ArmedAlert::Button(index)) if index < alert.buttons.len() => {
+                    Answer::Click(FIRST_BUTTON + index as i32)
+                }
+                Some(ArmedAlert::Return) => Answer::Key(VK_RETURN.0),
+                Some(ArmedAlert::Escape) => Answer::Key(VK_ESCAPE.0),
+                _ => Answer::Click(IDCANCEL.0),
+            });
+    let keyed = matches!(answer, Some(Answer::Key(_)));
+    let data = CallbackData {
+        shared,
+        answer,
+        ticks: Cell::new(0),
+    };
     let mut config = TASKDIALOGCONFIG {
         cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
         hwndParent: owner,
         hInstance: shared.hinstance,
         dwFlags: TASKDIALOG_FLAGS(
-            TDF_ALLOW_DIALOG_CANCELLATION.0 | TDF_POSITION_RELATIVE_TO_WINDOW.0,
+            TDF_ALLOW_DIALOG_CANCELLATION.0
+                | TDF_POSITION_RELATIVE_TO_WINDOW.0
+                | if keyed { TDF_CALLBACK_TIMER.0 } else { 0 },
         ),
         pszWindowTitle: PCWSTR(window_title.as_ptr()),
         pszMainInstruction: PCWSTR(title.as_ptr()),

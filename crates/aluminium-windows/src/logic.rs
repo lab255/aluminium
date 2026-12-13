@@ -349,6 +349,24 @@ pub(crate) struct KeyButton {
     pub(crate) role: ButtonRole,
 }
 
+/// An alert's default button (Return), as an index into `roles` (the
+/// buttons as sent), given their display `order`: the `Default` button;
+/// without one, the `Cancel` button; without either, the first button in
+/// display order that is not `Destructive`. A `Destructive` button is
+/// never the default; `None` when every button is destructive.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn alert_default(roles: &[ButtonRole], order: &[usize]) -> Option<usize> {
+    let find = |role| roles.iter().position(|r| *r == role);
+    find(ButtonRole::Default)
+        .or_else(|| find(ButtonRole::Cancel))
+        .or_else(|| {
+            order
+                .iter()
+                .copied()
+                .find(|&i| roles.get(i).is_some_and(|r| *r != ButtonRole::Destructive))
+        })
+}
+
 /// The button a key activates after the focused widget passed on it
 /// (steps 3 and 4): the first button whose key equivalent matches exactly,
 /// else, for plain Return or Escape, the first `Default` or `Cancel`
@@ -528,6 +546,27 @@ pub(crate) const NUMBER_CASES: [(f64, f64, f64, f64); 10] = [
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_destructive_alert_button_is_never_the_default() {
+        use aluminium_core::protocol::ButtonRole::{Cancel, Default, Destructive, Normal};
+        // [Delete, Cancel]: Cancel, not Delete.
+        assert_eq!(
+            super::alert_default(&[Destructive, Cancel], &[0, 1]),
+            Some(1)
+        );
+        // An explicit Default wins.
+        assert_eq!(
+            super::alert_default(&[Destructive, Default, Cancel], &[0, 1, 2]),
+            Some(1)
+        );
+        // No Default or Cancel: the first non-destructive in display order.
+        assert_eq!(
+            super::alert_default(&[Destructive, Normal], &[0, 1]),
+            Some(1)
+        );
+        assert_eq!(super::alert_default(&[Destructive], &[0]), None);
+    }
+
     #[test]
     fn the_body_font_is_fluents_14_scaled_by_the_message_font() {
         assert_eq!(super::fluent_body(12.0), 14.0);
