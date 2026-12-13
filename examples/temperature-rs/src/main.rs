@@ -5,7 +5,11 @@
 //! * No update loop by construction: conversion runs only on user edits
 //!   (`on_input` fires for keystrokes, never for programmatic sets), so
 //!   there is no effect watching both signals to chase its own tail.
-//! * `show(...)` — a hint that mounts while one field holds unparseable text.
+//! * `Form` with `FormStyle::Columns` — the two fields share a label
+//!   column, on their labels' baselines; spacing comes from the theme.
+//! * `Field::error_with` — while one field holds unparseable text, the form
+//!   shows why under it, in the danger colour, and tells assistive
+//!   technology.
 //! * `batch(...)` — preset buttons set both fields in one notification pass.
 //!
 //! Run natively:            cargo run -p temperature-rs
@@ -13,24 +17,24 @@
 
 use aluminium::prelude::*;
 
-/// Which input currently holds text that doesn't parse as a number.
+/// Which scale's input currently holds text that doesn't parse as a number.
 #[derive(Clone, Copy, PartialEq)]
-enum Field {
+enum Scale {
     Celsius,
     Fahrenheit,
 }
 
-impl Field {
+impl Scale {
     fn label(self) -> &'static str {
         match self {
-            Field::Celsius => "Celsius",
-            Field::Fahrenheit => "Fahrenheit",
+            Scale::Celsius => "Celsius",
+            Scale::Fahrenheit => "Fahrenheit",
         }
     }
-    fn other(self) -> Field {
+    fn other(self) -> Scale {
         match self {
-            Field::Celsius => Field::Fahrenheit,
-            Field::Fahrenheit => Field::Celsius,
+            Scale::Celsius => Scale::Fahrenheit,
+            Scale::Fahrenheit => Scale::Celsius,
         }
     }
 }
@@ -66,8 +70,15 @@ fn main() -> Result<(), aluminium::AluError> {
     App::new()
         .window(
             Window::new("Temperature", ui)
-                .size(440.0, 180.0)
-                .min_size(320.0, 140.0),
+                // Window sizes are the app's choice; no token describes
+                // them. The minimum width is the default: any narrower and
+                // the label column (at most 40% of the form) is narrower
+                // than "Fahrenheit" at 200% text, which cannot wrap (on
+                // Windows' margin; GNOME's needs 412, macOS's 428). It fits
+                // both fields and the four presets on every platform.
+                .size(440.0, 220.0)
+                // As above.
+                .min_size(440.0, 200.0),
         )
         .run()
 }
@@ -79,29 +90,31 @@ fn ui() -> View {
     // parse must leave the other field untouched.
     let celsius = signal(String::new());
     let fahrenheit = signal(String::new());
-    let invalid = signal(None::<Field>);
+    let invalid = signal(None::<Scale>);
 
     // One edit handler serves both directions. `bind` writes the edited
     // field's signal first, then this runs with the new text: on success we
     // overwrite only the OTHER signal (its input re-renders through the
     // binding; programmatic sets never re-fire on_input, so no loop), on
     // failure the other field simply keeps its previous value.
-    let edit = move |field: Field, text: String| match parse_temp(&text) {
+    let edit = move |field: Scale, text: String| match parse_temp(&text) {
         Some(v) => {
             let converted = match field {
-                Field::Celsius => c_to_f(v),
-                Field::Fahrenheit => (v - 32.0) * 5.0 / 9.0,
+                Scale::Celsius => c_to_f(v),
+                Scale::Fahrenheit => (v - 32.0) * 5.0 / 9.0,
             };
             match field.other() {
-                Field::Celsius => celsius.set(format_temp(converted)),
-                Field::Fahrenheit => fahrenheit.set(format_temp(converted)),
+                Scale::Celsius => celsius.set(format_temp(converted)),
+                Scale::Fahrenheit => fahrenheit.set(format_temp(converted)),
             }
             invalid.set(None);
         }
+        // An empty field is not an error: it is waiting for input.
+        None if text.trim().is_empty() => invalid.set(None),
         None => invalid.set(Some(field)),
     };
 
-    // Presets write both fields (and clear the hint) in one batch, so
+    // Presets write both fields (and clear the error) in one batch, so
     // subscribers see a single consistent update.
     let preset = move |c: f64| {
         batch(|| {
@@ -111,53 +124,57 @@ fn ui() -> View {
         });
     };
 
-    // The window's title names the app, so the page starts with the
-    // converter itself.
+    // The error a field shows while its text doesn't parse; the form puts
+    // it under the field, in the danger colour, and in its accessible
+    // description.
+    let error = move |field: Scale| {
+        move || {
+            (invalid.get() == Some(field)).then(|| {
+                format!(
+                    "Not a number. {} keeps its last value.",
+                    field.other().label()
+                )
+            })
+        }
+    };
+
+    // The window's title names the app, so the page starts with the form:
+    // two fields in a label column, whose labels share one edge and whose
+    // fields share another, on each label's baseline.
     Page::new()
-        // The converter row, straight from the 7GUIs spec.
+        .spacing(Space::Group)
         .child(
-            HStack::new()
-                .child(
-                    TextInput::new()
-                        .bind(celsius)
-                        .on_input(move |text| edit(Field::Celsius, text))
-                        .grow(),
+            Form::new()
+                .style(aluminium::theme::FormStyle::Columns)
+                .field(
+                    Field::new(Scale::Celsius.label(), move || {
+                        TextInput::new()
+                            .placeholder("°C")
+                            .bind(celsius)
+                            .on_input(move |text| edit(Scale::Celsius, text))
+                    })
+                    .error_with(error(Scale::Celsius)),
                 )
-                .child(Text::new("Celsius ="))
-                .child(
-                    TextInput::new()
-                        .bind(fahrenheit)
-                        .on_input(move |text| edit(Field::Fahrenheit, text))
-                        .grow(),
-                )
-                .child(Text::new("Fahrenheit")),
+                .field(
+                    Field::new(Scale::Fahrenheit.label(), move || {
+                        TextInput::new()
+                            .placeholder("°F")
+                            .bind(fahrenheit)
+                            .on_input(move |text| edit(Scale::Fahrenheit, text))
+                    })
+                    .error_with(error(Scale::Fahrenheit)),
+                ),
         )
         // Presets: 98.6 °F is body temperature (37 °C); −40 is where the
         // scales cross.
         .child(
             HStack::new()
                 .spacing(Space::Button)
+                .justify(Justify::End)
                 .child(Button::new("0 °C").on_click(move || preset(0.0)))
                 .child(Button::new("100 °C").on_click(move || preset(100.0)))
                 .child(Button::new("98.6 °F").on_click(move || preset(37.0)))
-                .child(Button::new("-40°").on_click(move || preset(-40.0))),
+                .child(Button::new("−40°").on_click(move || preset(-40.0))),
         )
-        // The hint mounts only while a field is unparseable and names it.
-        .child(show(
-            move || invalid.get().is_some(),
-            move || {
-                Text::dynamic(move || match invalid.get() {
-                    Some(f) => format!(
-                        "{} doesn't parse as a number — {} keeps its last value.",
-                        f.label(),
-                        f.other().label()
-                    ),
-                    None => String::new(),
-                })
-                .color(ColorToken::Warning)
-                .wrap()
-                .into()
-            },
-        ))
         .into()
 }

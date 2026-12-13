@@ -18,18 +18,19 @@
 //! * **Termination.** `WM_QUERYENDSESSION` reaches top-level windows only
 //!   (a message-only window gets no broadcasts), so each session owns a
 //!   hidden, never-shown top-level window that receives it even with no
-//!   app window open. A request to end the app sends
-//!   `WindowCloseRequested` for every open window in ascending id order,
-//!   applying each reply, until a `Quit` has been applied. The app agreed
-//!   if it quit (or had no window open to refuse with); it refused if a
-//!   window is still open, and only then does `WM_QUERYENDSESSION` answer
-//!   `FALSE`.
+//!   app window open. A request to end the app (logoff, shutdown, the
+//!   `Quit` role, Ctrl-Q) is reported as `QuitRequested` (the backend
+//!   declares `quit_requests`, WS-5 Phase E): the core asks every open
+//!   window to close in ascending id order, stops at the first refusal,
+//!   and ends the batch with `Quit` when none refused, even for an app
+//!   that runs without windows. The app agreed if `Quit` was applied; only
+//!   when it refused does `WM_QUERYENDSESSION` answer `FALSE`.
 
 use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use aluminium_core::protocol::{Event, WindowId};
+use aluminium_core::protocol::Event;
 
 use super::dispatch::dispatch_event;
 use super::procs::wake_loop;
@@ -142,26 +143,9 @@ pub(super) fn broadcast_message(shared: &Rc<Shared>, msg: u32, wparam: WPARAM) -
     }
 }
 
-/// The open windows, in ascending id order.
-fn open_windows(shared: &Shared) -> Vec<WindowId> {
-    let mut ids: Vec<WindowId> = shared
-        .state
-        .borrow()
-        .windows
-        .keys()
-        .map(|id| WindowId(*id))
-        .collect();
-    ids.sort();
-    ids
-}
-
-/// The contract's termination sequence: `WindowCloseRequested` for every
-/// open window, ascending, applying each reply before the next, until a
-/// `Quit` has been applied. Returns whether the app agreed to end: it
-/// quit, or it had no window left open to refuse with.
 /// An explicit request to quit the app from inside it (the `Quit` role, the
-/// standard Ctrl-Q): ask the core as for any termination request and, if
-/// it agreed (every window closed, or `Quit` applied), end the loop,
+/// standard Ctrl-Q): ask the core as for any termination request
+/// (`QuitRequested`) and, if it agreed (`Quit` applied), end the loop,
 /// whatever the quit-on-last-window-closed policy says. A veto keeps
 /// everything running.
 pub(super) fn quit_explicitly(shared: &Rc<Shared>) {
@@ -175,6 +159,10 @@ pub(super) fn quit_explicitly(shared: &Rc<Shared>) {
     }
 }
 
+/// The contract's termination sequence in its batched form: report
+/// `QuitRequested`, whose batch asks each open window to close and ends
+/// with `Quit` unless one refused. Returns whether the app agreed to end
+/// (`Quit` was applied).
 pub(super) fn request_termination(shared: &Rc<Shared>) -> bool {
     if shared.quit.get() {
         return true;
@@ -184,15 +172,6 @@ pub(super) fn request_termination(shared: &Rc<Shared>) -> bool {
         // it cannot be asked now, and refusing would cancel a logoff.
         return true;
     }
-    for window in open_windows(shared) {
-        if shared.quit.get() {
-            break;
-        }
-        // The window may have closed in an earlier reply.
-        if !shared.state.borrow().windows.contains_key(&window.0) {
-            continue;
-        }
-        dispatch_event(shared, Event::WindowCloseRequested { window });
-    }
-    shared.quit.get() || shared.state.borrow().windows.is_empty()
+    dispatch_event(shared, Event::QuitRequested);
+    shared.quit.get()
 }

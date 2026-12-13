@@ -65,15 +65,6 @@ const KNOWN: &[(&str, &str, &str, &str)] = &[
         "the control inset from each row's trailing edge differ",
         "WS-7D (measure the control slot)",
     ),
-    // - on Windows the Form puts each card's control at the trailing edge
-    //   (the Settings app's cards), which the check reads as unaligned
-    //   leading edges;
-    (
-        "windows",
-        "form_columns_align",
-        "the controls' leading edges differ",
-        "WS-7D / WS-10B (Windows card alignment)",
-    ),
     // - under the Windows and GNOME presets a number input's first
     //   baseline is 3-4pt above its row label's (not on macOS);
     (

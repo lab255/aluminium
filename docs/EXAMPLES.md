@@ -11,17 +11,34 @@ where it gives them better primitives, such as the colour swatch and
 calc's keypad. The eighth, the gallery, is Rust-only and doubles as the
 manual QA app for backends.
 
-**Layout and type come from the theme.** The Rust examples take their
-spacing, text sizes and colours from the design system rather than from
-numbers. Most windows use `Page` as their content root (it fills the window
-and applies the platform's window margin); todo narrows its margin to the
-16pt `Space::Lg` step, and `theme-rs` keeps a raw `Row` of sidebar and
-scroll view, which a page does not fit. `VStack` and `HStack` space their
-children by `Space::Control` unless told otherwise, headings use a
-`TextRole`, and secondary text uses `ColorToken::SecondaryLabel`. A
-number left in an example carries a comment saying why no token fits. The
-TypeScript ports still use the literal values; they follow when the design
-system reaches the bindings.
+**Layout and type come from the theme.** The Rust examples are built from
+the design system's components — `Page`, `VStack`/`HStack`, `Grid`,
+`Form`, `List`, `EmptyState`, `Banner`, the themed button tier — and take
+their spacing, text sizes and colours from tokens rather than numbers.
+Every window's content root is a `Page` (it fills the window and applies
+the platform's window margin), stacks space their children by
+`Space::Control` unless told otherwise, headings use a `TextRole`, and
+secondary text uses `ColorToken::SecondaryLabel`. A number left in an
+example carries a comment saying why no token fits, and
+`crates/aluminium-testkit/tests/no_literals.rs` enforces that for the
+seven small apps. Menu-bar commands are declared with the shell's
+`Commands` (`App::commands`), which derives each platform's menu bar,
+and transient confirmations are `Toast`s. The
+TypeScript ports keep the earlier structure and literal values; they
+follow when the design system reaches the bindings.
+
+The seven small apps are checked against the polish assertions
+(`crates/aluminium-testkit/tests/example_polish.rs`) headlessly under the
+macOS, Windows and GNOME presets, light and dark, at their default and
+minimum window sizes: clipped text (also at 200% text), hit targets, the
+pixel grid, button order, contrast, the window margin and form columns.
+The margin and form checks read the components' polish tags back from the
+core; stack spacing and leading edges are not checked yet (the core sets
+no stack tags). Failures that belong to another workstream are listed
+there, each with its owner. A contrast waiver names the exact preset,
+appearance, colour pair and text, so any other low-contrast text fails.
+Each app also has capture scenes
+(`aluminium_testkit::examples::capture_scenes`) for the visual harness.
 
 Every example runs on real native widgets, and every one also runs
 headlessly for CI: set `ALUMINIUM_HEADLESS=1` for Rust, or pass `--headless`
@@ -42,97 +59,101 @@ examples lean on are covered in [reactivity](REACTIVITY.md),
 [layout and style](LAYOUT_AND_STYLE.md), and the
 [widget reference](WIDGETS.md).
 
-## 1. counter — signals and dynamic props
+## 1. counter — signals, dynamic props and a command
 
 ```sh
 cargo run -p counter-rs
 cargo run -p alu -- run examples/counter.ts
 ```
 
-The canonical first app: one signal, a label that re-renders from it, and a
-Reset button that greys itself out at zero. Demonstrates the core loop —
-reading a signal inside a closure subscribes it; writing the signal patches
-exactly the native widgets that depend on it.
+The canonical first app: one signal, a large-title count that re-renders
+from it, and a row of −1 / Reset / +1 buttons, centred on the page. Reset
+is also a command: the Count menu has Increment (⌘=), Decrement (⌘−) and
+Reset (⌘R), and Reset greys itself out at zero in both places. (Not a
+"Counter" menu: on macOS that is the app menu, titled with the app's
+name.)
 
 Worth stealing:
 
 * **`Text::dynamic` / `Text(() => …)`** for reactive labels — one effect,
   one native label patched in place, no rebuild.
 * **`enabled` takes a closure**, not a bool — the disabled state is a live
-  binding, so there is no "remember to re-enable" bookkeeping anywhere.
+  binding, on a button or a command (`enabled_with`), so there is no
+  "remember to re-enable" bookkeeping anywhere.
+* **State the commands share is app state.** The signal is created
+  before the app, in a scope the app owns, and moved into both the window
+  and `App::commands`.
 
 ```rust
-Button::new("Reset")
-    .on_click(move || count.set(0))
-    .enabled(move || count.get() != 0)
+Command::new("count.reset", "Reset")
+    .shortcut(Shortcut::primary('r'))
+    .enabled_with(move || count.get() != 0)
+    .on_invoke(move || count.set(0))
 ```
 
-The count is centred in the window by a `VStack` that grows to fill the
-`Page` and centres its children on both axes.
-
-## 2. temperature — two-way bindings without update loops
+## 2. temperature — two-way bindings in a form
 
 ```sh
 cargo run -p temperature-rs
 cargo run -p alu -- run examples/temperature.ts
 ```
 
-The 7GUIs bidirectional converter: two `TextInput`s, each bound to its own
-string signal; editing either one converts and writes the *other*. A `show`
-hint mounts while a field holds unparseable text, and preset buttons set
-both fields inside `batch`.
+The 7GUIs bidirectional converter as a two-field `Form` in the column
+style: each `TextInput` is bound to its own string signal, and editing
+either one converts and writes the *other*. A field holding unparseable
+text shows a field error ("Not a number. Fahrenheit keeps its last
+value."), and preset buttons set both fields inside `batch`.
 
 Worth stealing:
 
 * **`bind` + `on_input` for bidirectional editing.** `bind` writes the
   edited field's signal first, then `on_input` runs with the new text and
   writes the other signal. Since `on_input` fires only for user edits —
-  never for programmatic sets — there is no feedback loop *by construction*,
-  with no effect watching both fields to chase its own tail.
-* **`batch` for multi-signal writes**: presets set Celsius, Fahrenheit, and
-  the hint in one notification pass, so subscribers see a single consistent
-  update.
+  never for programmatic sets — there is no feedback loop *by construction*.
+* **`Field::error_with`** takes a closure, so the error appears and clears
+  with the text, laid out by the form under its control.
 
 ```rust
-TextInput::new()
-    .bind(celsius)
-    .on_input(move |text| edit(Field::Celsius, text))
-    .grow()
+Field::new(Scale::Celsius.label(), move || {
+    TextInput::new()
+        .placeholder("°C")
+        .bind(celsius)
+        .on_input(move |text| edit(Scale::Celsius, text))
+})
+.error_with(error(Scale::Celsius))
 ```
 
-## 3. todo — lists, memos, and empty states
+## 3. todo — lists, empty states and undo
 
 ```sh
 cargo run -p todo-rs
 cargo run -p alu -- run examples/todo.ts
 ```
 
-A todo list that touches most of the API in ~150 lines: Enter-to-add via
-`bind` + `on_submit`, a scrolling `list(...)` of checkbox rows, `memo`-derived
-counts, a `show(...)` empty state, and two buttons with reactive `enabled`.
+A todo list on the `List` component: Enter-to-add, checkbox rows,
+double-click (or Return) to toggle, a context menu, an `EmptyState` while
+there is nothing to do, and a footer pinned to the bottom of the page with
+the count left and Clear Completed. Clear Completed (⇧⌘K) and Delete Todo
+(⌘⌫) are also commands, and clearing offers Undo in a `Toast`.
 
 Worth stealing:
 
-* **Plain data in one signal.** Items are a `Vec<Todo>` (a plain array in
-  TS) with stable `id`s; rows are rebuilt from it by `list`, so items need
-  no reactive machinery of their own — handlers address an item by id.
-* **Memos as change filters**: `remaining`/`completed` only notify the
-  footer when the *count* changes, so renaming a todo never re-renders it.
-* **`Copy` handler closures** (Rust): a closure capturing only `Copy` signal
-  handles is `Copy` itself, so one `add` closure serves both the Add button
-  and the input's `on_submit`.
+* **Plain data in one signal.** Items are a `Vec<Todo>` with stable `id`s;
+  `List` keys rows by id, so items need no reactive machinery of their own
+  — handlers address an item by id.
+* **A row is a `ListRow`** with the checkbox as its accessory; the list
+  owns selection, keyboard navigation and the empty state.
+* **Undo is just kept state**: Clear Completed stashes the removed items
+  with their positions, and the toast's Undo action puts them back.
 
 ```rust
-.child(Scroll::new(list(
-    move || todos.get(),
-    move |_, todo| todo_row(todos, todo),
-)))
+ListRow::new(todo.title.clone()).accessory(
+    Checkbox::new("Done")
+        .checked(move || done)
+        .on_toggle(move |value| todos.set_done(id, value))
+        .a11y_label(format!("{} done", todo.title)),
+)
 ```
-
-Note the argument orders differ across languages: Rust's `list` render
-closure receives `(index, &item)`; the TS `List` render receives
-`(item, index)`. And TS `Signal.update(f)` takes a function returning the
-*new* value, where Rust's `update` mutates in place.
 
 ## 4. colors — derived state and a dynamic surface
 
@@ -141,21 +162,23 @@ cargo run -p colors-rs
 cargo run -p alu -- run examples/colors.ts
 ```
 
-An RGB mixer: three `Slider::bind` channels, a memoized `(r, g, b)` tuple, a
-hex readout, preset buttons via `batch`, and a "web safe" checkbox that
-snaps the mix to multiples of 51.
+An RGB mixer: a `Form` of three sliders and a "web safe" switch beside a
+`Surface` swatch with hex and rgb readouts, and the presets as a
+segmented control that also shows "Custom" when the mix matches none.
 
 Worth stealing:
 
-* **Derive, don't write back.** The web-safe snap happens in the memo, never
-  by writing the channel signals: check the box and the swatch snaps while
-  the sliders keep their exact positions; uncheck and the original mix
-  returns. Snapping the signals themselves would destroy that information.
+* **Derive, don't write back.** The web-safe snap happens in a memo, never
+  by writing the channel signals: switch it on and the swatch snaps while
+  the sliders keep their exact positions; switch it off and the original
+  mix returns.
+* **The segmented control's selection is a memo too**: it reads which
+  preset (if any) matches the mix, so dragging a slider moves it to
+  Custom, and choosing Custom restores the last hand-made mix.
 * **A swatch is a `Surface`.** Its fill is a dynamic prop that reads the
-  memo, so a slider drag patches one native view's background — and the
-  hex and rgb labels under it are dynamic-prop `Text`s that just patch
-  too. Nothing is rebuilt. (The TypeScript port still draws the swatch with
-  block characters in a `Dyn`, rebuilt on every change.)
+  memo, so a slider drag patches one native view's background. It grows
+  with the window. (The TypeScript port still draws the swatch with block
+  characters in a `Dyn`.)
 
 ```rust
 Surface::new()
@@ -164,10 +187,10 @@ Surface::new()
         Rgba::rgb(r, g, b)
     })
     .align_self(Align::Stretch)
-    .height(SWATCH_HEIGHT)
+    .grow()
 ```
 
-## 5. calc — a state machine behind a button grid
+## 5. calc — a state machine behind a keypad that fills the window
 
 ```sh
 cargo run -p calc-rs
@@ -177,104 +200,102 @@ cargo run -p alu -- run examples/calc.ts
 A four-function immediate-execution calculator. The entire calculator —
 entry, accumulator, pending operator, repeat-`=` memory, error flag — is one
 plain struct in one signal; every key press is a state transition
-implemented by plain functions, and the UI only dispatches button labels.
+implemented by plain functions, and the UI only dispatches key labels.
 
 Worth stealing:
 
-* **One signal, pure transitions.** The view layer is ~30 lines; everything
-  else is testable logic with no UI types in sight. The display is a single
-  `Text::dynamic` reading the state (right-aligned with
-  `align_text(TextAlign::End)` / `.textAlign('end')`).
-* **A keypad that stays a keypad**: every button grows to share its row's
-  width, but the rows keep their natural height, because a native push
-  button's bezel does not stretch vertically. The keys stay one compact
-  group, and the display's area takes the window's free height, holding
-  the readout just above the keys. Data-driven construction — a `KEYS`
-  array mapped to rows of buttons — keeps it to a dozen lines.
+* **One signal, pure transitions.** The view is a display (the pending
+  operation above a large-title readout) and a keypad; everything else is
+  testable logic with no UI types in sight.
+* **Themed buttons fill the space.** The keypad sits in a
+  `ThemeScope::control_style(ControlStyle::Themed, …)`, whose buttons are
+  drawn by the toolkit and so stretch in both directions: rows share the
+  window's height and keys share each row's width, with the operators
+  `Prominent`. `tests/layout.rs` checks the gaps and margins at several
+  sizes.
 
 ```rust
 Button::new(key)
-    .control_size(ControlSize::Large)
+    .button_style(style)
     .on_click(move || calc.update(|c| press(c, key)))
+    .width(0.0) // share the row equally, whatever the label
     .grow()
 ```
 
-## 6. tictactoe — dynamic props instead of rebuilds
+## 6. tictactoe — a grid of surfaces and dynamic props
 
 ```sh
 cargo run -p tictactoe-rs
 cargo run -p alu -- run examples/tictactoe.ts
 ```
 
-Two-player tic-tac-toe with a running score. The board is one signal
-(`[Option<Player>; 9]`), and the 3×3 grid is built *once*: cell labels use
-`Button::dynamic` and disabled states use `enabled`, so a move patches the
-nine cells' props and never tears anything down.
+Two-player tic-tac-toe with a running score. The board is one signal, and
+the 3×3 `Grid` of clickable `Surface`s is built *once*: each cell's mark,
+fill (hovered, or the winning line) and accessibility label are dynamic
+props, so a move patches props and never tears anything down. The result
+is a `Banner` with Play Again, and New Round (⌘N) is a command.
 
 Worth stealing:
 
-* **Reach for dynamic props before `Dyn`.** Because nothing is ever rebuilt,
-  the scores and the round in progress survive by construction — there is no
-  state to hoist and no subtree to dispose. A grid of `Dyn` cells would work
-  too, but would recreate native buttons on every move.
+* **Reach for dynamic props before `Dyn`.** Because the board is never
+  rebuilt, the scores and the round in progress survive by construction.
+* **A surface can be a button.** `on_click`, `on_hover`, an
+  `a11y_role(Button)` and a dynamic `a11y_label` ("Row 1, column 2: X")
+  make a cell that reads and behaves like a control.
 * **One memo shared by many bindings**: `evaluate` scans for a win once per
-  move via a memo; the status line and all nine `enabled` closures read it.
-  The equality cutoff means nothing re-runs while it stays `Playing`.
+  move; the banner and all nine cells read it.
 
 ```rust
-Button::dynamic(move || board.with(|b| b[i].map_or(String::new(), |p| p.mark().to_string())))
-    .on_click(move || play(i))
-    .enabled(move || outcome.get() == Outcome::Playing && board.with(|b| b[i].is_none()))
+Surface::new()
+    .dynamic_background(move || {
+        if winning() {
+            ColorToken::SuccessBackground
+        } else if hovered.get() && playable() {
+            ColorToken::FillHover
+        } else {
+            ColorToken::ControlBackground
+        }
+    })
 ```
 
-## 7. crud — filtering, selection, responsive structure
+## 7. crud — filtering, selection, a form and a confirmation
 
 ```sh
 cargo run -p crud-rs
 cargo run -p alu -- run examples/crud.ts
 ```
 
-The 7GUIs CRUD app: a surname-prefix filter over a contact list, selection
-via list-row buttons, Create/Update/Delete with reactive `enabled`, and a
-body that stacks list-above-form at `Compact` width and puts them side by
-side at `Medium` and up.
+The 7GUIs CRUD app as a list–detail window: a sidebar `List` of contacts
+with a surname filter, a `Form` editing the selected contact, and
+Delete…, New, Save and Create with reactive `enabled`. Deleting asks
+first in a warning `Alert` (Delete… is disabled while it is up); New
+Contact (⌘N) and Delete Contact… are commands. Creating a contact the
+filter would hide clears the filter, so the new contact is shown. At `Compact`
+width the list stacks above the form; wider, the list is a sidebar of the
+theme's sidebar width.
 
 Worth stealing:
 
-* **State outside the responsive `Dyn`.** All signals live in the window
-  scope; only the *arrangement* lives inside `Dyn::new(move || …)` reading
-  `use_breakpoint()` (`useBreakpoint()` in TS). A breakpoint flip rebuilds
-  widgets but loses no data — and because the breakpoint is a memo, resizing
-  within a breakpoint rebuilds nothing.
-* **Selection as patched props.** Each row's label closure reads `selected`,
-  so choosing a row patches the two affected buttons in place instead of
-  re-rendering the list. Copying the contact into the form drafts happens in
-  the click *handler*, not an effect — so editing the drafts never feeds
-  back into the list.
+* **State outside the responsive `Dyn`.** All signals live in one `Copy`
+  struct; only the *arrangement* lives inside a `Dyn` reading
+  `use_breakpoint()`. A breakpoint flip rebuilds widgets but loses no
+  data, and resizing within a breakpoint rebuilds nothing.
+* **One derived list.** The `visible` memo filters and sorts; the list and
+  its empty state ("No Contacts" or "No Results") both hang off it.
+* **Destructive actions confirm.** `show_alert` with a `Destructive` and a
+  `Cancel` button; only the first deletes. Escape answers Cancel; with no
+  `Default` button, Return chooses nothing.
 
 ```rust
-Dyn::new(move || {
-    if bp.get() == Breakpoint::Compact {
-        VStack::new()
-            .spacing(Space::Group)
-            .child(contact_list(contacts, visible, selected, draft_name, draft_surname))
-            .child(form(draft_name, draft_surname))
-            .into()
-    } else {
-        HStack::new()
-            .spacing(Space::Group)
-            .align(Align::Stretch)
-            .child(contact_list(contacts, visible, selected, draft_name, draft_surname).grow())
-            .child(form(draft_name, draft_surname).width(FORM_WIDTH))
-            .into()
-    }
-})
-.grow()
+show_alert(
+    AlertOptions::new(format!("Delete {name}?"))
+        .message("You can’t undo this action.")
+        .style(AlertStyle::Warning)
+        .button(AlertButton::new("Delete").role(ButtonRole::Destructive))
+        .button(AlertButton::new("Cancel").role(ButtonRole::Cancel)),
+    move |choice| { /* Some(0) deletes */ },
+);
 ```
-
-Also note the `memo`-derived `visible` list: the filter, the list, and the
-empty state (which distinguishes "no contacts" from "no matches") all hang
-off one derived value.
 
 ## 8. gallery — every widget, plus the responsive demo (Rust only)
 
@@ -374,6 +395,51 @@ and GTK. Both pass headless.
 `DESIGN_SYSTEM.md` §5.2 rows it covers: App and Window, NavigationSplit and
 Sidebar, Toolbar (search), Form, Section and Field (every field type), List
 (keyed rows), Settings, Alert, Banner, Progress.
+
+## Shipping on Windows: the application manifest
+
+A Windows executable without an application manifest is run as if it were
+written for Windows Vista or 7: compatibility shims stay on, and layered
+child windows — which Aluminium uses for surface opacity — fail. The seven
+small examples each embed one, and your app should too. Copy two files
+next to your crate's `Cargo.toml`:
+
+`app.manifest` declares the Windows versions the app supports:
+
+```xml
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38}"/> <!-- Windows 8 -->
+      <supportedOS Id="{1f676c76-80e1-4239-95bb-83d0f6d0da78}"/> <!-- Windows 8.1 -->
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/> <!-- Windows 10 and 11 -->
+    </application>
+  </compatibility>
+</assembly>
+```
+
+`build.rs` asks the MSVC linker to embed it in your binaries, and does
+nothing on other targets:
+
+```rust
+fn main() {
+    println!("cargo:rerun-if-changed=app.manifest");
+    let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
+    let msvc = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
+    if windows && msvc {
+        let dir = std::env::var("CARGO_MANIFEST_DIR").expect("set by cargo");
+        let manifest = std::path::Path::new(&dir).join("app.manifest");
+        println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}", manifest.display());
+    }
+}
+```
+
+You don't need to declare Common Controls v6 or per-monitor DPI awareness:
+the Windows backend turns both on at run time. Each example's
+`tests/windows_manifest.rs` checks, on Windows, that its executable
+carries the manifest.
 
 ## Running everything in CI
 
