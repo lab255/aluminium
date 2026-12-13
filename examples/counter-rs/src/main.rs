@@ -35,10 +35,12 @@ fn app() -> (App, Signal<i64>) {
         })
         // Window sizes are the app's choice; no token describes
         // them. The minimum holds the count and its three buttons
-        // inside the window margin on every platform.
-        .size(320.0, 220.0)
+        // inside the window margin on every platform, and GTK's menu
+        // bar, which is inside the window (Counter, File, Edit, Count,
+        // Window: about 323pt), with room for the font's variation.
+        .size(360.0, 220.0)
         // As above.
-        .min_size(280.0, 200.0),
+        .min_size(340.0, 200.0),
     );
     (app, count)
 }
