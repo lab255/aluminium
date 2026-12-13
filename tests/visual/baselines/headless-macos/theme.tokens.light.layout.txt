@@ -23,16 +23,16 @@ window 1 "Kit Playground" 1100x720
       Surface #22 [20,20 0x0] hidden
       Label #23 "Name" [20,20 0x0] hidden
       Label #24 "Name" [32,108 0x0] hidden
-      Label #25 "Name" [32,119 35x19]
+      Label #25 "Name" [32,120 35x19]
       TextInput #26 "Aluminium" [164,116 124x24]
       Label #27 "Colour" [20,168 53x19]
       Surface #28 [20,193 280x355]
       Surface #29 [20,20 0x0] hidden
       Label #30 "Accent" [20,20 0x0] hidden
       Label #31 "Accent" [32,193 0x0] hidden
-      Label #32 "Accent" [32,204 50x19]
-      Label #33 "" [32,204 0x0] hidden
-      TextInput #34 "#3A5AD8" [164,201 124x24]
+      Label #32 "Accent" [32,205 50x19]
+      TextInput #33 "#3A5AD8" [164,201 124x24]
+      Label #34 "" [32,193 0x0] hidden
       Label #35 "" [20,20 0x0] hidden
       Divider #36 [32,233 268x1]
       Surface #37 [20,20 0x0] hidden
@@ -59,33 +59,33 @@ window 1 "Kit Playground" 1100x720
       Surface #58 [20,20 0x0] hidden
       Label #59 "Danger" [20,20 0x0] hidden
       Label #60 "Danger" [32,385 0x0] hidden
-      Label #61 "Danger" [32,396 50x19]
-      Label #62 "" [32,396 0x0] hidden
-      TextInput #63 "" [164,393 124x24]
+      Label #61 "Danger" [32,397 50x19]
+      TextInput #62 "" [164,393 124x24]
+      Label #63 "" [32,385 0x0] hidden
       Label #64 "" [20,20 0x0] hidden
       Divider #65 [32,425 268x1]
       Surface #66 [20,20 0x0] hidden
       Label #67 "Warning" [20,20 0x0] hidden
       Label #68 "Warning" [32,426 0x0] hidden
-      Label #69 "Warning" [32,437 57x19]
-      Label #70 "" [32,437 0x0] hidden
-      TextInput #71 "" [164,434 124x24]
+      Label #69 "Warning" [32,438 57x19]
+      TextInput #70 "" [164,434 124x24]
+      Label #71 "" [32,426 0x0] hidden
       Label #72 "" [20,20 0x0] hidden
       Divider #73 [32,466 268x1]
       Surface #74 [20,20 0x0] hidden
       Label #75 "Success" [20,20 0x0] hidden
       Label #76 "Success" [32,467 0x0] hidden
-      Label #77 "Success" [32,478 57x19]
-      Label #78 "" [32,478 0x0] hidden
-      TextInput #79 "" [164,475 124x24]
+      Label #77 "Success" [32,479 57x19]
+      TextInput #78 "" [164,475 124x24]
+      Label #79 "" [32,467 0x0] hidden
       Label #80 "" [20,20 0x0] hidden
       Divider #81 [32,507 268x1]
       Surface #82 [20,20 0x0] hidden
       Label #83 "Info" [20,20 0x0] hidden
       Label #84 "Info" [32,508 0x0] hidden
-      Label #85 "Info" [32,519 35x19]
-      Label #86 "" [32,519 0x0] hidden
-      TextInput #87 "" [164,516 124x24]
+      Label #85 "Info" [32,520 35x19]
+      TextInput #86 "" [164,516 124x24]
+      Label #87 "" [32,508 0x0] hidden
       Label #88 "" [20,20 0x0] hidden
       Label #89 "Shape" [20,568 45x19]
       Surface #90 [20,593 280x224]
@@ -216,9 +216,9 @@ window 1 "Kit Playground" 1100x720
       Surface #215 [20,20 0x0] hidden
       Label #216 "Ring colour" [20,20 0x0] hidden
       Label #217 "Ring colour" [32,1458 0x0] hidden
-      Label #218 "Ring colour" [32,1469 87x19]
-      Label #219 "" [32,1469 0x0] hidden
-      TextInput #220 "" [164,1466 124x24]
+      Label #218 "Ring colour" [32,1470 87x19]
+      TextInput #219 "" [164,1466 124x24]
+      Label #220 "" [32,1458 0x0] hidden
       Label #221 "" [20,20 0x0] hidden
       Divider #222 [32,1498 268x1]
       Surface #223 [20,20 0x0] hidden
@@ -273,7 +273,7 @@ window 1 "Kit Playground" 1100x720
       Surface #272 [0,61 0x0] hidden
       Label #273 "Name" [0,61 0x0] hidden
       Label #274 "Name" [12,61 0x0] hidden
-      Label #275 "Name" [12,72 35x19]
+      Label #275 "Name" [12,73 35x19]
       TextInput #276 "Ada" [177,69 157x24]
       Divider #277 [12,101 334x1]
       Surface #278 [0,61 0x0] hidden
@@ -321,7 +321,7 @@ window 1 "Kit Playground" 1100x720
       Surface #320 [366,61 0x0] hidden
       Label #321 "Name" [366,61 0x0] hidden
       Label #322 "Name" [378,61 0x0] hidden
-      Label #323 "Name" [378,75 37x20]
+      Label #323 "Name" [378,76 37x20]
       Surface #324 [556,69 171x32]
         TextInput #325 "Ada" [8,4 155x24]
       Surface #326 [378,109 361x1]

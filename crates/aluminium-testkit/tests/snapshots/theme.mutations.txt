@@ -35,8 +35,8 @@ Create { id: WidgetId(29), kind: Surface, parent: ScrollContent(WidgetId(2)), pr
 Create { id: WidgetId(30), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Text("Accent"), Align(End), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(31), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Text("Accent"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(32), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Text("Accent"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(33), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Wrap(true), Text(""), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
-Create { id: WidgetId(34), kind: TextInput, parent: ScrollContent(WidgetId(2)), props: [Placeholder("#RRGGBB or system"), AccessibilityLabel("Accent"), AccessibilityIdentifier("kit.accent"), Text("#3A5AD8"), AccessibilityHelp("")], before: None }
+Create { id: WidgetId(33), kind: TextInput, parent: ScrollContent(WidgetId(2)), props: [Placeholder("#RRGGBB or system"), AccessibilityLabel("Accent"), AccessibilityIdentifier("kit.accent"), Text("#3A5AD8"), AccessibilityHelp("")], before: None }
+Create { id: WidgetId(34), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Wrap(true), Text(""), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
 Create { id: WidgetId(35), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Wrap(true), Text(""), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
 Create { id: WidgetId(36), kind: Divider, parent: ScrollContent(WidgetId(2)), props: [], before: None }
 Create { id: WidgetId(37), kind: Surface, parent: ScrollContent(WidgetId(2)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0), Hidden(true)], before: None }
@@ -64,32 +64,32 @@ Create { id: WidgetId(58), kind: Surface, parent: ScrollContent(WidgetId(2)), pr
 Create { id: WidgetId(59), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Text("Danger"), Align(End), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(60), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Text("Danger"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(61), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Text("Danger"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(62), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Wrap(true), Text(""), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
-Create { id: WidgetId(63), kind: TextInput, parent: ScrollContent(WidgetId(2)), props: [Placeholder("Default"), AccessibilityLabel("Danger"), AccessibilityIdentifier("kit.status.danger"), Text(""), AccessibilityHelp("")], before: None }
+Create { id: WidgetId(62), kind: TextInput, parent: ScrollContent(WidgetId(2)), props: [Placeholder("Default"), AccessibilityLabel("Danger"), AccessibilityIdentifier("kit.status.danger"), Text(""), AccessibilityHelp("")], before: None }
+Create { id: WidgetId(63), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Wrap(true), Text(""), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
 Create { id: WidgetId(64), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Wrap(true), Text(""), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
 Create { id: WidgetId(65), kind: Divider, parent: ScrollContent(WidgetId(2)), props: [], before: None }
 Create { id: WidgetId(66), kind: Surface, parent: ScrollContent(WidgetId(2)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0), Hidden(true)], before: None }
 Create { id: WidgetId(67), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Text("Warning"), Align(End), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(68), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Text("Warning"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(69), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Text("Warning"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(70), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Wrap(true), Text(""), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
-Create { id: WidgetId(71), kind: TextInput, parent: ScrollContent(WidgetId(2)), props: [Placeholder("Default"), AccessibilityLabel("Warning"), AccessibilityIdentifier("kit.status.warning"), Text(""), AccessibilityHelp("")], before: None }
+Create { id: WidgetId(70), kind: TextInput, parent: ScrollContent(WidgetId(2)), props: [Placeholder("Default"), AccessibilityLabel("Warning"), AccessibilityIdentifier("kit.status.warning"), Text(""), AccessibilityHelp("")], before: None }
+Create { id: WidgetId(71), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Wrap(true), Text(""), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
 Create { id: WidgetId(72), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Wrap(true), Text(""), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
 Create { id: WidgetId(73), kind: Divider, parent: ScrollContent(WidgetId(2)), props: [], before: None }
 Create { id: WidgetId(74), kind: Surface, parent: ScrollContent(WidgetId(2)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0), Hidden(true)], before: None }
 Create { id: WidgetId(75), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Text("Success"), Align(End), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(76), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Text("Success"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(77), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Text("Success"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(78), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Wrap(true), Text(""), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
-Create { id: WidgetId(79), kind: TextInput, parent: ScrollContent(WidgetId(2)), props: [Placeholder("Default"), AccessibilityLabel("Success"), AccessibilityIdentifier("kit.status.success"), Text(""), AccessibilityHelp("")], before: None }
+Create { id: WidgetId(78), kind: TextInput, parent: ScrollContent(WidgetId(2)), props: [Placeholder("Default"), AccessibilityLabel("Success"), AccessibilityIdentifier("kit.status.success"), Text(""), AccessibilityHelp("")], before: None }
+Create { id: WidgetId(79), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Wrap(true), Text(""), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
 Create { id: WidgetId(80), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Wrap(true), Text(""), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
 Create { id: WidgetId(81), kind: Divider, parent: ScrollContent(WidgetId(2)), props: [], before: None }
 Create { id: WidgetId(82), kind: Surface, parent: ScrollContent(WidgetId(2)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0), Hidden(true)], before: None }
 Create { id: WidgetId(83), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Text("Info"), Align(End), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(84), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Text("Info"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(85), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Text("Info"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(86), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Wrap(true), Text(""), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
-Create { id: WidgetId(87), kind: TextInput, parent: ScrollContent(WidgetId(2)), props: [Placeholder("Default"), AccessibilityLabel("Info"), AccessibilityIdentifier("kit.status.info"), Text(""), AccessibilityHelp("")], before: None }
+Create { id: WidgetId(86), kind: TextInput, parent: ScrollContent(WidgetId(2)), props: [Placeholder("Default"), AccessibilityLabel("Info"), AccessibilityIdentifier("kit.status.info"), Text(""), AccessibilityHelp("")], before: None }
+Create { id: WidgetId(87), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Wrap(true), Text(""), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
 Create { id: WidgetId(88), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Wrap(true), Text(""), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
 Create { id: WidgetId(89), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Text("Shape"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
 Create { id: WidgetId(90), kind: Surface, parent: ScrollContent(WidgetId(2)), props: [Backdrop(true), AccessibilityHidden(true), Background(System(ControlBackground)), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(10.0)], before: None }
@@ -221,8 +221,8 @@ Create { id: WidgetId(215), kind: Surface, parent: ScrollContent(WidgetId(2)), p
 Create { id: WidgetId(216), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Text("Ring colour"), Align(End), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(217), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Text("Ring colour"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(218), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Text("Ring colour"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(219), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Wrap(true), Text(""), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
-Create { id: WidgetId(220), kind: TextInput, parent: ScrollContent(WidgetId(2)), props: [Placeholder("From the accent"), AccessibilityLabel("Ring colour"), AccessibilityIdentifier("kit.focus_ring.color"), Text(""), AccessibilityHelp("")], before: None }
+Create { id: WidgetId(219), kind: TextInput, parent: ScrollContent(WidgetId(2)), props: [Placeholder("From the accent"), AccessibilityLabel("Ring colour"), AccessibilityIdentifier("kit.focus_ring.color"), Text(""), AccessibilityHelp("")], before: None }
+Create { id: WidgetId(220), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Wrap(true), Text(""), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
 Create { id: WidgetId(221), kind: Label, parent: ScrollContent(WidgetId(2)), props: [Wrap(true), Text(""), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
 Create { id: WidgetId(222), kind: Divider, parent: ScrollContent(WidgetId(2)), props: [], before: None }
 Create { id: WidgetId(223), kind: Surface, parent: ScrollContent(WidgetId(2)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0), Hidden(true)], before: None }
@@ -759,16 +759,16 @@ SetFrame { id: WidgetId(21), frame: Rect { x: 32.0, y: 107.0, width: 268.0, heig
 SetFrame { id: WidgetId(22), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(23), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(24), frame: Rect { x: 32.0, y: 108.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(25), frame: Rect { x: 32.0, y: 119.0, width: 35.0, height: 19.0 } }
+SetFrame { id: WidgetId(25), frame: Rect { x: 32.0, y: 120.0, width: 35.0, height: 19.0 } }
 SetFrame { id: WidgetId(26), frame: Rect { x: 164.0, y: 116.0, width: 124.0, height: 24.0 } }
 SetFrame { id: WidgetId(27), frame: Rect { x: 20.0, y: 168.0, width: 53.0, height: 19.0 } }
 SetFrame { id: WidgetId(28), frame: Rect { x: 20.0, y: 193.0, width: 280.0, height: 355.0 } }
 SetFrame { id: WidgetId(29), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(30), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(31), frame: Rect { x: 32.0, y: 193.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(32), frame: Rect { x: 32.0, y: 204.0, width: 50.0, height: 19.0 } }
-SetFrame { id: WidgetId(33), frame: Rect { x: 32.0, y: 204.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(34), frame: Rect { x: 164.0, y: 201.0, width: 124.0, height: 24.0 } }
+SetFrame { id: WidgetId(32), frame: Rect { x: 32.0, y: 205.0, width: 50.0, height: 19.0 } }
+SetFrame { id: WidgetId(33), frame: Rect { x: 164.0, y: 201.0, width: 124.0, height: 24.0 } }
+SetFrame { id: WidgetId(34), frame: Rect { x: 32.0, y: 193.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(35), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(36), frame: Rect { x: 32.0, y: 233.0, width: 268.0, height: 1.0 } }
 SetFrame { id: WidgetId(37), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
@@ -795,33 +795,33 @@ SetFrame { id: WidgetId(57), frame: Rect { x: 32.0, y: 384.0, width: 268.0, heig
 SetFrame { id: WidgetId(58), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(59), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(60), frame: Rect { x: 32.0, y: 385.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(61), frame: Rect { x: 32.0, y: 396.0, width: 50.0, height: 19.0 } }
-SetFrame { id: WidgetId(62), frame: Rect { x: 32.0, y: 396.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(63), frame: Rect { x: 164.0, y: 393.0, width: 124.0, height: 24.0 } }
+SetFrame { id: WidgetId(61), frame: Rect { x: 32.0, y: 397.0, width: 50.0, height: 19.0 } }
+SetFrame { id: WidgetId(62), frame: Rect { x: 164.0, y: 393.0, width: 124.0, height: 24.0 } }
+SetFrame { id: WidgetId(63), frame: Rect { x: 32.0, y: 385.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(64), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(65), frame: Rect { x: 32.0, y: 425.0, width: 268.0, height: 1.0 } }
 SetFrame { id: WidgetId(66), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(67), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(68), frame: Rect { x: 32.0, y: 426.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(69), frame: Rect { x: 32.0, y: 437.0, width: 57.0, height: 19.0 } }
-SetFrame { id: WidgetId(70), frame: Rect { x: 32.0, y: 437.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(71), frame: Rect { x: 164.0, y: 434.0, width: 124.0, height: 24.0 } }
+SetFrame { id: WidgetId(69), frame: Rect { x: 32.0, y: 438.0, width: 57.0, height: 19.0 } }
+SetFrame { id: WidgetId(70), frame: Rect { x: 164.0, y: 434.0, width: 124.0, height: 24.0 } }
+SetFrame { id: WidgetId(71), frame: Rect { x: 32.0, y: 426.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(72), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(73), frame: Rect { x: 32.0, y: 466.0, width: 268.0, height: 1.0 } }
 SetFrame { id: WidgetId(74), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(75), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(76), frame: Rect { x: 32.0, y: 467.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(77), frame: Rect { x: 32.0, y: 478.0, width: 57.0, height: 19.0 } }
-SetFrame { id: WidgetId(78), frame: Rect { x: 32.0, y: 478.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(79), frame: Rect { x: 164.0, y: 475.0, width: 124.0, height: 24.0 } }
+SetFrame { id: WidgetId(77), frame: Rect { x: 32.0, y: 479.0, width: 57.0, height: 19.0 } }
+SetFrame { id: WidgetId(78), frame: Rect { x: 164.0, y: 475.0, width: 124.0, height: 24.0 } }
+SetFrame { id: WidgetId(79), frame: Rect { x: 32.0, y: 467.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(80), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(81), frame: Rect { x: 32.0, y: 507.0, width: 268.0, height: 1.0 } }
 SetFrame { id: WidgetId(82), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(83), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(84), frame: Rect { x: 32.0, y: 508.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(85), frame: Rect { x: 32.0, y: 519.0, width: 35.0, height: 19.0 } }
-SetFrame { id: WidgetId(86), frame: Rect { x: 32.0, y: 519.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(87), frame: Rect { x: 164.0, y: 516.0, width: 124.0, height: 24.0 } }
+SetFrame { id: WidgetId(85), frame: Rect { x: 32.0, y: 520.0, width: 35.0, height: 19.0 } }
+SetFrame { id: WidgetId(86), frame: Rect { x: 164.0, y: 516.0, width: 124.0, height: 24.0 } }
+SetFrame { id: WidgetId(87), frame: Rect { x: 32.0, y: 508.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(88), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(89), frame: Rect { x: 20.0, y: 568.0, width: 45.0, height: 19.0 } }
 SetFrame { id: WidgetId(90), frame: Rect { x: 20.0, y: 593.0, width: 280.0, height: 224.0 } }
@@ -952,9 +952,9 @@ SetFrame { id: WidgetId(214), frame: Rect { x: 32.0, y: 1457.0, width: 268.0, he
 SetFrame { id: WidgetId(215), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(216), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(217), frame: Rect { x: 32.0, y: 1458.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(218), frame: Rect { x: 32.0, y: 1469.0, width: 87.0, height: 19.0 } }
-SetFrame { id: WidgetId(219), frame: Rect { x: 32.0, y: 1469.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(220), frame: Rect { x: 164.0, y: 1466.0, width: 124.0, height: 24.0 } }
+SetFrame { id: WidgetId(218), frame: Rect { x: 32.0, y: 1470.0, width: 87.0, height: 19.0 } }
+SetFrame { id: WidgetId(219), frame: Rect { x: 164.0, y: 1466.0, width: 124.0, height: 24.0 } }
+SetFrame { id: WidgetId(220), frame: Rect { x: 32.0, y: 1458.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(221), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(222), frame: Rect { x: 32.0, y: 1498.0, width: 268.0, height: 1.0 } }
 SetFrame { id: WidgetId(223), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
@@ -1010,7 +1010,7 @@ SetFrame { id: WidgetId(271), frame: Rect { x: 0.0, y: 61.0, width: 346.0, heigh
 SetFrame { id: WidgetId(272), frame: Rect { x: 0.0, y: 61.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(273), frame: Rect { x: 0.0, y: 61.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(274), frame: Rect { x: 12.0, y: 61.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(275), frame: Rect { x: 12.0, y: 72.0, width: 35.0, height: 19.0 } }
+SetFrame { id: WidgetId(275), frame: Rect { x: 12.0, y: 73.0, width: 35.0, height: 19.0 } }
 SetFrame { id: WidgetId(276), frame: Rect { x: 177.0, y: 69.0, width: 157.0, height: 24.0 } }
 SetFrame { id: WidgetId(277), frame: Rect { x: 12.0, y: 101.0, width: 334.0, height: 1.0 } }
 SetFrame { id: WidgetId(278), frame: Rect { x: 0.0, y: 61.0, width: 0.0, height: 0.0 } }
@@ -1059,7 +1059,7 @@ SetFrame { id: WidgetId(319), frame: Rect { x: 366.0, y: 61.0, width: 373.0, hei
 SetFrame { id: WidgetId(320), frame: Rect { x: 366.0, y: 61.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(321), frame: Rect { x: 366.0, y: 61.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(322), frame: Rect { x: 378.0, y: 61.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(323), frame: Rect { x: 378.0, y: 75.0, width: 37.0, height: 20.0 } }
+SetFrame { id: WidgetId(323), frame: Rect { x: 378.0, y: 76.0, width: 37.0, height: 20.0 } }
 SetFrame { id: WidgetId(324), frame: Rect { x: 556.0, y: 69.0, width: 171.0, height: 32.0 } }
 SetFrame { id: WidgetId(325), frame: Rect { x: 8.0, y: 4.0, width: 155.0, height: 24.0 } }
 SetFrame { id: WidgetId(326), frame: Rect { x: 378.0, y: 109.0, width: 361.0, height: 1.0 } }
@@ -1473,7 +1473,7 @@ SetFrame { id: WidgetId(730), frame: Rect { x: 1084.0, y: 4.0, width: 4.0, heigh
 # step 1: Select(2) on test id "kit.preset"
 > SelectionChanged { id: WidgetId(8), index: 2 }
 SetProp { id: WidgetId(26), prop: Text("Sorbet") }
-SetProp { id: WidgetId(34), prop: Text("#E8590C") }
+SetProp { id: WidgetId(33), prop: Text("#E8590C") }
 SetProp { id: WidgetId(41), prop: Value(55.0) }
 SetProp { id: WidgetId(42), prop: Text("55°") }
 SetProp { id: WidgetId(48), prop: Value(0.014999999664723873) }
@@ -2033,7 +2033,7 @@ SetFrame { id: WidgetId(389), frame: Rect { x: 9.0, y: 10.0, width: 357.0, heigh
 # step 2: expect test id "kit.name" Text("Sorbet")
 # step 3: snapshot "sorbet"
 # step 4: SetText("#D6336C") on test id "kit.accent"
-> TextChanged { id: WidgetId(34), text: "#D6336C" }
+> TextChanged { id: WidgetId(33), text: "#D6336C" }
 SetToolbarItemState { window: WindowId(1), item: ToolbarItemId(3), enabled: true, checked: None }
 SetProp { id: WidgetId(8), prop: Selected(5) }
 SetProp { id: WidgetId(26), prop: Text("Custom") }
@@ -2118,20 +2118,20 @@ SetMenuItemState { item: MenuItemId(11), enabled: true, checked: Some(false) }
 SetMenuItemState { item: MenuItemId(13), enabled: true, checked: Some(true) }
 > WindowAppearanceChanged { window: WindowId(1), appearance: Dark }
 SetProp { id: WidgetId(14), prop: Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 18 })) }
-SetProp { id: WidgetId(33), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 69, b: 58, a: 255 }))) }
+SetProp { id: WidgetId(34), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 69, b: 58, a: 255 }))) }
 SetProp { id: WidgetId(35), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 69, b: 58, a: 255 }))) }
-SetProp { id: WidgetId(62), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 69, b: 58, a: 255 }))) }
+SetProp { id: WidgetId(63), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 69, b: 58, a: 255 }))) }
 SetProp { id: WidgetId(64), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 69, b: 58, a: 255 }))) }
-SetProp { id: WidgetId(70), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 69, b: 58, a: 255 }))) }
+SetProp { id: WidgetId(71), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 69, b: 58, a: 255 }))) }
 SetProp { id: WidgetId(72), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 69, b: 58, a: 255 }))) }
-SetProp { id: WidgetId(78), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 69, b: 58, a: 255 }))) }
+SetProp { id: WidgetId(79), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 69, b: 58, a: 255 }))) }
 SetProp { id: WidgetId(80), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 69, b: 58, a: 255 }))) }
-SetProp { id: WidgetId(86), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 69, b: 58, a: 255 }))) }
+SetProp { id: WidgetId(87), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 69, b: 58, a: 255 }))) }
 SetProp { id: WidgetId(88), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 69, b: 58, a: 255 }))) }
 SetProp { id: WidgetId(102), prop: Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 18 })) }
 SetProp { id: WidgetId(128), prop: Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 18 })) }
 SetProp { id: WidgetId(141), prop: Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 18 })) }
-SetProp { id: WidgetId(219), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 69, b: 58, a: 255 }))) }
+SetProp { id: WidgetId(220), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 69, b: 58, a: 255 }))) }
 SetProp { id: WidgetId(221), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 69, b: 58, a: 255 }))) }
 SetProp { id: WidgetId(227), prop: Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 18 })) }
 SetProp { id: WidgetId(252), prop: Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 18 })) }
@@ -2447,7 +2447,7 @@ SetProp { id: WidgetId(389), prop: TextColor(Some(Rgba(Rgba { r: 248, g: 248, b:
 > SelectionChanged { id: WidgetId(8), index: 0 }
 SetToolbarItemState { window: WindowId(1), item: ToolbarItemId(3), enabled: false, checked: None }
 SetProp { id: WidgetId(26), prop: Text("Aluminium") }
-SetProp { id: WidgetId(34), prop: Text("#3A5AD8") }
+SetProp { id: WidgetId(33), prop: Text("#3A5AD8") }
 SetProp { id: WidgetId(41), prop: Value(250.0) }
 SetProp { id: WidgetId(42), prop: Text("250°") }
 SetProp { id: WidgetId(48), prop: Value(0.012000000104308128) }
@@ -2981,7 +2981,7 @@ SetFrame { id: WidgetId(316), frame: Rect { x: 8.0, y: 5.0, width: 326.0, height
 SetFrame { id: WidgetId(317), frame: Rect { x: 364.0, y: 0.0, width: 377.0, height: 19.0 } }
 SetFrame { id: WidgetId(318), frame: Rect { x: 364.0, y: 25.0, width: 377.0, height: 16.0 } }
 SetFrame { id: WidgetId(319), frame: Rect { x: 366.0, y: 61.0, width: 373.0, height: 136.0 } }
-SetFrame { id: WidgetId(323), frame: Rect { x: 378.0, y: 75.0, width: 37.0, height: 20.0 } }
+SetFrame { id: WidgetId(323), frame: Rect { x: 378.0, y: 76.0, width: 37.0, height: 20.0 } }
 SetFrame { id: WidgetId(324), frame: Rect { x: 556.0, y: 69.0, width: 171.0, height: 32.0 } }
 SetFrame { id: WidgetId(325), frame: Rect { x: 8.0, y: 4.0, width: 155.0, height: 24.0 } }
 SetFrame { id: WidgetId(326), frame: Rect { x: 378.0, y: 109.0, width: 361.0, height: 1.0 } }
