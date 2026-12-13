@@ -6,6 +6,7 @@
 //! default sizes come from the backend's
 //! [`PlatformMetrics`].
 
+use crate::components::layout::{ColumnWidth, GridCollapse};
 use crate::metrics::{ContentPlacement, ControlMetrics, PlatformMetrics};
 use crate::protocol::{ControlSize, Size, TextMeasurer, TextStyle, WidgetKind};
 use crate::runtime::tree::store::{LKey, Node};
@@ -703,7 +704,212 @@ impl SemanticPass<'_> {
         for &child in &node.children {
             self.visit(child);
         }
+        self.collapse_grid(key);
         self.place_children(key);
+    }
+
+    /// Whether the grid `node` is laid out stacked: its taffy columns are
+    /// not the ones its style asks for.
+    fn is_collapsed(&self, node: &Node) -> bool {
+        let Some(grid) = node.style.semantics().and_then(|s| s.grid.as_ref()) else {
+            return false;
+        };
+        grid.collapse == GridCollapse::Stack
+            && grid.columns.len() > 1
+            && self
+                .taffy
+                .style(node.taffy)
+                .is_ok_and(|t| t.grid_template_columns.len() != grid.columns.len())
+    }
+
+    /// `Grid::collapse(GridCollapse::Stack)` (WS-9 Phase D): a grid whose
+    /// own width is less than its columns' minimum widths plus gaps lays
+    /// its cells out as one column, in row-major order, and goes back to
+    /// its columns when it is wide enough again. Only taffy styles change:
+    /// no widget is created or destroyed. The minimums come from the
+    /// cells' content (see [`Self::min_width`]), so the decision is the
+    /// same whichever way the grid is laid out now.
+    fn collapse_grid(&mut self, key: LKey) {
+        let nodes = self.nodes;
+        let node = &nodes[key];
+        let Some(grid) = node.style.semantics().and_then(|s| s.grid.as_ref()) else {
+            return;
+        };
+        if grid.collapse != GridCollapse::Stack || grid.columns.len() < 2 {
+            return;
+        }
+        let width = self.layout(key).size.width;
+        let collapse = width + MARGIN_EPSILON < self.grid_min_width(key);
+        if collapse == self.is_collapsed(node) {
+            return;
+        }
+        let mut container = self.taffy.style(node.taffy).expect("taffy style").clone();
+        apply_grid(&mut container, &node.style);
+        if collapse {
+            container.grid_template_columns = vec![taffy::GridTemplateComponent::Single(minmax(
+                length(0.0_f32),
+                fr(1.0_f32),
+            ))];
+        }
+        self.taffy
+            .set_style(node.taffy, container)
+            .expect("taffy set_style");
+        // Stacked rows: each cell its own, in row-major order; a cell
+        // behind others spans the stacked rows of the rows it spanned.
+        let through: Vec<LKey> = node.children.iter().map(|&c| self.through(c)).collect();
+        let cell_of = |i: usize| nodes[through[i]].style.semantics().and_then(|s| s.cell);
+        let mut order: Vec<(u16, u16, usize)> = Vec::new();
+        for i in 0..node.children.len() {
+            if let Some(cell) = cell_of(i) {
+                // A cell spanning rows (a section's background) covers
+                // the stacked rows of those rows instead of taking one.
+                if cell.row_span == 1 {
+                    order.push((cell.row, cell.column, i));
+                }
+            }
+        }
+        order.sort_unstable();
+        let mut stacked: HashMap<usize, u16> = HashMap::new();
+        let mut first_of_row: HashMap<u16, (u16, u16)> = HashMap::new();
+        for (n, &(row, _, i)) in order.iter().enumerate() {
+            let n = u16::try_from(n).unwrap_or(u16::MAX);
+            stacked.insert(i, n);
+            let entry = first_of_row.entry(row).or_insert((n, 0));
+            entry.1 += 1;
+        }
+        for (i, &c) in node.children.iter().enumerate() {
+            let target = nodes[c].taffy;
+            let mut style = self.taffy.style(target).expect("taffy style").clone();
+            let child = &nodes[self.through(c)];
+            apply_grid(&mut style, &child.style);
+            if collapse {
+                if let Some(cell) = cell_of(i) {
+                    let (start, rows) = match stacked.get(&i) {
+                        Some(&n) => (n, 1),
+                        None => {
+                            // Spanning rows: from the first stacked row of
+                            // its first row over every stacked row of the
+                            // rows it covers.
+                            let mut start = None;
+                            let mut rows = 0u16;
+                            for row in cell.row..cell.row.saturating_add(cell.row_span) {
+                                if let Some(&(first, count)) = first_of_row.get(&row) {
+                                    start.get_or_insert(first);
+                                    rows += count;
+                                }
+                            }
+                            (start.unwrap_or(0), rows.max(1))
+                        }
+                    };
+                    style.grid_row = taffy::Line {
+                        start: line(grid_line(start)),
+                        end: span(rows.clamp(1, GRID_MAX_TRACKS)),
+                    };
+                    style.grid_column = taffy::Line {
+                        start: line(1),
+                        end: span(1),
+                    };
+                    style.justify_self = None;
+                }
+            }
+            self.taffy
+                .set_style(target, style)
+                .expect("taffy set_style");
+        }
+        self.changed = true;
+    }
+
+    /// The narrowest a grid's columns go: per column the widest of its
+    /// one-column cells at their minimum width (fixed columns their
+    /// width), plus the gaps between columns and the grid's padding.
+    fn grid_min_width(&self, key: LKey) -> f32 {
+        let nodes = self.nodes;
+        let node = &nodes[key];
+        let Some(grid) = node.style.semantics().and_then(|s| s.grid.as_ref()) else {
+            return 0.0;
+        };
+        let mut columns: Vec<f32> = grid
+            .columns
+            .iter()
+            .map(|c| match c.width {
+                ColumnWidth::Points(points) => points.max(0.0),
+                _ => 0.0,
+            })
+            .collect();
+        for &c in &node.children {
+            let child = &nodes[self.through(c)];
+            let Some(cell) = child.style.semantics().and_then(|s| s.cell) else {
+                continue;
+            };
+            let column = usize::from(cell.column);
+            if cell.span != 1 || cell.row_span != 1 || column >= columns.len() || child.hidden {
+                continue;
+            }
+            if matches!(grid.columns[column].width, ColumnWidth::Points(_)) {
+                continue;
+            }
+            let outer = self.min_width(c) + self.horizontal_margins(nodes[c].taffy);
+            columns[column] = columns[column].max(outer);
+        }
+        let style = self.taffy.style(node.taffy).expect("taffy style");
+        let gap = points(style.gap.width).unwrap_or(0.0);
+        columns.iter().sum::<f32>() + gap * (columns.len() - 1) as f32 + horizontal_padding(style)
+    }
+
+    /// A node's minimum content width, without laying it out: a leaf's
+    /// min-content measurement (at least its minimum width), a row's
+    /// children side by side, a column's widest child, a grid's
+    /// [`Self::grid_min_width`].
+    fn min_width(&self, key: LKey) -> f32 {
+        let nodes = self.nodes;
+        let node = &nodes[key];
+        if node.hidden {
+            return 0.0;
+        }
+        let style = self.taffy.style(node.taffy).expect("taffy style");
+        if let Some(fixed) = points_dim(style.size.width) {
+            return fixed;
+        }
+        let floor = points_dim(style.min_size.width).unwrap_or(0.0);
+        if node.children.is_empty() {
+            let measured = self.taffy.get_node_context(node.taffy).map_or(0.0, |ctx| {
+                measure(
+                    taffy::Size::NONE,
+                    taffy::Size {
+                        width: AvailableSpace::MinContent,
+                        height: AvailableSpace::MaxContent,
+                    },
+                    Some(ctx),
+                    self.measurer,
+                    self.metrics,
+                )
+                .width
+            });
+            return measured.max(floor);
+        }
+        if node.kind == ElementKind::Scroll {
+            return floor;
+        }
+        if node.style.semantics().is_some_and(|s| s.grid.is_some()) {
+            return self.grid_min_width(key).max(floor);
+        }
+        let children = node.children.iter().filter(|&&c| !nodes[c].hidden);
+        let outer = |c: LKey| self.min_width(c) + self.horizontal_margins(nodes[c].taffy);
+        let content = if style.flex_direction == FlexDirection::Row {
+            let gap = points(style.gap.width).unwrap_or(0.0);
+            let mut n = 0usize;
+            let sum: f32 = children.inspect(|_| n += 1).map(|&c| outer(c)).sum();
+            sum + gap * n.saturating_sub(1) as f32
+        } else {
+            children.map(|&c| outer(c)).fold(0.0, f32::max)
+        };
+        (content + horizontal_padding(style)).max(floor)
+    }
+
+    fn horizontal_margins(&self, node: taffy::NodeId) -> f32 {
+        let style = self.taffy.style(node).expect("taffy style");
+        let m = |l: LengthPercentageAuto| l.resolve_to_option(0.0, |_, _| 0.0).unwrap_or(0.0);
+        m(style.margin.left) + m(style.margin.right)
     }
 
     /// The scroll gutter (WS-9 Phase D): when a scroll view's content
@@ -747,8 +953,12 @@ impl SemanticPass<'_> {
         self.changed = true;
     }
 
-    fn axis(node: &Node) -> Axis {
+    fn axis(&self, node: &Node) -> Axis {
         if node.style.semantics().is_some_and(|s| s.grid.is_some()) {
+            // A collapsed grid is one column of cells, each on its own row.
+            if self.is_collapsed(node) {
+                return Axis::Column;
+            }
             Axis::Grid
         } else if node.kind == ElementKind::Row {
             Axis::Row
@@ -804,7 +1014,7 @@ impl SemanticPass<'_> {
         if parent.layout_transparent && parent.children.len() == 1 {
             return;
         }
-        let axis = Self::axis(parent);
+        let axis = self.axis(parent);
         let mut margins = self.static_margins(key);
         // First baselines: per row (one row unless this is a grid), the
         // lowest margin-top + baseline, then each child's top margin makes
@@ -872,7 +1082,7 @@ impl SemanticPass<'_> {
     fn static_margins(&self, key: LKey) -> Vec<Edges> {
         let nodes = self.nodes;
         let parent = &nodes[key];
-        let axis = Self::axis(parent);
+        let axis = self.axis(parent);
         let alignment_rects = parent.style.semantics().is_some_and(|s| s.alignment_rects);
         parent
             .children
@@ -916,7 +1126,7 @@ impl SemanticPass<'_> {
         if node.layout_transparent && node.children.len() == 1 {
             return;
         }
-        let axis = Self::axis(node);
+        let axis = self.axis(node);
         let margins = self.static_margins(key);
         for (&c, mut m) in node.children.iter().zip(margins) {
             let taffy_node = nodes[c].taffy;
@@ -962,7 +1172,7 @@ impl SemanticPass<'_> {
         if node.kind == ElementKind::Scroll {
             return None;
         }
-        let axis = Self::axis(node);
+        let axis = self.axis(node);
         let mut visible = node.children.iter().copied().filter(|&c| !nodes[c].hidden);
         let mut taking_part = visible
             .clone()
@@ -1098,6 +1308,30 @@ impl SemanticPass<'_> {
         self.taffy.set_style(node, style).expect("taffy set_style");
         self.changed = true;
     }
+}
+
+/// A length in points, if it is one.
+fn points(l: LengthPercentage) -> Option<f32> {
+    let raw = l.into_raw();
+    (raw.tag() == taffy::CompactLength::LENGTH_TAG).then(|| raw.value())
+}
+
+/// A dimension in points, if it is one.
+fn points_dim(d: Dimension) -> Option<f32> {
+    d.into_option()
+}
+
+/// A style's left and right padding and border, in points.
+fn horizontal_padding(style: &taffy::Style) -> f32 {
+    [
+        style.padding.left,
+        style.padding.right,
+        style.border.left,
+        style.border.right,
+    ]
+    .into_iter()
+    .filter_map(points)
+    .sum()
 }
 
 /// Whether a native `kind` draws text, so has a first baseline even when

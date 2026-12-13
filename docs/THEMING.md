@@ -62,6 +62,31 @@ system theme uses each platform's own palette, metrics and type ramp.
 | `Theme::adwaita()` | `"Adwaita"` | libadwaita 1.5 (decision D1): its light and dark palette, with the accent, link and focus ring following the desktop's accent (`SystemColor::Accent` and `Link`, which GTK resolves from the theme and repaints when the theme or appearance changes; a portal-only accent change is not repainted yet, a WS-6 follow-up; libadwaita's #3584E4 is only the reference value), its type ramp (11pt body, scaled to the backend's; titles at weight 800, headings 700, the large title 300), radii 4/6/12/18, control heights 24/34/42 and GNOME's spacing. |
 | `Theme::aluminium()` | `"Aluminium"` | Aluminium's own look on every platform: `DesignKit::aluminium().build()`. |
 
+### Where the preset values come from
+
+The platform presets' values (WS-9 Phase D, `docs/design/WAVE4B.md`
+§2.3–2.5) are taken from each platform's published design sources;
+`theme/defaults_tests.rs` asserts every one of them.
+
+| Preset | Sources | Notes |
+|---|---|---|
+| `macos()` | Apple's Human Interface Guidelines (the macOS typography table and layout guidance), AppKit's `NSFont.TextStyle` and `NSColor` semantics | Colours are system colours wherever AppKit has one. Group radius 10, grouped-form rows 36pt and `GroupBorder` at 6% black (6% white in dark) are recalled values still to be confirmed against native captures (WAVE4B marks them *confirm*). |
+| `fluent()` | WinUI 3 theme resources (`Common_themeresources_any.xaml`: colour and type ramps), WinUI Gallery's design pages, the Windows Community Toolkit `SettingsCard` for settings geometry | `AccentText` is the system link colour; `OnAccent` stays white until WS-1D2 adds a system colour for text on the accent. |
+| `adwaita()` | The libadwaita 1.5 stylesheet (`_colors.scss`, `_common.scss`, `_lists.scss`; the defaults of `AdwPreferencesPage`, `AdwActionRow`, `AdwNavigationSplitView`), the GNOME HIG | `AccentText` is the desktop's link colour (`accent_color`), not the accent fill. |
+
+### Window backgrounds
+
+`theme.window_background` decides who paints the window. The presets
+leave it `None`: the platform paints its own window background. Every
+kit sets `Some(Color::Token(WindowBackground))`, so a kit owns the whole
+window, not just the widgets in it. The core sends the resolved colour
+to each window created with `WindowBackground::Default` and follows
+theme and appearance changes with `Mutation::SetWindowBackground`; a
+window the app gave its own background keeps it. Backends opt in with
+`Capabilities::window_background_updates` (see `BACKEND_CONTRACT.md`,
+"Window backgrounds"); without it a kit's window keeps the platform's
+background.
+
 `Theme::system()` asks the running core's `PlatformMetrics::platform()`
 which preset to use (`MacOS` → `macos()`, `Windows` → `fluent()`, `Linux`
 → `adwaita()`) and takes the backend's `layout_metrics()` when it reports
@@ -129,15 +154,31 @@ pub enum Color {
 | Group | Tokens |
 |---|---|
 | Text | `Label`, `SecondaryLabel`, `TertiaryLabel`, `Placeholder`, `Link` |
-| Accent | `Accent`, `OnAccent`, `FocusRing` |
+| Accent | `Accent`, `OnAccent`, `FocusRing`, `AccentText` |
 | Selection | `SelectedBackground`, `SelectedLabel` |
 | Surfaces | `WindowBackground`, `ControlBackground`, `ElevatedBackground`, `GroupBackground`, `SidebarBackground`, `Scrim` |
-| Lines | `Separator`, `Border`, `StrongBorder` |
+| Lines | `Separator`, `Border`, `StrongBorder`, `GroupBorder` |
 | Fills | `FillHover`, `FillPressed`, `FillDisabled` |
 | Status | `Danger`, `Warning`, `Success`, `Info`, and a tinted surface for each: `DangerBackground`, `WarningBackground`, `SuccessBackground`, `InfoBackground` |
 
-`ColorToken::ALL` lists them in this order. Every token from before
-WS-9 Phase C keeps its name and meaning.
+`ColorToken::ALL` lists them in their declaration order, with the WS-9
+Phase D additions `AccentText` and `GroupBorder` last. Every token from
+before WS-9 Phase C keeps its name and meaning.
+
+**Fill and text are different colours.** `Accent` is a fill and a graphic:
+it reaches 3:1 against the window, enough for a button's background, a
+slider's track or a selection, not for text. `AccentText` is the accent as
+text or a glyph on the window, control and group backgrounds, at 4.5:1:
+accent-coloured labels, borderless and link-style buttons, a selected
+tab's title. Every platform's design system makes the same split (macOS's
+`controlAccentColor` and its text use, WinUI's `AccentTextFillColor`,
+libadwaita's `accent_bg_color` and `accent_color`). Use `Accent` for
+anything filled and `AccentText` for anything read.
+
+`GroupBorder` is the hairline around a group, card or boxed list, and may
+be fully transparent (Adwaita's dark groups have none).
+`MetricToken::RadiusGroup` (`theme.metrics.radius_group`) is a group's
+corner radius.
 
 How each kind reaches the backend:
 
@@ -210,6 +251,7 @@ exactly the native contrast. Each is a documented `NativeException`
 | macOS | `SecondaryLabel` on the window, control and group backgrounds | `secondaryLabelColor`, 3.8–4.0:1 in light |
 | macOS | `Link` on `WindowBackground` | `linkColor`, 4.45:1 in light |
 | macOS | `OnAccent` on `Accent` | white on system blue, 4.0:1 light, 3.65:1 dark |
+| macOS | `AccentText` on the window, control and group backgrounds | `controlAccentColor` as text: 3.4, 4.0 and 3.1:1 in light; 3.5 and 3.0:1 in dark |
 | Linux | `SecondaryLabel` on the window, control and group backgrounds | `.dim-label`, 3.2:1 in light |
 | Linux | `OnAccent` on `Accent` | white on `accent_bg_color` (#3584E4), 3.77:1 |
 
@@ -219,7 +261,7 @@ the pair are still the preset's. Edit the pair, check the preset against
 another platform, or build a kit (even one with `Accent::System` and the
 very same colours) and it is a failure. `theme.contrast_issues(platform)`
 returns the failures alone. Every built-in theme has no failures in light,
-dark and high contrast; Fluent and both built-in kits need no exceptions.
+dark and high contrast; Fluent and the built-in kits need no exceptions.
 
 ## Design kits
 
@@ -239,16 +281,16 @@ let brand = DesignKit::new("Brand")
 
 | Parameter | Type | Drives |
 |---|---|---|
-| `accent` | `Accent::System` or `Accent::Seed(Rgba)` | `Accent`, `OnAccent`, `Link`, `FocusRing`, `SelectedBackground`, `SelectedLabel`. `System` maps them to the platform's accent system colours. |
+| `accent` | `Accent::System` or `Accent::Seed(Rgba)` | `Accent`, `OnAccent`, `Link`, `AccentText`, `FocusRing`, `SelectedBackground`, `SelectedLabel`. `System` maps them to the platform's accent system colours (`AccentText` to the accent on macOS and to the link colour elsewhere, as the presets do). |
 | `neutral` | `Neutral { hue, chroma, contrast }` | Every label, surface, line and fill, from one OKLCH ramp per appearance. `Neutral::gray()` is untinted. `contrast` (0–1) spreads the ramp. |
 | `status` | `StatusColors` | `Danger`, `Warning`, `Success`, `Info` and their backgrounds. A `None` uses the kit's default hue. |
-| `radius` | `RadiusScale { base, style }` | The six radii: `small`, `medium`, `large` and `xl` are ½, 1, 2 and 3 × `base` (`Sharp` makes them 0; `Pill` makes `medium`, the controls' radius, full). |
+| `radius` | `RadiusScale { base, style }` | The radii: `small`, `medium`, `large` and `xl` are ½, 1, 2 and 3 × `base`, and `radius_group` 1½ × `base`, rounded to a half point (`Sharp` makes them 0; `Pill` makes `medium`, the controls' radius, full). |
 | `density` | `Compact`, `Regular`, `Comfortable` or `Factor(f)` | Multiplies the spacing scale, `LayoutMetrics` and control heights. |
 | `type_scale` | `TypeRamp { family, base, ratio, regular, emphasis, … }` | Every text role: sizes step by `ratio` from `base`; line height is the size plus 40% (between 3 and 6pt). |
 | `control_height` | `f32` | Regular control height; small and large are 0.8× and 1.2×. |
 | `fit_hit_target` | `bool` | Raise the regular control height to the platform's minimum hit target (off by default). |
 | `elevation` | `Flat`, `Shadow` or `Tinted` | `Elevations`. |
-| `stroke` | `Stroke { width, contrast }` | Stroke widths, and the opacity of `Separator` and `Border`. |
+| `stroke` | `Stroke { width, contrast }` | Stroke widths, and the opacity of `Separator`, `GroupBorder` and `Border`. |
 | `motion` | `MotionStyle { speed, easing }` | Durations (divided by `speed`) and easing. |
 | `focus_ring` | `FocusRing { width, offset, color, style }` | Focus ring metrics and `FocusRingStyle` (`Outline`, Fluent's `TwoTone`, `Inset`), and its colour when set (else the accent). |
 | `contrast` | `Contrast` | The built theme's `contrast`. |
@@ -260,8 +302,12 @@ are chosen by contrast rather than copied: `OnAccent` is white or near
 black, whichever reads better on the accent, and each label is pushed away
 from every surface it sits on until it passes its contrast class. The
 high-contrast layer is generated the same way at the stricter thresholds,
-and holds only the tokens that differ. As a result, a kit with parameters
-in range and a seed accent builds a theme with no contrast failures. A kit
+and holds only the tokens that differ. Every label token (the tertiary
+label and placeholder included), `Link` and `AccentText` reaches 4.5:1 on
+every background a label sits on: window, control, elevated, group and
+sidebar. As a result, a kit with parameters in range and a seed accent
+builds a theme with no contrast failures, and passes the testkit's layout
+`contrast` check, which holds every enabled label to body-text contrast. A kit
 with `Accent::System` is checked against the platform's reference accent
 with white text on it, and can fail: the protocol has no system colour for
 text on the accent yet, so on a platform whose accent is light (Windows'
@@ -294,11 +340,21 @@ controls are 30pt on macOS, 32 on Windows and 34 on GNOME, so it validates
 everywhere. `build()` builds for the platform the app runs on;
 `build_for(platform)` names one.
 
-Built-in kits:
+Built-in kits (`docs/design/WAVE4B.md` §2.6). Each paints its window
+(`window_background`) and lays out on the kit's 4pt grid: margins 24
+(block 24), related 4, control 8, group 24, section header 8, inset 12×8,
+rows 32/36/44, grouped-form rows 44, sidebar rows 32, all times density.
 
-* **`DesignKit::aluminium()`** — accent `#3A5AD8`, a cool neutral
-  (hue 275, chroma 0.008), 8pt radius, 14pt body at ratio 1.2, 30pt
-  controls (raised to Windows' 32 and GNOME's 34 hit targets). `Theme::aluminium()` is its `build()`.
+| Kit | Accent | Neutral (hue, chroma, contrast) | Radius (group) | Density | Type (base, ratio, weights) | Controls | Elevation | Stroke (width, contrast) | Focus ring (width, offset) |
+|---|---|---|---|---|---|---|---|---|---|
+| `aluminium()` — the house style | `#3A5AD8` cobalt | 250, 0.012, 0.55 | rounded 8 (12) | Regular | 14, 1.2, 400/600 | 30 (fit to hit target) | Shadow | 1, 0.5 | 2, 2 |
+| `graphite()` — a dense professional tool | `#1F9E8F` teal | 250, 0.004, 0.8 | rounded 3 (4.5) | Compact | 12, 1.15, 400/600 | 26 | Flat | 1, 0.8 | 2, 0 |
+| `sorbet()` — a friendly consumer app | `#E8590C` tangerine | 55, 0.015, 0.4 | pill 12 (18) | Comfortable | 15, 1.25, 400/700 | 34 | Shadow | 1, 0.3 | 3, 2 |
+| `paper()` — reading and writing | `#B3261E` ink red | 85, 0.012, 1.0 | sharp (0) | Regular | 14, 1.333, 400/700 | 30 | Tinted | 1, 1.0 | 2, 2 |
+
+`Theme::aluminium()` is `DesignKit::aluminium().build()`; the others are
+reached through `DesignKit::graphite().build()` and so on.
+
 * **`DesignKit::fluent()`** — Fluent's shape as a kit: accent `#0078D4`,
   4pt radius, 14pt body at ratio 1.25, 32pt controls, a 2pt focus ring at
   1pt offset, Fluent easing. Use it as a starting point for a branded
