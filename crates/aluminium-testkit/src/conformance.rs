@@ -441,6 +441,7 @@ pub fn scenarios() -> Vec<Scenario> {
         scale(),
         system_appearance(),
         window_appearance_override(),
+        window_background(),
         timers(),
         file_dialog_cancel(),
         file_dialog_choose(),
@@ -1283,6 +1284,28 @@ fn window_appearance_override() -> Scenario {
         Locator::nth(WidgetKind::Label, 0),
         Expect::Text("Dark".into()),
     )
+}
+
+/// `SetWindowBackground` (WS-9 Phase D): a kit paints its window in its
+/// own `WindowBackground`, sent after `CreateWindow` to a backend that
+/// claims `window_background_updates`, and re-sent in the dark variant
+/// when the appearance changes. A backend that does not claim it gets no
+/// mutation and keeps the platform's window; the content is the same
+/// either way.
+fn window_background() -> Scenario {
+    Scenario::new("window-background", || {
+        window("Background", || {
+            let appearance = use_appearance();
+            Column::new()
+                .padding(16.0)
+                .child(Text::dynamic(move || format!("{:?}", appearance())))
+                .into()
+        })
+        .theme(aluminium_core::theme::Theme::aluminium())
+    })
+    .expect_shown("Light")
+    .system_appearance(Appearance::Dark)
+    .expect_shown("Dark")
 }
 
 /// `StartTimer` and `Tick`: an interval started by a click fires twice in
