@@ -80,6 +80,48 @@ fn example_scenarios_pass_and_match_snapshots() {
     });
 }
 
+/// `log` with every `Modifiers(n)` spelt as on macOS, so one golden
+/// serves every host: `Modifiers::PRIMARY` resolves at compile time to
+/// Command (`META`) on macOS and to `CONTROL` elsewhere, so off macOS the
+/// two flags are swapped back.
+fn primary_as_on_macos(log: &str) -> String {
+    if cfg!(target_os = "macos") {
+        return log.to_owned();
+    }
+    const CONTROL: u8 = 1 << 1;
+    const META: u8 = 1 << 3;
+    let mut out = String::with_capacity(log.len());
+    let mut rest = log;
+    while let Some(at) = rest.find("Modifiers(") {
+        let (head, tail) = rest.split_at(at + "Modifiers(".len());
+        out.push_str(head);
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+        match tail[..digits].parse::<u8>() {
+            Ok(bits) => {
+                let swapped = (bits & !(CONTROL | META))
+                    | if bits & CONTROL != 0 { META } else { 0 }
+                    | if bits & META != 0 { CONTROL } else { 0 };
+                out.push_str(&swapped.to_string());
+            }
+            Err(_) => out.push_str(&tail[..digits]),
+        }
+        rest = &tail[digits..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[test]
+fn primary_is_spelt_as_on_macos() {
+    let log = "a Modifiers(2) b Modifiers(3) c Modifiers(8) d Modifiers(0)";
+    let expected = if cfg!(target_os = "macos") {
+        log
+    } else {
+        "a Modifiers(8) b Modifiers(9) c Modifiers(2) d Modifiers(0)"
+    };
+    assert_eq!(primary_as_on_macos(log), expected);
+}
+
 #[test]
 fn mutation_streams_match_goldens() {
     for_each_example(|example| {
@@ -89,7 +131,7 @@ fn mutation_streams_match_goldens() {
         let log = format!(
             "# Mutation stream of {}: init, then its scenario.\n{}",
             example.name,
-            recorder.log()
+            primary_as_on_macos(recorder.log())
         );
         check_golden(&format!("{}.mutations.txt", example.short_name()), &log)
     });
