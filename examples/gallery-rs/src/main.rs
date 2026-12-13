@@ -1706,13 +1706,17 @@ fn overlay_tints() -> [(Space, &'static str, Rgba); 4] {
         (
             Space::WindowMargin,
             "WindowMargin",
+            // Translucent red: a measurement mark.
             Rgba::new(230, 60, 60, 90),
         ),
+        // Translucent green: a measurement mark.
         (Space::Control, "Control", Rgba::new(40, 170, 90, 90)),
+        // Translucent blue: a measurement mark.
         (Space::Group, "Group", Rgba::new(50, 110, 230, 90)),
         (
             Space::RowInsetHorizontal,
             "RowInsetHorizontal",
+            // Translucent amber: a measurement mark.
             Rgba::new(230, 160, 30, 90),
         ),
     ]
