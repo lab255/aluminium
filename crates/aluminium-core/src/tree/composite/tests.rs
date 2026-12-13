@@ -1079,6 +1079,93 @@ fn focus_reaches_a_composite_rendered_inside_its_owner() {
     assert_eq!(ui.focused(), Some(ui.only(WidgetKind::TextInput)));
 }
 
+/// `Focus` on a composite its owner reads as data (a field in a form)
+/// reaches the first focusable control in its slots.
+#[test]
+fn focus_on_a_field_reaches_its_control() {
+    let mut ui = client(&form_ops());
+    let input = ui.only(WidgetKind::TextInput);
+    assert_ne!(ui.focused(), Some(input));
+    ui.core().apply_ops(&[Op::Focus { id: NodeId(4) }]).unwrap();
+    ui.flush();
+    assert_eq!(ui.focused(), Some(input));
+}
+
+/// `SetTheme` on a section a form reads as data reaches its fields'
+/// controls; clearing it restores the form's look exactly.
+#[test]
+fn set_theme_reaches_a_section_read_as_data_by_its_form() {
+    let mut ui = client(&form_ops());
+    let before = dump(&ui);
+    let save = ui.widget(ui.find_by_text("Save").unwrap()).frame;
+    ui.core()
+        .apply_ops(&[Op::SetTheme {
+            target: ThemeTarget::Node(NodeId(3)),
+            theme: ThemeSpec::Kit(Box::new(kit().control_height(64.0).name("Tall"))),
+        }])
+        .unwrap();
+    ui.flush();
+    assert_ne!(dump(&ui), before, "the section's controls must change");
+    // Its field's control looks as it does with the theme on the field.
+    let mut by_field = client(&form_ops());
+    by_field
+        .core()
+        .apply_ops(&[Op::SetTheme {
+            target: ThemeTarget::Node(NodeId(4)),
+            theme: ThemeSpec::Kit(Box::new(kit().control_height(64.0).name("Tall"))),
+        }])
+        .unwrap();
+    by_field.flush();
+    let input = |ui: &HeadlessUi| {
+        let w = ui.widget(ui.only(WidgetKind::TextInput));
+        (w.frame.width, w.frame.height, w.font_size, w.corner_radius)
+    };
+    assert_eq!(input(&ui), input(&by_field));
+
+    ui.core()
+        .apply_ops(&[Op::SetTheme {
+            target: ThemeTarget::Node(NodeId(3)),
+            theme: ThemeSpec::Inherit,
+        }])
+        .unwrap();
+    ui.flush();
+    assert_eq!(dump(&ui), before);
+    assert_eq!(ui.widget(ui.find_by_text("Save").unwrap()).frame, save);
+}
+
+/// `SetTheme` on a pane a split view reads as data reaches its content:
+/// the system theme on a pane in a kit split view gives native controls.
+#[test]
+fn set_theme_reaches_a_pane_read_as_data_by_its_split_view() {
+    let mut ui = client(&[
+        Op::SetTheme {
+            target: ThemeTarget::App,
+            theme: ThemeSpec::Kit(Box::new(kit())),
+        },
+        create(1, "SplitView"),
+        create(2, "Pane"),
+        create(3, "Button"),
+        prop(3, "label", text("Save")),
+        slot(2, "content", 3),
+        slot(1, "panes", 2),
+        open(1),
+    ]);
+    let kind = |ui: &HeadlessUi| ui.widget(ui.find_by_text("Save").unwrap()).kind;
+    assert_ne!(
+        kind(&ui),
+        WidgetKind::Button,
+        "the kit draws its own button"
+    );
+    ui.core()
+        .apply_ops(&[Op::SetTheme {
+            target: ThemeTarget::Node(NodeId(2)),
+            theme: ThemeSpec::System,
+        }])
+        .unwrap();
+    ui.flush();
+    assert_eq!(kind(&ui), WidgetKind::Button);
+}
+
 /// A field a form reads as data never expands on its own: `SetTheme` on
 /// it still re-themes its control (the row's label follows the form), and
 /// clearing it restores the form's look exactly.

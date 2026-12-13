@@ -37,6 +37,10 @@ pub(crate) struct CompositeState {
     /// `Focus` reaches it, and its events carry the editor's edit count
     /// and composition state.
     pub focus: crate::view::FocusHandle,
+    /// Its owner reads it as data ([`SlotChild::as_kind`]) rather than
+    /// rendering it: its own theme reaches what the owner builds from it
+    /// through [`Composite::in_own_theme`].
+    pub data: Cell<bool>,
     /// The public edit count of a text kind (see [`EditCount`]).
     pub edits: Cell<EditCount>,
     /// Writes to stream props not taken yet, in order.
@@ -128,12 +132,13 @@ impl Composite {
         &self.state.focus
     }
 
-    /// Build `view` in this node's own op theme, if it has one. For what a
-    /// kind read as data by its owner renders (a `Field`'s control in a
-    /// `Form`): the node's own expansion, which would apply its theme,
-    /// never runs. A theme set or cleared later re-renders the owner.
+    /// Build `view` in this node's op theme, if it has one, or else the
+    /// theme of the nearest owner that is itself read as data (a `Field`
+    /// in a `Section` in a `Form`). For what a kind read as data renders:
+    /// its own expansion, which would apply its theme, never runs. A theme
+    /// set or cleared later re-renders the owner.
     pub fn in_own_theme(&self, view: impl FnOnce() -> View + 'static) -> View {
-        match super::host::node_theme(&self.core, self.state.id) {
+        match super::host::data_theme(&self.core, &self.state) {
             Some(theme) => crate::theme::ThemeScope::new_with(theme, view).into(),
             None => view(),
         }
@@ -387,6 +392,7 @@ impl SlotChild {
         self.composite
             .as_ref()
             .filter(|s| s.spec.kind == spec.kind)
+            .inspect(|state| state.data.set(true))
             .map(|state| Composite {
                 state: state.clone(),
                 core: self.core.clone(),

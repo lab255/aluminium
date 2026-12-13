@@ -59,7 +59,7 @@ fn form(c: &Composite) -> Form {
     for child in c.slot("sections") {
         match child.as_kind(&SECTION) {
             Some(section) => form = form.section(self::section(&section)),
-            None => form = form.row(row(child)),
+            None => form = form.row(row(child, c)),
         }
     }
     form
@@ -89,21 +89,27 @@ fn section(c: &Composite) -> Section {
         section = section.footer(footer);
     }
     for child in c.slot("rows") {
-        section = section.row(row(child));
+        section = section.row(row(child, c));
     }
     section
 }
 
-/// A form row from a slot child: a `Field` or `LabeledContent` composite
-/// as itself, anything else as unlabelled content.
-fn row(child: SlotChild) -> FormRow {
+/// A form row from a slot child of `holder` (a section, or the form): a
+/// `Field` or `LabeledContent` composite as itself, anything else as
+/// unlabelled content in the holder's theme.
+fn row(child: SlotChild, holder: &Composite) -> FormRow {
     if let Some(field) = child.as_kind(&FIELD) {
         return self::field(&field).into();
     }
     if let Some(content) = child.as_kind(&LABELED_CONTENT) {
         return labeled_content(&content).into();
     }
-    LabeledContent::new("", move || child.view()).into()
+    let (child, holder) = (Rc::new(child), holder.clone());
+    LabeledContent::new("", move || {
+        let child = child.clone();
+        holder.in_own_theme(move || child.view())
+    })
+    .into()
 }
 
 pub(crate) static FIELD: CompositeSpec =

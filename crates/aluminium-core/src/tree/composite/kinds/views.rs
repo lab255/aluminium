@@ -81,8 +81,9 @@ pub(crate) static PANE: CompositeSpec = CompositeSpec::new("Pane", "view::Pane",
 .slots(&[SlotSpec::new("content", "The pane's content.")]);
 
 fn pane(c: &Composite) -> Pane {
+    // Read as data: its own theme reaches its content this way.
     let content = match c.first("content") {
-        Some(child) => child.view(),
+        Some(child) => c.in_own_theme(move || child.view()),
         None => Column::new().into(),
     };
     let mut pane = Pane::new(content).size(c.number("size") as f32);

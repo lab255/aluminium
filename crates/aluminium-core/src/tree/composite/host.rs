@@ -439,18 +439,48 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
 /// focus when it is.
 fn focus(rc: &Rc<RefCell<CoreInner>>, id: NodeId) -> Result<(), OpError> {
     let state = composite_of(&rc.borrow(), id)?;
-    if state.focus.widget().is_none() {
-        let mut inner = rc.borrow_mut();
-        let key = owned(&inner, id)?;
-        if let Some(widget) = first_focusable(&inner, key) {
+    let mut inner = rc.borrow_mut();
+    match focus_target(&inner, &state) {
+        Some(widget) => {
             if !inner.tree.pending_focus.contains(&widget) {
                 inner.tree.pending_focus.push(widget);
             }
-            return Ok(());
+        }
+        // A control not mounted yet takes focus when it is.
+        None => {
+            drop(inner);
+            state.focus.focus();
         }
     }
-    state.focus.focus();
     Ok(())
+}
+
+/// The widget `Focus` on a composite reaches: the control its kind bound,
+/// else the first focusable widget of its expansion, else (a composite
+/// its owner reads as data, a `Field` in a `Form`) the first its slots'
+/// nodes reach, in order.
+fn focus_target(inner: &CoreInner, state: &CompositeState) -> Option<crate::protocol::WidgetId> {
+    if let Some(widget) = state.focus.widget() {
+        return Some(widget);
+    }
+    if let Ok(key) = inner.tree.key(state.id) {
+        if let Some(widget) = first_focusable(inner, key) {
+            return Some(widget);
+        }
+    }
+    state
+        .slots
+        .borrow()
+        .iter()
+        .flat_map(|(_, c)| c.clone())
+        .find_map(|child| match inner.composite.composites.get(&child) {
+            Some(child) => focus_target(inner, child),
+            None => inner
+                .tree
+                .key(child)
+                .ok()
+                .and_then(|key| first_focusable(inner, key)),
+        })
 }
 
 /// The editor a text composite renders, with its node, if mounted.
@@ -571,6 +601,7 @@ fn create(rc: &Rc<RefCell<CoreInner>>, id: NodeId, kind: CompositeKind) -> Resul
         scope,
         style: RefCell::new(None),
         focus: FocusHandle::new(),
+        data: Cell::new(false),
         edits: Cell::new(Default::default()),
         queue: RefCell::new(Vec::new()),
         streamed,
@@ -972,6 +1003,31 @@ pub(crate) fn inline_view(core: &Weak<RefCell<CoreInner>>, state: Rc<CompositeSt
 pub(crate) fn node_theme(core: &Weak<RefCell<CoreInner>>, id: NodeId) -> Option<Signal<Theme>> {
     core.upgrade()
         .and_then(|rc| rc.borrow().composite.themes.nodes.get(&id).copied())
+}
+
+/// The op theme for what a composite read as data renders: its own, else
+/// that of the nearest owner up a chain of data reads. An owner that
+/// renders itself applies its own theme.
+pub(crate) fn data_theme(
+    core: &Weak<RefCell<CoreInner>>,
+    state: &CompositeState,
+) -> Option<Signal<Theme>> {
+    let rc = core.upgrade()?;
+    let inner = rc.borrow();
+    let mut cursor = inner.composite.composites.get(&state.id)?.clone();
+    loop {
+        if let Some(theme) = inner.composite.themes.nodes.get(&cursor.id) {
+            return Some(*theme);
+        }
+        if !cursor.data.get() {
+            return None;
+        }
+        let owner = inner.composite.composites.get(&cursor.owner.get()?)?;
+        if !owner.data.get() {
+            return None;
+        }
+        cursor = owner.clone();
+    }
 }
 
 /// Apply the outer layout of the client's `style` (size, flex, margins,
