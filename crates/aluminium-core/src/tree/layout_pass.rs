@@ -97,7 +97,15 @@ impl Tree {
             relax_scroll_ancestors(nodes, taffy, root);
             // WS-9 Phase D: margins that need no layout first, so the
             // semantic rounds below only run when a baseline moves.
-            layout::apply_static_semantics(nodes, taffy, root, measurer.as_ref(), metrics.as_ref());
+            let mut semantics = layout::SemanticState::default();
+            layout::apply_static_semantics(
+                nodes,
+                taffy,
+                root,
+                measurer.as_ref(),
+                metrics.as_ref(),
+                &mut semantics,
+            );
 
             let compute = |taffy: &mut taffy::TaffyTree<MeasureCtx>| {
                 taffy
@@ -127,8 +135,14 @@ impl Tree {
             // rounds; see `layout::SEMANTIC_ROUNDS`).
             let mut settled = false;
             for _ in 0..layout::SEMANTIC_ROUNDS {
-                if !layout::apply_semantics(nodes, taffy, root, measurer.as_ref(), metrics.as_ref())
-                {
+                if !layout::apply_semantics(
+                    nodes,
+                    taffy,
+                    root,
+                    measurer.as_ref(),
+                    metrics.as_ref(),
+                    &mut semantics,
+                ) {
                     settled = true;
                     break;
                 }
@@ -141,7 +155,8 @@ impl Tree {
                         taffy,
                         root,
                         measurer.as_ref(),
-                        metrics.as_ref()
+                        metrics.as_ref(),
+                        &mut semantics,
                     ),
                 "layout semantics did not settle in {} rounds",
                 layout::SEMANTIC_ROUNDS

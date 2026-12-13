@@ -14,7 +14,7 @@ use crate::style::{Align, Dim, Edges, Justify, Style};
 use crate::view::{ElementKind, View, ViewNode};
 use slotmap::SlotMap;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use taffy::prelude::*;
 
@@ -624,21 +624,37 @@ pub(crate) const SEMANTIC_ROUNDS: usize = 64;
 /// whether any taffy style changed, in which case the caller lays out again
 /// (see [`SEMANTIC_ROUNDS`]); when nothing changed the last layout stands,
 /// so a settled tree costs one walk and no extra layout.
+///
+/// Only what changed is visited: a node taffy had marked dirty before the
+/// layout, or one whose frame size the layout changed (`state` recorded
+/// both before it). A subtree with neither lays out as it did, so its
+/// semantics stand.
 pub(crate) fn apply_semantics(
     nodes: &SlotMap<LKey, Node>,
     taffy: &mut TaffyTree<MeasureCtx>,
     root: LKey,
     measurer: &dyn TextMeasurer,
     metrics: &dyn PlatformMetrics,
+    state: &mut SemanticState,
 ) -> bool {
     let mut pass = SemanticPass {
         nodes,
         taffy,
         measurer,
         metrics,
+        state,
         changed: false,
     };
-    pass.visit(root);
+    if pass.needs_visit(root) {
+        pass.visit(root);
+    }
+    if pass.changed {
+        // What the coming layout must look at: the nodes this pass
+        // restyled, and their ancestors.
+        pass.state.dirty.clear();
+        pass.state.sizes.clear();
+        pass.record(root);
+    }
     #[cfg(test)]
     if pass.changed {
         SEMANTIC_ROUNDS_RUN.with(|n| n.set(n.get() + 1));
@@ -646,25 +662,47 @@ pub(crate) fn apply_semantics(
     pass.changed
 }
 
+/// What the semantic passes of one window layout share.
+#[derive(Default)]
+pub(crate) struct SemanticState {
+    /// The nodes taffy had marked dirty before the coming layout (a node
+    /// whose style or content changed, and its ancestors).
+    dirty: HashSet<LKey>,
+    /// Frame sizes before the coming layout: the root's, and those of the
+    /// children of every dirty node.
+    sizes: HashMap<LKey, (f32, f32)>,
+    /// Scroll views whose gutter this layout decided from a layout at the
+    /// gutter-less width (see [`SemanticPass::scroll_gutter`]).
+    gutters_decided: HashSet<LKey>,
+}
+
 /// The part of [`apply_semantics`] that needs no computed layout, applied
 /// before the layout is computed so the semantic pass after it finds
 /// nothing to change unless a baseline moved (WS-9 Phase D: a rebuilt
 /// subtree otherwise cost a second layout every time).
+///
+/// It walks only the nodes taffy has marked dirty (what changed since the
+/// last layout, and its ancestors), and records them and their children's
+/// sizes in `state` for the passes after the layout.
 pub(crate) fn apply_static_semantics(
     nodes: &SlotMap<LKey, Node>,
     taffy: &mut TaffyTree<MeasureCtx>,
     root: LKey,
     measurer: &dyn TextMeasurer,
     metrics: &dyn PlatformMetrics,
+    state: &mut SemanticState,
 ) {
-    SemanticPass {
+    let mut pass = SemanticPass {
         nodes,
         taffy,
         measurer,
         metrics,
+        state,
         changed: false,
-    }
-    .place_statically(root);
+    };
+    let size = pass.size(root);
+    pass.state.sizes.insert(root, size);
+    pass.place_statically(root);
 }
 
 #[cfg(test)]
@@ -673,6 +711,10 @@ thread_local! {
     /// on this thread. Tests compare it to show a settled tree costs no
     /// extra layout.
     pub(crate) static SEMANTIC_ROUNDS_RUN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Nodes the semantic passes (before and after each layout) visited, on
+    /// this thread. Tests compare it to show the passes walk the changed
+    /// path, not the tree.
+    pub(crate) static SEMANTIC_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 struct SemanticPass<'a> {
@@ -680,6 +722,7 @@ struct SemanticPass<'a> {
     taffy: &'a mut TaffyTree<MeasureCtx>,
     measurer: &'a dyn TextMeasurer,
     metrics: &'a dyn PlatformMetrics,
+    state: &'a mut SemanticState,
     changed: bool,
 }
 
@@ -693,6 +736,8 @@ enum Axis {
 
 impl SemanticPass<'_> {
     fn visit(&mut self, key: LKey) {
+        #[cfg(test)]
+        SEMANTIC_VISITS.with(|n| n.set(n.get() + 1));
         let nodes = self.nodes;
         let node = &nodes[key];
         if node.children.is_empty() {
@@ -702,10 +747,47 @@ impl SemanticPass<'_> {
             self.scroll_gutter(key);
         }
         for &child in &node.children {
-            self.visit(child);
+            if self.needs_visit(child) {
+                self.visit(child);
+            }
         }
         self.collapse_grid(key);
         self.place_children(key);
+    }
+
+    /// Whether the layout just computed may have changed `key`'s
+    /// semantics: it was dirty before the layout, or the layout changed its
+    /// frame size (or its size was not recorded). Otherwise it and its
+    /// subtree laid out exactly as before.
+    fn needs_visit(&self, key: LKey) -> bool {
+        self.state.dirty.contains(&key)
+            || self
+                .state
+                .sizes
+                .get(&key)
+                .is_none_or(|&before| before != self.size(key))
+    }
+
+    /// `key`'s frame size in the current layout.
+    fn size(&self, key: LKey) -> (f32, f32) {
+        let size = self.layout(key).size;
+        (size.width, size.height)
+    }
+
+    /// Record the dirty nodes under `key` and their children's sizes for
+    /// the passes after the coming layout, changing nothing.
+    fn record(&mut self, key: LKey) {
+        let nodes = self.nodes;
+        let node = &nodes[key];
+        if !self.taffy.dirty(node.taffy).unwrap_or(true) {
+            return;
+        }
+        self.state.dirty.insert(key);
+        for &child in &node.children {
+            let size = self.size(child);
+            self.state.sizes.insert(child, size);
+            self.record(child);
+        }
     }
 
     /// Whether the grid `node` is laid out stacked: its taffy columns are
@@ -921,36 +1003,75 @@ impl SemanticPass<'_> {
     /// [`scrollbar_inset`](crate::protocol::TextMeasurer::scrollbar_inset)
     /// is kept in every case.
     ///
-    /// The decision reads the previous layout and cannot oscillate: the
-    /// narrower viewport only makes the content taller, so content that
-    /// overflowed without the gutter still overflows with it, and content
-    /// that fits with it fits without it.
+    /// Whether the content overflows is decided from a layout at the
+    /// gutter-less width, never one narrowed by an earlier gutter (narrower
+    /// content is taller, so a scroll bar could otherwise keep itself on
+    /// screen after the viewport grew or the content shrank). A gutter
+    /// left from an earlier layout is dropped for another round
+    /// ([`Self::drop_gutter_for_layout`] does so before the layout when the
+    /// scroll view changed); a gutter this layout added from a gutter-less
+    /// layout stays for the rest of it, so the decision cannot oscillate.
     ///
     /// [`ScrollMetrics::reserved`]: crate::metrics::ScrollMetrics::reserved
     fn scroll_gutter(&mut self, key: LKey) {
-        // The measurer's permanent gutter (`TextMeasurer::scrollbar_inset`,
-        // which Win32 reports and the tree reserves at creation) is the
-        // floor: it applies whether or not the content overflows.
-        let permanent = self.measurer.scrollbar_inset();
-        let gutter = self.metrics.scroll_metrics().reserved().max(permanent);
+        let (permanent, gutter) = self.gutters();
         let taffy_node = self.nodes[key].taffy;
-        let current = self
-            .taffy
-            .style(taffy_node)
-            .expect("taffy style")
-            .scrollbar_width;
-        let layout = self.layout(key);
-        let overflows = layout.content_size.height > layout.size.height + MARGIN_EPSILON;
-        let want = if overflows { gutter } else { permanent };
+        let current = self.scrollbar_width(taffy_node);
+        let want = if current > permanent + MARGIN_EPSILON {
+            if self.state.gutters_decided.contains(&key) {
+                return;
+            }
+            // Laid out narrowed by an earlier layout's gutter: decide again
+            // at the full width.
+            permanent
+        } else {
+            let layout = self.layout(key);
+            if layout.content_size.height <= layout.size.height + MARGIN_EPSILON {
+                return;
+            }
+            self.state.gutters_decided.insert(key);
+            gutter
+        };
         if (want - current).abs() < MARGIN_EPSILON {
             return;
         }
-        let mut style = self.taffy.style(taffy_node).expect("taffy style").clone();
-        style.scrollbar_width = want;
-        self.taffy
-            .set_style(taffy_node, style)
-            .expect("taffy set_style");
+        self.set_scrollbar_width(taffy_node, want);
         self.changed = true;
+    }
+
+    /// Before a layout of a scroll view that changed: drop a gutter left
+    /// from an earlier layout, so this one decides it at the gutter-less
+    /// width (see [`Self::scroll_gutter`]) without spending a round on it.
+    fn drop_gutter_for_layout(&mut self, key: LKey) {
+        let (permanent, _) = self.gutters();
+        let taffy_node = self.nodes[key].taffy;
+        if self.scrollbar_width(taffy_node) > permanent + MARGIN_EPSILON
+            && !self.state.gutters_decided.contains(&key)
+        {
+            self.set_scrollbar_width(taffy_node, permanent);
+        }
+    }
+
+    /// The measurer's permanent gutter and the gutter an overflowing scroll
+    /// view reserves. The permanent one (`TextMeasurer::scrollbar_inset`,
+    /// which Win32 reports and the tree reserves at creation) is the floor:
+    /// it applies whether or not the content overflows.
+    fn gutters(&self) -> (f32, f32) {
+        let permanent = self.measurer.scrollbar_inset();
+        (
+            permanent,
+            self.metrics.scroll_metrics().reserved().max(permanent),
+        )
+    }
+
+    fn scrollbar_width(&self, node: taffy::NodeId) -> f32 {
+        self.taffy.style(node).expect("taffy style").scrollbar_width
+    }
+
+    fn set_scrollbar_width(&mut self, node: taffy::NodeId, width: f32) {
+        let mut style = self.taffy.style(node).expect("taffy style").clone();
+        style.scrollbar_width = width;
+        self.taffy.set_style(node, style).expect("taffy set_style");
     }
 
     fn axis(&self, node: &Node) -> Axis {
@@ -1146,8 +1267,23 @@ impl SemanticPass<'_> {
     fn place_statically(&mut self, key: LKey) {
         let nodes = self.nodes;
         let node = &nodes[key];
+        // Unchanged since the last layout: its margins stand. (Read before
+        // anything below is restyled, which would mark it dirty.)
+        if !self.taffy.dirty(node.taffy).unwrap_or(true) {
+            return;
+        }
+        #[cfg(test)]
+        SEMANTIC_VISITS.with(|n| n.set(n.get() + 1));
+        self.state.dirty.insert(key);
         if node.children.is_empty() {
             return;
+        }
+        for &child in &node.children {
+            let size = self.size(child);
+            self.state.sizes.insert(child, size);
+        }
+        if node.kind == ElementKind::Scroll {
+            self.drop_gutter_for_layout(key);
         }
         for &child in &node.children {
             self.place_statically(child);
@@ -1297,6 +1433,12 @@ impl SemanticPass<'_> {
         let node = &self.nodes[key];
         if !node.children.is_empty() {
             return None;
+        }
+        // Unchanged since the last layout: that layout's size, measured
+        // then (a row whose other label changed measures only that one).
+        if !self.state.dirty.contains(&key) {
+            let size = self.layout(key).size;
+            return Some(size);
         }
         let style = self.taffy.style(node.taffy).ok()?;
         let fixed = |d: taffy::Dimension| d.into_option();
