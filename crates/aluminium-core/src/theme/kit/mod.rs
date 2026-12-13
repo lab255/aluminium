@@ -416,7 +416,8 @@ impl Default for FocusRing {
 /// The parameters of a design system. Plain data: build one with
 /// [`DesignKit::new`] and the builder methods, load one from TOML
 /// (`DesignKit::from_toml`, with the `wire` feature), or start from a
-/// built-in kit ([`DesignKit::aluminium`], [`DesignKit::fluent`]); then
+/// built-in kit ([`DesignKit::aluminium`], [`DesignKit::fluent`],
+/// [`DesignKit::graphite`], [`DesignKit::sorbet`], [`DesignKit::paper`]); then
 /// [`DesignKit::build`] it into a [`Theme`].
 #[derive(Clone, PartialEq, Debug)]
 #[non_exhaustive]
@@ -473,13 +474,17 @@ impl DesignKit {
         }
     }
 
-    /// Aluminium's house style: a cobalt accent on cool greys, 8pt rounded
-    /// corners, 30pt controls, a 14pt ramp at ratio 1.2 with semibold
-    /// titles. [`Theme::aluminium`] is this kit built.
+    /// Aluminium's house style (`WAVE4B.md` §2.6): a quiet cobalt accent
+    /// on a cool steel-grey neutral, 8pt rounded corners (12pt groups),
+    /// 30pt controls, a 14pt ramp at ratio 1.2 with semibold titles, a
+    /// strict 4pt grid, and a window painted with the kit's own colour.
+    /// [`Theme::aluminium`] is this kit built.
     pub fn aluminium() -> Self {
         Self {
             accent: Accent::Seed(Rgba::rgb(58, 90, 216)),
-            neutral: Neutral::tinted(275.0, 0.008),
+            // WAVE4B §2.6: steel blue-grey (hue 250), slightly more tint and
+            // contrast than wave 3's tinted(275, 0.008) at 0.5.
+            neutral: Neutral::tinted(250.0, 0.012).with_contrast(0.55),
             radius: RadiusScale::rounded(8.0),
             type_scale: TypeRamp::new(FontFamily::System, 14.0, 1.2),
             // 30pt on macOS; Windows' 32 and GNOME's 34 where those are
@@ -508,6 +513,66 @@ impl DesignKit {
             motion: MotionStyle::new(1.2, Easing::CubicBezier(0.0, 0.0, 0.0, 1.0)),
             focus_ring: FocusRing::new(2.0, 1.0).with_style(FocusRingStyle::TwoTone),
             ..Self::new("Fluent")
+        }
+    }
+
+    /// A dense professional tool (`WAVE4B.md` §2.6): a teal accent on
+    /// near-neutral greys with strong contrast, 3pt corners, compact
+    /// density, a 12pt ramp at ratio 1.15, 26pt controls, flat surfaces,
+    /// strong strokes and a focus ring that touches the control.
+    pub fn graphite() -> Self {
+        Self {
+            accent: Accent::Seed(Rgba::rgb(0x1F, 0x9E, 0x8F)),
+            neutral: Neutral::tinted(250.0, 0.004).with_contrast(0.8),
+            radius: RadiusScale::rounded(3.0),
+            density: Density::Compact,
+            type_scale: TypeRamp::new(FontFamily::System, 12.0, 1.15)
+                .weights(FontWeight::REGULAR, FontWeight::SEMIBOLD),
+            control_height: 26.0,
+            elevation: ElevationStyle::Flat,
+            stroke: Stroke::new(1.0, 0.8),
+            focus_ring: FocusRing::new(2.0, 0.0),
+            ..Self::new("Graphite")
+        }
+    }
+
+    /// A friendly consumer app (`WAVE4B.md` §2.6): a tangerine accent on
+    /// warm, soft greys, pill-shaped controls, comfortable density, a 15pt
+    /// ramp at ratio 1.25 with bold titles, 34pt controls, shadows, light
+    /// strokes and a wide, offset focus ring.
+    pub fn sorbet() -> Self {
+        Self {
+            accent: Accent::Seed(Rgba::rgb(0xE8, 0x59, 0x0C)),
+            neutral: Neutral::tinted(55.0, 0.015).with_contrast(0.4),
+            radius: RadiusScale::pill(12.0),
+            density: Density::Comfortable,
+            type_scale: TypeRamp::new(FontFamily::System, 15.0, 1.25)
+                .weights(FontWeight::REGULAR, FontWeight::BOLD),
+            control_height: 34.0,
+            elevation: ElevationStyle::Shadow,
+            stroke: Stroke::new(1.0, 0.3),
+            focus_ring: FocusRing::new(3.0, 2.0),
+            ..Self::new("Sorbet")
+        }
+    }
+
+    /// A reading and writing app (`WAVE4B.md` §2.6): an ink-red accent on
+    /// warm paper greys at full contrast, square corners, regular density,
+    /// a 14pt ramp at ratio 1.333 with bold titles, 30pt controls, tinted
+    /// surfaces and full-strength strokes.
+    pub fn paper() -> Self {
+        Self {
+            accent: Accent::Seed(Rgba::rgb(0xB3, 0x26, 0x1E)),
+            neutral: Neutral::tinted(85.0, 0.012).with_contrast(1.0),
+            radius: RadiusScale::sharp(),
+            density: Density::Regular,
+            type_scale: TypeRamp::new(FontFamily::System, 14.0, 1.333)
+                .weights(FontWeight::REGULAR, FontWeight::BOLD),
+            control_height: 30.0,
+            elevation: ElevationStyle::Tinted,
+            stroke: Stroke::new(1.0, 1.0),
+            focus_ring: FocusRing::new(2.0, 2.0),
+            ..Self::new("Paper")
         }
     }
 

@@ -25,10 +25,20 @@ pub enum Breakpoint {
 }
 
 impl Breakpoint {
+    /// The end of [`Breakpoint::Compact`], in logical points: a width below
+    /// it is compact, a width of exactly this is [`Breakpoint::Medium`].
+    /// Components that collapse at compact width (a navigation split's
+    /// sidebar) compare against it.
+    pub const COMPACT_MAX: f32 = 600.0;
+    /// The end of [`Breakpoint::Medium`], in logical points: a width of
+    /// this or more is [`Breakpoint::Expanded`].
+    pub const MEDIUM_MAX: f32 = 1000.0;
+
+    /// The breakpoint of a window `width` points wide.
     pub fn from_width(width: f32) -> Self {
-        if width < 600.0 {
+        if width < Self::COMPACT_MAX {
             Breakpoint::Compact
-        } else if width < 1000.0 {
+        } else if width < Self::MEDIUM_MAX {
             Breakpoint::Medium
         } else {
             Breakpoint::Expanded
@@ -52,4 +62,29 @@ pub fn use_window_size() -> Signal<Size> {
 pub fn use_breakpoint() -> Memo<Breakpoint> {
     let size = use_window_size();
     memo(move || Breakpoint::from_width(size.get().width))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Breakpoint;
+
+    #[test]
+    fn breakpoint_constants_are_the_thresholds_from_width_uses() {
+        assert_eq!(Breakpoint::COMPACT_MAX, 600.0);
+        assert_eq!(Breakpoint::MEDIUM_MAX, 1000.0);
+        let below = Breakpoint::COMPACT_MAX - 0.5;
+        assert_eq!(Breakpoint::from_width(below), Breakpoint::Compact);
+        assert_eq!(
+            Breakpoint::from_width(Breakpoint::COMPACT_MAX),
+            Breakpoint::Medium
+        );
+        assert_eq!(
+            Breakpoint::from_width(Breakpoint::MEDIUM_MAX - 0.5),
+            Breakpoint::Medium
+        );
+        assert_eq!(
+            Breakpoint::from_width(Breakpoint::MEDIUM_MAX),
+            Breakpoint::Expanded
+        );
+    }
 }

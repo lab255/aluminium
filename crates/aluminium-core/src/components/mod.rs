@@ -18,5 +18,5 @@ pub use content::{
 };
 pub use layout::{
     ColumnWidth, ControlSizeScope, Grid, GridColumn, GridItem, GridProps, HStack, Inset,
-    InsetProps, Page, PageProps, PageScroll, StackProps, VStack,
+    InsetProps, Page, PageProps, PageScroll, PageWidth, StackProps, VStack,
 };

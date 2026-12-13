@@ -3,7 +3,7 @@
 use super::{aligning_visible_edges, edit_style, ControlSizeScope};
 use crate::protocol::ControlSize;
 use crate::style::{Align, GridCell};
-use crate::theme::{Length, Space};
+use crate::theme::{Insets, Length, Space};
 use crate::view::{Column, View};
 
 /// How wide a [`GridColumn`] is.
@@ -83,6 +83,9 @@ pub struct GridProps {
     pub row_spacing: Length,
     /// The gap between columns.
     pub column_spacing: Length,
+    /// Padding inside the grid, around its cells; `None` for none. Tokens
+    /// resolve against the theme in scope.
+    pub padding: Option<Insets>,
     /// How cells sit in their row: [`Align::Baseline`] (the default) lines
     /// up their first baselines; a cell can override it
     /// ([`GridItem::align`]).
@@ -98,6 +101,7 @@ impl Default for GridProps {
             columns: vec![GridColumn::fit(), GridColumn::fill()],
             row_spacing: Length::Space(Space::Control, 1.0),
             column_spacing: Length::Space(Space::Control, 1.0),
+            padding: None,
             align: Align::Baseline,
             control_size: None,
         }
@@ -269,6 +273,13 @@ impl Grid {
         self
     }
 
+    /// Padding around the cells: a [`Space`], an [`Insets`], points, or a
+    /// `(horizontal, vertical)` pair. Tokens follow the theme.
+    pub fn padding(mut self, padding: impl Into<Insets>) -> Self {
+        self.props.padding = Some(padding.into());
+        self
+    }
+
     /// The control size the grid's controls inherit.
     pub fn control_size(mut self, size: ControlSize) -> Self {
         self.props.control_size = Some(size);
@@ -314,10 +325,13 @@ impl From<Grid> for View {
         }
         let columns = props.columns;
         let row_spacing = props.row_spacing;
-        let container = Column::new()
+        let mut container = Column::new()
             .gap(props.column_spacing)
             .align(props.align)
             .children(cells);
+        if let Some(padding) = props.padding {
+            container = container.padding(padding);
+        }
         let view = edit_style(aligning_visible_edges(container.into()), move |s| {
             s.grid_mut().columns = columns;
             s.set_row_gap(row_spacing);
