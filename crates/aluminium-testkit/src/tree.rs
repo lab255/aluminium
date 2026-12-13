@@ -59,6 +59,12 @@ pub struct NodeInfo {
     ///
     /// [`Locator::Role`]: crate::Locator::Role
     pub button_role: aluminium_core::ButtonRole,
+    /// The accessible name the app gave it (`Prop::AccessibilityLabel`),
+    /// as the reference applied it, to locate a widget that shows no text
+    /// of its own ([`Locator::Label`]).
+    ///
+    /// [`Locator::Label`]: crate::Locator::Label
+    pub a11y_label: Option<String>,
     /// The widget's state; `None` when a native driver has no widget for an
     /// id the reference tree contains.
     pub state: Option<WidgetSnapshot>,
@@ -202,6 +208,7 @@ impl Tree {
                 clickable: false,
                 context_menu: false,
                 button_role: aluminium_core::ButtonRole::Normal,
+                a11y_label: None,
                 state: Some(state),
             });
         }

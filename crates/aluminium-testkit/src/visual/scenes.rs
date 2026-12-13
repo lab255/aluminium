@@ -48,8 +48,9 @@
 //!
 //! A locator `L` is `"text"` (the widget showing this text: a label, a
 //! button's title, an input's value), `placeholder "text"`, `id name`
-//! (a `.test_id()`), `role default` / `role cancel` / `role destructive`
-//! (a dialog's button by its role), or `Kind#n` (the n-th widget of a kind, from 0:
+//! (a `.test_id()`), `label "name"` (the accessible name, `.a11y_label()`:
+//! a themed control or list showing no text of its own), `role default` /
+//! `role cancel` / `role destructive` (a dialog's button by its role), or `Kind#n` (the n-th widget of a kind, from 0:
 //! `Button#3`, `TextInput#0`, `Slider#1`). Expectations make a scene
 //! fail loudly (`NOT CAPTURED`) when the example no longer reaches the
 //! state, rather than quietly capturing the wrong thing.
@@ -375,6 +376,7 @@ fn locator(words: &[Word]) -> Result<(Locator, usize), String> {
     };
     match first.text.as_str() {
         "placeholder" => Ok((Locator::placeholder(quoted_arg()?), 2)),
+        "label" => Ok((Locator::Label(quoted_arg()?), 2)),
         "role" => {
             let role = match words.get(1).map(|w| w.text.as_str()) {
                 Some("default") => aluminium_core::ButtonRole::Default,
@@ -399,7 +401,7 @@ fn locator(words: &[Word]) -> Result<(Locator, usize), String> {
             let (kind, n) = other.split_once('#').ok_or_else(|| {
                 format!(
                     "{other:?} is not a locator: \"text\", placeholder \"text\", \
-                     id name, role default|cancel|destructive or Kind#n"
+                     id name, label \"name\", role default|cancel|destructive or Kind#n"
                 )
             })?;
             let kind = KINDS
@@ -696,7 +698,7 @@ mod tests {
                toolbar-search \"milk\"\n  toolbar-search \"Search\" \"eggs\"\n  \
                context-menu \"beta\" \"Delete\"\n  context-menu id row\n  \
                click-row \"beta\"\n  \
-               alert 1\n  alert dismiss\n  click role cancel\n",
+               alert 1\n  alert dismiss\n  click role cancel\n  focus label \"Folders\"\n",
         )
         .unwrap();
         let steps = &states[0].1;
@@ -731,6 +733,10 @@ mod tests {
         assert_eq!(
             steps[10],
             SceneStep::Click(Locator::Role(aluminium_core::ButtonRole::Cancel))
+        );
+        assert_eq!(
+            steps[11],
+            SceneStep::Focus(Locator::Label("Folders".into()))
         );
         for bad in [
             "key hyper+f",

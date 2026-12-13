@@ -297,6 +297,7 @@ pub fn tree_of(ui: &HeadlessUi) -> Tree {
                 clickable: w.clickable,
                 context_menu: w.context_menu,
                 button_role: w.button_role,
+                a11y_label: w.a11y_label.clone(),
                 state: snapshot_in(ui, *id),
             })
             .collect(),

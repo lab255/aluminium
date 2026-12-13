@@ -694,7 +694,8 @@ menu, or its row's, and the item by its path; no path dismisses it),
 its title), `alert N` / `alert dismiss` (the answer to the next alert,
 given before the step that opens it), `resize W H`, `wait MS`,
 `expect-shown "text"`, `expect-absent L`. A locator `L` is `"text"`,
-`placeholder "text"`, `id name` (a `.test_id()`), `role default` /
+`placeholder "text"`, `id name` (a `.test_id()`), `label "name"` (the
+accessible name, `.a11y_label()`), `role default` /
 `role cancel` / `role destructive` (a dialog's button by its role) or
 `Kind#n` (`Button#3`).
 A malformed file, or one naming no example, fails the run; an expectation

@@ -59,6 +59,10 @@ pub enum Locator {
     /// [`ButtonRole::Normal`](aluminium_core::ButtonRole::Normal), which
     /// every other button has.
     Role(aluminium_core::ButtonRole),
+    /// The earliest widget, in document order, whose accessible name
+    /// (`.a11y_label()`, `Prop::AccessibilityLabel`) equals this: a themed
+    /// control or a list that shows no text of its own.
+    Label(String),
 }
 
 impl Locator {
@@ -96,6 +100,9 @@ impl Locator {
             Locator::TestId(test_id) => nodes
                 .iter()
                 .find(|n| n.test_id.as_deref() == Some(test_id.as_str())),
+            Locator::Label(label) => nodes
+                .iter()
+                .find(|n| n.a11y_label.as_deref() == Some(label.as_str())),
             Locator::Role(role) => nodes
                 .iter()
                 .filter(|_| *role != aluminium_core::ButtonRole::Normal)
@@ -191,6 +198,7 @@ impl fmt::Display for Locator {
             Locator::Id(id) => write!(f, "{id}"),
             Locator::TestId(test_id) => write!(f, "test id {test_id:?}"),
             Locator::Role(role) => write!(f, "the {role:?} button"),
+            Locator::Label(label) => write!(f, "accessible name {label:?}"),
         }
     }
 }

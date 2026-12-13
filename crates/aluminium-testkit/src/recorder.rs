@@ -58,6 +58,8 @@ pub struct MirrorWidget {
     pub clickable: bool,
     /// `Prop::AccessibilityIdentifier`.
     pub test_id: Option<String>,
+    /// `Prop::AccessibilityLabel`, to locate a widget by it.
+    pub a11y_label: Option<String>,
     pub key_equivalent: Option<Shortcut>,
     pub button_role: ButtonRole,
     /// An input method has marked text in this input.
@@ -262,6 +264,7 @@ impl Mirror {
                         focusable: false,
                         clickable: false,
                         test_id: None,
+                        a11y_label: None,
                         key_equivalent: None,
                         button_role: ButtonRole::Normal,
                         composing: false,
@@ -812,6 +815,7 @@ impl Mirror {
                     clickable: w.clickable,
                     context_menu: w.context_menu,
                     button_role: w.button_role,
+                    a11y_label: w.a11y_label.clone(),
                     state: Some(self.snapshot(*id, w)),
                 })
                 .collect(),
@@ -909,6 +913,7 @@ fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
         Prop::Focusable(f) => w.focusable = *f,
         Prop::Clickable(c) => w.clickable = *c,
         Prop::AccessibilityIdentifier(id) => w.test_id = Some(id.clone()),
+        Prop::AccessibilityLabel(label) => w.a11y_label = Some(label.clone()),
         Prop::KeyEquivalent(shortcut) => w.key_equivalent = Some(*shortcut),
         Prop::ButtonRole(role) => w.button_role = *role,
         Prop::Tooltip(tip) => w.tooltip = Some(tip.clone()).filter(|t| !t.is_empty()),

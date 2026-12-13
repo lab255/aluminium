@@ -177,3 +177,53 @@ fn the_driver_runner_matches_headless_in_split_panes() {
     let via_headless = run(&s, &mut HeadlessTarget::for_scenario(&s)).unwrap();
     assert_eq!(via_driver, via_headless);
 }
+
+/// A themed list's rows driven by pointer and keys, as a sidebar is
+/// navigated: the recorder's mirror must agree with the reference.
+fn list_app() -> App {
+    let selected = signal(None::<u32>);
+    App::new().window(
+        Window::new("Sidebar", move || {
+            Column::new()
+                .child(Text::dynamic(move || {
+                    format!("selected {:?}", selected.get())
+                }))
+                .child(
+                    List::new(
+                        || vec![(1u32, "Inbox"), (2, "Drafts"), (3, "Archive")],
+                        |row| row.0,
+                        |row| ListRow::new(row.1),
+                    )
+                    .label("Folders")
+                    .selection(selected),
+                )
+                .into()
+        })
+        .size(300.0, 300.0),
+    )
+}
+
+fn list_scenario() -> Scenario {
+    Scenario::new("sidebar-list", list_app)
+        // By its accessible name: the list shows no text of its own.
+        .focus(Locator::Label("Folders".into()))
+        .expect_focused(Locator::Label("Folders".into()), true)
+        .pointer_click(Locator::text("Drafts"))
+        .expect_shown("selected Some(2)")
+        .key(Key::ArrowDown)
+        .expect_shown("selected Some(3)")
+        .key(Key::ArrowUp)
+        .key(Key::ArrowUp)
+        .expect_shown("selected Some(1)")
+}
+
+#[test]
+fn the_recorder_agrees_with_headless_on_list_rows() {
+    let s = list_scenario();
+    run(&s, &mut HeadlessTarget::for_scenario(&s)).unwrap();
+    let mut both = Lockstep {
+        a: HeadlessTarget::for_scenario(&s),
+        b: RecordingTarget::for_scenario(&s),
+    };
+    run(&s, &mut both).unwrap();
+}
