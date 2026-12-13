@@ -204,11 +204,18 @@ fn patch_element(
             // is a native pane), so a different count mounts a new one.
             let panes_changed = el.kind == ElementKind::SplitView
                 && inner.tree.children(key).len() != el.children.len();
-            // Editable text is tracked in `native_text`, not `applied_props`.
+            // Editable text is tracked apart from `applied_props`: text a
+            // build set and this build no longer sets is stale, but text
+            // only the user typed is the input's own state (like its focus)
+            // and survives the reuse.
+            let text_set_by_build = inner
+                .tree
+                .key(key)
+                .is_ok_and(|k| inner.tree.nodes[k].text_from_build);
             missing
                 || panes_changed
                 || (is_editable(el.kind)
-                    && inner.tree.native_text.contains_key(&id)
+                    && text_set_by_build
                     && !seen.contains(&std::mem::discriminant(&Prop::Text(String::new()))))
         };
         if stale {
