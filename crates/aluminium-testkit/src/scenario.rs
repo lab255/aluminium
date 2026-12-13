@@ -477,6 +477,11 @@ pub enum Step {
         target: Locator,
         messages: Vec<String>,
     },
+    /// `window` shows an alert titled `title` (an alert is not a widget,
+    /// so [`Step::Expect`] cannot find it): give
+    /// [`AlertResponse::Hold`] before the step that opens it
+    /// ([`ScenarioTarget::alert_titles`]).
+    ExpectAlert { window: WindowId, title: String },
 }
 
 /// A pointer press: WS-1D's `inspect::PointerPress`, mirrored until that
@@ -522,6 +527,11 @@ pub enum AlertResponse {
     Key(aluminium_core::Key),
     /// Close the alert without a button.
     Dismiss,
+    /// Leave the alert up, unanswered, as a user who has not answered yet:
+    /// it stays on screen for [`Step::ExpectAlert`] and captures, until a
+    /// later armed answer completes it. A native driver cannot hold an
+    /// alert yet (`hold_next_alert`, a missing hook).
+    Hold,
 }
 
 impl fmt::Display for Step {
@@ -638,6 +648,9 @@ impl fmt::Display for Step {
             }
             Step::ExpectWebMessages { target, messages } => {
                 write!(f, "expect {target}'s page to have received {messages:?}")
+            }
+            Step::ExpectAlert { window, title } => {
+                write!(f, "expect an alert {title:?} in window {}", window.0)
             }
         }
     }
@@ -1043,6 +1056,15 @@ impl Scenario {
         })
     }
 
+    /// Expect the main window to show an alert titled `title`
+    /// ([`Step::ExpectAlert`]).
+    pub fn expect_alert(self, title: &str) -> Self {
+        self.step(Step::ExpectAlert {
+            window: MAIN_WINDOW,
+            title: title.to_string(),
+        })
+    }
+
     /// Expect `target` below its window's title bar, which is at least
     /// `bar` points tall ([`Step::ExpectClearsTitleBar`]).
     pub fn expect_clears_title_bar(self, target: impl Into<Locator>, bar: f32) -> Self {
@@ -1360,6 +1382,13 @@ pub trait ScenarioTarget {
     fn web_messages(&self, id: WidgetId) -> Result<Vec<String>, String> {
         let _ = id;
         Err(crate::native::hooks::missing_readback_named("web_messages"))
+    }
+
+    /// The titles of the alerts `window` shows, front first
+    /// ([`Step::ExpectAlert`]). The default refuses as a missing readback.
+    fn alert_titles(&self, window: WindowId) -> Result<Vec<String>, String> {
+        let _ = window;
+        Err(crate::native::hooks::missing_readback_named("alert_titles"))
     }
 
     /// The insets `window` reports ([`Step::ExpectClearsTitleBar`]). The
@@ -1866,6 +1895,16 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                     ))
                 }
             })(),
+            Step::ExpectAlert { window, title } => target.alert_titles(*window).and_then(|have| {
+                if have.iter().any(|t| t == title) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "expected an alert {title:?} in window {}, but it shows {have:?}",
+                        window.0
+                    ))
+                }
+            }),
             Step::ExpectWebMessages {
                 target: locator,
                 messages,
@@ -2007,7 +2046,11 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                             Ok(image) => (Some(image), None),
                             Err(why) => (None, Some(why)),
                         };
-                        let layout = target.tree().render_window(*window);
+                        let mut layout = target.tree().render_window(*window);
+                        // An alert is not a widget: list the ones on screen.
+                        for title in target.alert_titles(*window).unwrap_or_default() {
+                            layout.push_str(&format!("  alert {title:?}\n"));
+                        }
                         report.captures.push(crate::visual::Capture {
                             name: name.clone(),
                             layout,

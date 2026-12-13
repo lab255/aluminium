@@ -35,12 +35,16 @@ impl DriverHooks for Win32TestDriver {
                 // Win32TestDriver answers Return and Escape typed into the
                 // task dialog (WS-5D).
                 use aluminium_core::inspect::AlertResponse as Core;
+                if *response == AlertResponse::Hold {
+                    // The driver answers every alert; it cannot leave one up.
+                    return Err(aluminium_core::inspect::missing_hook("hold_next_alert"));
+                }
                 BackendTestDriver::respond_to_next_alert(
                     self,
                     match response {
                         AlertResponse::Button(index) => Core::Button(*index),
                         AlertResponse::Key(key) => Core::Key(*key),
-                        AlertResponse::Dismiss => Core::Dismiss,
+                        AlertResponse::Dismiss | AlertResponse::Hold => Core::Dismiss,
                     },
                 )
             }

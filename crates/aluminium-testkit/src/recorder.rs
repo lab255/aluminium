@@ -152,6 +152,8 @@ pub struct Mirror {
     closed_menus: Vec<(WidgetId, u64)>,
     /// Alerts on screen or queued: id → (window, each button's role).
     pub alerts: BTreeMap<u64, (WindowId, Vec<ButtonRole>)>,
+    /// Each alert's title, by id, while it is in [`Mirror::alerts`].
+    pub alert_titles: BTreeMap<u64, String>,
     /// The widget holding the pointer capture.
     pub capture: Option<PointerCapture>,
     /// The widget a primary press started on, for a clickable surface's
@@ -443,8 +445,10 @@ impl Mirror {
                     id,
                     window,
                     buttons,
+                    title,
                     ..
                 } => {
+                    self.alert_titles.insert(*id, title.clone());
                     assert!(
                         self.windows.get(window).is_some_and(|w| w.open),
                         "contract: ShowAlert {id} for a window that is not open: {window:?}"
@@ -2082,6 +2086,16 @@ impl ScenarioTarget for RecordingTarget {
             .get(&id)
             .map(|w| w.posted_messages.clone())
             .ok_or_else(|| format!("{id} is not mounted"))
+    }
+
+    fn alert_titles(&self, window: WindowId) -> Result<Vec<String>, String> {
+        Ok(self
+            .mirror
+            .alerts
+            .iter()
+            .filter(|(_, (w, _))| *w == window)
+            .filter_map(|(id, _)| self.mirror.alert_titles.get(id).cloned())
+            .collect())
     }
 
     fn window_insets(&self, window: WindowId) -> Result<WindowInsets, String> {

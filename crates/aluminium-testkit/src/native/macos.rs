@@ -43,6 +43,10 @@ impl DriverHooks for MacosTestDriver {
                     AlertResponse::Dismiss => {
                         self.respond_to_next_alert_with_key(aluminium_core::Key::Escape)
                     }
+                    // The driver answers every alert; it cannot leave one up.
+                    AlertResponse::Hold => {
+                        return Err(aluminium_core::inspect::missing_hook("hold_next_alert"))
+                    }
                 }
                 Ok(())
             }

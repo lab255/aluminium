@@ -169,6 +169,12 @@ impl NativeDriver {
                             "respond_to_next_alert_with_key",
                         )))
                     }
+                    // The driver answers every alert; it cannot leave one up.
+                    AlertResponse::Hold => {
+                        return Some(Err(aluminium_core::inspect::missing_hook(
+                            "hold_next_alert",
+                        )))
+                    }
                 });
                 Ok(())
             }

@@ -111,7 +111,7 @@ pub(crate) fn alert_outcome(
         Some(AlertResponse::Key(Key::Escape) | AlertResponse::Dismiss) | None => {
             Ok(Some(with_role(ButtonRole::Cancel)))
         }
-        Some(AlertResponse::Key(_)) => Ok(None),
+        Some(AlertResponse::Key(_) | AlertResponse::Hold) => Ok(None),
     }
 }
 
@@ -605,6 +605,21 @@ impl ScenarioTarget for HeadlessTarget {
 
     fn web_messages(&self, id: WidgetId) -> Result<Vec<String>, String> {
         Ok(self.widget(id)?.chrome.posted_messages.clone())
+    }
+
+    fn alert_titles(&self, window: WindowId) -> Result<Vec<String>, String> {
+        let mut ids: Vec<u64> = self
+            .ui
+            .alerts
+            .iter()
+            .filter(|(_, a)| a.window == window)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        Ok(ids
+            .iter()
+            .map(|id| self.ui.alerts[id].title.clone())
+            .collect())
     }
 
     fn window_insets(&self, window: WindowId) -> Result<aluminium_core::WindowInsets, String> {
