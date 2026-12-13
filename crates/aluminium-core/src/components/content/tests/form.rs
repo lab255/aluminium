@@ -910,3 +910,54 @@ fn a_sections_background_is_a_backdrop_before_its_rows() {
         );
     }
 }
+
+/// A grouped section with surface roles: on a backend that paints them, the
+/// platform's group box (`SurfaceRole::Group`) unless the theme asks for
+/// themed controls; the theme's `group` style otherwise.
+#[test]
+fn a_grouped_section_uses_the_platforms_group_surface_where_the_backend_paints_it() {
+    use crate::protocol::SurfaceRole;
+    use crate::theme::ControlStyle;
+    let form = |style: FormStyle| {
+        move || {
+            Form::new()
+                .style(style)
+                .section(Section::new("Account").field(Field::new("Name", TextInput::new)))
+                .into()
+        }
+    };
+    let mount = |theme: Theme, style: FormStyle, roles: bool| {
+        let mut caps = crate::headless::headless_capabilities();
+        caps.surface_roles = roles;
+        HeadlessUi::with_capabilities(
+            App::new()
+                .window(Window::new("t", form(style)).size(560.0, 400.0))
+                .theme(theme),
+            caps,
+        )
+    };
+    let role = |ui: &HeadlessUi| {
+        ui.widgets[&tagged(ui, tags::FORM_GROUP)[0]]
+            .chrome
+            .surface_role
+    };
+
+    let ui = mount(macos(), FormStyle::Grouped, true);
+    assert_eq!(role(&ui), Some(SurfaceRole::Group));
+    let ui = mount(macos(), FormStyle::Columns, true);
+    assert_eq!(role(&ui), None, "not grouped");
+    let ui = mount(
+        macos().with_control_style(ControlStyle::Themed),
+        FormStyle::Grouped,
+        true,
+    );
+    assert_eq!(role(&ui), None, "a themed theme draws its own group");
+    assert!(ui.widgets[&tagged(&ui, tags::FORM_GROUP)[0]]
+        .background
+        .is_some());
+    let ui = mount(macos(), FormStyle::Grouped, false);
+    assert_eq!(role(&ui), None, "no surface roles");
+    assert!(ui.widgets[&tagged(&ui, tags::FORM_GROUP)[0]]
+        .background
+        .is_some());
+}

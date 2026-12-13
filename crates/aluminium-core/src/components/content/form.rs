@@ -541,17 +541,32 @@ fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bo
     // technology skips (the section's header names the section).
     let surface = Surface::new().backdrop();
     let grouped = p.grouped;
-    let surface = style::paint(
-        surface,
-        move |c: &ContentStyles| {
-            if grouped.get() {
-                c.group
-            } else {
-                ComponentStyle::default()
-            }
-        },
-        || ControlState::Rest,
-    );
+    let surface = if native_group_surface() {
+        // The platform's own group box (a System Settings group, a boxed
+        // list, a settings card) while grouped, none otherwise.
+        let mut surface = surface;
+        surface.el_mut().push_dyn_prop(
+            crate::protocol::Prop::SurfaceRole(None),
+            Rc::new(move || {
+                crate::protocol::Prop::SurfaceRole(
+                    grouped.get().then_some(crate::protocol::SurfaceRole::Group),
+                )
+            }),
+        );
+        surface
+    } else {
+        style::paint(
+            surface,
+            move |c: &ContentStyles| {
+                if grouped.get() {
+                    c.group
+                } else {
+                    ComponentStyle::default()
+                }
+            },
+            || ControlState::Rest,
+        )
+    };
     let mut background = Some(
         GridItem::new(tagged(surface, tags::FORM_GROUP))
             .span(FORM_COLUMNS)
@@ -590,6 +605,16 @@ fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bo
         )]);
     }
     grid
+}
+
+/// Whether a grouped section shows the platform's group surface
+/// ([`SurfaceRole::Group`](crate::protocol::SurfaceRole::Group)) rather
+/// than the theme's `group` style: when the backend paints surface roles
+/// and the theme does not ask for themed controls everywhere.
+fn native_group_surface() -> bool {
+    crate::theme::use_control_style() != crate::theme::ControlStyle::Themed
+        && crate::runtime::with_current_host(|host, _, _| host.capabilities().surface_roles)
+            .unwrap_or(false)
 }
 
 /// A form row's grid cells.
