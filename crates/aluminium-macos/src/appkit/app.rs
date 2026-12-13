@@ -194,6 +194,7 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.window_styles = true;
     capabilities.window_insets = true;
     capabilities.toolbars = true;
+    capabilities.toolbar_search_control = true;
     capabilities.split_views = true;
     capabilities.icons = true;
     capabilities.font_weights = true;
@@ -676,6 +677,10 @@ impl Shared {
                 checked,
                 ..
             } => self.set_toolbar_item_state(window, item, enabled, checked),
+            Mutation::SetToolbarSearchText { window, item, text } => {
+                self.set_toolbar_search_text(window, item, &text)
+            }
+            Mutation::FocusToolbarItem { window, item } => self.focus_toolbar_item(window, item),
             Mutation::ScrollToVisible { id } => self.queue_scroll_to_visible(id),
             Mutation::SetWindowTitle { window, title } => {
                 let handle = self
