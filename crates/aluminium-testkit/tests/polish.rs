@@ -370,6 +370,18 @@ fn theme_contrast_of_the_built_in_themes() {
         (MAC, L, true, OnAccent, Accent),
         (MAC, D, false, OnAccent, Accent),
         (MAC, D, true, OnAccent, Accent),
+        // WS-9D: AccentText is macOS's controlAccentColor, as AppKit
+        // draws accent-coloured text (accepted by the coordinator).
+        (MAC, L, false, AccentText, WindowBackground),
+        (MAC, L, false, AccentText, ControlBackground),
+        (MAC, L, false, AccentText, GroupBackground),
+        (MAC, L, true, AccentText, WindowBackground),
+        (MAC, L, true, AccentText, ControlBackground),
+        (MAC, L, true, AccentText, GroupBackground),
+        (MAC, D, false, AccentText, WindowBackground),
+        (MAC, D, false, AccentText, GroupBackground),
+        (MAC, D, true, AccentText, WindowBackground),
+        (MAC, D, true, AccentText, GroupBackground),
         (GNOME, L, false, SecondaryLabel, WindowBackground),
         (GNOME, L, false, SecondaryLabel, ControlBackground),
         (GNOME, L, false, SecondaryLabel, GroupBackground),

@@ -529,8 +529,9 @@ fn check_stack(
 
 /// A centred page keeps its margin (which `window_margin` cannot see:
 /// [`KNOWN`]): mounted in a window too small for it, the page's scroll
-/// view holds exactly the content plus the margin on each side (the side
-/// margin left and right, the block margin above and below).
+/// view holds exactly the content plus the window margin at the sides
+/// and the block margin above and below (`Space::WindowMarginBlock`: 24
+/// on GNOME, where the sides are 12; the same as the sides elsewhere).
 fn centred_margin(content: impl Fn() -> View + Clone + 'static, preset: Preset) -> Vec<String> {
     let (layout, _) = tagged(MountOptions::new(preset, (40.0, 40.0)), content);
     let margin = layout.theme.space(Space::WindowMargin);
