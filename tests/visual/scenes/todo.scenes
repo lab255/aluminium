@@ -16,4 +16,6 @@ scene in-use
   submit placeholder "What needs doing?"
   type placeholder "What needs doing?" "Call the plumber"
   submit placeholder "What needs doing?"
-  toggle Checkbox#0
+  # By its accessible name: on Windows `Auto` draws the checkbox themed
+  # (a surface), so it is no `Checkbox` widget there.
+  toggle label "Buy milk done"
