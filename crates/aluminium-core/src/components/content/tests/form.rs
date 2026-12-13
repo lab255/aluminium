@@ -1,11 +1,11 @@
 //! `Form`, `Section`, `Field`, `LabeledContent` and `Group`.
 
 use super::polish::{form_columns_align, no_clipped_text, spacing_on_scale, FormLayout};
-use super::{frame_of, gnome, macos, run, tagged, visible_text, windows, IDIOMS};
+use super::{frame_of, gnome, group_surfaces, macos, run, tagged, visible_text, windows, IDIOMS};
 use crate::components::content::{tags, Field, Form, Group, LabeledContent, Section};
 use crate::components::Page;
 use crate::headless::HeadlessUi;
-use crate::protocol::{ControlSize, WidgetKind};
+use crate::protocol::WidgetKind;
 use crate::reactive::{signal, Signal};
 use crate::theme::{FormContext, FormStyle, Theme};
 use crate::view::{Select, Text, TextInput, View};
@@ -95,8 +95,14 @@ fn automatic_follows_the_idiom_for_pages_and_dialogs() {
     for (theme, context, expect) in cases {
         let what = format!("{:?} {context:?}", theme.idiom.platform);
         let ui = reference_ui(theme, context, Settings::new());
-        let groups = tagged(&ui, tags::FORM_GROUP);
-        assert_eq!(groups.len(), 2, "{what}");
+        // Windows settings cards: one per row (four), else one per section.
+        let cards = what == "Windows Page";
+        let groups = if cards {
+            tagged(&ui, tags::FORM_CARD)
+        } else {
+            tagged(&ui, tags::FORM_GROUP)
+        };
+        assert_eq!(groups.len(), if cards { 4 } else { 2 }, "{what}");
         let group = &ui.widgets[&groups[0]];
         // Only a grouped section paints its surface.
         assert_eq!(group.corner_radius > 0.0, expect == Grouped, "{what}");
@@ -117,11 +123,27 @@ fn grouped_rows_use_the_row_insets_and_row_height() {
     for (name, theme) in IDIOMS {
         let theme = theme();
         let layout = theme.layout;
+        let min_height = match theme.idiom.platform {
+            // docs/design/WAVE4B.md: System Settings, SettingsCard, AdwActionRow.
+            crate::theme::Platform::MacOS => 36.0,
+            crate::theme::Platform::Windows => 68.0,
+            _ => 50.0,
+        };
+        let cards = theme.idiom.platform == crate::theme::Platform::Windows;
         let ui = reference_ui(theme, FormContext::Page, Settings::new());
-        let group = ui.absolute_frame(tagged(&ui, tags::FORM_GROUP)[0]);
+        let group = ui.absolute_frame(group_surfaces(&ui)[0]);
         let label = frame_of(&ui, "Name");
         assert_eq!(label.x - group.x, layout.row_inset_horizontal, "{name}");
-        assert_eq!(label.y - group.y, layout.row_inset_vertical, "{name}");
+        // The line's top: the label centres on its control, so whichever
+        // of the two is taller.
+        let input = ui.absolute_frame(ui.only(WidgetKind::TextInput));
+        let top = label.y.min(input.y);
+        if cards {
+            // A card taller than its content centres it.
+            assert!(top - group.y >= layout.row_inset_vertical, "{name}");
+        } else {
+            assert_eq!(top - group.y, layout.row_inset_vertical, "{name}");
+        }
         let select = ui.absolute_frame(ui.only(WidgetKind::Select));
         assert_eq!(
             group.x + group.width - (select.x + select.width),
@@ -136,6 +158,39 @@ fn grouped_rows_use_the_row_insets_and_row_height() {
             .filter(|(_, w)| w.kind == WidgetKind::Divider)
             .count();
         assert_eq!(divider, 2, "{name}: one between each pair of rows");
+        if cards {
+            // Separate cards, each at least the row height, `row_gap` (4)
+            // apart within a section, with no divider showing.
+            let visible_dividers = ui
+                .widgets
+                .iter()
+                .filter(|(id, w)| w.kind == WidgetKind::Divider && !ui.is_hidden(**id))
+                .count();
+            assert_eq!(visible_dividers, 0, "{name}");
+            let frames: Vec<_> = tagged(&ui, tags::FORM_CARD)
+                .into_iter()
+                .map(|id| ui.absolute_frame(id))
+                .collect();
+            assert_eq!(frames.len(), 4, "{name}: a card per row");
+            for f in &frames {
+                assert!(f.height >= min_height - 0.01, "{name}: row height");
+            }
+            assert_eq!(
+                frames[1].y - (frames[0].y + frames[0].height),
+                4.0,
+                "{name}: gap"
+            );
+            let size = frame_of(&ui, "Text size");
+            let card = frames
+                .iter()
+                .find(|f| f.y <= size.y && size.y < f.y + f.height)
+                .expect("on a card");
+            assert!(
+                size.y >= card.y + layout.row_inset_vertical - 0.01,
+                "{name}"
+            );
+            continue;
+        }
         // The last row runs from the divider above it to the group's end.
         let divider = ui
             .widgets
@@ -152,7 +207,7 @@ fn grouped_rows_use_the_row_insets_and_row_height() {
             "{name}: the top inset"
         );
         assert!(
-            row_bottom - row_top >= layout.row_height(ControlSize::Regular) - 0.01,
+            row_bottom - row_top >= min_height - 0.01,
             "{name}: row height"
         );
     }
@@ -382,7 +437,7 @@ fn a_theme_change_that_keeps_the_presenter_moves_frames_only() {
     after.sort();
     assert_eq!(before, after, "no widget created or destroyed");
     let label = frame_of(&ui, "Name");
-    let group = ui.absolute_frame(tagged(&ui, tags::FORM_GROUP)[0]);
+    let group = ui.absolute_frame(group_surfaces(&ui)[0]);
     assert_eq!(label.x - group.x, windows().layout.row_inset_horizontal);
 }
 
@@ -764,6 +819,123 @@ fn a_label_shares_its_controls_first_baseline_whatever_its_help() {
     }
 }
 
+/// In a grouped row too the label meets its control's first baseline
+/// whatever help it has: the help is in a row under the line, not beside
+/// the control with the label, which would lift the label by half the
+/// help's height (found by WS-4D on AppKit: "Name" 8 points above).
+#[test]
+fn a_grouped_label_meets_its_controls_baseline_whatever_its_help() {
+    use crate::style::Align;
+    use crate::view::Row;
+    // Frames are whole points: a fractional baseline offset (a Windows
+    // card centres its line on a half point) rounds either way.
+    const ROUNDING: f32 = 1.0;
+    for (name, theme) in IDIOMS {
+        let row = run(theme(), 560.0, 400.0, || {
+            Row::new()
+                .align(Align::Baseline)
+                .child(Text::new("Name"))
+                .child(TextInput::new())
+                .into()
+        });
+        let expected = frame_of(&row, "Name").y - ui_input(&row).y;
+        for help in [None, Some("Shown in the sidebar.")] {
+            let ui = run(theme(), 560.0, 400.0, move || {
+                let mut field = Field::new("Name", TextInput::new);
+                if let Some(help) = help {
+                    field = field.help(help);
+                }
+                Page::new()
+                    .child(
+                        Form::new()
+                            .style(FormStyle::Grouped)
+                            .section(Section::new("Account").field(field)),
+                    )
+                    .into()
+            });
+            let (label, input) = (frame_of(&ui, "Name"), ui_input(&ui));
+            let offset = label.y - input.y;
+            assert!(
+                (offset - expected).abs() <= ROUNDING,
+                "{name} help {help:?}: label {offset} from the control, expected {expected}"
+            );
+            if let Some(help) = help {
+                let h = frame_of(&ui, help);
+                assert!(
+                    h.y >= (label.y + label.height).max(input.y + input.height),
+                    "{name}: the help is under the line"
+                );
+                assert!((h.x - label.x).abs() < 0.5, "{name}: at the label's edge");
+            }
+        }
+        // A large field: centring would put the label well off its
+        // baseline.
+        let big = || TextInput::new().font_size(28.0);
+        let row = run(theme(), 560.0, 400.0, move || {
+            Row::new()
+                .align(Align::Baseline)
+                .child(Text::new("Name"))
+                .child(big())
+                .into()
+        });
+        let expected = frame_of(&row, "Name").y - ui_input(&row).y;
+        let ui = run(theme(), 560.0, 400.0, move || {
+            Page::new()
+                .child(
+                    Form::new()
+                        .style(FormStyle::Grouped)
+                        .section(Section::new("Account").field(Field::new("Name", big))),
+                )
+                .into()
+        });
+        let offset = frame_of(&ui, "Name").y - ui_input(&ui).y;
+        assert!(
+            (offset - expected).abs() <= ROUNDING,
+            "{name}: large field label {offset}, expected {expected}"
+        );
+        // A pop-up meets the label's baseline too; a switch, which draws
+        // no text, centres on it.
+        let row = run(theme(), 560.0, 400.0, || {
+            Row::new()
+                .align(Align::Baseline)
+                .child(Text::new("Size"))
+                .child(Select::new(["Small", "Large"]))
+                .into()
+        });
+        let select = |ui: &HeadlessUi| ui.absolute_frame(ui.only(WidgetKind::Select));
+        let expected = frame_of(&row, "Size").y - select(&row).y;
+        let on = signal(false);
+        let ui = run(theme(), 560.0, 400.0, move || {
+            Page::new()
+                .child(
+                    Form::new().style(FormStyle::Grouped).section(
+                        Section::new("Account")
+                            .field(
+                                Field::new("Size", || Select::new(["Small", "Large"]))
+                                    .help("Shown in the sidebar."),
+                            )
+                            .field(Field::toggle("Sync", on).help("Over mobile data.")),
+                    ),
+                )
+                .into()
+        });
+        let offset = frame_of(&ui, "Size").y - select(&ui).y;
+        assert!(
+            (offset - expected).abs() <= ROUNDING,
+            "{name}: select label {offset}, expected {expected}"
+        );
+        let (label, switch) = (
+            frame_of(&ui, "Sync"),
+            ui.absolute_frame(ui.only(WidgetKind::Switch)),
+        );
+        let centre = |r: crate::protocol::Rect| r.y + r.height / 2.0;
+        assert!(
+            (centre(label) - centre(switch)).abs() <= ROUNDING,
+            "{name}: the switch centres on its label"
+        );
+    }
+}
+
 /// The label finds the first baseline of a control with its own font
 /// size, not that of an empty spacer beside it.
 #[test]
@@ -897,7 +1069,7 @@ fn a_sections_background_is_a_backdrop_before_its_rows() {
             )
             .into()
     });
-    let group = tagged(&ui, tags::FORM_GROUP)[0];
+    let group = group_surfaces(&ui)[0];
     let w = &ui.widgets[&group];
     assert!(w.chrome.backdrop, "a backdrop");
     assert!(w.a11y_hidden, "hidden from assistive technology");
@@ -908,5 +1080,131 @@ fn a_sections_background_is_a_backdrop_before_its_rows() {
             at(group) < at(control),
             "the backdrop comes before the rows"
         );
+    }
+}
+
+/// A grouped section with surface roles: on a backend that paints them, the
+/// platform's group box (`SurfaceRole::Group`) unless the theme asks for
+/// themed controls; the theme's `group` style otherwise.
+#[test]
+fn a_grouped_section_uses_the_platforms_group_surface_where_the_backend_paints_it() {
+    use crate::protocol::SurfaceRole;
+    use crate::theme::ControlStyle;
+    let form = |style: FormStyle| {
+        move || {
+            Form::new()
+                .style(style)
+                .section(Section::new("Account").field(Field::new("Name", TextInput::new)))
+                .into()
+        }
+    };
+    let mount = |theme: Theme, style: FormStyle, roles: bool| {
+        let mut caps = crate::headless::headless_capabilities();
+        caps.surface_roles = roles;
+        HeadlessUi::with_capabilities(
+            App::new()
+                .window(Window::new("t", form(style)).size(560.0, 400.0))
+                .theme(theme),
+            caps,
+        )
+    };
+    let role = |ui: &HeadlessUi| {
+        ui.widgets[&tagged(ui, tags::FORM_GROUP)[0]]
+            .chrome
+            .surface_role
+    };
+
+    let ui = mount(macos(), FormStyle::Grouped, true);
+    assert_eq!(role(&ui), Some(SurfaceRole::Group));
+    let ui = mount(macos(), FormStyle::Columns, true);
+    assert_eq!(role(&ui), None, "not grouped");
+    let ui = mount(
+        macos().with_control_style(ControlStyle::Themed),
+        FormStyle::Grouped,
+        true,
+    );
+    assert_eq!(role(&ui), None, "a themed theme draws its own group");
+    assert!(ui.widgets[&tagged(&ui, tags::FORM_GROUP)[0]]
+        .background
+        .is_some());
+    let ui = mount(macos(), FormStyle::Grouped, false);
+    assert_eq!(role(&ui), None, "no surface roles");
+    assert!(ui.widgets[&tagged(&ui, tags::FORM_GROUP)[0]]
+        .background
+        .is_some());
+}
+
+/// A `Group` is the platform's group box too where the backend paints
+/// one (`SurfaceRole::Group`), unless the theme draws its own controls.
+#[test]
+fn a_group_uses_the_platforms_group_surface_where_the_backend_paints_it() {
+    use crate::protocol::SurfaceRole;
+    use crate::theme::ControlStyle;
+    let mount = |theme: Theme, roles: bool| {
+        let mut caps = crate::headless::headless_capabilities();
+        caps.surface_roles = roles;
+        HeadlessUi::with_capabilities(
+            App::new()
+                .window(Window::new("t", || {
+                    Group::new("Network").child(Text::new("Connected")).into()
+                }))
+                .theme(theme),
+            caps,
+        )
+    };
+    let look = |ui: &HeadlessUi| {
+        let w = &ui.widgets[&tagged(ui, tags::GROUP)[0]];
+        (w.chrome.surface_role, w.background.is_some())
+    };
+    let ui = mount(macos(), true);
+    assert_eq!(look(&ui).0, Some(SurfaceRole::Group));
+    let ui = mount(macos().with_control_style(ControlStyle::Themed), true);
+    assert_eq!(look(&ui), (None, true), "themed");
+    let ui = mount(macos(), false);
+    assert_eq!(look(&ui), (None, true), "no surface roles");
+}
+
+/// A checkbox row sits in the control column, its title its own: aligned
+/// with the controls above it in a label column, at the label's edge when
+/// stacked, leading in a grouped row.
+#[test]
+fn a_checkbox_row_aligns_to_the_control_column() {
+    for (name, theme) in IDIOMS {
+        for style in [FormStyle::Columns, FormStyle::Stacked, FormStyle::Grouped] {
+            let on = signal(false);
+            let ui = run(theme(), 560.0, 400.0, move || {
+                Form::new()
+                    .style(style)
+                    .field(Field::new("Name", TextInput::new))
+                    .field(Field::checkbox("Remember me", on))
+                    .into()
+            });
+            let what = format!("{name} {style:?}");
+            assert_eq!(
+                tagged(&ui, tags::FORM_LABEL).len(),
+                1,
+                "{what}: no label drawn"
+            );
+            let input = ui.absolute_frame(ui.only(WidgetKind::TextInput));
+            let checkbox_id = ui.only(WidgetKind::Checkbox);
+            let checkbox = ui.absolute_frame(checkbox_id);
+            assert_eq!(ui.widgets[&checkbox_id].text, "Remember me", "{what}");
+            assert_eq!(
+                ui.widgets[&checkbox_id]
+                    .a11y_label
+                    .as_deref()
+                    .unwrap_or("Remember me"),
+                "Remember me",
+                "{what}"
+            );
+            match style {
+                FormStyle::Columns => assert_eq!(checkbox.x, input.x, "{what}"),
+                _ => {
+                    let label = frame_of(&ui, "Name");
+                    assert_eq!(checkbox.x, label.x, "{what}: at the leading edge");
+                }
+            }
+            assert!(checkbox.y >= input.y + input.height, "{what}: below");
+        }
     }
 }
