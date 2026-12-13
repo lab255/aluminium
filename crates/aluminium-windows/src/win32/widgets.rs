@@ -480,9 +480,9 @@ pub(super) fn create_widget(
 /// field chrome, `controls::field`, sent with its props in its `Create`).
 /// An editor there is created without `WS_BORDER`, so it draws no frame of
 /// its own; inside any other surface (a dialog panel, a card) it keeps it.
-/// Decided at creation: a comctl32 6 `EDIT` turns `WS_BORDER` into its own
-/// themed border when it is created, which a later style change does not
-/// undo.
+/// Decided at creation: an `EDIT` created with `WS_BORDER` drops the style
+/// and draws the border inside its client area itself, which a later
+/// style change does not undo.
 fn in_field_chrome(st: &State, parent: NativeParent) -> bool {
     let NativeParent::SurfaceContent(s) = parent else {
         return false;

@@ -2368,27 +2368,54 @@ fn an_editor_in_themed_field_chrome_has_no_frame() {
             ))
             .into()
     }));
-    // A comctl32 6 EDIT turns WS_BORDER into its own themed border when it
-    // is created, so the style bits do not say; the frame is the
-    // non-client width around the client area.
-    let frame = |n: usize| {
+    // An EDIT created with WS_BORDER drops the style and draws the border
+    // inside its client area, so neither its styles nor its window and
+    // client rectangles show it; its formatting rectangle (EM_GETRECT) is
+    // inset by the border, so a framed field's text starts further in.
+    let text_left = |n: usize| {
+        use windows::Win32::UI::Controls::EM_GETRECT;
+        use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
         let hwnd = driver.hwnd(nth(&driver, WidgetKind::TextInput, n)).unwrap();
-        let (mut window, mut client) = (RECT::default(), RECT::default());
-        // SAFETY: plain queries on a live window.
+        let mut rect = RECT::default();
+        // SAFETY: EM_GETRECT writes a RECT to a live EDIT of this thread.
         unsafe {
-            let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut window);
-            let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut client);
+            SendMessageW(
+                hwnd,
+                EM_GETRECT,
+                None,
+                Some(LPARAM(&mut rect as *mut RECT as isize)),
+            );
         }
-        (window.right - window.left) - (client.right - client.left)
+        rect.left
     };
-    let frames = [frame(0), frame(1), frame(2)];
-    assert!(frames[0] > 0, "a native field keeps its frame: {frames:?}");
-    assert!(
-        frames[1] > 0,
-        "a field in a plain surface keeps its frame: {frames:?}"
-    );
+    let lefts = [text_left(0), text_left(1), text_left(2)];
     assert_eq!(
-        frames[2], 0,
-        "a field in themed chrome draws none: {frames:?}"
+        lefts[0], lefts[1],
+        "a field in a plain surface keeps its frame: {lefts:?}"
+    );
+    assert!(
+        lefts[2] < lefts[0],
+        "a field in themed chrome draws none: {lefts:?}"
+    );
+}
+
+#[test]
+fn themed_field_chrome_is_no_element_of_its_own() {
+    let _serial = serial();
+    let driver = start(window(|| {
+        ThemeScope::control_style(ControlStyle::Themed, TextInput::new().a11y_label("Search"))
+            .into()
+    }));
+    // The chrome is an unnamed Group surface; the headless reference lists
+    // its content in its place, so the field sits right under the window.
+    let tree = driver.accessibility_tree().unwrap();
+    assert!(
+        tree.lines()
+            .any(|l| l.starts_with("  text-field \"Search\"")),
+        "the field is a direct child of the window:\n{tree}"
+    );
+    assert!(
+        !tree.lines().any(|l| l.trim() == "group"),
+        "no unnamed group:\n{tree}"
     );
 }
