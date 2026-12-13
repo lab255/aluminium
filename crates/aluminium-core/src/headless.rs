@@ -366,6 +366,8 @@ pub struct FakeWindow {
     /// How many `SetToolbarSearchText` the window has had, so tests can
     /// tell an echo of the user's own typing.
     pub toolbar_search_writes: usize,
+    /// How many `SetWindowBackground`s the window received.
+    pub background_updates: usize,
 }
 
 /// Test driver: owns a [`UiCore`] plus the fake native tree.
@@ -457,9 +459,14 @@ pub fn headless_capabilities() -> Capabilities {
         open_url: true,
         quit_requests: true,
         surface_button_roles: true,
+        surface_key_equivalents: true,
+        surface_accessibility_state: true,
+        borderless_text: true,
         announcements: true,
         modal_surfaces: true,
         toolbar_search_control: true,
+        // WS-9 Phase D: recorded on the `FakeWindow`.
+        window_background_updates: true,
         ..Capabilities::default()
     }
 }
@@ -537,6 +544,11 @@ impl HeadlessUi {
     /// test harness, not a native event loop, so a test (or the headless
     /// smoke run) sees the panic itself rather than a `Quit` batch.
     pub fn from_core(core: UiCore, capabilities: Capabilities) -> Self {
+        // The reference backend's keyboard is macOS' on every host, unless
+        // the caller stands in another (a backend's dispatch comparison).
+        if !core.keyboard_platform_set() {
+            core.set_keyboard_platform(crate::theme::Platform::MacOS);
+        }
         core.set_capabilities(capabilities);
         core.set_panic_policy(PanicPolicy::Unwind);
         HeadlessUi {
@@ -665,6 +677,7 @@ impl HeadlessUi {
                             toolbar_search_text: HashMap::new(),
                             focused_toolbar_item: None,
                             toolbar_search_writes: 0,
+                            background_updates: 0,
                         },
                     );
                     appearance_reports.push((window, effective_appearance));
@@ -961,6 +974,26 @@ impl HeadlessUi {
                 }
                 Mutation::Quit => {
                     self.quit = true;
+                }
+                Mutation::SetWindowBackground { window, background } => {
+                    assert!(
+                        self.core.capabilities().window_background_updates,
+                        "SetWindowBackground sent without window_background_updates"
+                    );
+                    let fake = self
+                        .windows
+                        .get_mut(&window)
+                        .unwrap_or_else(|| panic!("SetWindowBackground for unknown {window:?}"));
+                    assert!(fake.open, "SetWindowBackground for closed {window:?}");
+                    // Recorded as `CreateWindow`'s is: a `Solid` colour as its
+                    // effective `Rgba`.
+                    fake.background = match background {
+                        WindowBackground::Solid(color) => {
+                            WindowBackground::Solid(color.placeholder_rgba().into())
+                        }
+                        other => other,
+                    };
+                    fake.background_updates += 1;
                 }
                 Mutation::SetWindowAppearance { window, appearance } => {
                     let effective = match appearance {
@@ -1507,6 +1540,20 @@ impl HeadlessUi {
         self.focused
     }
 
+    /// `modifiers`, pressed in the test's (the host's) convention, as the
+    /// core's keyboard platform ([`UiCore::keyboard_platform`]; macOS for
+    /// headless unless set) has them: a test's [`Modifiers::PRIMARY`] is
+    /// Command on a macOS keyboard and Control elsewhere, whatever the
+    /// host, so the same test passes on every host (see
+    /// [`Modifiers::for_platform`]). Every input method
+    /// that takes modifiers applies it once.
+    pub fn platform_modifiers(&self, modifiers: Modifiers) -> Modifiers {
+        modifiers.for_platform(
+            crate::runtime::host_platform(),
+            self.core.keyboard_platform(),
+        )
+    }
+
     /// The capabilities this backend declared: [`headless_capabilities`].
     pub fn capabilities(&self) -> Capabilities {
         self.core.capabilities()
@@ -1703,8 +1750,9 @@ impl HeadlessUi {
     ///      keys continue;
     ///    * sliders, selects and radio groups consume arrows, Home, End,
     ///      Page Up/Down and Space.
-    /// 3. **Key equivalents.** A visible, enabled button whose
-    ///    `KeyEquivalent` matches is clicked.
+    /// 3. **Key equivalents.** A visible, enabled button, or clickable
+    ///    surface (`surface_key_equivalents`), whose `KeyEquivalent`
+    ///    matches is clicked, the first in document order.
     /// 4. **Button roles.** Plain Return clicks the default button and
     ///    plain Escape the cancel button, if visible and enabled: first a
     ///    clickable surface with that role (`surface_button_roles`), the
@@ -1715,12 +1763,20 @@ impl HeadlessUi {
     /// control behind it gets no key, which goes on to step 3. A handler
     /// that shows or closes a modal while the key is dispatched ends the
     /// dispatch: one key has one owner.
+    ///
+    /// `modifiers` are in the test's (the host's) convention:
+    /// [`Modifiers::PRIMARY`] presses the primary modifier of the core's
+    /// keyboard platform (see [`HeadlessUi::platform_modifiers`]).
+    ///
+    /// A toolbar search field focused (`FocusToolbarItem`) takes the keys
+    /// a focused text input would, Return included, before step 3.
     pub fn press_key(
         &mut self,
         window: WindowId,
         key: Key,
         modifiers: Modifiers,
     ) -> Option<WidgetId> {
+        let modifiers = self.platform_modifiers(modifiers);
         let plain = modifiers.is_empty();
         // While a modal surface is shown, the widgets behind it are inert:
         // a focused control outside it gets no key (it falls through to
@@ -1731,6 +1787,20 @@ impl HeadlessUi {
                 && self.window_of(*id) == window
                 && modal.is_none_or(|modal| self.is_inside(*id, modal))
         });
+        // A focused toolbar search field is a text field: it takes typing,
+        // editing keys and Return (which searches) before anything else.
+        let toolbar_search = self
+            .windows
+            .get(&window)
+            .is_some_and(|w| w.focused_toolbar_item.is_some());
+        if focused.is_none()
+            && modal.is_none()
+            && toolbar_search
+            && (is_editing_key(key, modifiers, self.core.keyboard_platform())
+                || (key == Key::Enter && plain))
+        {
+            return None;
+        }
         if let Some(id) = focused {
             let w = &self.widgets[&id];
             let (kind, clickable, focusable, composing, checked) =
@@ -1745,7 +1815,7 @@ impl HeadlessUi {
                     | WidgetKind::TextArea
                     | WidgetKind::NumberInput
             );
-            if text_entry && is_editing_key(key, modifiers) {
+            if text_entry && is_editing_key(key, modifiers, self.core.keyboard_platform()) {
                 return None;
             }
             match kind {
@@ -1845,6 +1915,17 @@ impl HeadlessUi {
                     && !self.is_hidden(*id)
             })
             .collect();
+        let equivalents: Vec<WidgetId> = in_order
+            .iter()
+            .copied()
+            .filter(|id| {
+                let w = &self.widgets[id];
+                w.enabled
+                    && !self.is_hidden(*id)
+                    && (w.kind == WidgetKind::Button
+                        || (w.kind == WidgetKind::Surface && w.clickable))
+            })
+            .collect();
         let buttons: Vec<WidgetId> = in_order
             .into_iter()
             .filter(|id| {
@@ -1853,7 +1934,9 @@ impl HeadlessUi {
             })
             .collect();
         let shortcut = Shortcut::new(key, modifiers);
-        let by_equivalent = buttons
+        // Buttons and clickable surfaces (themed buttons,
+        // `surface_key_equivalents`), in document order.
+        let by_equivalent = equivalents
             .iter()
             .copied()
             .find(|id| self.widgets[id].key_equivalent == Some(shortcut));
@@ -1986,8 +2069,12 @@ impl HeadlessUi {
         self.event(Event::WindowScaleChanged { window, scale });
     }
 
-    /// The first widget, in creation order, with this test identifier
-    /// (`AccessibilityIdentifier`).
+    /// The widget with this test identifier (`AccessibilityIdentifier`):
+    /// the first shown one in creation order, else the first hidden one. A
+    /// test id names one thing on screen; a hidden copy (a collapsed
+    /// sidebar's rows while its overlay shows them) answers only when none
+    /// is shown, as on a native backend, whose hidden views are out of the
+    /// accessibility tree.
     pub fn find_by_test_id(&self, test_id: &str) -> Option<WidgetId> {
         let mut hits: Vec<(&WidgetId, &FakeWidget)> = self
             .widgets
@@ -1995,7 +2082,10 @@ impl HeadlessUi {
             .filter(|(_, w)| w.a11y_identifier.as_deref() == Some(test_id))
             .collect();
         hits.sort_by_key(|(_, w)| w.order);
-        hits.first().map(|(id, _)| **id)
+        hits.iter()
+            .find(|(id, _)| !self.is_hidden(**id))
+            .or(hits.first())
+            .map(|(id, _)| **id)
     }
 
     /// A widget's state as a [`WidgetSnapshot`], the form native test
@@ -2521,6 +2611,7 @@ impl HeadlessUi {
         modifiers: Modifiers,
         click_count: u32,
     ) -> Option<WidgetId> {
+        let modifiers = self.platform_modifiers(modifiers);
         if !self.buttons_down.contains(&button) {
             self.buttons_down.push(button);
         }
@@ -2664,10 +2755,10 @@ impl HeadlessUi {
 ///   platforms);
 /// * on Apple platforms, the Control (Emacs-style) text bindings: A, B, D,
 ///   E, F, H, K, N, O, P, T, V and Y.
-fn is_editing_key(key: Key, modifiers: Modifiers) -> bool {
+fn is_editing_key(key: Key, modifiers: Modifiers, platform: crate::theme::Platform) -> bool {
     let shift_only = (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT;
-    let primary = Modifiers::PRIMARY;
-    let apple = cfg!(any(target_os = "macos", target_os = "ios"));
+    let primary = Modifiers::primary_for(platform);
+    let apple = platform == crate::theme::Platform::MacOS;
     match key {
         Key::Character(_) if shift_only => true,
         Key::Character(c) => {

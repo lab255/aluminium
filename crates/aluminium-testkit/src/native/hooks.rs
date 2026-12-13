@@ -30,6 +30,7 @@
 //! | `fn button_style(&self, id: WidgetId) -> Option<ButtonStyle>` | [`Field::ButtonStyle`] |
 //! | `fn indeterminate(&self, id: WidgetId) -> Option<bool>` | [`Field::Indeterminate`] |
 //! | `fn opacity(&self, id: WidgetId) -> Option<f64>` | [`Field::Opacity`] (or `f32`) |
+//! | `fn type_in_toolbar_search(&mut self, window: WindowId, item: ToolbarItemId, text: &str) -> Result<(), String>` | [`Step::TypeInToolbarSearch`](crate::Step::TypeInToolbarSearch) on a native toolbar (through the `by_name!` adapter) |
 //!
 //! The readback hooks return `None` when the property does not apply to
 //! the widget's kind, and read the value from the native control, never
@@ -150,6 +151,67 @@ pub trait DriverHooks {
         let _ = id;
         Err(missing_readback(Field::Opacity))
     }
+    /// Type `text` into the native toolbar search field `item` of
+    /// `window`, as the user would ([`Step::TypeInToolbarSearch`](crate::Step::TypeInToolbarSearch)).
+    /// Not in the core trait (a WS-1 request); the macOS (WS-4D) and GTK
+    /// (WS-6D) drivers add it as an inherent method of this signature,
+    /// which each backend module's `by_name!` adapter then calls.
+    fn type_in_toolbar_search(
+        &mut self,
+        window: WindowId,
+        item: aluminium_core::protocol::ToolbarItemId,
+        text: &str,
+    ) -> Result<(), String> {
+        let _ = (window, item, text);
+        Err(missing_unified(TOOLBAR_SEARCH))
+    }
+    /// The page in web view `id` navigates to `url` itself
+    /// ([`Step::WebNavigate`](crate::Step::WebNavigate)). Not in the core
+    /// trait (a WS-1 request): a driver offers it by name (Win32's from
+    /// WS-5E), and each backend module's `by_name!` adapter calls it.
+    fn web_navigate(&mut self, id: WidgetId, url: &str) -> Result<(), String> {
+        let _ = (id, url);
+        Err(missing_unified("web_navigate(&mut self, WidgetId, &str)"))
+    }
+    /// The page in web view `id` sets its title, as for [`Self::web_navigate`].
+    fn web_set_page_title(&mut self, id: WidgetId, title: &str) -> Result<(), String> {
+        let _ = (id, title);
+        Err(missing_unified(
+            "web_set_page_title(&mut self, WidgetId, &str)",
+        ))
+    }
+    /// The page in web view `id` posts `message` to the app, as for
+    /// [`Self::web_navigate`].
+    fn web_post_from_page(&mut self, id: WidgetId, message: &str) -> Result<(), String> {
+        let _ = (id, message);
+        Err(missing_unified(
+            "web_post_from_page(&mut self, WidgetId, &str)",
+        ))
+    }
+    /// Record `OpenUrl` instead of launching anything, as for
+    /// [`Self::web_navigate`].
+    fn intercept_open_url(&mut self) -> Result<(), String> {
+        Err(missing_unified("intercept_open_url(&mut self)"))
+    }
+    /// The URLs `OpenUrl` asked to open since [`Self::intercept_open_url`],
+    /// in order (`Vec<String>` or a `Result` of it).
+    fn opened_urls(&self) -> Result<Vec<String>, String> {
+        Err(aluminium_core::inspect::missing_hook("opened_urls"))
+    }
+    /// The messages web view `id`'s page received from the app
+    /// (`PostWebMessage`), in order, as the driver's bridge logged them.
+    /// `None` (the fallback): not read back.
+    fn page_messages(&self, id: WidgetId) -> Option<Vec<String>> {
+        let _ = id;
+        None
+    }
+    /// The insets `window` reported to its core with
+    /// `WindowInsetsChanged`, for a driver that keeps them (Win32 reports
+    /// its Fluent caption's, #36). `None` (the fallback): not read back.
+    fn reported_window_insets(&self, window: WindowId) -> Option<aluminium_core::WindowInsets> {
+        let _ = window;
+        None
+    }
     /// The WS-1D inputs ([`unified_signature`]): a backend's module
     /// overrides this for its driver, forwarding each input to the method
     /// the backend has, and refusing the rest with [`refuse_unified`].
@@ -190,6 +252,12 @@ pub fn missing_readback(field: Field) -> String {
     )
 }
 
+/// The error for a value the driver cannot read back that is not a
+/// [`Field`] of a widget (a window's insets): `missing-readback <name>`.
+pub fn missing_readback_named(name: &str) -> String {
+    format!("{MISSING_READBACK}{name}` back (see aluminium_testkit::native::hooks)")
+}
+
 /// The WS-1D method an input needs, for the inputs that have no test-kit
 /// hook (see [`missing_unified`]).
 pub fn unified_signature(input: &crate::Input) -> Option<&'static str> {
@@ -206,9 +274,110 @@ pub fn unified_signature(input: &crate::Input) -> Option<&'static str> {
         Input::PointerUp { .. } => "pointer_up(&mut self, WindowId, f32, f32, PointerPress)",
         Input::PointerCancel { .. } => "pointer_cancel(&mut self, WindowId)",
         Input::SimulateEnvironment(_) => "simulate_environment(&mut self, Environment)",
+        Input::ClickToolbarItem { .. } => "click_toolbar_item(&mut self, WindowId, ToolbarItemId)",
+        Input::ClickStatusItem { .. } => {
+            "click_status_item(&mut self, StatusItemId, PointerButton)"
+        }
+        Input::DragSplitDivider { .. } => "drag_split_divider(&mut self, WidgetId, usize, f32)",
+        Input::SimulateReopen => "simulate_reopen(&mut self)",
+        Input::SimulateQuitRequest => "simulate_quit_request(&mut self)",
+        // Not in the core trait yet (a request to WS-1): the names a
+        // backend's driver would offer.
+        Input::TypeInToolbarSearch { .. } => TOOLBAR_SEARCH,
+        Input::WebNavigate { .. } => "web_navigate(&mut self, WidgetId, &str)",
+        Input::WebSetPageTitle { .. } => "web_set_page_title(&mut self, WidgetId, &str)",
+        Input::WebPostFromPage { .. } => "web_post_from_page(&mut self, WidgetId, &str)",
+        Input::InterceptOpenUrl => "intercept_open_url(&mut self)",
+        Input::HoldNextContextMenu => "hold_next_context_menu(&mut self)",
         _ => return None,
     })
 }
+
+/// Forward a WS-1 Phase D input to the core's [`BackendTestDriver`](aluminium_core::inspect::BackendTestDriver)
+/// method for it, for a backend driver that implements the trait (Win32,
+/// GTK). `None` for any other input. A toolbar or status item the
+/// reference has no native item for (the backend does not declare the
+/// capability, so the core composed it from widgets) cannot be clicked
+/// natively, and refuses as the missing method.
+pub fn forward_phase_d<D: aluminium_core::inspect::BackendTestDriver + ?Sized>(
+    driver: &mut D,
+    input: &Input,
+) -> Option<Result<(), String>> {
+    Some(match input {
+        Input::ClickToolbarItem { window, item, .. } => match item {
+            Some(item) => driver.click_toolbar_item(*window, *item),
+            None => refuse_unified(input),
+        },
+        Input::ClickStatusItem { item, button, .. } => match item {
+            Some(item) => driver.click_status_item(*item, *button),
+            None => refuse_unified(input),
+        },
+        Input::DragSplitDivider {
+            id,
+            divider,
+            position,
+        } => driver.drag_split_divider(*id, *divider, *position),
+        Input::SimulateReopen => driver.simulate_reopen(),
+        Input::SimulateQuitRequest => driver.simulate_quit_request().map(drop),
+        _ => return None,
+    })
+}
+
+/// The toolbar-search method a driver offers by name
+/// ([`DriverHooks::type_in_toolbar_search`]).
+const TOOLBAR_SEARCH: &str = "type_in_toolbar_search(&mut self, WindowId, ToolbarItemId, &str)";
+
+/// The adapter for the inputs a driver offers by name, not through the
+/// core trait ([`Input::TypeInToolbarSearch`], the web page inputs and
+/// [`Input::InterceptOpenUrl`]), in a backend module's
+/// [`DriverHooks::unified_input`]. Each call resolves to the driver's
+/// inherent method once it has one (returning `()` or a `Result`), and to
+/// the refusing [`DriverHooks`] fallback until then. A search field the
+/// reference has no native item for (the backend does not declare
+/// `toolbars`) refuses as the missing method. `None` for any other input.
+macro_rules! by_name {
+    ($driver:expr, $input:expr) => {{
+        #[allow(unused_imports)]
+        use $crate::native::hooks::{DriverHooks as _, HookOutput as _};
+        use $crate::scenario::Input;
+        match $input {
+            Input::TypeInToolbarSearch {
+                window,
+                item: Some(item),
+                text,
+                ..
+            } => Some(
+                $driver
+                    .type_in_toolbar_search(*window, *item, text)
+                    .into_hook(),
+            ),
+            other @ Input::TypeInToolbarSearch { item: None, .. } => {
+                Some($crate::native::hooks::refuse_unified(other))
+            }
+            Input::WebNavigate { id, url } => Some($driver.web_navigate(*id, url).into_hook()),
+            Input::WebSetPageTitle { id, title } => {
+                Some($driver.web_set_page_title(*id, title).into_hook())
+            }
+            Input::WebPostFromPage { id, message } => {
+                Some($driver.web_post_from_page(*id, message).into_hook())
+            }
+            Input::InterceptOpenUrl => Some($driver.intercept_open_url().into_hook()),
+            _ => None,
+        }
+    }};
+}
+pub(crate) use by_name;
+
+/// [`TestDriverExt::opened_urls`](crate::TestDriverExt::opened_urls) from
+/// a driver's `opened_urls` by name (see [`by_name!`]).
+macro_rules! opened_urls_by_name {
+    ($driver:expr) => {{
+        #[allow(unused_imports)]
+        use $crate::native::hooks::{DriverHooks as _, HookOutput as _};
+        $driver.opened_urls().into_hook()
+    }};
+}
+pub(crate) use opened_urls_by_name;
 
 /// The hook a fallback's error names (`a11y_tree`, `key_press`, ...).
 pub fn missing_hook_name(message: &str) -> Option<&str> {
@@ -305,6 +474,12 @@ impl<T> HookOutput<T> for Result<T, String> {
 
 impl<T> HookOutput<Option<T>> for Option<T> {
     fn into_hook(self) -> Result<Option<T>, String> {
+        Ok(self)
+    }
+}
+
+impl HookOutput<Vec<String>> for Vec<String> {
+    fn into_hook(self) -> Result<Vec<String>, String> {
         Ok(self)
     }
 }
@@ -682,5 +857,132 @@ mod tests {
         }
         assert_eq!(missing_hook_name("the driver refused: x"), None);
         assert_eq!(missing_readback_field("expected tooltip"), None);
+    }
+
+    /// The toolbar-search adapter calls a driver's own
+    /// `type_in_toolbar_search` once it has one (WS-4D, WS-6D), refuses
+    /// with the owned missing-hook until then, and refuses a search field
+    /// with no native item; other inputs are not its.
+    #[test]
+    fn the_toolbar_search_adapter_reaches_the_drivers_method() {
+        use aluminium_core::protocol::ToolbarItemId;
+        struct Lacking;
+        impl DriverHooks for Lacking {}
+        #[derive(Default)]
+        struct Searching(Vec<(WindowId, ToolbarItemId, String)>);
+        impl DriverHooks for Searching {}
+        impl Searching {
+            fn type_in_toolbar_search(
+                &mut self,
+                window: WindowId,
+                item: ToolbarItemId,
+                text: &str,
+            ) -> Result<(), String> {
+                self.0.push((window, item, text.to_string()));
+                Ok(())
+            }
+        }
+        let search = |item| Input::TypeInToolbarSearch {
+            window: WindowId(1),
+            title: "Search".into(),
+            item,
+            text: "abc".into(),
+        };
+        let mut driver = Searching::default();
+        assert_eq!(
+            by_name!(driver, &search(Some(ToolbarItemId(3)))),
+            Some(Ok(()))
+        );
+        assert_eq!(
+            driver.0,
+            [(WindowId(1), ToolbarItemId(3), "abc".to_string())]
+        );
+        let mut lacking = Lacking;
+        let refused = by_name!(lacking, &search(Some(ToolbarItemId(3))))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(missing_hook_name(&refused), Some("type_in_toolbar_search"));
+        let refused = by_name!(driver, &search(None)).unwrap().unwrap_err();
+        assert_eq!(missing_hook_name(&refused), Some("type_in_toolbar_search"));
+        assert_eq!(
+            driver.0.len(),
+            1,
+            "no native item: the driver is not called"
+        );
+        assert_eq!(by_name!(driver, &Input::SimulateReopen), None);
+    }
+
+    /// The web page inputs, `OpenUrl` interception and the opened-URLs
+    /// readback reach a driver's own methods by name (Win32's from WS-5E,
+    /// whichever of `()`, a value or a `Result` they return), and refuse
+    /// with the owned missing-hook until it has them.
+    #[test]
+    fn the_by_name_adapter_reaches_the_web_and_open_url_methods() {
+        use aluminium_core::WidgetId;
+        struct Lacking;
+        impl DriverHooks for Lacking {}
+        #[derive(Default)]
+        struct Web(Vec<String>, bool);
+        impl DriverHooks for Web {}
+        impl Web {
+            fn web_navigate(&mut self, id: WidgetId, url: &str) -> Result<(), String> {
+                self.0.push(format!("{} navigate {url}", id.0));
+                Ok(())
+            }
+            fn web_set_page_title(&mut self, id: WidgetId, title: &str) {
+                self.0.push(format!("{} title {title}", id.0));
+            }
+            fn web_post_from_page(&mut self, id: WidgetId, message: &str) -> Result<(), String> {
+                self.0.push(format!("{} post {message}", id.0));
+                Ok(())
+            }
+            fn intercept_open_url(&mut self) -> Result<(), String> {
+                self.1 = true;
+                Ok(())
+            }
+            fn opened_urls(&self) -> Vec<String> {
+                vec!["https://example.com".into()]
+            }
+        }
+        let id = WidgetId(4);
+        let inputs = [
+            (
+                Input::WebNavigate {
+                    id,
+                    url: "a.html".into(),
+                },
+                "web_navigate",
+            ),
+            (
+                Input::WebSetPageTitle {
+                    id,
+                    title: "T".into(),
+                },
+                "web_set_page_title",
+            ),
+            (
+                Input::WebPostFromPage {
+                    id,
+                    message: "hi".into(),
+                },
+                "web_post_from_page",
+            ),
+            (Input::InterceptOpenUrl, "intercept_open_url"),
+        ];
+        let mut web = Web::default();
+        let mut lacking = Lacking;
+        for (input, hook) in &inputs {
+            assert_eq!(by_name!(web, input), Some(Ok(())), "{hook}");
+            let refused = by_name!(lacking, input).unwrap().unwrap_err();
+            assert_eq!(missing_hook_name(&refused), Some(*hook));
+        }
+        assert_eq!(web.0, ["4 navigate a.html", "4 title T", "4 post hi"]);
+        assert!(web.1, "interception reached the driver");
+        assert_eq!(
+            opened_urls_by_name!(web),
+            Ok(vec!["https://example.com".to_string()])
+        );
+        let refused = opened_urls_by_name!(lacking).unwrap_err();
+        assert_eq!(missing_hook_name(&refused), Some("opened_urls"));
     }
 }

@@ -367,7 +367,8 @@ pub(crate) fn primary_menu_commands(shell: &Rc<ShellShared>, shown: &[String]) -
         .filter(|(g, _)| {
             !menu_bar || (gnome && matches!(g, CommandGroup::App | CommandGroup::Help))
         })
-        .flat_map(|(_, list)| list.iter())
+        // A primary menu lists a submenu's commands in its place.
+        .flat_map(|(_, list)| super::command::leaves(list))
         .filter(|c| !shown.contains(&c.props.id))
         .filter(|c| !(gnome && menu_bar && c.props.role == CommandRole::Quit))
         .cloned()
@@ -376,7 +377,10 @@ pub(crate) fn primary_menu_commands(shell: &Rc<ShellShared>, shown: &[String]) -
 
 /// The primary menu's button: shows `commands` in a popover, each a button
 /// that invokes its command.
-fn primary_menu_item(shell: &Rc<ShellShared>, commands: Vec<Command>) -> view::ToolbarItem {
+pub(crate) fn primary_menu_item(
+    shell: &Rc<ShellShared>,
+    commands: Vec<Command>,
+) -> view::ToolbarItem {
     let weak = Rc::downgrade(shell);
     let open: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
     view::ToolbarItem::button(PRIMARY_MENU_TITLE)

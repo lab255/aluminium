@@ -7,7 +7,14 @@
 //! placeholder). The chrome is a surface around it, painted from
 //! `components.text_field` (or `search_field`) and following the editor's
 //! hover and focus. It is presentational: an unnamed group with no
-//! behaviour of its own, which assistive technology skips.
+//! behaviour of its own, which assistive technology skips. It carries
+//! `Prop::FieldChrome`, so the backend draws no frame of the editor's own
+//! inside it.
+//!
+//! A borderless editor (`Prop::Borderless`, from `.borderless()`) gets
+//! plain chrome (`components.plain_text_field`): no fill or border, focus
+//! shown as the idiom shows it. The editor keeps the prop, so a native
+//! editor draws no frame in either tier.
 
 use super::dispatch::{element_view, reader};
 use super::glyphs;
@@ -31,13 +38,13 @@ pub(super) fn from_element(kind: ControlKind, el: Element) -> View {
         ControlKind::NumberInput => WidgetKind::NumberInput,
         _ => WidgetKind::TextInput,
     };
-    chrome(
-        el,
-        native,
-        |t: &Theme| t.components.text_field,
-        Vec::new(),
-        Vec::new(),
-    )
+    let borderless = el.props.iter().any(|p| matches!(p, Prop::Borderless(true)));
+    let pick: fn(&Theme) -> ComponentStyle = if borderless {
+        |t| t.components.plain_text_field
+    } else {
+        |t| t.components.text_field
+    };
+    chrome(el, native, pick, Vec::new(), Vec::new())
 }
 
 /// Wrap the editor `editor` in chrome painted from `pick`, with `leading`
@@ -63,10 +70,12 @@ fn chrome(
         theme: theme.clone(),
         pick: Rc::new(pick),
         flags: Rc::new(move || m.flags(false)),
+        cap: super::state::control_cap(editor.style.control_size),
     };
     // The chrome takes the editor's place in layout and its visibility;
     // the editor fills the chrome. Focus behaviour (autofocus, a focus
     // handle) stays with the editor, which is what takes focus.
+    let size = editor.style.control_size;
     let mut layout = std::mem::take(&mut editor.style);
     editor.style = Style {
         font_size: layout.font_size,
@@ -98,6 +107,8 @@ fn chrome(
         .on_hover(move |hovered| m.hover(hovered, &app_hover))
         .child(row);
     let el = surface.el_mut();
+    // Structural: the backend draws no frame of the editor's own in here.
+    el.push_static_prop(Prop::FieldChrome(true));
     if layout.align_items.is_none() {
         layout.align_items = Some(Align::Stretch);
     }
@@ -109,7 +120,11 @@ fn chrome(
     el.style = layout;
     el.interaction.hidden = hidden;
     painter.paint(el, true);
-    super::shell::control_box(&mut surface, move |t| (None, pick(t).rest.padding));
+    // At least the theme's control height, as the other themed controls
+    // are (and as the painter's radius cap assumes).
+    super::shell::control_box(&mut surface, move |t| {
+        (Some(t.metrics.control_height(size)), pick(t).rest.padding)
+    });
     surface.into()
 }
 
@@ -154,6 +169,7 @@ pub struct SearchField {
     on_submit: Option<Rc<dyn Fn()>>,
     a11y_label: Option<String>,
     test_id: Option<String>,
+    focus: Option<crate::view::FocusHandle>,
     style: Style,
 }
 
@@ -196,6 +212,7 @@ impl SearchField {
             on_submit: None,
             a11y_label: None,
             test_id: None,
+            focus: None,
             style: Style::default(),
         }
     }
@@ -243,6 +260,12 @@ impl SearchField {
         self.test_id = Some(id.into());
         self
     }
+    /// Bind a focus handle to the editor, so code elsewhere can move
+    /// focus to the field.
+    pub fn focus_handle(mut self, handle: &crate::view::FocusHandle) -> Self {
+        self.focus = Some(handle.clone());
+        self
+    }
     /// Grow along the parent's main axis.
     pub fn grow(mut self) -> Self {
         self.style.flex_grow = 1.0;
@@ -269,6 +292,7 @@ impl From<SearchField> for View {
             on_submit,
             a11y_label,
             test_id,
+            focus,
             style,
         } = f;
         let mut input = TextInput::new().placeholder(placeholder);
@@ -313,6 +337,9 @@ impl From<SearchField> for View {
         if let Some(id) = test_id {
             input = input.test_id(id);
         }
+        if let Some(handle) = &focus {
+            input = input.focus_handle(handle);
+        }
         let mut editor = match View::from(input.control_style(ControlStyle::Native)).node {
             ViewNode::Element(el) => *el,
             _ => unreachable!("a native control is its element"),
@@ -334,6 +361,7 @@ impl From<SearchField> for View {
                     style
                 }),
                 flags: Rc::new(move || m.flags(false)),
+                cap: None,
             };
             let magnifier = glyph(glyphs::magnifier(), |t| t.type_scale.body.size, &secondary);
             let clear = {

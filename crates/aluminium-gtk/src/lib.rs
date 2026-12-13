@@ -109,9 +109,12 @@ use aluminium_core::{AluError, Backend, UiCore};
 #[cfg(target_os = "linux")]
 mod linux;
 
+#[cfg(all(target_os = "linux", feature = "libadwaita"))]
+pub use linux::LayoutSources;
 #[cfg(target_os = "linux")]
 pub use linux::{
-    AllocationMismatch, Capture, GtkTestDriver, ShapeColors, SurfacePaint, CHECK_FRAMES_ENV,
+    AllocationMismatch, Capture, GtkTestDriver, LogCounters, ShapeColors, SplitFrames,
+    SurfacePaint, CHECK_FRAMES_ENV,
 };
 
 /// The Linux (GTK 4) backend.

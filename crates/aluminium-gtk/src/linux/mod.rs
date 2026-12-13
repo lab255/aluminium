@@ -51,19 +51,27 @@
 //!   alerts and system colours.
 
 mod a11y;
+mod accent;
+mod adw;
 mod alerts;
 mod animate;
 mod appearance;
 mod canvas;
 mod check;
+mod chrome;
 mod css;
 mod dialogs;
 mod driver;
 mod driver_c;
+mod driver_d;
+mod driver_e;
 mod focus;
 mod font;
+mod icons;
 mod ime;
 mod keys;
+mod layout;
+mod log_view;
 mod measure;
 mod menu;
 mod metrics;
@@ -72,20 +80,30 @@ mod number;
 mod palette;
 mod pointer;
 mod props;
+mod scroll;
+mod services;
 mod shape;
 mod sheets;
+mod split;
+mod status_item;
 mod test_im;
 mod waker;
+mod web_view;
 mod xtest;
 
 pub use check::{AllocationMismatch, CHECK_FRAMES_ENV};
 pub use driver::GtkTestDriver;
 pub use driver_c::{Capture, ShapeColors, SurfacePaint};
+pub use driver_d::SplitFrames;
+pub use driver_e::LogCounters;
+#[cfg(feature = "libadwaita")]
+pub use layout::adw::Sources as LayoutSources;
 
 use aluminium_core::protocol::{
     AccessibilityRole, Appearance, ButtonRole, ButtonStyle, Capabilities, ControlSize,
     DialogPresentation, Event, FileDialogResult, FontFamily, Mutation, Prop, Rect, Shortcut, Size,
     TextMeasurer, TextStyle, Truncation, WidgetId, WidgetKind, WindowAppearance, WindowId,
+    WindowStyle,
 };
 use aluminium_core::{AluError, UiCore};
 use canvas::Canvas;
@@ -120,6 +138,8 @@ pub(crate) struct Shared {
     /// may substitute the headless heuristic.
     layout_measurer: Rc<dyn TextMeasurer>,
     system_appearance: appearance::SystemAppearance,
+    /// The desktop's accent over the theme's named colours.
+    accent: accent::AccentCss,
     /// Orders appearance overrides: the most recent one wins.
     override_seq: Cell<u64>,
     /// True while [`sync_appearance`] is delivering reports; a nested call
@@ -132,6 +152,9 @@ pub(crate) struct Shared {
     /// Handlers on the process-wide `GtkSettings`, disconnected on drop so
     /// a finished backend instance leaves nothing behind.
     settings_handlers: RefCell<Vec<glib::SignalHandlerId>>,
+    /// Handlers on libadwaita's process-wide style manager, disconnected
+    /// on drop likewise.
+    style_handlers: RefCell<Vec<glib::SignalHandlerId>>,
     /// The widget last reported focused (`FocusChanged { focused: true }`
     /// without a matching `false` yet).
     focus_reported: Cell<Option<WidgetId>>,
@@ -166,6 +189,12 @@ pub(crate) struct Shared {
     /// This instance's entry in the waker registry ([`waker`]); 0 before
     /// `boot`.
     waker_id: Cell<u64>,
+    /// WS-6E: where clipboard writes and opened URLs go (`services`).
+    services: RefCell<services::Services>,
+    /// WS-6E: whether a StatusNotifierItem host was found at startup, and
+    /// the items shown (`status_item`).
+    status_supported: Cell<bool>,
+    status_items: RefCell<status_item::StatusItems>,
 }
 
 impl Drop for Shared {
@@ -177,6 +206,7 @@ impl Drop for Shared {
                 settings.disconnect(handler);
             }
         }
+        adw::disconnect_style_changed(self.style_handlers.take());
     }
 }
 
@@ -202,6 +232,8 @@ pub(crate) struct WindowEntry {
     root: Canvas,
     /// The window's menu bar and its actions.
     menu: menu::WindowMenu,
+    /// The header bar, title, toolbar and insets.
+    chrome: chrome::Chrome,
     /// The window's requested appearance.
     appearance: WindowAppearance,
     /// When `appearance` was last set to an override.
@@ -251,7 +283,17 @@ pub(crate) struct WidgetState {
     /// Surfaces: has a click handler.
     clickable: bool,
     key_equivalent: Option<Shortcut>,
+    /// Buttons and clickable surfaces.
     button_role: ButtonRole,
+    /// `Prop::Enabled(false)`: kept for kinds whose native widget stays
+    /// sensitive (a surface's children keep their own enabled state), so
+    /// a disabled role surface never takes Return or Escape.
+    disabled: bool,
+    /// Surfaces: an in-window modal (`Prop::Modal`).
+    modal: bool,
+    /// Images: the semantic icon shown (`Prop::Icon`) and its tint.
+    icon: Option<aluminium_core::protocol::Icon>,
+    icon_tint: Option<aluminium_core::protocol::Rgba>,
     button_style: ButtonStyle,
     control_size: ControlSize,
     /// Asks for a context menu (`Prop::ContextMenu`).
@@ -263,10 +305,22 @@ pub(crate) struct WidgetState {
     /// Props that paint a system colour, one per kind, re-applied when the
     /// appearance flips.
     pub(crate) system_props: Vec<Prop>,
+    /// Surfaces: the themed control's state, for accessibility.
+    pub(crate) control: ControlState,
     /// Labels.
     wrap: bool,
     line_limit: u32,
     truncation: Option<Truncation>,
+}
+
+/// A themed control's state, as its surface reports it to assistive
+/// technology (see `a11y::apply_control_state`).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ControlState {
+    pub(crate) checked: bool,
+    pub(crate) indeterminate: bool,
+    pub(crate) items: Vec<String>,
+    pub(crate) selected: usize,
 }
 
 /// What this backend supports beyond the base protocol.
@@ -314,7 +368,71 @@ fn capabilities() -> Capabilities {
     caps.transactions = true;
     caps.system_colors = true;
     caps.environment = true;
+    // Phase D: see `chrome`, `split`, `icons`, `font`, `adw`.
+    caps.window_styles = true;
+    caps.window_insets = true;
+    // In the header bar, an `AdwHeaderBar` or a `GtkHeaderBar` (see
+    // `chrome`): a native search field either way.
+    caps.toolbars = true;
+    // libadwaita's style classes paint the roles; without it the core
+    // sends the theme's colours as ordinary props.
+    caps.surface_roles = adw::enabled();
+    caps.icons = true;
+    caps.split_views = true;
+    // Pango takes numeric weights and a line-height factor; the measurer
+    // uses the same attributes (see `font`).
+    caps.font_weights = true;
+    caps.line_height = true;
+    // WS-1D2: see `keys` (modal surfaces, surface button roles) and
+    // `announce`.
+    caps.modal_surfaces = true;
+    caps.surface_button_roles = true;
+    caps.announcements = true;
+    // `Prop::Borderless`: flat entries, frameless text areas (`props`).
+    caps.borderless_text = true;
+    // WS-6E: see `web_view`, `log_view`, `status_item` and `services`.
+    // `status_items` is decided at startup (`Shared::boot`). There is no
+    // GTK 4 way to keep a window off the taskbar, nor a second launch of a
+    // non-unique app to report as `Reopen`, so `activation_policy` and
+    // `reopen` stay off.
+    caps.web_view = web_view::AVAILABLE;
+    caps.log_view = true;
+    caps.clipboard_write = true;
+    caps.open_url = true;
+    caps.quit_requests = true;
     caps
+}
+
+/// `Mutation::Announce`: GTK's `gtk_accessible_announce` (4.14) on the
+/// window it concerns, else the active window, else any: AT-SPI's
+/// `Announcement` event, read out politely. Nothing happens without a
+/// window or a screen reader.
+///
+/// Not on GTK's test AT context: GTK falls back to it when AT-SPI cannot
+/// reach the accessibility bus (`GTK_A11Y=test` also selects it), and it
+/// has no `announce` method, which `gtk_accessible_announce` calls without
+/// checking (a crash on GTK 4.14 to 4.22). There is no screen reader to
+/// hear it there anyway.
+fn announce(shared: &Shared, window: Option<WindowId>, message: &str) {
+    let state = shared.state.borrow();
+    let target = window
+        .and_then(|id| state.windows.get(&id))
+        .or_else(|| state.windows.values().find(|w| w.window.is_active()))
+        .or_else(|| state.windows.values().next())
+        .map(|w| w.window.clone());
+    drop(state);
+    if let Some(target) = target {
+        if !can_announce(&target) {
+            return;
+        }
+        target.announce(message, gtk4::AccessibleAnnouncementPriority::Medium);
+    }
+}
+
+/// Whether `accessible`'s AT context can make an announcement (not GTK's
+/// test context; see [`announce`]).
+fn can_announce(accessible: &impl IsA<gtk4::Accessible>) -> bool {
+    accessible.at_context().type_().name() != "GtkTestATContext"
 }
 
 /// Deferred work, see [`Shared::after_batch`].
@@ -362,6 +480,11 @@ impl Shared {
         // the core's default metrics, so frames equal the headless
         // backend's.
         let css = css::AppCss::new();
+        let system_appearance = appearance::SystemAppearance::new();
+        let accent = accent::AccentCss::new();
+        let accent_color = system_appearance.accent_to_define();
+        palette::set_accent(accent_color);
+        accent.apply(accent_color, system_appearance.system() == Appearance::Dark);
         // Before any window: the read flips the theme's variant.
         let palette = palette::Palette::read();
         palette::install(palette);
@@ -381,7 +504,8 @@ impl Shared {
             css,
             measurer,
             layout_measurer,
-            system_appearance: appearance::SystemAppearance::new(),
+            system_appearance,
+            accent,
             override_seq: Cell::new(0),
             syncing_appearance: Cell::new(false),
             quit: Cell::new(false),
@@ -390,11 +514,15 @@ impl Shared {
             compositions: RefCell::new(HashMap::new()),
             frame_check,
             settings_handlers: RefCell::new(Vec::new()),
+            style_handlers: RefCell::new(Vec::new()),
             focus_reported: Cell::new(None),
             syncing_focus: Cell::new(false),
             defaults_dirty: Cell::new(false),
             metrics,
             waker_id: Cell::new(0),
+            services: RefCell::new(services::Services::default()),
+            status_supported: Cell::new(status_item::supported()),
+            status_items: RefCell::new(status_item::StatusItems::default()),
             menus: RefCell::new(menu::Menus::default()),
             alerts: RefCell::new(alerts::Alerts::default()),
             sheets: RefCell::new(sheets::Sheets::default()),
@@ -408,7 +536,9 @@ impl Shared {
     /// Contract order: capabilities and measurer, then `init`, then apply
     /// (which presents the windows only after the whole batch is in place).
     fn boot(self: &Rc<Self>) {
-        self.core.set_capabilities(capabilities());
+        let mut caps = capabilities();
+        caps.status_items = self.status_supported.get();
+        self.core.set_capabilities(caps);
         self.core
             .set_measurer(MeasurerHandle(self.layout_measurer.clone()));
         self.core.set_metrics(self.metrics.clone());
@@ -449,6 +579,15 @@ impl Shared {
                 sync_environment(&shared);
             }
         }));
+        let weak = Rc::downgrade(self);
+        self.style_handlers
+            .replace(adw::connect_style_changed(move || {
+                if let Some(shared) = weak.upgrade() {
+                    palette::invalidate();
+                    sync_appearance(&shared);
+                    sync_environment(&shared);
+                }
+            }));
         self.settings_handlers.replace(handlers);
         let batch = self.core.init();
         apply(self, batch);
@@ -475,11 +614,8 @@ pub(crate) fn run(core: UiCore, application_id: Option<&str>) -> Result<(), AluE
     // window, and the core has no way to handle a remote activation. The id
     // still gives the desktop file match, the window icon and grouping, and
     // the portal app identity.
-    let mut builder = gtk4::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE);
-    if let Some(id) = application_id {
-        builder = builder.application_id(id);
-    }
-    let app = builder.build();
+    adw::init().map_err(AluError::Backend)?;
+    let app = adw::application(gio::ApplicationFlags::NON_UNIQUE, application_id);
 
     // `activate` is a `Fn` closure and GLib may emit it more than once; the
     // core is consumed on the first shot.
@@ -563,6 +699,8 @@ struct AfterBatch {
     focus: Vec<WidgetId>,
     dialogs: Vec<dialogs::DialogRequest>,
     alerts: Vec<alerts::AlertRequest>,
+    /// `ScrollToVisible` requests, run once the batch is laid out.
+    scroll: Vec<WidgetId>,
     /// Panels taken down with their window, still owed a completion.
     cancelled_dialogs: Vec<u64>,
     quit: bool,
@@ -612,6 +750,7 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
     }
     shared.syncing_focus.set(quiet);
     if presented {
+        sheets::windows_presented(shared);
         // Showing a window and moving its focus can reset its default
         // widget.
         shared.defaults_dirty.set(true);
@@ -621,6 +760,9 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
         focus::request(shared, id);
     }
     focus::sync(shared);
+    for id in after.scroll {
+        scroll::scroll_to_visible(shared, id);
+    }
     sync_appearance(shared);
     sync_scales(shared);
     for request in after.dialogs {
@@ -642,12 +784,14 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             min_width,
             min_height,
             appearance,
+            style,
+            subtitle,
             ..
         } => {
             let gtk_window = create_window(
                 shared,
                 window,
-                &title,
+                (&title, &subtitle, style),
                 (width, height),
                 (min_width, min_height),
                 appearance,
@@ -656,10 +800,25 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
         }
         Mutation::SetWindowTitle { window, title } => {
             match shared.state.borrow().windows.get(&window) {
-                Some(entry) => entry.window.set_title(Some(&title)),
+                Some(entry) => {
+                    entry.window.set_title(Some(&title));
+                    entry.chrome.set_title(&title);
+                }
                 None => debug_assert!(false, "SetWindowTitle for unknown {window:?}"),
             }
         }
+        Mutation::SetWindowSubtitle { window, subtitle } => {
+            if let Some(entry) = shared.state.borrow().windows.get(&window) {
+                entry.chrome.set_subtitle(&subtitle);
+            }
+        }
+        Mutation::SetToolbar { window, toolbar } => chrome::set_toolbar(shared, window, toolbar),
+        Mutation::SetToolbarItemState {
+            window,
+            item,
+            enabled,
+            checked,
+        } => chrome::set_item_state(shared, window, item, enabled, checked),
         Mutation::Create {
             id,
             kind,
@@ -670,6 +829,8 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
         } => native::create(shared, id, kind, parent, props, before),
         Mutation::Reorder { id, before } => native::reorder(shared, id, before),
         Mutation::Focus { id } => after.focus.push(id),
+        Mutation::ScrollToVisible { id } => after.scroll.push(id),
+        Mutation::Announce { window, message } => announce(shared, window, &message),
         Mutation::SetProp { id, prop } => {
             // Taken out of the map while it is changed: a prop may need
             // `shared.state` (a radio rebuild wires fresh rows).
@@ -843,7 +1004,10 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             item,
             enabled,
             checked,
-        } => menu::set_item_state(shared, item, enabled, checked),
+        } => {
+            menu::set_item_state(shared, item, enabled, checked);
+            status_item::set_item_state(shared, item, enabled, checked);
+        }
         Mutation::ShowContextMenu {
             id,
             menu,
@@ -853,6 +1017,17 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
         } => menu::show_context(shared, id, menu, x, y, opening),
         Mutation::CloseContextMenu { id, opening } => menu::close_context(shared, id, opening),
         Mutation::Transaction { duration_ms, curve } => animate::begin(shared, duration_ms, curve),
+        // WS-6E's kinds and services.
+        Mutation::DecideNavigation {
+            id,
+            navigation,
+            allow,
+        } => native::decide_navigation(shared, id, navigation, allow),
+        Mutation::PostWebMessage { id, message } => native::post_web_message(shared, id, message),
+        Mutation::AppendText { id, text } => native::append_text(shared, id, &text),
+        Mutation::SetStatusItem { id, item } => status_item::set(shared, id, item),
+        Mutation::SetClipboardText { text } => services::set_clipboard_text(shared, text),
+        Mutation::OpenUrl { url } => services::open_url(shared, url),
         other => aluminium_core::unhandled!("gtk", "Mutation", &other),
     }
 }
@@ -897,6 +1072,8 @@ fn quit(shared: &Rc<Shared>) {
         );
     }
     shared.quit.set(true);
+    // The tray icons go with the app, not with the process's exit.
+    drop(std::mem::take(&mut *shared.status_items.borrow_mut()));
     // Only `Quit` may end the loop; dropping the guard keeps the use count
     // balanced, and `quit()` is authoritative either way.
     shared.hold.borrow_mut().take();
@@ -907,26 +1084,16 @@ fn quit(shared: &Rc<Shared>) {
 
 /// The platform asked to quit the whole app (the `Quit` role without a
 /// handler, Ctrl-Q with the standard bar, the application's `quit`
-/// action): ask the core to close every open window, in ascending id
-/// order, until a `Quit` has been applied. A window the app keeps open
-/// refuses the quit ("Termination" in the contract).
+/// action): `QuitRequested`, the batched
+/// form of the contract's termination sequence. The core asks every open
+/// window to close, in ascending id order, and the batch ends with `Quit`
+/// unless one refuses, whether or not the app keeps running without
+/// windows ("Quit requests" in the contract).
 pub(crate) fn terminate(shared: &Rc<Shared>) {
-    let mut open: Vec<WindowId> = shared.state.borrow().windows.keys().copied().collect();
-    open.sort();
-    for window in open {
-        if shared.quit.get() {
-            return;
-        }
-        if shared.state.borrow().windows.contains_key(&window) {
-            dispatch(shared, Event::WindowCloseRequested { window });
-        }
+    if shared.quit.get() {
+        return;
     }
-    // No window refused (none is left open) but the app did not quit: its
-    // policy keeps it running without windows. A platform quit request
-    // still ends the app, whether or not windows are open.
-    if !shared.quit.get() && shared.state.borrow().windows.is_empty() {
-        quit(shared);
-    }
+    dispatch(shared, Event::QuitRequested);
 }
 
 /// Whether widget `id` is hidden, itself or through a native ancestor
@@ -954,11 +1121,16 @@ pub(crate) fn widget_hidden(shared: &Shared, id: WidgetId) -> bool {
     true
 }
 
+/// The largest difference between the asked and the first allocated
+/// content size taken for the decorations' frame (a larger one is a
+/// minimum size, such as the header bar's, which nothing can undo).
+const MAX_DECORATION: i32 = 32;
+
 /// Build a window: `ApplicationWindow` → root [`Canvas`].
 fn create_window(
     shared: &Rc<Shared>,
     id: WindowId,
-    title: &str,
+    (title, subtitle, style): (&str, &str, WindowStyle),
     (width, height): (f32, f32),
     (min_width, min_height): (f32, f32),
     appearance: WindowAppearance,
@@ -967,12 +1139,10 @@ fn create_window(
         !shared.state.borrow().windows.contains_key(&id),
         "window {id:?} created twice"
     );
-    let window = match &shared.app {
-        Some(app) => gtk4::ApplicationWindow::new(app),
-        None => gtk4::ApplicationWindow::builder().build(),
-    };
+    let window = adw::window(shared.app.as_ref());
     window.set_title(Some(title));
     keys::attach(shared, id, &window);
+    pointer::watch_grab(shared, &window);
     focus::watch(shared, &window);
     connect_scale(shared, &window);
     // GTK's default size is for the whole window (a client-side headerbar
@@ -987,10 +1157,24 @@ fn create_window(
     root.set_vexpand(true);
     let layout = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     layout.append(&root);
-    window.set_child(Some(&layout));
+    let window_chrome = chrome::build(&window, &layout, title, subtitle, style);
     let window_menu = menu::WindowMenu::new(&window);
     let weak = Rc::downgrade(shared);
+    // The content size asked for, until the first allocation: client-side
+    // decorations (always, with libadwaita) take their frame out of the
+    // default size, so the first allocation is short by it. That is
+    // corrected once by growing the default size by the difference.
+    let requested = Cell::new(Some((width.round() as i32, height.round() as i32)));
+    let gtk_window = window.downgrade();
     root.connect_resized(move |w, h| {
+        if let (Some((want_w, want_h)), Some(window)) = (requested.take(), gtk_window.upgrade()) {
+            let (dw, dh) = (want_w - w, want_h - h);
+            let frame = |d: i32| (0..=MAX_DECORATION).contains(&d);
+            if (dw, dh) != (0, 0) && frame(dw) && frame(dh) {
+                let (default_w, default_h) = window.default_size();
+                window.set_default_size(default_w + dw, default_h + dh);
+            }
+        }
         if let Some(shared) = weak.upgrade() {
             dispatch(
                 &shared,
@@ -1000,6 +1184,8 @@ fn create_window(
                     height: h as f32,
                 },
             );
+            // A resize can move the title band (full screen, a scale).
+            chrome::sync_window_insets(&shared, id);
         }
     });
 
@@ -1031,6 +1217,7 @@ fn create_window(
             layout,
             root,
             menu: window_menu,
+            chrome: window_chrome,
             appearance,
             override_seq,
             reported: None,
@@ -1040,6 +1227,8 @@ fn create_window(
     );
     // The app's menu bar is in every window, dynamic ones included.
     menu::install_bar(shared, id);
+    // A full-size window reports its insets once it is laid out.
+    chrome::after_layout(shared, id);
     window
 }
 
@@ -1122,7 +1311,12 @@ pub(crate) fn sync_environment(shared: &Rc<Shared>) {
         return;
     }
     let environment = shared.system_appearance.environment();
-    if shared.environment.replace(environment) != environment {
+    let was = shared.environment.replace(environment);
+    if was.accent != environment.accent {
+        // The accent is a system colour: repaint before the report.
+        refresh_palette(shared);
+    }
+    if was != environment {
         dispatch(shared, Event::EnvironmentChanged(environment));
     }
 }
@@ -1171,13 +1365,23 @@ fn sync_appearance(shared: &Rc<Shared>) {
             );
         }
     }
-    // System colours paint the variant the windows render.
-    if let Some(effective) = effective_appearance(shared) {
-        if palette::refresh(effective == Appearance::Dark) {
-            refresh_system_colors(shared);
-        }
-    }
+    refresh_palette(shared);
     shared.syncing_appearance.set(false);
+}
+
+/// Make system colours paint the variant the windows render, with the
+/// desktop's accent; re-apply every prop that holds one if they changed.
+fn refresh_palette(shared: &Rc<Shared>) {
+    let Some(effective) = effective_appearance(shared) else {
+        return;
+    };
+    let dark = effective == Appearance::Dark;
+    let accent = shared.system_appearance.accent_to_define();
+    palette::set_accent(accent);
+    shared.accent.apply(accent, dark);
+    if palette::refresh(dark) {
+        refresh_system_colors(shared);
+    }
 }
 
 /// Re-apply every prop that paints a system colour (the appearance

@@ -1,0 +1,798 @@
+//! Web views on WKWebView: the `Url` prop, the navigation policy decided
+//! through the core, new windows denied unless allowed (and then loaded
+//! in place), title changes, and messages both ways.
+//!
+//! Pages are local files in a fresh temporary directory: no network. Links
+//! are clicked with real mouse events at the link's position on screen.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::{NavigationKind, NavigationRequest};
+use aluminium_core::{WidgetId, WidgetKind, WindowId};
+use aluminium_macos::MacosTestDriver;
+use objc2::MainThreadMarker;
+use objc2_app_kit::NSApplication;
+
+use super::common::{driver, find_text, only};
+
+pub const TESTS: &[(&str, fn())] = &[
+    (
+        "web_view::a_web_view_loads_its_url_and_reports_the_navigation_and_title",
+        a_web_view_loads_its_url_and_reports_the_navigation_and_title,
+    ),
+    (
+        "web_view::a_new_url_loads_in_place_without_asking",
+        a_new_url_loads_in_place_without_asking,
+    ),
+    (
+        "web_view::a_clicked_link_is_asked_about_and_a_refusal_keeps_the_page",
+        a_clicked_link_is_asked_about_and_a_refusal_keeps_the_page,
+    ),
+    (
+        "web_view::an_allowed_link_navigates",
+        an_allowed_link_navigates,
+    ),
+    (
+        "web_view::without_a_policy_links_navigate_and_new_windows_are_denied",
+        without_a_policy_links_navigate_and_new_windows_are_denied,
+    ),
+    (
+        "web_view::an_allowed_new_window_loads_in_the_same_web_view",
+        an_allowed_new_window_loads_in_the_same_web_view,
+    ),
+    (
+        "web_view::a_script_title_change_is_reported",
+        a_script_title_change_is_reported,
+    ),
+    (
+        "web_view::messages_travel_both_ways_in_order",
+        messages_travel_both_ways_in_order,
+    ),
+    (
+        "web_view::the_driver_reads_what_the_page_received",
+        the_driver_reads_what_the_page_received,
+    ),
+    (
+        "web_view::a_message_sent_with_a_new_url_waits_for_the_new_page",
+        a_message_sent_with_a_new_url_waits_for_the_new_page,
+    ),
+    (
+        "web_view::typing_reaches_a_field_in_the_page",
+        typing_reaches_a_field_in_the_page,
+    ),
+    (
+        "web_view::after_a_failed_load_messages_go_to_the_page_still_shown",
+        after_a_failed_load_messages_go_to_the_page_still_shown,
+    ),
+    (
+        "web_view::two_quick_url_changes_load_the_second_without_asking",
+        two_quick_url_changes_load_the_second_without_asking,
+    ),
+    (
+        "web_view::a_message_for_the_next_page_never_reaches_the_page_being_left",
+        a_message_for_the_next_page_never_reaches_the_page_being_left,
+    ),
+    (
+        "web_view::a_url_whose_host_webkit_lowercases_loads_without_asking",
+        a_url_whose_host_webkit_lowercases_loads_without_asking,
+    ),
+    (
+        "web_view::return_in_a_textarea_is_a_newline_not_the_default_button",
+        return_in_a_textarea_is_a_newline_not_the_default_button,
+    ),
+    (
+        "web_view::return_the_page_leaves_unhandled_clicks_the_default_button",
+        return_the_page_leaves_unhandled_clicks_the_default_button,
+    ),
+    (
+        "web_view::a_web_view_is_a_web_area_to_accessibility",
+        a_web_view_is_a_web_area_to_accessibility,
+    ),
+];
+
+const WAIT: Duration = Duration::from_secs(15);
+
+/// A page with a same-window link, a `target="_blank"` link, and a script
+/// answering messages with `"<name>:<message>"`.
+fn page(name: &str) -> String {
+    format!(
+        r#"<!doctype html><html><head><meta charset="utf-8"><title>{name}</title>
+<style>body {{ margin: 0; font: 16px sans-serif; }} a {{ display: block; padding: 8px; }}</style>
+</head><body>
+<a id="same" href="b.html">to b</a>
+<a id="blank" href="b.html" target="_blank">b in a new window</a>
+<input id="field" style="margin: 8px">
+<script>
+  window.clicks = 0;
+  document.addEventListener("click", function () {{ window.clicks += 1; }});
+  window.aluminium.onmessage = function (m) {{ window.aluminium.postMessage("{name}:" + m); }};
+</script>
+</body></html>"#
+    )
+}
+
+/// A fresh directory holding `a.html`, `b.html` and `c.html`.
+fn pages() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "aluminium-web-view-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    std::fs::write(dir.join("a.html"), page("a")).expect("a.html");
+    std::fs::write(dir.join("b.html"), page("b")).expect("b.html");
+    std::fs::write(dir.join("c.html"), page("c")).expect("c.html");
+    dir
+}
+
+fn file_url(dir: &std::path::Path, name: &str) -> String {
+    format!("file://{}/{name}", dir.display())
+}
+
+type Action = Rc<RefCell<Option<Box<dyn FnMut()>>>>;
+type Policy = Rc<dyn Fn(&NavigationRequest) -> bool>;
+
+#[derive(Default)]
+struct Seen {
+    requests: RefCell<Vec<(String, NavigationKind, bool)>>,
+    navigated: RefCell<Vec<String>>,
+    titles: RefCell<Vec<String>>,
+    messages: RefCell<Vec<String>>,
+    /// Run once when the web view reports navigating to `b.html`.
+    on_b: RefCell<Option<Box<dyn FnOnce()>>>,
+}
+
+struct Page {
+    driver: MacosTestDriver,
+    action: Action,
+    seen: Rc<Seen>,
+    url: Signal<String>,
+    handle: WebViewHandle,
+    id: WidgetId,
+    window: WindowId,
+    dir: PathBuf,
+}
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// A window with a "Run" button and a web view showing `a.html`, with
+/// `policy` as its navigation handler (none: the default policy).
+fn open(policy: Option<Policy>) -> Page {
+    open_with_role(policy, ButtonRole::Normal)
+}
+
+/// [`open`] with "Run" in `role`.
+fn open_with_role(policy: Option<Policy>, role: ButtonRole) -> Page {
+    let dir = pages();
+    let url = signal(file_url(&dir, "a.html"));
+    let action: Action = Rc::default();
+    let seen = Rc::new(Seen::default());
+    let handle = WebViewHandle::new();
+    let (a, s, h) = (action.clone(), seen.clone(), handle.clone());
+    let app = App::new().window(
+        Window::new("Web", move || {
+            let a = a.clone();
+            let (s1, s2, s3, s4) = (s.clone(), s.clone(), s.clone(), s.clone());
+            let mut web = WebView::new(move || url.get())
+                .handle(&h)
+                .on_navigated(move |u| {
+                    if u.ends_with("b.html") {
+                        let next = s2.on_b.borrow_mut().take();
+                        if let Some(next) = next {
+                            next();
+                        }
+                    }
+                    s2.navigated.borrow_mut().push(u)
+                })
+                .on_title_changed(move |t| s3.titles.borrow_mut().push(t))
+                .on_message(move |m| s4.messages.borrow_mut().push(m));
+            let policy = policy.clone();
+            web = web.on_navigation(move |r| {
+                s1.requests
+                    .borrow_mut()
+                    .push((r.url.clone(), r.kind, r.new_window));
+                match &policy {
+                    Some(p) => p(r),
+                    // The default: in place yes, new windows no.
+                    None => !r.new_window,
+                }
+            });
+            Column::new()
+                .child(Button::new("Run").role(role).on_click(move || {
+                    if let Some(f) = a.borrow_mut().as_mut() {
+                        f();
+                    }
+                }))
+                .child(web)
+                .into()
+        })
+        .size(480.0, 360.0),
+    );
+    let driver = driver(app);
+    let id = only(&driver, WidgetKind::WebView);
+    let window = WindowId(1);
+    let mut page = Page {
+        driver,
+        action,
+        seen,
+        url,
+        handle,
+        id,
+        window,
+        dir,
+    };
+    page.wait_loaded("a.html");
+    page
+}
+
+/// [`open`] for the default policy, with no `on_navigation` at all.
+fn open_default() -> Page {
+    let dir = pages();
+    let url = signal(file_url(&dir, "a.html"));
+    let seen = Rc::new(Seen::default());
+    let s = seen.clone();
+    let app = App::new().window(
+        Window::new("Web", move || {
+            let s = s.clone();
+            WebView::new(move || url.get())
+                .on_navigated(move |u| s.navigated.borrow_mut().push(u))
+                .into()
+        })
+        .size(480.0, 360.0),
+    );
+    let driver = driver(app);
+    let id = only(&driver, WidgetKind::WebView);
+    let window = WindowId(1);
+    let mut page = Page {
+        driver,
+        action: Rc::default(),
+        seen,
+        url,
+        handle: WebViewHandle::new(),
+        id,
+        window,
+        dir,
+    };
+    page.wait_loaded("a.html");
+    page
+}
+
+impl Page {
+    fn js(&mut self, script: &str) -> String {
+        self.driver
+            .evaluate_js(self.id, script, WAIT)
+            .unwrap_or_else(|e| panic!("{script}: {e}"))
+    }
+
+    /// Wait until the page at `name` has loaded and its script has run.
+    fn wait_loaded(&mut self, name: &str) {
+        let id = self.id;
+        let loaded = self.driver.pump_until(WAIT, |d| {
+            d.web_view_url(id).is_some_and(|u| u.ends_with(name))
+        });
+        assert!(
+            loaded,
+            "{name} did not load: {:?}",
+            self.driver.web_view_url(id)
+        );
+        let ready = self.js("document.readyState");
+        let mut tries = 0;
+        let mut ready = ready;
+        while ready != "complete" && tries < 100 {
+            self.driver.pump(Duration::from_millis(50));
+            ready = self.js("document.readyState");
+            tries += 1;
+        }
+        assert_eq!(ready, "complete");
+        let seen = self.seen.clone();
+        let navigated = self.driver.pump_until(WAIT, |_| {
+            seen.navigated.borrow().iter().any(|u| u.ends_with(name))
+        });
+        assert!(navigated, "no WebViewNavigated for {name}");
+    }
+
+    fn run(&mut self, f: impl FnMut() + 'static) {
+        *self.action.borrow_mut() = Some(Box::new(f));
+        let button = find_text(&self.driver, "Run");
+        self.driver.perform(button, NativeAction::Click);
+        self.driver.pump(Duration::from_millis(50));
+    }
+
+    /// Click element `#element` with real mouse events at its centre,
+    /// again (as a user would) until `done` holds; panics if it never does.
+    fn click_until(&mut self, element: &str, mut done: impl FnMut(&mut Self) -> bool) {
+        for _ in 0..4 {
+            self.click(element);
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while std::time::Instant::now() < deadline {
+                if done(self) {
+                    return;
+                }
+                self.driver.pump(Duration::from_millis(20));
+            }
+        }
+        panic!("clicking #{element} had no effect");
+    }
+
+    /// Click element `#element` with real mouse events at its centre.
+    fn click(&mut self, element: &str) {
+        bring_to_front(&mut self.driver, self.window);
+        let rect = self.js(&format!(
+            "(function () {{ var r = document.getElementById('{element}').getBoundingClientRect(); \
+             return (r.left + r.width / 2) + ',' + (r.top + r.height / 2); }})()"
+        ));
+        let (x, y) = rect.split_once(',').expect("x,y");
+        let frame = self.driver.snapshot(self.id).expect("snapshot").frame;
+        let x = frame.x + x.parse::<f32>().expect("x");
+        let y = frame.y + y.parse::<f32>().expect("y");
+        let (driver, window) = (&mut self.driver, self.window);
+        driver.pointer_move(window, x, y).expect("hover");
+        driver.pump(Duration::from_millis(50));
+        driver
+            .pointer_down(window, x, y, PointerButton::Primary)
+            .expect("press");
+        driver
+            .pointer_up(window, x, y, PointerButton::Primary)
+            .expect("release");
+    }
+
+    fn url(&self) -> String {
+        self.driver.web_view_url(self.id).unwrap_or_default()
+    }
+
+    /// Pump for `time`, for "nothing else happens" checks.
+    fn settle(&mut self, time: Duration) {
+        self.driver.pump(time);
+    }
+}
+
+/// Order `window` front in the active app. Unlike `make_key` it does not
+/// insist on key status, which other GUI processes can steal locally;
+/// WebKit takes clicks in a front window that is not key.
+fn bring_to_front(driver: &mut MacosTestDriver, window: WindowId) {
+    let mtm = MainThreadMarker::new().expect("main thread");
+    #[allow(deprecated)]
+    NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+    driver
+        .window(window)
+        .expect("window")
+        .makeKeyAndOrderFront(None);
+    driver.pump(Duration::from_millis(50));
+}
+
+fn a_web_view_loads_its_url_and_reports_the_navigation_and_title() {
+    let p = open(None);
+    assert!(p.url().starts_with("file://") && p.url().ends_with("/a.html"));
+    assert!(p
+        .seen
+        .navigated
+        .borrow()
+        .iter()
+        .any(|u| u.ends_with("/a.html")));
+    let mut p = p;
+    let seen = p.seen.clone();
+    assert!(p.driver.pump_until(WAIT, |_| seen
+        .titles
+        .borrow()
+        .last()
+        .is_some_and(|t| t == "a")));
+    assert_eq!(p.js("typeof window.aluminium.postMessage"), "function");
+}
+
+fn a_new_url_loads_in_place_without_asking() {
+    let mut p = open(Some(Rc::new(|_| false)));
+    let windows = NSApplication::sharedApplication(MainThreadMarker::new().unwrap())
+        .windows()
+        .count();
+    let (url, b) = (p.url, file_url(&p.dir, "b.html"));
+    p.run(move || url.set(b.clone()));
+    p.wait_loaded("b.html");
+    assert!(
+        p.seen.requests.borrow().is_empty(),
+        "the app's own Url is not asked about: {:?}",
+        p.seen.requests.borrow()
+    );
+    let after = NSApplication::sharedApplication(MainThreadMarker::new().unwrap())
+        .windows()
+        .count();
+    assert_eq!(windows, after);
+}
+
+fn a_clicked_link_is_asked_about_and_a_refusal_keeps_the_page() {
+    let mut p = open(Some(Rc::new(|r| !r.url.ends_with("b.html"))));
+    p.click_until("same", |p| !p.seen.requests.borrow().is_empty());
+    let (url, kind, new_window) = p.seen.requests.borrow()[0].clone();
+    assert!(url.ends_with("/b.html"), "{url}");
+    assert_eq!(kind, NavigationKind::LinkActivated);
+    assert!(!new_window);
+    p.settle(Duration::from_millis(500));
+    assert!(
+        p.url().ends_with("/a.html"),
+        "refused, so still on a: {}",
+        p.url()
+    );
+    assert_eq!(p.js("document.title"), "a");
+}
+
+fn an_allowed_link_navigates() {
+    let mut p = open(Some(Rc::new(|_| true)));
+    p.click_until("same", |p| p.url().ends_with("/b.html"));
+    p.wait_loaded("b.html");
+    assert_eq!(p.js("document.title"), "b");
+    assert_eq!(p.seen.requests.borrow().len(), 1);
+}
+
+fn without_a_policy_links_navigate_and_new_windows_are_denied() {
+    let mut p = open_default();
+    let mtm = MainThreadMarker::new().unwrap();
+    let windows = NSApplication::sharedApplication(mtm).windows().count();
+    p.click_until("blank", |p| p.js("window.clicks") != "0");
+    p.js("window.open('b.html'), 'opened'");
+    p.settle(Duration::from_millis(800));
+    assert!(p.url().ends_with("/a.html"), "denied: {}", p.url());
+    assert_eq!(
+        NSApplication::sharedApplication(mtm).windows().count(),
+        windows
+    );
+    p.click_until("same", |p| p.url().ends_with("/b.html"));
+    p.wait_loaded("b.html");
+}
+
+fn an_allowed_new_window_loads_in_the_same_web_view() {
+    let mut p = open(Some(Rc::new(|_| true)));
+    let mtm = MainThreadMarker::new().unwrap();
+    let windows = NSApplication::sharedApplication(mtm).windows().count();
+    p.click_until("blank", |p| p.url().ends_with("/b.html"));
+    p.wait_loaded("b.html");
+    assert_eq!(
+        NSApplication::sharedApplication(mtm).windows().count(),
+        windows
+    );
+    let requests = p.seen.requests.borrow().clone();
+    assert!(
+        requests
+            .iter()
+            .any(|(u, _, new_window)| u.ends_with("/b.html") && *new_window),
+        "asked as a new window: {requests:?}"
+    );
+
+    // `window.open` from script, back to a.
+    p.js("window.open('a.html'), 'opened'");
+    p.wait_loaded("a.html");
+    assert_eq!(
+        NSApplication::sharedApplication(mtm).windows().count(),
+        windows
+    );
+}
+
+fn a_script_title_change_is_reported() {
+    let mut p = open(None);
+    p.js("document.title = 'Changed', 'ok'");
+    let seen = p.seen.clone();
+    assert!(
+        p.driver.pump_until(WAIT, |_| seen
+            .titles
+            .borrow()
+            .last()
+            .is_some_and(|t| t == "Changed")),
+        "titles: {:?}",
+        p.seen.titles.borrow()
+    );
+}
+
+fn messages_travel_both_ways_in_order() {
+    let mut p = open(None);
+    // Page to host.
+    p.js("window.aluminium.postMessage('from page'), 'ok'");
+    // Host to page, which echoes each back.
+    let handle = p.handle.clone();
+    p.run(move || {
+        for m in ["one", "two \"quoted\"", "three\nlines"] {
+            assert!(handle.post_message(m));
+        }
+    });
+    let seen = p.seen.clone();
+    assert!(
+        p.driver
+            .pump_until(WAIT, |_| seen.messages.borrow().len() >= 4),
+        "messages: {:?}",
+        p.seen.messages.borrow()
+    );
+    assert_eq!(
+        *p.seen.messages.borrow(),
+        ["from page", "a:one", "a:two \"quoted\"", "a:three\nlines"]
+    );
+}
+
+/// `MacosTestDriver::page_messages`: what the page's bridge received from
+/// the app, in order, whether or not the page handles it; `None` for a
+/// widget that is not a web view.
+fn the_driver_reads_what_the_page_received() {
+    let mut p = open(None);
+    assert_eq!(p.driver.page_messages(p.id), Some(Vec::new()));
+    let handle = p.handle.clone();
+    p.run(move || {
+        for m in ["one", "two \"quoted\""] {
+            assert!(handle.post_message(m));
+        }
+    });
+    let id = p.id;
+    assert!(
+        p.driver
+            .pump_until(WAIT, |d| d.page_messages(id).is_some_and(|m| m.len() >= 2)),
+        "received: {:?}",
+        p.driver.page_messages(id)
+    );
+    // A page that drops its handler still receives (and logs) the message.
+    p.js("window.aluminium.onmessage = null, 'ok'");
+    let handle = p.handle.clone();
+    p.run(move || assert!(handle.post_message("unhandled")));
+    assert!(p
+        .driver
+        .pump_until(WAIT, |d| d.page_messages(id).is_some_and(|m| m.len() >= 3)));
+    assert_eq!(
+        p.driver.page_messages(id).unwrap(),
+        ["one", "two \"quoted\"", "unhandled"]
+    );
+    let button = find_text(&p.driver, "Run");
+    assert_eq!(p.driver.page_messages(button), None);
+}
+
+fn a_message_sent_with_a_new_url_waits_for_the_new_page() {
+    let mut p = open(None);
+    let (url, b, handle) = (p.url, file_url(&p.dir, "b.html"), p.handle.clone());
+    // An effect made now is newer than the web view's `Url` effect, so in
+    // the batch that changes the URL it runs second: its message follows
+    // `SetProp(Url)` in one batch, before WebKit has heard of the load.
+    p.run(move || {
+        let handle = handle.clone();
+        effect(move || {
+            if url.get().ends_with("/b.html") {
+                assert!(handle.post_message("hello"));
+            }
+        });
+    });
+    *p.action.borrow_mut() = Some(Box::new(move || url.set(b.clone())));
+    let button = find_text(&p.driver, "Run");
+    p.driver.perform(button, NativeAction::Click);
+    p.wait_loaded("b.html");
+    let seen = p.seen.clone();
+    assert!(
+        p.driver
+            .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()),
+        "the message was lost"
+    );
+    assert_eq!(
+        *p.seen.messages.borrow(),
+        ["b:hello"],
+        "the message waited for b instead of going to the page on its way out"
+    );
+}
+
+fn a_web_view_is_a_web_area_to_accessibility() {
+    let p = open(None);
+    let tree = p.driver.a11y_tree();
+    assert!(
+        tree.lines().any(|l| l.trim_start().starts_with("web-area")),
+        "no web-area role in\n{tree}"
+    );
+}
+
+/// The web view keeps first responder once its page's field is clicked,
+/// so typed keys reach the field (the backend used to take first
+/// responder back, as the core does not focus web views).
+fn typing_reaches_a_field_in_the_page() {
+    let mut p = open(None);
+    p.click_until("field", |p| p.js("document.activeElement.id") == "field");
+    p.driver.pump(Duration::from_millis(200));
+    for c in ['h', 'i'] {
+        p.driver
+            .key_press(
+                p.window,
+                aluminium_core::Key::Character(c),
+                aluminium_core::Modifiers::NONE,
+            )
+            .expect("key");
+    }
+    let mut value = String::new();
+    for _ in 0..50 {
+        value = p.js("document.getElementById('field').value");
+        if value == "hi" {
+            break;
+        }
+        p.driver.pump(Duration::from_millis(50));
+    }
+    assert_eq!(value, "hi", "the keys reached the page's field");
+}
+
+/// A load that fails (a missing file) leaves the page before it shown;
+/// a message posted then goes to that page, and never to the page the
+/// app loads next.
+fn after_a_failed_load_messages_go_to_the_page_still_shown() {
+    let mut p = open(None);
+    let (url, missing) = (p.url, file_url(&p.dir, "missing.html"));
+    p.run(move || url.set(missing.clone()));
+    p.settle(Duration::from_millis(800));
+    assert_eq!(p.js("document.title"), "a", "a is still shown");
+    let handle = p.handle.clone();
+    p.run(move || assert!(handle.post_message("while a is shown")));
+    let seen = p.seen.clone();
+    assert!(
+        p.driver
+            .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()),
+        "the message reached no page"
+    );
+    let (url, b) = (p.url, file_url(&p.dir, "b.html"));
+    p.run(move || url.set(b.clone()));
+    p.wait_loaded("b.html");
+    p.settle(Duration::from_millis(300));
+    assert_eq!(*p.seen.messages.borrow(), ["a:while a is shown"]);
+}
+
+/// Two `Url`s set in quick succession (before WebKit asks about the
+/// first) both count as the app's own: the second loads, and the policy
+/// that refuses every navigation is never asked.
+fn two_quick_url_changes_load_the_second_without_asking() {
+    let mut p = open(Some(Rc::new(|_| false)));
+    let (b, c) = (file_url(&p.dir, "b.html"), file_url(&p.dir, "c.html"));
+    let id = p.id;
+    p.driver
+        .apply(vec![aluminium_core::protocol::Mutation::SetProp {
+            id,
+            prop: aluminium_core::protocol::Prop::Url(b),
+        }]);
+    p.driver
+        .apply(vec![aluminium_core::protocol::Mutation::SetProp {
+            id,
+            prop: aluminium_core::protocol::Prop::Url(c),
+        }]);
+    p.wait_loaded("c.html");
+    assert_eq!(p.js("document.title"), "c");
+    assert!(
+        p.seen.requests.borrow().is_empty(),
+        "the app's own loads were asked about: {:?}",
+        p.seen.requests.borrow()
+    );
+}
+
+/// A message posted for page C, while page B (being left) has not yet
+/// finished loading, waits for C: WebKit finishing B before C's load
+/// starts must not hand B the message.
+fn a_message_for_the_next_page_never_reaches_the_page_being_left() {
+    let mut p = open(None);
+    let (url, b, c, handle) = (
+        p.url,
+        file_url(&p.dir, "b.html"),
+        file_url(&p.dir, "c.html"),
+        p.handle.clone(),
+    );
+    p.run(move || {
+        let handle = handle.clone();
+        effect(move || {
+            if url.get().ends_with("/c.html") {
+                assert!(handle.post_message("for c"));
+            }
+        });
+    });
+    // B commits (`on_navigated`), then C is requested at once: B's
+    // `didFinishNavigation` comes before C's `didStartProvisional…`.
+    *p.seen.on_b.borrow_mut() = Some(Box::new(move || url.set(c)));
+    p.run(move || url.set(b.clone()));
+    p.wait_loaded("c.html");
+    let seen = p.seen.clone();
+    p.driver
+        .pump_until(WAIT, |_| !seen.messages.borrow().is_empty());
+    p.settle(Duration::from_millis(300));
+    assert_eq!(*p.seen.messages.borrow(), ["c:for c"]);
+}
+
+/// The app's `Url` with an upper-case host (WebKit loads it lower-cased)
+/// is still the app's own load: the policy that refuses everything is not
+/// asked, and the page loads.
+fn a_url_whose_host_webkit_lowercases_loads_without_asking() {
+    use std::io::{Read, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = server.local_addr().expect("port").port();
+    std::thread::spawn(move || {
+        for mut conn in server.incoming().take(8).flatten() {
+            let mut request = [0u8; 2048];
+            let _ = conn.read(&mut request);
+            let body = "<title>served</title><p>here</p>";
+            let _ = write!(
+                conn,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let mut p = open(Some(Rc::new(|_| false)));
+    let url = p.url;
+    let target = format!("http://LOCALHOST:{port}/dashboard");
+    p.run(move || url.set(target.clone()));
+    let id = p.id;
+    let loaded = p.driver.pump_until(WAIT, |d| {
+        d.web_view_url(id)
+            .is_some_and(|u| u.ends_with("/dashboard"))
+    });
+    assert!(loaded, "the page did not load: {:?}", p.url());
+    let mut title = String::new();
+    for _ in 0..100 {
+        title = p.js("document.title");
+        if title == "served" {
+            break;
+        }
+        p.driver.pump(Duration::from_millis(50));
+    }
+    assert_eq!(title, "served");
+    assert!(
+        p.seen.requests.borrow().is_empty(),
+        "the app's own load was asked about: {:?}",
+        p.seen.requests.borrow()
+    );
+}
+
+/// [`open_with_role`] with a Default-role "Run" counting its clicks, and
+/// `#field` replaced with a textarea.
+fn open_with_default_button() -> (Page, Rc<std::cell::Cell<u32>>) {
+    let mut p = open_with_role(None, ButtonRole::Default);
+    p.js("document.getElementById('field').outerHTML = '<textarea id=\"field\"></textarea>'");
+    let pressed = Rc::new(std::cell::Cell::new(0));
+    let count = pressed.clone();
+    *p.action.borrow_mut() = Some(Box::new(move || count.set(count.get() + 1)));
+    (p, pressed)
+}
+
+fn press(p: &mut Page, key: aluminium_core::Key) {
+    p.driver
+        .key_press(p.window, key, aluminium_core::Modifiers::NONE)
+        .expect("key");
+}
+
+/// Return in a page's textarea is the page's: a newline, and the window's
+/// Default button is not clicked.
+fn return_in_a_textarea_is_a_newline_not_the_default_button() {
+    let (mut p, pressed) = open_with_default_button();
+    p.click_until("field", |p| p.js("document.activeElement.id") == "field");
+    press(&mut p, aluminium_core::Key::Character('x'));
+    press(&mut p, aluminium_core::Key::Enter);
+    let mut value = String::new();
+    for _ in 0..40 {
+        value = p.js("document.getElementById('field').value");
+        if value == "x\n" {
+            break;
+        }
+        p.driver.pump(Duration::from_millis(50));
+    }
+    p.settle(Duration::from_millis(300));
+    assert_eq!((value.as_str(), pressed.get()), ("x\n", 0));
+}
+
+/// Return the page does not handle (no field focused in it) comes back
+/// from WebKit and clicks the window's Default button, once.
+fn return_the_page_leaves_unhandled_clicks_the_default_button() {
+    let (mut p, pressed) = open_with_default_button();
+    p.click_until("field", |p| p.js("document.activeElement.id") == "field");
+    assert_eq!(
+        p.js("(function () { document.activeElement.blur(); return document.activeElement.tagName; })()"),
+        "BODY"
+    );
+    press(&mut p, aluminium_core::Key::Enter);
+    let count = pressed.clone();
+    p.driver.pump_until(WAIT, |_| count.get() > 0);
+    p.settle(Duration::from_millis(300));
+    assert_eq!(pressed.get(), 1, "the Default button, once");
+    assert_eq!(p.js("document.getElementById('field').value"), "");
+}

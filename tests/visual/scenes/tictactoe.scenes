@@ -1,0 +1,17 @@
+# Visual scenes for examples/tictactoe-rs (docs/TESTING.md, "Visual snapshots").
+# Cells are clickable surfaces, by test id (row-major, cell-0 … cell-8).
+
+# A game in play (WS-11B's `tictactoe` capture scene).
+scene in-use
+  click id cell-4
+  click id cell-0
+  click id cell-2
+
+# X takes the top row: the result shows (WS-11B's `tictactoe-won`).
+scene won
+  click id cell-0
+  click id cell-3
+  click id cell-1
+  click id cell-4
+  click id cell-2
+  expect-shown "X wins"

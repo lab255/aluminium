@@ -91,6 +91,10 @@ pub(super) enum NativeWidget {
     /// Background, border, material and pointer state live on the view
     /// (see [`SurfaceView`]), which re-resolves its colours per appearance.
     Surface(Retained<SurfaceView>),
+    /// `WKWebView` and its navigation state (`web_view.rs`).
+    WebView(Box<super::web_view::WebView>),
+    /// A read-only text view in a scroll view (`log_view.rs`).
+    LogView(Box<super::log_view::LogView>),
     /// `SplitView`: an `NSSplitView` holding one container per pane
     /// (`split.rs`).
     SplitView(Retained<super::split::AluSplitView>),
@@ -138,6 +142,9 @@ pub(super) struct WidgetEntry {
     /// The batch that gave the widget its first frame: later frames may
     /// animate (`animation.rs`).
     pub(super) first_frame: Option<u64>,
+    /// `Prop::Borderless`: an editor that draws no frame anywhere, field
+    /// chrome or not (`text::set_borderless`).
+    pub(super) borderless: bool,
 }
 
 impl WidgetEntry {
@@ -159,6 +166,8 @@ impl WidgetEntry {
             NativeWidget::Surface(view) => view,
             NativeWidget::Placeholder(view) => view,
             NativeWidget::Shape(view) => view,
+            NativeWidget::WebView(web) => &web.view,
+            NativeWidget::LogView(log) => &log.scroll,
             NativeWidget::SplitView(split) => split,
         }
     }
@@ -181,6 +190,7 @@ impl WidgetEntry {
             | NativeWidget::RadioGroup { .. }
             | NativeWidget::NumberInput { .. }
             | NativeWidget::Divider(_) => None,
+            NativeWidget::WebView(_) | NativeWidget::LogView(_) => None,
             NativeWidget::Surface(_)
             | NativeWidget::Placeholder(_)
             | NativeWidget::Shape(_)
@@ -259,6 +269,8 @@ impl Shared {
             WidgetKind::Divider => container::create_divider(mtm),
             WidgetKind::Surface => surface::create_surface(mtm, Rc::downgrade(self), id),
             WidgetKind::Shape => super::shape::create_shape(mtm, Rc::downgrade(self)),
+            WidgetKind::WebView => super::web_view::create_web_view(mtm, Rc::downgrade(self), id),
+            WidgetKind::LogView => super::log_view::create_log_view(mtm),
             WidgetKind::SplitView => super::split::create_split(mtm, Rc::downgrade(self), id),
             other => {
                 // An empty view keeps the id valid for the frames, props and
@@ -287,10 +299,11 @@ impl Shared {
             pointer_mask: PointerMask::NONE,
             cursor: None,
             first_frame: None,
+            borderless: false,
         };
         // Match the core's measurement font (system font at the default
         // size) even before any FontSize prop arrives.
-        update_font(&entry);
+        update_font(&mut entry);
         super::a11y::configure(&entry);
 
         // Resolve the native parent under a short borrow; `addSubview` and
@@ -300,9 +313,26 @@ impl Shared {
             Flipped(Retained<FlippedView>),
             Detached,
         }
-        // Themed chrome draws a text field's frame: the field draws none.
-        if matches!(parent, NativeParent::SurfaceContent(_)) {
-            super::text::drop_native_frame(&entry.widget);
+        // Field chrome draws an editor's frame: the editor draws none
+        // (`SurfaceView::paints_field_chrome`; decided again as the
+        // surface's props change, `refresh_field_chrome`).
+        if let NativeParent::SurfaceContent(surface_id) = parent {
+            let chrome = match self
+                .state
+                .borrow()
+                .widgets
+                .get(&surface_id)
+                .map(|e| &e.widget)
+            {
+                Some(NativeWidget::Surface(surface)) => surface.paints_field_chrome(),
+                _ => false,
+            };
+            if let Some(editor) = chrome
+                .then(|| super::text::EditorFrame::of(&entry.widget))
+                .flatten()
+            {
+                editor.set_framed(false);
+            }
         }
         let parent_view = {
             let st = self.state.borrow();
@@ -461,7 +491,7 @@ impl Shared {
         self.pointer_widget_destroyed(id);
         let mut entry = entry;
         super::pointer::clear_cursor(&mut entry);
-        match &entry.widget {
+        match &mut entry.widget {
             // Detach the delegate so no callbacks arrive for a dead id.
             // SAFETY: clearing the delegate is always valid.
             NativeWidget::TextInput(field) => unsafe { field.setDelegate(None) },
@@ -469,6 +499,7 @@ impl Shared {
             NativeWidget::NumberInput { field, .. } => unsafe { field.setDelegate(None) },
             NativeWidget::TextArea { text, .. } => text.setDelegate(None),
             NativeWidget::Surface(view) => view.clear_tracking_area(),
+            NativeWidget::WebView(web) => web.destroy(),
             _ => {}
         }
         entry.view().removeFromSuperview();
@@ -651,6 +682,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         | Prop::Truncation(_)
         | Prop::Selectable(_)
         | Prop::Placeholder(_)
+        | Prop::Borderless(_)
         | Prop::TextColor(_)
         | Prop::Wrap(_)
         | Prop::Align(_)
@@ -697,15 +729,26 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             NativeWidget::Image(_) => image::apply_prop(entry, prop),
             NativeWidget::Surface(_) => surface::apply_prop(entry, prop),
             NativeWidget::Shape(_) => super::shape::apply_prop(entry, prop),
+            NativeWidget::LogView(_) => super::log_view::apply_prop(entry, prop),
             // No family-specific prop applies to these.
             NativeWidget::Scroll { .. }
             | NativeWidget::Divider(_)
             | NativeWidget::Placeholder(_)
-            | NativeWidget::SplitView(_) => {}
+            | NativeWidget::WebView(_) => {}
+            NativeWidget::SplitView(_) => {}
         },
+        // WS-1 Phase D's web and log view props.
+        prop @ Prop::Url(_) => super::web_view::apply_prop(entry, prop),
+        prop @ (Prop::MaxLines(_) | Prop::FollowTail(_)) => {
+            super::log_view::apply_prop(entry, prop)
+        }
         // Sibling order already draws a backdrop below the later siblings
         // over it (AppKit's z-order is sibling order).
         Prop::Backdrop(_) => {}
+        // A themed field's chrome: the editor inside keeps its own frame
+        // here until the AppKit field-chrome rule (WS-4D) reads this
+        // marker instead of the interim "Group surface with paint".
+        Prop::FieldChrome(_) => {}
         // Keyboard dispatch reads it (`keyboard.rs`).
         Prop::Modal(modal) => match &entry.widget {
             NativeWidget::Surface(surface) => surface.set_modal(modal),
@@ -808,7 +851,11 @@ fn apply_enabled(entry: &mut WidgetEntry, enabled: bool) {
 /// Push the entry's current font parameters to the native control. Kept in
 /// lockstep with [`MacTextMeasurer`](crate::measure::MacTextMeasurer) via
 /// [`system_font`].
-pub(super) fn update_font(entry: &WidgetEntry) {
+pub(super) fn update_font(entry: &mut WidgetEntry) {
+    if matches!(entry.widget, NativeWidget::LogView(_)) {
+        super::log_view::update_font(entry);
+        return;
+    }
     if matches!(
         entry.kind,
         WidgetKind::Slider

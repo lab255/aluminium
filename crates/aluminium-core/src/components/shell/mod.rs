@@ -35,8 +35,8 @@ mod tests;
 
 pub use app::{use_shell, Shell};
 pub use command::{
-    invoke_command, Command, CommandButton, CommandGroup, CommandMenu, CommandProps, CommandRole,
-    Commands, StandardCommands,
+    invoke_command, Command, CommandButton, CommandGroup, CommandMenu, CommandMenuEntry,
+    CommandProps, CommandRole, Commands, StandardCommands,
 };
 pub use dialog::{
     alert_order, ActionRole, Alert, AlertAction, AlertProps, Dialog, DialogHandle, DialogProps,
@@ -48,13 +48,15 @@ pub use navigation::{
 };
 pub use reachability::{command_reachability, declared_commands};
 pub use settings::{
-    open_settings, Settings, SettingsPane, SettingsPaneProps, SETTINGS_TOOLBAR_MAX_PANES,
+    open_settings, Settings, SettingsNavigation, SettingsPane, SettingsPaneProps,
+    PANE_TEST_ID_PREFIX, SETTINGS_TOOLBAR_MAX_PANES, SETTINGS_WINDOW_SIZE,
 };
 pub use status::{StatusBar, StatusBarProps};
 pub use toast::{use_toasts, Toast, ToastProps, Toasts, DEFAULT_TOAST_TIMEOUT_MS};
 pub use toolbar::{Toolbar, ToolbarItem, ToolbarItemProps, ToolbarItemRole};
 
 pub(crate) use app::{menu_less_window, provide_window_shell, AppShell};
+pub(crate) use navigation::Shown;
 
 /// The polish tags the shell components put on the widgets they create
 /// (see [`content::tags`](crate::components::content::tags)).
@@ -81,6 +83,8 @@ pub mod tags {
     pub const SIDEBAR_SHOW: &str = "sidebar.show";
     /// The primary menu's items, where the idiom has one.
     pub const PRIMARY_MENU_ITEM: &str = "primary.menu.item";
+    /// The button that goes back from a stacked detail to the content.
+    pub const DETAIL_BACK: &str = "detail.back";
     /// The row of a sidebar's footer actions.
     pub const SIDEBAR_ACTIONS: &str = "sidebar.actions";
     /// A button made from a command ([`CommandButton`](super::CommandButton))

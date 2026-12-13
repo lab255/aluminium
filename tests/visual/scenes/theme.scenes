@@ -1,0 +1,48 @@
+# Visual scenes for examples/theme-rs, the kit playground (WAVE4B.md §3.5;
+# docs/TESTING.md, "Visual snapshots"). The initial window (theme.light,
+# theme.dark) is the Aluminium kit on the Preview tab. The window is the
+# platform default; the parameter form's controls are `id kit.<key>`. The
+# kits come from the Kit menu rather than the preset picker, which is
+# themed on Windows (its menu opens from a press, which no step answers).
+
+# The five built-in kits.
+scene aluminium
+  menu "Kit" "Aluminium"
+
+scene graphite
+  menu "Kit" "Graphite"
+
+scene sorbet
+  menu "Kit" "Sorbet"
+
+scene paper
+  menu "Kit" "Paper"
+
+scene fluent
+  menu "Kit" "Fluent"
+
+# A fixed custom kit: a rose accent, pill corners, compact density
+# (Graphite's, the compact preset).
+scene custom
+  menu "Kit" "Graphite"
+  type id kit.accent "#D6336C"
+  focus id kit.radius.style
+  key End
+
+# The built theme's tokens and type ramp, under Aluminium. The tabs are
+# opened from the View menu: the strip is a segmented control on macOS and
+# a bar of clickable tabs elsewhere, so no one locator clicks both.
+scene tokens
+  menu "View" "Tokens"
+
+scene type
+  menu "View" "Type"
+
+# A deliberately weak accent: the system accent, which the kit checks as
+# the platform reports it, with white text on it (a seeded accent never
+# fails: the kit builder moves it until every pair passes). The status
+# bar reports the issues and the Contrast tab marks the failing cells.
+scene contrast-warning
+  type id kit.accent "system"
+  menu "View" "Contrast"
+

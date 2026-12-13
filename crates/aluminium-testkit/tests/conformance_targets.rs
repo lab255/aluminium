@@ -53,6 +53,94 @@ impl<A: ScenarioTarget, B: ScenarioTarget> ScenarioTarget for Lockstep<A, B> {
         self.b.input(input)?;
         self.agree(&format!("{input:?}"))
     }
+    fn clipboard(&self) -> Result<Option<String>, String> {
+        let (a, b) = (self.a.clipboard()?, self.b.clipboard()?);
+        if a == b {
+            Ok(a)
+        } else {
+            Err(format!(
+                "targets disagree on the clipboard: {a:?} and {b:?}"
+            ))
+        }
+    }
+    fn window_frame(
+        &self,
+        id: WidgetId,
+    ) -> Result<(aluminium_core::WindowId, aluminium_core::Rect), String> {
+        let (a, b) = (self.a.window_frame(id)?, self.b.window_frame(id)?);
+        if a == b {
+            Ok(a)
+        } else {
+            Err(format!("targets place {id} at {a:?} and {b:?}"))
+        }
+    }
+    fn window_insets(
+        &self,
+        window: aluminium_core::WindowId,
+    ) -> Result<aluminium_core::WindowInsets, String> {
+        let (a, b) = (self.a.window_insets(window)?, self.b.window_insets(window)?);
+        if a == b {
+            Ok(a)
+        } else {
+            Err(format!(
+                "targets disagree on {window:?}'s insets: {a:?} and {b:?}"
+            ))
+        }
+    }
+    fn scrolled_into_view(&self, id: WidgetId) -> Result<bool, String> {
+        let (a, b) = (
+            self.a.scrolled_into_view(id)?,
+            self.b.scrolled_into_view(id)?,
+        );
+        if a == b {
+            Ok(a)
+        } else {
+            Err(format!(
+                "targets disagree on {id} scrolled into view: {a} and {b}"
+            ))
+        }
+    }
+    fn web_messages(&self, id: WidgetId) -> Result<Vec<String>, String> {
+        let (a, b) = (self.a.web_messages(id)?, self.b.web_messages(id)?);
+        if a == b {
+            Ok(a)
+        } else {
+            Err(format!(
+                "targets disagree on {id}'s page messages: {a:?} and {b:?}"
+            ))
+        }
+    }
+    fn context_menu_items(&self, window: WindowId) -> Result<Option<Vec<String>>, String> {
+        let (a, b) = (
+            self.a.context_menu_items(window)?,
+            self.b.context_menu_items(window)?,
+        );
+        if a == b {
+            Ok(a)
+        } else {
+            Err(format!(
+                "targets disagree on the context menu: {a:?} and {b:?}"
+            ))
+        }
+    }
+    fn alert_titles(&self, window: WindowId) -> Result<Vec<String>, String> {
+        let (a, b) = (self.a.alert_titles(window)?, self.b.alert_titles(window)?);
+        if a == b {
+            Ok(a)
+        } else {
+            Err(format!(
+                "targets disagree on the alerts shown: {a:?} and {b:?}"
+            ))
+        }
+    }
+    fn opened_urls(&self) -> Result<Vec<String>, String> {
+        let (a, b) = (self.a.opened_urls()?, self.b.opened_urls()?);
+        if a == b {
+            Ok(a)
+        } else {
+            Err(format!("targets disagree on opened URLs: {a:?} and {b:?}"))
+        }
+    }
     fn read_field(&self, id: WidgetId, field: Field) -> Result<Option<String>, String> {
         let (a, b) = (self.a.read_field(id, field)?, self.b.read_field(id, field)?);
         if a == b {
@@ -74,7 +162,7 @@ fn each(check: impl Fn(&Scenario) -> Result<(), String>) {
 #[test]
 fn every_scenario_passes_headless() {
     each(|scenario| {
-        run(scenario, &mut HeadlessTarget::new(scenario.app()))
+        run(scenario, &mut HeadlessTarget::for_scenario(scenario))
             .map(drop)
             .map_err(|e| e.to_string())
     });
@@ -92,8 +180,8 @@ fn recorder_agrees_with_headless_after_every_step() {
             .steps
             .retain(|step| !matches!(step, Step::A11y { .. }));
         let mut both = Lockstep {
-            a: HeadlessTarget::new(scenario.app()),
-            b: RecordingTarget::new(scenario.app()),
+            a: HeadlessTarget::for_scenario(scenario),
+            b: RecordingTarget::for_scenario(scenario),
         };
         both.agree("init")?;
         run(&without_a11y, &mut both)
@@ -115,10 +203,11 @@ fn driver_runner_matches_headless_runner() {
         report
     };
     each(|scenario| {
-        let mut driver = DriverTarget::new(HeadlessDriver::new(scenario.app()), scenario.app());
+        let mut driver = DriverTarget::new(HeadlessDriver::for_scenario(scenario), scenario.app());
         let via_driver = comparable(run(scenario, &mut driver).map_err(|e| e.to_string())?);
         let via_headless = comparable(
-            run(scenario, &mut HeadlessTarget::new(scenario.app())).map_err(|e| e.to_string())?,
+            run(scenario, &mut HeadlessTarget::for_scenario(scenario))
+                .map_err(|e| e.to_string())?,
         );
         if via_driver == via_headless {
             Ok(())
@@ -135,8 +224,8 @@ fn driver_runner_matches_headless_runner() {
 #[test]
 fn headless_accessibility_dumps_parse() {
     each(|scenario| {
-        let report =
-            run(scenario, &mut HeadlessTarget::new(scenario.app())).map_err(|e| e.to_string())?;
+        let report = run(scenario, &mut HeadlessTarget::for_scenario(scenario))
+            .map_err(|e| e.to_string())?;
         for (name, dump) in report.a11y {
             let tree = aluminium_testkit::a11y::A11yTree::parse(&dump)
                 .map_err(|e| format!("{name}: {e}\n{dump}"))?;
@@ -253,17 +342,24 @@ fn pointer_failure(drop_moves: bool) -> conformance::Failure {
 }
 
 /// Astra (round 2): pointer positions are compared with a 0.01 pt
-/// tolerance, so GTK's float error passes and its entry names its first
+/// tolerance, so GTK's float error passes and the failure names its first
 /// real difference (the extra Move after a press, step 2); a backend that
-/// drops a move must then fail differently from that entry instead of
-/// hiding behind it.
+/// drops a move must then fail differently from that, and match no
+/// platform's entry, instead of hiding behind it. (GTK no longer has the
+/// extra Move since WS-6 Phase D, so Linux lists no pointer entry; when a
+/// list has one, a GTK-like failure must match it.)
 #[test]
 fn the_pointer_entry_accepts_float_error_but_not_a_dropped_move() {
     let linux = conformance::expected_failures("linux").unwrap();
-    let entry = linux.entries.get("pointer").expect("linux lists pointer");
     let gtk_like = pointer_failure(false);
-    assert!(gtk_like.matches(entry), "{gtk_like:?} vs {entry:?}");
+    if let Some(entry) = linux.entries.get("pointer") {
+        assert!(gtk_like.matches(entry), "{gtk_like:?} vs {entry:?}");
+    }
     let dropped = pointer_failure(true);
+    assert_ne!(
+        dropped, gtk_like,
+        "a dropped move fails differently from float error and an extra Move"
+    );
     for platform in PLATFORMS {
         if let Some(entry) = conformance::expected_failures(platform)
             .unwrap()
@@ -282,4 +378,30 @@ fn the_pointer_entry_accepts_float_error_but_not_a_dropped_move() {
         "within the tolerance"
     );
     assert_eq!(conformance::pointer_coordinate(49.98_f64), "49.98");
+}
+
+/// The toolbar scenario's search step on a backend that does not declare
+/// `toolbars` (Win32, the composed toolbar) types into the composed search
+/// field through the normal text path, not the native-toolbar driver
+/// method, and the app sees the search; through a driver too.
+#[test]
+fn a_composed_toolbar_search_is_typed_into_as_text() {
+    let toolbar = scenarios()
+        .into_iter()
+        .find(|s| s.name == "toolbar")
+        .expect("the toolbar scenario");
+    let mut caps = toolbar.reference_capabilities();
+    caps.toolbars = false;
+    let app = toolbar.clone();
+    let search = Scenario::new("composed-search", move || app.app())
+        .type_in_toolbar_search("Search", "abc")
+        .expect_shown("toolbar search abc");
+    let mut target = HeadlessTarget::with_capabilities(search.app(), caps);
+    run(&search, &mut target).unwrap_or_else(|e| panic!("{e}"));
+    let driver = HeadlessDriver::with_capabilities(search.app(), caps);
+    let mut target = DriverTarget::new(driver, search.app());
+    run(&search, &mut target).unwrap_or_else(|e| panic!("{e}"));
+    // With native toolbars the step stays the native item's.
+    let mut target = HeadlessTarget::for_scenario(&toolbar);
+    run(&toolbar, &mut target).unwrap_or_else(|e| panic!("{e}"));
 }

@@ -49,6 +49,9 @@ enum HostRole {
     Dyn,
     /// Virtual container owned by a keyed-list effect.
     Keyed,
+    /// A composite node (an ops client's), whose expansion belongs to its
+    /// rebuild effect (`tree::composite`).
+    Composite,
 }
 
 /// Builder-layer state of a `Dyn` or keyed host node. The tree knows
@@ -72,12 +75,27 @@ struct WindowState {
     /// Consulted when the user asks to close the window (see
     /// `on_close_requested`), with the registration that installed it.
     close_handler: Option<(u64, Rc<dyn Fn() -> CloseDecision>)>,
+    /// `Theme::system` for the core's metrics, provided as the window's
+    /// theme when the app sets none, and replaced when the metrics change.
+    system_theme: Option<Signal<crate::theme::Theme>>,
+    /// The window's own title: the app's, from its spec or
+    /// [`WindowHandle::set_title`].
+    title: String,
+    /// Titles claimed by the content shown (a page's title where the idiom
+    /// puts it in the title bar), each with its claimant; the last one is
+    /// the window's, ahead of its own.
+    title_claims: Vec<(u64, String)>,
+    /// The title last sent to the backend.
+    shown_title: String,
 }
 
-struct CoreInner {
+pub(crate) struct CoreInner {
     /// The node tree, layout and native emission. The builder layer below
     /// is its client.
     tree: Tree,
+    /// The platform whose keyboard receives the app's input
+    /// ([`UiCore::set_keyboard_platform`]); `None`: the host's.
+    keyboard_platform: Option<crate::theme::Platform>,
     /// Builder-layer hosts (`Dyn`, keyed lists), by node.
     hosts: HashMap<NodeId, Host>,
     /// The next builder-layer node id (in the reserved range).
@@ -138,6 +156,8 @@ struct CoreInner {
     /// Whether the last `KeyDown` the core handled was consumed by its
     /// handler ([`UiCore::key_consumed`]).
     key_consumed: bool,
+    /// Composites, op themes and adopted nodes (WS-3 Phase B).
+    composite: tree::composite::host::HostState,
 }
 
 impl CoreInner {
@@ -148,8 +168,37 @@ impl CoreInner {
         id
     }
 
-    /// Forget builder-layer state for nodes and widgets the tree removed.
+    /// Forget builder-layer state for nodes and widgets the tree removed
+    /// or detached. Slotted nodes whose composite is gone are removed for
+    /// good, and so are the slots of removed composites.
     fn forget(&mut self, removed: tree::store::Removed) {
+        let mut queue = vec![removed];
+        while let Some(removed) = queue.pop() {
+            let lost = tree::composite::host::orphans_without_owner(self, &removed);
+            let mut doomed = Vec::new();
+            for node in &removed.nodes {
+                doomed.extend(self.composite.forget_node(*node));
+            }
+            doomed.extend(lost);
+            for (node, widget) in &removed.detached {
+                let handlers = self.handlers.remove(widget);
+                let focus = self.focus_handles.remove(widget);
+                if let Some(handle) = &focus {
+                    focus::unbind(handle, *widget);
+                }
+                self.composite.park(*node, handlers, focus);
+            }
+            self.forget_widgets(removed);
+            for node in doomed {
+                if let Ok(key) = self.tree.key(node) {
+                    self.tree.nodes[key].slot_owner = None;
+                    queue.push(self.tree.remove(key));
+                }
+            }
+        }
+    }
+
+    fn forget_widgets(&mut self, removed: tree::store::Removed) {
         for node in removed.nodes {
             self.hosts.remove(&node);
         }
@@ -304,6 +353,7 @@ impl UiCore {
         let shared = handle::Shared::new();
         let inner = Rc::new(RefCell::new(CoreInner {
             tree: Tree::new(),
+            keyboard_platform: None,
             hosts: HashMap::new(),
             next_node: NodeId::RESERVED,
             handlers: HashMap::new(),
@@ -332,6 +382,7 @@ impl UiCore {
             app_event_sink: None,
             presentation: Default::default(),
             key_consumed: false,
+            composite: Default::default(),
         }));
         UiCore {
             _queue: Rc::new(client::QueueOwner {
@@ -358,10 +409,82 @@ impl UiCore {
     /// already (an ops client's first batch, or a running UI after `init`,
     /// on a theme change) are re-derived: the next flush re-lays out every
     /// window and moves what changed with `SetFrame` only.
+    ///
+    /// Callable at any time, also after `init` (the platform's text size,
+    /// density or contrast changed): every window is measured again and,
+    /// for an app that sets no theme of its own, the system theme the
+    /// windows read ([`Theme::system`](crate::theme::Theme::system)) is
+    /// rebuilt for the new platform and layout metrics, so token spacing
+    /// and themed sizes follow. Effects that read the theme run now; the
+    /// resulting `SetProp` and `SetFrame` mutations are returned by the
+    /// next [`UiCore::flush`] (or the next event's batch). Nothing is
+    /// created or destroyed unless app code rebuilds on the theme.
     pub fn set_metrics(&self, metrics: impl PlatformMetrics + 'static) {
-        let mut inner = self.inner.borrow_mut();
-        inner.tree.metrics = Rc::new(metrics);
-        inner.tree.refresh_metrics();
+        let themes = {
+            let mut inner = self.inner.borrow_mut();
+            inner.tree.metrics = Rc::new(metrics);
+            inner.tree.refresh_metrics();
+            let theme = system_theme(&*inner.tree.metrics);
+            inner
+                .windows
+                .iter()
+                .filter(|w| w.open)
+                .filter_map(|w| w.system_theme)
+                // And what the ops client built.
+                .chain(inner.composite.system_themes())
+                .filter(|signal| signal.with_untracked(|old| *old != theme))
+                .map(|signal| (signal, theme.clone()))
+                .collect::<Vec<_>>()
+        };
+        if themes.is_empty() {
+            return;
+        }
+        // Effects that read the theme run with this core current, as in an
+        // event, and release the core before running.
+        let _current_core = context::CurrentCoreGuard::enter(&self.inner);
+        crate::reactive::batch(|| {
+            for (signal, theme) in themes {
+                signal.set(theme);
+            }
+        });
+    }
+
+    /// The platform metrics the core lays out with: the backend's, from
+    /// [`UiCore::set_metrics`], or
+    /// [`DefaultMetrics`](crate::metrics::DefaultMetrics) until it calls it.
+    pub fn metrics(&self) -> Rc<dyn PlatformMetrics> {
+        self.inner.borrow().tree.metrics.clone()
+    }
+
+    /// The platform whose keyboard the app's input comes from: the
+    /// backend's own. Menu role shortcuts are this platform's, and
+    /// shortcuts written in the binary's convention
+    /// ([`Shortcut::primary`](crate::protocol::Shortcut::primary),
+    /// [`Modifiers::PRIMARY`](crate::protocol::Modifiers::PRIMARY)) are
+    /// sent in it. A native backend runs on its platform and need not set
+    /// it (the default is the host's); the headless reference backends set
+    /// [`Platform::MacOS`](crate::theme::Platform::MacOS), so they answer
+    /// the same on every host.
+    ///
+    /// Independent of [`UiCore::set_metrics`]: a test driver that lays out
+    /// with another platform's metrics keeps its own keyboard. Set it
+    /// before `init`.
+    pub fn set_keyboard_platform(&self, platform: crate::theme::Platform) {
+        self.inner.borrow_mut().keyboard_platform = Some(platform);
+    }
+
+    /// The platform whose keyboard conventions apply
+    /// ([`UiCore::set_keyboard_platform`]; the host's until set).
+    pub fn keyboard_platform(&self) -> crate::theme::Platform {
+        self.inner
+            .borrow()
+            .keyboard_platform
+            .unwrap_or_else(host_platform)
+    }
+
+    /// Whether [`UiCore::set_keyboard_platform`] was called.
+    pub(crate) fn keyboard_platform_set(&self) -> bool {
+        self.inner.borrow().keyboard_platform.is_some()
     }
 
     /// Who handles plain Return while a clickable control has focus, by
@@ -406,14 +529,20 @@ impl UiCore {
     /// Declare what the backend supports. Call before [`UiCore::init`].
     /// Until a backend calls this, every capability reads as unsupported.
     pub fn set_capabilities(&self, capabilities: Capabilities) {
-        let mut inner = self.inner.borrow_mut();
-        inner.capabilities = capabilities;
-        if inner.tree.capabilities != capabilities {
-            inner.tree.capabilities = capabilities;
-            // Text an ops client prepared before the backend declared its
-            // capabilities is re-measured as the backend will show it.
-            inner.tree.refresh_metrics();
-        }
+        let changed = {
+            let mut inner = self.inner.borrow_mut();
+            inner.capabilities = capabilities;
+            let changed = inner.tree.capabilities != capabilities;
+            if changed {
+                inner.tree.capabilities = capabilities;
+                // Text an ops client prepared before the backend declared its
+                // capabilities is re-measured as the backend will show it.
+                inner.tree.refresh_metrics();
+            }
+            changed
+        };
+        // Composites an ops client prepared expand now, with these.
+        tree::composite::host::ready(&self.inner, changed);
     }
 
     /// Whether the handler of the last [`Event::KeyDown`] the core handled
@@ -448,6 +577,7 @@ impl UiCore {
         // menu bar and status items too), with no window current.
         let _current_core = context::CurrentCoreGuard::enter(&self.inner);
         let _no_window = context::CurrentWindowGuard::enter(None);
+        tree::composite::host::ready(&self.inner, false);
         let app = self.app.clone();
         crate::view::presentation::init_app(&mut *self.inner.borrow_mut(), app.on_reopen.clone());
         crate::view::chrome::init_activation_policy(
@@ -489,9 +619,19 @@ impl UiCore {
                 return self.quit_batch();
             }
             let _dispatch = self.inner.borrow_mut().presentation.enter_dispatch();
+            self.run_abandoned_effects();
             self.drain_queue();
             self.finish()
         })
+    }
+
+    /// Effects a panic left queued (it unwound out of the flush running
+    /// them, and an embedder caught it under `PanicPolicy::Unwind`) run
+    /// when the core is next entered, with this core current, so their
+    /// mutations join this batch (H10).
+    fn run_abandoned_effects(&self) {
+        let _current_core = context::CurrentCoreGuard::enter(&self.inner);
+        crate::reactive::flush_pending();
     }
 
     /// For a call made while quitting: `[Quit]` (after what is pending) if
@@ -635,6 +775,14 @@ fn teardown(inner: &Rc<RefCell<CoreInner>>) -> Option<Box<dyn Any + Send>> {
         guarded(&mut || dispose_scope(scope));
     }
     guarded(&mut || shutdown_app_state(inner));
+    // The composite host's scopes: composites, op themes, token styles.
+    let host_scopes = inner
+        .try_borrow_mut()
+        .map(|mut core| core.composite.take_scopes())
+        .unwrap_or_default();
+    for scope in host_scopes {
+        guarded(&mut || dispose_scope(scope));
+    }
     let tasks = inner
         .try_borrow_mut()
         .map(|mut core| std::mem::take(&mut core.tasks))
@@ -648,6 +796,9 @@ fn teardown(inner: &Rc<RefCell<CoreInner>>) -> Option<Box<dyn Any + Send>> {
         guarded(&mut || drop(message.take()));
     }
     guarded(&mut || release_deferred_drops(inner));
+    // A panic that unwound out of a flush left the effects queued after
+    // the one that panicked; this core's are dead now (H10).
+    crate::reactive::discard_dead_pending();
     first
 }
 
@@ -680,10 +831,73 @@ pub(crate) fn current_metrics() -> Option<Rc<dyn PlatformMetrics>> {
     Some(metrics)
 }
 
+/// [`Theme::system`](crate::theme::Theme::system) for `metrics`: the
+/// preset of their platform with their layout table.
+pub(crate) fn system_theme(metrics: &dyn PlatformMetrics) -> crate::theme::Theme {
+    crate::theme::Theme::system_for(Some(crate::theme::PlatformContext {
+        platform: metrics.platform(),
+        layout: metrics.layout_metrics(),
+    }))
+}
+
+/// Provide `theme` as the current scope's theme, as the app's theme is.
+/// The theme module provides themes from an `App` only, so a stand-in app
+/// carries it.
+pub(crate) fn provide_system_theme(theme: Signal<crate::theme::Theme>) {
+    let mut carrier = App::new();
+    carrier.theme = Some(theme.into());
+    crate::theme::provide_app_theme(&carrier);
+}
+
 /// Who handles plain Return while a clickable control has focus, by the
 /// convention of the backend's platform ([`PlatformMetrics::platform`]).
 /// Themed controls built from surfaces read this to decide whether to
 /// take Return. Outside a core, the platform this binary was built for.
+/// The platform of the backend the current core runs on
+/// ([`PlatformMetrics::platform`]); outside a core, the host's
+/// ([`host_platform`]). Shortcuts and the primary modifier the core
+/// chooses follow it, as themes do.
+pub(crate) fn keyboard_platform() -> crate::theme::Platform {
+    CURRENT_CORE
+        .with(|slot| slot.borrow().clone())
+        .and_then(|core| core.upgrade())
+        .and_then(|core| core.try_borrow().ok()?.keyboard_platform)
+        .unwrap_or_else(host_platform)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A host platform a test stands in for the one the binary runs on.
+    static HOST_OVERRIDE: std::cell::Cell<Option<crate::theme::Platform>> = const { std::cell::Cell::new(None) };
+}
+
+/// The platform the binary runs on, whose convention
+/// [`Modifiers::PRIMARY`](crate::protocol::Modifiers::PRIMARY) and
+/// [`Shortcut::primary`](crate::protocol::Shortcut::primary) follow.
+/// Tests may stand in another ([`with_host_platform`]).
+pub(crate) fn host_platform() -> crate::theme::Platform {
+    #[cfg(test)]
+    if let Some(p) = HOST_OVERRIDE.with(std::cell::Cell::get) {
+        return p;
+    }
+    crate::theme::Platform::current()
+}
+
+/// Run `f` as if the binary ran on `host`.
+#[cfg(test)]
+pub(crate) fn with_host_platform<R>(host: crate::theme::Platform, f: impl FnOnce() -> R) -> R {
+    let before = HOST_OVERRIDE.with(|h| h.replace(Some(host)));
+    let out = f();
+    HOST_OVERRIDE.with(|h| h.set(before));
+    out
+}
+
+/// A shortcut written in the host's convention, for the current backend's
+/// platform (see [`Modifiers::for_platform`](crate::protocol::Modifiers::for_platform)).
+pub(crate) fn platform_shortcut(shortcut: crate::protocol::Shortcut) -> crate::protocol::Shortcut {
+    shortcut.for_platform(host_platform(), keyboard_platform())
+}
+
 pub fn return_key() -> crate::theme::ReturnKey {
     let platform = current_metrics()
         .map(|m| m.platform())

@@ -34,23 +34,24 @@
 //! move into the items' views, placed at the root's top, so the core's
 //! frames inside them hold. The core keeps owning the sizes: its
 //! `SplitPanes` set the items' limits, collapsed states and divider
-//! positions; a change AppKit makes (a drag, the toggle, a window resize)
-//! is reported as `SplitChanged` once the split view has resized.
+//! positions; a change the user makes through AppKit (a drag, the toggle)
+//! is reported as `SplitChanged` once the split view has resized. A window
+//! resize squeezes the panes for display only, as the contract's clamp
+//! does: not reported, nor autosaved.
 
 use std::cell::Cell;
 use std::ptr::NonNull;
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    PaneRole, SplitPane, WidgetId, WindowId, WindowStyle, SPLIT_DIVIDER_THICKNESS,
+    split_shown_sizes, PaneRole, SplitPane, WidgetId, WindowId, WindowStyle,
+    SPLIT_DIVIDER_THICKNESS,
 };
 
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{
-    define_class, msg_send, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message,
-};
+use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSResponder, NSSplitView, NSSplitViewController,
     NSSplitViewDidResizeSubviewsNotification, NSSplitViewItem, NSSplitViewItemUnspecifiedDimension,
@@ -232,15 +233,19 @@ impl PaneHost {
         let mut view: Retained<NSView> = self.retain().into_super();
         // SAFETY: plain property reads on the main thread.
         while let Some(parent) = unsafe { view.superview() } {
-            if parent.isKindOfClass(NSSplitView::class()) {
-                break;
+            if let Ok(split) = parent.clone().downcast::<NSSplitView>() {
+                let views = split.arrangedSubviews();
+                let leading = (0..views.count())
+                    .find(|&i| std::ptr::eq(&*views.objectAtIndex(i), &*view))
+                    .map_or(0.0, |i| leading_divider(&split, i));
+                return (
+                    self.convertRect_fromView(view.bounds(), Some(&view)),
+                    leading,
+                );
             }
             view = parent;
         }
-        (
-            self.convertRect_fromView(view.bounds(), Some(&view)),
-            view.frame().origin.x,
-        )
+        (self.bounds(), 0.0)
     }
 
     /// Place the container over the slot (see `slot`): below the window's
@@ -250,7 +255,7 @@ impl PaneHost {
     /// of each item after the first (its arranged views abut; the core
     /// leaves the divider its own point).
     fn relayout(&self) {
-        let (slot, slot_x) = self.slot();
+        let (slot, leading) = self.slot();
         let mut top = slot.origin.y;
         if !self.ivars().full_size {
             if let Some(window) = self.window() {
@@ -258,11 +263,6 @@ impl PaneHost {
                 top = top.max(layout.origin.y);
             }
         }
-        let leading = if slot_x > 0.5 {
-            f64::from(SPLIT_DIVIDER_THICKNESS)
-        } else {
-            0.0
-        };
         let x = slot.origin.x + leading;
         let frame = NSRect::new(
             NSPoint::new(x, top),
@@ -292,6 +292,9 @@ pub(super) struct SidebarHost {
     wrapper: Retained<NSViewController>,
     host: Retained<WindowHost>,
     items: Vec<Retained<NSSplitViewItem>>,
+    /// The panes' roles the items were made for (`refresh_sidebar_hosts`
+    /// rebuilds them when the roles change).
+    roles: Vec<PaneRole>,
     /// The observer of the controller's split view resizing.
     observer: Retained<ProtocolObject<dyn NSObjectProtocol>>,
     /// The style mask lacked `FullSizeContentView` before hosting.
@@ -302,9 +305,26 @@ pub(super) struct SidebarHost {
     /// The core sent panes while AppKit's change was being reported: its
     /// collapsed states are applied once the report is done.
     deferred: Rc<Cell<bool>>,
+    /// The controller's split view's width at its last resize: a resize
+    /// that changes it is the window's, not the user's (`sidebar_resized`).
+    width: Rc<Cell<f64>>,
+}
+
+/// Disposal, however the layout goes (unhosted, or with its window): the
+/// notification centre holds the observer until it is removed.
+impl Drop for SidebarHost {
+    fn drop(&mut self) {
+        // SAFETY: the token `addObserverForName:…` returned.
+        unsafe { NSNotificationCenter::defaultCenter().removeObserver(self.observer.as_ref()) };
+    }
 }
 
 impl SidebarHost {
+    /// The observer of the controller's split view resizing (tests).
+    pub(super) fn observer(&self) -> Retained<ProtocolObject<dyn NSObjectProtocol>> {
+        self.observer.clone()
+    }
+
     /// Push the core's panes into the items.
     fn apply(&self, panes: &[SplitPane]) {
         apply_items(&self.items, &self.controller, &self.applying, panes);
@@ -315,17 +335,14 @@ impl SidebarHost {
     /// `PaneHost::relayout`). A collapsed pane, or one mid-animation,
     /// keeps the model's size.
     fn shown(&self, model: &[SplitPane]) -> Vec<SplitPane> {
-        let views = self.controller.splitView().arrangedSubviews();
+        let split = self.controller.splitView();
+        let views = split.arrangedSubviews();
         let mut panes = model.to_vec();
         for (i, (pane, item)) in panes.iter_mut().zip(&self.items).enumerate() {
             pane.collapsed = item.isCollapsed();
             if !pane.collapsed && i < views.count() {
                 let frame = views.objectAtIndex(i).frame();
-                let divider = if frame.origin.x > 0.5 {
-                    f64::from(SPLIT_DIVIDER_THICKNESS)
-                } else {
-                    0.0
-                };
+                let divider = leading_divider(&split, i);
                 let width = (frame.size.width - divider).round() as f32;
                 // Narrower than its minimum is a frame of AppKit's expand
                 // animation, never where AppKit settles: the pane is
@@ -348,28 +365,34 @@ impl Shared {
     /// After a batch: host each window's root split view that asks for
     /// the sidebar layout, and put back the ones that no longer do.
     pub(super) fn refresh_sidebar_hosts(self: &Rc<Self>) {
-        let windows: Vec<(
-            WindowId,
-            Retained<NSWindow>,
-            Retained<FlippedView>,
-            WindowStyle,
-        )> = self
+        let windows: Vec<_> = self
             .state
             .borrow()
             .windows
             .iter()
-            .map(|(&id, e)| (id, e.window.clone(), e.root.clone(), e.style))
+            .map(|(&id, e)| {
+                (
+                    id,
+                    e.window.clone(),
+                    e.root.clone(),
+                    e.style,
+                    e.content_size,
+                )
+            })
             .collect();
-        for (id, window, root, style) in windows {
-            let current = self
-                .state
-                .borrow()
-                .windows
-                .get(&id)
-                .and_then(|e| e.sidebar.as_ref().map(|h| h.split.clone()));
-            let wanted = self.root_split(&root, current.as_deref());
+        for (id, window, root, style, core_size) in windows {
+            let current = self.state.borrow().windows.get(&id).and_then(|e| {
+                e.sidebar
+                    .as_ref()
+                    .map(|h| (h.split.clone(), h.roles.clone()))
+            });
+            let wanted = self.root_split(&root, current.as_ref().map(|c| &*c.0), core_size);
+            // The same split view with the same roles: its items stand.
             let same = match (&wanted, &current) {
-                (Some(a), Some(b)) => std::ptr::eq(&**a, &**b),
+                (Some(a), Some((b, roles))) => {
+                    std::ptr::eq(&**a, &**b)
+                        && a.model().iter().map(|p| p.role).eq(roles.iter().copied())
+                }
                 (None, None) => true,
                 _ => false,
             };
@@ -396,13 +419,15 @@ impl Shared {
 
     /// The split view at `root` that asks for the sidebar layout: a
     /// visible direct child filling it, with a pane role. The first by
-    /// widget id. The one already hosted (`current`) need not fill the
-    /// root: mid-way through a live resize the root and the core's frame
-    /// for the split view are a step apart.
+    /// widget id. The one already hosted (`current`) may instead fill the
+    /// content size the core last heard of (`core_size`): mid-way through
+    /// a live resize the root and the core's frame for the split view are
+    /// a step apart. Either way it starts at the root's origin.
     fn root_split(
         &self,
         root: &FlippedView,
         current: Option<&AluSplitView>,
+        core_size: (f32, f32),
     ) -> Option<Retained<AluSplitView>> {
         let st = self.state.borrow();
         let bounds = root.bounds().size;
@@ -417,15 +442,18 @@ impl Shared {
                 // SAFETY: `superview` is a plain property read.
                 let parent = unsafe { split.superview() };
                 let frame = split.frame();
+                let sized = |w: f64, h: f64| {
+                    (frame.size.width - w).abs() < 0.5 && (frame.size.height - h).abs() < 0.5
+                };
+                let hosted = current.is_some_and(|c| std::ptr::eq(c, &**split));
                 let fills = frame.origin.x.abs() < 0.5
                     && frame.origin.y.abs() < 0.5
-                    && (frame.size.width - bounds.width).abs() < 0.5
-                    && (frame.size.height - bounds.height).abs() < 0.5;
-                let hosted = current.is_some_and(|c| std::ptr::eq(c, &**split));
+                    && (sized(bounds.width, bounds.height)
+                        || (hosted && sized(f64::from(core_size.0), f64::from(core_size.1))));
                 parent.is_some_and(|p| std::ptr::eq(&*p, root as &NSView))
                     && wants_host(&split.model())
                     && !split.isHidden()
-                    && (fills || hosted)
+                    && fills
             })
             .collect();
         found.sort_by_key(|(id, _)| id.0);
@@ -527,7 +555,7 @@ impl Shared {
             // controller's split view with the main queue's default (the
             // posting thread, the main thread); the block only upgrades a
             // weak reference and calls back into the backend. The token is
-            // removed in `unhost_sidebar`.
+            // removed as the `SidebarHost` drops.
             unsafe {
                 NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
                     Some(NSSplitViewDidResizeSubviewsNotification),
@@ -543,16 +571,27 @@ impl Shared {
             wrapper,
             host,
             items,
+            roles: model.iter().map(|p| p.role).collect(),
             observer,
             added_full_size,
             applying,
             deferred: Rc::new(Cell::new(false)),
+            width: Rc::new(Cell::new(0.0)),
         };
         hosted.apply(&model);
+        hosted
+            .width
+            .set(hosted.controller.splitView().bounds().size.width);
         if let Some(entry) = self.state.borrow_mut().windows.get_mut(&id) {
             entry.sidebar = Some(hosted);
         }
         split.set_hosted(Some(id));
+        // The plain split view hides a collapsed pane's container (and
+        // may have, laying out as the window changed above); hosted, the
+        // item collapses instead, and the container shows when it expands.
+        for container in &containers {
+            container.setHidden(false);
+        }
     }
 
     fn unhost_sidebar(
@@ -570,8 +609,6 @@ impl Shared {
         else {
             return;
         };
-        // SAFETY: the token `addObserverForName:…` returned.
-        unsafe { NSNotificationCenter::defaultCenter().removeObserver(hosted.observer.as_ref()) };
         hosted.split.set_hosted(None);
         let frame = window.frame();
         root.removeFromSuperview();
@@ -592,8 +629,11 @@ impl Shared {
         hosted.split.relayout();
     }
 
-    /// AppKit resized the hosted split view (a drag, the toggle, a window
-    /// resize): report the panes it shows.
+    /// AppKit resized the hosted split view: report the panes it shows
+    /// after a drag or the toggle. A window resize squeezes the panes for
+    /// display only (the contract's clamp, as the plain split view's): not
+    /// reported, nor stored, and the core's sizes come back as the window
+    /// grows.
     fn sidebar_resized(self: &Rc<Self>, window: WindowId) {
         let found = self
             .state
@@ -609,11 +649,22 @@ impl Shared {
                     h.deferred.clone(),
                     h.items.clone(),
                     h.controller.clone(),
+                    h.width.clone(),
                 )
             });
-        let Some((split, panes, applying, deferred, items, controller)) = found else {
+        let Some((split, panes, applying, deferred, items, controller, width)) = found else {
             return;
         };
+        let now = controller.splitView().bounds().size.width;
+        let model = split.model();
+        if (width.replace(now) - now).abs() > 0.5 {
+            // The window's resize: the core's sizes, as far as they fit.
+            apply_items(&items, &controller, &applying, &model);
+            return;
+        }
+        if shows_model(&panes, &model, now as f32) {
+            return;
+        }
         // The core's sizes are not pushed back into AppKit mid-change (an
         // animation, a drag): AppKit holds the items to their limits
         // itself. But the batch answering the report can carry more (a
@@ -677,24 +728,42 @@ fn apply_items(
         return;
     }
     applying.set(true);
-    for (item, pane) in items.iter().zip(panes) {
-        item.setMinimumThickness(f64::from(pane.min));
+    let split = controller.splitView();
+    // The limits are on the item's view; the pane is its slot (see
+    // `PaneHost::slot`): an item whose slot starts under the divider before
+    // it (`leading_divider`) adds that point, and one whose view floats
+    // inset in its slot (a sidebar on macOS 26) takes the inset off.
+    let limits = |item: &NSSplitViewItem, pane: &SplitPane, i: usize| {
+        let extra = leading_divider(&split, i) - float_inset(&split, item, i);
+        item.setMinimumThickness((f64::from(pane.min) + extra).max(0.0));
         item.setMaximumThickness(if pane.max.is_finite() {
-            f64::from(pane.max)
+            (f64::from(pane.max) + extra).max(0.0)
         } else {
             // SAFETY: a plain AppKit constant.
             unsafe { NSSplitViewItemUnspecifiedDimension }
         });
+    };
+    for (i, (item, pane)) in items.iter().zip(panes).enumerate() {
+        limits(item, pane, i);
         item.setCanCollapse(pane.collapsible);
         if item.isCollapsed() != pane.collapsed {
             item.setCollapsed(pane.collapsed);
         }
     }
-    let split = controller.splitView();
     split.layoutSubtreeIfNeeded();
-    // Each visible pane but the last at its size, left to right.
-    let mut x = 0.0;
+    // An inset is only known once AppKit has laid the item out (it is
+    // new, or was collapsed): its limits again with it.
+    for (i, (item, pane)) in items.iter().zip(panes).enumerate() {
+        limits(item, pane, i);
+    }
+    split.layoutSubtreeIfNeeded();
+    // Each visible pane but the last at the size it shows at this width
+    // (the contract's clamp, `split_shown_sizes`: the core's size while
+    // every pane fits), left to right, each from where its slot starts
+    // once the ones before it are placed (a divider has its own point or
+    // overlays the next slot, `leading_divider`).
     let last = panes.len() - 1;
+    let shown = split_shown_sizes(panes, split.bounds().size.width as f32);
     let views = split.arrangedSubviews();
     for (i, pane) in panes.iter().enumerate() {
         if pane.collapsed {
@@ -704,18 +773,78 @@ fn apply_items(
             break;
         }
         let frame = views.objectAtIndex(i).frame();
-        let divider = if frame.origin.x > 0.5 {
-            f64::from(SPLIT_DIVIDER_THICKNESS)
-        } else {
+        let want = f64::from(shown[i].round()) + leading_divider(&split, i);
+        // The first visible slot starts at the edge (an expanding sidebar
+        // slides in from before it).
+        let start = if panes[..i].iter().all(|p| p.collapsed) {
             0.0
+        } else {
+            frame.origin.x
         };
-        let shown = frame.size.width - divider;
-        let want = f64::from(pane.size);
-        if (shown - want).abs() > 0.5 {
-            split.setPosition_ofDividerAtIndex(x + want, i as isize);
+        if (frame.size.width - want).abs() > 0.5 {
+            split.setPosition_ofDividerAtIndex(start + want, i as isize);
+            split.layoutSubtreeIfNeeded();
         }
-        x += want + split.dividerThickness();
     }
     split.layoutSubtreeIfNeeded();
     applying.set(false);
+}
+
+/// The divider's point at the start of arranged view `i`, the pane's
+/// container inset past it (`PaneHost::relayout`): the controller's split
+/// view draws the divider after a sidebar over the next item's first
+/// point (the two abut), where between plain items it has its own point.
+/// The core gives every divider its own point.
+fn leading_divider(split: &NSSplitView, i: usize) -> f64 {
+    let views = split.arrangedSubviews();
+    if i >= views.count() {
+        return 0.0;
+    }
+    let start = views.objectAtIndex(i).frame().origin.x;
+    let before = (0..i)
+        .rev()
+        .map(|j| views.objectAtIndex(j))
+        .find(|v| !v.isHidden() && v.frame().size.width > 0.5);
+    match before {
+        Some(v) if (v.frame().origin.x + v.frame().size.width - start).abs() < 0.5 => {
+            f64::from(SPLIT_DIVIDER_THICKNESS)
+        }
+        _ => 0.0,
+    }
+}
+
+/// Whether `shown` is just `model` at `extent`: each pane but the last at
+/// the size the contract's clamp shows it (`split_shown_sizes`), with the
+/// model's collapsed states. A window resize leaves it so; a drag or the
+/// toggle does not.
+fn shows_model(shown: &[SplitPane], model: &[SplitPane], extent: f32) -> bool {
+    if shown.len() != model.len() {
+        return false;
+    }
+    let clamped = split_shown_sizes(model, extent);
+    let last = shown.len().saturating_sub(1);
+    shown
+        .iter()
+        .zip(model)
+        .zip(&clamped)
+        .enumerate()
+        .all(|(i, ((s, m), c))| {
+            s.collapsed == m.collapsed && (i == last || s.collapsed || (s.size - c).abs() < 0.5)
+        })
+}
+
+/// How much narrower item `i`'s view is than its slot: macOS 26 floats a
+/// sidebar's view inset in its slot; zero where the view fills it, or
+/// while it is collapsed.
+fn float_inset(split: &NSSplitView, item: &NSSplitViewItem, i: usize) -> f64 {
+    let views = split.arrangedSubviews();
+    if i >= views.count() || item.isCollapsed() {
+        return 0.0;
+    }
+    let slot = views.objectAtIndex(i);
+    let view = item.viewController(MainThreadMarker::from(split)).view();
+    if slot.isHidden() || std::ptr::eq(&*slot, &*view) {
+        return 0.0;
+    }
+    (slot.frame().size.width - view.frame().size.width).max(0.0)
 }

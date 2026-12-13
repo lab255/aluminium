@@ -15,11 +15,17 @@
 //! --test native -- radio`.
 
 #[cfg(target_os = "linux")]
+#[path = "native/appliance_e.rs"]
+mod appliance_e;
+#[cfg(target_os = "linux")]
 #[path = "native/apps.rs"]
 mod apps;
 #[cfg(target_os = "linux")]
 #[path = "native/cases.rs"]
 mod cases;
+#[cfg(target_os = "linux")]
+#[path = "native/chrome_d.rs"]
+mod chrome_d;
 #[cfg(target_os = "linux")]
 #[path = "native/composition.rs"]
 mod composition;
@@ -30,6 +36,9 @@ mod conformance;
 #[path = "native/harness.rs"]
 mod harness;
 #[cfg(target_os = "linux")]
+#[path = "native/phase_d.rs"]
+mod phase_d;
+#[cfg(target_os = "linux")]
 #[path = "native/primitives.rs"]
 mod primitives;
 #[cfg(target_os = "linux")]
@@ -38,6 +47,15 @@ mod review;
 #[cfg(target_os = "linux")]
 #[path = "native/review_c.rs"]
 mod review_c;
+#[cfg(target_os = "linux")]
+#[path = "native/review_d.rs"]
+mod review_d;
+#[cfg(target_os = "linux")]
+#[path = "native/themed_d.rs"]
+mod themed_d;
+#[cfg(target_os = "linux")]
+#[path = "native/tray.rs"]
+mod tray;
 #[cfg(target_os = "linux")]
 #[path = "native/vocabulary.rs"]
 mod vocabulary;
@@ -53,6 +71,11 @@ fn main() {
             conformance::CASES,
             primitives::CASES,
             review_c::CASES,
+            phase_d::CASES,
+            chrome_d::CASES,
+            review_d::CASES,
+            themed_d::CASES,
+            appliance_e::CASES,
         ]
         .concat(),
     ));

@@ -20,7 +20,9 @@
 //! The test driver arms answers (`respond_to_next_alert`,
 //! `respond_to_next_file_dialog`); a timer in the run loop's common modes,
 //! which include the modal-panel mode, answers each dialog once it is on
-//! screen, through the dialog's own buttons where it can.
+//! screen, through the dialog's own buttons where it can. A held alert
+//! (`hold_next_alert`) gets no answer: as a sheet it stays up until its
+//! window closes, so a test can read it back and capture it.
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -81,6 +83,8 @@ impl DialogRequest {
 /// A sheet on screen, by its window.
 pub(super) struct SheetUp {
     sheet: Retained<NSWindow>,
+    /// The alert's title; `None` for a file panel.
+    alert: Option<String>,
     /// Set when the window closes first: the completion reports nothing.
     silent: Rc<Cell<bool>>,
     answer: Option<Retained<NSTimer>>,
@@ -89,6 +93,8 @@ pub(super) struct SheetUp {
 /// The app-modal dialog running, if any.
 pub(super) struct ModalUp {
     window: WindowId,
+    /// The alert's title; `None` for a file panel.
+    alert: Option<String>,
     silent: Rc<Cell<bool>>,
 }
 
@@ -103,6 +109,10 @@ pub(super) enum AlertAnswer {
     Dismiss,
     /// Press this key in the alert's window.
     Key(Key),
+    /// Leave the alert up, unanswered. Only a sheet can be held: an
+    /// app-modal alert would block the run loop, so it is ended with no
+    /// button.
+    Hold,
 }
 
 /// What a dialog's result is reported as.
@@ -145,6 +155,14 @@ impl Dialog {
                 "open panel".into()
             }
             Self::Panel(_) => "save panel".into(),
+        }
+    }
+
+    /// The alert's title; `None` for a panel.
+    fn alert_title(&self) -> Option<String> {
+        match self {
+            Self::Alert(alert) => Some(alert.messageText().to_string()),
+            Self::Panel(_) => None,
         }
     }
 
@@ -258,6 +276,7 @@ impl Shared {
     /// `None` when its window is no longer open.
     fn build_dialog(&self, request: DialogRequest) -> Option<Built> {
         let window = request.window();
+        let sheet = request.sheet();
         let (mtm, host) = {
             let st = self.state.borrow();
             (st.mtm, st.windows.get(&window)?.window.clone())
@@ -294,15 +313,26 @@ impl Shared {
                     }
                 }
                 let cancellable = buttons.iter().any(|b| b.role == ButtonRole::Cancel);
-                let answer = self.take_alert_answer().map(|answer| match answer {
-                    AlertAnswer::Key(key) => Answer::Key(key),
-                    AlertAnswer::Dismiss if cancellable => Answer::Key(Key::Escape),
-                    AlertAnswer::Dismiss => Answer::End(NSModalResponseAbort),
-                    AlertAnswer::Button(button) => {
+                let answer = self.take_alert_answer().and_then(|answer| match answer {
+                    AlertAnswer::Key(key) => Some(Answer::Key(key)),
+                    AlertAnswer::Dismiss if cancellable => Some(Answer::Key(Key::Escape)),
+                    AlertAnswer::Dismiss => Some(Answer::End(NSModalResponseAbort)),
+                    AlertAnswer::Button(button) => Some(
                         match button.and_then(|i| order.iter().position(|&n| n == i)) {
                             Some(native) => Answer::Click(alert.buttons().objectAtIndex(native)),
                             None => Answer::End(NSModalResponseAbort),
+                        },
+                    ),
+                    // A held sheet gets no answer and stays up.
+                    AlertAnswer::Hold if sheet => None,
+                    AlertAnswer::Hold => {
+                        if cfg!(debug_assertions) {
+                            eprintln!(
+                                "aluminium-macos test driver: an app-modal alert cannot be \
+                                 held (it would block the run loop); dismissing it"
+                            );
                         }
+                        Some(Answer::End(NSModalResponseAbort))
                     }
                 });
                 if self.state.borrow().test_driver {
@@ -409,6 +439,19 @@ impl Shared {
         }
     }
 
+    /// The titles of the alerts on screen for `window`: its sheet's and
+    /// the app-modal one's, front first.
+    pub(super) fn alert_titles(&self, window: WindowId) -> Vec<String> {
+        let st = self.state.borrow();
+        let modal = st
+            .modal_up
+            .as_ref()
+            .filter(|up| up.window == window)
+            .and_then(|up| up.alert.clone());
+        let sheet = st.sheets_up.get(&window).and_then(|up| up.alert.clone());
+        modal.into_iter().chain(sheet).collect()
+    }
+
     fn take_alert_answer(&self) -> Option<AlertAnswer> {
         let mut st = self.state.borrow_mut();
         let responses = st.alert_responses.as_mut()?;
@@ -442,6 +485,7 @@ impl Shared {
             }
             st.modal_up = Some(ModalUp {
                 window: built.window,
+                alert: built.dialog.alert_title(),
                 silent: silent.clone(),
             });
             // The nested loop may quit the core (see `stop_event_loop`).
@@ -539,6 +583,7 @@ impl Shared {
             window,
             SheetUp {
                 sheet,
+                alert: built.dialog.alert_title(),
                 silent,
                 answer,
             },

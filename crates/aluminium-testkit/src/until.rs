@@ -78,11 +78,6 @@ impl Pump {
             observe(ui);
         }
     }
-
-    /// Whether the timers have been handed all the time that has passed.
-    fn caught_up(&self) -> bool {
-        self.carry < Duration::from_millis(1)
-    }
 }
 
 /// Pump `ui` until `done` holds, for at most `timeout`. Checks once before
@@ -115,66 +110,54 @@ pub fn run_until(
     }
 }
 
-/// Pump `ui` until it goes quiet: every widget's state unchanged for
-/// [`QUIET`] (posted work drained, no timer changing anything), for at
-/// most `timeout`. The state is the whole widget, paint properties
-/// (background, opacity, fill, ...) included, so a surface that keeps
-/// changing colour is not quiet.
+/// Run `ui` until it is idle, for at most `timeout` of wall time: no posted
+/// work waiting ([`UiCore::has_posted_work`]), no timer running
+/// ([`HeadlessUi::has_timers`]), and nothing posted for [`QUIET`].
 ///
-/// Quiet is judged from the widgets because the headless reference does not
-/// say whether posted work or timers are pending; a worker that is still
-/// computing and posts only after a longer pause than [`QUIET`] is
-/// invisible to it, so wait for a result with [`run_until`] instead.
+/// Posted work and timers run exactly, through the core's
+/// [`HeadlessUi::run_until_idle`]: the headless clock jumps to each timer
+/// as it falls due ([`HeadlessUi::next_timer_due`]), so a timeout finishes
+/// at once however long it is, and an interval that is still running is
+/// never idle, whether or not it changes anything on screen. The quiet
+/// period is for work no check can see: a worker thread still computing
+/// posts when it is done, which starts the run again. A worker that takes
+/// longer than [`QUIET`] to post is not waited for: wait for its result
+/// with [`run_until`].
+///
+/// [`UiCore::has_posted_work`]: aluminium_core::UiCore::has_posted_work
 ///
 /// # Errors
 ///
-/// When the tree is still changing at `timeout` (an interval that updates
-/// the screen never goes quiet).
+/// When a timer is still running after `timeout` of headless clock time
+/// (an interval that never stops), when posted work keeps posting more,
+/// or when work keeps arriving so that the app is not quiet for [`QUIET`]
+/// by `timeout`.
 pub fn run_until_idle(ui: &mut HeadlessUi, timeout: Duration) -> Result<(), String> {
-    let deadline = Instant::now() + timeout;
-    let mut pump = Pump::new();
-    pump.turn(ui);
-    let mut seen = state(ui);
-    let mut since = Instant::now();
+    let started = Instant::now();
+    let deadline = started + timeout;
+    let mut since = started;
     loop {
-        // Quiet counts only if it was reached by the deadline, with the
-        // timers caught up on the time that passed meanwhile.
+        let busy = ui.core().has_posted_work() || ui.has_timers();
+        ui.run_until_idle(timeout)
+            .map_err(|e| format!("not idle: {e}"))?;
         let now = Instant::now();
-        if since + QUIET <= now.min(deadline) && pump.caught_up() {
+        if busy {
+            since = now;
+        }
+        // Quiet counts only if it was reached by the deadline.
+        if since + QUIET <= now.min(deadline) {
             return Ok(());
         }
         if now >= deadline {
             return Err(format!(
-                "still changing after {} ms (or not quiet for {} ms by then); on screen: {:?}",
-                timeout.as_millis(),
+                "work kept arriving: not quiet for {} ms by {} ms; on screen: {:?}",
                 QUIET.as_millis(),
+                timeout.as_millis(),
                 ui.texts()
             ));
         }
         std::thread::sleep(POLL.min(deadline - now));
-        let mut changed = false;
-        pump.turn_observed(ui, Some(deadline), |ui| {
-            let now = state(ui);
-            if now != seen {
-                seen = now;
-                changed = true;
-            }
-        });
-        if changed {
-            since = Instant::now();
-        }
     }
-}
-
-/// Every live widget's full state, in tree order: what [`run_until_idle`]
-/// waits on to stop changing.
-fn state(ui: &HeadlessUi) -> String {
-    let tree = crate::headless::tree_of(ui);
-    let mut out = tree.render();
-    for node in &tree.nodes {
-        out.push_str(&format!("\n{:?}", ui.widget(node.id)));
-    }
-    out
 }
 
 #[cfg(test)]
@@ -262,17 +245,14 @@ mod tests {
         assert!(run_until_idle(&mut ui, Duration::from_millis(300)).is_err());
     }
 
-    /// How late past its deadline [`run_until_idle`] may return, besides
-    /// the scans of the tree it cannot interrupt (the first, and the one
-    /// after the last flush): one poll and scheduling, not a catch-up of
-    /// every timer tick.
+    /// How late past its deadline [`run_until_idle`] may return: one poll
+    /// and scheduling.
     const SLACK: Duration = Duration::from_millis(50);
 
     /// Astra's probes (round 2): with 1,000 static labels and a 50 ms
     /// timeout (shorter than [`QUIET`], so it cannot go quiet in time) it
-    /// returned `Ok` after 1.4 s, rescanning the tree for every timer tick
-    /// it caught up on and checking quiet before the deadline; a label
-    /// changing every 10 ms with a 150 ms timeout took as long.
+    /// returned `Ok` after 1.4 s; a label changing every 10 ms with a
+    /// 150 ms timeout took as long.
     #[test]
     fn idle_returns_by_its_deadline() {
         let many = App::new().window(Window::new("w", || {
@@ -292,11 +272,6 @@ mod tests {
             ("a changing label", ticking, Duration::from_millis(150)),
         ] {
             let mut ui = HeadlessUi::new(app);
-            let scan = {
-                let started = Instant::now();
-                let _ = state(&ui);
-                started.elapsed()
-            };
             let started = Instant::now();
             let result = run_until_idle(&mut ui, timeout);
             let took = started.elapsed();
@@ -305,10 +280,53 @@ mod tests {
                 "{name}: not quiet for {QUIET:?} by {timeout:?}"
             );
             assert!(
-                took <= timeout + 2 * scan + SLACK,
-                "{name}: returned after {took:?}, timeout {timeout:?}, a scan takes {scan:?}"
+                took <= timeout + SLACK,
+                "{name}: returned after {took:?}, timeout {timeout:?}"
             );
         }
+    }
+
+    /// Astra's round-1 probe on #42: a permanent 1,000 ms interval that
+    /// changes nothing, with a 150 ms timeout, returned `Ok` while
+    /// `has_timers` was true. A running timer is never idle.
+    #[test]
+    fn a_live_interval_is_not_idle() {
+        let app = App::new().window(Window::new("w", || {
+            std::mem::forget(interval(1000, || {}));
+            Text::new("static").into()
+        }));
+        let mut ui = HeadlessUi::new(app);
+        assert!(ui.has_timers());
+        let result = run_until_idle(&mut ui, Duration::from_millis(150));
+        assert!(result.is_err(), "{result:?}");
+    }
+
+    /// A timer runs on the headless clock: a one-minute interval that
+    /// stops itself after firing finishes at once, and the wait returns
+    /// once it has fired, with its effect.
+    #[test]
+    fn a_stopping_timer_runs_exactly() {
+        let app = App::new().window(Window::new("w", || {
+            let text = signal(String::from("waiting"));
+            let slot: std::rc::Rc<std::cell::RefCell<Option<aluminium_core::IntervalHandle>>> =
+                std::rc::Rc::default();
+            let stop = slot.clone();
+            let handle = interval(60_000, move || {
+                text.set("fired".into());
+                if let Some(h) = stop.borrow_mut().take() {
+                    h.cancel();
+                }
+            });
+            *slot.borrow_mut() = Some(handle);
+            std::mem::forget(slot);
+            Text::dynamic(move || text.get()).into()
+        }));
+        let mut ui = HeadlessUi::new(app);
+        let started = Instant::now();
+        run_until_idle(&mut ui, Duration::from_secs(120)).unwrap();
+        assert!(ui.has_text("fired"), "texts: {:?}", ui.texts());
+        assert!(!ui.has_timers());
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
@@ -347,6 +365,34 @@ mod tests {
             .recv_timeout(Duration::from_secs(10))
             .expect("the worker posts");
         assert!(ui.has_text("working"), "not drained yet");
+        run_until_idle(&mut ui, Duration::from_secs(5)).unwrap();
+        assert!(ui.has_text("done"), "texts: {:?}", ui.texts());
+    }
+
+    #[test]
+    fn work_posted_without_a_visible_change_is_not_idle() {
+        // The worker posts every 2 ms for 400 ms, work that changes no
+        // widget, then the result. Judged by the screen alone, the app
+        // looked quiet after 100 ms and the wait returned before "done".
+        let app = App::new().window(Window::new("w", || {
+            let text = signal(String::from("working"));
+            RESULT.with(|r| r.set(Some(text)));
+            let handle = ui_handle().expect("a handle while building");
+            std::thread::spawn(move || {
+                let start = std::time::Instant::now();
+                while start.elapsed() < Duration::from_millis(400) {
+                    if handle.run_on_ui(|| {}).is_err() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                let _ = handle.run_on_ui(|| {
+                    RESULT.with(|r| r.get()).unwrap().set("done".into());
+                });
+            });
+            Text::dynamic(move || text.get()).into()
+        }));
+        let mut ui = HeadlessUi::new(app);
         run_until_idle(&mut ui, Duration::from_secs(5)).unwrap();
         assert!(ui.has_text("done"), "texts: {:?}", ui.texts());
     }

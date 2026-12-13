@@ -158,6 +158,10 @@ debug; ignore in release).
   content size, and min content size. Show it only after the whole initial
   batch is applied (so the first paint is fully laid out).
 * `SetWindowTitle`.
+* `SetWindowBackground { window, background }` — replace the background
+  `CreateWindow` gave the window, as if it had been created with this one
+  (see [Window backgrounds](#window-backgrounds)). Only sent to a backend
+  that claims `window_background_updates`.
 * `ShowFileDialog { id, window, kind, options }` — after the current batch is
   fully applied, present one native open/save panel for `window`, then deliver
   exactly one `FileDialogCompleted { id, path }` or `FileDialogFinished`
@@ -223,7 +227,7 @@ debug; ignore in release).
 | `AccessibilityLabel`, `AccessibilityHelp`, `AccessibilityHidden`, `AccessibilityIdentifier` | every kind | See [Accessibility](#accessibility). |
 | `AccessibilityRole` | Surface, Image                  | See [Accessibility](#accessibility). |
 | `Focusable`     | Surface                             | See [Focus and keyboard](#focus-and-keyboard). |
-| `KeyEquivalent`, `ButtonRole` | Button (`ButtonRole` also on a clickable Surface, with `surface_button_roles`) | See [Focus and keyboard](#focus-and-keyboard). |
+| `KeyEquivalent`, `ButtonRole` | Button (`ButtonRole` also on a clickable Surface, with `surface_button_roles`; `KeyEquivalent` with `surface_key_equivalents`) | See [Focus and keyboard](#focus-and-keyboard). |
 | `ButtonStyle`   | Button                              | `Bordered` (default), `Prominent` (accent-filled primary action), `Plain` (borderless), `Link` (hyperlink-styled). AppKit bezel style and tint; GTK CSS classes (`suggested-action`, `flat`, `link`); themed component variant on Win32. |
 | `ControlSize`   | Button, TextInput, SecureInput, Checkbox, Slider, Select, Switch, RadioGroup, NumberInput | `Small`, `Regular` (default), `Large`. AppKit `NSControlSize`; GTK CSS classes; may be a no-op on Win32. Intrinsic sizes per control size come from the platform metrics (WS-2), not from the backend resizing frames. |
 | `LineLimit`     | Label                               | At most this many lines (`0`: no limit). The core measures at most that many lines; draw at most that many, truncating the last according to `Truncation`. |
@@ -492,8 +496,21 @@ so the two can be compared.
   letters are lower case; Shift is in `modifiers`.
 * `KeyEquivalent(shortcut)` on a button and `ButtonRole` (Default, Cancel)
   are resolved by [keyboard dispatch](#keyboard-dispatch). Modifiers are the
-  physical flags; `Modifiers::PRIMARY` is resolved at compile time to Command
-  on Apple platforms and Control elsewhere. Backends draw the default button
+  physical flags. `Modifiers::PRIMARY` is resolved at compile time to Command
+  on Apple platforms and Control elsewhere. The core sends every shortcut in
+  the convention of the backend's keyboard (`UiCore::keyboard_platform`):
+  role items get that platform's standard shortcut
+  (`MenuRole::shortcut_for`), and an app's shortcut written with `PRIMARY`
+  has Command and Control traded where that platform's primary modifier
+  differs from the host's (`Modifiers::for_platform`), resolved when the
+  menu is sent or the button mounts. The keyboard is not the metrics'
+  platform: a native backend's keyboard is the host's (the default), even
+  when a test driver lays out with another platform's metrics. Only the
+  headless reference backends differ: they set macOS'
+  (`UiCore::set_keyboard_platform`), so their goldens are the same on every
+  host and their test input (`press_key`, `pointer_down_with`) reads
+  `PRIMARY` as macOS'. A backend's dispatch comparison against headless
+  sets its own platform there. Backends draw the default button
   with the platform's emphasis (AppKit key equivalent `\r`, Win32
   `BS_DEFPUSHBUTTON`, GTK `suggested-action` plus `set_default_widget`).
   `Destructive` uses the platform's destructive style where one exists
@@ -546,7 +563,11 @@ consumes it ends dispatch. "Plain" means no modifiers.
      Up/Down and Space for their own adjustment.
 3. **Key equivalents.** The first visible, enabled button in document order
    whose `KeyEquivalent` matches the key and modifiers exactly emits
-   `Clicked`.
+   `Clicked`. With `surface_key_equivalents`, a visible, enabled, clickable
+   Surface may carry a `KeyEquivalent` too, and counts in the same document
+   order (themed buttons carry their shortcut so). Without the capability
+   the core sends none on a surface, and under `ControlStyle::Auto` keeps a
+   button with a shortcut native.
    Then **menu shortcuts**: the first enabled menu bar item whose shortcut
    matches is chosen (see
    [Menu shortcuts in keyboard dispatch](#menu-shortcuts-in-keyboard-dispatch)).
@@ -1010,7 +1031,7 @@ are `NativeMenuEntry::Item(NativeMenuItem)`, `Submenu(NativeMenu)` or
 |------------|---------|
 | `id`       | Core-allocated `MenuItemId`, unique across every menu ever sent. |
 | `title`    | The visible title. For a role item the core fills in the role's standard English title (`MenuRole::title`); a backend may substitute the platform's localized title. |
-| `shortcut` | `Option<Shortcut>`, shown in the menu and matched by [keyboard dispatch](#menu-shortcuts-in-keyboard-dispatch). `Modifiers::PRIMARY` is Command on Apple platforms and Control elsewhere. For a role item the core fills in the role's standard shortcut. |
+| `shortcut` | `Option<Shortcut>`, shown in the menu and matched by [keyboard dispatch](#menu-shortcuts-in-keyboard-dispatch). `Modifiers::PRIMARY` is Command on Apple platforms and Control elsewhere. For a role item the core fills in the role's standard shortcut on the backend's keyboard platform (`UiCore::keyboard_platform`). |
 | `enabled`  | Whether the item can be chosen. A disabled item is drawn disabled and reports nothing. |
 | `checked`  | `None`: not a checkable item. `Some(state)`: show a check mark when `true`. |
 | `role`     | `Option<MenuRole>`: a standard item. See below. |
@@ -1548,8 +1569,12 @@ place.
   * Win32: the edit control takes focus.
   * GTK: the entry grabs focus, opening its search bar.
 
-  Both ignore an id that is not a search item of the current toolbar. When a
-  widget takes focus afterwards, the field loses it as usual. The core
+  Both ignore an id that is not a search item of the current toolbar. A
+  window has one focus owner: the field takes focus from the window's
+  focused widget, which reports `FocusChanged { focused: false }`, and keys
+  (Return included) go to the field until a widget takes focus again, when
+  the field loses it as usual. The core sends `FocusToolbarItem` only after
+  the `SetToolbar` that shows the field: a request made earlier waits. The core
   sends neither without the capability: the field's text is then only
   reported, and the app's attempt to write or focus it warns once.
 * Placements map to the platform's regions: AppKit's navigation, principal
@@ -1627,6 +1652,37 @@ bottom of its siblings' z-order and never places another sibling below
 one, because there the first sibling is topmost (for Tab and UI Automation
 order); as backdrops are neither tab stops nor in the UIA tree, neither
 order changes.
+
+**Field chrome.** `Prop::FieldChrome(true)` marks a `Surface` that is a
+themed text field's chrome: the box the core draws around a native editor
+(its child, under `NativeParent::SurfaceContent`) for a themed
+`TextInput`, `SecureInput`, `NumberInput` or search field. The chrome is
+the field's frame, so the editor inside it draws no bezel, border or
+background of its own (Win32: no `WS_BORDER` or client edge; AppKit: not
+bezelled, no background; GTK: no frame, as `.flat`). Go by the marker,
+never by the chrome's paint: a theme may leave the chrome transparent at
+rest and paint only a focus border. The core sets it once, when the
+chrome is built, and before the editor is created, so a backend that
+decides the frame at creation (Win32) can read it from its own record
+of the parent. The chrome is presentational (an unnamed group with no
+behaviour). A native editor in any other surface (a dialog panel, a
+card, a group) keeps its frame.
+
+**Borderless text.** `Prop::Borderless(true)` on a `TextInput`,
+`SecureInput` or `TextArea` asks for a plain editor: no field box, with
+the text on the content behind it (a note's title or body). AppKit
+clears `bordered` and `bezeled` (in that order: clearing `bordered`
+clears `bezeled`), draws no background and sets no focus ring, so the
+caret alone shows focus; a text area's scroll view has no border and
+neither it nor the text view draws a background. GTK gives an entry the
+theme's `.flat` class (which keeps the focus outline) and a text area's
+scrolled window no frame, its view no background. Win32 creates the
+`EDIT` without `WS_BORDER`; it reads the prop from `Create`, since an
+`EDIT` cannot change its border later (the core sets the prop once,
+when the editor is built). Needs `borderless_text`; a backend without it
+ignores the prop and the editor keeps its frame. In the themed tier the
+editor carries the prop too, inside plain chrome
+(`components.plain_text_field`).
 
 A popover is a full-window overlay holding two widgets. The first is a
 transparent, clickable scrim, hidden from accessibility, which dismisses
@@ -1824,15 +1880,60 @@ nothing; the headless reference records each message in
 | `reopen` | `Event::Reopen`. |
 | `quit_requests` | `Event::QuitRequested`. |
 | `clipboard_write`, `open_url` | `SetClipboardText`, `OpenUrl`. |
-| `surface_button_roles` | `ButtonRole` on a clickable Surface (keyboard dispatch step 4). |
+| `surface_button_roles` | `ButtonRole` on a clickable Surface (keyboard dispatch step 4). Without it, a default or cancel button stays native, even under an explicit `Themed`. |
+| `surface_key_equivalents` | `KeyEquivalent` on a clickable Surface (keyboard dispatch step 3). Without it, a button with a shortcut stays native. |
+| `surface_accessibility_state` | A Surface with a control's role reports that control's state from `Checked`/`Indeterminate`, `Value`/`Range`, `Items`/`Selected` and `Enabled`, as its native twin. Without it, `Auto` keeps the checkbox, switch, radio group, slider, progress bar and select native. |
 | `announcements` | Reads `Mutation::Announce` out ([Announcements](#announcements)). |
 | `modal_surfaces` | `Prop::Modal`: key equivalents and button roles stay inside the topmost modal surface (keyboard dispatch). |
+| `borderless_text` | `Prop::Borderless` on `TextInput`, `SecureInput` and `TextArea` (see **Borderless text** above). Without it the editor keeps its frame. |
 
 The headless reference claims all of these except `surface_roles` and
 `icons`. It validates both, but does not claim them, because it draws
-nothing. The wire format is `PROTOCOL_VERSION` 3: version 2 added
-`style` and `subtitle` to `CreateWindow` and `WindowOptions`, and
+nothing. The wire format is `PROTOCOL_VERSION` 9: version 2 added
+`style` and `subtitle` to `CreateWindow` and `WindowOptions`,
 version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
 colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
-`Mutation::Announce`. A message with any other version is refused with
+`Mutation::Announce`, version 4 (WS-3 Phase B) added composites below
+the tree-ops seam, version 5 (WS-2 Phase C) added the
+`surface_key_equivalents` and `surface_accessibility_state`
+capabilities, version 6 (WS-4D2) added `SplitPane.role` and its
+`PaneRole` (content, sidebar or inspector), version 7 (WS-9 Phase D)
+added `Mutation::SetWindowBackground` (see [Window backgrounds](#window-backgrounds)),
+the grid's collapse and behind cells, and `MetricToken::RadiusGroup`,
+version 8 (WS-2 Phase C2) added `Prop::FieldChrome`,
+`Prop::Borderless` and the `borderless_text` capability, and version 9
+(WS-10B2) added `Mutation::SetToolbarSearchText`,
+`Mutation::FocusToolbarItem`, the `toolbar_search_control` capability
+and a style's grid floor (`GridFloor`, a form's control column as a
+share of its grid's width). A message with
+any other version is refused with
 a version error.
+
+## Window backgrounds
+
+A theme can paint its own windows (WS-9 Phase D): built-in kits set
+`Theme::window_background` to their `WindowBackground` token, platform
+presets leave it `None`. When a window was created with
+`WindowBackground::Default`, the core follows the theme with
+`SetWindowBackground`: `Solid(colour)` resolved in the window's effective
+appearance, sent again when the theme or the window's appearance changes the
+colour, and `Default` when the theme goes back to one that leaves the window
+to the platform. It is ordered after the window's `CreateWindow` in the same
+batch. A window the app gave an explicit background keeps it; nothing is
+sent for it.
+
+The backend applies the background as it would `CreateWindow`'s:
+`Default` restores the platform's own window background, `Solid` fills the
+content area behind every widget, `Glass` uses the platform material. The
+change must not resize the window, move its content or change its
+appearance.
+
+| Capability | Covers |
+|------------|--------|
+| `window_background_updates` | `Mutation::SetWindowBackground`. |
+
+The headless reference claims it and records the result in
+`FakeWindow::background` (counted in `FakeWindow::background_updates`).
+Native backends leave it off until they implement it (WS-4D, WS-5D, WS-6D);
+without it, a kit's window keeps the platform background and only the
+widgets take the theme's colours. Wire: `PROTOCOL_VERSION` 7.

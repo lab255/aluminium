@@ -407,8 +407,9 @@ impl ListRowProps {
     }
 }
 
-/// A list row's icon. Every kind is drawn at the row icon size (the body
-/// text size scaled by [`ROW_ICON_SCALE`]), whatever the image's own size.
+/// A list row's icon. Every kind is drawn at the row icon size
+/// ([`LayoutMetrics::row_icon_size`](crate::theme::LayoutMetrics)),
+/// whatever the image's own size.
 #[derive(Clone, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum RowIcon {
@@ -457,16 +458,11 @@ impl From<String> for RowIcon {
 /// The icon a row draws for a name it cannot show.
 pub const FALLBACK_ICON: Icon = Icon::File;
 
-/// A row icon's side as a multiple of the body text size: 16 points at
-/// AppKit's 13-point body, the size of a list or sidebar row's SF Symbol.
-/// No layout metric names a row icon yet (requested from WS-9).
-// TODO(WS-9D): the row-icon layout metric.
-pub const ROW_ICON_SCALE: f32 = 16.0 / 13.0;
-
-/// The row icon size for a body text of `body` points, on the pixel grid.
-fn row_icon_size(body: f32) -> f32 {
-    (body * ROW_ICON_SCALE).round()
-}
+/// A row icon's side as a multiple of the body text size, which rows used
+/// before [`LayoutMetrics::row_icon_size`](crate::theme::LayoutMetrics)
+/// named it.
+#[deprecated(note = "rows draw icons at `LayoutMetrics::row_icon_size`")]
+pub const ROW_ICON_SCALE: f32 = 16.0 / 13.0; // kept for compatibility: no token, deprecated
 
 /// A row's icon at `size`, tinted with the row's title colour.
 fn row_icon(
@@ -609,6 +605,9 @@ struct State<K: 'static> {
     /// sidebar, whose selection is the window's destination (a source
     /// list's context click outlines the row and leaves the selection).
     context_selects: bool,
+    /// The primary modifier of the backend's platform, which the events
+    /// carry (Command on macOS, Control elsewhere).
+    primary: Modifiers,
 }
 
 /// How long a pause in typing ends a type-to-select search, in
@@ -738,7 +737,7 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
         // On macOS a Control-click is the context-menu click, which the
         // platform reports separately; elsewhere Control is the primary
         // modifier and toggles.
-        if Modifiers::PRIMARY != Modifiers::CONTROL && modifiers.contains(Modifiers::CONTROL) {
+        if self.primary != Modifiers::CONTROL && modifiers.contains(Modifiers::CONTROL) {
             return;
         }
         // A disabled row takes no click.
@@ -747,7 +746,7 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
         }
         self.focus.focus();
         match self.mode() {
-            SelectionMode::Multiple if modifiers.contains(Modifiers::PRIMARY) => {
+            SelectionMode::Multiple if modifiers.contains(self.primary) => {
                 let mut keys = self.selected_keys();
                 if let Some(at) = keys.iter().position(|k| k == key) {
                     keys.remove(at);
@@ -775,8 +774,7 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
             _ => self.select_only(key),
         }
         // A modified click edits the selection only.
-        let modified =
-            modifiers.contains(Modifiers::SHIFT) || modifiers.contains(Modifiers::PRIMARY);
+        let modified = modifiers.contains(Modifiers::SHIFT) || modifiers.contains(self.primary);
         // The second press of a double click (or a later one).
         if clicks >= 2 && !modified {
             let targets = match self.mode() {
@@ -827,7 +825,7 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
                 };
                 self.activate(targets)
             }
-            Key::Character('a') if modifiers == Modifiers::PRIMARY => {
+            Key::Character('a') if modifiers == self.primary => {
                 let multiple = mode == SelectionMode::Multiple;
                 if multiple {
                     self.select(untrack(|| self.keys.get()));
@@ -1225,6 +1223,7 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
         typeahead_timer: RefCell::new(None),
         on_activate,
         context_selects: list_style != ListStyle::Sidebar,
+        primary: Modifiers::primary_for(crate::runtime::keyboard_platform()),
     });
 
     {
@@ -1401,13 +1400,11 @@ struct RowPaint {
     radius: f32,
 }
 
-// TODO(WS-9D): `LayoutMetrics::sidebar_row_height` (docs/design/WAVE4B.md
-// §4 item 2; macOS reports it from the sidebar icon size, item 9). Until
-// it lands, today's value: the regular row height.
-
-/// The height of a sidebar row.
+/// The height of a sidebar row
+/// ([`LayoutMetrics::sidebar_row_height`](crate::theme::LayoutMetrics);
+/// AppKit reports it from the sidebar icon size).
 pub(crate) fn sidebar_row_height(theme: &crate::theme::Theme) -> f32 {
-    theme.layout.row_height(ControlSize::Regular)
+    theme.layout.sidebar_row_height
 }
 
 impl RowLook {
@@ -1431,7 +1428,7 @@ impl RowLook {
                 spaces,
             )
         });
-        let icon = row_icon_size(theme.type_style(TextRole::Body).size);
+        let icon = theme.with(|t| t.layout.row_icon_size);
         let paint = |state: ControlState, subtitle: ColorToken| {
             let s = style.resolve(state);
             let (border_width, radius) = theme.with(|t| {
@@ -1647,7 +1644,15 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
     }
     if let Some(menu) = context_menu {
         let (state, key) = (state.clone(), key.clone());
-        surface = surface.context_menu(move || menu(state.targets_for(&key)));
+        surface = surface.context_menu(move || {
+            // A disabled row has no menu: the app's builder is not asked
+            // (an empty menu is not shown).
+            let targets = state.targets_for(&key);
+            if targets.is_empty() {
+                return Menu::new("");
+            }
+            menu(targets)
+        });
     }
     let mut surface = row_prop(
         surface,

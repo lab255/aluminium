@@ -27,6 +27,7 @@ windows = { workspace = true, features = [
     "Win32_Storage_Xps",
     "Win32_System_ApplicationInstallationAndServicing",
     "Win32_System_Com",
+    "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Ole",
@@ -49,3 +50,11 @@ windows = { workspace = true, features = [
 windows-core = "0.62"
 # Direct2D's point and matrix types (`draw.rs`); the version `windows` uses.
 windows-numerics = "0.3"
+# WebView2 (`web_view.rs`): the COM interfaces and handler helpers. Its
+# loader is Microsoft's static library, linked into the executable on
+# MSVC; the runtime is the system's Evergreen WebView2 (part of Windows
+# 11), never bundled. Without it the `web_view` capability stays off.
+webview2-com = "0.39"
+# The WHATWG URL standard, to recognise the app's own URL as WebView2
+# reports it (web_view.rs).
+url = "2"

@@ -13,7 +13,11 @@
 //! The action is posted, not run, because Invoke must return before the
 //! application handles it.
 
+use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
+
+use super::state::Shared;
+use super::util::key;
 
 use windows::core::{implement, Interface, BSTR, GUID, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -45,7 +49,12 @@ pub(super) fn invoke_message() -> u32 {
 /// Answer `WM_GETOBJECT` for a clickable surface: its client object, with
 /// a default action. `None` for other object ids (and on failure), which
 /// the window procedure passes on.
-pub(super) fn get_object(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+pub(super) fn get_object(
+    shared: &Rc<Shared>,
+    hwnd: HWND,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> Option<LRESULT> {
     if lparam.0 as i32 != OBJID_CLIENT.0 {
         return None;
     }
@@ -59,6 +68,7 @@ pub(super) fn get_object(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<L
     let outer: IAccessible = PressableSurface {
         hwnd: hwnd.0 as isize,
         inner,
+        shared: Rc::downgrade(shared),
     }
     .into();
     // SAFETY: the documented way to hand a server object to oleacc.
@@ -71,10 +81,31 @@ fn is_self(child: &VARIANT) -> bool {
     i32::try_from(child).is_ok_and(|c| c == CHILDID_SELF as i32)
 }
 
-#[implement(IAccessible)]
+#[implement(IAccessible, Agile = false)]
 struct PressableSurface {
     hwnd: isize,
     inner: IAccessible,
+    shared: Weak<Shared>,
+}
+
+impl PressableSurface {
+    /// The state the surface's own props give (a themed control's
+    /// disabled and checked state, `AccessibilitySelected`), read live, so
+    /// it does not depend on the window's annotations.
+    fn own_state(&self) -> u32 {
+        let Some(shared) = self.shared.upgrade() else {
+            return 0;
+        };
+        let Ok(st) = shared.state.try_borrow() else {
+            return 0;
+        };
+        st.widget_ids
+            .get(&key(HWND(self.hwnd as *mut _)))
+            .and_then(|id| st.widgets.get(&id.0))
+            .map_or(0, |w| {
+                super::a11y::annotated_state(w.kind, &w.a11y, w.a11y.role)
+            })
+    }
 }
 
 // Every method but the default action delegates to the standard object.
@@ -154,7 +185,20 @@ impl IAccessible_Impl for PressableSurface_Impl {
         unsafe { self.inner.get_accRole(varchild) }
     }
     fn get_accState(&self, varchild: &VARIANT) -> windows::core::Result<VARIANT> {
-        unsafe { self.inner.get_accState(varchild) }
+        let inner = unsafe { self.inner.get_accState(varchild) }?;
+        if !is_self(varchild) {
+            return Ok(inner);
+        }
+        // The standard object's bits (focused, focusable, invisible...)
+        // plus the surface's own state.
+        const UNAVAILABLE: i32 = 0x1;
+        const FOCUSABLE: i32 = 0x10_0000;
+        let own = self.own_state() as i32;
+        let mut state = i32::try_from(&inner).unwrap_or(0) | own;
+        if own & UNAVAILABLE != 0 {
+            state &= !FOCUSABLE;
+        }
+        Ok(VARIANT::from(state))
     }
     fn get_accHelp(&self, varchild: &VARIANT) -> windows::core::Result<BSTR> {
         unsafe { self.inner.get_accHelp(varchild) }

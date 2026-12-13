@@ -170,6 +170,33 @@ pub(crate) struct LayoutSemantics {
     pub grid: Option<GridTemplate>,
     /// Where this child sits in its parent grid.
     pub cell: Option<GridCell>,
+    /// At least what the nearest grid deciding its columns leaves (see
+    /// [`GridFloor`]).
+    pub grid_floor: Option<GridFloor>,
+}
+
+/// A minimum width relative to the grid a node is in: the grid's content
+/// width less a share of it (rounded down) and some points. A
+/// [`GridCollapse::Stack`](crate::components::layout::GridCollapse::Stack)
+/// grid counts it in its column's minimum, so a form's control column
+/// keeps what its label column at its widest share leaves, in the form's
+/// own width rather than its window's.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct GridFloor {
+    /// The share of the grid's width left to the other columns.
+    pub leave: f32,
+    /// Points left besides (the gap after the other columns).
+    pub less: f32,
+}
+
+impl GridFloor {
+    /// The floor in a grid whose content is `width` wide.
+    pub(crate) fn resolve(self, width: f32) -> f32 {
+        if !width.is_finite() {
+            return 0.0;
+        }
+        (width - (width * self.leave).floor() - self.less).max(0.0)
+    }
 }
 
 /// A grid container's columns and row gap.
@@ -178,6 +205,8 @@ pub(crate) struct GridTemplate {
     pub columns: Vec<crate::components::layout::GridColumn>,
     /// The gap between rows, in points (the column gap is `Style::gap`).
     pub row_gap: f32,
+    /// Whether the grid stacks its cells when it is too narrow.
+    pub collapse: crate::components::layout::GridCollapse,
 }
 
 /// A grid child's cell: zero-based row and column, the columns and rows it
@@ -191,6 +220,10 @@ pub(crate) struct GridCell {
     pub row_span: u16,
     /// Horizontal alignment in the cell; `None` stretches across it.
     pub justify: Option<Align>,
+    /// The cell lies behind the cells after it (a section's background,
+    /// see `GridItem::behind`): a stacked grid keeps it behind them rather
+    /// than giving it a row.
+    pub behind: bool,
 }
 
 /// The spacing fields of a [`Style`] that were set with theme tokens.

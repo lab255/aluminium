@@ -46,6 +46,7 @@ pub(crate) fn gtk_role(role: AccessibilityRole) -> gtk4::AccessibleRole {
         AccessibilityRole::Separator => G::Separator,
         AccessibilityRole::List => G::List,
         AccessibilityRole::ListItem => G::ListItem,
+        AccessibilityRole::Status => G::Status,
         other => {
             aluminium_core::unhandled!("gtk", "AccessibilityRole", &other);
             G::Group
@@ -83,6 +84,7 @@ pub(crate) fn node(native: &Native) -> gtk4::Widget {
         Native::Switch { switch, .. } => switch.clone().upcast(),
         Native::Scale { scale, .. } => scale.clone().upcast(),
         Native::TextArea { view, .. } => view.clone().upcast(),
+        Native::Log(log) => log.view.clone().upcast(),
         other => other.root(),
     }
 }
@@ -95,6 +97,9 @@ pub(super) fn apply(entry: &mut WidgetEntry, prop: &Prop) -> bool {
             if label.is_empty() {
                 node.reset_property(gtk4::AccessibleProperty::Label);
                 entry.state.a11y_label = None;
+                if entry.kind == WidgetKind::Surface && !entry.state.control.items.is_empty() {
+                    sync_selected(entry);
+                }
             } else {
                 node.update_property(&[gtk4::accessible::Property::Label(label)]);
                 if matches!(entry.native, Native::Select { .. }) {
@@ -135,9 +140,99 @@ pub(super) fn apply(entry: &mut WidgetEntry, prop: &Prop) -> bool {
                 entry.state.a11y_role = Some(*role);
             }
         }
+        Prop::AccessibilitySelected(selected) => {
+            node.update_state(&[gtk4::accessible::State::Selected(Some(*selected))]);
+        }
+        Prop::AccessibilityRequired(required) => {
+            node.update_property(&[gtk4::accessible::Property::Required(*required)]);
+        }
+        prop if entry.kind == WidgetKind::Surface => return apply_control_state(entry, prop),
         _ => return false,
     }
     true
+}
+
+/// A themed control's state on its surface (`Enabled`, `Checked`,
+/// `Indeterminate`, `Value` with `Range`, `Items` with `Selected`), which
+/// the core sends so assistive technology sees the control the surface
+/// draws: GTK's accessible `disabled`, `checked` and `busy` states and its
+/// `value-*` properties, which AT-SPI exports as the states and the Value
+/// interface. `Enabled` also goes on to `props` (returns `false`), which
+/// makes the surface insensitive: a disabled themed control takes no input
+/// natively, as the reference reports it. Returns `false` for any other
+/// prop.
+fn apply_control_state(entry: &mut WidgetEntry, prop: &Prop) -> bool {
+    let node = node(&entry.native);
+    let control = &mut entry.state.control;
+    match prop {
+        Prop::Enabled(enabled) => {
+            node.update_state(&[gtk4::accessible::State::Disabled(!*enabled)]);
+            // Keyboard dispatch reads it too: a disabled role surface takes
+            // no Return or Escape.
+            entry.state.disabled = !*enabled;
+            return false;
+        }
+        Prop::Checked(checked) => {
+            control.checked = *checked;
+            sync_checked(&node, control);
+        }
+        Prop::Indeterminate(on) => {
+            control.indeterminate = *on;
+            node.update_state(&[gtk4::accessible::State::Busy(*on)]);
+            sync_checked(&node, control);
+        }
+        Prop::Value(value) => {
+            node.update_property(&[gtk4::accessible::Property::ValueNow(*value)]);
+        }
+        Prop::Range { min, max } => {
+            node.update_property(&[
+                gtk4::accessible::Property::ValueMin(*min),
+                gtk4::accessible::Property::ValueMax(*max),
+            ]);
+        }
+        Prop::Items(items) => {
+            control.items = items.clone();
+            sync_selected(entry);
+        }
+        Prop::Selected(selected) => {
+            control.selected = *selected;
+            sync_selected(entry);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// The checked state, mixed while indeterminate.
+fn sync_checked(node: &gtk4::Widget, control: &super::ControlState) {
+    use gtk4::AccessibleTristate as T;
+    let state = match (control.indeterminate, control.checked) {
+        (true, _) => T::Mixed,
+        (false, true) => T::True,
+        (false, false) => T::False,
+    };
+    node.update_state(&[gtk4::accessible::State::Checked(state)]);
+}
+
+/// The selected item's title as the value text (a themed select or radio
+/// group is one element whose value is its choice).
+///
+/// GTK 4.14's AT-SPI Value interface has no text, so while the app gives
+/// the control no label the selected item is also its accessible name, as
+/// GTK names its own drop-down after the displayed item.
+fn sync_selected(entry: &mut WidgetEntry) {
+    let node = node(&entry.native);
+    let item = entry.state.control.items.get(entry.state.control.selected);
+    match item {
+        Some(item) => node.update_property(&[gtk4::accessible::Property::ValueText(item)]),
+        None => node.reset_property(gtk4::AccessibleProperty::ValueText),
+    }
+    if entry.state.a11y_label.is_none() {
+        match item {
+            Some(item) => node.update_property(&[gtk4::accessible::Property::Label(item)]),
+            None => node.reset_property(gtk4::AccessibleProperty::Label),
+        }
+    }
 }
 
 /// Whether assistive technology must not see the widget: the app hid it,
@@ -186,7 +281,7 @@ pub(crate) mod atspi {
     use super::super::canvas::Canvas;
     use super::super::native::Native;
     use super::super::{Shared, State};
-    use aluminium_core::protocol::{WidgetId, WidgetKind, WindowId};
+    use aluminium_core::protocol::{AccessibilityRole, WidgetId, WidgetKind, WindowId};
     use gtk4::gio;
     use gtk4::glib;
     use gtk4::prelude::*;
@@ -200,6 +295,8 @@ pub(crate) mod atspi {
     const FOCUSED: u32 = 12;
     const MULTI_LINE: u32 = 17;
     const SENSITIVE: u32 = 24;
+    const SELECTED: u32 = 23;
+    const REQUIRED: u32 = 33;
     /// `ATSPI_ROLE_PASSWORD_TEXT`.
     const ROLE_PASSWORD_TEXT: u32 = 40;
     const TIMEOUT_MS: i32 = 5000;
@@ -347,6 +444,11 @@ pub(crate) mod atspi {
             .get()
         }
 
+        /// The Value interface's text (GTK's `value-text`), when set.
+        fn value_text(&self, node: &Node) -> Option<String> {
+            self.property(node, "org.a11y.atspi.Value", "Text")?.get()
+        }
+
         fn value(&self, node: &Node) -> Option<f64> {
             self.property(node, "org.a11y.atspi.Value", "CurrentValue")?
                 .get()
@@ -420,6 +522,8 @@ pub(crate) mod atspi {
         FirstChild,
         /// The text box inside (a text view in its scrolled window).
         TextBox,
+        /// The log inside (a log view's text view in its scrolled window).
+        Log,
     }
 
     /// One presented widget, copied out of the backend's state.
@@ -433,6 +537,10 @@ pub(crate) mod atspi {
         /// themed control): it is focusable as that control is, so the
         /// dump does not say `focusable`.
         control_role: bool,
+        /// The kind whose value the widget reports: its own, or for a
+        /// surface with a control's role (a themed control) that
+        /// control's, as the headless reference reads it.
+        value_kind: WidgetKind,
         /// The test identifier, when the native widget carries it.
         identifier: Option<String>,
         /// A scroll's or surface's content.
@@ -459,6 +567,7 @@ pub(crate) mod atspi {
                 let control = match &entry.native {
                     Native::Switch { .. } | Native::Scale { .. } => Control::FirstChild,
                     Native::TextArea { .. } => Control::TextBox,
+                    Native::Log(_) => Control::Log,
                     _ => Control::Own,
                 };
                 let widget_name = super::node(&entry.native).widget_name().to_string();
@@ -477,11 +586,30 @@ pub(crate) mod atspi {
                     has_label: entry.state.a11y_label.is_some(),
                     has_help: entry.state.a11y_help.is_some(),
                     control_role: entry.state.a11y_role.is_some_and(|r| r.is_interactive()),
+                    value_kind: value_kind(entry.kind, entry.state.a11y_role),
                     identifier,
                     content,
                 })
             })
             .collect()
+    }
+
+    /// The headless reference's `value_kind`: a surface with a control's
+    /// role reports that control's value.
+    fn value_kind(kind: WidgetKind, role: Option<AccessibilityRole>) -> WidgetKind {
+        if kind != WidgetKind::Surface {
+            return kind;
+        }
+        match role {
+            Some(AccessibilityRole::Checkbox) => WidgetKind::Checkbox,
+            Some(AccessibilityRole::Switch) => WidgetKind::Switch,
+            Some(AccessibilityRole::Slider) => WidgetKind::Slider,
+            Some(AccessibilityRole::SpinButton) => WidgetKind::NumberInput,
+            Some(AccessibilityRole::ProgressIndicator) => WidgetKind::ProgressBar,
+            Some(AccessibilityRole::PopUpButton) => WidgetKind::Select,
+            Some(AccessibilityRole::RadioGroup) => WidgetKind::RadioGroup,
+            _ => WidgetKind::Surface,
+        }
     }
 
     /// This process's application object on the accessibility bus.
@@ -517,6 +645,10 @@ pub(crate) mod atspi {
     /// Windows are matched by identity, not by title (two windows may share
     /// one): each root canvas carries a unique accessible description while
     /// the top levels are read, removed again afterwards.
+    /// How deep below its window a root canvas may be (libadwaita: dialog
+    /// host, bin, breakpoint bin, toolbar view, layout box, canvas).
+    const MAX_CHROME_DEPTH: usize = 8;
+
     fn window_nodes(
         bus: &Bus,
         top_levels: &[Node],
@@ -530,20 +662,25 @@ pub(crate) mod atspi {
         let found = (|| {
             let mut found: Vec<Option<(Node, Node)>> = vec![None; canvases.len()];
             for top in top_levels {
-                // The root canvas is the window's content: its first child,
-                // or one level further down, below the window's layout box
-                // (which also holds the menu bar).
-                let mut candidates = Vec::new();
-                for child in bus.children(top)? {
-                    candidates.extend(bus.children(&child)?);
-                    candidates.insert(0, child);
-                }
-                for content in candidates {
-                    let description = bus.string_property(&content, "Description");
-                    if let Some(i) = (0..canvases.len()).find(|&i| description == marker(i)) {
-                        found[i] = Some((top.clone(), content));
-                        break;
+                // The root canvas is within the window's chrome: below the
+                // layout box (which also holds the menu bar), the header
+                // bar's toolbar view or overlay. Breadth first, a few
+                // levels deep.
+                let mut level = vec![top.clone()];
+                'search: for _ in 0..MAX_CHROME_DEPTH {
+                    let mut next = Vec::new();
+                    for node in &level {
+                        for child in bus.children(node)? {
+                            let description = bus.string_property(&child, "Description");
+                            if let Some(i) = (0..canvases.len()).find(|&i| description == marker(i))
+                            {
+                                found[i] = Some((top.clone(), child));
+                                break 'search;
+                            }
+                            next.push(child);
+                        }
                     }
+                    level = next;
                 }
             }
             Ok(found)
@@ -582,6 +719,7 @@ pub(crate) mod atspi {
                         match item.control {
                             Control::FirstChild => bus.children(&node)?.into_iter().next(),
                             Control::TextBox => bus.find(&node, "text box")?,
+                            Control::Log => bus.find(&node, "log")?,
                             Control::Own => Some(node),
                         }
                         .ok_or_else(|| format!("{id}: control not in AT-SPI"))?,
@@ -638,22 +776,23 @@ pub(crate) mod atspi {
                 path: "/org/a11y/atspi/registry".into(),
             };
             const REGISTRY: &str = "org.a11y.atspi.Registry";
-            const EVENT: &str = "object:children-changed";
-            let empty: Vec<String> = Vec::new();
-            bus.call(
-                &registry,
-                REGISTRY,
-                "RegisterEvent",
-                Some(&(EVENT, empty, "").to_variant()),
-            )
-            .or_else(|_| {
+            for event in ["object:children-changed", "object:announcement"] {
+                let empty: Vec<String> = Vec::new();
                 bus.call(
                     &registry,
                     REGISTRY,
                     "RegisterEvent",
-                    Some(&(EVENT,).to_variant()),
+                    Some(&(event, empty, "").to_variant()),
                 )
-            })?;
+                .or_else(|_| {
+                    bus.call(
+                        &registry,
+                        REGISTRY,
+                        "RegisterEvent",
+                        Some(&(event,).to_variant()),
+                    )
+                })?;
+            }
             let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
             let sink = events.clone();
             let subscription = bus.conn.subscribe_to_signal(
@@ -691,6 +830,17 @@ pub(crate) mod atspi {
                             let child = args.child_value(3);
                             let child = child.as_variant().unwrap_or(child);
                             path_of(&child).map(|path| (detail, path))
+                        }
+                        // `(detail, politeness, 0, <message>, properties)`:
+                        // recorded as `("announcement", message)`.
+                        ("org.a11y.atspi.Event.Object", "Announcement")
+                            if args.n_children() >= 4 =>
+                        {
+                            let message = args.child_value(3);
+                            let message = message.as_variant().unwrap_or(message);
+                            message
+                                .str()
+                                .map(|m| ("announcement".to_owned(), m.to_owned()))
                         }
                         _ => None,
                     };
@@ -779,6 +929,9 @@ pub(crate) mod atspi {
                 Control::TextBox => bus
                     .find(&node, "text box")?
                     .ok_or_else(|| format!("{id}: text area without a text box in AT-SPI"))?,
+                Control::Log => bus
+                    .find(&node, "log")?
+                    .ok_or_else(|| format!("{id}: log view without a log in AT-SPI"))?,
                 Control::Own => node.clone(),
             };
             let states = bus.states(&control);
@@ -793,7 +946,17 @@ pub(crate) mod atspi {
             // displayed item and a button-role surface after the text inside
             // it. The contract computes no such names (headless leaves them
             // unnamed), so they are not part of the comparison.
-            if !item.has_label && matches!(item.kind, WidgetKind::Select | WidgetKind::Surface) {
+            // WebKit names a page's document after its title, which the
+            // contract leaves to the page's own tree.
+            if !item.has_label
+                && matches!(
+                    item.kind,
+                    WidgetKind::Select
+                        | WidgetKind::Surface
+                        | WidgetKind::WebView
+                        | WidgetKind::LogView
+                )
+            {
                 name.clear();
             }
             if !name.is_empty() {
@@ -802,7 +965,20 @@ pub(crate) mod atspi {
             if let Some(identifier) = &item.identifier {
                 let _ = write!(out, " id={identifier:?}");
             }
-            match item.kind {
+            let themed = item.kind == WidgetKind::Surface;
+            match item.value_kind {
+                WidgetKind::Select | WidgetKind::RadioGroup if themed => {
+                    // The value text where GTK exports one, else the name
+                    // the backend gives an unlabelled control.
+                    let item = bus
+                        .value_text(&control)
+                        .filter(|t| !t.is_empty())
+                        .or_else(|| {
+                            (!item.has_label).then(|| bus.string_property(&control, "Name"))
+                        })
+                        .unwrap_or_default();
+                    let _ = write!(out, " selected={item:?}");
+                }
                 WidgetKind::TextInput | WidgetKind::TextArea => {
                     let _ = write!(out, " value={:?}", bus.text(&control).unwrap_or_default());
                 }
@@ -860,6 +1036,12 @@ pub(crate) mod atspi {
             if !has(states, SENSITIVE) {
                 let _ = write!(out, " disabled");
             }
+            if has(states, SELECTED) {
+                let _ = write!(out, " selected");
+            }
+            if has(states, REQUIRED) {
+                let _ = write!(out, " required");
+            }
             if item.kind == WidgetKind::Surface && !item.control_role && has(states, FOCUSABLE) {
                 let _ = write!(out, " focusable");
             }
@@ -908,6 +1090,9 @@ pub(crate) mod atspi {
             "generic" if kind == WidgetKind::Scroll => "scroll-area",
             "list" => "list",
             "list item" => "list-item",
+            // WS-6E: a web view is built with the document role.
+            "document frame" | "document web" if kind == WidgetKind::WebView => "web-area",
+            "log" => "log",
             _ => return None,
         })
     }

@@ -11,8 +11,13 @@
 //!
 //! # Which tier a control uses
 //!
-//! [`resolve_tier`] decides, in this order:
+//! [`resolve_tier_for`] decides, in this order (the dispatcher mounts what
+//! it says):
 //!
+//! 0. keyboard beats appearance: a button with a default or cancel role
+//!    or a shortcut stays native, whatever the app or theme asks, where
+//!    the backend's themed surfaces cannot take those keys
+//!    ([`ControlNeeds`]);
 //! 1. the control's own `.control_style(..)`;
 //! 2. the nearest [`ThemeScope`](crate::theme::ThemeScope)'s theme, else
 //!    the app's ([`Theme::control_style`](crate::theme::Theme));
@@ -22,11 +27,14 @@
 //!    theme's button styles and control sizes:
 //!    [`native_controls_meet_the_bar`]) **and** the backend implements the
 //!    primitive contract the themed tier is built on
-//!    ([`themed_tier_supported`]). Otherwise it is native. Until
-//!    [`AUTO_RESOLVES_THEMED`] is switched on (wave 4), `Auto` is native
-//!    everywhere; with it on, that is native on macOS and GTK, themed on
-//!    Win32, and native headless (which draws nothing, so claims no
-//!    shapes).
+//!    ([`themed_tier_supported`]), and, for a control whose state
+//!    assistive technology reads ([`ControlKind::reports_state`]), its
+//!    surfaces can report that state (`surface_accessibility_state`):
+//!    accessibility beats appearance. Otherwise it is native. With
+//!    [`AUTO_RESOLVES_THEMED`] on (since wave 4), that is native on macOS
+//!    and GTK, native headless (which draws nothing, so claims no shapes),
+//!    and on Win32 themed buttons and text fields, with the stateful
+//!    controls native until Win32 reports their state.
 //!
 //! Labels, images, scroll views, text areas, menus, dialogs and tooltips
 //! are always native. Text inputs keep their native editor (and so the
@@ -36,9 +44,13 @@
 //! The tier is resolved when the control is mounted, where the theme in
 //! scope and the backend are known, so a control inside
 //! `ThemeScope::control_style(..)` follows the scope even though it was
-//! built before the scope existed. Switching a theme's `control_style`
-//! later does not re-mount controls already on screen; rebuild them (a
-//! `Dyn`) to change tier.
+//! built before the scope existed. A control whose tier the theme decides
+//! (no `.control_style(..)` of its own) keeps following it: when a theme
+//! change changes how it resolves, the control is remounted at the new
+//! tier inside a layout-transparent rebuild boundary, keeping the value
+//! the user gave it and keyboard focus. A theme change that leaves the
+//! tier alone rebuilds nothing. Dividers, and controls that pin their
+//! tier, never swap.
 //!
 //! # Accessibility
 //!
@@ -80,6 +92,10 @@ mod state;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_c;
+#[cfg(test)]
+mod tests_text;
 
 pub use button::ButtonProps;
 pub(crate) use dispatch::dispatch;
@@ -131,6 +147,41 @@ impl ControlKind {
     pub const fn themed_by_auto(self) -> bool {
         !matches!(self, ControlKind::Divider)
     }
+
+    /// Whether a control of this kind whose tier the theme decides is
+    /// remounted when a theme change changes that tier. A divider is not:
+    /// it looks the same in both tiers, and its layout depends on its
+    /// parent's axis.
+    pub const fn swaps_tier(self) -> bool {
+        self.has_native() && !matches!(self, ControlKind::Divider)
+    }
+
+    /// Whether a control of this kind has state that assistive technology
+    /// reads (checked, a value, a selection), which a themed surface
+    /// reports only with `Capabilities::surface_accessibility_state`.
+    pub const fn reports_state(self) -> bool {
+        matches!(
+            self,
+            ControlKind::Checkbox
+                | ControlKind::Switch
+                | ControlKind::RadioGroup
+                | ControlKind::Slider
+                | ControlKind::ProgressBar
+                | ControlKind::Select
+        )
+    }
+
+    /// Whether a control of this kind is a text editor (it has a
+    /// selection and takes input-method composition).
+    pub const fn edits_text(self) -> bool {
+        matches!(
+            self,
+            ControlKind::TextInput
+                | ControlKind::SecureInput
+                | ControlKind::NumberInput
+                | ControlKind::SearchField
+        )
+    }
 }
 
 /// A control's resolved rendering.
@@ -161,30 +212,68 @@ pub const fn themed_tier_supported(caps: &Capabilities) -> bool {
 
 /// Whether `Auto` may resolve to the themed tier at all.
 ///
-/// Off for now: `Auto` is native on every backend, so a backend that
-/// claims the themed tier's primitives (Win32 does) still shows native
-/// controls unless the app asks for `Themed`. Section 3.1 of
-/// `docs/design/DESIGN_REVIEW.md` makes Windows themed by default; that
-/// switch-on lands in wave 4 (WS-5D), together with the Win32 test harness
-/// pinning `Native` where it tests native widgets and the conformance
-/// reference resolving tiers with the backend's capabilities. Whether
-/// themed-on-Windows should be the default at all is still an open
-/// question in the design review.
-pub const AUTO_RESOLVES_THEMED: bool = false;
+/// On since wave 4 (WS-2C, after WS-5D pinned `ControlStyle::Native` in
+/// the Win32 tests that test native widgets): `Auto` is themed where the
+/// native controls fall short and the backend implements the themed
+/// primitives, which is Win32 (review §3.1, decision D2), and native on
+/// AppKit, GTK and headless. Windows conformance scenarios, which compare
+/// against the headless reference, pin `Native` too; the Windows visual
+/// captures show the themed default.
+pub const AUTO_RESOLVES_THEMED: bool = true;
 
-/// The tier a control of `kind` uses: its own choice (`explicit`), else
-/// the theme's (`theme`), with `Auto` decided by `caps` as the module
-/// docs describe. A kind with no native widget is always themed. An
-/// explicit or theme-wide `Themed` is honoured even on a backend that
-/// lacks part of the primitive contract: the app asked for it.
+/// What a control takes part in, beyond its kind, that its themed tier
+/// needs a backend capability for: a button's default or cancel role
+/// (`surface_button_roles`) and its shortcut (`surface_key_equivalents`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct ControlNeeds {
+    /// A `ButtonRole::Default` or `ButtonRole::Cancel` button: Return or
+    /// Escape clicks it.
+    pub default_or_cancel_role: bool,
+    /// A button with a keyboard shortcut (`KeyEquivalent`).
+    pub shortcut: bool,
+}
+
+impl ControlNeeds {
+    /// Whether a backend with `caps` gives a themed surface all of it.
+    pub const fn supported(self, caps: &Capabilities) -> bool {
+        (!self.default_or_cancel_role || caps.surface_button_roles)
+            && (!self.shortcut || caps.surface_key_equivalents)
+    }
+}
+
+/// The tier a control of `kind` with no default or cancel role and no
+/// shortcut uses: [`resolve_tier_for`] with no [`ControlNeeds`].
 pub fn resolve_tier(
     kind: ControlKind,
     explicit: Option<ControlStyle>,
     theme: ControlStyle,
     caps: &Capabilities,
 ) -> Tier {
+    resolve_tier_for(kind, ControlNeeds::default(), explicit, theme, caps)
+}
+
+/// The tier a control of `kind` uses, as the control dispatcher mounts it:
+/// its own choice (`explicit`), else the theme's (`theme`), with `Auto`
+/// decided by `caps` as the module docs describe ([`resolve_auto`]). A
+/// kind with no native widget is always themed.
+///
+/// Keyboard beats appearance: a control whose `needs` the backend's themed
+/// surfaces cannot meet stays native even under an explicit or theme-wide
+/// `Themed`, so Return, Escape and its shortcut keep working. Otherwise an
+/// explicit or theme-wide `Themed` is honoured even on a backend that lacks
+/// part of the primitive contract: the app asked for it.
+pub fn resolve_tier_for(
+    kind: ControlKind,
+    needs: ControlNeeds,
+    explicit: Option<ControlStyle>,
+    theme: ControlStyle,
+    caps: &Capabilities,
+) -> Tier {
     if !kind.has_native() {
         return Tier::Themed;
+    }
+    if !needs.supported(caps) {
+        return Tier::Native;
     }
     match explicit.unwrap_or(theme) {
         ControlStyle::Native => Tier::Native,
@@ -197,11 +286,16 @@ pub fn resolve_tier(
 /// themed tier allowed by `Auto` or not ([`AUTO_RESOLVES_THEMED`]):
 /// themed when allowed, the kind is themed by `Auto`, the native controls
 /// fall short of the bar and the backend implements the themed primitives.
+///
+/// Accessibility beats appearance: a kind with state assistive technology
+/// reads ([`ControlKind::reports_state`]) stays native where themed
+/// surfaces cannot report it (`surface_accessibility_state`).
 pub fn resolve_auto(kind: ControlKind, caps: &Capabilities, themed_allowed: bool) -> Tier {
     if themed_allowed
         && kind.themed_by_auto()
         && !native_controls_meet_the_bar(caps)
         && themed_tier_supported(caps)
+        && (!kind.reports_state() || caps.surface_accessibility_state)
     {
         Tier::Themed
     } else {

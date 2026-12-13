@@ -46,6 +46,11 @@ checkbutton.alu-size-large check, .alu-size-large checkbutton radio {
 .alu-size-small scale slider { min-width: 16px; min-height: 16px; }
 .alu-size-large scale slider { min-width: 24px; min-height: 24px; }
 
+/* A borderless text area (`Prop::Borderless`): its text sits on the
+   content behind it, so the view paints no background of its own. (A
+   borderless entry takes the theme's own `.flat` class.) */
+textview.alu-plain, textview.alu-plain > text { background: none; }
+
 /* A focusable surface draws the platform focus ring while it has keyboard
    focus. */
 alu-canvas.alu-focusable:focus-visible {
@@ -150,7 +155,7 @@ impl AppCss {
             // (a drop-down's popover list included).
             sheet.push_str(&format!(".{class}, .{class} * {{ {declarations} }}\n"));
         }
-        self.provider.load_from_data(&sheet);
+        self.provider.load_from_string(&sheet);
     }
 }
 

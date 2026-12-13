@@ -18,6 +18,11 @@ pub struct Image {
     pub scale: f32,
     /// `width * height * 4` bytes: R, G, B, A.
     pub pixels: Vec<u8>,
+    /// Which capture path produced the pixels (for example
+    /// [`super::capture::DRIVER`]), when known. Kept in the PNG as a
+    /// `tEXt` chunk, so a baseline records it too; `None` for an image
+    /// from elsewhere (or a baseline written before it was recorded).
+    pub source: Option<String>,
 }
 
 impl fmt::Debug for Image {
@@ -41,6 +46,7 @@ impl Image {
             height,
             scale: 1.0,
             pixels,
+            source: None,
         }
     }
 
@@ -99,6 +105,40 @@ impl Image {
     }
 
     /// Fill a rectangle of device pixels (clamped to the image).
+    /// Draw `top` over this image with its top-left corner at pixel
+    /// (`x`, `y`), alpha-blended; what falls outside is clipped.
+    pub fn draw_over(&mut self, top: &Image, x: i64, y: i64) {
+        for ty in 0..top.height {
+            let dy = y + i64::from(ty);
+            if dy < 0 || dy >= i64::from(self.height) {
+                continue;
+            }
+            for tx in 0..top.width {
+                let dx = x + i64::from(tx);
+                if dx < 0 || dx >= i64::from(self.width) {
+                    continue;
+                }
+                let [r, g, b, a] = top.pixel(tx, ty);
+                let under = self.pixel(dx as u32, dy as u32);
+                let blend = |t: u8, u: u8| {
+                    ((u32::from(t) * u32::from(a) + u32::from(u) * (255 - u32::from(a)) + 127)
+                        / 255) as u8
+                };
+                let alpha = (u32::from(a) + u32::from(under[3]) * (255 - u32::from(a)) / 255) as u8;
+                self.set_pixel(
+                    dx as u32,
+                    dy as u32,
+                    [
+                        blend(r, under[0]),
+                        blend(g, under[1]),
+                        blend(b, under[2]),
+                        alpha,
+                    ],
+                );
+            }
+        }
+    }
+
     pub fn fill_rect(&mut self, x: u32, y: u32, w: u32, h: u32, rgba: [u8; 4]) {
         for yy in y..(y + h).min(self.height) {
             for xx in x..(x + w).min(self.width) {
@@ -129,6 +169,16 @@ impl Image {
         phys.extend_from_slice(&ppm.to_be_bytes());
         phys.push(1); // metres
         chunk(&mut out, b"pHYs", &phys);
+        if let Some(source) = &self.source {
+            let mut text = SOURCE_KEYWORD.to_vec();
+            text.push(0);
+            text.extend(
+                source
+                    .chars()
+                    .map(|c| if c.is_ascii() { c as u8 } else { b'?' }),
+            );
+            chunk(&mut out, b"tEXt", &text);
+        }
         chunk(
             &mut out,
             b"IDAT",
@@ -146,6 +196,7 @@ impl Image {
         let mut pos = 8;
         let (mut width, mut height, mut channels) = (0u32, 0u32, 0usize);
         let mut scale = 1.0f32;
+        let mut source = None;
         let mut idat = Vec::new();
         while pos + 8 <= bytes.len() {
             let len = u32::from_be_bytes(bytes[pos..pos + 4].try_into().unwrap()) as usize;
@@ -173,6 +224,13 @@ impl Image {
                     if scale <= 0.0 {
                         scale = 1.0;
                     }
+                }
+                b"tEXt"
+                    if data.starts_with(SOURCE_KEYWORD)
+                        && data.get(SOURCE_KEYWORD.len()) == Some(&0) =>
+                {
+                    let text = &data[SOURCE_KEYWORD.len() + 1..];
+                    source = Some(text.iter().map(|&b| b as char).collect());
                 }
                 b"IDAT" => idat.extend_from_slice(data),
                 b"IEND" => break,
@@ -228,6 +286,7 @@ impl Image {
             height,
             scale,
             pixels,
+            source,
         })
     }
 
@@ -246,6 +305,9 @@ impl Image {
 
 /// 72 points per inch, in points per metre.
 const POINTS_PER_METRE: f32 = 72.0 / 0.0254;
+
+/// The `tEXt` keyword [`Image::source`] is stored under.
+const SOURCE_KEYWORD: &[u8] = b"aluminium-capture-source";
 
 const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 
@@ -304,6 +366,21 @@ impl Crc {
 mod tests {
     use super::*;
 
+    /// An opaque top replaces what it covers; a clear one leaves it; what
+    /// falls outside is clipped.
+    #[test]
+    fn draw_over_blends_and_clips() {
+        let mut base = Image::filled(4, 4, [255, 255, 255, 255]);
+        let mut top = Image::filled(2, 2, [0, 0, 0, 255]);
+        top.set_pixel(1, 1, [0, 0, 0, 0]);
+        base.draw_over(&top, 3, -1);
+        assert_eq!(base.pixel(3, 0), [0, 0, 0, 255]);
+        assert_eq!(base.pixel(2, 0), [255, 255, 255, 255]);
+        base.draw_over(&top, 0, 2);
+        assert_eq!(base.pixel(0, 2), [0, 0, 0, 255]);
+        assert_eq!(base.pixel(1, 3), [255, 255, 255, 255]);
+    }
+
     #[test]
     fn flattening_composites_over_the_background() {
         let mut image = Image::filled(3, 1, [0, 0, 0, 0]);
@@ -321,6 +398,16 @@ mod tests {
         image.set_pixel(3, 2, [255, 0, 0, 128]);
         image.scale = 2.0;
         let decoded = Image::from_png(&image.to_png()).unwrap();
+        assert_eq!(decoded, image);
+        assert_eq!(decoded.source, None);
+    }
+
+    #[test]
+    fn png_round_trips_the_capture_source() {
+        let mut image = Image::filled(3, 2, [1, 2, 3, 255]);
+        image.source = Some("test kit: PrintWindow".into());
+        let decoded = Image::from_png(&image.to_png()).unwrap();
+        assert_eq!(decoded.source.as_deref(), Some("test kit: PrintWindow"));
         assert_eq!(decoded, image);
     }
 
@@ -341,6 +428,7 @@ mod tests {
             height: h,
             scale: 1.0,
             pixels: (0..w * h * 4).map(|i| (i * 7 % 251) as u8).collect(),
+            source: None,
         };
         for filter in 0u8..=4 {
             let stride = (w * 4) as usize;

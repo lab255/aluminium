@@ -45,7 +45,7 @@ fn every_example_on_disk_is_compiled_in() {
         std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples"))
             .unwrap()
             .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .filter(|name| name.ends_with("-rs"))
+            .filter(|name| name.ends_with("-rs") || name.starts_with("showcase-"))
             .collect();
     on_disk.sort();
     let compiled: Vec<&str> = ALL.iter().map(|e| e.name).collect();
@@ -80,6 +80,66 @@ fn example_scenarios_pass_and_match_snapshots() {
     });
 }
 
+/// `log` spelt the same on every host. A role item's shortcut (Quit,
+/// Undo, …) is the platform's default and differs by design, so it is
+/// written `<role default>`; the app's own shortcuts are kept, with the
+/// primary modifier spelt as on macOS.
+fn host_independent(log: &str) -> String {
+    // Shortcuts need no rewriting: the recorder has macOS' keyboard on
+    // every host, so `Modifiers::PRIMARY` already arrives as Command.
+    role_shortcuts_elided(log)
+}
+
+/// `log` with the shortcut of every menu item that has a role replaced by
+/// `<role default>`.
+fn role_shortcuts_elided(log: &str) -> String {
+    const SHORTCUT: &str = "shortcut: ";
+    const ENABLED: &str = ", enabled: ";
+    let mut out = String::with_capacity(log.len());
+    let mut rest = log;
+    while let Some(at) = rest.find(SHORTCUT) {
+        let (head, tail) = rest.split_at(at + SHORTCUT.len());
+        out.push_str(head);
+        let value_end = tail.find(ENABLED).unwrap_or(tail.len());
+        let item_end = tail.find("action: ").unwrap_or(tail.len());
+        if tail[..item_end].contains("role: Some(") {
+            out.push_str("<role default>");
+        } else {
+            out.push_str(&tail[..value_end]);
+        }
+        rest = &tail[value_end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[test]
+fn role_shortcuts_are_elided() {
+    let log = "Item { title: \"Quit\", shortcut: Some(Shortcut { key: Character('q'), modifiers: Modifiers(8) }), enabled: true, role: Some(Quit), action: false }, \
+               Item { title: \"New\", shortcut: Some(Shortcut { key: Character('n'), modifiers: Modifiers(8) }), enabled: true, role: None, action: true }";
+    let expected = "Item { title: \"Quit\", shortcut: <role default>, enabled: true, role: Some(Quit), action: false }, \
+               Item { title: \"New\", shortcut: Some(Shortcut { key: Character('n'), modifiers: Modifiers(8) }), enabled: true, role: None, action: true }";
+    assert_eq!(role_shortcuts_elided(log), expected);
+}
+
+/// The goldens need no host rewriting of shortcuts: the recorder has
+/// macOS' keyboard on every host, so the app's `Shortcut::primary` arrives
+/// as Command (`Modifiers(8)`), never as the host's Control.
+#[test]
+fn the_recorder_sends_the_primary_as_on_macos() {
+    use aluminium_core::{App, Button, Shortcut, Window};
+    let app = App::new().window(Window::new("t", || {
+        Button::new("Save").shortcut(Shortcut::primary('s')).into()
+    }));
+    let recorder = RecordingTarget::new(app);
+    let log = host_independent(recorder.log());
+    assert!(
+        log.contains("KeyEquivalent(Shortcut { key: Character('s'), modifiers: Modifiers(8) })"),
+        "{log}"
+    );
+    assert_eq!(host_independent("a Modifiers(2)"), "a Modifiers(2)");
+}
+
 #[test]
 fn mutation_streams_match_goldens() {
     for_each_example(|example| {
@@ -89,7 +149,7 @@ fn mutation_streams_match_goldens() {
         let log = format!(
             "# Mutation stream of {}: init, then its scenario.\n{}",
             example.name,
-            recorder.log()
+            host_independent(recorder.log())
         );
         check_golden(&format!("{}.mutations.txt", example.short_name()), &log)
     });
@@ -204,27 +264,37 @@ fn driver_runner_matches_headless_runner() {
 }
 
 /// The examples' free-running clocks are frozen unless a test asks
-/// otherwise, so a replay cannot depend on when the gallery's one-second
-/// clock first ticks (a native replay runs wall-clock time, its shadow
-/// virtual time). The timer still starts; only its callback is inert.
+/// otherwise, so a replay cannot depend on when an example's clock first
+/// ticks (a native replay runs wall-clock time, its shadow virtual time).
+/// The timer still starts; only its callback is inert. No example has a
+/// clock since the gallery was rebuilt (WS-11 C1), so this drives the
+/// examples' `interval` (the shim's) from a window of its own.
 #[test]
 fn example_clocks_are_frozen_by_default() {
-    let gallery = ALL.iter().find(|e| e.name == "gallery-rs").unwrap();
-    let clock = |ui: &aluminium_core::headless::HeadlessUi| {
+    use aluminium_core::{signal, App, Text, Window};
+    use aluminium_testkit::examples::shim::interval;
+    let ticks = |ui: &aluminium_core::headless::HeadlessUi| {
         ui.widgets
             .values()
             .map(|w| w.text.clone())
-            .find(|t| t.starts_with("1-second clock: "))
-            .expect("the gallery shows its clock")
+            .find(|t| t.starts_with("ticks: "))
+            .expect("the clock is shown")
+    };
+    let app = || {
+        App::new().window(Window::new("Clock", || {
+            let count = signal(0u32);
+            interval(1_000, move || count.update(|c| *c += 1)).detach();
+            Text::dynamic(move || format!("ticks: {}", count.get())).into()
+        }))
     };
 
-    let mut frozen = aluminium_core::headless::HeadlessUi::new(gallery.app());
+    let mut frozen = aluminium_core::headless::HeadlessUi::new(app());
     frozen.advance_timers(2_500);
-    assert_eq!(clock(&frozen), "1-second clock: 0");
+    assert_eq!(ticks(&frozen), "ticks: 0");
 
     aluminium_testkit::examples::unfreeze_timers();
-    let mut running = aluminium_core::headless::HeadlessUi::new(gallery.app());
+    let mut running = aluminium_core::headless::HeadlessUi::new(app());
     aluminium_testkit::examples::freeze_timers();
     running.advance_timers(2_500);
-    assert_ne!(clock(&running), "1-second clock: 0");
+    assert_ne!(ticks(&running), "ticks: 0");
 }

@@ -3,7 +3,7 @@
 use super::{aligning_visible_edges, edit_style, ControlSizeScope};
 use crate::protocol::ControlSize;
 use crate::style::{Align, GridCell};
-use crate::theme::{Length, Space};
+use crate::theme::{Insets, Length, Space};
 use crate::view::{Column, View};
 
 /// How wide a [`GridColumn`] is.
@@ -61,7 +61,9 @@ impl GridColumn {
         self
     }
 
-    /// The column's taffy track.
+    /// The column's taffy track. (A [`GridCollapse::Stack`] grid's fill
+    /// columns get their cells' minimum as the track's minimum during
+    /// layout, while the grid keeps its columns.)
     pub(crate) fn track(&self) -> taffy::GridTemplateComponent<String> {
         use taffy::prelude::*;
         let track: TrackSizingFunction = match self.width {
@@ -71,6 +73,26 @@ impl GridColumn {
         };
         taffy::GridTemplateComponent::Single(track)
     }
+}
+
+/// What a [`Grid`] does when it is narrower than its columns need.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
+pub enum GridCollapse {
+    /// Keep the columns; cells shrink and may overflow.
+    #[default]
+    Never,
+    /// Lay the cells out as one column, in row-major order, while the
+    /// grid's own width is less than its columns' minimum widths plus the
+    /// gaps between them; back to columns when it is wide enough. While it
+    /// has columns, a [`ColumnWidth::Fill`] column is never narrower than
+    /// its cells' minimum width. The
+    /// decision uses the grid's width, not the window's, and no widget is
+    /// created or destroyed either way. A cell spanning rows takes a
+    /// stacked row of its own like any other; a [`GridItem::behind`] cell
+    /// (a section background) spans the stacked rows of the rows it
+    /// covers.
+    Stack,
 }
 
 /// The props of a [`Grid`].
@@ -83,6 +105,9 @@ pub struct GridProps {
     pub row_spacing: Length,
     /// The gap between columns.
     pub column_spacing: Length,
+    /// Padding inside the grid, around its cells; `None` for none. Tokens
+    /// resolve against the theme in scope.
+    pub padding: Option<Insets>,
     /// How cells sit in their row: [`Align::Baseline`] (the default) lines
     /// up their first baselines; a cell can override it
     /// ([`GridItem::align`]).
@@ -90,6 +115,8 @@ pub struct GridProps {
     /// The control size the grid's controls inherit (see
     /// [`ControlSizeScope`]); `None` leaves them as they are.
     pub control_size: Option<ControlSize>,
+    /// What the grid does when it is too narrow for its columns.
+    pub collapse: GridCollapse,
 }
 
 impl Default for GridProps {
@@ -98,8 +125,10 @@ impl Default for GridProps {
             columns: vec![GridColumn::fit(), GridColumn::fill()],
             row_spacing: Length::Space(Space::Control, 1.0),
             column_spacing: Length::Space(Space::Control, 1.0),
+            padding: None,
             align: Align::Baseline,
             control_size: None,
+            collapse: GridCollapse::Never,
         }
     }
 }
@@ -154,7 +183,11 @@ impl GridItem {
     /// [`GridItem::span`] and [`GridItem::row_span`], a background for a
     /// block of cells, such as a form section's group surface. A `Surface`
     /// cell becomes a backdrop (`Prop::Backdrop`, hidden from assistive
-    /// technology), so every backend draws it below the cells over it.
+    /// technology), so every backend draws it below the cells over it. It
+    /// fills its area (stretched both ways, out of the row's baseline
+    /// alignment) unless [`justify`](Self::justify) or
+    /// [`align`](Self::align) say otherwise, and a stacked grid keeps it
+    /// behind the same cells.
     pub fn behind(mut self) -> Self {
         self.behind = true;
         self.content = mark_backdrop(self.content);
@@ -269,9 +302,23 @@ impl Grid {
         self
     }
 
+    /// Padding around the cells: a [`Space`], an [`Insets`], points, or a
+    /// `(horizontal, vertical)` pair. Tokens follow the theme.
+    pub fn padding(mut self, padding: impl Into<Insets>) -> Self {
+        self.props.padding = Some(padding.into());
+        self
+    }
+
     /// The control size the grid's controls inherit.
     pub fn control_size(mut self, size: ControlSize) -> Self {
         self.props.control_size = Some(size);
+        self
+    }
+
+    /// What the grid does when it is too narrow for its columns: with
+    /// [`GridCollapse::Stack`] its cells become one column.
+    pub fn collapse(mut self, collapse: GridCollapse) -> Self {
+        self.props.collapse = collapse;
         self
     }
 
@@ -290,8 +337,13 @@ impl From<Grid> for View {
             let row = u16::try_from(row).unwrap_or(u16::MAX);
             let mut column = 0u16;
             for item in items {
+                // A cell behind others is a background: it fills its area
+                // unless told otherwise, rather than taking the column's
+                // alignment or the row's baseline.
+                let stretch = item.behind.then_some(Align::Stretch);
                 let justify = item
                     .justify
+                    .or(stretch)
                     .or_else(|| props.columns.get(usize::from(column)).and_then(|c| c.align));
                 let cell = GridCell {
                     row,
@@ -299,8 +351,9 @@ impl From<Grid> for View {
                     span: item.span,
                     row_span: item.row_span,
                     justify,
+                    behind: item.behind,
                 };
-                let align = item.align;
+                let align = item.align.or(stretch);
                 cells.push(edit_style(item.content, move |s| {
                     s.semantics_mut().cell = Some(cell);
                     if let Some(align) = align {
@@ -313,13 +366,18 @@ impl From<Grid> for View {
             }
         }
         let columns = props.columns;
+        let collapse = props.collapse;
         let row_spacing = props.row_spacing;
-        let container = Column::new()
+        let mut container = Column::new()
             .gap(props.column_spacing)
             .align(props.align)
             .children(cells);
+        if let Some(padding) = props.padding {
+            container = container.padding(padding);
+        }
         let view = edit_style(aligning_visible_edges(container.into()), move |s| {
-            s.grid_mut().columns = columns;
+            s.grid_mut().columns = columns.clone();
+            s.grid_mut().collapse = collapse;
             s.set_row_gap(row_spacing);
         });
         match props.control_size {

@@ -1,0 +1,30 @@
+window "Lists"
+  split-group
+    scroll-area
+      text "Lists" id="nav.lists"
+      text "Single selection"
+      list "Mailboxes" focusable
+        list-item "Inbox" selected
+          text "12"
+        list-item "Drafts"
+          text "3"
+        list-item "Sent"
+        list-item "Archive"
+      text "Multiple selection"
+      list "Files" focusable
+        list-item "Report.pdf" selected
+        list-item "Notes.txt" selected
+        list-item "Photo.png"
+        list-item "Budget.xlsx"
+      text "Rows with detail"
+      list "Events" focusable
+        list-item "Design review" help="Tomorrow, 10:00"
+        list-item "Release notes" help="Draft"
+        list-item "Weekly sync" help="Friday, 14:30"
+      text "Empty"
+      list "Items" focusable
+        image
+        text "No Items"
+        text "Items you add appear here."
+        button "Add Item"
+      text "A list shows its selection in the accent colours while it has focus and in the unfocused colours otherwise: click one list, and the others show the unfocused state."

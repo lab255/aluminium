@@ -26,18 +26,24 @@ mod macos {
     mod hooks;
     mod legacy;
     mod lifecycle;
+    mod log_view;
     mod measure;
     mod menu;
     mod metrics;
     mod order;
     mod pointer;
+    mod popover;
     mod primitives;
     mod props;
+    mod screenshots;
     mod sidebar;
+    mod status_item;
     mod surface;
     mod text;
+    mod themed;
     mod threading;
     mod timer;
+    mod web_view;
     mod window;
 
     use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -58,18 +64,23 @@ mod macos {
         tests.extend_from_slice(focus::TESTS);
         tests.extend_from_slice(hooks::TESTS);
         tests.extend_from_slice(legacy::TESTS);
+        tests.extend_from_slice(log_view::TESTS);
         tests.extend_from_slice(menu::TESTS);
         tests.extend_from_slice(measure::TESTS);
         tests.extend_from_slice(metrics::TESTS);
         tests.extend_from_slice(order::TESTS);
         tests.extend_from_slice(pointer::TESTS);
+        tests.extend_from_slice(popover::TESTS);
         tests.extend_from_slice(primitives::TESTS);
         tests.extend_from_slice(props::TESTS);
         tests.extend_from_slice(sidebar::TESTS);
+        tests.extend_from_slice(status_item::TESTS);
         tests.extend_from_slice(surface::TESTS);
         tests.extend_from_slice(text::TESTS);
+        tests.extend_from_slice(themed::TESTS);
         tests.extend_from_slice(threading::TESTS);
         tests.extend_from_slice(timer::TESTS);
+        tests.extend_from_slice(web_view::TESTS);
         tests.extend_from_slice(window::TESTS);
         // Last: it runs the real event loop to completion.
         tests.extend_from_slice(lifecycle::TESTS);

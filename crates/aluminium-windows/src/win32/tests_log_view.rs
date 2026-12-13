@@ -1,0 +1,312 @@
+//! Native tests for log views (`log_view.rs`): a read-only monospaced
+//! `EDIT` that takes `AppendText` as an insertion at its end, drops its
+//! oldest lines past the cap, and follows the tail until the user scrolls
+//! up.
+//!
+//! Text is appended from a button's click handler (`BM_CLICK` through the
+//! driver), so it travels as the core sends it in an event batch.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::{Event, WidgetId, WidgetKind};
+
+use super::driver::Win32TestDriver;
+use super::tests::{nth, serial, start};
+
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::Graphics::Gdi::{GetObjectW, HGDIOBJ, LOGFONTW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowLongW, SendMessageW, ES_MULTILINE, ES_READONLY, GWL_STYLE, WM_GETFONT,
+};
+
+type Action = Rc<RefCell<Option<Box<dyn FnMut()>>>>;
+
+/// A window with a "Run" button, which runs the action the test sets, and
+/// the log view `log` builds.
+fn log_app(action: &Action, log: impl Fn() -> LogView + 'static) -> App {
+    let action = action.clone();
+    App::new().window(
+        Window::new("Log", move || {
+            let action = action.clone();
+            Column::new()
+                .child(Button::new("Run").on_click(move || {
+                    if let Some(f) = action.borrow_mut().as_mut() {
+                        f();
+                    }
+                }))
+                .child(log())
+                .into()
+        })
+        .size(360.0, 220.0),
+    )
+}
+
+/// Run `f` from the button's click handler, in an event batch.
+fn run(driver: &mut Win32TestDriver, action: &Action, f: impl FnMut() + 'static) {
+    *action.borrow_mut() = Some(Box::new(f));
+    let button = nth(driver, WidgetKind::Button, 0);
+    driver.perform(button, NativeAction::Click);
+    driver.pump(Duration::from_millis(60));
+}
+
+fn append(driver: &mut Win32TestDriver, action: &Action, log: &LogHandle, text: String) {
+    let log = log.clone();
+    let mut text = Some(text);
+    run(driver, action, move || {
+        if let Some(text) = text.take() {
+            log.append(text);
+        }
+    });
+}
+
+fn numbered(from: usize, to: usize) -> String {
+    (from..to).map(|n| format!("line {n}\n")).collect()
+}
+
+fn setup(
+    log: impl Fn(&LogHandle) -> LogView + 'static,
+) -> (Win32TestDriver, Action, LogHandle, WidgetId) {
+    let action: Action = Rc::default();
+    let handle = LogHandle::new();
+    let h = handle.clone();
+    let driver = start(log_app(&action, move || log(&h)));
+    let id = nth(&driver, WidgetKind::LogView, 0);
+    (driver, action, handle, id)
+}
+
+fn face(driver: &Win32TestDriver, id: WidgetId) -> String {
+    let hwnd = driver.hwnd(id).expect("the log's control");
+    // SAFETY: plain queries on a live control and its font.
+    unsafe {
+        let font = SendMessageW(hwnd, WM_GETFONT, None, None).0;
+        let mut logfont = LOGFONTW::default();
+        let read = GetObjectW(
+            HGDIOBJ(font as *mut std::ffi::c_void),
+            std::mem::size_of::<LOGFONTW>() as i32,
+            Some(&mut logfont as *mut LOGFONTW as *mut std::ffi::c_void),
+        );
+        assert!(read > 0, "the log has a font of its own");
+        let end = logfont
+            .lfFaceName
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(32);
+        String::from_utf16_lossy(&logfont.lfFaceName[..end])
+    }
+}
+
+#[test]
+fn appended_text_is_inserted_at_the_end_in_a_monospaced_read_only_view() {
+    let _serial = serial();
+    let (mut driver, action, log, id) = setup(LogView::new);
+    let hwnd = driver.hwnd(id).unwrap();
+    // SAFETY: plain query on a live control.
+    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+    assert_ne!(style & ES_READONLY as u32, 0, "read-only");
+    assert_ne!(style & ES_MULTILINE as u32, 0, "multi-line");
+    let face = face(&driver, id);
+    assert!(
+        face == "Cascadia Mono" || face == "Consolas",
+        "a monospaced face, not {face:?}"
+    );
+    append(&mut driver, &action, &log, "first\n".into());
+    append(&mut driver, &action, &log, "second\n".into());
+    assert_eq!(driver.log_text(id).as_deref(), Some("first\nsecond\n"));
+    let stats = driver.log_stats(id).unwrap();
+    assert_eq!(stats.appends, 2);
+    assert_eq!(stats.replacements, 0, "nothing resent");
+    // "first\r\n" + "second\r\n", in the control's units.
+    assert_eq!(stats.inserted_units, 7 + 8);
+    // The snapshot reads the control's text back.
+    assert_eq!(
+        driver.snapshot(id).and_then(|s| s.text).as_deref(),
+        Some("first\nsecond\n")
+    );
+    // Typing does nothing: it is read-only.
+    // SAFETY: a live control of this thread.
+    unsafe { SendMessageW(hwnd, 0x0102, Some(WPARAM('x' as usize)), Some(LPARAM(0))) }; // WM_CHAR
+    assert_eq!(driver.log_text(id).as_deref(), Some("first\nsecond\n"));
+}
+
+#[test]
+fn text_appended_before_the_view_is_built_is_shown() {
+    let _serial = serial();
+    let action: Action = Rc::default();
+    let handle = LogHandle::new();
+    handle.append("early\n");
+    let h = handle.clone();
+    let driver = start(log_app(&action, move || LogView::new(&h)));
+    let id = nth(&driver, WidgetKind::LogView, 0);
+    assert_eq!(driver.log_text(id).as_deref(), Some("early\n"));
+}
+
+#[test]
+fn the_line_cap_drops_the_oldest_lines() {
+    let _serial = serial();
+    let (mut driver, action, log, id) = setup(|h| LogView::new(h).max_lines(3));
+    append(&mut driver, &action, &log, numbered(0, 5));
+    assert_eq!(
+        driver.log_text(id).as_deref(),
+        Some("line 2\nline 3\nline 4\n")
+    );
+    append(&mut driver, &action, &log, numbered(5, 6));
+    assert_eq!(
+        driver.log_text(id).as_deref(),
+        Some("line 3\nline 4\nline 5\n")
+    );
+}
+
+#[test]
+fn a_partial_line_is_completed_by_the_next_append() {
+    let _serial = serial();
+    let (mut driver, action, log, id) = setup(|h| LogView::new(h).max_lines(2));
+    append(&mut driver, &action, &log, "a\nb".into());
+    append(&mut driver, &action, &log, "c\nd\n".into());
+    // "bc" is one line: the cap keeps it and "d".
+    assert_eq!(driver.log_text(id).as_deref(), Some("bc\nd\n"));
+}
+
+#[test]
+fn following_stops_when_the_user_scrolls_up_and_resumes_at_the_bottom() {
+    let _serial = serial();
+    let (mut driver, action, log, id) = setup(LogView::new);
+    append(&mut driver, &action, &log, numbered(0, 200));
+    assert_eq!(driver.log_at_end(id), Some(true), "follows the tail");
+    // The user scrolls up: appending no longer moves the view.
+    driver.log_scroll_wheel(id, 5).unwrap();
+    assert_eq!(driver.log_at_end(id), Some(false));
+    let top = driver.log_top_line(id);
+    append(&mut driver, &action, &log, numbered(200, 210));
+    assert_eq!(
+        driver.log_at_end(id),
+        Some(false),
+        "stays where the user is"
+    );
+    assert_eq!(driver.log_top_line(id), top);
+    // Back at the bottom, it follows again.
+    driver.log_scroll_wheel(id, -1000).unwrap();
+    assert_eq!(driver.log_at_end(id), Some(true));
+    append(&mut driver, &action, &log, numbered(210, 220));
+    assert_eq!(driver.log_at_end(id), Some(true), "follows once more");
+}
+
+#[test]
+fn without_follow_tail_the_view_stays_at_the_top() {
+    let _serial = serial();
+    let (mut driver, action, log, id) = setup(|h| LogView::new(h).follow_tail(false));
+    append(&mut driver, &action, &log, numbered(0, 200));
+    assert_eq!(driver.log_top_line(id).as_deref(), Some("line 0"));
+    assert_eq!(driver.log_at_end(id), Some(false));
+}
+
+#[test]
+fn trimming_keeps_the_line_the_user_is_reading_in_view() {
+    let _serial = serial();
+    let (mut driver, action, log, id) = setup(|h| LogView::new(h).max_lines(300));
+    append(&mut driver, &action, &log, numbered(0, 300));
+    driver.log_scroll_wheel(id, 1000).unwrap(); // to the top
+    driver.log_scroll_wheel(id, -40).unwrap(); // and down a little
+    let reading = driver.log_top_line(id).expect("a line at the top");
+    assert_ne!(reading, "line 0");
+    // Ten lines dropped from the start: the line being read stays on top.
+    append(&mut driver, &action, &log, numbered(300, 310));
+    assert_eq!(driver.log_top_line(id).as_deref(), Some(reading.as_str()));
+}
+
+#[test]
+fn a_log_opened_on_text_it_holds_starts_at_the_end_and_follows() {
+    let _serial = serial();
+    let action: Action = Rc::default();
+    let handle = LogHandle::new();
+    handle.append(numbered(0, 200));
+    let h = handle.clone();
+    let mut driver = start(log_app(&action, move || LogView::new(&h)));
+    let id = nth(&driver, WidgetKind::LogView, 0);
+    assert_eq!(driver.log_at_end(id), Some(true), "opens at its end");
+    append(&mut driver, &action, &handle, "one more\n".into());
+    assert_eq!(driver.log_at_end(id), Some(true), "and keeps following");
+}
+
+#[test]
+fn ten_thousand_lines_cost_only_what_is_appended() {
+    let _serial = serial();
+    let (mut driver, action, log, id) = setup(|h| LogView::new(h).max_lines(10_000));
+    // 12,000 lines in 120 appends of 100: the last 2,000 each trim.
+    let started = Instant::now();
+    let mut inserted = 0;
+    for chunk in 0..120 {
+        let text = numbered(chunk * 100, chunk * 100 + 100);
+        inserted += text.encode_utf16().count() + 100; // CRLF: one more each
+        append(&mut driver, &action, &log, text);
+    }
+    let elapsed = started.elapsed();
+    let text = driver.log_text(id).unwrap();
+    assert_eq!(text.lines().count(), 10_000);
+    assert!(text.starts_with("line 2000\n"), "the oldest lines went");
+    assert!(text.ends_with("line 11999\n"));
+    let stats = driver.log_stats(id).unwrap();
+    assert_eq!(stats.replacements, 0, "the text was never resent");
+    assert_eq!(stats.inserted_units, inserted, "only new text went in");
+    assert_eq!(stats.appends, 120);
+    // Generous: each append is one insertion and one removal at the ends,
+    // plus the pump's own wait after each click.
+    assert!(
+        elapsed < Duration::from_secs(60),
+        "12,000 lines took {elapsed:?}"
+    );
+    eprintln!("10,000-line log: 120 appends in {elapsed:?}");
+}
+
+#[test]
+fn a_focused_log_keeps_focus_for_selecting_and_copying() {
+    let _serial = serial();
+    let (mut driver, action, log, id) = setup(LogView::new);
+    append(&mut driver, &action, &log, "select me\n".into());
+    let hwnd = driver.hwnd(id).unwrap();
+    // SAFETY: a live control of this thread.
+    unsafe {
+        let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(hwnd));
+    }
+    driver.pump(Duration::from_millis(100));
+    assert_eq!(driver.focused(), Some(id), "the log holds focus");
+    assert!(
+        driver
+            .take_events()
+            .iter()
+            .any(|e| matches!(e, Event::FocusChanged { id: f, focused: true } if *f == id)),
+        "and reports it"
+    );
+}
+
+#[test]
+fn a_log_view_is_a_log_to_accessibility() {
+    let _serial = serial();
+    let (driver, _action, _log, _id) = setup(LogView::new);
+    let tree = driver.a11y_tree().expect("the UI Automation dump");
+    assert!(
+        tree.lines().any(|l| l.trim_start().starts_with("log")),
+        "a log element in:\n{tree}"
+    );
+}
+
+/// A log built on text it holds, with `follow_tail(false)`, opens at its
+/// top: the core sends `Text` before `FollowTail`, and the scroll to the
+/// end waits until every prop is applied.
+#[test]
+fn a_prefilled_log_that_does_not_follow_opens_at_the_top() {
+    let _serial = serial();
+    let action: Action = Rc::default();
+    let handle = LogHandle::new();
+    handle.append(numbered(0, 200));
+    let h = handle.clone();
+    let driver = start(log_app(&action, move || {
+        LogView::new(&h).follow_tail(false)
+    }));
+    let id = nth(&driver, WidgetKind::LogView, 0);
+    assert_eq!(driver.log_top_line(id).as_deref(), Some("line 0"));
+    assert_eq!(driver.log_at_end(id), Some(false));
+}

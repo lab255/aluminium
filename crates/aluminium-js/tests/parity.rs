@@ -77,6 +77,9 @@ const EXEMPT_PROPS: &[(&str, &str)] = &[
         "Modal",
         "only show_modal_overlay sets it (builder-layer overlays)",
     ),
+    // WS-2C2: set by `controls::field` on a themed text field's chrome, a
+    // builder-layer composite, until the controls move below the seam.
+    ("FieldChrome", "only the builder-layer field chrome sets it"),
 ];
 
 /// Props the package has a method for whose sample cannot be mounted,
@@ -90,6 +93,63 @@ const UNMOUNTABLE_PROPS: &[(&str, &str)] = &[
     ("Fill", "WS-8: no ops node kind takes a shape fill"),
     ("Stroke", "WS-8: no ops node kind takes a shape stroke"),
 ];
+
+/// Node kinds and node events of the core that the package has no builder
+/// or handler for yet: expected failures, each with an owner. The JS-side
+/// checks run against the schema without them ([`js_schema`]), and the
+/// coverage check fails when the package gains one (drop the entry) or the
+/// core loses one (a stale entry).
+const EXEMPT_KINDS: &[(&str, &str)] = &[
+    (
+        "Shape",
+        "WS-8C: a Shape() builder (also unblocks Path, Fill, Stroke)",
+    ),
+    (
+        "Composite",
+        "WS-8C: composite builders from schema.composites (WS-3B)",
+    ),
+];
+const EXEMPT_EVENTS: &[(&str, &str)] = &[
+    ("Invoked", "WS-8C: onInvoked, for composites (WS-3B)"),
+    ("Selected", "WS-8C: onSelected, for composites (WS-3B)"),
+    ("Activated", "WS-8C: onActivated, for composites (WS-3B)"),
+    ("Dismissed", "WS-8C: onDismissed, for composites (WS-3B)"),
+    (
+        "SplitChanged",
+        "WS-8C: onSplitChanged, for composites (WS-3B)",
+    ),
+    ("Navigated", "WS-8C: onNavigated, for composites (WS-3B)"),
+    (
+        "TitleChanged",
+        "WS-8C: onTitleChanged, for composites (WS-3B)",
+    ),
+    ("Message", "WS-8C: onMessage, for composites (WS-3B)"),
+];
+
+/// The core's schema without the exempt node kinds and events: what the
+/// package is checked against.
+fn js_schema() -> Value {
+    let mut schema = aluminium_capi::schema::schema();
+    for (key, exempt) in [("nodeKinds", EXEMPT_KINDS), ("nodeEvents", EXEMPT_EVENTS)] {
+        schema[key]
+            .as_array_mut()
+            .unwrap_or_else(|| panic!("schema.{key} is not an array"))
+            .retain(|v| !exempt.iter().any(|(name, _)| v.as_str() == Some(*name)));
+    }
+    schema
+}
+
+/// The exempt kind and event names, as a JS array literal.
+fn exempt_vocabulary_js() -> String {
+    serde_json::to_string(
+        &EXEMPT_KINDS
+            .iter()
+            .chain(EXEMPT_EVENTS)
+            .map(|(p, _)| *p)
+            .collect::<Vec<_>>(),
+    )
+    .expect("names")
+}
 
 /// The exempt prop names, as a JS array literal.
 fn exempt_js() -> String {
@@ -119,7 +179,7 @@ fn names(schema: &Value, key: &str) -> Vec<String> {
 /// Run a script that checks the core's schema against the package's
 /// coverage table *inside the JS runtime*, and return its report.
 fn coverage_report() -> Value {
-    let schema = aluminium_capi::schema::schema();
+    let schema = js_schema();
     let dir = scratch_dir("parity");
     let path = dir.join("parity.ts");
     let source = format!(
@@ -130,6 +190,7 @@ import {{ Text, run }} from 'aluminium';
 // Exported by the core for this test run, not taken from the package.
 const schema: any = {schema};
 const exempt: string[] = {exempt};
+const exemptVocabulary: string[] = {exempt_vocabulary};
 const coverage: any = (alu as any).__coverage;
 const missing: string[] = [];
 const covered = {{ builders: [] as string[], methods: [] as string[] }};
@@ -158,6 +219,11 @@ methods(coverage.props, 'prop', schema.props.filter((p: string) => !exempt.inclu
 for (const prop of exempt) {{
   if (coverage.props[prop]) missing.push(`exempt prop ${{prop}} has a method: drop the exemption`);
 }}
+for (const name of exemptVocabulary) {{
+  if (coverage.kinds[name] || coverage.events[name]) {{
+    missing.push(`exempt ${{name}} is covered: drop the exemption`);
+  }}
+}}
 methods(coverage.events, 'node event', schema.nodeEvents);
 // Nothing stale either: every table entry names something the core has.
 for (const kind of Object.keys(coverage.kinds)) {{
@@ -172,7 +238,8 @@ for (const event of Object.keys(coverage.events)) {{
 
 run({{ title: 'parity' }}, () => Text(JSON.stringify({{ missing, covered }})));
 "#,
-        exempt = exempt_js()
+        exempt = exempt_js(),
+        exempt_vocabulary = exempt_vocabulary_js()
     );
     std::fs::write(&path, source).expect("write parity.ts");
     let script = aluminium_js::load_app(&path).expect("load parity.ts");
@@ -201,7 +268,7 @@ fn the_package_covers_every_node_kind_prop_and_event_of_the_core() {
             .join("\n")
     );
     // Sanity: the check really enumerated the schema.
-    let schema = aluminium_capi::schema::schema();
+    let schema = js_schema();
     let builders = report["covered"]["builders"].as_array().expect("builders");
     let methods = report["covered"]["methods"].as_array().expect("methods");
     assert_eq!(builders.len(), names(&schema, "nodeKinds").len());
@@ -224,6 +291,14 @@ fn every_exempt_prop_is_in_the_schema_with_a_reason() {
             "stale unmountable entry {prop}"
         );
         assert!(reason.starts_with("WS-"), "{prop} needs an owner");
+    }
+    let schema = aluminium_capi::schema::schema();
+    for (key, exempt) in [("nodeKinds", EXEMPT_KINDS), ("nodeEvents", EXEMPT_EVENTS)] {
+        let present = names(&schema, key);
+        for (name, reason) in exempt {
+            assert!(present.iter().any(|p| p == name), "stale exemption {name}");
+            assert!(reason.starts_with("WS-"), "{name} needs an owner");
+        }
     }
 }
 
@@ -351,6 +426,7 @@ const PROPS: Record<string, [string, unknown[]]> = {
   LineHeight: ['Text', [1.5]],
   AccessibilitySelected: ['Button', [true]],
   AccessibilityRequired: ['TextInput', [true]],
+  Borderless: ['TextInput', [true]],
 };
 // Handler hosts by node event.
 const EVENTS: Record<string, string> = {
@@ -413,7 +489,7 @@ for (const [title, f] of mounts) run({ title }, () => alu.Column(f()));
 "#;
 
 fn behaviour_report() -> Value {
-    let schema = aluminium_capi::schema::schema();
+    let schema = js_schema();
     let dir = scratch_dir("behaviour");
     let path = dir.join("behaviour.ts");
     std::fs::write(
@@ -466,7 +542,7 @@ fn fail_on(failures: Vec<String>, what: &str) {
 #[test]
 fn each_builder_creates_its_own_node_kind() {
     let report = behaviour_report();
-    let schema = aluminium_capi::schema::schema();
+    let schema = js_schema();
     let mut failures = Vec::new();
     for kind in names(&schema, "nodeKinds") {
         let ops = ops(&kind, &report["kinds"][&kind], &mut failures);
@@ -481,7 +557,7 @@ fn each_builder_creates_its_own_node_kind() {
 #[test]
 fn each_prop_method_sends_its_own_prop() {
     let report = behaviour_report();
-    let schema = aluminium_capi::schema::schema();
+    let schema = js_schema();
     let mut failures: Vec<String> = report["missing"]
         .as_array()
         .expect("missing")
@@ -516,7 +592,7 @@ fn each_prop_method_sends_its_own_prop() {
 fn each_handler_listens_for_its_own_event() {
     use aluminium_core::tree::EventMask;
     let report = behaviour_report();
-    let schema = aluminium_capi::schema::schema();
+    let schema = js_schema();
     let mut failures: Vec<String> = report["missing"]
         .as_array()
         .expect("missing")

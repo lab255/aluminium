@@ -1,0 +1,17 @@
+window 1 "Todos" 400x520
+  Scroll #1 [0,0 400x520]
+    TextInput #2 "" [20,20 305x24]
+    Button #3 "Add" [333,20 47x27] disabled
+    Surface #4 [20,55 360x410]
+      Scroll #5 [0,0 360x410]
+        Surface #11 [2,2 356x28]
+          Label #12 "Buy milk" [8,5 279x19]
+          Checkbox #13 "Done" [295,5 53x19] unchecked
+        Surface #14 [2,30 356x28]
+          Label #15 "Walk" [8,5 279x19]
+          Checkbox #16 "Done" [295,5 53x19] unchecked
+      Image #6 [154,152 52x52] hidden
+      Label #7 "Nothing to Do" [114,210 133x24] hidden
+      Label #8 "Add a task above to get started." [57,240 246x19] hidden
+    Label #9 "2 todos left" [20,477 95x19]
+    Button #10 "Clear Completed" [242,473 138x27] disabled

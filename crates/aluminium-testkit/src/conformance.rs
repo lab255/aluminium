@@ -80,13 +80,40 @@ pub fn current_platform() -> Option<&'static str> {
     }
 }
 
-/// The parsed expected-failure list of `platform`.
+/// The Linux entries that hold only for plain GTK, the GTK backend run with
+/// libadwaita off (`ALUMINIUM_GTK_ADWAITA=0`; decision D1): what the core
+/// composes from widgets there instead of libadwaita's chrome.
+pub const PLAIN_GTK_EXPECTED_FAILURES: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/conformance/expected-fail/linux-plain-gtk.txt"
+));
+
+/// Whether this run is the GTK backend with libadwaita turned off.
+fn plain_gtk() -> bool {
+    std::env::var("ALUMINIUM_GTK_ADWAITA").as_deref() == Ok("0")
+}
+
+/// The parsed expected-failure list of `platform` (on Linux with
+/// libadwaita off, with [`PLAIN_GTK_EXPECTED_FAILURES`] added).
 pub fn expected_failures(platform: &str) -> Result<ExpectedFailures, String> {
     let (_, text) = EXPECTED_FAILURES
         .iter()
         .find(|(name, _)| *name == platform)
         .ok_or_else(|| format!("no expected-failure list for {platform:?}"))?;
-    ExpectedFailures::parse(text).map_err(|e| format!("expected-fail/{platform}.txt: {e}"))
+    let mut list =
+        ExpectedFailures::parse(text).map_err(|e| format!("expected-fail/{platform}.txt: {e}"))?;
+    if platform == "linux" && plain_gtk() {
+        let plain = ExpectedFailures::parse(PLAIN_GTK_EXPECTED_FAILURES)
+            .map_err(|e| format!("expected-fail/linux-plain-gtk.txt: {e}"))?;
+        for (name, entry) in plain.entries {
+            if list.entries.insert(name.clone(), entry).is_some() {
+                return Err(format!(
+                    "expected-fail/linux-plain-gtk.txt: {name} is also in linux.txt"
+                ));
+            }
+        }
+    }
+    Ok(list)
 }
 
 /// Scenarios a platform is known to fail, each with the exact failure and
@@ -429,6 +456,9 @@ pub fn scenarios() -> Vec<Scenario> {
         tab_order_after_reorder(),
         insert_before(),
         key_equivalents_and_roles(),
+        modal_dialog(),
+        alert_held(),
+        context_menu_held(),
         button_styles(),
         control_sizes(),
         tooltips(),
@@ -441,6 +471,7 @@ pub fn scenarios() -> Vec<Scenario> {
         scale(),
         system_appearance(),
         window_appearance_override(),
+        window_background(),
         timers(),
         file_dialog_cancel(),
         file_dialog_choose(),
@@ -454,6 +485,29 @@ pub fn scenarios() -> Vec<Scenario> {
         environment(),
         wake(),
         file_panel_multiple(),
+        // WS-1 Phase D (WS-7 Phase D).
+        line_height(),
+        icons(),
+        surface_roles(),
+        split_view(),
+        web_view(),
+        log_view(),
+        window_insets(),
+        toolbar(),
+        status_item(),
+        reopen(),
+        quit_request(),
+        clipboard(),
+        open_url_intercepted(),
+        scroll_to_visible(),
+        accessibility_states(),
+        backdrop(),
+        pointer_scrolled(),
+        pointer_split_pane(),
+        menu_item_state(),
+        context_menu_closed_by_rebuild(),
+        themed_accessibility(),
+        borderless_text(),
     ]
     .into_iter()
     .chain(
@@ -1014,6 +1068,77 @@ fn key_equivalents_and_roles() -> Scenario {
     .expect_shown("pressed SCD")
 }
 
+/// `Modal`: while an app-drawn dialog (`show_modal_overlay`) is shown,
+/// Return presses the dialog's default button, not the window's, Escape its
+/// cancel button, and a key equivalent behind it does nothing. Once it
+/// closes, Return is the window's again.
+fn modal_dialog() -> Scenario {
+    use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
+    Scenario::new("modal-dialog", || {
+        window("Modal dialog", || {
+            let log = signal(String::new());
+            let open: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+            let close = move |slot: &Rc<RefCell<Option<OverlayHandle>>>| {
+                if let Some(dialog) = slot.borrow_mut().take() {
+                    dialog.close();
+                }
+            };
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Text::dynamic(move || format!("pressed {}", log.get())).test_id("log"))
+                .child(
+                    Button::new("Window OK")
+                        .role(ButtonRole::Default)
+                        .on_click(move || log.update(|l| l.push('W'))),
+                )
+                .child(
+                    Button::new("Find")
+                        .shortcut(Shortcut::primary('f'))
+                        .on_click(move || log.update(|l| l.push('F'))),
+                )
+                .child(Button::new("Open dialog").on_click(move || {
+                    let slot = open.clone();
+                    let dialog = show_modal_overlay(OverlayPlacement::Center, move || {
+                        let (ok, cancel) = (slot.clone(), slot.clone());
+                        Column::new()
+                            .padding(16.0)
+                            .gap(8.0)
+                            .child(Text::new("Dialog"))
+                            .child(
+                                Button::new("Dialog Cancel")
+                                    .role(ButtonRole::Cancel)
+                                    .on_click(move || {
+                                        log.update(|l| l.push('X'));
+                                        close(&cancel);
+                                    }),
+                            )
+                            .child(Button::new("Dialog OK").role(ButtonRole::Default).on_click(
+                                move || {
+                                    log.update(|l| l.push('D'));
+                                    close(&ok);
+                                },
+                            ))
+                            .into()
+                    });
+                    *open.borrow_mut() = Some(dialog);
+                }))
+                .into()
+        })
+    })
+    .click("Open dialog")
+    .expect_shown("Dialog OK")
+    .key_with(Key::Character('f'), Modifiers::PRIMARY)
+    .key(Key::Enter)
+    .expect_text(Locator::test_id("log"), "pressed D")
+    .click("Open dialog")
+    .expect_shown("Dialog Cancel")
+    .key(Key::Escape)
+    .expect_text(Locator::test_id("log"), "pressed DX")
+    .key(Key::Enter)
+    .expect_text(Locator::test_id("log"), "pressed DXW")
+}
+
 /// `ButtonStyle`, read back from each native button.
 fn button_styles() -> Scenario {
     Scenario::new("button-styles", || {
@@ -1285,6 +1410,28 @@ fn window_appearance_override() -> Scenario {
     )
 }
 
+/// `SetWindowBackground` (WS-9 Phase D): a kit paints its window in its
+/// own `WindowBackground`, sent after `CreateWindow` to a backend that
+/// claims `window_background_updates`, and re-sent in the dark variant
+/// when the appearance changes. A backend that does not claim it gets no
+/// mutation and keeps the platform's window; the content is the same
+/// either way.
+fn window_background() -> Scenario {
+    Scenario::new("window-background", || {
+        window("Background", || {
+            let appearance = use_appearance();
+            Column::new()
+                .padding(16.0)
+                .child(Text::dynamic(move || format!("{:?}", appearance())))
+                .into()
+        })
+        .theme(aluminium_core::theme::Theme::aluminium())
+    })
+    .expect_shown("Light")
+    .system_appearance(Appearance::Dark)
+    .expect_shown("Dark")
+}
+
 /// `StartTimer` and `Tick`: an interval started by a click fires twice in
 /// 2.5 s of scenario time, and not again in the 1.5 s (more than a period)
 /// after it is stopped. A native backend runs real time and spends up to
@@ -1450,6 +1597,39 @@ fn context_menu() -> Scenario {
     .expect_shown("renamed 1")
 }
 
+/// A held context menu: it stays up unanswered and the platform reads its
+/// items back (a submenu by its title, no separator). This is what a
+/// native visual scene captures with `context-menu L hold`.
+fn context_menu_held() -> Scenario {
+    Scenario::new("context-menu-held", || {
+        window("Held context menu", || {
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(
+                    Surface::new()
+                        .height(40.0)
+                        .test_id("card")
+                        .a11y_label("Card")
+                        .context_menu(|| {
+                            Menu::new("")
+                                .item(MenuItem::new("Rename", || {}))
+                                .separator()
+                                .submenu(
+                                    Menu::new("Move to")
+                                        .item(MenuItem::new("Inbox", || {}))
+                                        .item(MenuItem::new("Archive", || {})),
+                                )
+                        }),
+                )
+                .into()
+        })
+    })
+    .hold_next_context_menu()
+    .secondary_click(Locator::test_id("card"), 10.0, 12.0)
+    .expect_context_menu(&["Rename", "Move to ▸"])
+}
+
 /// `ShowAlert` and `AlertCompleted`: a chosen button, and an alert the
 /// user dismisses, which (Escape) answers with its Cancel-role button on
 /// every backend.
@@ -1480,6 +1660,35 @@ fn alert() -> Scenario {
     .respond_to_next_alert(AlertResponse::Dismiss)
     .click("Ask")
     .expect_shown("answer Some(1)")
+}
+
+/// A held alert: the shell's alert (a sheet on macOS) stays up unanswered,
+/// the platform reads its title back, and the app has had no answer. This
+/// is what a native visual scene captures with `alert hold`.
+fn alert_held() -> Scenario {
+    use aluminium_core::components::shell::{Alert, AlertAction};
+    Scenario::new("alert-held", || {
+        window("Held alert", || {
+            let answer = signal(String::from("none yet"));
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Button::new("Ask").on_click(move || {
+                    Alert::new("Discard your changes?")
+                        .message("This cannot be undone.")
+                        .action(AlertAction::destructive("Discard"))
+                        .action(AlertAction::cancel())
+                        .on_choose(move |chosen| answer.set(format!("{chosen:?}")))
+                        .show();
+                }))
+                .child(Text::dynamic(move || format!("answer {}", answer.get())))
+                .into()
+        })
+    })
+    .respond_to_next_alert(AlertResponse::Hold)
+    .click("Ask")
+    .expect_alert("Discard your changes?")
+    .expect_shown("answer none yet")
 }
 
 /// `PointerEvents`, `Cursor` and `Pointer`: a hover move, a press that
@@ -1751,6 +1960,639 @@ fn gallery_accessibility() -> Scenario {
         Example::named("gallery-rs").app()
     })
     .a11y("gallery")
+}
+
+// ---- WS-1 Phase D (WS-7 Phase D) -------------------------------------------
+//
+// One scenario per feature, against the `BackendTestDriver` methods in
+// `aluminium_core::inspect`. Where the core only sends a prop to a backend
+// that declares the capability (icons, surface roles), the reference
+// targets declare it ([`Scenario::with_capabilities`]); a native run's
+// shadow declares the backend's own capabilities instead, so both sides
+// take the same path (the composed fallback, until the backend claims the
+// feature).
+
+/// `LineHeight`: a label at 1.5 lines is taller than a plain one.
+fn line_height() -> Scenario {
+    Scenario::new("line-height", || {
+        window("Line height", || {
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Text::new("plain").test_id("plain"))
+                .child(Text::new("tall").line_height(1.5).test_id("tall"))
+                .into()
+        })
+    })
+    .snapshot("line heights")
+}
+
+/// `Icon`: a semantic icon, shown natively by a backend with
+/// `Capabilities::icons` and drawn from the bundled path otherwise.
+fn icons() -> Scenario {
+    Scenario::new("icons", || {
+        window("Icons", || {
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(icon(Icon::Star).size(24.0).a11y_label("Favourite"))
+                .child(Text::new("starred"))
+                .into()
+        })
+    })
+    .with_capabilities(|c| c.icons = true)
+    .snapshot("icon")
+}
+
+/// `SurfaceRole`: a Group surface, given its role natively by a backend
+/// with `Capabilities::surface_roles` and the theme's look otherwise.
+fn surface_roles() -> Scenario {
+    Scenario::new("surface-roles", || {
+        window("Surface roles", || {
+            Column::new()
+                .padding(16.0)
+                .child(
+                    Surface::new()
+                        .role(SurfaceRole::Group)
+                        .test_id("group")
+                        .child(Text::new("inside")),
+                )
+                .into()
+        })
+    })
+    .with_capabilities(|c| c.surface_roles = true)
+    .snapshot("group")
+}
+
+/// `SplitPanes`, `SplitAutosave` and `SplitChanged`: dragging the divider
+/// resizes the sidebar within its limits, and the app hears about it.
+fn split_view() -> Scenario {
+    Scenario::new("split-view", || {
+        App::new().window(
+            Window::new("Split", || {
+                let width = signal(String::from("none"));
+                SplitView::new()
+                    .pane(
+                        Pane::new(Text::new("sidebar").test_id("sidebar"))
+                            .size(200.0)
+                            .limits(150.0, 400.0),
+                    )
+                    .pane(
+                        Pane::new(Text::dynamic(move || format!("sidebar {}", width.get())))
+                            .limits(200.0, f32::INFINITY),
+                    )
+                    .autosave("conformance")
+                    .on_change(move |change| {
+                        width.set(format!("{:?}", change.sizes.first().copied()))
+                    })
+                    .test_id("split")
+                    .into()
+            })
+            .size(800.0, 400.0),
+        )
+    })
+    .drag_split_divider(Locator::test_id("split"), 0, 260.0)
+    .expect_shown("sidebar Some(260.0)")
+}
+
+/// `Url`, `NavigationRequested`, `DecideNavigation`, `WebViewNavigated`,
+/// `WebViewTitleChanged`, `WebViewMessage` and `PostWebMessage`.
+/// A page every web engine loads without the network.
+const PAGE: &str = "about:blank?page";
+
+fn web_view() -> Scenario {
+    Scenario::new("web-view", || {
+        window("Web", || {
+            let last = signal(String::from("none"));
+            let handle = WebViewHandle::new();
+            let h = handle.clone();
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Text::dynamic(move || format!("web {}", last.get())))
+                .child(Button::new("Post").on_click(move || {
+                    h.post_message("hello page");
+                }))
+                .child(
+                    WebView::new("about:blank")
+                        .on_navigation(|request| !request.url.starts_with("https:"))
+                        .on_navigated(move |url| last.set(format!("navigated {url}")))
+                        .on_title_changed(move |t| last.set(format!("title {t}")))
+                        .on_message(move |m| last.set(format!("message {m}")))
+                        .handle(&handle)
+                        .height(200.0),
+                )
+                .into()
+        })
+    })
+    .web_navigate(Locator::nth(WidgetKind::WebView, 0), PAGE)
+    .expect_shown(&format!("web navigated {PAGE}"))
+    // Denied by the app's policy: nothing loads.
+    .web_navigate(
+        Locator::nth(WidgetKind::WebView, 0),
+        "https://example.invalid/",
+    )
+    .expect_shown(&format!("web navigated {PAGE}"))
+    .web_set_page_title(Locator::nth(WidgetKind::WebView, 0), "Page")
+    .expect_shown("web title Page")
+    .web_post_from_page(Locator::nth(WidgetKind::WebView, 0), "ping")
+    .expect_shown("web message ping")
+    .expect_web_messages(Locator::nth(WidgetKind::WebView, 0), &[])
+    .click("Post")
+    // The page received the app's message.
+    .expect_web_messages(Locator::nth(WidgetKind::WebView, 0), &["hello page"])
+}
+
+/// `MaxLines`, `FollowTail` and `AppendText`: appended lines, capped.
+fn log_view() -> Scenario {
+    Scenario::new("log-view", || {
+        window("Log", || {
+            let log = LogHandle::new();
+            let next = std::cell::Cell::new(0u32);
+            let l = log.clone();
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Button::new("Append").on_click(move || {
+                    let n = next.get();
+                    next.set(n + 1);
+                    l.append(format!("line {n}\n"));
+                }))
+                .child(
+                    LogView::new(&log)
+                        .max_lines(2)
+                        .follow_tail(false)
+                        .height(120.0),
+                )
+                .into()
+        })
+    })
+    .click("Append")
+    .click("Append")
+    .click("Append")
+    // By text: a backend without `log_view` shows the composed fallback.
+    .expect_shown("line 1\nline 2\n")
+}
+
+/// `WindowInsetsChanged`: a full-size-content window reports the title
+/// bar it draws its content under, and padded content clears it. The
+/// title bar is the platform's (AppKit's is 32pt on macOS 27), so the
+/// label says only that it is at least the reference's 28pt; natively the
+/// shadow takes the platform's insets (`TestDriverExt::window_insets`), so
+/// frames still compare exactly.
+fn window_insets() -> Scenario {
+    Scenario::new("window-insets", || {
+        App::new().window(
+            Window::new("Insets", || {
+                SafeArea::new(
+                    Text::dynamic(|| {
+                        format!(
+                            "clears the title bar {}",
+                            use_window_insets().top >= TITLE_BAR
+                        )
+                    })
+                    .test_id("label"),
+                )
+                .into()
+            })
+            .style(WindowStyle::FullSizeContent)
+            .size(420.0, 300.0),
+        )
+    })
+    // The app sees the reported inset as a title bar of at least 28pt…
+    .expect_text(Locator::test_id("label"), "clears the title bar true")
+    // …the window reports it, and the safe area puts the label below it.
+    .expect_clears_title_bar(Locator::test_id("label"), TITLE_BAR)
+    .snapshot("insets")
+}
+
+/// The shortest title bar a full-size-content window may report: a
+/// minimum, not the platforms' values (AppKit reports 32pt, GTK 46pt
+/// with libadwaita and 45pt without). The label must clear whatever the
+/// platform reports, which the shadow lays out with too.
+const TITLE_BAR: f32 = 28.0;
+
+/// `SetToolbar`, `SetToolbarItemState`, `ToolbarAction` and
+/// `ToolbarSearchChanged`.
+fn toolbar() -> Scenario {
+    Scenario::new("toolbar", || {
+        let last = signal(String::from("none"));
+        let can_delete = signal(false);
+        App::new().window(
+            Window::new("Toolbar", move || {
+                Column::new()
+                    .padding(16.0)
+                    .child(Text::dynamic(move || format!("toolbar {}", last.get())))
+                    .into()
+            })
+            .style(WindowStyle::Unified)
+            .size(520.0, 300.0)
+            .toolbar(move || {
+                Toolbar::new()
+                    .item(
+                        ToolbarItem::button("Add")
+                            .icon(Icon::Add)
+                            .on_action(move || {
+                                last.set("add".into());
+                                can_delete.set(true);
+                            }),
+                    )
+                    .item(
+                        ToolbarItem::button("Delete")
+                            .icon(Icon::Delete)
+                            .enabled(can_delete)
+                            .on_action(move || last.set("delete".into())),
+                    )
+                    .item(ToolbarItem::flexible_space())
+                    .item(
+                        ToolbarItem::search("Search")
+                            .on_change(move |t| last.set(format!("search {t}"))),
+                    )
+            }),
+        )
+    })
+    // Disabled: greyed out, the click does nothing.
+    .click_toolbar_item("Delete")
+    .expect_shown("toolbar none")
+    .click_toolbar_item("Add")
+    .expect_shown("toolbar add")
+    .click_toolbar_item("Delete")
+    .expect_shown("toolbar delete")
+    .type_in_toolbar_search("Search", "abc")
+    .expect_shown("toolbar search abc")
+}
+
+/// `SetStatusItem`, `StatusItemClicked` and `SetActivationPolicy`.
+fn status_item() -> Scenario {
+    Scenario::new("status-item", || {
+        let clicks = signal(String::from("none"));
+        App::new()
+            .window(Window::new("Status", move || {
+                Column::new()
+                    .padding(16.0)
+                    .child(Text::dynamic(move || format!("status {}", clicks.get())))
+                    .into()
+            }))
+            .activation_policy(ActivationPolicy::Accessory)
+            .status_item(move || {
+                StatusItem::new("Conformance")
+                    .icon(Icon::Bolt)
+                    .tooltip("Conformance status item")
+                    .on_click(move |button| clicks.set(format!("{button:?}")))
+            })
+    })
+    .click_status_item("Conformance", PointerButton::Primary)
+    .expect_shown("status Primary")
+}
+
+/// `Reopen`: the app hears it, with whether a window is visible.
+fn reopen() -> Scenario {
+    Scenario::new("reopen", || {
+        let seen = signal(String::from("none"));
+        App::new()
+            .window(Window::new("Reopen", move || {
+                Column::new()
+                    .padding(16.0)
+                    .child(Text::dynamic(move || format!("reopen {}", seen.get())))
+                    .into()
+            }))
+            .on_reopen(move |visible| seen.set(format!("{visible}")))
+    })
+    .simulate_reopen()
+    .expect_shown("reopen true")
+}
+
+/// `QuitRequested`: the platform asks, the window refuses (it has unsaved
+/// work), and the app keeps running.
+fn quit_request() -> Scenario {
+    Scenario::new("quit-request", || {
+        window("Quit", || {
+            let asked = signal(0u32);
+            on_close_requested(move || {
+                asked.update(|n| *n += 1);
+                CloseDecision::Cancel
+            });
+            Column::new()
+                .padding(16.0)
+                .child(Text::dynamic(move || format!("asked {}", asked.get())))
+                .into()
+        })
+    })
+    .simulate_quit_request()
+    .expect_shown("asked 1")
+}
+
+/// `SetClipboardText`, read back from the system clipboard.
+fn clipboard() -> Scenario {
+    Scenario::new("clipboard", || {
+        window("Clipboard", || {
+            Column::new()
+                .padding(16.0)
+                .child(Button::new("Copy").on_click(|| {
+                    set_clipboard_text("aluminium conformance");
+                }))
+                .into()
+        })
+    })
+    .click("Copy")
+    .expect_clipboard(Some("aluminium conformance"))
+}
+
+/// `OpenUrl`, intercepted: a conformance run must never launch a browser,
+/// so the driver records the URL instead (its `intercept_open_url` hook
+/// comes first, and a driver without it fails there, before the click).
+fn open_url_intercepted() -> Scenario {
+    Scenario::new("open-url", || {
+        window("Open URL", || {
+            Column::new()
+                .padding(16.0)
+                .child(Button::new("Open").on_click(|| {
+                    open_url("https://example.invalid/aluminium");
+                }))
+                .into()
+        })
+    })
+    .intercept_open_url()
+    .click("Open")
+    .expect_opened_urls(&["https://example.invalid/aluminium"])
+}
+
+/// `ScrollToVisible`: a focus handle asks for its widget far down a
+/// scroll view.
+fn scroll_to_visible() -> Scenario {
+    Scenario::new("scroll-to-visible", || {
+        window("Scroll", || {
+            let handle = FocusHandle::new();
+            let h = handle.clone();
+            Scroll::new(
+                Column::new()
+                    .padding(16.0)
+                    .child(Button::new("Jump").on_click(move || h.scroll_to_visible()))
+                    .child(Spacer::fixed(2000.0))
+                    .child(Button::new("far").focus_handle(&handle)),
+            )
+            .into()
+        })
+    })
+    .expect_scrolled_into_view("far", false)
+    .click("Jump")
+    // The far button is revealed, not just asked about.
+    .expect_scrolled_into_view("far", true)
+}
+
+/// `AccessibilitySelected` and `AccessibilityRequired`, in the platform
+/// accessibility tree.
+fn accessibility_states() -> Scenario {
+    Scenario::new("accessibility-states", || {
+        window("Accessibility states", || {
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Button::new("Row").a11y_selected(true))
+                .child(TextInput::new().a11y_label("Name").a11y_required(true))
+                .into()
+        })
+    })
+    .a11y("selected and required")
+}
+
+/// `Backdrop`: a section background (a grid cell behind the cells over
+/// it) stays below the card laid over it, which takes the pointer press
+/// (the card reports presses; the backdrop does not).
+fn backdrop() -> Scenario {
+    Scenario::new("backdrop", || {
+        window("Backdrop", || {
+            let clicks = signal(0u32);
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(
+                    aluminium_core::components::layout::Grid::new().row([
+                        aluminium_core::components::layout::GridItem::new(
+                            Surface::new()
+                                .width(200.0)
+                                .height(80.0)
+                                .background(Rgba::rgb(220, 220, 220))
+                                .test_id("section"),
+                        )
+                        .behind(),
+                        aluminium_core::components::layout::GridItem::new(
+                            Surface::new()
+                                .width(120.0)
+                                .height(40.0)
+                                .a11y_label("Card")
+                                .test_id("card")
+                                .on_pointer_events(PointerMask::PRESS, move |e| {
+                                    if e.phase == PointerPhase::Down {
+                                        clicks.update(|n| *n += 1);
+                                    }
+                                }),
+                        ),
+                    ]),
+                )
+                .child(Text::dynamic(move || {
+                    format!("card presses {}", clicks.get())
+                }))
+                .into()
+        })
+    })
+    .snapshot("backdrop below the card")
+    // The card's centre, over the section, read from the card's frame
+    // (where the row puts the card is the layout's business, not this
+    // scenario's: #45 moves it to the top of its cell).
+    .pointer_click(Locator::test_id("card"))
+    .expect_shown("card presses 1")
+}
+
+/// A pointer aimed at a button its scroll view scrolled into view lands
+/// in view: where the platform shows it, the scroll offset counted, not
+/// where it would be unscrolled (below the window). The reference keeps no
+/// scroll offset and its presses cannot reach scrolled content, so this
+/// checks the aim, not a press.
+fn pointer_scrolled() -> Scenario {
+    Scenario::new("pointer-scrolled", || {
+        window("Scrolled pointer", || {
+            let handle = FocusHandle::new();
+            let h = handle.clone();
+            Scroll::new(
+                Column::new()
+                    .padding(16.0)
+                    .child(Button::new("Jump").on_click(move || h.scroll_to_visible()))
+                    .child(Spacer::fixed(2000.0))
+                    .child(Button::new("far").focus_handle(&handle)),
+            )
+            .into()
+        })
+    })
+    .expect_pointer_in_view("Jump")
+    .click("Jump")
+    .expect_pointer_in_view("far")
+}
+
+/// A pad in a split view's second pane pressed with the pointer: the
+/// press lands in that pane (past the first pane and the divider), not at
+/// the same offset in the first.
+fn pointer_split_pane() -> Scenario {
+    Scenario::new("pointer-split-pane", || {
+        App::new().window(
+            Window::new("Split pointer", || {
+                let presses = signal(0u32);
+                SplitView::new()
+                    .pane(
+                        Pane::new(Text::new("left pane"))
+                            .size(200.0)
+                            .limits(150.0, 400.0),
+                    )
+                    .pane(
+                        Pane::new(
+                            Column::new()
+                                .child(
+                                    Surface::new()
+                                        .width(120.0)
+                                        .height(40.0)
+                                        .background(Rgba::rgb(220, 220, 220))
+                                        .a11y_label("Right pad")
+                                        .test_id("right")
+                                        .on_pointer_events(PointerMask::PRESS, move |e| {
+                                            if e.phase == PointerPhase::Down {
+                                                presses.update(|n| *n += 1);
+                                            }
+                                        }),
+                                )
+                                .child(Text::dynamic(move || {
+                                    format!("right presses {}", presses.get())
+                                })),
+                        )
+                        .limits(200.0, f32::INFINITY),
+                    )
+                    .into()
+            })
+            .size(600.0, 300.0),
+        )
+    })
+    .pointer_click(Locator::test_id("right"))
+    .expect_shown("right presses 1")
+}
+
+/// `SetMenuItemState`: a menu bar item follows its enabled signal.
+fn menu_item_state() -> Scenario {
+    Scenario::new("menu-item-state", || {
+        let enabled = signal(false);
+        let synced = signal(0u32);
+        App::new()
+            .window(Window::new("Menu state", move || {
+                Column::new()
+                    .padding(16.0)
+                    .gap(8.0)
+                    .child(Button::new("Enable").on_click(move || enabled.set(true)))
+                    .child(Text::dynamic(move || format!("synced {}", synced.get())))
+                    .into()
+            }))
+            .menu_bar(move || {
+                MenuBar::new().menu(Menu::new("File").item(
+                    MenuItem::new("Sync", move || synced.update(|n| *n += 1)).enabled(enabled),
+                ))
+            })
+    })
+    .click("Enable")
+    .choose_menu_item(&["File", "Sync"])
+    .expect_shown("synced 1")
+}
+
+/// `CloseContextMenu`: building the menu rebuilds the view that owns it,
+/// which takes the open menu down.
+fn context_menu_closed_by_rebuild() -> Scenario {
+    Scenario::new("context-menu-closed", || {
+        window("Context closed", || {
+            let generation = signal(0u32);
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(aluminium_core::view::Dyn::new(move || {
+                    let n = generation.get();
+                    Surface::new()
+                        .height(40.0)
+                        .test_id("card")
+                        .a11y_label(format!("Card {n}"))
+                        .context_menu(move || {
+                            generation.update(|g| *g += 1);
+                            Menu::new("").item(MenuItem::new("Rename", || {}))
+                        })
+                        .into()
+                }))
+                .child(Text::dynamic(move || {
+                    format!("generation {}", generation.get())
+                }))
+                .into()
+        })
+    })
+    .respond_to_next_context_menu(None)
+    .secondary_click(Locator::test_id("card"), 10.0, 12.0)
+    .expect_shown("generation 1")
+}
+
+/// Themed controls (a `Surface` carrying a control's role) in the platform
+/// accessibility tree, by the themed Surface dump rules: the control's
+/// role with the control's state (`checked`, `value=`, `selected=`), no
+/// `focusable` (it is focusable as that control is), and the inert unnamed
+/// group surfaces the controls are drawn with left out.
+fn themed_accessibility() -> Scenario {
+    Scenario::new("themed-accessibility", || {
+        window("Themed", || {
+            let on = signal(true);
+            let volume = signal(0.25);
+            ThemeScope::control_style(
+                ControlStyle::Themed,
+                Column::new()
+                    .padding(16.0)
+                    .gap(8.0)
+                    .child(Button::new("Save"))
+                    .child(Checkbox::new("Remember me").bind(on))
+                    .child(Slider::new(0.0, 1.0).bind(volume).a11y_label("Volume")),
+            )
+            .into()
+        })
+    })
+    .a11y("themed controls")
+}
+
+/// `Borderless` and `FieldChrome` (WS-2 Phase C2): a note's borderless
+/// title and body, and a themed field (its chrome is marked), all still
+/// editors that take typing and report it.
+fn borderless_text() -> Scenario {
+    Scenario::new("borderless-text", || {
+        window("Note", || {
+            let title = signal(String::new());
+            let name = signal(String::new());
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(
+                    TextInput::new()
+                        .borderless()
+                        .font_size(22.0)
+                        .placeholder("Title")
+                        .bind(title)
+                        .control_style(ControlStyle::Native),
+                )
+                .child(TextArea::new().borderless().height(120.0))
+                .child(ThemeScope::control_style(
+                    ControlStyle::Themed,
+                    TextInput::new().placeholder("Name").bind(name),
+                ))
+                .child(Text::dynamic(move || {
+                    format!("title {} name {}", title.get(), name.get())
+                }))
+                .into()
+        })
+    })
+    .snapshot("plain editors and a themed field")
+    .type_text(Locator::placeholder("Title"), "Groceries")
+    .type_text(Locator::placeholder("Name"), "Ada")
+    .expect_text(
+        Locator::nth(WidgetKind::Label, 0),
+        "title Groceries name Ada",
+    )
 }
 
 #[cfg(test)]

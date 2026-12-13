@@ -8,7 +8,7 @@
 //! | [`VStack`], [`HStack`] | A column or row with semantic spacing. | Gap [`Space::Control`](crate::theme::Space::Control); an `HStack` aligns first baselines. |
 //! | [`Grid`] | Rows and columns with shared column widths. | Gaps [`Space::Control`](crate::theme::Space::Control); a fitted column, then a filling one; rows align first baselines. |
 //! | [`Inset`] | Padding by a space. | [`Space::Md`](crate::theme::Space::Md) on every edge. |
-//! | [`Page`] | The content root of a window or pane. | Fills, margin [`Space::WindowMargin`](crate::theme::Space::WindowMargin), clamped to `content_max_width`, scrolls on overflow. |
+//! | [`Page`] | The content root of a window or pane. | Fills, margin [`Space::WindowMargin`](crate::theme::Space::WindowMargin) at the sides and [`Space::WindowMarginBlock`](crate::theme::Space::WindowMarginBlock) above and below, clamped to `content_max_width` ([`PageWidth::Readable`]), scrolls on overflow. |
 //! | [`ControlSizeScope`] | A control size for every control inside. | — |
 //!
 //! Stacks, grids and pages align the *visible* edges of their controls
@@ -30,24 +30,39 @@ mod stack;
 mod tests;
 
 pub use control_size::{use_control_size, ControlSizeScope};
-pub use grid::{ColumnWidth, Grid, GridColumn, GridItem, GridProps};
+pub use grid::{ColumnWidth, Grid, GridCollapse, GridColumn, GridItem, GridProps};
 pub use inset::{Inset, InsetProps};
-pub use page::{Page, PageProps, PageScroll};
+pub use page::{Page, PageProps, PageScroll, PageWidth};
 pub use stack::{HStack, StackProps, VStack};
 
 use crate::style::Style;
 use crate::view::{Column, View, ViewNode};
+use std::rc::Rc;
 
 /// Edit the style of the node `view` mounts as. A control resolved at
 /// mount (its tier) is its own node, so the edit applies to what it
 /// builds. Another view that is not a node of its own (a `ThemeScope`, a
 /// keyed list) is wrapped in a column first, so the edit has a node to
 /// apply to.
-pub(crate) fn edit_style(view: View, edit: impl FnOnce(&mut Style) + 'static) -> View {
+pub(crate) fn edit_style(view: View, edit: impl Fn(&mut Style) + 'static) -> View {
+    edit_style_rc(view, Rc::new(edit))
+}
+
+/// [`edit_style`], with the edit shared: a transparent rebuild host (a
+/// control that swaps its tier on a theme change) applies it to every view
+/// it builds.
+fn edit_style_rc(view: View, edit: Rc<dyn Fn(&mut Style)>) -> View {
     match view.node {
+        ViewNode::Dyn(mut dv) if dv.transparent => {
+            let build = dv.builder;
+            dv.builder = Rc::new(move || edit_style_rc(build(), edit.clone()));
+            View {
+                node: ViewNode::Dyn(dv),
+            }
+        }
         ViewNode::Scoped(mut sv) if sv.control.is_some() => {
             let build = std::mem::replace(&mut sv.build, Box::new(built_once));
-            sv.build = Box::new(move || edit_style(build(), edit));
+            sv.build = Box::new(move || edit_style_rc(build(), edit));
             View {
                 node: ViewNode::Scoped(sv),
             }
@@ -64,8 +79,8 @@ pub(crate) fn edit_style(view: View, edit: impl FnOnce(&mut Style) + 'static) ->
                 node: ViewNode::Dyn(dv),
             }
         }
-        node @ (ViewNode::Scoped(_) | ViewNode::Keyed(_)) => {
-            edit_style(Column::new().child(View { node }).into(), edit)
+        node @ (ViewNode::Scoped(_) | ViewNode::Keyed(_) | ViewNode::Adopt(_)) => {
+            edit_style_rc(Column::new().child(View { node }).into(), edit)
         }
     }
 }

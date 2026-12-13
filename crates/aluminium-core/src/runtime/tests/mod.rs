@@ -3,9 +3,13 @@
 
 mod background;
 mod controlled;
+mod emit_order;
 mod handle;
 mod ime;
+mod keyed_typing;
+mod metrics;
 mod panic_safety;
+mod quit;
 mod rereview;
 mod review;
 mod scale;

@@ -448,6 +448,51 @@ glib::wrapper! {
         @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
 }
 
+/// Subclasses of [`Canvas`] (only [`RangeCanvas`]): nothing to override.
+pub(crate) trait CanvasImpl: WidgetImpl + ObjectSubclass<Type: IsA<Canvas>> {}
+
+unsafe impl<T: CanvasImpl> IsSubclassable<T> for Canvas {}
+
+mod range_imp {
+    use super::*;
+
+    /// A canvas that is an accessible range: GTK exports the AT-SPI Value
+    /// interface (current, minimum and maximum value, from the accessible
+    /// `value-*` properties) only for `GtkAccessibleRange` objects. Used
+    /// for surfaces created with a range role (a themed slider, number
+    /// input or progress indicator), so other canvases offer no Value.
+    #[derive(Default)]
+    pub struct RangeCanvas;
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for RangeCanvas {
+        const NAME: &'static str = "AluminiumRangeCanvas";
+        type Type = super::RangeCanvas;
+        type ParentType = super::Canvas;
+        type Interfaces = (gtk4::AccessibleRange,);
+    }
+
+    impl ObjectImpl for RangeCanvas {}
+    impl WidgetImpl for RangeCanvas {}
+    impl CanvasImpl for RangeCanvas {}
+    impl gtk4::subclass::accessible::AccessibleImpl for RangeCanvas {}
+
+    impl gtk4::subclass::accessible_range::AccessibleRangeImpl for RangeCanvas {
+        /// Read-only to assistive technology: the value is the app's.
+        fn set_current_value(&self, _value: f64) -> bool {
+            false
+        }
+    }
+}
+
+glib::wrapper! {
+    /// A [`Canvas`] that is a `GtkAccessibleRange` (see `range_imp`).
+    pub struct RangeCanvas(ObjectSubclass<range_imp::RangeCanvas>)
+        @extends Canvas, gtk4::Widget,
+        @implements gtk4::Accessible, gtk4::AccessibleRange, gtk4::Buildable,
+            gtk4::ConstraintTarget;
+}
+
 impl Default for Canvas {
     fn default() -> Self {
         Self::new()
@@ -464,6 +509,15 @@ impl Canvas {
         glib::Object::builder()
             .property("accessible-role", role)
             .build()
+    }
+
+    /// A canvas with the range role `role`, which assistive technology
+    /// reads a value from (see [`RangeCanvas`]).
+    pub(crate) fn range_with_role(role: gtk4::AccessibleRole) -> Self {
+        glib::Object::builder::<RangeCanvas>()
+            .property("accessible-role", role)
+            .build()
+            .upcast()
     }
 
     /// Add `child` at `frame`, last.
@@ -581,6 +635,11 @@ impl Canvas {
     /// The style on screen now (mid-animation, the interpolated one).
     pub(crate) fn surface_style(&self) -> Option<SurfaceStyle> {
         self.imp().surface.get()
+    }
+
+    /// The handler the accessible press action runs, while one is set.
+    pub(crate) fn press_handler(&self) -> Option<std::rc::Rc<dyn Fn()>> {
+        self.imp().on_press.borrow().clone()
     }
 
     /// What pressing the surface through its accessible action does;

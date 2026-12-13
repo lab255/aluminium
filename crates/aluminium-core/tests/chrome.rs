@@ -978,6 +978,35 @@ fn a_status_item_with_a_menu_opens_it_instead_of_reporting_a_click() {
 }
 
 #[test]
+fn a_popover_shown_from_a_windowless_status_item_is_a_no_op() {
+    use aluminium_core::inspect::BackendTestDriver;
+    use aluminium_core::{ActivationPolicy, PointerButton, StatusItem};
+    let shown: Rc<RefCell<Option<bool>>> = Rc::default();
+    let s = shown.clone();
+    let mut ui = HeadlessUi::new(
+        App::new()
+            .activation_policy(ActivationPolicy::Accessory)
+            .status_item(move || {
+                let s = s.clone();
+                StatusItem::new("Appliance").on_click(move |_| {
+                    let handle =
+                        aluminium_core::Popover::new(|| Text::new("Details").into()).show();
+                    *s.borrow_mut() = Some(handle.is_open());
+                    handle.close();
+                })
+            }),
+    );
+    let (id, _) = ui.status_item("Appliance").unwrap();
+    BackendTestDriver::click_status_item(&mut ui, id, PointerButton::Primary).unwrap();
+    assert_eq!(
+        *shown.borrow(),
+        Some(false),
+        "the handler ran on, holding a closed handle"
+    );
+    assert!(!ui.is_quit());
+}
+
+#[test]
 fn a_status_menu_item_follows_its_enabled_signal() {
     use aluminium_core::StatusItem;
     let enabled = signal(false);
@@ -2263,4 +2292,70 @@ fn a_composed_toolbar_search_field_is_written_and_focused_too() {
     find.focus();
     ui.flush();
     assert_eq!(ui.focused(), Some(field));
+}
+
+/// Review of #57 batch 2: a focus request made before the toolbar exists
+/// is sent once its field is on the backend's toolbar, after `SetToolbar`
+/// (the backend drops one for an item it has not seen).
+#[test]
+fn a_search_focus_requested_before_the_toolbar_mounts_follows_it() {
+    let find = FocusHandle::new();
+    find.focus();
+    let ui = search_app(signal(String::new()), find, headless_capabilities());
+    assert_eq!(
+        ui.windows[&WindowId(1)].focused_toolbar_item,
+        Some(search_id(&ui))
+    );
+}
+
+/// Review of #57 batch 2: one focus owner. Focusing the search field while
+/// the document's editor has focus takes focus from the editor, so Return
+/// searches instead of submitting the document or pressing the default
+/// button; focusing the editor again takes it back.
+#[test]
+fn focusing_the_search_field_takes_focus_from_the_document() {
+    let find = FocusHandle::new();
+    let pressed = log();
+    let (on_submit, on_save) = (pressed.clone(), pressed.clone());
+    let finder = find.clone();
+    let mut ui = HeadlessUi::with_capabilities(
+        App::new().window(
+            Window::new("Notes", move || {
+                let (on_submit, on_save) = (on_submit.clone(), on_save.clone());
+                Column::new()
+                    .child(
+                        TextInput::new()
+                            .test_id("body")
+                            .on_submit(move || on_submit.borrow_mut().push("submit".into())),
+                    )
+                    .child(
+                        Button::new("Save")
+                            .role(ButtonRole::Default)
+                            .on_click(move || on_save.borrow_mut().push("save".into())),
+                    )
+                    .into()
+            })
+            .toolbar(move || {
+                Toolbar::new().item(ToolbarItem::search("Search").focus_handle(&finder))
+            }),
+        ),
+        headless_capabilities(),
+    );
+    let w = WindowId(1);
+    let body = ui.find_by_test_id("body").unwrap();
+    ui.focus(body);
+    find.focus();
+    ui.flush();
+    assert_eq!(ui.windows[&w].focused_toolbar_item, Some(search_id(&ui)));
+    assert_eq!(ui.focused(), None, "the editor lost focus");
+    assert_eq!(ui.press_key(w, Key::Enter, Modifiers::NONE), None);
+    assert!(
+        pressed.borrow().is_empty(),
+        "Return searched: {:?}",
+        pressed.borrow()
+    );
+    ui.focus(body);
+    assert_eq!(ui.windows[&w].focused_toolbar_item, None);
+    ui.press_key(w, Key::Enter, Modifiers::NONE);
+    assert_eq!(pressed.borrow()[0], "submit", "the editor has Return again");
 }

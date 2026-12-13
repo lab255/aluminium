@@ -45,7 +45,7 @@ use objc2_app_kit::{
     NSAccessibility, NSApplication, NSButton, NSButtonType, NSControlStateValueOff,
     NSControlStateValueOn, NSControlTextEditingDelegate, NSEventType, NSMenuItem, NSSearchField,
     NSSearchFieldDelegate, NSSearchToolbarItem, NSSplitView, NSTextFieldDelegate, NSToolbar,
-    NSToolbarDelegate, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem,
+    NSToolbarDelegate, NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem,
     NSToolbarItemIdentifier, NSToolbarItemVisibilityPriorityLow,
     NSToolbarSidebarTrackingSeparatorItemIdentifier, NSToolbarSpaceItemIdentifier,
     NSTrackingSeparatorToolbarItem, NSWindowTitleVisibility,
@@ -814,6 +814,11 @@ impl Shared {
             NSToolbar::initWithIdentifier(NSToolbar::alloc(mtm), &toolbar_identifier(window));
         toolbar.setAllowsUserCustomization(false);
         toolbar.setAutosavesConfiguration(false);
+        // Icon-only, as macOS 11 and later (and the HIG) draw a toolbar:
+        // an item's label shows in the overflow menu, and stays its
+        // accessibility title (the image's description, the toggle's
+        // label). An item without an icon shows its title in its button.
+        toolbar.setDisplayMode(NSToolbarDisplayMode::IconOnly);
         toolbar.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         let centred = delegate.centred();
         if !centred.is_empty() {

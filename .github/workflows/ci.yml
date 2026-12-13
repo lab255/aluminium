@@ -14,11 +14,13 @@ name: CI
 #                 step, against the platform's expected-failure list; all on
 #                 the binaries `check` built (no second compile). Skipped on
 #                 a draft pull request unless it has the `native` label or
-#                 touches a backend, the test kit or CI
+#                 touches a backend, the test kit, CI, the core's components,
+#                 controls or theme, or an example
 #                 (.github/scripts/native-decision.sh). After labelling a
 #                 draft, re-run its CI (or push) to run them.
-#                 Also the visual snapshots on the native backend (report-only,
-#                 uploaded as visual-<image>).
+#                 Also the polish checks on layouts read back natively
+#                 (blocking) and the visual snapshots on the native backend
+#                 (report-only, uploaded as visual-<image>).
 #   bench         criterion benchmarks (1,000-row list) against the base
 #                 branch, failing above +50%, and a seeded 2x slowdown that
 #                 must fail (.github/scripts/bench-compare.sh)
@@ -115,12 +117,14 @@ jobs:
           .github/scripts/native-decision.sh >> "$GITHUB_OUTPUT"
 
       # at-spi2-core and dbus: the GTK suites check the AT-SPI tree, on a
-      # session bus from dbus-run-session.
+      # session bus from dbus-run-session. libadwaita: aluminium-gtk's
+      # default `libadwaita` feature (D1, WS-6 Phase D). WebKitGTK 6:
+      # aluminium-gtk's default `webkit` feature (web views, WS-6 Phase E).
       - name: Install GTK 4 (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev xvfb at-spi2-core dbus
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev xvfb at-spi2-core dbus
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -136,12 +140,6 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # rust-cache restores main's target/ minus the visual harness's marker
-      # file, and the harness refuses to reuse an unmarked output dir.
-      - name: Drop restored visual output
-        shell: bash
-        run: rm -rf target/visual
-
       - name: rustfmt
         run: cargo fmt --all --check
 
@@ -156,6 +154,13 @@ jobs:
       - name: clippy aluminium-core --features wire (Linux)
         if: runner.os == 'Linux'
         run: cargo clippy -p aluminium-core --features wire --all-targets --locked -- -D warnings
+
+      # The public `aluminium` crate's Linux features as an app gets them
+      # (WebKitGTK and libadwaita on by default, each optional): Cargo's
+      # resolution only, so Linux only and nothing is built.
+      - name: aluminium facade features (Linux)
+        if: runner.os == 'Linux'
+        run: .github/scripts/facade-features.sh
 
       # aluminium-mobile is documented against its real target below.
       - name: rustdoc (warnings denied)
@@ -195,20 +200,28 @@ jobs:
             cargo test --workspace --locked
           fi
 
+      # The plain GTK configuration (D1): aluminium-gtk built without its
+      # default libadwaita feature, native suite included.
+      - name: Test aluminium-gtk without libadwaita (Linux)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        env:
+          ALUMINIUM_GTK_REQUIRE_DISPLAY: "1"
+        run: dbus-run-session -- cargo test -p aluminium-gtk --no-default-features --locked
+
       - name: Test aluminium-core --features wire (Linux)
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: cargo test -p aluminium-core --features wire --locked
 
-      # The conformance and visual runners are self-contained (scenarios,
-      # expected-failure lists and examples are compiled in; the visual
-      # baselines are read from the checkout), so the native job runs these
-      # binaries without compiling.
+      # The conformance, visual and polish runners are self-contained
+      # (scenarios, expected-failure lists and examples are compiled in; the
+      # visual baselines and scene files are read from the checkout), so the
+      # native job runs these binaries without compiling.
       - name: Collect the conformance and visual test binaries
         if: ${{ !cancelled() }}
         shell: bash
         run: |
           mkdir -p conformance-bin
-          for test in conformance visual; do
+          for test in conformance visual polish_native; do
             exe=$(cargo test -p aluminium-testkit --test "$test" --no-run --locked \
                     --message-format=json \
                   | jq -r --arg t "$test" 'select(.reason == "compiler-artifact" and .target.name == $t
@@ -347,6 +360,10 @@ jobs:
           path: |
             target/debug/*-rs
             target/debug/*-rs.exe
+            target/debug/showcase-*
+            target/debug/showcase-*.exe
+            !target/debug/showcase-*.d
+            !target/debug/showcase-*.pdb
           if-no-files-found: error
           retention-days: 1
 
@@ -383,11 +400,26 @@ jobs:
           name: conformance-${{ runner.os }}
           path: conformance-bin
 
-      - name: Install the GTK 4 runtime, Xvfb and AT-SPI (Linux)
+      # The macos-26 runner's screen is small, and with the Dock showing it
+      # caps a 640 pt window with a toolbar at about 594 pt, sizes no
+      # desktop Mac gives. Hide the Dock before the native runs.
+      - name: Auto-hide the Dock (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          defaults write com.apple.dock autohide -bool true
+          defaults write com.apple.dock autohide-delay -float 1000
+          killall Dock || true
+          sleep 2
+
+      # Cantarell is GNOME's interface font; without it fontconfig falls
+      # back to DejaVu Sans and the captures stop looking like GNOME. The
+      # GTK layouts name the face fontconfig resolved in their header, so
+      # a missing font shows as a layout difference.
+      - name: Install the GTK 4 runtime, Xvfb, AT-SPI and Cantarell (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-1 xvfb at-spi2-core dbus
+          sudo apt-get install -y --no-install-recommends libgtk-4-1 libadwaita-1-0 libwebkitgtk-6.0-4 xvfb at-spi2-core dbus fonts-cantarell
 
       - name: Run every example natively until its smoke timer quits it
         shell: bash
@@ -446,10 +478,64 @@ jobs:
             conformance-bin/conformance
           fi
 
-      # Report-only in wave 3 (decision D6): a differing scene is listed in
-      # the report, not failed. Pixels come from each backend's in-process
+      # The same binary as plain GTK (D1): ALUMINIUM_GTK_ADWAITA=0 turns
+      # the libadwaita path off at run time.
+      - name: Run the conformance scenarios natively without libadwaita (Linux)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        env:
+          ALUMINIUM_CONFORMANCE: native
+          ALUMINIUM_GTK_ADWAITA: "0"
+          GSK_RENDERER: cairo
+        run: |
+          dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
+            conformance-bin/conformance
+
+      # The polish assertions (DESIGN_SYSTEM.md §9.1) on layouts read back
+      # from the native backend under the host's preset: each clean scene
+      # must pass (bar the listed known findings) and each seeded fault,
+      # among them a 2pt label misalignment and an off-scale gap, must fail
+      # its assertion. Blocking.
+      - name: Polish checks on the native backend
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          ALUMINIUM_POLISH: native
+          ALUMINIUM_TEST_OPAQUE_MATERIALS: "1"
+          GSK_RENDERER: cairo
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
+              conformance-bin/polish_native
+          else
+            conformance-bin/polish_native
+          fi
+
+      # Report-only (decision D6): a differing scene is listed in the
+      # report, not failed. Pixels come from the backend's
+      # BackendTestDriver::capture when it has one, else from in-process
       # rendering (AppKit layer caching, a GTK widget paintable, Win32
-      # PrintWindow), compared with tests/visual/baselines/<image>/.
+      # PrintWindow), compared with tests/visual/baselines/<image>/. The
+      # scenes are every example's initial window plus the named states in
+      # tests/visual/scenes/<example>.scenes, light and dark, at 1x.
+      # GTK's default font (`gtk-font-name`) is GNOME's interface font, as
+      # on a GNOME desktop: without it GTK asks for "Sans" and fontconfig
+      # gives DejaVu Sans. Set for the visual steps only, through their own
+      # XDG_CONFIG_HOME (GTK reads gtk-4.0/settings.ini there). Adwaita
+      # Sans (GNOME 48 on) where the image has it, else Cantarell. Each
+      # capture's header names the face fontconfig resolved.
+      - name: Select GNOME's interface font for the GTK captures (Linux)
+        # Runs when an earlier step failed, as the visual steps do.
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          sudo apt-get install -y --no-install-recommends fonts-adwaita || true
+          if fc-list | grep -q "Adwaita Sans"; then font="Adwaita Sans 11"; else font="Cantarell 11"; fi
+          dir="$RUNNER_TEMP/gtk-capture-config"
+          mkdir -p "$dir/gtk-4.0"
+          printf '[Settings]\ngtk-font-name=%s\n' "$font" > "$dir/gtk-4.0/settings.ini"
+          cat "$dir/gtk-4.0/settings.ini"
+          echo "GTK_CAPTURE_CONFIG=$dir" >> "$GITHUB_ENV"
+
       - name: Visual snapshots on the native backend (report-only)
         if: ${{ !cancelled() }}
         shell: bash
@@ -461,7 +547,8 @@ jobs:
           GSK_RENDERER: cairo
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
-            dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
+            XDG_CONFIG_HOME="$GTK_CAPTURE_CONFIG" \
+              dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
               conformance-bin/visual
           else
             conformance-bin/visual
@@ -480,7 +567,8 @@ jobs:
           GSK_RENDERER: cairo
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
-            dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
+            XDG_CONFIG_HOME="$GTK_CAPTURE_CONFIG" \
+              dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
               conformance-bin/visual --tune
           else
             conformance-bin/visual --tune
@@ -494,6 +582,7 @@ jobs:
           path: |
             visual-report/
             target/visual-tune-report/
+            target/visual/${{ matrix.os }}/
           if-no-files-found: warn
           retention-days: 14
 
@@ -520,7 +609,7 @@ jobs:
       - name: Install GTK 4 (the workspace links it on Linux)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -528,25 +617,18 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # rust-cache restores main's target/ minus the visual harness's marker
-      # file, and the harness refuses to reuse an unmarked output dir.
-      - name: Drop restored visual output
+      # The base is built in its own target directory (bench-base.sh says
+      # why); only the Criterion baselines are shared. Its self-test runs
+      # first, against a fake cargo, in a second.
+      - name: Base benchmark script self-test
         shell: bash
-        run: rm -rf target/visual
+        run: .github/scripts/test-bench-base.sh
 
       - name: Benchmark the base
         shell: bash
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          if [[ -z "$BASE" || "$BASE" =~ ^0+$ ]] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            echo "::notice::no base commit to compare with"; exit 0
-          fi
-          git worktree add --detach ../base "$BASE"
-          if [[ ! -f ../base/crates/aluminium-testkit/benches/list.rs ]]; then
-            echo "::notice::the base has no benchmarks yet; nothing to compare"; exit 0
-          fi
-          (cd ../base && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" $BENCH --save-baseline base)
+        run: .github/scripts/bench-base.sh "$BASE" ../base
 
       - name: Benchmark head against the base (fails above +50%)
         shell: bash
@@ -600,12 +682,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      # rust-cache restores main's target/ minus the visual harness's marker
-      # file, and the harness refuses to reuse an unmarked output dir.
-      - name: Drop restored visual output
-        shell: bash
-        run: rm -rf target/visual
 
       # `check` does not link, so GTK need not be installed: DOCS_RS makes
       # the gtk-rs build scripts skip pkg-config. The Win32 and AppKit

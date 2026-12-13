@@ -127,12 +127,14 @@ impl WindowMenu {
     }
 }
 
-/// Whether `widget` is part of a menu bar or a popover.
+/// Whether `widget` is part of a menu bar, a popover, or a menu button
+/// (libadwaita's primary menu takes the focus when clicked).
 fn in_menu(widget: &gtk4::Widget) -> bool {
     widget
         .ancestor(gtk4::PopoverMenuBar::static_type())
         .is_some()
         || widget.ancestor(gtk4::Popover::static_type()).is_some()
+        || widget.ancestor(gtk4::MenuButton::static_type()).is_some()
 }
 
 /// The menu without macOS-only roles. Separators left leading, trailing or
@@ -304,6 +306,7 @@ pub(super) fn install_bar(shared: &Rc<Shared>, window: WindowId) {
         if let Some(widget) = menu.bar.take() {
             entry.layout.remove(&widget);
         }
+        entry.chrome.set_app_menus(None);
         return;
     };
     let top = gio::Menu::new();
@@ -324,6 +327,11 @@ pub(super) fn install_bar(shared: &Rc<Shared>, window: WindowId) {
                 glib::idle_add_local_once(move || choose_bar_item(&shared, id, Some(window)));
             }
         }));
+    }
+    if entry.chrome.uses_primary_menu() {
+        // libadwaita: no menu bar; the menus are the primary menu's.
+        entry.chrome.set_app_menus(Some(top.upcast()));
+        return;
     }
     match &menu.bar {
         Some(widget) => widget.set_menu_model(Some(&top)),
@@ -349,7 +357,7 @@ fn choose_bar_item(shared: &Rc<Shared>, id: MenuItemId, window: Option<WindowId>
 }
 
 /// Report an app item, or perform a role item natively.
-fn activate(shared: &Rc<Shared>, item: &NativeMenuItem, window: Option<WindowId>) {
+pub(super) fn activate(shared: &Rc<Shared>, item: &NativeMenuItem, window: Option<WindowId>) {
     if shared.quit.get() {
         return;
     }
@@ -802,12 +810,15 @@ pub(super) fn fit_default_size(shared: &Shared, window: &gtk4::ApplicationWindow
         .windows
         .values()
         .find(|entry| &entry.window == window)
-        .and_then(|entry| entry.menu.bar.clone());
-    if let Some(bar) = bar {
-        let (_, natural, _, _) = bar.measure(gtk4::Orientation::Vertical, -1);
-        let (width, height) = window.default_size();
-        if height > 0 {
-            window.set_default_size(width, height + natural);
-        }
+        .map(|entry| (entry.menu.bar.clone(), entry.chrome.band_height()));
+    let Some((bar, band)) = bar else {
+        return;
+    };
+    // The header bar is part of the default size too (the title bar, or
+    // libadwaita's top bar), but not of the content.
+    let natural = bar.map_or(0, |bar| bar.measure(gtk4::Orientation::Vertical, -1).1);
+    let (width, height) = window.default_size();
+    if height > 0 && natural + band > 0 {
+        window.set_default_size(width, height + natural + band);
     }
 }

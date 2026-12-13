@@ -7,50 +7,12 @@
 
 Event::AppearanceChanged: the legacy process-wide event; the headless reference and the core's own reports use WindowAppearanceChanged, which the system-appearance scenario covers, and backends must prefer it
 
-# Added by WS-1 Phase D. Each needs a conformance scenario, written by WS-7
-# Phase D against the BackendTestDriver names in inspect.rs. Delete each
-# line in the PR that adds its scenario.
-Prop::LineHeight: new in WS-1D; line-height scenario pending (WS-7 Phase D)
-Prop::Icon: new in WS-1D; native icon scenario pending, needs Capabilities::icons on a backend (WS-7 Phase D)
-Prop::SurfaceRole: new in WS-1D; surface-role scenario pending, needs Capabilities::surface_roles on a backend (WS-7 Phase D)
-Prop::SplitPanes: new in WS-1D; split view scenario pending, uses drag_split_divider (WS-7 Phase D)
-Prop::SplitAutosave: new in WS-1D; split view persistence scenario pending (WS-7 Phase D)
-Prop::Url: new in WS-1D; web view scenario pending, backends implement WebView in wave 4 (WS-7 Phase D)
-Prop::MaxLines: new in WS-1D; log view scenario pending, backends implement LogView in wave 4 (WS-7 Phase D)
-Prop::FollowTail: new in WS-1D; log view scenario pending, backends implement LogView in wave 4 (WS-7 Phase D)
-Event::WindowInsetsChanged: new in WS-1D; full-size-content window scenario pending, uses window_snapshot().insets (WS-7 Phase D)
-Event::ToolbarAction: new in WS-1D; toolbar scenario pending, uses click_toolbar_item (WS-7 Phase D)
-Event::ToolbarSearchChanged: new in WS-1D; toolbar search scenario pending (WS-7 Phase D)
-Event::SplitChanged: new in WS-1D; split view scenario pending, uses drag_split_divider (WS-7 Phase D)
-Event::NavigationRequested: new in WS-1D; web view scenario pending, backends implement WebView in wave 4 (WS-7 Phase D)
-Event::WebViewNavigated: new in WS-1D; web view scenario pending, backends implement WebView in wave 4 (WS-7 Phase D)
-Event::WebViewTitleChanged: new in WS-1D; web view scenario pending, backends implement WebView in wave 4 (WS-7 Phase D)
-Event::WebViewMessage: new in WS-1D; web view scenario pending, backends implement WebView in wave 4 (WS-7 Phase D)
-Event::StatusItemClicked: new in WS-1D; status item scenario pending, uses click_status_item (WS-7 Phase D)
-Event::Reopen: new in WS-1D; reopen scenario pending, uses simulate_reopen (WS-7 Phase D)
-Event::QuitRequested: new in WS-1D; quit-request scenario pending, uses simulate_quit_request (WS-7 Phase D)
-Prop::AccessibilitySelected: new in WS-1D (for WS-10A lists); accessibility-state scenario pending, reads accessibility_tree() (WS-7 Phase D)
-Prop::AccessibilityRequired: new in WS-1D (for WS-10A forms); accessibility-state scenario pending, reads accessibility_tree() (WS-7 Phase D)
-Prop::Backdrop: new in WS-10A (#33) for form section backgrounds; a z-order scenario (a control hit-tests above the backdrop behind it) pending, covered meanwhile by the Win32 native test a_backdrop_stays_below_the_rows_it_lies_behind (WS-7 follow-up)
+# The core never emits this one: no API changes an open window's subtitle
+# (a window's subtitle is fixed at CreateWindow). It exists for the wire and
+# the backends. A scenario follows the core API that sends it (requested
+# from WS-1). SetWindowTitle is covered since WS-10B's WindowHandle::set_title:
+# the gallery's title follows its page (gallery-accessibility).
+Mutation::SetWindowSubtitle: the core has no API that changes a subtitle after the window opens, so nothing sends it (WS-1 request; then a scenario from WS-7)
 
-# Mutation variants, inventoried since WS-1 Phase D (#26). The older ones
-# predate the inventory; each needs a scenario from WS-7. Delete each line
-# in the PR that adds its scenario.
-Mutation::SetWindowTitle: no scenario retitles an open window yet (WS-7 follow-up)
-Mutation::SetMenuItemState: new in #12; menu scenario pending (WS-7 follow-up)
-Mutation::CloseContextMenu: new in #12; context menu scenario pending (WS-7 follow-up)
-Mutation::SetWindowSubtitle: new in WS-1D; the core has no API that changes a subtitle after the window opens yet, so nothing sends it (WS-1 follow-up, then WS-7 Phase D)
-Mutation::SetToolbar: new in WS-1D; toolbar scenario pending, uses click_toolbar_item (WS-7 Phase D)
-Mutation::SetToolbarItemState: new in WS-1D; toolbar scenario pending (WS-7 Phase D)
-Mutation::DecideNavigation: new in WS-1D; web view scenario pending, backends implement WebView in wave 4 (WS-7 Phase D)
-Mutation::PostWebMessage: new in WS-1D; web view scenario pending, backends implement WebView in wave 4 (WS-7 Phase D)
-Mutation::AppendText: new in WS-1D; log view scenario pending, backends implement LogView in wave 4 (WS-7 Phase D)
-Mutation::SetStatusItem: new in WS-1D; status item scenario pending, uses click_status_item (WS-7 Phase D)
-Mutation::SetActivationPolicy: new in WS-1D; activation policy scenario pending (WS-7 Phase D)
-Mutation::SetClipboardText: new in WS-1D; clipboard scenario pending, uses clipboard_text (WS-7 Phase D)
-Mutation::OpenUrl: new in WS-1D; open-URL scenario pending (WS-7 Phase D)
-Mutation::ScrollToVisible: new in WS-1D; scroll-to-visible scenario pending (WS-7 Phase D)
-Mutation::Announce: new in WS-1D2 (for WS-10B toasts); announcement scenario pending, needs a driver readback of announcements and Capabilities::announcements on a backend (WS-7 Phase D)
-Prop::Modal: new in WS-1D2 (for WS-10B dialogs); modal-dialog scenario pending (Return in a show_modal_overlay dialog presses its default, not the window's), needs Capabilities::modal_surfaces on a backend (WS-7 Phase D)
 Mutation::SetToolbarSearchText: new in WS-10B2 (#57); toolbar search scenario pending with the other toolbar scenarios (needs a BackendTestDriver read of a toolbar search field's text; backends implement it in #55/#56/WS-6D)
 Mutation::FocusToolbarItem: new in WS-10B2 (#57); toolbar search focus scenario pending with the other toolbar scenarios (needs a BackendTestDriver read of the focused toolbar item; backends implement it in #55/#56/WS-6D)

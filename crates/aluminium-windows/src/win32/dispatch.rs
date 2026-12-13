@@ -285,7 +285,10 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 enabled,
                 checked,
                 ..
-            } => menus::set_item_state(shared, item, enabled, checked),
+            } => {
+                menus::set_item_state(shared, item, enabled, checked);
+                super::tray::set_item_state(shared, item, enabled, checked);
+            }
             Mutation::ShowContextMenu {
                 id,
                 menu,
@@ -298,6 +301,24 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 menus::close_context_menu(shared, id, opening)
             }
             Mutation::ScrollToVisible { id } => shared.state.borrow_mut().reveal.push(id),
+            // WS-5E: the Appliance kinds and services.
+            Mutation::DecideNavigation {
+                id,
+                navigation,
+                allow,
+            } => super::web_view::decide(shared, id, navigation, allow),
+            Mutation::PostWebMessage { id, message } => {
+                super::web_view::post_message(shared, id, message)
+            }
+            Mutation::AppendText { id, text } => super::log_view::append(shared, id, &text),
+            Mutation::SetStatusItem { id, item } => super::tray::set_status_item(shared, id, item),
+            Mutation::SetActivationPolicy { policy } => {
+                super::services::set_activation_policy(shared, policy)
+            }
+            Mutation::SetClipboardText { text } => {
+                super::services::set_clipboard_text(shared, text)
+            }
+            Mutation::OpenUrl { url } => super::services::open_url(shared, url),
             other => aluminium_core::unhandled!("win32", "Mutation", &other),
         }
     }
@@ -386,6 +407,19 @@ pub(super) fn create_window(
     };
     let hwnd =
         created.map_err(|e| AluError::Backend(format!("CreateWindowExW(window) failed: {e}")))?;
+    // Keyboard cues as a dialog has them: hidden after mouse input, shown
+    // once the keyboard is used (Tab, an arrow, Alt). Fluent's focus
+    // visual (`draw::paint_focus_visual`) shows for keyboard focus only.
+    const UIS_INITIALIZE: usize = 3;
+    // SAFETY: hwnd is live; a plain notification.
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::WM_CHANGEUISTATE,
+            Some(windows::Win32::Foundation::WPARAM(UIS_INITIALIZE)),
+            None,
+        );
+    }
 
     // The window may have landed on a monitor whose DPI differs from the
     // system DPI; re-derive the outer size so the content area is exact.
@@ -464,6 +498,8 @@ pub(super) fn create_window(
     }
     // The app's menu bar, if it has one (resizes for the bar).
     menus::window_created(shared, id, hwnd, dpi);
+    // An accessory app's windows have no taskbar button (`services.rs`).
+    super::services::window_created(shared, hwnd);
     apply_backdrop(hwnd, background);
     // The title band's frame extension, and the first insets report
     // (queued: the batch creating the window is still applying).

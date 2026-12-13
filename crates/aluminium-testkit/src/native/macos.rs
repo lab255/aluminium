@@ -33,15 +33,25 @@ impl DriverHooks for MacosTestDriver {
                 self.respond_to_next_context_menu(response.clone());
                 Ok(())
             }
+            // AppKit tracks a menu in its own loop: the driver keeps what
+            // it showed, then dismisses it (`hold_next_context_menu`).
+            Input::HoldNextContextMenu => {
+                self.hold_next_context_menu();
+                Ok(())
+            }
             Input::SecondaryClick { id, x, y } => self.context_click(*id, *x, *y, false),
             Input::RespondToNextAlert(response) => {
                 match response {
                     AlertResponse::Button(index) => self.respond_to_next_alert(Some(*index)),
+                    AlertResponse::Key(key) => self.respond_to_next_alert_with_key(*key),
                     // Dismissing is Escape: NSAlert answers it with the
                     // Cancel-role button (contract "Alerts").
                     AlertResponse::Dismiss => {
                         self.respond_to_next_alert_with_key(aluminium_core::Key::Escape)
                     }
+                    // Left up as a sheet (the shell's alerts on macOS) for
+                    // `expect-alert` and the capture.
+                    AlertResponse::Hold => self.hold_next_alert(),
                 }
                 Ok(())
             }
@@ -83,8 +93,79 @@ impl DriverHooks for MacosTestDriver {
             // Another window takes key for a moment: AppKit cancels the
             // capture on resigning key (WS-4D).
             Input::PointerCancel { window } => self.take_pointer(*window),
-            other => refuse_unified(other),
+            // The page's own events, raised in the page through WebKit:
+            // a navigation goes through the backend's navigation delegate
+            // (and the core's decision), a title through WebKit's title
+            // observation, a message through the bridge's
+            // `window.aluminium.postMessage`.
+            Input::WebNavigate { id, url } => {
+                self.run_in_page(*id, &format!("location.href = {}", js_string(url)))?;
+                let target = url.clone();
+                let id = *id;
+                self.pump_until(WEB_SETTLE, |d| {
+                    d.web_view_url(id).as_deref() == Some(&target)
+                });
+                Ok(())
+            }
+            Input::WebSetPageTitle { id, title } => {
+                self.run_in_page(*id, &format!("document.title = {}", js_string(title)))?;
+                self.pump(WEB_SETTLE);
+                Ok(())
+            }
+            Input::WebPostFromPage { id, message } => {
+                self.run_in_page(
+                    *id,
+                    &format!("window.aluminium.postMessage({})", js_string(message)),
+                )?;
+                self.pump(WEB_SETTLE);
+                Ok(())
+            }
+            // AppKit's test driver records every OpenUrl and never opens
+            // it (`MacosTestDriver::opened_urls`), so interception is on
+            // from the start.
+            Input::InterceptOpenUrl => Ok(()),
+            // WS-4D's native toolbar and split view (#40): the core's
+            // BackendTestDriver methods; toolbar search by name.
+            other => super::hooks::by_name!(self, other)
+                .or_else(|| super::hooks::forward_phase_d(self, other))
+                .unwrap_or_else(|| refuse_unified(other)),
         }
+    }
+}
+
+/// How long a page event may take to reach the core.
+const WEB_SETTLE: Duration = Duration::from_millis(2000);
+
+/// `text` as a JavaScript string literal (JSON's escaping is valid
+/// JavaScript).
+fn js_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+trait RunInPage {
+    fn run_in_page(&mut self, id: WidgetId, script: &str) -> Result<(), String>;
+}
+
+impl RunInPage for MacosTestDriver {
+    /// Run `script` in web view `id`'s page, returning once WebKit has.
+    fn run_in_page(&mut self, id: WidgetId, script: &str) -> Result<(), String> {
+        self.evaluate_js(id, &format!("({script}, \"\")"), WEB_SETTLE)
+            .map(drop)
     }
 }
 
@@ -147,15 +228,165 @@ impl BackendTestDriver for NativeDriver {
     fn pump(&mut self, max: Duration) {
         self.driver.pump(max);
     }
+    /// The driver's snapshot; a log view's text, which the snapshot
+    /// leaves out, from its text storage (`MacosTestDriver::log_text`).
     fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
-        self.driver.snapshot(id)
+        let mut snapshot = self.driver.snapshot(id)?;
+        if snapshot.kind == WidgetKind::LogView && snapshot.text.is_none() {
+            snapshot.text = self.driver.log_text(id);
+        }
+        Some(snapshot)
     }
     fn perform(&mut self, id: WidgetId, action: NativeAction) {
         self.driver.perform(id, action);
     }
+    fn clipboard_text(&self) -> aluminium_core::inspect::DriverResult<Option<String>> {
+        BackendTestDriver::clipboard_text(&self.driver)
+    }
 }
 
 impl TestDriverExt for NativeDriver {
+    /// The alerts on screen for `window`: its sheet's and the app-modal
+    /// one's (`MacosTestDriver::alert_titles`).
+    fn alert_titles(&self, window: WindowId) -> Option<Vec<String>> {
+        Some(self.driver.alert_titles(window))
+    }
+
+    /// The context menu held over `window`, as it was on screen
+    /// (`MacosTestDriver::held_context_menu_items`): AppKit cannot leave a
+    /// menu open while a test goes on.
+    fn context_menu_items(&self, window: WindowId) -> Option<Option<Vec<String>>> {
+        Some(self.driver.held_context_menu_items(window))
+    }
+
+    /// The table the backend's core lays out with (`UiCore::metrics`).
+    fn installed_layout_metrics(
+        &self,
+    ) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
+        let metrics = self.driver.core().metrics();
+        Some((metrics.platform(), metrics.layout_metrics()))
+    }
+
+    /// AppKit converts the widget's bounds (`convertRect:toView:`) into
+    /// the coordinate space of the top-level frames: that of the superview
+    /// of the outermost widget view above it. The conversion counts each
+    /// clip view's scroll offset and where a split view placed its panes.
+    fn window_frame(&self, id: WidgetId) -> Option<Result<aluminium_core::Rect, String>> {
+        let view = self.driver.view(id)?;
+        let widgets: Vec<Retained<NSView>> = self
+            .driver
+            .widget_ids()
+            .into_iter()
+            .filter_map(|w| self.driver.view(w))
+            .collect();
+        let is_widget = |v: &NSView| widgets.iter().any(|w| std::ptr::eq(&**w, v));
+        let mut outermost = view.clone();
+        // SAFETY: `superview` is a weak property; every view here is
+        // retained, and nothing runs that could change the hierarchy.
+        let mut up = unsafe { view.superview() };
+        while let Some(ancestor) = up {
+            if is_widget(&ancestor) {
+                outermost = ancestor.clone();
+            }
+            // SAFETY: as above.
+            up = unsafe { ancestor.superview() };
+        }
+        // SAFETY: as above.
+        let Some(base) = (unsafe { outermost.superview() }) else {
+            return Some(Err(format!("{id}'s view is not in a window")));
+        };
+        let r = view.convertRect_toView(view.bounds(), Some(&base));
+        let y = if base.isFlipped() {
+            r.origin.y
+        } else {
+            base.bounds().size.height - r.origin.y - r.size.height
+        };
+        Some(Ok(aluminium_core::Rect::new(
+            r.origin.x as f32,
+            y as f32,
+            r.size.width as f32,
+            r.size.height as f32,
+        )))
+    }
+
+    /// The messages the page received, from the driver's
+    /// `page_messages(&self, WidgetId) -> Option<Vec<String>>` by name: not
+    /// read back until the backend's bridge logs them.
+    fn web_messages(&self, id: WidgetId) -> Option<Vec<String>> {
+        #[allow(unused_imports)]
+        use super::hooks::DriverHooks as _;
+        self.driver.page_messages(id)
+    }
+
+    /// The URLs `OpenUrl` asked to open, as the driver recorded them
+    /// (never opened).
+    fn opened_urls(&self) -> Result<Vec<String>, String> {
+        super::hooks::opened_urls_by_name!(self.driver)
+    }
+
+    /// The content view's bounds less `contentLayoutRect` (what AppKit
+    /// says content can use unobscured), in whole half-points: the insets
+    /// the backend reports for a full-size-content window.
+    fn window_insets(&self, window: WindowId) -> Option<aluminium_core::WindowInsets> {
+        let native = self.driver.window(window)?;
+        let content = native.contentView()?;
+        let bounds = content.frame();
+        let layout = native.contentLayoutRect();
+        let top = bounds.size.height - (layout.origin.y + layout.size.height);
+        let leading = layout.origin.x - bounds.origin.x;
+        let trailing = bounds.size.width - (layout.origin.x + layout.size.width);
+        let clean = |v: f64| (v.max(0.0) * 2.0).round() as f32 / 2.0;
+        Some(aluminium_core::WindowInsets::new(
+            clean(top),
+            clean(leading),
+            clean(trailing),
+        ))
+    }
+
+    /// Whether AppKit shows the widget's view within its clip views:
+    /// its `visibleRect` is not empty.
+    fn scrolled_into_view(&self, id: WidgetId) -> Option<bool> {
+        let view = self.driver.view(id)?;
+        let Some(scroll) = view.enclosingScrollView() else {
+            // Not in a scroll view: nothing scrolls it out of view.
+            return Some(true);
+        };
+        let document = scroll.documentView()?;
+        let shown = scroll.documentVisibleRect();
+        let frame = view.convertRect_toView(view.bounds(), Some(&document));
+        let overlap = |a0: f64, a1: f64, b0: f64, b1: f64| a0 < b1 && b0 < a1;
+        Some(
+            overlap(
+                frame.origin.x,
+                frame.origin.x + frame.size.width,
+                shown.origin.x,
+                shown.origin.x + shown.size.width,
+            ) && overlap(
+                frame.origin.y,
+                frame.origin.y + frame.size.height,
+                shown.origin.y,
+                shown.origin.y + shown.size.height,
+            ),
+        )
+    }
+
+    /// What the backend declared to its core, for the shadow.
+    fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
+        Some(self.driver.core().capabilities())
+    }
+
+    /// Every widget the driver's core holds, in its own numbering.
+    fn core_widgets(&self) -> Option<std::collections::BTreeSet<aluminium_core::WidgetId>> {
+        Some(
+            self.driver
+                .core()
+                .document_order()
+                .into_iter()
+                .flat_map(|(_, ids)| ids)
+                .collect(),
+        )
+    }
+
     /// Resize with `setContentSize:` (AppKit then sends `windowDidResize:`
     /// to the backend's delegate) and close with `performClose:`, the
     /// close button's action (the delegate's `windowShouldClose:` asks the
@@ -222,6 +453,8 @@ impl TestDriverExt for NativeDriver {
             // SAFETY: `superview` is a weak property; every view here is
             // retained, and nothing runs that could change the hierarchy.
             let mut up = unsafe { view.superview() };
+            // The view the walk came up through, below `up`.
+            let mut below: Retained<NSView> = view.clone();
             let parent = loop {
                 let Some(ancestor) = up else {
                     let window = view.window();
@@ -235,16 +468,25 @@ impl TestDriverExt for NativeDriver {
                     let in_windows = view
                         .window()
                         .is_some_and(|w| natives.iter().any(|(_, n)| std::ptr::eq(&*w, &**n)));
-                    let scroll = self
-                        .driver
-                        .snapshot(parent)
-                        .is_some_and(|s| s.kind == WidgetKind::Scroll);
-                    break in_windows.then_some(if scroll {
-                        NativeParent::ScrollContent(parent)
-                    } else {
-                        NativeParent::SurfaceContent(parent)
+                    let kind = self.driver.snapshot(parent).map(|s| s.kind);
+                    break in_windows.then_some(match kind {
+                        Some(WidgetKind::Scroll) => NativeParent::ScrollContent(parent),
+                        // A split view's panes are its subviews, in order:
+                        // the pane is the one the walk came up through.
+                        Some(WidgetKind::SplitView) => {
+                            let panes = ancestor.subviews();
+                            match panes.iter().position(|p| std::ptr::eq(&*p, &*below)) {
+                                Some(pane) => NativeParent::SplitPane {
+                                    split: parent,
+                                    pane: pane as u32,
+                                },
+                                None => NativeParent::SurfaceContent(parent),
+                            }
+                        }
+                        _ => NativeParent::SurfaceContent(parent),
                     });
                 }
+                below = ancestor.clone();
                 // SAFETY: as above.
                 up = unsafe { ancestor.superview() };
             };
@@ -255,9 +497,10 @@ impl TestDriverExt for NativeDriver {
         Some(out)
     }
 
-    /// Render the window's content view in process with
-    /// `cacheDisplayInRect:toBitmapImageRep:`, at the window's backing
-    /// scale. The capture changes no state: focus stays where it is (no
+    /// The backend driver's capture, or, while it has none, the content
+    /// view rendered in process with `cacheDisplayInRect:toBitmapImageRep:`
+    /// at the window's backing scale (`visual::capture::driver_first`).
+    /// The capture changes no state: focus stays where it is (no
     /// first-responder change, no blur), and a focused text view's caret,
     /// which blinks, is drawn transparent for the capture only.
     fn capture(&mut self, window: WindowId) -> Result<crate::visual::Image, String> {
@@ -288,23 +531,35 @@ impl TestDriverExt for NativeDriver {
             pocket.setHidden(true);
         }
         view.displayIfNeeded();
-        let bounds = view.bounds();
-        let cached = cache_display(&view, bounds);
-        // If the content view's cache drew nothing, render the window's
-        // frame view (which holds the content view and the title bar's
-        // views) and crop it to the content.
-        let image = match cached {
-            Ok(image) if !image.is_blank() => Ok(image),
-            // SAFETY: `superview` is a weak property; the content view is
-            // in the window for the whole capture.
-            first => match unsafe { view.superview() } {
-                Some(frame) => {
-                    let rect = view.convertRect_toView(bounds, Some(&frame));
-                    cache_display(&frame, rect).or(first)
+        // The backend's own capture first; the test kit's rendering only
+        // when it has none (`visual::capture`). Both inside the caret and
+        // pocket hiding above.
+        let scale = native.backingScaleFactor() as f32;
+        let image = crate::visual::capture::driver_first(
+            &self.driver,
+            window,
+            scale,
+            "cacheDisplayInRect",
+            || {
+                let bounds = view.bounds();
+                let cached = cache_display(&view, bounds);
+                // If the content view's cache drew nothing, render the
+                // window's frame view (which holds the content view and
+                // the title bar's views) and crop it to the content.
+                match cached {
+                    Ok(image) if !image.is_blank() => Ok(image),
+                    // SAFETY: `superview` is a weak property; the content
+                    // view is in the window for the whole capture.
+                    first => match unsafe { view.superview() } {
+                        Some(frame) => {
+                            let rect = view.convertRect_toView(bounds, Some(&frame));
+                            cache_display(&frame, rect).or(first)
+                        }
+                        None => first,
+                    },
                 }
-                None => first,
             },
-        };
+        );
         for pocket in &pockets {
             pocket.setHidden(false);
         }
@@ -328,6 +583,23 @@ impl TestDriverExt for NativeDriver {
         // Composite over the window's background colour, resolved in the
         // window's effective appearance, as it appears on screen.
         image.flatten_over(background_of(&native));
+        // A sheet (a held alert) is a window of its own over this one: draw
+        // it where it is on screen, as a user sees the window.
+        if let Some(sheet) = native.attachedSheet() {
+            draw_sheet(&mut image, &native, &view, &sheet)?;
+        }
+        // A held context menu, where it was on screen.
+        if let Some((menu, at)) = self.driver.held_context_menu_image(window) {
+            let top = crate::visual::Image {
+                width: menu.width,
+                height: menu.height,
+                scale: image.scale,
+                pixels: menu.rgba,
+                source: None,
+            };
+            let (x, y) = screen_to_capture(&native, &view, at);
+            image.draw_over(&top, x, y);
+        }
         Ok(image)
     }
 
@@ -351,6 +623,42 @@ fn scroll_pockets(
             scroll_pockets(&sub, out);
         }
     }
+}
+
+/// Draw `sheet`, rendered from its frame view, over `image` (the capture
+/// of `window`'s content view `content`) where it sits on screen.
+fn draw_sheet(
+    image: &mut crate::visual::Image,
+    window: &objc2_app_kit::NSWindow,
+    content: &objc2_app_kit::NSView,
+    sheet: &objc2_app_kit::NSWindow,
+) -> Result<(), String> {
+    let sheet_content = sheet.contentView().ok_or("the sheet has no content view")?;
+    // SAFETY: `superview` is a weak property; the sheet is on screen.
+    let frame_view = unsafe { sheet_content.superview() }.unwrap_or(sheet_content);
+    frame_view.displayIfNeeded();
+    let mut top = cache_display(&frame_view, frame_view.bounds())?;
+    // An alert's window is clear behind its material; the material's
+    // opaque fallback is the window background, as under its parent.
+    top.flatten_over(background_of(window));
+    let (x, y) = screen_to_capture(window, content, sheet.frame());
+    image.draw_over(&top, x, y);
+    Ok(())
+}
+
+/// Where the top-left corner of `at` (a frame on screen, AppKit's
+/// bottom-left origin) falls in a capture of `window`'s content view
+/// `content`, in device pixels.
+fn screen_to_capture(
+    window: &objc2_app_kit::NSWindow,
+    content: &objc2_app_kit::NSView,
+    at: objc2_foundation::NSRect,
+) -> (i64, i64) {
+    let on_screen = window.convertRectToScreen(content.convertRect_toView(content.bounds(), None));
+    let scale = window.backingScaleFactor();
+    let x = (at.origin.x - on_screen.origin.x) * scale;
+    let y = ((on_screen.origin.y + on_screen.size.height) - (at.origin.y + at.size.height)) * scale;
+    (x.round() as i64, y.round() as i64)
 }
 
 /// `rect` of `view` rendered with `cacheDisplayInRect:toBitmapImageRep:`.
@@ -472,6 +780,7 @@ fn image_of(
         height: h as u32,
         scale: if points > 0.0 { w as f32 / points } else { 1.0 },
         pixels,
+        source: None,
     })
 }
 

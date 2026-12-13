@@ -20,6 +20,11 @@ struct Faulty {
     /// Leave this widget out of the mounted native tree, as a backend that
     /// created it but never attached it to its window.
     unmounted: Option<WidgetId>,
+    /// Report this widget's native frame this far below the shadow's, as a
+    /// production capture may place it.
+    shifted: Option<(WidgetId, f32)>,
+    /// The pointer presses the driver received, in window coordinates.
+    presses: Vec<(f32, f32)>,
 }
 
 impl Faulty {
@@ -29,6 +34,8 @@ impl Faulty {
             ignore_close: false,
             no_window_readback: false,
             unmounted: None,
+            shifted: None,
+            presses: Vec::new(),
         }
     }
 }
@@ -38,7 +45,13 @@ impl BackendTestDriver for Faulty {
         self.inner.pump(max);
     }
     fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
-        self.inner.snapshot(id)
+        let mut snapshot = self.inner.snapshot(id)?;
+        if let Some((shifted, dy)) = self.shifted {
+            if shifted == id {
+                snapshot.frame.y += dy;
+            }
+        }
+        Some(snapshot)
     }
     fn perform(&mut self, id: WidgetId, action: NativeAction) {
         self.inner.perform(id, action);
@@ -62,6 +75,9 @@ impl TestDriverExt for Faulty {
         self.inner.advance(ms);
     }
     fn input(&mut self, input: &Input) -> Result<(), String> {
+        if let Input::PointerDown { x, y, .. } = input {
+            self.presses.push((*x, *y));
+        }
         self.inner.input(input)
     }
     fn native_tree(&self, windows: &[WindowId]) -> Option<Vec<(WidgetId, Option<NativeParent>)>> {
@@ -249,5 +265,181 @@ fn the_tree_shows_a_widget_the_native_side_never_mounted() {
             .any(|p| p.contains("#1 Label: no native widget")),
         "{:?}",
         tree.problems
+    );
+}
+
+/// A pointer click lands where the platform shows the widget: its native
+/// frame and its native ancestors', not the shadow's layout, which a
+/// production capture lets differ.
+#[test]
+fn a_pointer_click_lands_on_the_native_frame() {
+    let app = || {
+        App::new().window(
+            Window::new("w", || {
+                Column::new()
+                    .padding(8.0)
+                    .child(
+                        Surface::new()
+                            .test_id("row")
+                            .on_pointer(|_| {})
+                            .child(Text::new("Row")),
+                    )
+                    .into()
+            })
+            .size(480.0, 360.0),
+        )
+    };
+    let scenario = Scenario::new("native-click", app).pointer_click(Locator::test_id("row"));
+    let mut driver = Faulty::new(app());
+    let mut target = DriverTarget::new(Faulty::new(app()), app());
+    let row = Locator::test_id("row")
+        .resolve(&target.shadow.tree())
+        .expect("the row");
+    driver.shifted = Some((row, 100.0));
+    target.driver = driver;
+    target.compare = false;
+    let (_, shadow) = target
+        .shadow
+        .window_frame(row)
+        .expect("the shadow places it");
+    run(&scenario, &mut target).expect("the click runs");
+    assert_eq!(
+        target.driver.presses,
+        [(
+            shadow.x + shadow.width / 2.0,
+            shadow.y + 100.0 + shadow.height / 2.0
+        )],
+        "the press is at the native frame's centre"
+    );
+}
+
+/// The title-bar check holds a native window to its own inset: AppKit's
+/// 32pt and GTK's 46/45pt bands pass (at least the 28pt minimum, with
+/// the label below the band the platform reports, which the shadow lays
+/// out with too), and a band under 28pt fails.
+#[test]
+fn the_title_bar_check_reads_the_native_inset() {
+    let app = || {
+        App::new().window(
+            Window::new("Insets", || {
+                SafeArea::new(Text::new("below").test_id("label")).into()
+            })
+            .style(WindowStyle::FullSizeContent)
+            .size(420.0, 300.0),
+        )
+    };
+    let scenario = Scenario::new("title-bar", app)
+        .expect_clears_title_bar(Locator::test_id("label"), 28.0)
+        .snapshot("insets");
+    for top in [32.0, 46.0, 45.0] {
+        let driver = HeadlessDriver::new(app()).with_title_bar(top);
+        assert_eq!(driver.window_insets(WindowId(1)).map(|i| i.top), Some(top));
+        let mut target = DriverTarget::new(driver, app());
+        run(&scenario, &mut target).unwrap_or_else(|e| panic!("{top}pt: {e}"));
+        let label = Locator::test_id("label")
+            .resolve(&target.shadow.tree())
+            .unwrap();
+        let (_, frame) = target.shadow.window_frame(label).unwrap();
+        assert!(
+            frame.y >= top,
+            "{top}pt: the shadow lays the label out at {}",
+            frame.y
+        );
+    }
+    let mut target = DriverTarget::new(HeadlessDriver::new(app()).with_title_bar(20.0), app());
+    let error = run(&scenario, &mut target).unwrap_err().to_string();
+    assert!(error.contains("at least 28pt"), "{error}");
+    // A valid title bar with the label laid out under it (no safe area):
+    // the label must clear the inset, not only the inset be tall enough.
+    let under = || {
+        App::new().window(
+            Window::new("Insets", || Text::new("under").test_id("label").into())
+                .style(WindowStyle::FullSizeContent)
+                .size(420.0, 300.0),
+        )
+    };
+    let overlapping = Scenario::new("title-bar overlapped", under)
+        .expect_clears_title_bar(Locator::test_id("label"), 28.0);
+    let mut target = DriverTarget::new(HeadlessDriver::new(under()).with_title_bar(32.0), under());
+    let error = run(&overlapping, &mut target).unwrap_err().to_string();
+    assert!(error.contains("to clear the top inset 32"), "{error}");
+}
+
+/// `expect_shown` wants a widget that is shown: a hidden label with the
+/// text (a list's unused empty slot) fails, as it would on screen; a
+/// visible one passes even beside a hidden twin; no match at all stays a
+/// locator miss.
+#[test]
+fn expect_shown_ignores_hidden_widgets() {
+    let app = |visible: bool| {
+        move || {
+            App::new().window(
+                Window::new("w", move || {
+                    Column::new()
+                        .child(Text::new("No Notes").hidden(true))
+                        .child(Text::new("No Notes").hidden(!visible))
+                        .into()
+                })
+                .size(320.0, 200.0),
+            )
+        }
+    };
+    let shown = Scenario::new("shown", app(true)).expect_shown("No Notes");
+    run(&shown, &mut HeadlessTarget::new(app(true)())).unwrap_or_else(|e| panic!("{e}"));
+    let hidden = Scenario::new("hidden", app(false)).expect_shown("No Notes");
+    let error = run(&hidden, &mut HeadlessTarget::new(app(false)())).unwrap_err();
+    assert!(error.message.contains("is hidden"), "{error}");
+    let missing = Scenario::new("missing", app(true)).expect_shown("Some Notes");
+    let error = run(&missing, &mut HeadlessTarget::new(app(true)())).unwrap_err();
+    assert!(error.message.starts_with("no widget matches"), "{error}");
+}
+
+/// A window whose "gone" label the app destroys on Remove's key equivalent;
+/// `extra` widgets first shift every id after them (a native core that
+/// numbers its widgets higher than the reference, as Win32's does).
+fn removable(extra: usize) -> App {
+    App::new().window(
+        Window::new("w", move || {
+            let shown = signal(true);
+            let mut column = Column::new();
+            for i in 0..extra {
+                column = column.child(Text::new(format!("extra {i}")));
+            }
+            column
+                .child(show(move || shown.get(), || Text::new("gone").into()))
+                .child(
+                    Button::new("Remove")
+                        .shortcut(Shortcut::primary('r'))
+                        .on_click(move || shown.set(false)),
+                )
+                .child(Text::new("kept"))
+                .into()
+        })
+        .size(480.0, 360.0),
+    )
+}
+
+/// WS-5D (#51, #53 on Win32): a production driver is not compared with
+/// the reference, and its core numbers widgets differently, so the ids the
+/// reference retires can be live widgets natively. Retirement then comes
+/// from the driver's own core: the label it destroyed is gone, and the
+/// widgets that share the reference's retired id are not reported.
+#[test]
+fn an_uncompared_driver_retires_by_its_own_cores_ids() {
+    let scenario = Scenario::new("remove", || removable(0))
+        .key_with(Key::Character('r'), Modifiers::PRIMARY)
+        .snapshot("removed");
+    let mut target = DriverTarget::new(HeadlessDriver::new(removable(2)), scenario.app());
+    target.compare = false;
+    run(&scenario, &mut target).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        target.driver.snapshot(WidgetId(1)).is_some(),
+        "the driver's #1 is one of its extra labels, still live"
+    );
+    assert_eq!(target.retired().len(), 1, "{:?}", target.retired());
+    assert!(
+        !target.retired().contains(&WidgetId(1)),
+        "retired by the driver's ids, not the reference's: {:?}",
+        target.retired()
     );
 }

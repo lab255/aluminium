@@ -130,6 +130,15 @@ define_class!(
                 && unsafe { msg_send![super(self), isAccessibilityElement] }
         }
 
+        /// A split group is enabled: NSSplitView answers no, which reads
+        /// as a disabled group (the headless tree has none).
+        // SAFETY: overrides the NSAccessibility method with the same
+        // signature.
+        #[unsafe(method(isAccessibilityEnabled))]
+        fn is_accessibility_enabled(&self) -> bool {
+            true
+        }
+
         /// A press on a divider drags it (see `track_divider`); anywhere
         /// else is AppKit's.
         // SAFETY: overrides NSView's method with the same signature.
@@ -209,6 +218,11 @@ impl AluSplitView {
     pub(super) fn set_hosted(&self, window: Option<WindowId>) {
         self.ivars().hosted.set(window);
         self.setNeedsDisplay(true);
+    }
+
+    /// The window whose sidebar layout hosts the panes, if one does.
+    pub(super) fn hosted_in(&self) -> Option<WindowId> {
+        self.ivars().hosted.get()
     }
 
     /// Place the panes again (back from being hosted).

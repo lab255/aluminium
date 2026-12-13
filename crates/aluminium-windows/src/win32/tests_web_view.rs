@@ -1,0 +1,835 @@
+//! Native tests for web views on WebView2 (`web_view.rs`): the `Url` prop,
+//! the navigation policy decided through the core, new windows denied
+//! unless allowed (and then loaded in place), title changes, messages both
+//! ways, and keyboard focus in the page.
+//!
+//! Pages are local files in a fresh temporary directory: no network.
+//! Links are clicked with real mouse input at the link's position. Where
+//! the WebView2 runtime is absent the tests check that the capability is
+//! off and stop, except on CI, where the runtime is expected (the hosted
+//! Windows images carry it).
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::{
+    Mutation, NavigationKind, NavigationRequest, Prop, WidgetId, WidgetKind,
+};
+
+use super::driver::Win32TestDriver;
+use super::tests::{nth, serial, start};
+
+const WAIT: Duration = Duration::from_secs(20);
+
+/// Whether the tests can run: the runtime is installed. Without it the
+/// capability must be off, and on CI its absence is a failure.
+fn runtime() -> bool {
+    let available = super::web_view::runtime_available();
+    if !available {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "the WebView2 runtime is missing on CI"
+        );
+        assert!(!super::capabilities().web_view, "no runtime, no web views");
+        eprintln!("skipped: no WebView2 runtime");
+    }
+    available
+}
+
+/// A page with a same-window link, a `target="_blank"` link, a field, and
+/// a script answering messages with `"<name>:<message>"`.
+fn page(name: &str) -> String {
+    format!(
+        r#"<!doctype html><html><head><meta charset="utf-8"><title>{name}</title>
+<style>body {{ margin: 0; font: 16px sans-serif; }} a {{ display: block; padding: 8px; }}</style>
+</head><body>
+<a id="same" href="b.html">to b</a>
+<a id="blank" href="b.html" target="_blank">b in a new window</a>
+<input id="field" style="margin: 8px">
+<script>
+  window.clicks = 0;
+  document.addEventListener("click", function () {{ window.clicks += 1; }});
+  window.aluminium.onmessage = function (m) {{ window.aluminium.postMessage("{name}:" + m); }};
+</script>
+</body></html>"#
+    )
+}
+
+/// A fresh directory holding `a.html`, `b.html` and `c.html`.
+fn pages() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "aluminium-web-view-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    for name in ["a", "b", "c"] {
+        std::fs::write(dir.join(format!("{name}.html")), page(name)).expect("page");
+    }
+    std::fs::write(
+        dir.join("untitled.html"),
+        "<!doctype html><html><body>No title</body></html>",
+    )
+    .expect("page");
+    dir
+}
+
+fn file_url(dir: &Path, name: &str) -> String {
+    let path = dir.join(name).display().to_string().replace('\\', "/");
+    format!("file:///{path}")
+}
+
+/// WebView2's JSON for a script's string result, as the string.
+fn unquote(json: &str) -> String {
+    let Some(inner) = json.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+        return json.to_string();
+    };
+    let mut out = String::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some('u') => {
+                let hex: String = chars.by_ref().take(4).collect();
+                if let Some(c) = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                    out.push(c);
+                }
+            }
+            Some(other) => out.push(other),
+            None => {}
+        }
+    }
+    out
+}
+
+type Action = Rc<RefCell<Option<Box<dyn FnMut()>>>>;
+type Policy = Rc<dyn Fn(&NavigationRequest) -> bool>;
+
+#[derive(Default)]
+struct Seen {
+    requests: RefCell<Vec<(String, NavigationKind, bool)>>,
+    navigated: RefCell<Vec<String>>,
+    titles: RefCell<Vec<String>>,
+    messages: RefCell<Vec<String>>,
+}
+
+struct Page {
+    driver: Win32TestDriver,
+    action: Action,
+    seen: Rc<Seen>,
+    url: Signal<String>,
+    handle: WebViewHandle,
+    id: WidgetId,
+    dir: PathBuf,
+}
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// A window with a "Run" button and a web view showing `a.html`, with
+/// `policy` as its navigation handler (`None`: no handler at all, the
+/// default policy).
+fn open(policy: Option<Policy>) -> Page {
+    let dir = pages();
+    let url = signal(file_url(&dir, "a.html"));
+    let action: Action = Rc::default();
+    let seen = Rc::new(Seen::default());
+    let handle = WebViewHandle::new();
+    let (a, s, h) = (action.clone(), seen.clone(), handle.clone());
+    let app = App::new().window(
+        Window::new("Web", move || {
+            let a = a.clone();
+            let (s1, s2, s3, s4) = (s.clone(), s.clone(), s.clone(), s.clone());
+            let mut web = WebView::new(move || url.get())
+                .handle(&h)
+                .on_navigated(move |u| s2.navigated.borrow_mut().push(u))
+                .on_title_changed(move |t| s3.titles.borrow_mut().push(t))
+                .on_message(move |m| s4.messages.borrow_mut().push(m));
+            if let Some(policy) = policy.clone() {
+                web = web.on_navigation(move |r| {
+                    s1.requests
+                        .borrow_mut()
+                        .push((r.url.clone(), r.kind, r.new_window));
+                    policy(r)
+                });
+            }
+            Column::new()
+                .child(Button::new("Run").on_click(move || {
+                    if let Some(f) = a.borrow_mut().as_mut() {
+                        f();
+                    }
+                }))
+                .child(web)
+                .into()
+        })
+        .size(480.0, 360.0),
+    );
+    let driver = start(app);
+    let id = nth(&driver, WidgetKind::WebView, 0);
+    let mut page = Page {
+        driver,
+        action,
+        seen,
+        url,
+        handle,
+        id,
+        dir,
+    };
+    page.wait_loaded("a.html");
+    page
+}
+
+impl Page {
+    fn js(&mut self, script: &str) -> String {
+        let json = self
+            .driver
+            .evaluate_js(self.id, script, WAIT)
+            .unwrap_or_else(|e| panic!("{script}: {e}"));
+        unquote(&json)
+    }
+
+    /// Wait until the page at `name` has loaded, its script has run, and
+    /// the app has heard of it.
+    fn wait_loaded(&mut self, name: &str) {
+        let id = self.id;
+        let loaded = self.driver.pump_until(WAIT, |d| {
+            d.web_view_idle(id) && d.web_view_url(id).is_some_and(|u| u.ends_with(name))
+        });
+        assert!(
+            loaded,
+            "{name} did not load: {:?}",
+            self.driver.web_view_url(id)
+        );
+        let mut ready = self.js("document.readyState");
+        for _ in 0..100 {
+            if ready == "complete" {
+                break;
+            }
+            self.driver.pump(Duration::from_millis(50));
+            ready = self.js("document.readyState");
+        }
+        assert_eq!(ready, "complete");
+        let seen = self.seen.clone();
+        let navigated = self.driver.pump_until(WAIT, |_| {
+            seen.navigated.borrow().iter().any(|u| u.ends_with(name))
+        });
+        assert!(navigated, "no WebViewNavigated for {name}");
+    }
+
+    fn run(&mut self, f: impl FnMut() + 'static) {
+        *self.action.borrow_mut() = Some(Box::new(f));
+        let button = nth(&self.driver, WidgetKind::Button, 0);
+        self.driver.perform(button, NativeAction::Click);
+        self.driver.pump(Duration::from_millis(50));
+    }
+
+    /// Click `#element` (again, as a user would) until `done` holds.
+    fn click_until(&mut self, element: &str, mut done: impl FnMut(&mut Self) -> bool) {
+        for _ in 0..4 {
+            self.driver
+                .web_click(self.id, element)
+                .unwrap_or_else(|e| panic!("click #{element}: {e}"));
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while std::time::Instant::now() < deadline {
+                if done(self) {
+                    return;
+                }
+                self.driver.pump(Duration::from_millis(20));
+            }
+        }
+        panic!("clicking #{element} had no effect");
+    }
+
+    fn url(&self) -> String {
+        self.driver.web_view_url(self.id).unwrap_or_default()
+    }
+
+    fn top_level_windows(&self) -> usize {
+        self.driver.windows().len()
+    }
+
+    fn settle(&mut self, time: Duration) {
+        self.driver.pump(time);
+    }
+}
+
+#[test]
+fn the_capability_follows_the_runtime() {
+    assert_eq!(
+        super::capabilities().web_view,
+        super::web_view::runtime_available()
+    );
+}
+
+#[test]
+fn a_web_view_loads_its_url_and_reports_the_navigation_and_title() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(None);
+    assert!(p.url().starts_with("file:///") && p.url().ends_with("/a.html"));
+    let seen = p.seen.clone();
+    assert!(
+        p.driver.pump_until(WAIT, |_| seen
+            .titles
+            .borrow()
+            .last()
+            .is_some_and(|t| t == "a")),
+        "titles: {:?}",
+        p.seen.titles.borrow()
+    );
+    assert_eq!(p.js("typeof window.aluminium.postMessage"), "function");
+}
+
+#[test]
+fn a_new_url_loads_in_place_without_asking() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(Some(Rc::new(|_| false)));
+    let windows = p.top_level_windows();
+    let (url, b) = (p.url, file_url(&p.dir, "b.html"));
+    p.run(move || url.set(b.clone()));
+    p.wait_loaded("b.html");
+    assert!(
+        p.seen.requests.borrow().is_empty(),
+        "the app's own Url is not asked about: {:?}",
+        p.seen.requests.borrow()
+    );
+    assert_eq!(p.top_level_windows(), windows);
+}
+
+#[test]
+fn a_clicked_link_is_asked_about_and_a_refusal_keeps_the_page() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(Some(Rc::new(|r| !r.url.ends_with("b.html"))));
+    p.click_until("same", |p| !p.seen.requests.borrow().is_empty());
+    let (url, kind, new_window) = p.seen.requests.borrow()[0].clone();
+    assert!(url.ends_with("/b.html"), "{url}");
+    assert_eq!(kind, NavigationKind::LinkActivated);
+    assert!(!new_window);
+    p.settle(Duration::from_millis(500));
+    assert!(p.url().ends_with("/a.html"), "refused: {}", p.url());
+    assert_eq!(p.js("document.title"), "a");
+}
+
+#[test]
+fn an_allowed_link_navigates() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(Some(Rc::new(|_| true)));
+    p.click_until("same", |p| p.url().ends_with("/b.html"));
+    p.wait_loaded("b.html");
+    assert_eq!(p.js("document.title"), "b");
+    assert_eq!(p.seen.requests.borrow().len(), 1);
+}
+
+/// A page's own script setting `location` (with no user gesture behind
+/// it) is asked about as `Other`.
+#[test]
+fn a_script_navigation_is_asked_about_as_other() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(Some(Rc::new(|_| false)));
+    std::fs::write(
+        p.dir.join("jump.html"),
+        "<!doctype html><title>jump</title>\
+         <script>setTimeout(function () { location.href = 'c.html'; }, 200);</script>",
+    )
+    .expect("jump.html");
+    let (url, jump) = (p.url, file_url(&p.dir, "jump.html"));
+    p.run(move || url.set(jump.clone()));
+    let seen = p.seen.clone();
+    assert!(
+        p.driver
+            .pump_until(WAIT, |_| !seen.requests.borrow().is_empty()),
+        "the script's navigation was not asked about"
+    );
+    let (url, kind, new_window) = p.seen.requests.borrow()[0].clone();
+    assert!(url.ends_with("/c.html"), "{url}");
+    assert_eq!(kind, NavigationKind::Other);
+    assert!(!new_window);
+    p.settle(Duration::from_millis(500));
+    assert!(p.url().ends_with("/jump.html"), "refused: {}", p.url());
+}
+
+#[test]
+fn without_a_policy_links_navigate_and_new_windows_are_denied() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(None);
+    let windows = p.top_level_windows();
+    p.click_until("blank", |p| p.js("window.clicks") != "0");
+    p.js("window.open('b.html'), 'opened'");
+    p.settle(Duration::from_millis(800));
+    assert!(p.url().ends_with("/a.html"), "denied: {}", p.url());
+    assert_eq!(p.top_level_windows(), windows);
+    p.click_until("same", |p| p.url().ends_with("/b.html"));
+    p.wait_loaded("b.html");
+}
+
+#[test]
+fn an_allowed_new_window_loads_in_the_same_web_view() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(Some(Rc::new(|_| true)));
+    let windows = p.top_level_windows();
+    p.click_until("blank", |p| p.url().ends_with("/b.html"));
+    p.wait_loaded("b.html");
+    assert_eq!(p.top_level_windows(), windows);
+    let requests = p.seen.requests.borrow().clone();
+    assert!(
+        requests
+            .iter()
+            .any(|(u, _, new_window)| u.ends_with("/b.html") && *new_window),
+        "asked as a new window: {requests:?}"
+    );
+    // `window.open` from script, back to a.
+    p.js("window.open('a.html'), 'opened'");
+    p.wait_loaded("a.html");
+    assert_eq!(p.top_level_windows(), windows);
+}
+
+#[test]
+fn a_script_title_change_is_reported() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(None);
+    p.driver
+        .web_set_page_title(p.id, "Changed")
+        .expect("set the title");
+    let seen = p.seen.clone();
+    assert!(
+        p.driver.pump_until(WAIT, |_| seen
+            .titles
+            .borrow()
+            .last()
+            .is_some_and(|t| t == "Changed")),
+        "titles: {:?}",
+        p.seen.titles.borrow()
+    );
+}
+
+#[test]
+fn messages_travel_both_ways_in_order() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(None);
+    p.driver
+        .web_post_from_page(p.id, "from page")
+        .expect("post from the page");
+    let handle = p.handle.clone();
+    p.run(move || {
+        for m in ["one", "two \"quoted\"", "three\nlines"] {
+            assert!(handle.post_message(m));
+        }
+    });
+    let seen = p.seen.clone();
+    assert!(
+        p.driver
+            .pump_until(WAIT, |_| seen.messages.borrow().len() >= 4),
+        "messages: {:?}",
+        p.seen.messages.borrow()
+    );
+    assert_eq!(
+        *p.seen.messages.borrow(),
+        ["from page", "a:one", "a:two \"quoted\"", "a:three\nlines"]
+    );
+    // What the page took, logged by the driver as its page API received it.
+    assert_eq!(
+        p.driver.page_messages(p.id).expect("a web view"),
+        ["one", "two \"quoted\"", "three\nlines"]
+    );
+}
+
+#[test]
+fn a_message_sent_with_a_new_url_waits_for_the_new_page() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(None);
+    let (url, b, handle) = (p.url, file_url(&p.dir, "b.html"), p.handle.clone());
+    // An effect made now is newer than the web view's `Url` effect, so in
+    // the batch that changes the URL its message follows `SetProp(Url)`,
+    // before WebView2 has started the load.
+    p.run(move || {
+        let handle = handle.clone();
+        effect(move || {
+            if url.get().ends_with("/b.html") {
+                assert!(handle.post_message("hello"));
+            }
+        });
+    });
+    p.run(move || url.set(b.clone()));
+    p.wait_loaded("b.html");
+    let seen = p.seen.clone();
+    assert!(
+        p.driver
+            .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()),
+        "the message was lost"
+    );
+    assert_eq!(
+        *p.seen.messages.borrow(),
+        ["b:hello"],
+        "the message waited for b instead of going to the page on its way out"
+    );
+}
+
+/// A load that fails (a missing file) drops the messages queued for it;
+/// they never reach the page the app loads next. (WebView2 shows its
+/// error page in place of the old one, which has no host script.)
+#[test]
+fn a_failed_load_drops_the_messages_queued_for_it() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(None);
+    let (url, missing, handle) = (p.url, file_url(&p.dir, "missing.html"), p.handle.clone());
+    // As in `a_message_sent_with_a_new_url_waits_for_the_new_page`: an
+    // effect newer than the `Url` effect posts after `SetProp(Url)`, so
+    // the message waits for the load (a message posted before it would
+    // rightly go to the page still shown).
+    p.run(move || {
+        let handle = handle.clone();
+        effect(move || {
+            if url.get().ends_with("/missing.html") {
+                assert!(handle.post_message("for the missing page"));
+            }
+        });
+    });
+    p.run(move || url.set(missing.clone()));
+    let id = p.id;
+    assert!(
+        p.driver.pump_until(WAIT, |d| d.web_view_idle(id)),
+        "the failed load never finished"
+    );
+    let handle = p.handle.clone();
+    p.run(move || assert!(handle.post_message("after the failure")));
+    let (url, b) = (p.url, file_url(&p.dir, "b.html"));
+    p.run(move || url.set(b.clone()));
+    p.wait_loaded("b.html");
+    p.settle(Duration::from_millis(500));
+    assert!(
+        p.seen.messages.borrow().is_empty(),
+        "queued messages outlived the failed load: {:?}",
+        p.seen.messages.borrow()
+    );
+    // b itself still talks.
+    let handle = p.handle.clone();
+    p.run(move || assert!(handle.post_message("to b")));
+    let seen = p.seen.clone();
+    assert!(p
+        .driver
+        .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()));
+    assert_eq!(*p.seen.messages.borrow(), ["b:to b"]);
+}
+
+/// Two `Url`s set in quick succession (before WebView2 asks about the
+/// first) both count as the app's own: the second loads, and the policy
+/// that refuses every navigation is never asked.
+#[test]
+fn two_quick_url_changes_load_the_second_without_asking() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(Some(Rc::new(|_| false)));
+    let (b, c, id) = (file_url(&p.dir, "b.html"), file_url(&p.dir, "c.html"), p.id);
+    for url in [b, c] {
+        p.driver
+            .apply_mutations(vec![Mutation::SetProp {
+                id,
+                prop: Prop::Url(url),
+            }])
+            .expect("apply");
+    }
+    p.wait_loaded("c.html");
+    assert_eq!(p.js("document.title"), "c");
+    assert!(
+        p.seen.requests.borrow().is_empty(),
+        "the app's own loads were asked about: {:?}",
+        p.seen.requests.borrow()
+    );
+}
+
+/// Keyboard focus moved into the web view stays there, so typing reaches
+/// a field in the page. (The backend used to take focus back to the
+/// window, as the core does not treat web views as focusable.)
+#[test]
+fn typing_reaches_a_field_in_the_page() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(None);
+    p.driver.perform(p.id, NativeAction::Focus);
+    p.driver.pump(Duration::from_millis(300));
+    p.js("document.getElementById('field').focus(), 'ok'");
+    p.driver.pump(Duration::from_millis(300));
+    assert_eq!(p.js("document.activeElement.id"), "field");
+    p.driver.type_text("hi").expect("type");
+    let mut value = String::new();
+    for _ in 0..50 {
+        value = p.js("document.getElementById('field').value");
+        if value == "hi" {
+            break;
+        }
+        p.driver.pump(Duration::from_millis(50));
+    }
+    assert_eq!(value, "hi", "the keys reached the page's field");
+}
+
+#[test]
+fn a_web_view_is_a_web_area_to_accessibility() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let p = open(None);
+    let tree = p.driver.a11y_tree().expect("the UI Automation dump");
+    assert!(
+        tree.lines().any(|l| l.trim_start().starts_with("web-area")),
+        "no web-area role in\n{tree}"
+    );
+}
+
+/// Messages wait for the load they were posted for: when the app sets a
+/// second URL before the first has loaded, the second page gets only its
+/// own message (the first's went with the superseded load).
+#[test]
+fn a_superseding_navigation_does_not_deliver_messages_for_the_previous_one() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(None);
+    let (b, c, id) = (file_url(&p.dir, "b.html"), file_url(&p.dir, "c.html"), p.id);
+    for (url, message) in [(b, "for B"), (c, "for C")] {
+        p.driver
+            .apply_mutations(vec![
+                Mutation::SetProp {
+                    id,
+                    prop: Prop::Url(url),
+                },
+                Mutation::PostWebMessage {
+                    id,
+                    message: message.into(),
+                },
+            ])
+            .expect("apply");
+    }
+    p.wait_loaded("c.html");
+    let seen = p.seen.clone();
+    assert!(
+        p.driver
+            .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()),
+        "C's message was lost"
+    );
+    p.settle(Duration::from_millis(300));
+    assert_eq!(*p.seen.messages.borrow(), ["c:for C"]);
+}
+
+/// A new fragment is a same-document navigation (WebView2 raises no
+/// `NavigationStarting`): it still retires the app's request, and a
+/// message posted with it reaches the page.
+#[test]
+fn a_fragment_change_delivers_the_messages_posted_with_it() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(None);
+    let (section, id) = (format!("{}#section", file_url(&p.dir, "a.html")), p.id);
+    p.driver
+        .apply_mutations(vec![
+            Mutation::SetProp {
+                id,
+                prop: Prop::Url(section),
+            },
+            Mutation::PostWebMessage {
+                id,
+                message: "after the fragment".into(),
+            },
+        ])
+        .expect("apply");
+    let seen = p.seen.clone();
+    assert!(
+        p.driver
+            .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()),
+        "the message waited for a load that never comes"
+    );
+    assert_eq!(*p.seen.messages.borrow(), ["a:after the fragment"]);
+    assert!(p.url().ends_with("/a.html#section"), "{}", p.url());
+    assert!(p.driver.web_view_idle(id), "no request left pending");
+}
+
+/// The app's own URL is recognised however it is written: with dot
+/// segments the browser resolves, a policy that refuses everything is
+/// still not asked.
+#[test]
+fn the_apps_url_with_dot_segments_loads_without_asking() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(Some(Rc::new(|_| false)));
+    let (url, b) = (p.url, file_url(&p.dir, "sub/../b.html"));
+    p.run(move || url.set(b.clone()));
+    p.wait_loaded("b.html");
+    assert!(
+        p.seen.requests.borrow().is_empty(),
+        "the app's own load was asked about: {:?}",
+        p.seen.requests.borrow()
+    );
+}
+
+/// Moving the window tells WebView2 (`NotifyParentWindowPositionChanged`),
+/// so the page's accessibility bounds and dialogs follow it.
+#[test]
+fn moving_the_window_tells_the_web_view() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(None);
+    let before = p
+        .driver
+        .web_view_position_notices(p.id)
+        .expect("a web view");
+    let window = p
+        .driver
+        .window_hwnd(aluminium_core::protocol::WindowId(1))
+        .expect("window");
+    let rect = super::tests::screen_rect(window);
+    // SAFETY: moving a live window of this thread.
+    unsafe {
+        SetWindowPos(
+            window,
+            None,
+            rect.left + 40,
+            rect.top + 30,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    }
+    .expect("move");
+    p.settle(Duration::from_millis(200));
+    let after = p.driver.web_view_position_notices(p.id).unwrap();
+    assert!(after > before, "not told of the move ({before} -> {after})");
+}
+
+#[test]
+fn a_message_queued_for_a_fragment_precedes_one_from_on_navigated() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let dir = pages();
+    let url = file_url(&dir, "a.html");
+    let section = format!("{url}#section");
+    let seen: Rc<RefCell<Vec<String>>> = Rc::default();
+    let received = seen.clone();
+    let handle = WebViewHandle::new();
+    let mut driver = start(App::new().window(Window::new("Fragment order", move || {
+        let received = received.clone();
+        let sender = handle.clone();
+        WebView::new(url.clone())
+            .handle(&handle)
+            .on_navigated(move |url| {
+                if url.ends_with("#section") {
+                    assert!(sender.post_message("from callback"));
+                }
+            })
+            .on_message(move |message| received.borrow_mut().push(message))
+            .into()
+    })));
+    let id = nth(&driver, WidgetKind::WebView, 0);
+    assert!(driver.pump_until(WAIT, |d| d.web_view_idle(id)));
+    driver
+        .apply_mutations(vec![
+            Mutation::SetProp {
+                id,
+                prop: Prop::Url(section),
+            },
+            Mutation::PostWebMessage {
+                id,
+                message: "before callback".into(),
+            },
+        ])
+        .unwrap();
+    assert!(driver.pump_until(WAIT, |_| seen.borrow().len() >= 2));
+    assert_eq!(*seen.borrow(), ["a:before callback", "a:from callback"]);
+    drop(driver);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// WebView2 reports a page with no `<title>` as titled with its URL;
+/// that is no title change (as on AppKit and in the reference), and a
+/// title the page sets afterwards is.
+#[test]
+fn a_page_without_a_title_reports_no_title_change() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(None);
+    let (url, untitled) = (p.url, file_url(&p.dir, "untitled.html"));
+    p.seen.titles.borrow_mut().clear();
+    p.run(move || url.set(untitled.clone()));
+    p.wait_loaded("untitled.html");
+    p.driver.pump(Duration::from_millis(300));
+    assert!(
+        p.seen.titles.borrow().is_empty(),
+        "titles: {:?}",
+        p.seen.titles.borrow()
+    );
+    p.driver
+        .web_set_page_title(p.id, "Named")
+        .expect("set the title");
+    let seen = p.seen.clone();
+    assert!(
+        p.driver
+            .pump_until(WAIT, |_| seen.titles.borrow().iter().any(|t| t == "Named")),
+        "titles: {:?}",
+        p.seen.titles.borrow()
+    );
+}

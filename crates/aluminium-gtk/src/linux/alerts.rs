@@ -1,16 +1,22 @@
-//! Alerts ("Alerts" in `docs/BACKEND_CONTRACT.md`): `GtkAlertDialog`.
+//! Alerts ("Alerts" in `docs/BACKEND_CONTRACT.md`): `AdwAlertDialog`
+//! with libadwaita, `GtkAlertDialog` without.
 //!
-//! * **Presentation.** An alert is a modal `GtkAlertDialog` transient for
-//!   its window. A `Modal` alert blocks every window, sheets included; a
-//!   `Sheet` blocks only its window (see `sheets`).
+//! * **Presentation.** With libadwaita, an `AdwAlertDialog` drawn inside
+//!   its window, which it blocks; a `Modal` one also makes every other
+//!   window insensitive, a `Sheet` blocks only its window (see `sheets`).
+//!   In a window too small to hold it (libadwaita would squeeze it, and
+//!   warn), a `GtkAlertDialog` as without libadwaita.
+//!   Without, a modal `GtkAlertDialog` transient for its window: a `Modal`
+//!   alert blocks every window, sheets included; a `Sheet` only its window.
 //! * **Buttons.** Shown in GNOME's order: the `Cancel` button first, the
-//!   `Default` button last (GTK draws the dialog's default response
-//!   emphasised and Return chooses it), the others between in their given
-//!   order. The reported index is always into the buttons as sent. Escape,
-//!   and closing the dialog, choose the `Cancel` button when there is one,
-//!   otherwise complete with no button. GTK's alert dialog has no style
-//!   icon and no destructive styling (libadwaita's has; wave 4), so
-//!   `style` and `Destructive` change nothing visible.
+//!   `Default` button last (drawn emphasised; Return chooses it), the
+//!   others between in their given order. The reported index is always
+//!   into the buttons as sent. Escape, and closing the dialog, choose the
+//!   `Cancel` button when there is one, otherwise complete with no button.
+//!   libadwaita draws a `Destructive` button with its destructive
+//!   appearance and the `Default` button as suggested; GTK's alert dialog
+//!   has neither. Neither has a style icon, so `style` changes nothing
+//!   visible.
 //! * **Order.** Alerts are presented after the batch that asked, one at a
 //!   time per window, in the order asked; the next is presented when the
 //!   one before it completes.
@@ -48,21 +54,61 @@ pub(crate) struct ShownAlert {
     pub order: Vec<usize>,
     /// The titles on screen, in order.
     pub titles: Vec<String>,
-    /// The dialog's own window, once GTK created it.
+    /// The alert's own title (its message).
+    pub title: String,
+    /// The dialog's own window, once GTK created it (`GtkAlertDialog`).
     pub dialog: Option<gtk4::Window>,
-    /// A sheet's window (`None`: app-modal).
-    sheet: Option<gtk4::Window>,
+    /// libadwaita's dialog, drawn inside the alert's window.
+    #[cfg(feature = "libadwaita")]
+    pub adw_dialog: Option<libadwaita::AlertDialog>,
+    modality: Modality,
+}
+
+impl Alerts {
+    /// Whether `window` shows a libadwaita alert inside itself (which owns
+    /// the window's keys while it is up).
+    pub(crate) fn in_window(&self, window: WindowId) -> bool {
+        #[cfg(feature = "libadwaita")]
+        {
+            self.shown
+                .iter()
+                .any(|a| a.window == window && a.adw_dialog.is_some())
+        }
+        #[cfg(not(feature = "libadwaita"))]
+        {
+            let _ = window;
+            false
+        }
+    }
+}
+
+/// What an alert blocks, and how.
+enum Modality {
+    /// `GtkAlertDialog` as a sheet on its window: its window group.
+    Sheet(gtk4::Window),
+    /// `GtkAlertDialog`, app-modal: GTK's grab.
+    AppModal,
+    /// Drawn inside its window, which it blocks itself.
+    #[cfg(feature = "libadwaita")]
+    InWindow,
+    /// Drawn inside this window, app-modal: the others are made insensitive.
+    #[cfg(feature = "libadwaita")]
+    InWindowAppModal(gtk4::Window),
 }
 
 impl ShownAlert {
     /// The alert is over: it no longer blocks.
     fn end_modality(&self, shared: &Shared) {
-        match &self.sheet {
-            Some(owner) => {
+        match &self.modality {
+            Modality::Sheet(owner) => {
                 let panels: Vec<gtk4::Window> = self.dialog.iter().cloned().collect();
                 super::sheets::end(shared, owner, &panels);
             }
-            None => super::sheets::end_modal(shared),
+            Modality::AppModal => super::sheets::end_modal(shared),
+            #[cfg(feature = "libadwaita")]
+            Modality::InWindow => {}
+            #[cfg(feature = "libadwaita")]
+            Modality::InWindowAppModal(owner) => super::sheets::end_modal_in(shared, owner),
         }
     }
 }
@@ -120,6 +166,26 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
     }
     let order = screen_order(&buttons);
     let titles: Vec<String> = order.iter().map(|&i| buttons[i].title.clone()).collect();
+    #[cfg(feature = "libadwaita")]
+    if super::adw::enabled() {
+        let parent: gtk4::Window = parent.clone().upcast();
+        let build = || build_dialog(&title, &message, &buttons, &order, &titles);
+        if fits_inside(build, &parent) {
+            let dialog = build();
+            present_adw(
+                shared,
+                id,
+                window,
+                &parent,
+                dialog,
+                order,
+                titles,
+                title.clone(),
+                sheet,
+            );
+            return;
+        }
+    }
     let dialog = gtk4::AlertDialog::builder()
         .modal(true)
         .message(title.as_str())
@@ -139,7 +205,7 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
     dialog.set_default_button(position(ButtonRole::Default).unwrap_or(-1));
 
     // A sheet blocks only its window; a `Modal` alert, every window.
-    let sheet = sheet.then(|| parent.clone().upcast::<gtk4::Window>());
+    let sheet: Option<gtk4::Window> = sheet.then(|| parent.clone().upcast());
     match &sheet {
         Some(owner) => super::sheets::begin(shared, owner),
         None => super::sheets::begin_modal(shared),
@@ -196,9 +262,191 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
         cancellable,
         order,
         titles,
+        title: title.clone(),
         dialog: dialog_window,
-        sheet,
+        #[cfg(feature = "libadwaita")]
+        adw_dialog: None,
+        modality: match sheet {
+            Some(owner) => Modality::Sheet(owner),
+            None => Modality::AppModal,
+        },
     });
+}
+
+/// The response id of the button at `position` on screen.
+#[cfg(feature = "libadwaita")]
+fn response_id(position: usize) -> String {
+    format!("b{position}")
+}
+
+/// [`present`] with libadwaita: `dialog` inside `parent`.
+#[cfg(feature = "libadwaita")]
+#[allow(clippy::too_many_arguments)]
+fn present_adw(
+    shared: &Rc<Shared>,
+    id: u64,
+    window: WindowId,
+    parent: &gtk4::Window,
+    dialog: libadwaita::AlertDialog,
+    order: Vec<usize>,
+    titles: Vec<String>,
+    title: String,
+    sheet: bool,
+) {
+    let modality = if sheet {
+        Modality::InWindow
+    } else {
+        super::sheets::begin_modal_in(shared, parent);
+        Modality::InWindowAppModal(parent.clone())
+    };
+    let cancellable = gio::Cancellable::new();
+    choose_adw(
+        shared,
+        id,
+        window,
+        parent.upcast_ref(),
+        &dialog,
+        &order,
+        &cancellable,
+    );
+    shared.alerts.borrow_mut().shown.push(ShownAlert {
+        id,
+        window,
+        cancellable,
+        order,
+        titles,
+        title,
+        dialog: None,
+        adw_dialog: Some(dialog),
+        modality,
+    });
+}
+
+/// An `AdwAlertDialog` for the alert: its buttons in screen `order`, with
+/// their roles' appearances.
+#[cfg(feature = "libadwaita")]
+fn build_dialog(
+    title: &str,
+    message: &str,
+    buttons: &[AlertButton],
+    order: &[usize],
+    titles: &[String],
+) -> libadwaita::AlertDialog {
+    use libadwaita::prelude::*;
+    use libadwaita::ResponseAppearance;
+    let dialog = libadwaita::AlertDialog::new(Some(title), None);
+    if !message.is_empty() {
+        dialog.set_body(message);
+    }
+    for (position, &index) in order.iter().enumerate() {
+        let response = response_id(position);
+        dialog.add_response(&response, &titles[position]);
+        let appearance = match buttons[index].role {
+            ButtonRole::Destructive => ResponseAppearance::Destructive,
+            ButtonRole::Default => ResponseAppearance::Suggested,
+            _ => ResponseAppearance::Default,
+        };
+        dialog.set_response_appearance(&response, appearance);
+        match buttons[index].role {
+            ButtonRole::Default => dialog.set_default_response(Some(&response)),
+            // Escape and closing answer with the close response.
+            ButtonRole::Cancel => dialog.set_close_response(&response),
+            _ => {}
+        }
+    }
+    dialog
+}
+
+/// The narrowest libadwaita draws an alert (its floating sheet's fixed
+/// minimum width).
+#[cfg(feature = "libadwaita")]
+const ALERT_MIN_WIDTH: i32 = 300;
+
+/// The host height at or below which libadwaita 1.6+ lays a dialog out
+/// for a compact height. There it can allocate an alert below its own
+/// minimum (libadwaita 1.9: a heading-only alert gets 135 px of the 144 it
+/// needs whatever the host's height, and warns), which a copy measured
+/// outside a mapped host cannot show: such a host is taken to be too
+/// small. libadwaita 1.5 has no compact layout.
+#[cfg(feature = "libadwaita")]
+const COMPACT_HOST_HEIGHT: i32 = 360;
+
+/// Whether libadwaita has the compact dialog layout (1.6+).
+#[cfg(feature = "libadwaita")]
+fn compact_dialogs() -> bool {
+    libadwaita::major_version() > 1 || libadwaita::minor_version() >= 6
+}
+
+/// Whether the alert `build` makes fits inside `parent`'s content as it
+/// is laid out now (an unallocated window is taken to fit). libadwaita
+/// draws an alert that does not squeezed, and warns. Its size is known
+/// only inside a dialog host, with libadwaita's alert styles: a copy,
+/// never shown, is presented in an unmapped window, measured and closed.
+#[cfg(feature = "libadwaita")]
+fn fits_inside(build: impl Fn() -> libadwaita::AlertDialog, parent: &gtk4::Window) -> bool {
+    use libadwaita::prelude::*;
+    let Some(content) = parent.first_child() else {
+        return true;
+    };
+    let (width, height) = (content.width(), content.height());
+    if width == 0 || height == 0 {
+        return true;
+    }
+    if width < ALERT_MIN_WIDTH || (compact_dialogs() && height <= COMPACT_HOST_HEIGHT) {
+        return false;
+    }
+    let dialog = build();
+    let lab = libadwaita::Window::new();
+    dialog.present(Some(&lab));
+    // dialog → breakpoint bin → the floating sheet, which holds the size.
+    let sheet = dialog
+        .first_child()
+        .and_then(|bin| bin.first_child())
+        .unwrap_or_else(|| dialog.clone().upcast());
+    // Its natural size: libadwaita gives the dialog a little less than
+    // the host, and an alert at its minimum is already squeezed.
+    let (_, natural_width, ..) = sheet.measure(gtk4::Orientation::Horizontal, -1);
+    let (_, natural_height, ..) = sheet.measure(gtk4::Orientation::Vertical, natural_width);
+    dialog.force_close();
+    lab.destroy();
+    width >= natural_width && height >= natural_height
+}
+
+/// Present `dialog` inside `parent` and report its response.
+#[cfg(feature = "libadwaita")]
+fn choose_adw(
+    shared: &Rc<Shared>,
+    id: u64,
+    window: WindowId,
+    parent: &gtk4::Widget,
+    dialog: &libadwaita::AlertDialog,
+    order: &[usize],
+    cancellable: &gio::Cancellable,
+) {
+    use libadwaita::prelude::*;
+    let weak = Rc::downgrade(shared);
+    let on_screen = order.to_vec();
+    dialog
+        .clone()
+        .choose(Some(parent), Some(cancellable), move |response| {
+            let Some(shared) = weak.upgrade() else {
+                return;
+            };
+            let removed = {
+                let mut alerts = shared.alerts.borrow_mut();
+                let index = alerts.shown.iter().position(|a| a.id == id);
+                index.map(|i| alerts.shown.remove(i))
+            };
+            let Some(removed) = removed else {
+                return;
+            };
+            removed.end_modality(&shared);
+            let button = (0..on_screen.len())
+                .find(|&p| response_id(p) == response.as_str())
+                .map(|p| on_screen[p]);
+            dispatch(&shared, Event::AlertCompleted { id, button });
+            pump_window(&shared, window);
+        });
 }
 
 /// The one place that presents: `window`'s oldest queued alert, unless
@@ -251,6 +499,12 @@ pub(super) fn close_all(shared: &Shared) {
 fn take_down(shared: &Shared, shown: Vec<ShownAlert>) {
     for alert in shown {
         alert.end_modality(shared);
+        #[cfg(feature = "libadwaita")]
+        if let Some(dialog) = &alert.adw_dialog {
+            use libadwaita::prelude::*;
+            dialog.force_close();
+            continue;
+        }
         match alert.dialog {
             Some(dialog) => {
                 dialog.set_transient_for(None::<&gtk4::Window>);

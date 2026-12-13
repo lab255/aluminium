@@ -47,6 +47,24 @@ pub struct NodeInfo {
     ///
     /// [`Locator::resolve_click`]: crate::Locator::resolve_click
     pub clickable: bool,
+    /// `Prop::ContextMenu`, as the reference applied it. A secondary click
+    /// located on a widget without one goes to the nearest container that
+    /// has one (see [`Locator::resolve_context_menu`]): a list row, by its
+    /// title.
+    ///
+    /// [`Locator::resolve_context_menu`]: crate::Locator::resolve_context_menu
+    pub context_menu: bool,
+    /// `Prop::ButtonRole`, as the reference applied it, to locate a
+    /// dialog's default or cancel button ([`Locator::Role`]).
+    ///
+    /// [`Locator::Role`]: crate::Locator::Role
+    pub button_role: aluminium_core::ButtonRole,
+    /// The accessible name the app gave it (`Prop::AccessibilityLabel`),
+    /// as the reference applied it, to locate a widget that shows no text
+    /// of its own ([`Locator::Label`]).
+    ///
+    /// [`Locator::Label`]: crate::Locator::Label
+    pub a11y_label: Option<String>,
     /// The widget's state; `None` when a native driver has no widget for an
     /// id the reference tree contains.
     pub state: Option<WidgetSnapshot>,
@@ -82,10 +100,7 @@ impl Tree {
             if node.state.as_ref().is_some_and(|s| s.hidden) {
                 return true;
             }
-            current = match node.parent {
-                NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) => Some(p),
-                _ => None,
-            };
+            current = container_of(node.parent);
         }
         false
     }
@@ -191,6 +206,9 @@ impl Tree {
                 placeholder: String::new(),
                 test_id: None,
                 clickable: false,
+                context_menu: false,
+                button_role: aluminium_core::ButtonRole::Normal,
+                a11y_label: None,
                 state: Some(state),
             });
         }
@@ -223,10 +241,7 @@ impl Tree {
     ) {
         for n in nodes.iter().filter(|n| n.parent == parent) {
             let _ = writeln!(out, "{}{}", "  ".repeat(depth), line(n));
-            for child_parent in [
-                NativeParent::ScrollContent(n.id),
-                NativeParent::SurfaceContent(n.id),
-            ] {
+            for child_parent in content_parents(n.id) {
                 self.render_children(out, nodes, child_parent, depth + 1);
             }
         }
@@ -245,8 +260,7 @@ impl Tree {
         while let Some(parent) = frontier.pop() {
             for n in self.nodes.iter().filter(|n| n.parent == parent) {
                 found.push(n.id);
-                frontier.push(NativeParent::ScrollContent(n.id));
-                frontier.push(NativeParent::SurfaceContent(n.id));
+                frontier.extend(content_parents(n.id));
             }
         }
         found
@@ -334,7 +348,8 @@ pub(crate) fn state_snapshot(
         | WidgetKind::Checkbox
         | WidgetKind::TextInput
         | WidgetKind::SecureInput
-        | WidgetKind::TextArea => s.text = Some(text.to_string()),
+        | WidgetKind::TextArea
+        | WidgetKind::LogView => s.text = Some(text.to_string()),
         _ => {}
     }
     if matches!(kind, WidgetKind::Checkbox | WidgetKind::Switch) {
@@ -369,8 +384,9 @@ pub fn document_positions(
         for id in children(parent) {
             let next = out.len() as u64;
             out.insert(id, next);
-            walk(NativeParent::ScrollContent(id), children, out);
-            walk(NativeParent::SurfaceContent(id), children, out);
+            for parent in content_parents(id) {
+                walk(parent, children, out);
+            }
         }
     }
     let mut windows: Vec<WindowId> = windows.into_iter().collect();
@@ -380,4 +396,71 @@ pub fn document_positions(
         walk(NativeParent::Window(window), &children, &mut out);
     }
     out
+}
+
+/// The most panes a split view's content is looked for in.
+pub(crate) const MAX_SPLIT_PANES: u32 = 16;
+
+/// The native parents a widget's content can live in, in document order: a
+/// scroll view's or surface's content, then each pane of a split view.
+pub(crate) fn content_parents(id: WidgetId) -> impl Iterator<Item = NativeParent> {
+    [
+        NativeParent::ScrollContent(id),
+        NativeParent::SurfaceContent(id),
+    ]
+    .into_iter()
+    .chain((0..MAX_SPLIT_PANES).map(move |pane| NativeParent::SplitPane { split: id, pane }))
+}
+
+/// The widget whose content `parent` is (`None` for a window).
+pub(crate) fn container_of(parent: NativeParent) -> Option<WidgetId> {
+    match parent {
+        NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) => Some(p),
+        NativeParent::SplitPane { split, .. } => Some(split),
+        _ => None,
+    }
+}
+
+/// Where widget `id` shows in its window, for a target that lays scroll
+/// content out unscrolled (the core keeps no scroll offset): each scroll
+/// view enclosing it is taken as scrolled the least that shows the last
+/// widget inside it in `revealed` (the `ScrollToVisible`s it was sent, in
+/// order), as a platform scrolls: content past the view's far edge moves
+/// just inside. `parent_of` gives a widget's native parent, `absolute` its
+/// unscrolled frame in window coordinates.
+pub(crate) fn revealed_frame(
+    id: WidgetId,
+    parent_of: impl Fn(WidgetId) -> Option<NativeParent>,
+    absolute: impl Fn(WidgetId) -> aluminium_core::Rect,
+    revealed: &[WidgetId],
+) -> aluminium_core::Rect {
+    let inside = |mut w: WidgetId, scroll: WidgetId| loop {
+        match parent_of(w) {
+            Some(NativeParent::ScrollContent(s)) if s == scroll => break true,
+            Some(up) => match container_of(up) {
+                Some(p) => w = p,
+                None => break false,
+            },
+            None => break false,
+        }
+    };
+    let past = |near: f32, extent: f32, view_near: f32, view_extent: f32| {
+        (near + extent - (view_near + view_extent)).max(0.0)
+    };
+    let mut frame = absolute(id);
+    let mut parent = parent_of(id);
+    while let Some(up) = parent {
+        let Some(container) = container_of(up) else {
+            break;
+        };
+        if let NativeParent::ScrollContent(scroll) = up {
+            if let Some(&shown) = revealed.iter().rev().find(|&&w| inside(w, scroll)) {
+                let (view, target) = (absolute(scroll), absolute(shown));
+                frame.x -= past(target.x, target.width, view.x, view.width);
+                frame.y -= past(target.y, target.height, view.y, view.height);
+            }
+        }
+        parent = parent_of(container);
+    }
+    frame
 }

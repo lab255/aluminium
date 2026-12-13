@@ -14,5 +14,13 @@
 # (aluminium_testkit::native::hooks); only an input the backend has no
 # method for still fails, until the backend adopts the unified names in
 # wave 4.
-pointer: step 2 mismatch #2.text — after the press GTK delivers a Move at the press position with the button held (the pad shows "Move 10,20 Some(Primary) ok" where the reference shows the Down), an extra event the contract does not allow; the later steps (pointer_cancel, which GtkTestDriver lacks) are not reached. GTK's float error in positions (49.999996 for 50) is within the scenario's 0.01 pt tolerance (owner WS-6, wave 4)
-environment: step 0 missing-hook simulate_environment — GtkTestDriver cannot report a simulated environment (WS-1D's simulate_environment; owner WS-6, wave 4)
+crud-rs: step 35 missing-hook respond_to_next_alert_with_key — GtkTestDriver answers an alert with Escape only, not Return; the explicit Delete click and the Escape steps before it run (owner WS-6, wave 4)
+
+# The WS-1 Phase D scenarios (WS-7 Phase D). GTK implements them in WS-6D
+# and WS-6E; what is left depends on the run's environment or the design.
+status-item: step 0 missing-hook click_status_item — GTK declares `status_items` only when a StatusNotifierWatcher with a registered host is on the session bus, checked at startup; the conformance run's session bus (dbus-run-session) has none, so the status item is left out and there is nothing to click. Natively tested against a fake watcher in aluminium-gtk's tests/native/tray.rs (owner WS-7: run the scenario with a watcher, or keep this line)
+reopen: step 0 missing-hook simulate_reopen — GTK leaves `reopen` off by design: an Aluminium GTK app is not a unique-instance GApplication, so nothing reactivates a running one (WS-6E)
+scroll-to-visible: step 0 missing-readback scrolled_into_view — the test kit cannot tell whether GTK shows a widget within its scroll view (no `TestDriverExt::scrolled_into_view` for GtkTestDriver: the visible rect of the enclosing scroll view against the widget's frame; owner WS-7, with a scroll-offset readback from WS-6, wave 4)
+
+# The gallery (WS-11 C1, #54).
+gallery-accessibility: step 0 a11y-mismatch 72a2deaacbc65be5 — the gallery's NavigationSplit is a GtkPaned that GTK's accessible tree reports as a plain group, so `window "Controls": children are [group], expected [split-group]`; the GTK backend should give a split view the split-group role (owner WS-6, wave 5)

@@ -177,6 +177,36 @@ fn a_thousand_random_kits_build_and_validate() {
         let theme = std::panic::catch_unwind(|| kit.build())
             .unwrap_or_else(|_| panic!("seed {seed}: build panicked for {kit:?}"));
         assert_finite(&theme, seed);
+        // WS-9 Phase D: a group is more rounded than its controls (1.5× the
+        // base radius, WAVE4B §2.6 trait 2), and square only in a sharp kit.
+        // The one exception is a pill kit: its controls are fully rounded
+        // (`medium` is `full`), which no container follows, so its groups
+        // keep the 1.5× rule: between the small (½× base) and large (2×
+        // base) steps, and never fully round.
+        let r = &theme.metrics.radius;
+        let group = theme.metrics.radius_group;
+        match kit.radius.style {
+            RadiusStyle::Sharp => assert_eq!(group, 0.0, "seed {seed}"),
+            RadiusStyle::Rounded => assert!(
+                group >= r.medium,
+                "seed {seed}: radius_group {group} below the control radius {} for {kit:?}",
+                r.medium
+            ),
+            RadiusStyle::Pill => {
+                assert_eq!(
+                    r.medium, r.full,
+                    "seed {seed}: pill controls are fully rounded"
+                );
+                assert!(
+                    r.small <= group && group <= r.large && group < r.full,
+                    "seed {seed}: a pill kit's radius_group {group} is not 1.5× its base \
+                     ({} to {})",
+                    r.small,
+                    r.large
+                );
+            }
+        }
+        assert!(theme.metrics.radius_group.is_finite(), "seed {seed}");
         for warning in kit.validate() {
             match warning {
                 KitWarning::Contrast(issue) => {
@@ -272,19 +302,22 @@ fn validate_names_the_failing_pair() {
 /// combinations), against its own platform's system colours.
 #[test]
 fn every_built_in_theme_passes_the_contrast_assertion() {
-    let themes = [
-        (Theme::macos(), Platform::MacOS),
-        (Theme::fluent(), Platform::Windows),
-        (Theme::adwaita(), Platform::Linux),
-        (Theme::aluminium(), Platform::MacOS),
-        (DesignKit::aluminium().build(), Platform::Windows),
-        (DesignKit::aluminium().build(), Platform::Linux),
-        (DesignKit::fluent().build(), Platform::MacOS),
-        (DesignKit::fluent().build(), Platform::Windows),
-        (DesignKit::fluent().build(), Platform::Linux),
-        (DesignKit::new("Default").build(), Platform::MacOS),
+    // Built one at a time in the loop: ten themes held at once (with a
+    // debug build's temporaries) overflow a test thread's 2 MB stack.
+    let themes: [(fn() -> Theme, Platform); 10] = [
+        (Theme::macos, Platform::MacOS),
+        (Theme::fluent, Platform::Windows),
+        (Theme::adwaita, Platform::Linux),
+        (Theme::aluminium, Platform::MacOS),
+        (|| DesignKit::aluminium().build(), Platform::Windows),
+        (|| DesignKit::aluminium().build(), Platform::Linux),
+        (|| DesignKit::fluent().build(), Platform::MacOS),
+        (|| DesignKit::fluent().build(), Platform::Windows),
+        (|| DesignKit::fluent().build(), Platform::Linux),
+        (|| DesignKit::new("Default").build(), Platform::MacOS),
     ];
     for (theme, platform) in themes {
+        let theme = theme();
         let issues = theme.contrast_issues(platform);
         assert!(
             issues.is_empty(),
@@ -588,6 +621,9 @@ mod serialisation {
         let mut kits = vec![
             DesignKit::aluminium(),
             DesignKit::fluent(),
+            DesignKit::graphite(),
+            DesignKit::sorbet(),
+            DesignKit::paper(),
             DesignKit::new("sys").accent(Accent::System),
         ];
         let mut rng = Rng(42);

@@ -180,6 +180,10 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.key_events = true;
     capabilities.key_equivalents = true;
     capabilities.button_roles = true;
+    capabilities.surface_button_roles = true;
+    // A clickable surface's `KeyEquivalent` takes its turn in document
+    // order with the native buttons (see `keyboard.rs`).
+    capabilities.surface_key_equivalents = true;
     capabilities.button_styles = true;
     capabilities.control_sizes = true;
     capabilities.tooltips = true;
@@ -190,6 +194,16 @@ pub(super) fn capabilities() -> Capabilities {
     // reported with `composing`, and the end of a composition with
     // `discarded_text` and `cancelled` (see `text.rs`).
     capabilities.ime_composition = true;
+    // WS-4 Phase E: the app-level kinds (`web_view.rs`, `log_view.rs`,
+    // `status_item.rs`, `services.rs`) and quitting through the core.
+    capabilities.web_view = true;
+    capabilities.log_view = true;
+    capabilities.status_items = true;
+    capabilities.activation_policy = true;
+    capabilities.reopen = true;
+    capabilities.clipboard_write = true;
+    capabilities.open_url = true;
+    capabilities.quit_requests = true;
     // Phase D: native chrome (see `window.rs`, `toolbar.rs`, `split.rs`).
     capabilities.window_styles = true;
     capabilities.window_insets = true;
@@ -203,6 +217,11 @@ pub(super) fn capabilities() -> Capabilities {
     // `Prop::Modal`: keys stay inside the topmost modal surface (see
     // `keyboard.rs`).
     capabilities.modal_surfaces = true;
+    // A themed control's state reaches VoiceOver from its surface's props
+    // (see `surface.rs`).
+    capabilities.surface_accessibility_state = true;
+    // `Prop::Borderless`: plain text fields and text areas (`text.rs`).
+    capabilities.borderless_text = true;
     capabilities
 }
 
@@ -278,6 +297,8 @@ pub(super) struct State {
     /// last menu shown (`None` outside the driver).
     pub(super) context_menu_responses: Option<super::context_menu::MenuResponses>,
     pub(super) last_context_menu: Option<Retained<objc2_app_kit::NSMenu>>,
+    /// The context menu the test driver held, as it was on screen.
+    pub(super) held_context_menu: Option<super::context_menu::HeldMenu>,
     /// Each widget's outermost view pointer -> id, for hit testing.
     pub(super) widget_by_view: HashMap<usize, WidgetId>,
     /// See [`LaunchOptions::frame_autosave`].
@@ -293,6 +314,10 @@ pub(super) struct State {
     /// A widget was created, destroyed or reordered in the current batch,
     /// so the key-view loops are rebuilt after it (`rebuild_key_loops`).
     pub(super) key_loop_dirty: bool,
+    /// Surfaces whose field-chrome props changed while a prop was set:
+    /// their editors' native frames are decided again right after
+    /// (`refresh_field_chrome`).
+    pub(super) field_chrome_dirty: Vec<WidgetId>,
     /// The focused widget as last reported to the core (see `focus.rs`).
     pub(super) focused: Option<WidgetId>,
     /// The key window, or the last of ours that was key.
@@ -368,6 +393,8 @@ pub(super) struct Shared {
     pub(super) text_measurers: Vec<MacTextMeasurer>,
     /// This controller's number in the waker's registry (`wake.rs`).
     pub(super) wake_key: Cell<u64>,
+    /// Status items, the clipboard and URL boundaries (`services.rs`).
+    pub(super) services: RefCell<super::services::Services>,
 }
 
 impl Drop for Shared {
@@ -438,11 +465,13 @@ impl Shared {
                 context_tracking: false,
                 context_menu_responses: options.test_driver.then(VecDeque::new),
                 last_context_menu: None,
+                held_context_menu: None,
                 widget_by_view: HashMap::new(),
                 frame_autosave: options.frame_autosave,
                 cascade_from: None,
                 dispatches: 0,
                 key_loop_dirty: false,
+                field_chrome_dirty: Vec::new(),
                 focused: None,
                 focus_window: None,
                 focus_requests: Vec::new(),
@@ -469,6 +498,7 @@ impl Shared {
             metrics,
             text_measurers,
             wake_key: Cell::new(0),
+            services: RefCell::new(super::services::Services::new(options.test_driver)),
         });
         let delegate = AluDelegate::new(mtm, Rc::downgrade(&shared));
         shared.state.borrow_mut().delegate = Some(delegate.clone());
@@ -722,6 +752,19 @@ impl Shared {
                                 entry.deferred_text = Some(text);
                             }
                             prop => {
+                                // Whether a surface stops or starts being
+                                // field chrome around its editors.
+                                let chrome = matches!(entry.widget, NativeWidget::Surface(_))
+                                    && matches!(
+                                        prop,
+                                        aluminium_core::protocol::Prop::Background(_)
+                                            | aluminium_core::protocol::Prop::BorderColor(_)
+                                            | aluminium_core::protocol::Prop::SurfaceRole(_)
+                                            | aluminium_core::protocol::Prop::AccessibilityRole(_)
+                                    );
+                                if chrome {
+                                    self.state.borrow_mut().field_chrome_dirty.push(id);
+                                }
                                 // A radio group's rows are rebuilt: new
                                 // key views.
                                 let rebuilds = matches!(
@@ -739,6 +782,10 @@ impl Shared {
                             }
                         }
                         self.state.borrow_mut().widgets.insert(id, entry);
+                        let dirty = std::mem::take(&mut self.state.borrow_mut().field_chrome_dirty);
+                        for surface in dirty {
+                            self.refresh_field_chrome(surface);
+                        }
                     }
                     None => violation(format_args!("SetProp for unknown widget {id}")),
                 }
@@ -774,6 +821,7 @@ impl Shared {
                             // layout).
                             self.place_children(id);
                         });
+                        self.log_frame_changed(id);
                     }
                     None => violation(format_args!("SetFrame for unknown widget {id}")),
                 }
@@ -871,6 +919,13 @@ impl Shared {
                 ..
             } => self.show_context_menu(id, &menu, x, y, opening),
             Mutation::CloseContextMenu { id, opening, .. } => self.close_context_menu(id, opening),
+            mutation @ (Mutation::SetClipboardText { .. }
+            | Mutation::OpenUrl { .. }
+            | Mutation::SetActivationPolicy { .. }
+            | Mutation::SetStatusItem { .. }
+            | Mutation::AppendText { .. }
+            | Mutation::DecideNavigation { .. }
+            | Mutation::PostWebMessage { .. }) => self.apply_service_mutation(mutation),
             other => aluminium_core::unhandled!("appkit", "Mutation", &other),
         }
     }

@@ -39,15 +39,19 @@ fn role_name(role: &str, subrole: Option<&str>) -> Option<&'static str> {
         ("AXCheckBox", _) => "checkbox",
         ("AXRadioGroup", _) => "radio-group",
         ("AXSlider", _) => "slider",
-        ("AXProgressIndicator", _) => "progress",
+        // An indeterminate spinner reports itself as busy.
+        ("AXProgressIndicator" | "AXBusyIndicator", _) => "progress",
         ("AXPopUpButton", _) => "pop-up-button",
         ("AXTextField", Some("AXSecureTextField")) => "secure-text-field",
         ("AXTextField", _) => "text-field",
+        ("AXTextArea", Some(super::a11y::LOG_SUBROLE)) => "log",
         ("AXTextArea", _) => "text-area",
+        ("AXWebArea", _) => "web-area",
         ("AXIncrementor", _) => "spin-button",
         ("AXImage", _) => "image",
         ("AXScrollArea", _) => "scroll-area",
         ("AXSplitter", _) => "separator",
+        ("AXSplitGroup", _) => "split-group",
         ("AXList", _) => "list",
         _ => return None,
     })
@@ -157,7 +161,7 @@ impl Shared {
         by_element: &HashMap<usize, (WidgetId, WidgetKind)>,
         out: &mut String,
     ) {
-        for child in children(element) {
+        for child in self.children_of(element) {
             // A presentational surface is not an element: its children
             // are listed in its place.
             if child
@@ -173,6 +177,13 @@ impl Shared {
                     if matches!(kind, WidgetKind::Surface | WidgetKind::Scroll) {
                         self.dump_children(&child, depth + 1, by_element, out);
                     }
+                    // A split view's panes, in order: in the split view, or
+                    // in the items of the controller hosting it.
+                    if kind == WidgetKind::SplitView {
+                        for pane in self.split_panes_of(id) {
+                            self.dump_children(&pane, depth + 1, by_element, out);
+                        }
+                    }
                 }
                 None => {
                     // SAFETY: `accessibilityRole` returns an NSString or nil.
@@ -186,11 +197,69 @@ impl Shared {
         }
     }
 
+    /// `element`'s accessibility children, with a hosted split view put
+    /// back among its root's: hosted, it is no element (the controller's
+    /// split group is the one assistive technology meets, `sidebar.rs`),
+    /// but the tree lists it where the core has it, at its place among the
+    /// root's subviews.
+    fn children_of(&self, element: &AnyObject) -> Vec<Retained<AnyObject>> {
+        let mut kids = children(element);
+        let Some(parent) = element.downcast_ref::<NSView>() else {
+            return kids;
+        };
+        let hosted: Vec<Retained<super::split::AluSplitView>> = self
+            .state
+            .borrow()
+            .windows
+            .values()
+            .filter_map(|w| w.sidebar.as_ref().map(|h| h.split.clone()))
+            .collect();
+        for split in hosted {
+            // SAFETY: `superview` is a plain property read.
+            let in_parent = unsafe { split.superview() }.is_some_and(|p| std::ptr::eq(&*p, parent));
+            if !in_parent {
+                continue;
+            }
+            let subviews = parent.subviews();
+            let index = subviews
+                .iter()
+                .position(|v| std::ptr::eq(&*v, &**split as &NSView))
+                .unwrap_or(subviews.count());
+            let before: Vec<Retained<NSView>> = subviews.iter().take(index).collect();
+            let at = kids
+                .iter()
+                .filter(|kid| {
+                    kid.downcast_ref::<NSView>()
+                        .is_some_and(|v| before.iter().any(|b| v.isDescendantOf(b)))
+                })
+                .count();
+            let view: Retained<NSView> = Retained::into_super(Retained::into_super(split));
+            let object: Retained<AnyObject> = Retained::into(view);
+            kids.insert(at.min(kids.len()), object);
+        }
+        kids
+    }
+
+    /// The pane containers of split view `id`.
+    fn split_panes_of(&self, id: WidgetId) -> Vec<Retained<super::window::FlippedView>> {
+        match self.state.borrow().widgets.get(&id).map(|e| &e.widget) {
+            Some(super::widget::NativeWidget::SplitView(split)) => split.panes(),
+            _ => Vec::new(),
+        }
+    }
+
     fn dump_element(&self, element: &AnyObject, id: WidgetId, depth: usize, out: &mut String) {
         let role = ns_string_attr(element, sel!(accessibilityRole)).unwrap_or_default();
         let subrole = ns_string_attr(element, sel!(accessibilitySubrole));
-        let name =
-            role_name(&role, subrole.as_deref()).map_or_else(|| role.clone(), str::to_string);
+        let name = if element.downcast_ref::<objc2_web_kit::WKWebView>().is_some() {
+            // A WKWebView is a group in this process; the page's AXWebArea
+            // is its child, served by WebKit's content process once an
+            // assistive app connects (so not readable here). VoiceOver
+            // meets the web area there, and the dump names the widget so.
+            "web-area".to_string()
+        } else {
+            role_name(&role, subrole.as_deref()).map_or_else(|| role.clone(), str::to_string)
+        };
         let _ = write!(out, "{}{name}", "  ".repeat(depth));
 
         let value = value(element);

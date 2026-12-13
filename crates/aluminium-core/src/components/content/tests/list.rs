@@ -1267,20 +1267,11 @@ fn typing_selects_the_row_whose_title_starts_with_it() {
 
 #[test]
 fn a_row_icon_is_sized_to_the_row_icon_size_and_an_unknown_name_falls_back() {
-    use crate::components::content::{RowIcon, FALLBACK_ICON, ROW_ICON_SCALE};
-    use crate::metrics::PlatformMetrics as _;
+    use crate::components::content::{RowIcon, FALLBACK_ICON};
     use crate::protocol::Icon;
     for (name, theme) in IDIOMS {
         let theme = theme();
-        let size = (theme
-            .type_scale
-            .resolve(
-                crate::theme::TextRole::Body,
-                &crate::metrics::DefaultMetrics.body_font(),
-            )
-            .size
-            * ROW_ICON_SCALE)
-            .round();
+        let size = theme.layout.row_icon_size;
         let ui = ui_for(theme, || {
             List::new(
                 || vec![1u32],
@@ -1494,4 +1485,30 @@ fn a_pane_list_keeps_the_lists_background_without_its_box() {
         assert_eq!(bg, plain_bg, "{name}: the list's background");
         assert_eq!((border, radius), (0.0, 0.0), "{name}: no box");
     }
+}
+
+/// Review of #57 batch 2: a context click on a disabled row shows no menu
+/// and does not ask the app's builder (which would offer its items with no
+/// rows to act on); an enabled row still gets its menu.
+#[test]
+fn a_disabled_row_has_no_context_menu() {
+    let items = signal(vms(4));
+    let selection = signal(Vec::<u32>::new());
+    let log = Shared::default();
+    let menus = log.clone();
+    let mut ui = ui_for(Theme::system(), move || {
+        let menus = menus.clone();
+        List::new(move || items.get(), |vm| vm.id, disabled_row)
+            .multi_selection(selection)
+            .context_menu(move |ids| {
+                menus.borrow_mut().menus.push(ids);
+                Menu::new("").item(MenuItem::new("New", || {}))
+            })
+            .into()
+    });
+    ui.request_context_menu(row_widget(&ui, "vm 2"), 4.0, 4.0);
+    assert!(log.borrow().menus.is_empty(), "the builder was not asked");
+    assert!(ui.context_menu.is_none(), "no menu shown");
+    ui.request_context_menu(row_widget(&ui, "vm 1"), 4.0, 4.0);
+    assert_eq!(log.borrow().menus, vec![vec![1]]);
 }

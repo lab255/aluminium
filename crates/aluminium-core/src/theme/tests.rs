@@ -6,7 +6,7 @@ use crate::headless::HeadlessUi;
 use crate::metrics::{ControlMetrics, DefaultMetrics, PlatformMetrics};
 use crate::protocol::{
     ControlSize, Event, FontFamily, HeuristicMeasurer, Mutation, Rgba, SystemColor, WidgetId,
-    WidgetKind, WindowId,
+    WidgetKind, WindowBackground, WindowId,
 };
 use crate::reactive::signal;
 use crate::view::{list_keyed, Button, Column, Divider, Dyn, Image, Row, Surface, Text};
@@ -1519,7 +1519,7 @@ fn component_styles_read_the_theme_metrics_when_resolved() {
     theme.metrics.radius.medium = 27.0;
     theme.metrics.radius.small = 3.0;
     theme.metrics.spacing.md = 21.0;
-    theme.metrics.border_width = 2.0;
+    theme.metrics.stroke.regular = 2.0;
     theme.metrics.control_height_small = 30.0;
     let m = &theme;
     let c = &theme.components;
@@ -1566,4 +1566,106 @@ fn reduced_motion_collapses_durations() {
     let reduced = motion.effective(true);
     assert!(reduced.short.is_zero() && reduced.medium.is_zero() && reduced.long.is_zero());
     assert_eq!(reduced.easing, motion.easing);
+}
+
+/// The `SetWindowBackground` mutations in `batch`.
+fn window_backgrounds(batch: &[Mutation]) -> Vec<WindowBackground> {
+    batch
+        .iter()
+        .filter_map(|m| match m {
+            Mutation::SetWindowBackground { window, background } => {
+                assert_eq!(*window, WINDOW);
+                Some(*background)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn window_background_core(theme: impl Into<ThemeSource>, updates: bool) -> (UiCore, Vec<Mutation>) {
+    let core = UiCore::new(
+        App::new()
+            .window(Window::new("t", || Text::new("x").into()))
+            .theme(theme),
+    );
+    core.set_measurer(HeuristicMeasurer);
+    core.set_capabilities(crate::protocol::Capabilities {
+        window_background_updates: updates,
+        ..Default::default()
+    });
+    let init = core.init();
+    (core, init)
+}
+
+#[test]
+fn a_kit_paints_its_window_and_a_preset_hands_it_back_to_the_platform() {
+    let theme = signal(Theme::aluminium());
+    let (core, init) = window_background_core(theme, true);
+    let kit = Theme::aluminium();
+    assert_eq!(
+        kit.window_background,
+        Some(Color::Token(ColorToken::WindowBackground))
+    );
+    let create = init
+        .iter()
+        .position(|m| matches!(m, Mutation::CreateWindow { .. }))
+        .expect("CreateWindow");
+    let set = init
+        .iter()
+        .position(|m| matches!(m, Mutation::SetWindowBackground { .. }))
+        .expect("the kit's window background is sent");
+    assert!(create < set, "SetWindowBackground follows CreateWindow");
+    assert_eq!(
+        window_backgrounds(&init),
+        [WindowBackground::Solid(light(
+            &kit,
+            ColorToken::WindowBackground
+        ))]
+    );
+
+    // The window's appearance re-resolves the colour.
+    let batch = core.handle_event(Event::WindowAppearanceChanged {
+        window: WINDOW,
+        appearance: Appearance::Dark,
+    });
+    assert_eq!(
+        window_backgrounds(&batch),
+        [WindowBackground::Solid(dark(
+            &kit,
+            ColorToken::WindowBackground
+        ))]
+    );
+
+    // A preset leaves the window to the platform again; a second preset
+    // sends nothing.
+    theme.set(Theme::macos());
+    let batch = core.flush();
+    assert_eq!(window_backgrounds(&batch), [WindowBackground::Default]);
+    theme.set(Theme::fluent());
+    assert!(window_backgrounds(&core.flush()).is_empty());
+}
+
+#[test]
+fn window_backgrounds_wait_for_the_capability_and_yield_to_the_app() {
+    // A backend without the capability is never sent one.
+    let (core, init) = window_background_core(signal(Theme::aluminium()), false);
+    assert!(window_backgrounds(&init).is_empty());
+    let batch = core.handle_event(Event::WindowAppearanceChanged {
+        window: WINDOW,
+        appearance: Appearance::Dark,
+    });
+    assert!(window_backgrounds(&batch).is_empty());
+
+    // An app that chose the window's background keeps it.
+    let core = UiCore::new(
+        App::new()
+            .window(Window::new("t", || Text::new("x").into()).background(WindowBackground::Glass))
+            .theme(Theme::aluminium()),
+    );
+    core.set_measurer(HeuristicMeasurer);
+    core.set_capabilities(crate::protocol::Capabilities {
+        window_background_updates: true,
+        ..Default::default()
+    });
+    assert!(window_backgrounds(&core.init()).is_empty());
 }

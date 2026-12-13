@@ -147,6 +147,9 @@ pub struct Command {
     pub(crate) confirm_suppressed: Option<crate::reactive::Signal<bool>>,
     /// Rust adapter: the confirmation built as the command is invoked.
     pub(crate) confirm_with: Option<Rc<dyn Fn() -> Option<Alert>>>,
+    /// `Some` for a submenu entry of [`Commands::submenu`]: not a command
+    /// itself (nothing invokes it), the commands it holds.
+    pub(crate) submenu: Option<Rc<Vec<Command>>>,
 }
 
 impl Command {
@@ -159,6 +162,7 @@ impl Command {
             checked_with: None,
             confirm_suppressed: None,
             confirm_with: None,
+            submenu: None,
         }
     }
 
@@ -340,9 +344,57 @@ impl Commands {
         self.group(group, [command])
     }
 
-    /// Every declared command, in order.
+    /// Add a submenu titled `title` holding `commands` to `group`, after
+    /// the group's commands so far ("Move to Folder" in a notes app's
+    /// File menu). Its commands are declared like the others: toolbar
+    /// items, buttons and context menus refer to them by id and their
+    /// shortcuts work. Where a menu has no submenus of its own (GNOME's
+    /// primary menu, a toolbar's overflow) they are listed in its place.
+    ///
+    /// ```
+    /// use aluminium_core::components::shell::{Command, CommandGroup, Commands};
+    /// let commands = Commands::standard().submenu(
+    ///     CommandGroup::File,
+    ///     "Move to Folder",
+    ///     [Command::new("note.move.inbox", "Inbox"), Command::new("note.move.archive", "Archive")],
+    /// );
+    /// # let _ = commands;
+    /// ```
+    pub fn submenu(
+        self,
+        group: CommandGroup,
+        title: impl Into<String>,
+        commands: impl IntoIterator<Item = Command>,
+    ) -> Self {
+        let title = title.into();
+        let mut entry = Command::new(format!("submenu:{}/{title}", group.title()), title);
+        entry.submenu = Some(Rc::new(commands.into_iter().collect()));
+        self.group(group, [entry])
+    }
+
+    /// Every declared command, in order, those in submenus included.
     pub fn iter(&self) -> impl Iterator<Item = &Command> {
-        self.groups.iter().flat_map(|(_, c)| c.iter())
+        let mut out = Vec::new();
+        for (_, list) in &self.groups {
+            leaves_into(list, &mut out);
+        }
+        out.into_iter()
+    }
+}
+
+/// The commands of `list` and, recursively, of its submenus, in order.
+pub(crate) fn leaves(list: &[Command]) -> Vec<&Command> {
+    let mut out = Vec::new();
+    leaves_into(list, &mut out);
+    out
+}
+
+fn leaves_into<'a>(list: &'a [Command], out: &mut Vec<&'a Command>) {
+    for c in list {
+        match &c.submenu {
+            Some(children) => leaves_into(children, out),
+            None => out.push(c),
+        }
     }
 }
 
@@ -352,28 +404,26 @@ impl Commands {
 /// The commands of a running app, by id.
 pub(crate) struct CommandSet {
     pub(crate) commands: Commands,
-    by_id: HashMap<String, (usize, usize)>,
+    /// Every command (submenus' included), by id.
+    by_id: HashMap<String, Command>,
 }
 
 impl CommandSet {
     pub(crate) fn new(commands: Commands) -> Self {
         let mut by_id = HashMap::new();
-        for (g, (_, list)) in commands.groups.iter().enumerate() {
-            for (i, c) in list.iter().enumerate() {
-                let previous = by_id.insert(c.props.id.clone(), (g, i));
-                debug_assert!(
-                    previous.is_none(),
-                    "command id {:?} is declared twice",
-                    c.props.id
-                );
-            }
+        for c in commands.iter() {
+            let previous = by_id.insert(c.props.id.clone(), c.clone());
+            debug_assert!(
+                previous.is_none(),
+                "command id {:?} is declared twice",
+                c.props.id
+            );
         }
         Self { commands, by_id }
     }
 
     pub(crate) fn get(&self, id: &str) -> Option<&Command> {
-        let (g, i) = *self.by_id.get(id)?;
-        Some(&self.commands.groups[g].1[i])
+        self.by_id.get(id)
     }
 
     /// The first command with `role`.
@@ -490,7 +540,7 @@ fn build_menu_bar(shell: &Rc<ShellShared>, idiom: &Idiom) -> MenuBar {
         // go in the same first menu.
         let mut menu = Menu::new(name.clone());
         for entry in app_items.into_iter().flatten() {
-            menu = menu.item(entry);
+            menu = entry.add_to(menu);
         }
         bar = bar.menu(menu);
     }
@@ -503,8 +553,8 @@ fn build_menu_bar(shell: &Rc<ShellShared>, idiom: &Idiom) -> MenuBar {
     if !mac {
         for section in app_items_for(idiom, AppSlot::File, shell) {
             file = file.separator();
-            for item in section {
-                file = file.item(item);
+            for entry in section {
+                file = entry.add_to(file);
             }
         }
     }
@@ -575,8 +625,8 @@ fn build_menu_bar(shell: &Rc<ShellShared>, idiom: &Idiom) -> MenuBar {
     if !mac {
         for section in app_items_for(idiom, AppSlot::Help, shell) {
             help = help.separator();
-            for item in section {
-                help = help.item(item);
+            for entry in section {
+                help = entry.add_to(help);
             }
         }
     }
@@ -593,7 +643,7 @@ enum AppSlot {
 /// The App group's sections for `slot`: on Windows and GNOME, Settings
 /// (or Preferences) and the app's own App commands at the end of File,
 /// then Quit (or Exit); About in Help.
-fn app_items_for(idiom: &Idiom, slot: AppSlot, shell: &Rc<ShellShared>) -> Vec<Vec<MenuItem>> {
+fn app_items_for(idiom: &Idiom, slot: AppSlot, shell: &Rc<ShellShared>) -> Vec<Vec<AppEntry>> {
     let set = shell.commands();
     let own: Vec<Command> = set
         .as_ref()
@@ -620,7 +670,7 @@ fn app_items_for(idiom: &Idiom, slot: AppSlot, shell: &Rc<ShellShared>) -> Vec<V
 /// commands, Quit. Role commands the app declared take their role item's
 /// place.
 // Four slots: About, Settings, the app's own items, Quit.
-fn app_menu_items(shell: &Rc<ShellShared>, idiom: &Idiom, own: &[Command]) -> [Vec<MenuItem>; 4] {
+fn app_menu_items(shell: &Rc<ShellShared>, idiom: &Idiom, own: &[Command]) -> [Vec<AppEntry>; 4] {
     let name = shell.name();
     let set = shell.commands();
     let standard = set
@@ -630,17 +680,25 @@ fn app_menu_items(shell: &Rc<ShellShared>, idiom: &Idiom, own: &[Command]) -> [V
 
     let mut about = Vec::new();
     if let Some(command) = declared(CommandRole::About) {
-        about.push(role_item(MenuRole::About, &command, shell));
+        about.push(AppEntry::Item(role_item(MenuRole::About, &command, shell)));
     } else if idiom.platform == Platform::MacOS {
-        about.push(MenuItem::role(MenuRole::About).title(format!("About {name}")));
+        about.push(AppEntry::Item(
+            MenuItem::role(MenuRole::About).title(format!("About {name}")),
+        ));
     }
 
     let mut settings = Vec::new();
     if let Some(command) = shell.settings_command(idiom) {
-        settings.push(role_item(MenuRole::Settings, &command, shell));
+        settings.push(AppEntry::Item(role_item(
+            MenuRole::Settings,
+            &command,
+            shell,
+        )));
     }
 
-    let middle: Vec<MenuItem> = own
+    // The app's own App commands, its submenus kept (only a primary menu
+    // or an overflow lists a submenu's commands in its place).
+    let middle: Vec<AppEntry> = own
         .iter()
         .filter(|c| {
             !matches!(
@@ -648,16 +706,37 @@ fn app_menu_items(shell: &Rc<ShellShared>, idiom: &Idiom, own: &[Command]) -> [V
                 CommandRole::About | CommandRole::Settings | CommandRole::Quit
             )
         })
-        .map(|c| item(c, shell))
+        .map(|c| match &c.submenu {
+            Some(children) => AppEntry::Submenu(items_menu(&c.props.title, children, shell)),
+            None => AppEntry::Item(item(c, shell)),
+        })
         .collect();
 
     let mut quit = Vec::new();
     if let Some(command) = declared(CommandRole::Quit) {
-        quit.push(role_item(MenuRole::Quit, &command, shell));
+        quit.push(AppEntry::Item(role_item(MenuRole::Quit, &command, shell)));
     } else if standard.quit {
-        quit.push(MenuItem::role(MenuRole::Quit).title(quit_title(idiom, &name)));
+        quit.push(AppEntry::Item(
+            MenuItem::role(MenuRole::Quit).title(quit_title(idiom, &name)),
+        ));
     }
     [about, settings, middle, quit]
+}
+
+/// An entry of the App group's sections: an item, or a submenu of the
+/// app's own.
+enum AppEntry {
+    Item(MenuItem),
+    Submenu(Menu),
+}
+
+impl AppEntry {
+    fn add_to(self, menu: Menu) -> Menu {
+        match self {
+            AppEntry::Item(item) => menu.item(item),
+            AppEntry::Submenu(sub) => menu.submenu(sub),
+        }
+    }
 }
 
 /// The platform's title for Quit.
@@ -673,6 +752,8 @@ fn quit_title(idiom: &Idiom, name: &str) -> String {
 /// GNOME convention; Windows has none of its own, and Ctrl+, is what
 /// Windows apps with settings use).
 pub(crate) fn settings_shortcut() -> Shortcut {
+    // In this binary's convention, like an app's own shortcuts: menus and
+    // buttons send it in the backend's.
     Shortcut::new(Key::Character(','), Modifiers::PRIMARY)
 }
 
@@ -701,7 +782,10 @@ fn items_menu(title: &str, commands: &[Command], shell: &Rc<ShellShared>) -> Men
 
 fn append(mut menu: Menu, commands: &[Command], shell: &Rc<ShellShared>) -> Menu {
     for c in commands {
-        menu = menu.item(item(c, shell));
+        menu = match &c.submenu {
+            Some(children) => menu.submenu(items_menu(&c.props.title, children, shell)),
+            None => menu.item(item(c, shell)),
+        };
     }
     menu
 }
@@ -754,10 +838,20 @@ impl Command {
 /// let menu = CommandMenu::new().command("edit.copy").separator().command("contact.delete");
 /// # let _ = menu;
 /// ```
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct CommandMenu {
-    /// Command ids; `None` is a separator.
-    pub entries: Vec<Option<String>>,
+    pub entries: Vec<CommandMenuEntry>,
+}
+
+/// One entry of a [`CommandMenu`].
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum CommandMenuEntry {
+    /// The command with this id.
+    Command(String),
+    Separator,
+    /// A submenu with this title.
+    Submenu(String, CommandMenu),
 }
 
 impl CommandMenu {
@@ -767,13 +861,22 @@ impl CommandMenu {
 
     /// Append the command `id`.
     pub fn command(mut self, id: impl Into<String>) -> Self {
-        self.entries.push(Some(id.into()));
+        self.entries.push(CommandMenuEntry::Command(id.into()));
         self
     }
 
     /// Append a separator.
     pub fn separator(mut self) -> Self {
-        self.entries.push(None);
+        self.entries.push(CommandMenuEntry::Separator);
+        self
+    }
+
+    /// Append a submenu titled `title` ("Move to Folder"). For items that
+    /// are not commands (one per folder, say), build the [`Menu`] and add
+    /// a [`Menu::submenu`] of your own.
+    pub fn submenu(mut self, title: impl Into<String>, menu: CommandMenu) -> Self {
+        self.entries
+            .push(CommandMenuEntry::Submenu(title.into(), menu));
         self
     }
 }
@@ -784,18 +887,26 @@ impl From<CommandMenu> for Menu {
     /// hook runs then). Unknown ids are left out, with a warning.
     fn from(menu: CommandMenu) -> Menu {
         let shell = use_shell().map(|s| s.0);
-        let mut out = Menu::new("");
-        for entry in menu.entries {
-            match entry {
-                None => out = out.separator(),
-                Some(id) => match shell.as_ref().and_then(|s| s.command(&id).map(|c| (s, c))) {
+        command_menu(Menu::new(""), menu, shell.as_ref())
+    }
+}
+
+fn command_menu(mut out: Menu, menu: CommandMenu, shell: Option<&Rc<ShellShared>>) -> Menu {
+    for entry in menu.entries {
+        match entry {
+            CommandMenuEntry::Separator => out = out.separator(),
+            CommandMenuEntry::Submenu(title, menu) => {
+                out = out.submenu(command_menu(Menu::new(title), menu, shell));
+            }
+            CommandMenuEntry::Command(id) => {
+                match shell.and_then(|s| s.command(&id).map(|c| (s, c))) {
                     Some((shell, command)) => out = out.item(item(&command, shell)),
                     None => warn_unknown(&id),
-                },
+                }
             }
         }
-        out
     }
+    out
 }
 
 /// A push button made from a command: its title, enabled state, help and

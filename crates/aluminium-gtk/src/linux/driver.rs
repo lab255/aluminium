@@ -64,6 +64,7 @@ impl GtkTestDriver {
 
     fn build(app: App, measurer: Option<Rc<dyn TextMeasurer>>) -> Result<Self, AluError> {
         gtk4::init().map_err(|e| AluError::Backend(format!("GTK could not start: {e}")))?;
+        super::adw::init().map_err(AluError::Backend)?;
         test_im::install();
         let shared = Shared::new(
             UiCore::new(app),
@@ -72,6 +73,9 @@ impl GtkTestDriver {
             Rc::new(FrameCheck::default()),
         );
         shared.event_log.replace(Some(Vec::new()));
+        // Clipboard writes and opened URLs never leave the process.
+        shared.services.borrow_mut().stub = Some(super::services::Stub::default());
+        shared.services.borrow_mut().under_test = true;
         shared.boot();
         Ok(GtkTestDriver {
             shared,
@@ -255,8 +259,9 @@ impl GtkTestDriver {
         Ok(())
     }
 
-    /// The announcements recorded so far, as `("add" | "remove", object
-    /// path)`. Pump first to receive them.
+    /// The tree changes recorded so far, as `("add" | "remove", object
+    /// path)`, and the announcements (`Mutation::Announce`) as
+    /// `("announcement", message)`. Pump first to receive them.
     pub fn a11y_tree_changes(&self) -> Vec<(String, String)> {
         self.a11y_recorder
             .as_ref()
@@ -274,6 +279,19 @@ impl GtkTestDriver {
     /// afterwards to see the events it caused.
     pub fn a11y_do_action(&mut self, id: WidgetId, index: i32) -> Result<bool, String> {
         a11y::atspi::do_action(&self.shared, id, index)
+    }
+
+    /// The layout metrics this backend gives the core.
+    pub fn layout_metrics(&self) -> aluminium_core::theme::LayoutMetrics {
+        use aluminium_core::metrics::PlatformMetrics;
+        self.shared.metrics.layout_metrics()
+    }
+
+    /// Each libadwaita layout metric's raw measurement, taken afresh from
+    /// its source widget (see `layout`'s docs).
+    #[cfg(feature = "libadwaita")]
+    pub fn layout_metric_sources() -> super::LayoutSources {
+        super::layout::adw::sources()
     }
 
     /// The control metrics this backend gave the core, per kind and
@@ -538,173 +556,22 @@ impl GtkTestDriver {
         Some(self.shared.state.borrow().windows.get(&id)?.window.clone())
     }
 
-    /// Whether a `Quit` has been applied.
-    pub fn is_quit(&self) -> bool {
-        self.shared.quit.get()
-    }
-
-    /// Ask to close a window the way the window manager does: through
-    /// `close-request`.
-    pub fn request_close(&mut self, window: WindowId) {
-        if let Some(window) = self.window(window) {
-            window.close();
-        }
-    }
-
-    /// File panels currently on screen.
-    pub fn open_file_dialogs(&self) -> usize {
-        self.shared.state.borrow().dialogs.len()
-    }
-
-    /// Dismiss every open file panel, as the user pressing Cancel would.
-    /// Their completions arrive on a later [`pump`](Self::pump).
-    pub fn cancel_file_dialogs(&mut self) {
-        let dialogs: Vec<_> = self
-            .shared
-            .state
-            .borrow()
-            .dialogs
-            .values()
-            .map(|dialog| dialog.cancellable.clone())
-            .collect();
-        for cancellable in dialogs {
-            cancellable.cancel();
-        }
-    }
-
-    /// Change the system appearance as the settings portal would report it
-    /// (`None`: no preference).
-    pub fn simulate_system_appearance(&mut self, appearance: Option<Appearance>) {
-        let scheme = match appearance {
-            Some(Appearance::Dark) => Some(1),
-            Some(_) => Some(2),
-            None => Some(0),
-        };
-        self.shared.system_appearance.simulate_portal_scheme(scheme);
-        sync_appearance(&self.shared);
-    }
-
-    /// Whether GTK is currently asked to render its dark variant.
-    pub fn renders_dark(&self) -> bool {
-        gtk4::Settings::default().is_some_and(|s| s.is_gtk_application_prefer_dark_theme())
-    }
-}
-
-impl BackendTestDriver for GtkTestDriver {
-    fn pump(&mut self, max: Duration) {
-        let context = glib::MainContext::default();
-        let start = Instant::now();
-        let mut idle_since = Instant::now();
-        while start.elapsed() < max {
-            if context.pending() {
-                context.iteration(false);
-                idle_since = Instant::now();
-            } else if idle_since.elapsed() >= SETTLE {
-                return;
-            } else {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        }
-    }
-
-    fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
-        let state = self.shared.state.borrow();
-        let entry = state.widgets.get(&id)?;
-        let root = entry.native.root();
-        // GTK allocates whole pixels at an exact (possibly fractional)
-        // origin. When the allocation is exactly what the last frame
-        // produces, report that frame, so snapshots compare with the
-        // headless backend's; otherwise the allocation as GTK has it.
-        let frame = match (check::allocation(entry), entry.frame) {
-            (Some(allocation), Some(frame))
-                if check::allocation_matches(
-                    frame,
-                    allocation,
-                    root.root()
-                        .and_then(|r| r.downcast::<gtk4::Window>().ok())
-                        .map_or(1.0, |w| check::window_surface_scale(&w)),
-                ) =>
-            {
-                frame
-            }
-            (Some(allocation), _) => allocation,
-            (None, _) => entry.container.frame_of(&root).unwrap_or_default(),
-        };
-        let mut snapshot = WidgetSnapshot::new(entry.kind, frame);
-        snapshot.enabled = root.is_sensitive();
-        snapshot.hidden = hidden_in_window(&root);
-        snapshot.focused = focus::current(&self.shared) == Some(id);
-        snapshot.a11y_role = Some(format!("{:?}", a11y::node(&entry.native).accessible_role()));
-        snapshot.a11y_label = entry.state.a11y_label.clone().or_else(|| {
-            let text = match &entry.native {
-                Native::Label(label) => label.text(),
-                Native::Button { label, .. } | Native::Check { label, .. } => label.text(),
-                _ => return None,
-            };
-            (!text.is_empty()).then(|| text.to_string())
-        });
-        match &entry.native {
-            Native::Label(label) => snapshot.text = Some(label.text().into()),
-            Native::Button { label, .. } => snapshot.text = Some(label.text().into()),
-            Native::Check { check, label } => {
-                snapshot.text = Some(label.text().into());
-                snapshot.checked = Some(check.is_active());
-            }
-            // A text input's text includes the input method's marked text,
-            // which GTK keeps out of the buffer.
-            Native::Entry(input) => {
-                snapshot.text = Some(with_preedit(
-                    input.delegate().map(|d| d.upcast()),
-                    input.text().into(),
-                    input.position(),
-                ))
-            }
-            Native::Password(input) => {
-                snapshot.text = Some(with_preedit(
-                    input.delegate().map(|d| d.upcast()),
-                    input.text().into(),
-                    input.position(),
-                ))
-            }
-            Native::TextArea { view, .. } => {
-                let buffer = view.buffer();
-                let (start, end) = buffer.bounds();
-                snapshot.text = Some(with_preedit(
-                    Some(view.clone().upcast()),
-                    buffer.text(&start, &end, true).into(),
-                    buffer.cursor_position(),
-                ));
-                snapshot.enabled = view.is_editable();
-            }
-            Native::Scale { scale, .. } => snapshot.value = Some(scale.value()),
-            Native::Spin(field) => {
-                snapshot.value = Some(field.value());
-                snapshot.text = Some(field.widget().text().into());
-            }
-            Native::Progress { bar, min, max, .. } => {
-                snapshot.value = Some(min + bar.fraction() * (max - min));
-            }
-            Native::Switch { switch, .. } => snapshot.checked = Some(switch.is_active()),
-            Native::Select { drop_down, .. } => {
-                let selected = drop_down.selected();
-                snapshot.selected =
-                    (selected != gtk4::INVALID_LIST_POSITION).then_some(selected as usize);
-            }
-            Native::Radio { rows, .. } => {
-                snapshot.selected = rows.iter().position(|(row, _)| row.is_active());
-            }
-            _ => {}
-        }
-        Some(snapshot)
-    }
-
-    fn perform(&mut self, id: WidgetId, action: NativeAction) {
+    /// [`BackendTestDriver::perform`], refusing an action the widget
+    /// does not take (a click on a static label) or a widget the backend
+    /// does not have with an error rather than a panic, for a driver
+    /// that reports the refusal (the test kit's scenarios).
+    pub fn try_perform(&mut self, id: WidgetId, action: NativeAction) -> Result<(), String> {
         // A user cannot operate a disabled control, so neither can the
         // driver: every action on one is a no-op. `enabled` is what
-        // `snapshot` reports (insensitive, or a read-only text area).
+        // `snapshot` reports (insensitive, or a read-only text area), and
+        // a control inside an insensitive ancestor (a disabled themed
+        // surface, a window under a sheet) is out of reach too.
         let enabled = self.snapshot(id).map(|snapshot| snapshot.enabled);
-        if enabled == Some(false) {
-            return;
+        let reachable = self
+            .native_widget(id)
+            .is_none_or(|widget| widget.is_sensitive());
+        if enabled == Some(false) || !reachable {
+            return Ok(());
         }
         // Clone the handles out first: the action dispatches synchronously
         // and the resulting batch needs the state.
@@ -716,7 +583,7 @@ impl BackendTestDriver for GtkTestDriver {
             .get(&id)
             .map(|entry| (NativeHandles::of(&entry.native), entry.native.root()))
         else {
-            panic!("perform {action:?} on unknown widget {id}");
+            return Err(format!("perform {action:?} on unknown widget {id}"));
         };
         match (action, native) {
             (NativeAction::Click, NativeHandles::Button(button)) => button.emit_clicked(),
@@ -734,6 +601,21 @@ impl BackendTestDriver for GtkTestDriver {
                 let hovered = self.hover_return.is_some_and(|(on, _)| on == id);
                 if !click_with_real_input(&root, !hovered) {
                     click_by_signals(&click, &root);
+                }
+            }
+            // A clickable surface whose clicks the pointer controller
+            // reports (pointer events on, as themed controls have) has no
+            // click gesture: a real click at the centre, as a user gives;
+            // where the display takes no injected input, its accessible
+            // press action, which reports the click.
+            (NativeAction::Click, NativeHandles::Surface { click: None, .. })
+                if surface_press_handler(&root).is_some() =>
+            {
+                let hovered = self.hover_return.is_some_and(|(on, _)| on == id);
+                if !click_with_real_input(&root, !hovered) {
+                    if let Some(press) = surface_press_handler(&root) {
+                        press();
+                    }
                 }
             }
             (NativeAction::SetText(text), NativeHandles::Entry(input)) => input.set_text(&text),
@@ -796,8 +678,281 @@ impl BackendTestDriver for GtkTestDriver {
                 focus::sync(&self.shared);
                 let _ = root;
             }
-            (action, _) => panic!("{action:?} is not supported on widget {id}"),
+            (action, _) => return Err(format!("{action:?} is not supported on widget {id}")),
         }
+        Ok(())
+    }
+
+    /// Whether a `Quit` has been applied.
+    pub fn is_quit(&self) -> bool {
+        self.shared.quit.get()
+    }
+
+    /// Ask to close a window the way the window manager does: through
+    /// `close-request`.
+    pub fn request_close(&mut self, window: WindowId) {
+        if let Some(window) = self.window(window) {
+            window.close();
+        }
+    }
+
+    /// File panels currently on screen.
+    pub fn open_file_dialogs(&self) -> usize {
+        self.shared.state.borrow().dialogs.len()
+    }
+
+    /// Dismiss every open file panel, as the user pressing Cancel would.
+    /// Their completions arrive on a later [`pump`](Self::pump).
+    pub fn cancel_file_dialogs(&mut self) {
+        let dialogs: Vec<_> = self
+            .shared
+            .state
+            .borrow()
+            .dialogs
+            .values()
+            .map(|dialog| dialog.cancellable.clone())
+            .collect();
+        for cancellable in dialogs {
+            cancellable.cancel();
+        }
+    }
+
+    /// Change the system appearance as the settings portal would report it
+    /// (`None`: no preference).
+    pub fn simulate_system_appearance(&mut self, appearance: Option<Appearance>) {
+        let scheme = match appearance {
+            Some(Appearance::Dark) => Some(1),
+            Some(_) => Some(2),
+            None => Some(0),
+        };
+        self.shared.system_appearance.simulate_portal_scheme(scheme);
+        sync_appearance(&self.shared);
+    }
+
+    /// Whether GTK is currently asked to render its dark variant (with
+    /// libadwaita, whether its style manager renders dark).
+    pub fn renders_dark(&self) -> bool {
+        super::adw::is_dark().unwrap_or_else(|| {
+            gtk4::Settings::default().is_some_and(|s| s.is_gtk_application_prefer_dark_theme())
+        })
+    }
+}
+
+impl BackendTestDriver for GtkTestDriver {
+    fn pump(&mut self, max: Duration) {
+        let context = glib::MainContext::default();
+        let start = Instant::now();
+        let mut idle_since = Instant::now();
+        while start.elapsed() < max {
+            if context.pending() {
+                context.iteration(false);
+                idle_since = Instant::now();
+            } else if idle_since.elapsed() >= SETTLE {
+                return;
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
+        let state = self.shared.state.borrow();
+        let entry = state.widgets.get(&id)?;
+        let root = entry.native.root();
+        // GTK allocates whole pixels at an exact (possibly fractional)
+        // origin. When the allocation is exactly what the last frame
+        // produces, report that frame, so snapshots compare with the
+        // headless backend's; otherwise the allocation as GTK has it.
+        let frame = match (check::allocation(entry), entry.frame) {
+            (Some(allocation), Some(frame))
+                if check::allocation_matches(
+                    frame,
+                    allocation,
+                    root.root()
+                        .and_then(|r| r.downcast::<gtk4::Window>().ok())
+                        .map_or(1.0, |w| check::window_surface_scale(&w)),
+                ) =>
+            {
+                frame
+            }
+            (Some(allocation), _) => allocation,
+            (None, _) => entry.container.frame_of(&root).unwrap_or_default(),
+        };
+        let mut snapshot = WidgetSnapshot::new(entry.kind, frame);
+        // The widget's own state, as the app set it (the reference's):
+        // a control inside a disabled themed surface is not itself
+        // disabled, though it takes no input (see `try_perform`).
+        snapshot.enabled = root.get_sensitive();
+        snapshot.hidden = hidden_in_window(&root);
+        snapshot.focused = focus::current(&self.shared) == Some(id);
+        snapshot.a11y_role = Some(format!("{:?}", a11y::node(&entry.native).accessible_role()));
+        snapshot.a11y_label = entry.state.a11y_label.clone().or_else(|| {
+            let text = match &entry.native {
+                Native::Label(label) => label.text(),
+                Native::Button { label, .. } | Native::Check { label, .. } => label.text(),
+                _ => return None,
+            };
+            (!text.is_empty()).then(|| text.to_string())
+        });
+        match &entry.native {
+            Native::Label(label) => snapshot.text = Some(label.text().into()),
+            Native::Button { label, .. } => snapshot.text = Some(label.text().into()),
+            Native::Check { check, label } => {
+                snapshot.text = Some(label.text().into());
+                snapshot.checked = Some(check.is_active());
+            }
+            // A text input's text includes the input method's marked text,
+            // which GTK keeps out of the buffer.
+            Native::Entry(input) => {
+                snapshot.text = Some(with_preedit(
+                    input.delegate().map(|d| d.upcast()),
+                    input.text().into(),
+                    input.position(),
+                ))
+            }
+            Native::Password(input) => {
+                snapshot.text = Some(with_preedit(
+                    input.delegate().map(|d| d.upcast()),
+                    input.text().into(),
+                    input.position(),
+                ))
+            }
+            Native::TextArea { view, .. } => {
+                let buffer = view.buffer();
+                let (start, end) = buffer.bounds();
+                snapshot.text = Some(with_preedit(
+                    Some(view.clone().upcast()),
+                    buffer.text(&start, &end, true).into(),
+                    buffer.cursor_position(),
+                ));
+                snapshot.enabled = view.is_editable();
+            }
+            Native::Scale { scale, .. } => snapshot.value = Some(scale.value()),
+            Native::Spin(field) => {
+                snapshot.value = Some(field.value());
+                snapshot.text = Some(field.widget().text().into());
+            }
+            Native::Progress { bar, min, max, .. } => {
+                snapshot.value = Some(min + bar.fraction() * (max - min));
+            }
+            Native::Switch { switch, .. } => snapshot.checked = Some(switch.is_active()),
+            Native::Select { drop_down, .. } => {
+                let selected = drop_down.selected();
+                snapshot.selected =
+                    (selected != gtk4::INVALID_LIST_POSITION).then_some(selected as usize);
+            }
+            Native::Radio { rows, .. } => {
+                snapshot.selected = rows.iter().position(|(row, _)| row.is_active());
+            }
+            Native::Log(log) => snapshot.text = Some(log.text()),
+            _ => {}
+        }
+        Some(snapshot)
+    }
+
+    fn perform(&mut self, id: WidgetId, action: NativeAction) {
+        if let Err(refused) = self.try_perform(id, action) {
+            panic!("{refused}");
+        }
+    }
+
+    // WS-1D's unified inputs, in window coordinates (see `driver_d`).
+
+    fn pointer_down(
+        &mut self,
+        window: WindowId,
+        x: f32,
+        y: f32,
+        press: aluminium_core::inspect::PointerPress,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.button_in_window(window, x, y, press, true)
+    }
+
+    fn pointer_move(
+        &mut self,
+        window: WindowId,
+        x: f32,
+        y: f32,
+        modifiers: Modifiers,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.move_with(window, x, y, modifiers)
+    }
+
+    fn pointer_up(
+        &mut self,
+        window: WindowId,
+        x: f32,
+        y: f32,
+        press: aluminium_core::inspect::PointerPress,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.button_in_window(window, x, y, press, false)
+    }
+
+    fn pointer_cancel(&mut self, window: WindowId) -> aluminium_core::inspect::DriverResult {
+        self.take_pointer(window)
+    }
+
+    fn secondary_click(
+        &mut self,
+        id: WidgetId,
+        x: f32,
+        y: f32,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.secondary_click_at(id, x, y)
+    }
+
+    fn simulate_environment(
+        &mut self,
+        environment: Option<aluminium_core::protocol::Environment>,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.hold_environment(environment)
+    }
+
+    fn capture(&self, window: WindowId) -> Option<aluminium_core::inspect::WindowCapture> {
+        self.window_capture(window)
+    }
+
+    fn resize_window(
+        &mut self,
+        window: WindowId,
+        width: f32,
+        height: f32,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.resize_content(window, width, height)
+    }
+
+    fn drag_split_divider(
+        &mut self,
+        id: WidgetId,
+        divider: usize,
+        position: f32,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.drag_divider(id, divider, position)
+    }
+
+    // WS-6E (`driver_e`).
+    fn click_status_item(
+        &mut self,
+        id: aluminium_core::protocol::StatusItemId,
+        button: aluminium_core::protocol::PointerButton,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.click_status_item_e(id, button)
+    }
+
+    fn simulate_quit_request(&mut self) -> aluminium_core::inspect::DriverResult<bool> {
+        self.simulate_quit_request_e()
+    }
+
+    fn clipboard_text(&self) -> aluminium_core::inspect::DriverResult<Option<String>> {
+        self.clipboard_text_e()
+    }
+
+    fn click_toolbar_item(
+        &mut self,
+        window: WindowId,
+        item: aluminium_core::protocol::ToolbarItemId,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.click_toolbar(window, item)
     }
 }
 
@@ -1103,6 +1258,13 @@ mod keysym {
             other => panic!("no X keysym for {other:?}"),
         }
     }
+}
+
+/// The accessible press handler of a surface's canvas, set while the
+/// surface is clickable.
+fn surface_press_handler(root: &gtk4::Widget) -> Option<Rc<dyn Fn()>> {
+    root.downcast_ref::<super::canvas::Canvas>()?
+        .press_handler()
 }
 
 /// Where input cannot be injected (Wayland), emulate GTK's delivery of a

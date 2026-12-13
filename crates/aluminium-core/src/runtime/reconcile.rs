@@ -31,6 +31,27 @@ pub(crate) fn reused_editor_text() -> Option<String> {
     REUSED_TEXT.with(|slot| slot.borrow().clone())
 }
 
+/// Makes a reused editor's text current (see [`reused_editor_text`]) and
+/// puts the previous value back when dropped, on return and on unwind.
+struct ReusedText(Option<String>);
+
+impl ReusedText {
+    fn enter(text: Option<String>) -> Self {
+        ReusedText(REUSED_TEXT.with(|slot| slot.replace(text)))
+    }
+}
+
+impl Drop for ReusedText {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        let _ = REUSED_TEXT.try_with(|slot| {
+            if let Ok(mut slot) = slot.try_borrow_mut() {
+                *slot = previous;
+            }
+        });
+    }
+}
+
 /// Positionally reconcile the children of `host` against freshly built
 /// views. A child whose shape matches the view at the same index is patched
 /// in place — same taffy node, same native widget, style/props/handlers
@@ -38,6 +59,7 @@ pub(crate) fn reused_editor_text() -> Option<String> {
 /// remaining old children are unmounted and the remaining views mounted
 /// fresh (positional prefix semantics).
 pub(super) fn reconcile_children(rc: &Rc<RefCell<CoreInner>>, host: NodeId, views: Vec<View>) {
+    move_adopted_into_place(rc, host, &views);
     let old: Vec<NodeId> = rc.borrow().tree.children(host);
     let new_len = views.len();
     let mut fell_back = false;
@@ -84,6 +106,7 @@ fn try_patch(rc: &Rc<RefCell<CoreInner>>, key: NodeId, view: View) -> Result<(),
             // host's existing children on its first run, so reuse cascades
             // through nested Dyns.
             patch_style(rc, key, ElementKind::Column, &dv.style);
+            super::mount::set_transparent(rc, key, dv.transparent);
             spawn_dyn_effect(rc, key, dv.builder);
             Ok(())
         }
@@ -109,7 +132,39 @@ fn try_patch(rc: &Rc<RefCell<CoreInner>>, key: NodeId, view: View) -> Result<(),
             spawn_keyed_effect(rc, key, kv.driver);
             Ok(())
         }
+        // A client node a composite adopted, still in its place.
+        ViewNode::Adopt(adopt) if adopt.id == key => {
+            super::tree::composite::host::adopt_defaults(rc, &adopt);
+            Ok(())
+        }
         node => Err(Box::new(View { node })),
+    }
+}
+
+/// Move each client node a composite adopted, already a child of `host`,
+/// to the index its view now has, before the positional pass: a slot
+/// reorder then moves its widgets natively (keeping their state and
+/// focus) instead of remounting them. Earlier indices are settled first,
+/// so each move leaves them alone.
+fn move_adopted_into_place(rc: &Rc<RefCell<CoreInner>>, host: NodeId, views: &[View]) {
+    let mut inner = rc.borrow_mut();
+    let Ok(host_key) = inner.tree.key(host) else {
+        return;
+    };
+    for (to, view) in views.iter().enumerate() {
+        let ViewNode::Adopt(adopt) = &view.node else {
+            continue;
+        };
+        let Ok(key) = inner.tree.key(adopt.id) else {
+            continue;
+        };
+        let children = &inner.tree.nodes[host_key].children;
+        let Some(from) = children.iter().position(|c| *c == key) else {
+            continue;
+        };
+        if from != to && to < children.len() {
+            inner.tree.move_child(host_key, from, to);
+        }
     }
 }
 
@@ -150,11 +205,18 @@ fn patch_element(
             // is a native pane), so a different count mounts a new one.
             let panes_changed = el.kind == ElementKind::SplitView
                 && inner.tree.children(key).len() != el.children.len();
-            // Editable text is tracked in `native_text`, not `applied_props`.
+            // Editable text is tracked apart from `applied_props`: text a
+            // build set and this build no longer sets is stale, but text
+            // only the user typed is the input's own state (like its focus)
+            // and survives the reuse.
+            let text_set_by_build = inner
+                .tree
+                .key(key)
+                .is_ok_and(|k| inner.tree.nodes[k].text_from_build);
             missing
                 || panes_changed
                 || (is_editable(el.kind)
-                    && inner.tree.native_text.contains_key(&id)
+                    && text_set_by_build
                     && !seen.contains(&std::mem::discriminant(&Prop::Text(String::new()))))
         };
         if stale {
@@ -184,20 +246,38 @@ fn patch_element(
         }
         super::context::release_parked(rc);
         for prop in &props {
-            set_prop(rc, key, prop.clone());
+            match prop {
+                // A log's text is what its handle held before the view was
+                // built, and the widget has the rest: a reused log keeps
+                // its lines and appends that.
+                Prop::Text(text) if kind == ElementKind::LogView => {
+                    if !text.is_empty() {
+                        rc.borrow_mut().tree.mutations.push(
+                            crate::protocol::Mutation::AppendText {
+                                id,
+                                text: text.clone(),
+                            },
+                        );
+                    }
+                }
+                _ => set_prop(rc, key, prop.clone()),
+            }
         }
         // A reused editor's current text, for the first evaluation of its
         // reactive props (see [`reused_editor_text`]).
         let text = is_editable(kind)
             .then(|| rc.borrow().tree.native_text.get(&id).cloned())
             .flatten();
-        let previous = REUSED_TEXT.with(|slot| slot.replace(text));
-        for dyn_prop in &dyn_props {
-            let rc = rc.clone();
-            let dyn_prop = dyn_prop.clone();
-            effect(move || set_prop(&rc, key, dyn_prop.eval()));
+        {
+            // Restored on unwind too: a prop that panics must not leave the
+            // old editor's text for the next fresh mount to seed from (H10).
+            let _reused = ReusedText::enter(text);
+            for dyn_prop in &dyn_props {
+                let rc = rc.clone();
+                let dyn_prop = dyn_prop.clone();
+                effect(move || set_prop(&rc, key, dyn_prop.eval()));
+            }
         }
-        REUSED_TEXT.with(|slot| slot.replace(previous));
         interaction::attach_style_tokens(rc, key, kind, &style, interaction.restyle.take());
         interaction::attach(rc, key, widget, interaction, false);
         reconcile_children(rc, key, children);

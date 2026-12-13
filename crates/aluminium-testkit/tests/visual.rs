@@ -29,9 +29,10 @@
 use aluminium_core::Appearance;
 use aluminium_testkit::polish::scenes::{self, Fault};
 use aluminium_testkit::visual::{self, Capture, Image, Outcome, Tolerance};
-use aluminium_testkit::{examples, run, DriverTarget, HeadlessDriver, Scenario};
+use aluminium_testkit::{run, DriverTarget, HeadlessDriver, Scenario};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const CHILD_VAR: &str = "ALUMINIUM_VISUAL_CHILD";
@@ -67,20 +68,16 @@ fn mode() -> Mode {
 /// A scene: what to build, and in which appearance.
 struct SceneSpec {
     name: String,
-    build: fn() -> Scenario,
+    build: Rc<dyn Fn() -> Scenario>,
     appearance: Appearance,
 }
 
-fn gallery() -> Scenario {
-    examples::freeze_timers();
-    let example = examples::Example::named("gallery-rs");
-    Scenario::new("gallery", move || example.app())
-}
-
-fn theme() -> Scenario {
-    examples::freeze_timers();
-    let example = examples::Example::named("theme-rs");
-    Scenario::new("theme", move || example.app())
+fn spec(name: impl Into<String>, build: fn() -> Scenario, appearance: Appearance) -> SceneSpec {
+    SceneSpec {
+        name: name.into(),
+        build: Rc::new(build),
+        appearance,
+    }
 }
 
 fn settings() -> Scenario {
@@ -99,50 +96,37 @@ fn settings_with(fault: Fault) -> Scenario {
     })
 }
 
-/// Every scene: the gallery and the theme example in light and dark, and
-/// the polish settings scene in light. Each is captured at the runner's
-/// own backing scale (recorded in the PNG): a simulated `Step::Scale`
-/// relays out the core but cannot make a 1x display render 2x
-/// pixels, so scale variants would only duplicate the 1x captures.
-fn scenes() -> Vec<SceneSpec> {
+/// Every scene: each example's scenes from the registry
+/// (`visual::scenes`: every example's initial window, and the named
+/// states in `tests/visual/scenes/<example>.scenes`) in light and dark,
+/// and the polish settings scene in light. Each is captured at the
+/// runner's own backing scale (recorded in the PNG): a simulated
+/// `Step::Scale` relays out the core but cannot make a 1x display render
+/// 2x pixels, so scale variants would only duplicate the 1x captures
+/// (2x and 1.5x are deferred to wave 5). An error: the registry is
+/// malformed.
+fn scenes() -> Result<Vec<SceneSpec>, String> {
     let mut all = Vec::new();
-    for (base, build) in [("gallery", gallery as fn() -> Scenario), ("theme", theme)] {
-        for appearance in [Appearance::Light, Appearance::Dark] {
+    for scene in visual::scenes::all()? {
+        let scene = Rc::new(scene);
+        for (suffix, appearance) in [("light", Appearance::Light), ("dark", Appearance::Dark)] {
+            let scene = scene.clone();
             all.push(SceneSpec {
-                name: format!(
-                    "{base}.{}",
-                    if appearance == Appearance::Dark {
-                        "dark"
-                    } else {
-                        "light"
-                    }
-                ),
-                build,
+                name: format!("{}.{suffix}", scene.name()),
+                build: Rc::new(move || scene.scenario()),
                 appearance,
             });
         }
     }
-    all.push(SceneSpec {
-        name: "settings.light".into(),
-        build: settings,
-        appearance: Appearance::Light,
-    });
-    all
+    all.push(spec("settings.light", settings, Appearance::Light));
+    Ok(all)
 }
 
 /// The calibration scenes, run only by `--tune`.
 fn tune_scenes() -> Vec<SceneSpec> {
     vec![
-        SceneSpec {
-            name: "tune.settings".into(),
-            build: settings,
-            appearance: Appearance::Light,
-        },
-        SceneSpec {
-            name: "tune.settings-padded".into(),
-            build: settings_padded,
-            appearance: Appearance::Light,
-        },
+        spec("tune.settings", settings, Appearance::Light),
+        spec("tune.settings-padded", settings_padded, Appearance::Light),
     ]
 }
 
@@ -196,16 +180,12 @@ fn native_tree_probe(actual: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn find(name: &str) -> Option<SceneSpec> {
-    scenes()
+fn find(name: &str) -> Result<Option<SceneSpec>, String> {
+    Ok(scenes()?
         .into_iter()
         .chain(tune_scenes())
-        .chain([SceneSpec {
-            name: PROBE.into(),
-            build: reduced_motion_probe,
-            appearance: Appearance::Light,
-        }])
-        .find(|s| s.name == name)
+        .chain([spec(PROBE, reduced_motion_probe, Appearance::Light)])
+        .find(|s| s.name == name))
 }
 
 /// The scenario a scene runs: settle in the requested appearance, then
@@ -222,17 +202,34 @@ fn scenario(spec: &SceneSpec) -> Scenario {
 // ---- the child -------------------------------------------------------------
 
 fn child(name: &str) -> i32 {
-    let Some(spec) = find(name) else {
-        eprintln!("no scene {name}");
-        return 2;
+    let spec = match find(name) {
+        Ok(Some(spec)) => spec,
+        Ok(None) => {
+            eprintln!("no scene {name}");
+            return 2;
+        }
+        Err(e) => {
+            eprintln!("visual scenes: {e}");
+            return 2;
+        }
     };
     let out = PathBuf::from(std::env::var(OUT_VAR).unwrap_or_else(|_| ".".into()));
     let scenario = scenario(&spec);
+    // A step's failure is recorded for the parent, which checks it against
+    // the platform's expected-failure list.
+    let record = |e: aluminium_testkit::ScenarioError| {
+        let _ = std::fs::create_dir_all(&out);
+        let _ = std::fs::write(
+            out.join(format!("{name}.failure.txt")),
+            visual::failure_record(&e),
+        );
+        e.to_string()
+    };
     let report = match mode() {
-        Mode::Native => run_native(&scenario),
+        Mode::Native => run_native(&scenario).and_then(|r| r.map_err(record)),
         _ => {
             let mut target = DriverTarget::new(HeadlessDriver::new(scenario.app()), scenario.app());
-            run(&scenario, &mut target).map_err(|e| e.to_string())
+            run(&scenario, &mut target).map_err(record)
         }
     };
     match report {
@@ -252,8 +249,13 @@ fn child(name: &str) -> i32 {
     }
 }
 
+/// The run's report, or its step failure; `Err` when the driver cannot
+/// start.
+type NativeRun =
+    Result<Result<aluminium_testkit::Report, aluminium_testkit::ScenarioError>, String>;
+
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-fn run_native(scenario: &Scenario) -> Result<aluminium_testkit::Report, String> {
+fn run_native(scenario: &Scenario) -> NativeRun {
     // Production metrics (the platform's text measurer and measured
     // control metrics), as a user sees the app. Its frames are not the
     // headless reference's, so nothing is compared with the shadow: the
@@ -266,17 +268,18 @@ fn run_native(scenario: &Scenario) -> Result<aluminium_testkit::Report, String> 
     let mut target = DriverTarget::new(driver, scenario.app());
     target.settle = NATIVE_SETTLE;
     target.compare = false;
-    let result = run(scenario, &mut target).map_err(|e| e.to_string());
+    let result = run(scenario, &mut target);
     drop(target);
-    let mut report = result?;
-    for capture in &mut report.captures {
-        capture.layout = format!("{accent}\n{}", capture.layout);
-    }
-    Ok(report)
+    Ok(result.map(|mut report| {
+        for capture in &mut report.captures {
+            capture.layout = format!("{accent}\n{}", capture.layout);
+        }
+        report
+    }))
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-fn run_native(_: &Scenario) -> Result<aluminium_testkit::Report, String> {
+fn run_native(_: &Scenario) -> NativeRun {
     Err("this platform has no native backend".into())
 }
 
@@ -353,6 +356,20 @@ fn spawn(name: &str, out: &Path) -> Result<(), String> {
 
 // ---- the parent ------------------------------------------------------------
 
+/// Every output a run writes, relative to its directory and without the
+/// extension: each scene's captures, the probe's, and each calibration
+/// run's (what `visual::reset_output_dir` may delete from a directory
+/// without the marker).
+fn outputs(all: &[SceneSpec]) -> Vec<String> {
+    let mut out: Vec<String> = all.iter().map(|s| s.name.clone()).collect();
+    out.extend(all.iter().map(|s| format!("{}.failure", s.name)));
+    out.push(format!("probe/{PROBE}"));
+    for run in 0..TUNE_RUNS {
+        out.extend(tune_scenes().iter().map(|s| format!("run{run}/{}", s.name)));
+    }
+    out
+}
+
 fn target_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target")
 }
@@ -363,8 +380,15 @@ fn parent() -> i32 {
         .filter(|a| !a.starts_with("--") || a == "--list" || a == "--tune")
         .collect();
     let mode = mode();
+    let all = match scenes() {
+        Ok(all) => all,
+        Err(e) => {
+            eprintln!("visual scenes: {e}");
+            return 2;
+        }
+    };
     if args.iter().any(|a| a == "--list") {
-        for s in scenes() {
+        for s in all {
             println!("{}: test", s.name);
         }
         return 0;
@@ -387,15 +411,24 @@ fn parent() -> i32 {
         }
     };
     let actual = target_dir().join("visual").join(&image);
-    if let Err(e) = visual::reset_output_dir(&actual) {
+    if let Err(e) = visual::reset_output_dir(&actual, &outputs(&all)) {
         eprintln!("visual snapshots: {e}");
         return 2;
     }
     if args.iter().any(|a| a == "--tune") {
         return tune(&actual);
     }
+    // Every scene name, with and without its appearance: what an
+    // expected-failure entry may name.
+    let names: Vec<String> = all
+        .iter()
+        .flat_map(|s| {
+            let base = s.name.rsplit_once('.').map(|(b, _)| b.to_string());
+            [Some(s.name.clone()), base].into_iter().flatten()
+        })
+        .collect();
     let filters: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
-    let chosen: Vec<SceneSpec> = scenes()
+    let chosen: Vec<SceneSpec> = all
         .into_iter()
         .filter(|s| filters.is_empty() || filters.iter().any(|f| s.name.contains(f.as_str())))
         .collect();
@@ -409,6 +442,24 @@ fn parent() -> i32 {
     let bless = std::env::var_os("ALUMINIUM_BLESS").is_some();
     let mut results = Vec::new();
     let mut errors = 0;
+    // Natively, the scenes this platform cannot capture yet.
+    let (platform, expected) = match (mode, aluminium_testkit::conformance::current_platform()) {
+        (Mode::Native, Some(platform)) => match visual::expected_failures(platform) {
+            Ok(list) => (platform, list),
+            Err(e) => {
+                eprintln!("visual scenes: {e}");
+                return 2;
+            }
+        },
+        _ => ("", Default::default()),
+    };
+    for stale in expected.unknown(&names) {
+        println!(
+            "STALE ENTRY: tests/visual/expected-fail/{platform}.txt lists {stale:?}, \
+             which is no scene"
+        );
+        errors += 1;
+    }
     if mode == Mode::Native {
         match native_tree_probe(&actual) {
             Ok(()) => println!("native tree probe: ok"),
@@ -421,6 +472,9 @@ fn parent() -> i32 {
     // Every requested scene gets a row: one that produced no capture is a
     // `NotCaptured` result, in the report like the others.
     for spec in &chosen {
+        let entry = visual::listed(&expected, &spec.name);
+        let record = actual.join(format!("{}.failure.txt", spec.name));
+        let _ = std::fs::remove_file(&record);
         let capture = match spawn(&spec.name, &actual) {
             Err(e) => Err(e),
             Ok(()) => read_capture(&actual, &spec.name)
@@ -429,11 +483,28 @@ fn parent() -> i32 {
         let capture = match capture {
             Ok(capture) => capture,
             Err(e) => {
-                println!("{}: NOT CAPTURED: {e}", spec.name);
-                results.push(visual::SceneResult::not_captured(&spec.name, e));
+                let record = std::fs::read_to_string(&record).ok();
+                let outcome = visual::uncaptured(entry, record.as_deref(), e);
+                println!(
+                    "{}: {}: {}",
+                    spec.name,
+                    outcome.label(),
+                    first_line(&outcome.detail())
+                );
+                let mut result = visual::SceneResult::not_captured(&spec.name, outcome.detail());
+                result.outcome = outcome;
+                results.push(result);
                 continue;
             }
         };
+        if let Some(entry) = entry {
+            println!(
+                "{}: UNEXPECTED PASS: remove it from tests/visual/expected-fail/{platform}.txt \
+                 (it was listed as: {entry})",
+                spec.name
+            );
+            errors += 1;
+        }
         // Natively every scene renders: a capture with no pixels is the
         // driver's capture failing, with its reason, never a scene to
         // compare (or one to blame on its baseline).
@@ -490,9 +561,14 @@ fn parent() -> i32 {
     }
     let failed = results.iter().filter(|r| r.outcome.failed()).count();
     let broken = results.iter().filter(|r| r.outcome.broken()).count();
+    let expected = results
+        .iter()
+        .filter(|r| matches!(r.outcome, Outcome::ExpectedFailure { .. }))
+        .count();
     println!(
-        "visual snapshots: {} scenes, {failed} failed, {broken} not captured or blank \
-         (differences are report-only unless ALUMINIUM_VISUAL_GATE=1)",
+        "visual snapshots: {} scenes, {failed} failed, {broken} not captured or blank, \
+         {expected} expected failures (differences are report-only unless \
+         ALUMINIUM_VISUAL_GATE=1)",
         results.len()
     );
     let gate = std::env::var("ALUMINIUM_VISUAL_GATE").as_deref() == Ok("1");

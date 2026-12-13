@@ -66,8 +66,8 @@ thread_local! {
 /// Tests that create a driver must run on the process main thread: use a
 /// `harness = false` test target.
 pub struct MacosTestDriver {
-    shared: Rc<Shared>,
-    mtm: MainThreadMarker,
+    pub(super) shared: Rc<Shared>,
+    pub(super) mtm: MainThreadMarker,
     /// Each composing input's text before its composition began (see
     /// [`MacosTestDriver::compose_text`]).
     compositions: HashMap<WidgetId, String>,
@@ -258,7 +258,7 @@ impl MacosTestDriver {
     /// Run the loop for at most `max`, handling every event that arrives.
     /// Returns whether anything happened: an event was handled or the core
     /// received an event.
-    fn pump_slice(&mut self, max: Duration) -> bool {
+    pub(super) fn pump_slice(&mut self, max: Duration) -> bool {
         let app = NSApplication::sharedApplication(self.mtm);
         let before = self.shared.state.borrow().dispatches;
         let mut handled = false;
@@ -446,6 +446,28 @@ impl MacosTestDriver {
             .currentEditor()
             .and_then(|editor| editor.downcast::<NSTextView>().ok())
             .ok_or_else(|| format!("{kind:?} {id} has no field editor"))
+    }
+
+    /// Select `len` UTF-16 units of the input `id`'s text from `start`, as
+    /// the user does with the mouse or Shift-arrows (focusing it first if
+    /// it has no field editor).
+    pub fn select_text(&mut self, id: WidgetId, start: usize, len: usize) -> Result<(), String> {
+        let editor = self.text_editor(id)?;
+        // SAFETY: `setSelectedRange:` is an NSText setter; the range is
+        // clamped by AppKit.
+        unsafe {
+            let _: () = msg_send![&*editor, setSelectedRange: NSRange::new(start, len)];
+        }
+        Ok(())
+    }
+
+    /// The input `id`'s selection as `(start, length)` in UTF-16 units,
+    /// read from its field editor (focusing it first if it has none).
+    pub fn text_selection(&mut self, id: WidgetId) -> Result<(usize, usize), String> {
+        let editor = self.text_editor(id)?;
+        // SAFETY: `selectedRange` is an NSText getter.
+        let range: NSRange = unsafe { msg_send![&*editor, selectedRange] };
+        Ok((range.location, range.length))
     }
 
     /// Simulate an input method updating its marked text so that the
@@ -935,6 +957,26 @@ impl MacosTestDriver {
             .push_back(super::dialog::AlertAnswer::Key(key));
     }
 
+    /// Arm the next alert to stay up, unanswered, so a test can read it
+    /// back (`alert_titles`) and capture it. Only a sheet can be held (the
+    /// shell presents its alerts as sheets on macOS); an app-modal alert
+    /// would block the run loop, so it is ended with no button. A held
+    /// sheet ends when its window closes.
+    pub fn hold_next_alert(&mut self) {
+        self.shared
+            .state
+            .borrow_mut()
+            .alert_responses
+            .get_or_insert_with(VecDeque::new)
+            .push_back(super::dialog::AlertAnswer::Hold);
+    }
+
+    /// The titles of the alerts on screen for `window` (a sheet, an
+    /// app-modal alert), front first.
+    pub fn alert_titles(&self, window: WindowId) -> Vec<String> {
+        self.shared.alert_titles(window)
+    }
+
     /// The last alert shown, for reading back its buttons, text and style.
     pub fn last_alert(&self) -> Option<Retained<objc2_app_kit::NSAlert>> {
         self.shared.state.borrow().last_alert.clone()
@@ -1005,7 +1047,45 @@ impl MacosTestDriver {
             .borrow_mut()
             .context_menu_responses
             .get_or_insert_with(VecDeque::new)
-            .push_back(response);
+            .push_back(super::context_menu::MenuAnswer::Path(response));
+    }
+
+    /// Arm the next context menu to be held: AppKit tracks a menu in a
+    /// loop of its own, so the driver keeps what it shows once it is on
+    /// screen (its items and an image of its window) and then dismisses
+    /// it, which the core sees as the menu closed. The held menu is read
+    /// back with [`held_context_menu_items`](Self::held_context_menu_items)
+    /// and drawn into captures until the next context menu opens.
+    pub fn hold_next_context_menu(&mut self) {
+        self.shared
+            .state
+            .borrow_mut()
+            .context_menu_responses
+            .get_or_insert_with(VecDeque::new)
+            .push_back(super::context_menu::MenuAnswer::Hold);
+    }
+
+    /// The held context menu's top-level items (a submenu's title with
+    /// ` ▸`), if one was held over `window`.
+    pub fn held_context_menu_items(&self, window: WindowId) -> Option<Vec<String>> {
+        let st = self.shared.state.borrow();
+        let held = st.held_context_menu.as_ref()?;
+        (held.window == Some(window)).then(|| held.items.clone())
+    }
+
+    /// The held context menu's pixels and its window's frame on screen
+    /// (AppKit coordinates, origin bottom-left), if one was held over
+    /// `window` and AppKit drew it.
+    pub fn held_context_menu_image(
+        &self,
+        window: WindowId,
+    ) -> Option<(WindowCapture, objc2_foundation::NSRect)> {
+        let st = self.shared.state.borrow();
+        let held = st.held_context_menu.as_ref()?;
+        if held.window != Some(window) {
+            return None;
+        }
+        held.image.clone()
     }
 
     /// The last context menu shown, kept for inspection after it closed.
@@ -1369,6 +1449,27 @@ fn ns_frame(view: &NSView) -> Rect {
 impl BackendTestDriver for MacosTestDriver {
     /// Run the event loop until a slice of it passes with no event handled
     /// and no event sent to the core, or until `max` has elapsed.
+    fn simulate_reopen(&mut self) -> aluminium_core::inspect::DriverResult {
+        self.simulate_reopen_natively();
+        Ok(())
+    }
+
+    fn simulate_quit_request(&mut self) -> aluminium_core::inspect::DriverResult<bool> {
+        Ok(self.simulate_quit_natively())
+    }
+
+    fn click_status_item(
+        &mut self,
+        id: aluminium_core::protocol::StatusItemId,
+        button: PointerButton,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.click_status_item_natively(id, button)
+    }
+
+    fn clipboard_text(&self) -> aluminium_core::inspect::DriverResult<Option<String>> {
+        Ok(self.pasteboard_text())
+    }
+
     fn pump(&mut self, max: Duration) {
         let deadline = Instant::now() + max;
         loop {
@@ -1684,6 +1785,11 @@ impl BackendTestDriver for MacosTestDriver {
             // `Enabled` on a surface (a themed control) is what assistive
             // technology is told.
             NativeWidget::Surface(view) => snapshot.enabled = view.is_enabled(),
+            // A log's text, as the text storage holds it (what the
+            // conformance reference reports); a web view's page is the
+            // engine's.
+            NativeWidget::LogView(log) => snapshot.text = Some(log.string()),
+            NativeWidget::WebView(_) => {}
         }
         let (baseline, alignment) = super::metrics::readbacks(entry);
         snapshot.first_baseline = baseline;
@@ -2040,7 +2146,20 @@ impl MacosTestDriver {
             return Ok(());
         }
         let field = search.searchField();
-        if field.window().is_none() || field.isHiddenOrHasHiddenAncestor() {
+        let shown = |field: &objc2_app_kit::NSSearchField| {
+            field.window().is_some() && !field.isHiddenOrHasHiddenAncestor()
+        };
+        if !shown(&field) {
+            // A narrow toolbar (macOS 26) shows the item as its search
+            // button: the user clicks it and the field expands. AppKit's
+            // own action for that click.
+            search.beginSearchInteraction();
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while !shown(&field) && std::time::Instant::now() < until {
+                self.pump(std::time::Duration::from_millis(50));
+            }
+        }
+        if !shown(&field) {
             return Err(format!(
                 "the search field of toolbar item {} is not on screen",
                 item.0
@@ -2053,6 +2172,18 @@ impl MacosTestDriver {
             ));
         }
         Ok(())
+    }
+
+    /// The messages web view `id`'s page received from the app
+    /// (`PostWebMessage`), in order, as the page's bridge logged them: a
+    /// message counts once it reached a loaded page's `window.aluminium`
+    /// (one queued while the page loads, once it has loaded). `None` for a
+    /// widget that is not a web view.
+    pub fn page_messages(&self, id: WidgetId) -> Option<Vec<String>> {
+        match &self.shared.state.borrow().widgets.get(&id)?.widget {
+            NativeWidget::WebView(web) => Some(web.received.clone()),
+            _ => None,
+        }
     }
 
     /// The insets `window`'s title bar and toolbar cover, read from AppKit
@@ -2107,6 +2238,13 @@ impl MacosTestDriver {
     /// its leading edge: a press on the divider, a drag and a release,
     /// delivered through `-[NSApplication sendEvent:]` (the drag and the
     /// release are queued for the divider's tracking loop).
+    ///
+    /// Panes hosted in a window's sidebar layout have AppKit's divider,
+    /// whose tracking reads the real mouse buttons, so no synthetic drag
+    /// moves it: the divider is moved as that tracking moves it
+    /// (`setPosition:ofDividerAtIndex:`), clamped to the panes' limits.
+    /// An error when it does not move from where it was and is not at
+    /// `position`.
     pub fn drag_split_divider(
         &mut self,
         id: WidgetId,
@@ -2125,6 +2263,9 @@ impl MacosTestDriver {
         let at = split
             .divider_x(divider)
             .ok_or_else(|| format!("{id} shows no divider {divider}"))?;
+        if let Some(hosted) = split.hosted_in() {
+            return self.drag_hosted_divider(hosted, divider, f64::from(position));
+        }
         let height = split.bounds().size.height / 2.0;
         let point = |x: f32| {
             split.convertPoint_toView(objc2_foundation::NSPoint::new(f64::from(x), height), None)
@@ -2155,6 +2296,39 @@ impl MacosTestDriver {
         Ok(())
     }
 
+    /// `drag_split_divider` on panes hosted in `window`'s sidebar layout:
+    /// the divider after pane `divider` moved to `position` (the end of
+    /// the pane's slot, as the end of its container).
+    fn drag_hosted_divider(
+        &mut self,
+        window: WindowId,
+        divider: usize,
+        position: f64,
+    ) -> Result<(), String> {
+        let controller = self
+            .sidebar_controller(window)
+            .ok_or("the hosted split view has no controller")?;
+        let split = controller.splitView();
+        let end = |split: &objc2_app_kit::NSSplitView| {
+            let views = split.arrangedSubviews();
+            (divider < views.count()).then(|| {
+                let frame = views.objectAtIndex(divider).frame();
+                frame.origin.x + frame.size.width
+            })
+        };
+        let at = end(&split).ok_or_else(|| format!("no divider {divider}"))?;
+        split.setPosition_ofDividerAtIndex(position, divider as isize);
+        split.layoutSubtreeIfNeeded();
+        let now = end(&split).ok_or_else(|| format!("no divider {divider}"))?;
+        if (now - position).abs() < 0.5 || (now - at).abs() >= 0.5 {
+            Ok(())
+        } else {
+            Err(format!(
+                "divider {divider} stayed at {at} (asked for {position})"
+            ))
+        }
+    }
+
     /// The x of divider `divider` of split view `id`, in its coordinates.
     pub fn split_divider_x(&self, id: WidgetId, divider: usize) -> Option<f32> {
         let st = self.shared.state.borrow();
@@ -2173,6 +2347,21 @@ impl MacosTestDriver {
         self.shared
             .sidebar_host_of(window)
             .map(|host| host.controller.clone())
+    }
+
+    /// The notification observer of `window`'s hosted sidebar layout,
+    /// which follows the split view's resizes, if the window hosts one.
+    pub fn sidebar_observer(
+        &self,
+        window: WindowId,
+    ) -> Option<Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>>
+    {
+        let st = self.shared.state.borrow();
+        st.windows
+            .get(&window)?
+            .sidebar
+            .as_ref()
+            .map(|h| h.observer())
     }
 
     /// The root view of `window`: where the core's frames are relative
@@ -2276,6 +2465,30 @@ impl MacosTestDriver {
         let view = native
             .contentView()
             .ok_or("the window has no content view")?;
+        render_view(&native, &view, false)
+    }
+}
+
+/// A whole window (its frame view: a menu's, a panel's) as AppKit draws
+/// it, composited over its background colour.
+pub(super) fn render_window(native: &NSWindow) -> Result<WindowCapture, String> {
+    let content = native
+        .contentView()
+        .ok_or("the window has no content view")?;
+    // SAFETY: `superview` is a weak property; the window is on screen.
+    let frame = unsafe { content.superview() }.unwrap_or(content);
+    render_view(native, &frame, true)
+}
+
+/// `view` of `native` rendered with `cacheDisplayInRect:toBitmapImageRep:`,
+/// composited over the window's background colour, or with `clear_is_window`
+/// over the window background colour where that is clear (a menu's).
+fn render_view(
+    native: &NSWindow,
+    view: &NSView,
+    clear_is_window: bool,
+) -> Result<WindowCapture, String> {
+    {
         view.displayIfNeeded();
         let bounds = view.bounds();
         let rep = view
@@ -2283,10 +2496,17 @@ impl MacosTestDriver {
             .ok_or("AppKit gave no bitmap for the view")?;
         view.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
         let background = super::color::with_appearance(
-            &objc2_app_kit::NSAppearanceCustomization::effectiveAppearance(&*native),
+            &objc2_app_kit::NSAppearanceCustomization::effectiveAppearance(native),
             || {
-                native
-                    .backgroundColor()
+                // A menu's window is clear behind its material: its
+                // opaque fallback is the window background.
+                let colour = native.backgroundColor();
+                let colour = if clear_is_window && colour.alphaComponent() < 0.5 {
+                    objc2_app_kit::NSColor::windowBackgroundColor()
+                } else {
+                    colour
+                };
+                colour
                     .colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace())
                     .map(|c| [c.redComponent(), c.greenComponent(), c.blueComponent()])
             },

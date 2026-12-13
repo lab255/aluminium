@@ -22,9 +22,17 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSPoint, NSRect};
 
-use super::common::{driver, make_key, only, SETTLE};
+use super::common::{driver, find_text, make_key, only, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
+    (
+        "sidebar::a_themed_shortcut_in_a_hosted_pane_answers",
+        a_themed_shortcut_in_a_hosted_pane_answers,
+    ),
+    (
+        "sidebar::a_split_views_accessibility_tree_is_the_headless_one_hosted_or_not",
+        a_split_views_accessibility_tree_is_the_headless_one_hosted_or_not,
+    ),
     (
         "sidebar::a_root_split_with_a_sidebar_gets_the_native_sidebar_layout",
         a_root_split_with_a_sidebar_gets_the_native_sidebar_layout,
@@ -49,12 +57,46 @@ pub const TESTS: &[(&str, fn())] = &[
         "sidebar::an_inspector_pane_is_an_inspector_item",
         an_inspector_pane_is_an_inspector_item,
     ),
+    (
+        "sidebar::a_sidebar_that_starts_collapsed_shows_its_pane_when_it_expands",
+        a_sidebar_that_starts_collapsed_shows_its_pane_when_it_expands,
+    ),
+    (
+        "sidebar::a_window_resize_is_neither_reported_nor_saved",
+        a_window_resize_is_neither_reported_nor_saved,
+    ),
+    (
+        "sidebar::a_window_resize_keeps_three_panes_dividers",
+        a_window_resize_keeps_three_panes_dividers,
+    ),
+    (
+        "sidebar::a_fixed_pane_after_the_sidebar_keeps_its_exact_size",
+        a_fixed_pane_after_the_sidebar_keeps_its_exact_size,
+    ),
+    (
+        "sidebar::the_driver_says_when_a_hosted_divider_does_not_move",
+        the_driver_says_when_a_hosted_divider_does_not_move,
+    ),
+    (
+        "sidebar::a_split_pushed_down_by_a_heading_leaves_the_sidebar_layout",
+        a_split_pushed_down_by_a_heading_leaves_the_sidebar_layout,
+    ),
+    (
+        "sidebar::new_pane_roles_rebuild_the_sidebar_layout",
+        new_pane_roles_rebuild_the_sidebar_layout,
+    ),
+    (
+        "sidebar::closing_the_window_removes_the_layouts_observer",
+        closing_the_window_removes_the_layouts_observer,
+    ),
 ];
 
 thread_local! {
     static CHANGES: RefCell<Vec<SplitChange>> = const { RefCell::new(Vec::new()) };
     static ROLES: RefCell<Option<Signal<bool>>> = const { RefCell::new(None) };
     static TOGGLES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static HEADING: RefCell<Option<Signal<bool>>> = const { RefCell::new(None) };
+    static INSPECTOR: RefCell<Option<Signal<bool>>> = const { RefCell::new(None) };
 }
 
 fn take_changes() -> Vec<SplitChange> {
@@ -249,12 +291,10 @@ fn the_hosted_sidebar_reports_drags_and_the_toggle_and_follows_the_core() {
     let split = only(&driver, WidgetKind::SplitView);
     take_changes();
 
-    // A drag on AppKit's divider, as AppKit's own tracking moves it (a
-    // synthetic drag cannot drive that loop: it reads the real mouse
-    // buttons): the core hears it and lays the panes out to match.
-    controller
-        .splitView()
-        .setPosition_ofDividerAtIndex(300.0, 0);
+    // A drag on AppKit's divider, through the driver (as AppKit's own
+    // tracking moves it): the core hears it and lays the panes out to
+    // match.
+    driver.drag_split_divider(split, 0, 300.0).unwrap();
     driver.pump(SETTLE);
     let last = take_changes().pop().expect("the drag is reported");
     assert_eq!(last.sizes[0], 300.0);
@@ -488,4 +528,439 @@ fn an_inspector_pane_is_an_inspector_item() {
         })
         .collect();
     assert_eq!(panes, [(0.0, 200.0), (201.0, 400.0), (602.0, 298.0)]);
+}
+
+/// Keyboard dispatch walks the panes in document order, hosted or not: a
+/// themed button (a clickable surface with a shortcut) in the hosted
+/// sidebar answers its key equivalent.
+fn a_themed_shortcut_in_a_hosted_pane_answers() {
+    let app = App::new().window(
+        Window::new("Mailboxes", || {
+            let saves = signal(0);
+            SplitView::new()
+                .pane(
+                    Pane::new(
+                        Surface::new()
+                            .on_click(move || saves.set(saves.get() + 1))
+                            .child(Text::new("Save")),
+                    )
+                    .size(220.0)
+                    .sidebar(),
+                )
+                .pane(Pane::new(Text::dynamic(move || {
+                    format!("Saves: {}", saves.get())
+                })))
+                .into()
+        })
+        .size(800.0, 500.0),
+    );
+    let mut driver = driver(app);
+    make_key(&mut driver, WindowId(1));
+    assert!(driver.sidebar_controller(WindowId(1)).is_some(), "hosted");
+    let surface = only(&driver, WidgetKind::Surface);
+    driver.apply(vec![aluminium_core::protocol::Mutation::SetProp {
+        id: surface,
+        prop: aluminium_core::protocol::Prop::KeyEquivalent(aluminium_core::Shortcut::primary('s')),
+    }]);
+    driver
+        .key_press(
+            WindowId(1),
+            aluminium_core::Key::Character('s'),
+            aluminium_core::Modifiers::META,
+        )
+        .unwrap();
+    driver.pump(SETTLE);
+    find_text(&driver, "Saves: 1");
+}
+
+/// The accessibility tree lists a split view's panes under it, as the
+/// headless reference does, whether its panes are in the split view or
+/// hosted in the window's sidebar layout.
+fn a_split_views_accessibility_tree_is_the_headless_one_hosted_or_not() {
+    for roles in [false, true] {
+        let app = || {
+            App::new().window(
+                Window::new("Mailboxes", move || sidebar_split(roles).into()).size(800.0, 500.0),
+            )
+        };
+        let mut native = driver(app());
+        native.pump(SETTLE);
+        assert_eq!(native.sidebar_controller(WindowId(1)).is_some(), roles);
+        let expected = aluminium_core::headless::HeadlessUi::new(app()).a11y_tree();
+        let actual = native.a11y_tree();
+        assert_eq!(
+            actual, expected,
+            "roles {roles}\n--- native ---\n{actual}\n--- headless ---\n{expected}"
+        );
+    }
+}
+
+/// A sidebar collapsed from the start (a narrow window, `collapse_below`)
+/// shows its widgets once it expands: hosting does not carry over the
+/// plain split view's hiding of a collapsed pane.
+fn a_sidebar_that_starts_collapsed_shows_its_pane_when_it_expands() {
+    take_changes();
+    let app = App::new().window(
+        Window::new("Mailboxes", || sidebar_split(true).into())
+            .style(WindowStyle::Unified)
+            .size(500.0, 500.0),
+    );
+    let mut driver = driver(app);
+    let window = WindowId(1);
+    driver.pump(SETTLE);
+    let controller = controller(&driver);
+    let items = items(&controller);
+    assert!(items[0].isCollapsed(), "collapsed below 600 pt");
+
+    driver.resize_window(window, 800.0, 500.0).unwrap();
+    settle_until(&mut driver, || {
+        !items[0].isCollapsed() && slot(&controller, 0).size.width == 220.0
+    });
+    assert!(!items[0].isCollapsed(), "expanded at 800 pt");
+    let split = only(&driver, WidgetKind::SplitView);
+    let container = driver.split_panes(split)[0].clone();
+    assert!(
+        container.isDescendantOf(&item_view(&items[0])),
+        "the sidebar's widgets are hosted in its item"
+    );
+    let frame = in_window(&container);
+    assert_eq!(frame.size.width, 220.0, "{frame:?}");
+    assert!(frame.size.height > 0.0, "{frame:?}");
+    assert!(
+        !container.isHiddenOrHasHiddenAncestor(),
+        "the sidebar's widgets are not hidden"
+    );
+    let inbox = driver.view(by_test_id(&driver, "inbox")).unwrap();
+    assert!(!inbox.isHiddenOrHasHiddenAncestor());
+}
+
+const AUTOSAVE: &str = "sidebar-test";
+
+fn autosaved_app() -> App {
+    take_changes();
+    App::new().window(
+        Window::new("Mailboxes", || {
+            SplitView::new()
+                .pane(
+                    Pane::new(Text::new("sidebar"))
+                        .size(220.0)
+                        .limits(150.0, 400.0)
+                        .sidebar(),
+                )
+                .pane(Pane::new(Text::new("content")).limits(200.0, f32::INFINITY))
+                .on_change(|c| CHANGES.with(|l| l.borrow_mut().push(c)))
+                .autosave(AUTOSAVE)
+                .into()
+        })
+        .style(WindowStyle::Unified)
+        .size(800.0, 500.0),
+    )
+}
+
+/// A narrower window squeezes the hosted sidebar for display only (the
+/// contract's clamp): the core is not told and the autosave keeps the
+/// size the user dragged, which comes back as the window grows.
+fn a_window_resize_is_neither_reported_nor_saved() {
+    MacosTestDriver::forget_split_positions(AUTOSAVE);
+    let window = WindowId(1);
+    {
+        let mut driver = driver(autosaved_app());
+        driver.pump(SETTLE);
+        let controller = controller(&driver);
+        let split = only(&driver, WidgetKind::SplitView);
+        driver.drag_split_divider(split, 0, 300.0).unwrap();
+        driver.pump(SETTLE);
+        let last = take_changes().pop().expect("the drag is reported");
+        assert_eq!(last.sizes[0], 300.0);
+
+        driver.resize_window(window, 420.0, 500.0).unwrap();
+        driver.pump(SETTLE);
+        assert!(
+            slot(&controller, 0).size.width < 300.0,
+            "squeezed to fit: {:?}",
+            slot(&controller, 0)
+        );
+        let changes = take_changes();
+        assert!(changes.is_empty(), "the squeeze is reported: {changes:?}");
+
+        driver.resize_window(window, 800.0, 500.0).unwrap();
+        settle_until(&mut driver, || slot(&controller, 0).size.width == 300.0);
+        assert_eq!(slot(&controller, 0).size.width, 300.0, "back as it grows");
+        let changes = take_changes();
+        assert!(changes.is_empty(), "the growth is reported: {changes:?}");
+    }
+    let mut driver = driver(autosaved_app());
+    driver.pump(SETTLE);
+    let restored = slot(&controller(&driver), 0).size.width;
+    MacosTestDriver::forget_split_positions(AUTOSAVE);
+    assert_eq!(restored, 300.0, "the autosave keeps the dragged size");
+}
+
+/// A pane after the first gets the size the core gave it, its limits
+/// included: the divider's point is not taken out of it.
+fn a_fixed_pane_after_the_sidebar_keeps_its_exact_size() {
+    let app = App::new().window(
+        Window::new("Mailboxes", || {
+            SplitView::new()
+                .pane(Pane::new(Text::new("sidebar")).size(200.0).sidebar())
+                .pane(
+                    Pane::new(Text::new("list"))
+                        .size(400.0)
+                        .limits(400.0, 400.0),
+                )
+                .pane(Pane::new(Text::new("content")))
+                .into()
+        })
+        .style(WindowStyle::Unified)
+        .size(900.0, 500.0),
+    );
+    let mut driver = driver(app);
+    driver.pump(SETTLE);
+    assert!(driver.sidebar_controller(WindowId(1)).is_some(), "hosted");
+    let split = only(&driver, WidgetKind::SplitView);
+    let widths: Vec<(f64, f64)> = driver
+        .split_panes(split)
+        .iter()
+        .map(|p| {
+            let f = in_window(p);
+            (f.origin.x, f.size.width)
+        })
+        .collect();
+    assert_eq!(
+        widths,
+        vec![(0.0, 200.0), (201.0, 400.0), (602.0, 298.0)],
+        "each pane at its size, a 1 pt divider after each but the last"
+    );
+    // The sidebar's divider moves, the fixed pane after it.
+    driver.drag_split_divider(split, 0, 250.0).unwrap();
+    driver.pump(SETTLE);
+    let after: Vec<f64> = driver
+        .split_panes(split)
+        .iter()
+        .map(|p| in_window(p).origin.x)
+        .collect();
+    assert_eq!(after, vec![0.0, 251.0, 652.0]);
+}
+
+/// `drag_split_divider` on a hosted divider that cannot move (a fixed
+/// sidebar) is an error, not a silent success.
+fn the_driver_says_when_a_hosted_divider_does_not_move() {
+    take_changes();
+    let app = App::new().window(
+        Window::new("Mailboxes", || {
+            SplitView::new()
+                .pane(
+                    Pane::new(Text::new("sidebar"))
+                        .size(220.0)
+                        .limits(220.0, 220.0)
+                        .sidebar(),
+                )
+                .pane(Pane::new(Text::new("content")))
+                .on_change(|c| CHANGES.with(|l| l.borrow_mut().push(c)))
+                .into()
+        })
+        .style(WindowStyle::Unified)
+        .size(800.0, 500.0),
+    );
+    let mut driver = driver(app);
+    driver.pump(SETTLE);
+    let controller = controller(&driver);
+    let split = only(&driver, WidgetKind::SplitView);
+    let moved = driver.drag_split_divider(split, 0, 300.0);
+    driver.pump(SETTLE);
+    assert!(moved.is_err(), "a divider that cannot move: {moved:?}");
+    assert_eq!(slot(&controller, 0).size.width, 220.0);
+    assert!(take_changes().is_empty());
+}
+
+/// A heading appearing above the hosted split view moves it off the
+/// window's top: it no longer fills the window, so it goes back to its own
+/// split view, and comes back to the sidebar layout with the heading gone.
+fn a_split_pushed_down_by_a_heading_leaves_the_sidebar_layout() {
+    take_changes();
+    let app = App::new().window(
+        Window::new("Mailboxes", || {
+            let heading = signal(false);
+            HEADING.with(|s| *s.borrow_mut() = Some(heading));
+            Column::new()
+                .child(aluminium_core::view::Dyn::new(move || {
+                    if heading.get() {
+                        Text::new("Heading").into()
+                    } else {
+                        Column::new().into()
+                    }
+                }))
+                .child(sidebar_split(true))
+                .into()
+        })
+        .style(WindowStyle::Unified)
+        .size(800.0, 500.0),
+    );
+    let mut driver = driver(app);
+    let window = WindowId(1);
+    driver.pump(SETTLE);
+    assert!(driver.sidebar_controller(window).is_some(), "hosted");
+    let split = only(&driver, WidgetKind::SplitView);
+    let set = |driver: &mut MacosTestDriver, on: bool| {
+        HEADING.with(|s| s.borrow().unwrap().set(on));
+        let batch = driver.core().flush();
+        driver.apply(batch);
+        driver.pump(SETTLE);
+    };
+
+    set(&mut driver, true);
+    let frame = driver.snapshot(split).unwrap().frame;
+    assert!(
+        frame.y > 0.0,
+        "the heading pushed the split view down: {frame:?}"
+    );
+    assert!(
+        driver.sidebar_controller(window).is_none(),
+        "a split view below a heading is not the window's sidebar layout"
+    );
+    let pane = in_window(&driver.split_panes(split)[0]);
+    let root = in_window(&driver.root_view(window).unwrap());
+    assert_eq!(
+        root.origin.y + root.size.height - (pane.origin.y + pane.size.height),
+        f64::from(frame.y),
+        "the panes are where the core put the split view"
+    );
+
+    set(&mut driver, false);
+    assert!(driver.sidebar_controller(window).is_some(), "hosted again");
+}
+
+/// New roles on the same split view (sidebar and content to content and
+/// inspector) rebuild the sidebar layout's items.
+fn new_pane_roles_rebuild_the_sidebar_layout() {
+    take_changes();
+    let app = App::new().window(
+        Window::new("Main", || {
+            let inspector = signal(false);
+            INSPECTOR.with(|s| *s.borrow_mut() = Some(inspector));
+            aluminium_core::view::Dyn::new(move || {
+                let on = inspector.get();
+                let mut first = Pane::new(Text::new("first")).size(220.0);
+                let mut second = Pane::new(Text::new("second"));
+                if on {
+                    second = second.inspector();
+                } else {
+                    first = first.sidebar();
+                }
+                SplitView::new()
+                    .pane(first)
+                    .pane(second)
+                    .test_id("split")
+                    .into()
+            })
+            .into()
+        })
+        .style(WindowStyle::Unified)
+        .size(800.0, 500.0),
+    );
+    let mut driver = driver(app);
+    let window = WindowId(1);
+    driver.pump(SETTLE);
+    let split = only(&driver, WidgetKind::SplitView);
+    let behaviours = |driver: &MacosTestDriver| {
+        items(&controller(driver))
+            .iter()
+            .map(|i| i.behavior())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        behaviours(&driver),
+        [
+            NSSplitViewItemBehavior::Sidebar,
+            NSSplitViewItemBehavior::Default
+        ]
+    );
+
+    INSPECTOR.with(|s| s.borrow().unwrap().set(true));
+    let batch = driver.core().flush();
+    driver.apply(batch);
+    driver.pump(SETTLE);
+    assert_eq!(
+        only(&driver, WidgetKind::SplitView),
+        split,
+        "the same split view"
+    );
+    assert_eq!(
+        behaviours(&driver),
+        [
+            NSSplitViewItemBehavior::Default,
+            NSSplitViewItemBehavior::Inspector
+        ]
+    );
+    assert!(driver.sidebar_controller(window).is_some());
+}
+
+/// The sidebar layout's resize observer goes with its window: the
+/// notification centre no longer holds it.
+fn closing_the_window_removes_the_layouts_observer() {
+    let mut driver = driver(sidebar_app(WindowStyle::Unified));
+    let window = WindowId(1);
+    driver.pump(SETTLE);
+    let weak = objc2::rc::autoreleasepool(|_| {
+        let observer = driver
+            .sidebar_observer(window)
+            .expect("the hosted layout observes its split view");
+        objc2::rc::Weak::from_retained(&observer)
+    });
+    driver.apply(vec![aluminium_core::protocol::Mutation::CloseWindow {
+        window,
+    }]);
+    driver.pump(SETTLE);
+    let alive = objc2::rc::autoreleasepool(|_| weak.load().is_some());
+    assert!(!alive, "the observer outlives its window");
+}
+
+/// Three panes through a window resize: squeezed as the contract's clamp
+/// shrinks them (in proportion, never below their minimums), unreported,
+/// and back at the core's sizes as the window grows again.
+fn a_window_resize_keeps_three_panes_dividers() {
+    take_changes();
+    let app = App::new().window(
+        Window::new("Mailboxes", || {
+            SplitView::new()
+                .pane(
+                    Pane::new(Text::new("sidebar"))
+                        .size(300.0)
+                        .limits(100.0, f32::INFINITY)
+                        .sidebar(),
+                )
+                .pane(
+                    Pane::new(Text::new("list"))
+                        .size(300.0)
+                        .limits(100.0, f32::INFINITY),
+                )
+                .pane(Pane::new(Text::new("detail")).limits(200.0, f32::INFINITY))
+                .on_change(|c| CHANGES.with(|l| l.borrow_mut().push(c)))
+                .into()
+        })
+        .style(WindowStyle::Unified)
+        .size(902.0, 500.0),
+    );
+    let mut driver = driver(app);
+    let window = WindowId(1);
+    driver.pump(SETTLE);
+    assert!(driver.sidebar_controller(window).is_some(), "hosted");
+    let split = only(&driver, WidgetKind::SplitView);
+    let panes = driver.split_panes(split);
+    let widths = || -> Vec<f64> { panes.iter().map(|p| in_window(p).size.width).collect() };
+    assert_eq!(widths(), vec![300.0, 300.0, 300.0]);
+    take_changes();
+
+    driver.resize_window(window, 602.0, 500.0).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(
+        widths(),
+        vec![200.0, 200.0, 200.0],
+        "shrunk in proportion, the detail at its minimum"
+    );
+    driver.resize_window(window, 902.0, 500.0).unwrap();
+    settle_until(&mut driver, || widths() == vec![300.0, 300.0, 300.0]);
+    assert_eq!(widths(), vec![300.0, 300.0, 300.0], "back as it grows");
+    let changes = take_changes();
+    assert!(changes.is_empty(), "the resize is reported: {changes:?}");
 }

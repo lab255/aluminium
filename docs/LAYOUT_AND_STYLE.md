@@ -35,13 +35,14 @@ let ui: View = Page::new()                   // fills the window, WindowMargin f
 
 | `Space` | Meaning | macOS | Windows | GNOME |
 |---|---|---|---|---|
-| `WindowMargin` | Content to window edge | 20 | 24 | 12 |
+| `WindowMargin` | Content to the leading and trailing window edges | 20 | 24 | 12 |
+| `WindowMarginBlock` | Content to the top and bottom window edges | 20 | 24 | 24 |
 | `Control` | Between sibling controls | 8 | 8 | 6 |
-| `Related` | A label to its control | 6 | 4 | 6 |
-| `Group` | Between groups or sections | 20 | 24 | 24 |
-| `SectionHeader` | A section header to its body | 6 | 8 | 12 |
+| `Related` | A label to its control | 6 | 8 | 6 |
+| `Group` | Between groups or sections | 20 | 30 | 24 |
+| `SectionHeader` | A section header to its body | 6 | 6 | 12 |
 | `Button` | Between adjacent push buttons | 12 | 8 | 6 |
-| `RowInsetHorizontal` × `RowInsetVertical` | Inside a grouped row (`Insets::ROW`) | 12 × 8 | 16 × 12 | 12 × 8 |
+| `RowInsetHorizontal` × `RowInsetVertical` | Inside a grouped row (`Insets::ROW`) | 12 × 8 | 16 × 16 | 12 × 8 |
 | `Xxs` … `Xxl` | The spacing scale, for bespoke layouts | 2 4 8 12 16 24 32 | | |
 
 The semantic values live in `theme.layout` (`LayoutMetrics`); the
@@ -71,10 +72,10 @@ number (`DESIGN_SYSTEM.md` §6.3):
 
 | Primitive | What it does | Defaults |
 |---|---|---|
-| `VStack`, `HStack` | A `Column` or `Row` with semantic spacing | Gap `Space::Control`; `HStack` aligns its children's first baselines |
-| `Grid` | Rows and columns with shared column widths | A fitted column then a filling one; gaps `Space::Control`; each row aligns first baselines |
+| `VStack`, `HStack` | A `Column` or `Row` with semantic spacing | Gap `Space::Control`; `HStack` aligns its children's first baselines; `.padding(impl Into<Insets>)` takes tokens |
+| `Grid` | Rows and columns with shared column widths | A fitted column then a filling one; gaps `Space::Control`; each row aligns first baselines; `.padding(..)` takes tokens; `.collapse(GridCollapse::Stack)` stacks it when too narrow |
 | `Inset` | Pads its content by a space | `Space::Md` on every edge |
-| `Page` | The content root of a window or pane | Fills, margin `Space::WindowMargin`, children `Space::Control` apart, clamped to `content_max_width`, scrolls on overflow |
+| `Page` | The content root of a window or pane | Fills, margin `Insets::PAGE` (`WindowMargin` at the sides, `WindowMarginBlock` above and below), children `Space::Control` apart, clamped to `content_max_width` (`PageWidth::Readable`), scrolls on overflow |
 | `ControlSizeScope` | A control size for every control inside | — |
 
 Each is plain data: a public props struct (`StackProps`, `GridProps`,
@@ -187,13 +188,41 @@ Grid::new()
     .row([GridItem::new(Text::new("Email:")), GridItem::new(TextInput::new())])
 ```
 
+`.collapse(GridCollapse::Stack)` makes a grid stack when it is too narrow
+for its columns: while the grid's own width is less than its columns'
+minimum widths plus the gaps between them, its cells lay out as one
+column, in row-major order (a label above its control), and the columns
+come back when it is wide enough. The decision uses the grid's width, not
+the window's, so a grid beside a sidebar stacks sooner than one that has
+the window to itself. Only the layout changes: no widget is created or
+destroyed, and a field being edited keeps its edit. A column's minimum is
+the widest of its one-column cells at their minimum content width (a fixed
+column's is its width). While such a grid keeps its columns, a fill
+column is never narrower than that minimum, since the grid has room for it
+then. A cell can also ask for a floor relative to the grid's own width (a
+form's control column keeps what its label column at 40% and the gap
+after it leave): the floor counts in the decision to stack, and while it
+holds the fit columns are capped at what the other columns' minimums
+leave, rather than the floor becoming the grid's minimum width (which
+would hold the grid at its current width). A cell spanning rows (a section background)
+spans the stacked rows of the rows it covered. The default, `GridCollapse::Never`,
+keeps the columns and lets cells shrink.
+
 ### Page
 
 `Page` is the content root of a window or pane. It fills what it is given
 and is exactly that tall, keeps its content `Space::WindowMargin` from its
-edges, and stacks its children `Space::Control` apart. Its content column
-is clamped to the theme's `content_max_width` (none on macOS, 1000 on
-Windows, 600 on GNOME) and centred. Its content is in a scroll view that
+leading and trailing edges and `Space::WindowMarginBlock` from its top and
+bottom (`Insets::PAGE`; `.margin(..)` replaces it), and stacks its children
+`Space::Control` apart. With `.width(PageWidth::Readable)`, the default, its
+content column is clamped to the theme's `content_max_width` (none on
+macOS, 1000 on Windows, 600 on GNOME) and centred; `PageWidth::Full` lets
+it take the whole width (a table, a canvas). `.title("Appearance")` gives
+the page a title the idiom's way (a window has one title): on Windows a
+large `TextRole::Title1` heading above the content, `Space::Control` above
+the first child; on macOS and GNOME the window's title, with no heading. It
+follows an idiom switch. `.test_id("settings")` names the page's scroll view
+`"settings"` and its title heading `"settings.title"` for UI tests. Its content is in a scroll view that
 scrolls when the content is taller than the page (`PageScroll::Automatic`).
 A growing `Scroll` among its own children (a list, also when wrapped in a
 `ThemeScope` or `ControlSizeScope`) takes the height the
@@ -599,6 +628,52 @@ extra styling. It has the shared style methods but no `child`/`gap`/
 `align`/`justify`, and scrolling is vertical only. Children inside a scroll
 are positioned in the scroll content's own coordinate space; the core also
 tells the backend the total content size so the native scrollbar is right.
+
+**Shrinking to a window.** A column or row that holds a scroll view may
+shrink below its content's height, so the scroll view inside takes the
+height left to it and scrolls. The core sets such a container's minimum
+height to 0 (unless the app set one) only where its height is bounded:
+under the window, or under a node with a fixed height. Inside another
+scroll view's content nothing is bounded, so a column there keeps its
+minimum. A fixed-height block in a scrolling page (a 220pt navigation
+split, say) then keeps its height, and the content after it starts below
+it.
+
+**The scroll gutter.** Where scroll bars are not overlays (Windows, and
+macOS or GNOME when the user sets them to always show), a vertical scroll
+bar takes width from the viewport. The backend reports it with
+`PlatformMetrics::scroll_metrics()` (`ScrollMetrics { gutter, overlay }`;
+the default is an overlay, no gutter). When a scroll view's content is
+taller than its viewport, the core lays the content out `gutter` narrower,
+so nothing ends under the bar; content that fits keeps the full width.
+Whether it overflows is decided from a layout at the full width, once the
+content has settled there (a collapsing grid has its shape for that
+width), so a window resized to a size lays out like one that opened at it.
+A gutter once on stays while the content still overflows the narrowed
+viewport, unless the viewport changed size or the content got shorter:
+then the core lays out once more at the full width to decide again. So an
+edit that keeps the content's height lays nothing out at another width.
+A backend that reserves its bar's width permanently reports it as the
+measurer's `scrollbar_inset()` instead, which applies whether or not the
+content overflows.
+
+Layout cost does not grow with nesting or with list length
+(`layout_cost_tests.rs`):
+
+- A label in a dozen nested stacks is measured as often as in one.
+  aluminium-core depends on taffy 0.12 with a measure-cache fix, packaged as
+  `aluminium-taffy` (`vendor/taffy/README.md`), so apps built on the core get
+  it too.
+- Changing one row of a long list measures that row only, beside an
+  overlay scroll bar or a gutter.
+- The semantic passes (alignment rects, baselines, gutters, grid collapse),
+  the margins they set, the scroll-ancestor relaxation and the frame
+  emission visit only the path to what changed. A changed container still
+  reads its children's sizes and boxes to see which moved, but restyles and
+  emits only those (and a batch that creates widgets emits every frame).
+- One layout is enough per update unless a baseline really moves: margins
+  that need no layout, and the baselines of rebuilt rows, are placed before
+  it.
 
 ## Responsive layout
 

@@ -638,12 +638,46 @@ impl Modifiers {
     /// The platform's primary shortcut modifier: [`Modifiers::META`]
     /// (Command) on Apple platforms, [`Modifiers::CONTROL`] elsewhere.
     /// Resolved at compile time, so events and shortcuts only ever carry the
-    /// four physical flags.
+    /// four physical flags. The core reads it as this binary's convention:
+    /// a shortcut built with it is sent to a backend of another platform
+    /// (a headless backend reporting macOS on a Linux host) with that
+    /// platform's primary modifier instead ([`Modifiers::for_platform`]).
     pub const PRIMARY: Modifiers = if cfg!(any(target_os = "macos", target_os = "ios")) {
         Modifiers::META
     } else {
         Modifiers::CONTROL
     };
+
+    /// The primary shortcut modifier of `platform`: Command on macOS,
+    /// Control elsewhere.
+    pub const fn primary_for(platform: crate::theme::Platform) -> Modifiers {
+        match platform {
+            crate::theme::Platform::MacOS => Modifiers::META,
+            _ => Modifiers::CONTROL,
+        }
+    }
+
+    /// `self`, written in `host`'s convention, in `platform`'s: where their
+    /// primary modifiers differ, Command and Control trade places. Only a
+    /// backend reporting another platform than the one the binary runs on
+    /// (a headless one) sees a difference.
+    pub const fn for_platform(
+        self,
+        host: crate::theme::Platform,
+        platform: crate::theme::Platform,
+    ) -> Modifiers {
+        if Modifiers::primary_for(host).0 == Modifiers::primary_for(platform).0 {
+            return self;
+        }
+        let swap = Modifiers::META.0 | Modifiers::CONTROL.0;
+        let both = self.0 & swap;
+        let traded = if both == swap || both == 0 {
+            both
+        } else {
+            both ^ swap
+        };
+        Modifiers((self.0 & !swap) | traded)
+    }
 
     /// Whether every flag in `other` is set in `self`.
     pub const fn contains(self, other: Modifiers) -> bool {
@@ -711,6 +745,21 @@ impl Shortcut {
     /// (Command-`c` on macOS, Control-`c` elsewhere).
     pub const fn primary(c: char) -> Self {
         Self::new(Key::Character(c), Modifiers::PRIMARY)
+    }
+
+    /// The character key `c` with `platform`'s primary modifier.
+    pub const fn primary_for(c: char, platform: crate::theme::Platform) -> Self {
+        Self::new(Key::Character(c), Modifiers::primary_for(platform))
+    }
+
+    /// `self`, written in `host`'s convention, in `platform`'s (see
+    /// [`Modifiers::for_platform`]).
+    pub const fn for_platform(
+        self,
+        host: crate::theme::Platform,
+        platform: crate::theme::Platform,
+    ) -> Self {
+        Self::new(self.key, self.modifiers.for_platform(host, platform))
     }
 }
 
@@ -941,6 +990,17 @@ pub struct Capabilities {
     /// scrim the Cancel role, so Escape dismisses it, and themed buttons
     /// their own role, so Return and Escape reach them as native ones.
     pub surface_button_roles: bool,
+    /// Accepts `Prop::KeyEquivalent` on a clickable `Surface`: its shortcut
+    /// clicks it as a button's does (keyboard dispatch step 3, in document
+    /// order with the buttons). Themed buttons carry their shortcut so.
+    pub surface_key_equivalents: bool,
+    /// Reports a clickable `Surface`'s accessibility state from the props a
+    /// themed control sets on it, as for its native twin: `Checked` and
+    /// `Indeterminate`, `Value` and `Range`, `Items` and `Selected`, and
+    /// `Enabled`. Without it, `Auto` keeps controls with such state
+    /// (checkbox, switch, radio group, slider, progress bar, select)
+    /// native.
+    pub surface_accessibility_state: bool,
     /// Reads `Mutation::Announce` messages out through assistive
     /// technology (AppKit `NSAccessibilityAnnouncementRequestedNotification`,
     /// UIA `RaiseNotificationEvent`, GTK `gtk_accessible_announce`).
@@ -948,10 +1008,22 @@ pub struct Capabilities {
     /// Honours `Prop::Modal`: key equivalents and button roles stay inside
     /// the topmost visible modal surface of the window.
     pub modal_surfaces: bool,
+    /// Honours `Mutation::SetWindowBackground`, repainting an open window
+    /// (and its title bar where the platform allows). Without it the core
+    /// does not send it, and a design kit's window keeps the platform's
+    /// background.
+    pub window_background_updates: bool,
+    /// Honours `Prop::Borderless` on `TextInput`, `SecureInput` and
+    /// `TextArea`: a plain editor with no field box (AppKit: not bordered
+    /// or bezelled, no background; GTK: a `.flat` entry, a text view with
+    /// no frame; Win32: no `WS_BORDER` or client edge). Without it the
+    /// prop is ignored and the editor keeps its frame.
+    pub borderless_text: bool,
     /// Applies `Mutation::SetToolbarSearchText` and
     /// `Mutation::FocusToolbarItem` to a native toolbar's search field.
     /// Without it the core sends neither: a search field's text is only
     /// reported, never written, and focusing it warns once.
+    // Appended in protocol version 9: it changes `Capabilities`' encoding.
     pub toolbar_search_control: bool,
 }
 
@@ -961,11 +1033,11 @@ pub struct Capabilities {
 /// `docs/BACKEND_CONTRACT.md` and the TS `index.d.ts` mirror it):
 /// * `Label`: `Text`, `FontSize`, `Bold`, `TextColor`, `Align`, `Wrap`
 /// * `Button`: `Text`, `FontSize`, `Enabled`
-/// * `TextInput`: `Text`, `Placeholder`, `FontSize`, `Enabled`
+/// * `TextInput`: `Text`, `Placeholder`, `FontSize`, `Enabled`, `Borderless`
 /// * `Checkbox`: `Text`, `Checked`, `FontSize`, `Enabled`
 /// * `Slider`: `Value`, `Range`, `Enabled`
 /// * `Scroll`: none
-/// * `TextArea`: `Text`, `FontSize`, `Enabled`
+/// * `TextArea`: `Text`, `FontSize`, `Enabled`, `Borderless`
 /// * `Image`: `Source`, `Symbol`, `ImageTint`, `Fit`
 /// * `ProgressBar`: `Value`, `Range`, `Indeterminate`
 /// * `Select`: `Items`, `Selected`, `Enabled`
@@ -992,6 +1064,9 @@ pub struct Capabilities {
 /// `Image` takes `Icon`; `Surface` takes `SurfaceRole`; `SplitView` takes
 /// `SplitPanes` and `SplitAutosave`; `WebView` takes `Url`; `LogView` takes
 /// `Text` (replacing everything), `FontSize`, `MaxLines` and `FollowTail`.
+///
+/// Added by WS-2 Phase C2: `Surface` takes `FieldChrome`; `TextInput`,
+/// `SecureInput` and `TextArea` take `Borderless`.
 ///
 /// Backends must ignore props that don't apply to a widget's kind.
 #[derive(Clone, PartialEq, Debug)]
@@ -1183,6 +1258,25 @@ pub enum Prop {
     /// "Keyboard dispatch"). Needs `Capabilities::modal_surfaces`. Only
     /// `Surface` takes it.
     Modal(bool),
+    /// A `Surface` that is a themed text field's chrome: the box the core
+    /// draws around a native editor (its child, under
+    /// `NativeParent::SurfaceContent`) for a themed `TextInput`,
+    /// `SecureInput`, `NumberInput` or search field. The chrome is the
+    /// field's frame, so the editor inside draws none of its own (no
+    /// bezel, border or background), whatever the chrome paints now: a
+    /// theme may leave it transparent at rest and paint only a focus
+    /// border. It is structural, set once when the chrome is built, and
+    /// presentational for assistive technology (an unnamed group). A
+    /// plain native editor in any other surface keeps its frame. Only
+    /// `Surface` takes it.
+    FieldChrome(bool),
+    /// A plain text editor: no field box (bezel, border or background),
+    /// so the text sits on the content behind it, as a note's title or
+    /// body does. Focus shows as the platform does for such an editor
+    /// (the caret; no focus ring on AppKit). Needs
+    /// `Capabilities::borderless_text`. `TextInput`, `SecureInput` and
+    /// `TextArea` take it.
+    Borderless(bool),
 }
 
 /// Where a native widget is attached and what its frames are relative to.
@@ -1493,6 +1587,19 @@ pub enum Mutation {
         window: Option<WindowId>,
         message: String,
     },
+    /// Replace a window's background, as `CreateWindow`'s `background` sets
+    /// it (WS-9 Phase D). `Solid` paints the window, title bar included
+    /// where the platform allows, with the colour; `Default` gives the
+    /// window back to the platform. The core sends it for a window whose
+    /// theme paints its own window ([`Theme::window_background`]) when that
+    /// colour or the window's appearance changes, and only to a backend
+    /// with [`Capabilities::window_background_updates`].
+    ///
+    /// [`Theme::window_background`]: crate::theme::Theme::window_background
+    SetWindowBackground {
+        window: WindowId,
+        background: WindowBackground,
+    },
     /// Replace the text of search field `item` on the window's current
     /// toolbar, as the app wrote it (sent right after `SetToolbar` for a
     /// field that starts with text). Do not report it back with
@@ -1508,8 +1615,10 @@ pub enum Mutation {
     /// toolbar (AppKit: make its field first responder, revealing it from
     /// the overflow or an expanding search item; Win32: focus its edit
     /// control; GTK: grab the entry's focus, opening its search bar). Like
-    /// `Mutation::Focus`, it does not activate the window. Ignore an id
-    /// that is not a search field of the current toolbar. Needs
+    /// `Mutation::Focus`, it does not activate the window. The field takes
+    /// focus from the window's focused widget (one focus owner), which
+    /// reports `FocusChanged { focused: false }`. Ignore an id that is not
+    /// a search field of the current toolbar. Needs
     /// `Capabilities::toolbar_search_control`.
     FocusToolbarItem {
         window: WindowId,
@@ -2053,27 +2162,36 @@ impl MenuRole {
         }
     }
 
-    /// The standard shortcut, with the platform's primary modifier.
+    /// The standard shortcut on the platform this binary was built for
+    /// ([`MenuRole::shortcut_for`]).
     pub const fn shortcut(self) -> Option<Shortcut> {
-        let primary_shift = Modifiers(Modifiers::PRIMARY.0 | Modifiers::SHIFT.0);
-        let apple = cfg!(any(target_os = "macos", target_os = "ios"));
+        self.shortcut_for(crate::theme::Platform::current())
+    }
+
+    /// The standard shortcut on `platform`, with its primary modifier. The
+    /// core gives a [`MenuItem::role`](crate::view::MenuItem::role) the
+    /// shortcut of its backend's platform.
+    pub const fn shortcut_for(self, platform: crate::theme::Platform) -> Option<Shortcut> {
+        let primary = Modifiers::primary_for(platform);
+        let primary_shift = Modifiers(primary.0 | Modifiers::SHIFT.0);
+        let apple = matches!(platform, crate::theme::Platform::MacOS);
         Some(match self {
-            MenuRole::Settings if apple => Shortcut::primary(','),
-            MenuRole::Quit if apple => Shortcut::primary('q'),
-            MenuRole::Hide if apple => Shortcut::primary('h'),
+            MenuRole::Settings if apple => Shortcut::primary_for(',', platform),
+            MenuRole::Quit if apple => Shortcut::primary_for('q', platform),
+            MenuRole::Hide if apple => Shortcut::primary_for('h', platform),
             MenuRole::HideOthers if apple => Shortcut::new(
                 Key::Character('h'),
                 Modifiers(Modifiers::META.0 | Modifiers::ALT.0),
             ),
-            MenuRole::Undo => Shortcut::primary('z'),
+            MenuRole::Undo => Shortcut::primary_for('z', platform),
             MenuRole::Redo if apple => Shortcut::new(Key::Character('z'), primary_shift),
-            MenuRole::Redo => Shortcut::primary('y'),
-            MenuRole::Cut => Shortcut::primary('x'),
-            MenuRole::Copy => Shortcut::primary('c'),
-            MenuRole::Paste => Shortcut::primary('v'),
-            MenuRole::SelectAll => Shortcut::primary('a'),
-            MenuRole::CloseWindow => Shortcut::primary('w'),
-            MenuRole::Minimize if apple => Shortcut::primary('m'),
+            MenuRole::Redo => Shortcut::primary_for('y', platform),
+            MenuRole::Cut => Shortcut::primary_for('x', platform),
+            MenuRole::Copy => Shortcut::primary_for('c', platform),
+            MenuRole::Paste => Shortcut::primary_for('v', platform),
+            MenuRole::SelectAll => Shortcut::primary_for('a', platform),
+            MenuRole::CloseWindow => Shortcut::primary_for('w', platform),
+            MenuRole::Minimize if apple => Shortcut::primary_for('m', platform),
             _ => return None,
         })
     }

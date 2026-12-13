@@ -66,9 +66,25 @@ export type ButtonStyle =
   | 'Plain'
   | 'Link';
 
+export type ColorSpec =
+  | { Rgba: Rgba }
+  | { Token: string }
+  | { System: SystemColor }
+  | { Adaptive: {
+    light: Rgba;
+    dark: Rgba;
+  } };
+
 export type ColorValue =
   | { Rgba: Rgba }
   | { System: SystemColor };
+
+export type CompositeKind = number;
+
+export type Contrast =
+  | 'standard'
+  | 'high'
+  | 'system';
 
 export type ControlSize =
   | 'Small'
@@ -94,11 +110,58 @@ export type CursorKind =
   | 'ResizeVertical'
   | 'NotAllowed';
 
+export type Density =
+  | 'compact'
+  | 'regular'
+  | 'comfortable'
+  | { factor: number };
+
+export interface DesignKit {
+  name: string;
+  accent: string;
+  neutral: Neutral;
+  status: StatusColors;
+  radius: RadiusScale;
+  density: Density;
+  type_scale: TypeRamp;
+  control_height: number;
+  fit_hit_target: boolean;
+  elevation: ElevationStyle;
+  stroke: KitStroke;
+  motion: MotionStyle;
+  focus_ring: FocusRing;
+  contrast: Contrast;
+}
+
+export type Easing =
+  | 'linear'
+  | 'ease_in'
+  | 'ease_out'
+  | 'ease_in_out'
+  | { cubic_bezier: [number, number, number, number] };
+
+export type ElevationStyle =
+  | 'flat'
+  | 'shadow'
+  | 'tinted';
+
 export type EventMask = number;
 
 export type FillRule =
   | 'NonZero'
   | 'EvenOdd';
+
+export interface FocusRing {
+  width: number;
+  offset: number;
+  color: string | null;
+  style: FocusRingStyle;
+}
+
+export type FocusRingStyle =
+  | 'outline'
+  | 'two_tone'
+  | 'inset';
 
 export type FontFamily =
   | 'System'
@@ -227,6 +290,16 @@ export type Key =
   | 'PageDown'
   | { F: number };
 
+export interface KitStroke {
+  width: number;
+  contrast: number;
+}
+
+export type LengthSpec =
+  | { Points: number }
+  | { Space: [string, number] }
+  | { Metric: [string, number] };
+
 export type LineCap =
   | 'Butt'
   | 'Round'
@@ -244,6 +317,17 @@ export type Material =
 
 export type Modifiers = number;
 
+export interface MotionStyle {
+  speed: number;
+  easing: Easing;
+}
+
+export interface Neutral {
+  hue: number;
+  chroma: number;
+  contrast: number;
+}
+
 export type NodeEventKind =
   | 'Clicked'
   | { TextChanged: {
@@ -259,7 +343,15 @@ export type NodeEventKind =
   | { KeyDown: {
     key: Key;
     modifiers: Modifiers;
-  } };
+  } }
+  | 'Invoked'
+  | { Selected: string[] }
+  | { Activated: string[] }
+  | 'Dismissed'
+  | { SplitChanged: SplitChange }
+  | { Navigated: string }
+  | { TitleChanged: string }
+  | { Message: string };
 
 export type NodeId = number;
 
@@ -282,7 +374,9 @@ export type NodeKind =
   | 'NumberInput'
   | 'Divider'
   | 'Surface'
-  | 'SecureInput';
+  | 'SecureInput'
+  | 'Shape'
+  | { Composite: CompositeKind };
 
 export type Op =
   | { CreateNode: {
@@ -332,6 +426,21 @@ export type Op =
   } }
   | { Focus: {
     id: NodeId;
+  } }
+  | { SetCompositeProp: {
+    id: NodeId;
+    name: string;
+    value: Value;
+  } }
+  | { InsertSlotChild: {
+    parent: NodeId;
+    slot: string;
+    child: NodeId;
+    before: NodeId | null;
+  } }
+  | { SetTheme: {
+    target: ThemeTarget;
+    theme: ThemeSpec;
   } };
 
 export type OpError =
@@ -353,7 +462,22 @@ export type OpError =
   | 'ZeroDuration'
   | { DuplicateTimer: number }
   | { WindowNotOwned: WindowId }
-  | 'Quitting';
+  | 'Quitting'
+  | { UnknownComposite: CompositeKind }
+  | { NotAComposite: NodeId }
+  | { UnknownProp: {
+    id: NodeId;
+    name: string;
+  } }
+  | { BadPropValue: {
+    id: NodeId;
+    name: string;
+  } }
+  | { UnknownSlot: {
+    id: NodeId;
+    slot: string;
+  } }
+  | { NeedsRuntime: NodeId };
 
 export type PaneRole =
   | 'Content'
@@ -454,7 +578,19 @@ export type Prop =
   | { AccessibilitySelected: boolean }
   | { AccessibilityRequired: boolean }
   | { Backdrop: boolean }
-  | { Modal: boolean };
+  | { Modal: boolean }
+  | { FieldChrome: boolean }
+  | { Borderless: boolean };
+
+export interface RadiusScale {
+  base: number;
+  style: RadiusStyle;
+}
+
+export type RadiusStyle =
+  | 'sharp'
+  | 'rounded'
+  | 'pill';
 
 export interface Rgba {
   r: number;
@@ -486,6 +622,12 @@ export interface Size {
   height: number;
 }
 
+export interface SplitChange {
+  id: WidgetId;
+  sizes: number[];
+  collapsed: boolean[];
+}
+
 export interface SplitPane {
   size: number;
   min: number;
@@ -493,6 +635,13 @@ export interface SplitPane {
   collapsible: boolean;
   collapsed: boolean;
   role: PaneRole;
+}
+
+export interface StatusColors {
+  danger: string | null;
+  warning: string | null;
+  success: string | null;
+  info: string | null;
 }
 
 export interface Stroke {
@@ -529,10 +678,49 @@ export type TextAlign =
   | 'Center'
   | 'End';
 
+export type ThemePreset =
+  | 'Macos'
+  | 'Fluent'
+  | 'Adwaita'
+  | 'Aluminium';
+
+export type ThemeSpec =
+  | 'Inherit'
+  | 'System'
+  | { Preset: ThemePreset }
+  | { Kit: DesignKit };
+
+export type ThemeTarget =
+  | 'App'
+  | { Window: WindowId }
+  | { Node: NodeId };
+
 export type Truncation =
   | 'None'
   | 'End'
   | 'Middle';
+
+export interface TypeRamp {
+  family: FontFamily;
+  base: number;
+  ratio: number;
+  regular: FontWeight;
+  emphasis: FontWeight;
+  relative_to_platform_body: boolean;
+}
+
+export type Value =
+  | 'Null'
+  | { Bool: boolean }
+  | { Int: number }
+  | { Number: number }
+  | { Text: string }
+  | { Color: ColorSpec }
+  | { Length: LengthSpec }
+  | { List: Value[] }
+  | { Record: [string, Value][] };
+
+export type WidgetId = number;
 
 export type WindowAppearance =
   | 'System'
@@ -581,6 +769,25 @@ export type WireAlign =
   | 'Stretch'
   | 'Baseline';
 
+export interface WireCell {
+  row: number;
+  column: number;
+  span: number;
+  row_span: number;
+  justify: WireAlign | null;
+  behind: boolean;
+}
+
+export interface WireColumn {
+  width: WireColumnWidth;
+  align: WireAlign | null;
+}
+
+export type WireColumnWidth =
+  | 'Fit'
+  | { Fill: number }
+  | { Points: number };
+
 export type WireDim =
   | 'Auto'
   | { Px: number }
@@ -593,6 +800,12 @@ export interface WireEdges {
   bottom: number;
 }
 
+export interface WireGrid {
+  columns: WireColumn[];
+  row_gap: number;
+  stack: boolean;
+}
+
 export type WireJustify =
   | 'Start'
   | 'Center'
@@ -600,6 +813,13 @@ export type WireJustify =
   | 'SpaceBetween'
   | 'SpaceAround'
   | 'SpaceEvenly';
+
+export interface WireSemantics {
+  alignment_rects: boolean;
+  grid: WireGrid | null;
+  cell: WireCell | null;
+  grid_floor: [number, number] | null;
+}
 
 export interface WireStyle {
   width: WireDim;
@@ -624,4 +844,15 @@ export interface WireStyle {
   wrap: boolean;
   text_align: TextAlign;
   control_size: ControlSize;
+  font_weight: FontWeight | null;
+  line_height: number | null;
+  tokens: WireTokens | null;
+  semantics: WireSemantics | null;
+}
+
+export interface WireTokens {
+  gap: LengthSpec | null;
+  padding: [LengthSpec, LengthSpec, LengthSpec, LengthSpec] | null;
+  margin: [LengthSpec, LengthSpec, LengthSpec, LengthSpec] | null;
+  row_gap: LengthSpec | null;
 }

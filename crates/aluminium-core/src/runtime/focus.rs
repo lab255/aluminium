@@ -101,7 +101,12 @@ impl FocusHandle {
     /// Queue the mutation `make` builds for the bound widget in the current
     /// batch. `false` (and nothing sent) while unbound or with the core
     /// busy. Used by web view and log view handles.
+    ///
+    /// The effects of signal writes made before the call (a prop the same
+    /// handler set) run first, so their mutations precede this one, as in
+    /// the program.
     pub(crate) fn emit(&self, make: impl FnOnce(WidgetId) -> crate::protocol::Mutation) -> bool {
+        crate::reactive::flush_queued();
         let target = self.slot.target.borrow().clone();
         let Some((id, core)) = target.and_then(|(id, core)| Some((id, core.upgrade()?))) else {
             return false;

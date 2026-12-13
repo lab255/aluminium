@@ -216,6 +216,12 @@ fn owned_by_native_child(controller: &gtk4::EventControllerLegacy, x: f64, y: f6
 
 impl PointerState {
     /// The event's position in the widget's coordinates (its frame's).
+    ///
+    /// The event gives a position on its surface. The widget's origin on
+    /// the native (a translation: canvases place children by offset) is
+    /// subtracted in `f64`, so a whole-point position stays whole: going
+    /// through `gtk_widget_compute_point`'s single-precision graphene
+    /// transform would report 49.999996 for 50.
     fn position(
         controller: &gtk4::EventControllerLegacy,
         event: &gdk::Event,
@@ -224,11 +230,11 @@ impl PointerState {
         let native = widget.native()?;
         let (x, y) = event.position()?;
         let (dx, dy) = native.surface_transform();
-        let point = native.compute_point(
-            &widget,
-            &gtk4::graphene::Point::new((x - dx) as f32, (y - dy) as f32),
-        )?;
-        Some((f64::from(point.x()), f64::from(point.y())))
+        let origin = widget.compute_point(&native, &gtk4::graphene::Point::zero())?;
+        Some((
+            x - dx - f64::from(origin.x()),
+            y - dy - f64::from(origin.y()),
+        ))
     }
 
     fn report(
@@ -306,7 +312,16 @@ impl PointerState {
                     Some(mut capture) => {
                         if mask.contains(PointerMask::DRAG) {
                             if let Some((x, y)) = Self::position(controller, event) {
-                                capture.last = (x as f32, y as f32);
+                                let at = (x as f32, y as f32);
+                                // A motion where the pointer already was is
+                                // no move. X delivers one at the press
+                                // position as the implicit grab begins (the
+                                // pointer's crossing into the grab), which
+                                // would be reported as a drag before any.
+                                if at == capture.last {
+                                    return glib::Propagation::Stop;
+                                }
+                                capture.last = at;
                                 self.capture.set(Some(capture));
                                 self.report(
                                     PointerPhase::Move,
@@ -440,6 +455,54 @@ impl PointerState {
         if !shared.suppress.get() {
             super::run_after_batch(&shared);
         }
+    }
+}
+
+/// Cancel the captures in `window` when the system takes the pointer
+/// away. GTK delivers a broken grab (another surface's grab replaced the
+/// implicit grab of a press: a popup, the window manager) to the window,
+/// never to the pressed widget, so each window watches for it and cancels
+/// every capture inside it.
+pub(crate) fn watch_grab(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow) {
+    let controller = gtk4::EventControllerLegacy::new();
+    let weak = Rc::downgrade(shared);
+    let gtk_window = window.downgrade();
+    controller.connect_event(move |_, event| {
+        if matches!(
+            event.event_type(),
+            gdk::EventType::GrabBroken | gdk::EventType::TouchCancel
+        ) {
+            if let (Some(shared), Some(window)) = (weak.upgrade(), gtk_window.upgrade()) {
+                cancel_captures_in(&shared, window.upcast_ref());
+            }
+        }
+        glib::Propagation::Proceed
+    });
+    window.add_controller(controller);
+}
+
+/// End every capture held by a widget inside `window` with `Cancel`: what
+/// a broken grab does, and the test driver's `pointer_cancel`.
+pub(crate) fn cancel_captures_in(shared: &Shared, window: &gtk4::Widget) {
+    let captured: Vec<Rc<PointerState>> = shared
+        .state
+        .borrow()
+        .widgets
+        .values()
+        .filter_map(|entry| entry.pointer.as_ref())
+        .filter(|pointer| {
+            pointer.captured()
+                && pointer
+                    .widget
+                    .root()
+                    .as_ref()
+                    .map(|r| r.upcast_ref::<gtk4::Widget>())
+                    == Some(window)
+        })
+        .map(|pointer| pointer.state.clone())
+        .collect();
+    for state in captured {
+        state.cancel_now();
     }
 }
 

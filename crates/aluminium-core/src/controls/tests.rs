@@ -17,12 +17,12 @@ use crate::view::{
     View,
 };
 
-fn ui(view: impl Fn() -> View + 'static) -> HeadlessUi {
+pub(super) fn ui(view: impl Fn() -> View + 'static) -> HeadlessUi {
     HeadlessUi::new(App::new().window(Window::new("t", view)))
 }
 
 /// Headless metrics reporting `platform`'s idiom.
-struct PlatformAs(crate::theme::Platform);
+pub(super) struct PlatformAs(pub crate::theme::Platform);
 
 impl crate::metrics::PlatformMetrics for PlatformAs {
     fn control_metrics(
@@ -47,19 +47,22 @@ impl crate::metrics::PlatformMetrics for PlatformAs {
     }
 }
 
-fn ui_on(platform: crate::theme::Platform, view: impl Fn() -> View + 'static) -> HeadlessUi {
+pub(super) fn ui_on(
+    platform: crate::theme::Platform,
+    view: impl Fn() -> View + 'static,
+) -> HeadlessUi {
     HeadlessUi::with_metrics(
         App::new().window(Window::new("t", view)),
         PlatformAs(platform),
     )
 }
 
-fn ui_with(caps: Capabilities, view: impl Fn() -> View + 'static) -> HeadlessUi {
+pub(super) fn ui_with(caps: Capabilities, view: impl Fn() -> View + 'static) -> HeadlessUi {
     HeadlessUi::with_capabilities(App::new().window(Window::new("t", view)), caps)
 }
 
 /// A form of every control with a native twin, all in `tier`.
-fn form(tier: ControlStyle) -> View {
+pub(super) fn form(tier: ControlStyle) -> View {
     let on = signal(true);
     let off = signal(false);
     let level = signal(0.25);
@@ -175,7 +178,7 @@ fn themed_button(enabled: bool) -> Themed {
     Themed { ui, id, clicks }
 }
 
-fn click_at_centre(ui: &mut HeadlessUi, id: WidgetId) {
+pub(super) fn click_at_centre(ui: &mut HeadlessUi, id: WidgetId) {
     let f = ui.absolute_frame(id);
     let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
     let window = ui.window_of(id);
@@ -276,7 +279,7 @@ fn enabling_a_themed_button_later_makes_it_work() {
 
 // ---- Tier resolution ----
 
-fn mac_like() -> Capabilities {
+pub(super) fn mac_like() -> Capabilities {
     Capabilities {
         button_styles: true,
         control_sizes: true,
@@ -286,7 +289,7 @@ fn mac_like() -> Capabilities {
     }
 }
 
-fn windows_like() -> Capabilities {
+pub(super) fn windows_like() -> Capabilities {
     Capabilities {
         shapes: true,
         surface_corner_radii: true,
@@ -294,7 +297,64 @@ fn windows_like() -> Capabilities {
     }
 }
 
-fn minimal() -> Capabilities {
+/// What the Win32 backend declares (`aluminium-windows`'s
+/// `capabilities::declared(true, true)`): `surface_button_roles` since
+/// WS-5D, no `surface_key_equivalents` or `surface_accessibility_state`.
+pub(super) fn win32() -> Capabilities {
+    Capabilities {
+        sibling_order: true,
+        hidden: true,
+        accessibility: true,
+        focus: true,
+        key_events: true,
+        key_equivalents: true,
+        button_roles: true,
+        tooltips: true,
+        text_truncation: true,
+        ime_composition: true,
+        window_scale: true,
+        surface_pointer: true,
+        window_appearance_reports: true,
+        window_appearance_override: true,
+        system_colors: true,
+        file_dialogs: true,
+        timers: true,
+        menu_bar: true,
+        context_menus: true,
+        alerts: true,
+        sheets: true,
+        pointer_events: true,
+        cursors: true,
+        environment: true,
+        file_dialog_multiple: true,
+        file_dialog_directories: true,
+        surface_corner_radii: true,
+        surface_shadow: true,
+        shapes: true,
+        transactions: true,
+        surface_opacity: true,
+        window_styles: true,
+        window_insets: true,
+        font_weights: true,
+        line_height: true,
+        surface_button_roles: true,
+        modal_surfaces: true,
+        ..Capabilities::default()
+    }
+}
+
+/// What the AppKit backend declares, as far as tiers go: native controls
+/// that meet the bar, and no `surface_button_roles` or
+/// `surface_key_equivalents` yet.
+pub(super) fn appkit_like() -> Capabilities {
+    Capabilities {
+        surface_button_roles: false,
+        surface_key_equivalents: false,
+        ..mac_like()
+    }
+}
+
+pub(super) fn minimal() -> Capabilities {
     Capabilities::default()
 }
 
@@ -303,8 +363,8 @@ fn auto_resolves_per_the_tier_table() {
     use super::{resolve_auto, AUTO_RESOLVES_THEMED};
     use ControlKind::*;
     let auto = ControlStyle::Auto;
-    // The switch is off in this wave: `Auto` is native everywhere.
-    const { assert!(!AUTO_RESOLVES_THEMED) };
+    // The switch is on since wave 4: `Auto` follows the section 3.1 table.
+    const { assert!(AUTO_RESOLVES_THEMED) };
     for kind in [
         Button,
         Checkbox,
@@ -314,10 +374,17 @@ fn auto_resolves_per_the_tier_table() {
         TextInput,
         ProgressBar,
     ] {
+        assert_eq!(resolve_tier(kind, None, auto, &mac_like()), Tier::Native);
+        assert_eq!(
+            resolve_tier(kind, None, auto, &windows_like()),
+            Tier::Themed
+        );
+        assert_eq!(resolve_tier(kind, None, auto, &minimal()), Tier::Native);
+        // With the switch off, native everywhere.
         for caps in [mac_like(), windows_like(), minimal()] {
-            assert_eq!(resolve_tier(kind, None, auto, &caps), Tier::Native);
+            assert_eq!(resolve_auto(kind, &caps, false), Tier::Native);
         }
-        // With the switch on, the section 3.1 table: themed only where the
+        // The section 3.1 table: themed only where the
         // native controls fall short and the themed primitives exist.
         assert_eq!(resolve_auto(kind, &mac_like(), true), Tier::Native);
         assert_eq!(resolve_auto(kind, &windows_like(), true), Tier::Themed);
@@ -354,13 +421,19 @@ fn auto_resolves_per_the_tier_table() {
     );
 }
 
+/// With the switch on, `Auto` mounts a themed button on a Windows-like
+/// backend and a native one on the other two capability sets.
 #[test]
-fn auto_mounts_native_for_all_three_capability_sets_while_the_switch_is_off() {
+fn auto_mounts_per_the_tier_table_for_three_capability_sets() {
     let view = || Button::new("Save").test_id("b").into();
-    for caps in [mac_like(), windows_like(), minimal()] {
+    for (caps, expected) in [
+        (mac_like(), WidgetKind::Button),
+        (windows_like(), WidgetKind::Surface),
+        (minimal(), WidgetKind::Button),
+    ] {
         let ui = ui_with(caps, view);
         let kind = ui.widget(ui.find_by_test_id("b").unwrap()).kind;
-        assert_eq!(kind, WidgetKind::Button);
+        assert_eq!(kind, expected);
     }
 }
 
@@ -389,7 +462,7 @@ fn a_theme_scope_sets_the_tier_for_its_content() {
 
 // ---- Other controls ----
 
-fn by_role(ui: &HeadlessUi, role: AccessibilityRole) -> WidgetId {
+pub(super) fn by_role(ui: &HeadlessUi, role: AccessibilityRole) -> WidgetId {
     let ids: Vec<_> = ui
         .widgets
         .iter()
@@ -400,7 +473,7 @@ fn by_role(ui: &HeadlessUi, role: AccessibilityRole) -> WidgetId {
     ids[0]
 }
 
-fn focus(ui: &mut HeadlessUi, id: WidgetId) {
+pub(super) fn focus(ui: &mut HeadlessUi, id: WidgetId) {
     let window = ui.window_of(id);
     for _ in 0..8 {
         if ui.focused() == Some(id) {
@@ -713,7 +786,7 @@ fn the_shared_container_styles_are_filled_in() {
 
 // ---- Review fixes (Astra, #29) ----
 
-fn counter() -> (Rc<Cell<u32>>, impl Fn() + Clone + 'static) {
+pub(super) fn counter() -> (Rc<Cell<u32>>, impl Fn() + Clone + 'static) {
     let n = Rc::new(Cell::new(0));
     let c = n.clone();
     (n, move || c.set(c.get() + 1))
@@ -1327,4 +1400,106 @@ fn a_themed_radio_group_takes_the_apps_font_size() {
         let label = ui.find_by_text(text).unwrap();
         assert_eq!(ui.widget(label).font_size, Some(32.0), "{text}");
     }
+}
+
+/// The timer mutations in a batch.
+fn timer_mutations(batch: &[crate::Mutation]) -> Vec<&crate::Mutation> {
+    batch
+        .iter()
+        .filter(|m| {
+            matches!(
+                m,
+                crate::Mutation::StartTimer { .. } | crate::Mutation::StopTimer { .. }
+            )
+        })
+        .collect()
+}
+
+/// A kit change leaves an indeterminate themed bar's sweep timer running
+/// when the bar sits in a `Dyn` beside a group: building the group must
+/// not subscribe the `Dyn` to the whole theme, which rebuilt the bar (a
+/// `StopTimer` and a `StartTimer`) on every switch. #72's strict tier-swap
+/// check on the gallery saw this on its Controls page.
+#[test]
+fn a_kit_change_leaves_an_indeterminate_bars_sweep_timer_alone() {
+    use crate::components::content::Group;
+    use crate::theme::kit::DesignKit;
+    use crate::view::Dyn;
+    use crate::{HeuristicMeasurer, Rgba, UiCore};
+    let theme = signal(DesignKit::aluminium().build());
+    let core = UiCore::new(
+        App::new()
+            .window(Window::new("t", || {
+                Dyn::new(|| {
+                    Column::new()
+                        .child(Group::new("Sync").child(Text::new("Inbox")))
+                        .child(ProgressBar::new().indeterminate(|| true).a11y_label("Busy"))
+                        .into()
+                })
+                .into()
+            }))
+            .theme(theme),
+    );
+    core.set_measurer(HeuristicMeasurer);
+    let init = core.init();
+    assert!(!timer_mutations(&init).is_empty(), "the bar sweeps");
+    let rose = || {
+        DesignKit::aluminium()
+            .accent(Rgba::rgb(225, 29, 72))
+            .build()
+    };
+    for (name, next) in [
+        ("rose", rose as fn() -> crate::theme::Theme),
+        ("aluminium", || DesignKit::aluminium().build()),
+        ("fluent kit", || DesignKit::fluent().build()),
+        ("rose", rose),
+    ] {
+        theme.set(next());
+        let batch = core.flush();
+        assert!(!batch.is_empty(), "{name} changed nothing");
+        assert!(
+            timer_mutations(&batch).is_empty(),
+            "{name}: {:?}",
+            timer_mutations(&batch)
+        );
+    }
+}
+
+/// An environment change that leaves motion alone (higher contrast, an
+/// accent from the system) leaves an indeterminate themed bar's sweep
+/// timer running; reduced motion still stops it.
+#[test]
+fn an_environment_change_restarts_the_sweep_only_when_motion_changes() {
+    use crate::protocol::{Environment, Event};
+    use crate::{HeuristicMeasurer, UiCore};
+    let core = UiCore::new(App::new().window(Window::new("t", || {
+        ProgressBar::new()
+            .indeterminate(|| true)
+            .a11y_label("Busy")
+            .control_style(ControlStyle::Themed)
+            .into()
+    })));
+    core.set_measurer(HeuristicMeasurer);
+    let init = core.init();
+    assert!(!timer_mutations(&init).is_empty(), "the bar sweeps");
+    let batch = core.handle_event(Event::EnvironmentChanged(Environment {
+        increase_contrast: true,
+        ..Default::default()
+    }));
+    assert!(
+        timer_mutations(&batch).is_empty(),
+        "{:?}",
+        timer_mutations(&batch)
+    );
+    let batch = core.handle_event(Event::EnvironmentChanged(Environment {
+        increase_contrast: true,
+        reduce_motion: true,
+        ..Default::default()
+    }));
+    assert!(
+        batch
+            .iter()
+            .any(|m| matches!(m, crate::Mutation::StopTimer { .. })),
+        "reduced motion stops the sweep: {batch:?}"
+    );
 }

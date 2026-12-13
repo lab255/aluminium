@@ -32,11 +32,21 @@ impl DriverHooks for Win32TestDriver {
                 Ok(())
             }
             Input::RespondToNextAlert(response) => {
-                self.respond_to_next_alert(match response {
-                    AlertResponse::Button(index) => Some(*index),
-                    AlertResponse::Dismiss => None,
-                });
-                Ok(())
+                // Win32TestDriver answers Return and Escape typed into the
+                // task dialog (WS-5D).
+                use aluminium_core::inspect::AlertResponse as Core;
+                if *response == AlertResponse::Hold {
+                    // The driver answers every alert; it cannot leave one up.
+                    return Err(aluminium_core::inspect::missing_hook("hold_next_alert"));
+                }
+                BackendTestDriver::respond_to_next_alert(
+                    self,
+                    match response {
+                        AlertResponse::Button(index) => Core::Button(*index),
+                        AlertResponse::Key(key) => Core::Key(*key),
+                        AlertResponse::Dismiss | AlertResponse::Hold => Core::Dismiss,
+                    },
+                )
             }
             Input::PointerDown {
                 window,
@@ -72,23 +82,76 @@ impl DriverHooks for Win32TestDriver {
             Input::SecondaryClick { id, x, y } => {
                 BackendTestDriver::secondary_click(self, *id, *x, *y)
             }
-            other => refuse_unified(other),
+            // The page events run script in the page, and WebView2 builds
+            // the page asynchronously after the widget is created: wait for
+            // it to load (as the backend's own web view tests do) before
+            // handing the event to the driver, which refuses a web view with
+            // no page yet.
+            Input::WebNavigate { id, .. }
+            | Input::WebSetPageTitle { id, .. }
+            | Input::WebPostFromPage { id, .. } => {
+                let id = *id;
+                if !self.web_view_unavailable() {
+                    self.pump_until(WEB_PAGE_WAIT, |driver| driver.web_view_idle(id));
+                }
+                super::hooks::by_name!(self, input).unwrap_or_else(|| refuse_unified(input))
+            }
+            other => super::hooks::by_name!(self, other)
+                .or_else(|| super::hooks::forward_phase_d(self, other))
+                .unwrap_or_else(|| refuse_unified(other)),
         }
     }
 }
 
+/// How long a page event waits for WebView2 to load the web view's first
+/// page.
+const WEB_PAGE_WAIT: Duration = Duration::from_secs(10);
+
 /// The Win32 driver, with window actions through the top-level `HWND`.
 pub struct NativeDriver {
     pub driver: Win32TestDriver,
+    /// Whether the app runs with `Auto` pinned to `Native` ([`launch`]),
+    /// which the shadow then gets too; [`launch_production`] keeps `Auto`.
+    pinned: bool,
 }
 
-/// Start `app` on Win32 with the headless text measurer.
+/// Start `app` on Win32 with the headless text measurer, with the native
+/// control tier pinned.
+///
+/// A target over this driver is compared against a headless reference,
+/// which resolves `ControlStyle::Auto` with the headless backend's
+/// capabilities (native). Win32 resolves `Auto` to the themed tier
+/// (`controls::AUTO_RESOLVES_THEMED`), so the conformance scenarios pin
+/// `Auto` to `Native` to keep testing the native widgets against the
+/// reference, as the Win32 unit tests do. The pin wraps the app's own
+/// theme (`App::map_theme`), so an app that sets a theme keeps it, and a
+/// theme that names a style (a design kit's `Themed`) is drawn in it on
+/// both sides. [`launch_production`] (visual captures) keeps `Auto`, so
+/// the Windows gallery capture shows the themed tier a user gets.
 pub fn launch(app: App) -> Result<NativeDriver, String> {
+    let app = pin_native(app);
     let mut driver =
         Win32TestDriver::with_measurer(app, HeuristicMeasurer).map_err(|e| e.to_string())?;
     super::start_light!(driver);
     driver.pump(super::STARTUP);
-    Ok(NativeDriver { driver })
+    Ok(NativeDriver {
+        driver,
+        pinned: true,
+    })
+}
+
+/// `app` with `ControlStyle::Auto` pinned to `Native` over its own theme
+/// (see [`launch`]). The shadow reference gets the same pin
+/// ([`TestDriverExt::shadow_app`]): it declares Win32's capabilities, so
+/// without it `Auto` would resolve themed there and native here.
+fn pin_native(app: App) -> App {
+    app.map_theme(|t| {
+        if t.control_style == aluminium_core::ControlStyle::Auto {
+            t.with_control_style(aluminium_core::ControlStyle::Native)
+        } else {
+            t
+        }
+    })
 }
 
 /// [`launch`] with production metrics: DirectWrite/GDI text measurement
@@ -99,7 +162,10 @@ pub fn launch_production(app: App) -> Result<NativeDriver, String> {
     let mut driver = Win32TestDriver::new(app).map_err(|e| e.to_string())?;
     super::start_light!(driver);
     driver.pump(super::STARTUP);
-    Ok(NativeDriver { driver })
+    Ok(NativeDriver {
+        driver,
+        pinned: false,
+    })
 }
 
 /// Make a visual capture deterministic (DESIGN_SYSTEM.md §9.2): hold the
@@ -109,7 +175,18 @@ pub fn launch_production(app: App) -> Result<NativeDriver, String> {
 /// the first window's Win32 palette (the user's accent from the registry,
 /// else Windows' default; the highlight colour under a contrast theme),
 /// so a runner with another accent shows up as a layout difference.
+///
+/// The real cursor is parked outside every window first: a runner's cursor
+/// left over a themed control would show its hover state, and whether the
+/// new window hears of it (a `WM_MOUSEMOVE` on showing) varies from run to
+/// run, so the same scene captured twice differed (a hovered text field's
+/// border, after `Auto` turned themed on Win32 in #47). Parked, a hover
+/// already shown ends and none starts: every surface is told the pointer
+/// left (the driver's `Hover(false)`, a posted `WM_MOUSELEAVE`, which does
+/// not depend on the desktop delivering input), and from then on the
+/// driver drops the moves Windows generates itself.
 pub fn steady_for_capture(native: &mut NativeDriver) -> String {
+    native.park_cursor();
     native
         .driver
         .simulate_environment(Some(super::steady_environment()));
@@ -123,6 +200,70 @@ pub fn steady_for_capture(native: &mut NativeDriver) -> String {
 }
 
 impl NativeDriver {
+    /// End every surface's hover (the driver's `Hover(false)` on each),
+    /// then move the real cursor to a corner of the virtual screen that no
+    /// window of the app covers (left where it is if every corner is
+    /// covered), so none starts again.
+    fn park_cursor(&mut self) {
+        let surfaces: Vec<WidgetId> = self
+            .driver
+            .widgets()
+            .into_iter()
+            .filter(|&id| {
+                self.driver
+                    .snapshot(id)
+                    .is_some_and(|s| s.kind == aluminium_core::WidgetKind::Surface)
+            })
+            .collect();
+        for id in surfaces {
+            self.driver.perform(id, NativeAction::Hover(false));
+        }
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetSystemMetrics, SetCursorPos, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+            SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+        };
+        let rects: Vec<RECT> = self
+            .driver
+            .windows()
+            .into_iter()
+            .filter_map(|w| self.hwnd(w))
+            .filter_map(|hwnd| {
+                let mut rect = RECT::default();
+                // SAFETY: plain query of a live window into a local.
+                unsafe { GetWindowRect(hwnd, &mut rect) }.ok().map(|_| rect)
+            })
+            .collect();
+        // SAFETY: plain metric queries.
+        let (x, y, w, h) = unsafe {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            )
+        };
+        let corners = [
+            POINT {
+                x: x + w - 1,
+                y: y + h - 1,
+            },
+            POINT { x, y: y + h - 1 },
+            POINT { x: x + w - 1, y },
+            POINT { x, y },
+        ];
+        let covered = |p: &POINT| {
+            rects
+                .iter()
+                .any(|r| p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom)
+        };
+        if let Some(p) = corners.iter().find(|p| !covered(p)) {
+            // SAFETY: a plain cursor call.
+            let _ = unsafe { SetCursorPos(p.x, p.y) };
+            self.driver.pump(Duration::from_millis(200));
+        }
+    }
+
     fn hwnd(&self, window: WindowId) -> Option<HWND> {
         let hwnd = self.driver.window_hwnd(window)?;
         // SAFETY: plain query; a destroyed handle reports false.
@@ -140,9 +281,82 @@ impl BackendTestDriver for NativeDriver {
     fn perform(&mut self, id: WidgetId, action: NativeAction) {
         self.driver.perform(id, action);
     }
+    fn clipboard_text(&self) -> Result<Option<String>, String> {
+        BackendTestDriver::clipboard_text(&self.driver)
+    }
 }
 
 impl TestDriverExt for NativeDriver {
+    /// The table the backend's core lays out with (`UiCore::metrics`).
+    fn installed_layout_metrics(
+        &self,
+    ) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
+        let metrics = self.driver.core().metrics();
+        Some((metrics.platform(), metrics.layout_metrics()))
+    }
+
+    /// Win32 maps the widget's rectangle into its window's client area
+    /// (`MapWindowPoints`, the driver's `window_frame`), which counts a
+    /// scroll view's offset and where a split view put its panes.
+    fn window_frame(&self, id: WidgetId) -> Option<Result<aluminium_core::Rect, String>> {
+        Some(
+            self.driver
+                .window_frame(id)
+                .ok_or_else(|| format!("{id} has no native window on Win32")),
+        )
+    }
+
+    /// The messages the page received, from the driver's
+    /// `page_messages(&self, WidgetId) -> Option<Vec<String>>` by name: not
+    /// read back until the backend's bridge logs them.
+    fn web_messages(&self, id: WidgetId) -> Option<Vec<String>> {
+        #[allow(unused_imports)]
+        use super::hooks::DriverHooks as _;
+        self.driver.page_messages(id)
+    }
+
+    /// The insets Win32 reported to its core (its Fluent caption's), from
+    /// the driver's `reported_window_insets(&self, WindowId) ->
+    /// Option<WindowInsets>` by name: none until WS-5 adds it.
+    fn window_insets(&self, window: WindowId) -> Option<aluminium_core::WindowInsets> {
+        self.driver.reported_window_insets(window)
+    }
+
+    /// The URLs `OpenUrl` asked to open, from the driver's `opened_urls`
+    /// by name (a missing hook until it has one).
+    fn opened_urls(&self) -> Result<Vec<String>, String> {
+        super::hooks::opened_urls_by_name!(self.driver)
+    }
+
+    /// What the backend declared to its core, for the shadow.
+    fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
+        Some(self.driver.core().capabilities())
+    }
+
+    /// Every widget the driver's core holds, in its own numbering.
+    fn core_widgets(&self) -> Option<std::collections::BTreeSet<aluminium_core::WidgetId>> {
+        Some(
+            self.driver
+                .core()
+                .document_order()
+                .into_iter()
+                .flat_map(|(_, ids)| ids)
+                .collect(),
+        )
+    }
+
+    /// The shadow runs the app as the driver does: with the pin [`launch`]
+    /// gave it, and unpinned under [`launch_production`] (whose shadow
+    /// still stands in for the widget tree, so a click on a themed
+    /// button's label finds the button).
+    fn shadow_app(&self, app: App) -> App {
+        if self.pinned {
+            pin_native(app)
+        } else {
+            app
+        }
+    }
+
     /// Every widget the backend holds. `Win32TestDriver` gives no widget's
     /// `HWND`, so the parents are not read back: the reference's stand,
     /// and a widget only the backend has is placed in the first window.
@@ -243,10 +457,12 @@ impl TestDriverExt for NativeDriver {
         }
     }
 
-    /// Render the client area with `PrintWindow(PW_CLIENTONLY |
-    /// PW_RENDERFULLCONTENT)` into a 32-bit DIB section: the window draws
-    /// itself into memory (DWM-composed content included), so nothing is
-    /// read back from the screen and an occluded window still captures.
+    /// The backend driver's capture (`BackendTestDriver::capture`), or,
+    /// while it has none, the client area rendered with
+    /// `PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT)` into a 32-bit
+    /// DIB section: the window draws itself into memory (DWM-composed
+    /// content included), so nothing is read back from the screen and an
+    /// occluded window still captures.
     /// The capture changes no state: focus stays where it is, and the
     /// caret, which blinks, is hidden for the capture only.
     fn capture(&mut self, window: WindowId) -> Result<crate::visual::Image, String> {
@@ -259,7 +475,15 @@ impl TestDriverExt for NativeDriver {
         // nest, so the pair leaves it as it was.
         // SAFETY: hiding this thread's caret; an error if it has none.
         let hidden = unsafe { HideCaret(None) }.is_ok();
-        let image = print(hwnd, scale);
+        // The backend's own capture first; PrintWindow only when it has
+        // none (`visual::capture`).
+        let image = crate::visual::capture::driver_first(
+            &self.driver,
+            window,
+            scale,
+            "PrintWindow",
+            || print(hwnd, scale),
+        );
         if hidden {
             // SAFETY: undoes the HideCaret above.
             let _ = unsafe { ShowCaret(None) };
@@ -336,6 +560,7 @@ fn print(
             height: h as u32,
             scale,
             pixels,
+            source: None,
         })
     }
 }
@@ -347,10 +572,81 @@ mod tests {
     use aluminium_core::prelude::*;
     use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
 
+    /// The real cursor, mouse capture and foreground window are the
+    /// desktop's, shared by every test thread: a test that moves the
+    /// cursor, posts pointer messages or checks capture holds this for its
+    /// whole run, so another such test (on another thread of this binary)
+    /// cannot move the cursor or take the capture under it. One test
+    /// parking the cursor once ended another's press capture.
+    static DESKTOP_POINTER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Hold [`DESKTOP_POINTER`] (a failed test's poison is no reason to
+    /// fail the next).
+    fn desktop_pointer() -> std::sync::MutexGuard<'static, ()> {
+        DESKTOP_POINTER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A capture never shows hover left by the runner's cursor: with the
+    /// real cursor over a surface around a themed text field (hovered, as
+    /// the field's chrome is), steadying the capture parks the cursor and
+    /// the hover ends.
+    #[test]
+    fn steadying_a_capture_ends_a_hover_left_by_the_cursor() {
+        let _desktop = desktop_pointer();
+        use aluminium_core::theme::{ControlStyle, ThemeScope};
+        let hovered = std::rc::Rc::new(std::cell::Cell::new(false));
+        let h = hovered.clone();
+        let app = App::new().window(
+            Window::new("Hover", move || {
+                let h = h.clone();
+                Column::new()
+                    .padding(20.0)
+                    .child(
+                        // Hover as the themed chrome has it: a surface's.
+                        Surface::new()
+                            .width(200.0)
+                            .height(40.0)
+                            .on_hover(move |inside| h.set(inside))
+                            .child(ThemeScope::control_style(
+                                ControlStyle::Themed,
+                                TextInput::new().a11y_label("Name"),
+                            )),
+                    )
+                    .into()
+            })
+            .size(300.0, 120.0),
+        );
+        let mut native = launch_production(app).expect("start the Win32 backend");
+        // The pointer over the surface as the driver puts it there (the
+        // real cursor moved, and the move posted, so it holds on a desktop
+        // that delivers no input, as the check job's): the surface around
+        // the field is the first surface built.
+        let wrapper = native
+            .driver
+            .widgets()
+            .into_iter()
+            .filter(|&id| {
+                native
+                    .driver
+                    .snapshot(id)
+                    .is_some_and(|s| s.kind == aluminium_core::WidgetKind::Surface)
+            })
+            .min()
+            .expect("the surface");
+        native.perform(wrapper, NativeAction::Hover(true));
+        native.pump(Duration::from_millis(300));
+        assert!(hovered.get(), "the pointer over the surface hovers it");
+        steady_for_capture(&mut native);
+        assert!(!hovered.get(), "a steadied capture shows no hover");
+    }
+
     /// The scenario adapter forwards `PointerCancel`'s window: cancelling
     /// another window leaves a drag in the first one going.
     #[test]
     fn a_scenario_pointer_cancel_in_another_window_leaves_the_drag() {
+        let _desktop = desktop_pointer();
         let app = App::new()
             .window(
                 Window::new("Main", || {

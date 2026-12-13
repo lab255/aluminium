@@ -191,7 +191,7 @@ pub(super) fn build(kit: &DesignKit, platform: Platform) -> Theme {
     if kit.fit_hit_target && p.control_height * p.density < min_hit_target {
         p.control_height = min_hit_target / p.density;
     }
-    let (colors, high_contrast) = palette(kit, &p);
+    let (colors, high_contrast) = palette(kit, &p, platform);
     Theme {
         name: Cow::Owned(kit.name.clone()),
         colors,
@@ -208,6 +208,9 @@ pub(super) fn build(kit: &DesignKit, platform: Platform) -> Theme {
         high_contrast,
         // A kit never claims a platform's native contrast exceptions.
         native_palette: None,
+        // WAVE4B §2.6 trait 1: a kit owns its window, painting it and the
+        // title bar with its own window colour.
+        window_background: Some(Color::Token(ColorToken::WindowBackground)),
     }
 }
 
@@ -379,12 +382,17 @@ fn side(kit: &DesignKit, p: &Params, dark: bool) -> Side {
     let mut text_bgs = vec![window, control, elevated, group, sidebar];
     text_bgs.extend(status_bgs);
     let content_bgs = [window, control, elevated, group];
+    // Every background a label can sit on: content and the sidebar.
+    let label_bgs = [window, control, elevated, group, sidebar];
 
     // Labels: each is pushed away from every background it is checked on,
-    // aiming above the minimum.
+    // aiming above the minimum. Every label is body text, so even the
+    // tertiary one (and placeholders) reaches 4.5:1 on all of them; it stays
+    // below the secondary label by starting from a weaker seed. 4.6, not
+    // 4.5: 8-bit rounding can land just under the target.
     let label = passing(n.oklch(1.0), &text_bgs, 7.0);
-    let secondary = passing(n.oklch(0.62 + 0.15 * k), &content_bgs, 4.5);
-    let tertiary = passing(n.oklch(0.45 + 0.10 * k), &content_bgs, 2.5);
+    let secondary = passing(n.oklch(0.62 + 0.15 * k), &label_bgs, 4.6);
+    let tertiary = passing(n.oklch(0.45 + 0.10 * k), &label_bgs, 4.6);
     let strong_border = passing(n.oklch(0.50), &[control, window], 3.0);
     let ink = if dark { n.at(0.0) } else { n.at(1.0) };
 
@@ -425,10 +433,12 @@ fn side(kit: &DesignKit, p: &Params, dark: bool) -> Side {
     set(T::SelectedLabel, on_accent);
     // 4.6, not 4.5: the accent's chroma keeps 8-bit rounding from landing
     // exactly on the target, so aim a little above it.
-    set(
-        T::Link,
-        passing(accent_seed, &[window, control, elevated], 4.6),
-    );
+    set(T::Link, passing(accent_seed, &label_bgs, 4.6));
+    // The accent as text (WAVE4B §2.2): the seed moved to 4.5:1 against
+    // every background accent text sits on, the way `Link` is.
+    set(T::AccentText, passing(accent_seed, &label_bgs, 4.6));
+    // The hairline around a group is the kit's separator.
+    set(T::GroupBorder, n.ink(0.08 + 0.12 * s));
     let focus_seed = kit.focus_ring.color.map(to_oklch).unwrap_or(accent_seed);
     let focus = passing(focus_seed, &[window, control, elevated, sidebar], 3.0);
     set(T::FocusRing, focus);
@@ -462,10 +472,11 @@ fn side(kit: &DesignKit, p: &Params, dark: bool) -> Side {
                 12.0,
             ),
         ),
-        (T::SecondaryLabel, passing(n.oklch(0.85), &content_bgs, 7.0)),
-        (T::TertiaryLabel, passing(n.oklch(0.70), &content_bgs, 4.5)),
-        (T::Placeholder, passing(n.oklch(0.70), &content_bgs, 4.5)),
+        (T::SecondaryLabel, passing(n.oklch(0.85), &label_bgs, 7.0)),
+        (T::TertiaryLabel, passing(n.oklch(0.70), &label_bgs, 4.6)),
+        (T::Placeholder, passing(n.oklch(0.70), &label_bgs, 4.6)),
         (T::Separator, n.ink(0.35 + 0.15 * s)),
+        (T::GroupBorder, n.ink(0.35 + 0.15 * s)),
         (T::Border, n.ink(0.45 + 0.15 * s)),
         (
             T::StrongBorder,
@@ -473,10 +484,8 @@ fn side(kit: &DesignKit, p: &Params, dark: bool) -> Side {
         ),
         (T::FillHover, n.ink(hover * 2.0)),
         (T::FillPressed, n.ink(pressed * 2.0)),
-        (
-            T::Link,
-            passing(accent_seed, &[window, control, elevated], 7.0),
-        ),
+        (T::Link, passing(accent_seed, &label_bgs, 7.0)),
+        (T::AccentText, passing(accent_seed, &label_bgs, 7.0)),
         (
             T::FocusRing,
             passing(focus_seed, &[window, control, elevated, sidebar], 4.5),
@@ -485,7 +494,7 @@ fn side(kit: &DesignKit, p: &Params, dark: bool) -> Side {
     Side { std: c, high }
 }
 
-fn palette(kit: &DesignKit, p: &Params) -> (Palette, PaletteOverrides) {
+fn palette(kit: &DesignKit, p: &Params, platform: Platform) -> (Palette, PaletteOverrides) {
     let light = side(kit, p, false);
     let dark = side(kit, p, true);
     let mut palette = crate::theme::presets::macos_palette();
@@ -496,6 +505,17 @@ fn palette(kit: &DesignKit, p: &Params) -> (Palette, PaletteOverrides) {
         palette.set(ColorToken::Accent, SystemColor::Accent);
         palette.set(ColorToken::OnAccent, WHITE);
         palette.set(ColorToken::Link, SystemColor::Link);
+        // The platform preset's mapping of accent text (WAVE4B §2.2):
+        // AppKit draws it with the accent itself; Windows and GNOME have a
+        // separate accent-text colour, which their backends report as the
+        // link colour.
+        palette.set(
+            ColorToken::AccentText,
+            match platform {
+                Platform::MacOS => SystemColor::Accent,
+                _ => SystemColor::Link,
+            },
+        );
         palette.set(
             ColorToken::SelectedBackground,
             SystemColor::SelectedContentBackground,
@@ -608,23 +628,43 @@ fn metrics(kit: &DesignKit, p: &Params) -> ThemeMetrics {
         focus_ring_width: p.focus_width,
         focus_ring_offset: p.focus_offset,
         focus_ring_style: kit.focus_ring.style,
+        radius_group: radius_group(kit.radius.style, b),
     }
 }
 
+/// A group's radius (WAVE4B §2.6 trait 2): one and a half times the base
+/// radius, to the half point, so a control and its container never share
+/// a radius; none when the kit is sharp. A pill kit's controls are fully
+/// rounded, and its groups take the same rule from the base radius.
+pub(super) fn radius_group(style: RadiusStyle, base: f32) -> f32 {
+    match style {
+        RadiusStyle::Sharp => 0.0,
+        RadiusStyle::Rounded | RadiusStyle::Pill => half(base * 1.5),
+    }
+}
+
+/// The kit's layout table (WAVE4B §2.6 trait 3): a strict 4pt grid at
+/// regular density, every value scaled by density and rounded to whole
+/// points.
 fn layout(p: &Params, min_hit_target: f32) -> LayoutMetrics {
     let f = p.density;
     let mut layout = LayoutMetrics::macos();
-    layout.window_margin = pt(20.0 * f);
+    layout.window_margin = pt(24.0 * f);
+    layout.window_margin_block = pt(24.0 * f);
     layout.control = pt(8.0 * f);
-    layout.related = pt(6.0 * f);
+    layout.related = pt(4.0 * f);
     layout.group = pt(24.0 * f);
     layout.section_header = pt(8.0 * f);
     layout.button = pt(8.0 * f);
     layout.row_inset_horizontal = pt(12.0 * f);
     layout.row_inset_vertical = pt(8.0 * f);
-    layout.row_height_small = pt(28.0 * f);
-    layout.row_height_regular = pt(32.0 * f);
-    layout.row_height_large = pt(40.0 * f);
+    layout.row_height_small = pt(32.0 * f);
+    layout.row_height_regular = pt(36.0 * f);
+    layout.row_height_large = pt(44.0 * f);
+    layout.form_row_min_height = pt(44.0 * f);
+    layout.sidebar_row_height = pt(32.0 * f);
+    layout.row_gap = 0.0;
+    layout.row_icon_size = pt(16.0 * f);
     layout.content_max_width = Some(720.0);
     layout.sidebar_width = WidthRange::new(180.0, 240.0, 320.0);
     // The platform's minimum, not the kit's own smallest control: a check

@@ -459,7 +459,7 @@ pub(crate) fn install_toolbar(
         let (scope, (native, mut entries, texts)) = create_scope(|| {
             let toolbar = builder();
             let mut entries = Vec::new();
-            let mut texts = Vec::new();
+            let mut texts = SearchTexts::default();
             let native = lower_toolbar(
                 toolbar,
                 (window, control),
@@ -470,10 +470,12 @@ pub(crate) fn install_toolbar(
             (native, entries, texts)
         });
         *current.borrow_mut() = Some(scope);
+        let mut sent = false;
         handle(&mut |host| {
             if !host.window_is_open(window) {
                 return;
             }
+            sent = true;
             host.presentation()
                 .chrome
                 .toolbar_items
@@ -483,7 +485,7 @@ pub(crate) fn install_toolbar(
                 toolbar: Some(native.clone()),
             });
             // Search fields that start with text.
-            for (item, text) in &texts {
+            for (item, text) in &texts.texts {
                 host.emit(Mutation::SetToolbarSearchText {
                     window,
                     item: *item,
@@ -491,14 +493,26 @@ pub(crate) fn install_toolbar(
                 });
             }
         });
+        // Focus handles attach once their field is on the backend's
+        // toolbar, so a request made before (pending) follows `SetToolbar`.
+        if sent {
+            for (focus, action) in texts.focuses {
+                focus.set_action(Some(action));
+            }
+        }
     });
 }
 
 /// The text the app writes into a search field.
 type SearchText = Rc<dyn Fn() -> String>;
 
-/// Search fields that start with text, sent after their toolbar.
-type SearchTexts = Vec<(ToolbarItemId, String)>;
+/// What a toolbar's search fields start with, sent after the toolbar:
+/// their text, and the focus handles to attach.
+#[derive(Default)]
+struct SearchTexts {
+    texts: Vec<(ToolbarItemId, String)>,
+    focuses: Vec<(crate::runtime::FocusHandle, Rc<dyn Fn()>)>,
+}
 
 /// A search field's app-written text: sent now and whenever it changes
 /// (unless the backend already shows it), and focus requests through its
@@ -552,14 +566,15 @@ fn control_search_field(
         started.set(true);
         let text = shown.borrow().clone();
         if !text.is_empty() {
-            initial.push((id, text));
+            initial.texts.push((id, text));
         }
     }
     if let Some(focus) = focus {
         let handle = handle.clone();
-        focus.set_action(Some(Rc::new(move || {
+        let action: Rc<dyn Fn()> = Rc::new(move || {
             handle(&mut |host| host.emit(Mutation::FocusToolbarItem { window, item: id }))
-        })));
+        });
+        initial.focuses.push((focus.clone(), action));
         on_cleanup(move || focus.set_action(None));
     }
     Some(shown)
@@ -717,7 +732,9 @@ pub(crate) fn fallback_toolbar(builder: Rc<dyn Fn() -> Toolbar>) -> View {
             (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for item in toolbar.items {
             let placement = item.placement;
-            let view = fallback_item(item);
+            // Windows draws its command bar's buttons subtle (Fluent):
+            // borderless until hovered, like its icon buttons.
+            let view = fallback_item(item, primary_leads);
             match placement {
                 ToolbarPlacement::Navigation => leading.push(view),
                 ToolbarPlacement::Primary if primary_leads => main.push(view),
@@ -756,12 +773,123 @@ pub(crate) fn fallback_toolbar(builder: Rc<dyn Fn() -> Toolbar>) -> View {
     .into()
 }
 
+/// A composed toolbar button with an icon: the icon alone, as native
+/// toolbars show it, with the title as its accessible name and tooltip
+/// (the item's tooltip if it has one).
+fn fallback_icon_item(item: ToolbarItem, icon: crate::protocol::Icon) -> View {
+    let tooltip = if item.tooltip.is_empty() {
+        item.title.clone()
+    } else {
+        item.tooltip.clone()
+    };
+    fallback_subtle_item(item, crate::view::icons::icon(icon).into(), tooltip)
+}
+
+/// A composed toolbar button drawn subtle, in the theme's toolbar item
+/// style: no border or fill at rest, the subtle fill under the pointer and
+/// while pressed, and a checked item (a choice's selected segment) in the
+/// selected state. `content` is its icon or its title; its title is its
+/// accessible name.
+fn fallback_subtle_item(item: ToolbarItem, content: View, tooltip: String) -> View {
+    use crate::theme::ControlState;
+    let enabled: Rc<dyn Fn() -> bool> = match item.enabled {
+        Reactive::Static(value) => Rc::new(move || value),
+        Reactive::Dynamic(f) => f,
+    };
+    let checked: Rc<dyn Fn() -> bool> = match item.checked {
+        None => Rc::new(|| false),
+        Some(Reactive::Static(value)) => Rc::new(move || value),
+        Some(Reactive::Dynamic(f)) => f,
+    };
+    let (hovered, pressed) = (
+        crate::reactive::signal(false),
+        crate::reactive::signal(false),
+    );
+    // At least the idiom's minimum hit target, its content centred.
+    let target = crate::theme::use_theme().with(|t| t.layout.min_hit_target);
+    let mut surface = crate::view::Surface::new()
+        .a11y_role(crate::protocol::AccessibilityRole::Button)
+        .a11y_label(item.title)
+        .padding(crate::theme::Space::Xxs)
+        .min_width(target)
+        .min_height(target)
+        .align(crate::style::Align::Center)
+        .justify(crate::style::Justify::Center)
+        .on_hover(move |inside| hovered.set(inside))
+        .on_pointer(move |event| match event.phase {
+            crate::protocol::PointerPhase::Down => pressed.set(true),
+            crate::protocol::PointerPhase::Up | crate::protocol::PointerPhase::Cancel => {
+                pressed.set(false)
+            }
+            _ => {}
+        })
+        .child(content);
+    if !tooltip.is_empty() {
+        surface = surface.tooltip(tooltip);
+    }
+    {
+        let (on, checked) = (enabled.clone(), checked.clone());
+        surface = surface.a11y_selected(move || checked());
+        surface.el_mut().push_dyn_prop(
+            crate::protocol::Prop::Enabled(true),
+            Rc::new(move || crate::protocol::Prop::Enabled(on())),
+        );
+    }
+    if let Some(f) = item.on_action {
+        let on = enabled.clone();
+        surface = surface.on_click(move || {
+            if on() {
+                f()
+            }
+        });
+    }
+    let state = move || {
+        if !enabled() {
+            ControlState::Disabled
+        } else if pressed.get() {
+            ControlState::Pressed
+        } else if checked() {
+            ControlState::Selected
+        } else if hovered.get() {
+            ControlState::Hover
+        } else {
+            ControlState::Rest
+        }
+    };
+    crate::components::content::paint_component_in(surface, |c| c.toolbar_item, state)
+        .polish_tag(FALLBACK_TOOLBAR_ITEM)
+        .into()
+}
+
 /// One composed toolbar item.
 /// The polish tag of a button the composed toolbar made from a toolbar
 /// item, so assertions can tell it from a content button.
 pub(crate) const FALLBACK_TOOLBAR_ITEM: &str = "toolbar.fallback.item";
 
-fn fallback_item(item: ToolbarItem) -> View {
+fn fallback_item(item: ToolbarItem, subtle: bool) -> View {
+    if let (ToolbarItemKind::Button, Some(icon)) = (&item.kind, item.icon) {
+        return fallback_icon_item(item, icon);
+    }
+    if subtle && matches!(item.kind, ToolbarItemKind::Button) {
+        // The title in the item's foreground: the label colour, dimmed
+        // while disabled.
+        let on: Rc<dyn Fn() -> bool> = match &item.enabled {
+            Reactive::Static(value) => {
+                let value = *value;
+                Rc::new(move || value)
+            }
+            Reactive::Dynamic(f) => f.clone(),
+        };
+        let title = crate::view::Text::new(item.title.clone()).dynamic_color(move || {
+            if on() {
+                crate::theme::ColorToken::Label
+            } else {
+                crate::theme::ColorToken::TertiaryLabel
+            }
+        });
+        let tooltip = item.tooltip.clone();
+        return fallback_subtle_item(item, title.into(), tooltip);
+    }
     let enabled = item.enabled;
     match item.kind {
         ToolbarItemKind::Button => {

@@ -1,0 +1,10 @@
+# Visual scenes for examples/counter-rs (docs/TESTING.md, "Visual snapshots").
+# The initial window is always captured (counter.light, counter.dark); each
+# scene below adds counter.<scene>.light and counter.<scene>.dark.
+
+# In use (WS-11B's `counter` capture scene).
+scene in-use
+  click "+1"
+  click "+1"
+  click "+1"
+  expect-shown "3"

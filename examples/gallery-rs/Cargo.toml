@@ -13,3 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 aluminium = { workspace = true }
+
+[dev-dependencies]
+# The polish assertions (DESIGN_SYSTEM.md §9.1) for tests/polish.rs.
+aluminium-testkit = { path = "../../crates/aluminium-testkit" }

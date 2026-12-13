@@ -37,6 +37,7 @@ pub(super) fn mount_view_at(
             // Host container: a virtual column with the Dyn's style.
             let host = insert_node(rc, ElementKind::Column, &dv.style, Vec::new(), parent, at);
             set_host(rc, host, HostRole::Dyn);
+            set_transparent(rc, host, dv.transparent);
             spawn_dyn_effect(rc, host, dv.builder);
         }
         ViewNode::Keyed(kv) => {
@@ -54,6 +55,15 @@ pub(super) fn mount_view_at(
         ViewNode::Scoped(sv) => {
             in_view_scope(sv, |child| mount_view_at(rc, child, parent, at));
         }
+        ViewNode::Adopt(adopt) => super::tree::composite::host::adopt(rc, adopt, parent, at),
+    }
+}
+
+/// Make a `Dyn` host lay out as if absent, or stop (`DynView::transparent`).
+pub(super) fn set_transparent(rc: &Rc<RefCell<CoreInner>>, host: NodeId, transparent: bool) {
+    let mut inner = rc.borrow_mut();
+    if let Ok(key) = inner.tree.key(host) {
+        inner.tree.set_layout_transparent(key, transparent);
     }
 }
 
@@ -124,7 +134,7 @@ pub(super) fn spawn_keyed_effect(
 /// cleanups run, exactly as a full unmount — while the native widgets stay
 /// alive for the reconciler, which then patches them against the freshly
 /// built views instead of tearing the subtree down.
-fn spawn_rebuild_effect(
+pub(super) fn spawn_rebuild_effect(
     rc: &Rc<RefCell<CoreInner>>,
     host: NodeId,
     body: impl Fn(&Rc<RefCell<CoreInner>>, NodeId) + 'static,
@@ -156,9 +166,12 @@ fn spawn_rebuild_effect(
             let inner = rc.borrow();
             inner.tree.window_of(host).map(|win| {
                 let state = inner.windows.iter().find(|w| w.id == win);
+                // An ops client's window keeps its signals in the
+                // composite host.
+                let client = inner.composite.client_windows.get(&win);
                 (
-                    state.map(|w| w.size_signal),
-                    state.map(|w| w.appearance_signal),
+                    state.map(|w| w.size_signal).or(client.map(|c| c.0)),
+                    state.map(|w| w.appearance_signal).or(client.map(|c| c.1)),
                     win,
                 )
             })
@@ -201,6 +214,15 @@ pub(super) fn surface_props(el: &mut Element) -> bool {
         )
     {
         el.props.retain(|p| !matches!(p, Prop::ButtonRole(_)));
+    }
+    if el.props.iter().any(|p| matches!(p, Prop::KeyEquivalent(_)))
+        && !crate::view::chrome::supports(
+            |c| c.surface_key_equivalents,
+            "surface_key_equivalents",
+            "a keyboard shortcut on a surface",
+        )
+    {
+        el.props.retain(|p| !matches!(p, Prop::KeyEquivalent(_)));
     }
     let h = &el.handlers;
     let (click, key, hover) = (

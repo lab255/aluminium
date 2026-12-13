@@ -9,6 +9,16 @@ use std::time::Instant;
 /// GLib warnings and criticals logged during the current case.
 static WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// Whether the suite runs on an Xvfb it started itself, where touching the
+/// display's clipboard disturbs nobody.
+static PRIVATE_DISPLAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the display is the harness's own Xvfb.
+#[allow(dead_code)]
+pub fn private_display() -> bool {
+    PRIVATE_DISPLAY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Take the warnings logged since the last call.
 pub fn take_warnings() -> Vec<String> {
     std::mem::take(&mut *WARNINGS.lock().unwrap_or_else(|e| e.into_inner()))
@@ -63,8 +73,11 @@ pub fn run(cases: &[Case]) -> i32 {
     };
     let _bus = ensure_session_bus();
     if let Err(why) = probe_accessibility_bus() {
-        // GTK would warn on every window that it cannot reach the bus.
-        std::env::set_var("GTK_A11Y", "none");
+        // GTK would warn on every window that it cannot reach the bus
+        // (unless a suite chose a backend itself).
+        if std::env::var_os("GTK_A11Y").is_none() {
+            std::env::set_var("GTK_A11Y", "none");
+        }
         *A11Y_UNAVAILABLE.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
     }
     capture_warnings();
@@ -110,6 +123,13 @@ pub fn run(cases: &[Case]) -> i32 {
                 failed.push(*name);
             }
         }
+    }
+    // Disconnect from the display before the private Xvfb is stopped:
+    // otherwise Xlib's I/O error handler can end the process with status 1
+    // when the server goes away under a connection still in use (WebKit's,
+    // after a web view case).
+    if let Some(display) = gtk4::gdk::Display::default() {
+        gtk4::prelude::DisplayExt::close(&display);
     }
     println!(
         "\ntest result: {}. {} passed; {} failed; finished in {:.2}s\n",
@@ -223,13 +243,23 @@ impl Drop for SessionBus {
     }
 }
 
-/// The accessibility cases read GTK's tree over AT-SPI, which lives on the
-/// session bus: use the session's, or start a private `dbus-daemon` when
-/// one is installed. Without one those cases fail with the reason.
+/// The suite's own D-Bus session bus, as GLib's `GTestDBus` gives a test:
+/// a private `dbus-daemon --session`, even inside a desktop session, so
+/// the cases never see (or disturb) the desktop's services. The status
+/// item cases own `org.kde.StatusNotifierWatcher` themselves and check
+/// that nothing is exported without one; the accessibility cases read
+/// GTK's tree over the AT-SPI bus this bus starts. Without `dbus-daemon`
+/// the session's bus is used, if any (those cases may then fail with the
+/// reason).
 fn ensure_session_bus() -> Option<SessionBus> {
-    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some() {
-        return None;
+    let bus = start_private_bus();
+    if bus.is_none() && std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some() {
+        println!("native GTK tests: no dbus-daemon; using the session's D-Bus bus");
     }
+    bus
+}
+
+fn start_private_bus() -> Option<SessionBus> {
     let mut child = Command::new("dbus-daemon")
         .args(["--session", "--nofork", "--print-address=1"])
         .stdin(Stdio::null())
@@ -247,7 +277,9 @@ fn ensure_session_bus() -> Option<SessionBus> {
         return None;
     }
     std::env::set_var("DBUS_SESSION_BUS_ADDRESS", address);
-    println!("native GTK tests: started a D-Bus session bus");
+    // The desktop's accessibility bus would bypass this one.
+    std::env::remove_var("AT_SPI_BUS_ADDRESS");
+    println!("native GTK tests: started a private D-Bus session bus");
     Some(SessionBus(child))
 }
 
@@ -284,6 +316,7 @@ fn ensure_display() -> Result<Option<Xvfb>, String> {
     }
     std::env::set_var("DISPLAY", format!(":{display}"));
     println!("native GTK tests: started Xvfb on :{display}");
+    PRIVATE_DISPLAY.store(true, std::sync::atomic::Ordering::Relaxed);
     Ok(Some(Xvfb(child)))
 }
 

@@ -21,9 +21,11 @@
 //! harness exits 0 whatever the comparison says unless
 //! `ALUMINIUM_VISUAL_GATE=1`.
 
+pub mod capture;
 mod diff;
 mod image;
 pub mod report;
+pub mod scenes;
 
 pub use diff::{ciede2000, diff, srgb_to_lab, Diff, Tolerance};
 pub use image::Image;
@@ -66,13 +68,19 @@ pub enum Outcome {
     /// The scene was requested but produced no capture (the child failed,
     /// crashed or hung). Always a failure.
     NotCaptured(String),
+    /// No capture, failing exactly as the platform's list says
+    /// ([`expected_failures`]): `failure` is `step <n> <kind>`.
+    ExpectedFailure { failure: String, reason: String },
 }
 
 impl Outcome {
     /// Whether this outcome would fail a gating run.
     pub fn failed(&self) -> bool {
         match self {
-            Outcome::Pass | Outcome::New | Outcome::NoPixels(_) => false,
+            Outcome::Pass
+            | Outcome::New
+            | Outcome::NoPixels(_)
+            | Outcome::ExpectedFailure { .. } => false,
             Outcome::LayoutChanged(_) | Outcome::Blank(_) | Outcome::NotCaptured(_) => true,
             Outcome::Pixels(d) => d.failed,
         }
@@ -102,6 +110,7 @@ impl Outcome {
             Outcome::NoPixels(_) => "layout only",
             Outcome::Blank(_) => "BLANK CAPTURE",
             Outcome::NotCaptured(_) => "NOT CAPTURED",
+            Outcome::ExpectedFailure { .. } => "expected failure",
         }
     }
 
@@ -111,6 +120,7 @@ impl Outcome {
             Outcome::LayoutChanged(lines) => lines.clone(),
             Outcome::Pixels(d) => d.summary(),
             Outcome::NoPixels(why) | Outcome::Blank(why) | Outcome::NotCaptured(why) => why.clone(),
+            Outcome::ExpectedFailure { failure, reason } => format!("{failure} — {reason}"),
         }
     }
 }
@@ -137,6 +147,93 @@ impl SceneResult {
             baseline: None,
             outcome: Outcome::NotCaptured(why),
         }
+    }
+}
+
+/// The checked-in list of native scenes each platform cannot capture yet,
+/// by platform (as [`crate::conformance::PLATFORMS`] names them).
+pub const EXPECTED_FAILURES: [(&str, &str); 3] = [
+    (
+        "macos",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/visual/expected-fail/macos.txt"
+        )),
+    ),
+    (
+        "windows",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/visual/expected-fail/windows.txt"
+        )),
+    ),
+    (
+        "linux",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/visual/expected-fail/linux.txt"
+        )),
+    ),
+];
+
+/// The parsed list of native scenes `platform` cannot capture yet. The
+/// format is the conformance list's
+/// ([`ExpectedFailures`](crate::conformance::ExpectedFailures)), keyed by
+/// scene: a name without its appearance (`.light`, `.dark`) covers both.
+pub fn expected_failures(platform: &str) -> Result<crate::conformance::ExpectedFailures, String> {
+    let (_, text) = EXPECTED_FAILURES
+        .iter()
+        .find(|(name, _)| *name == platform)
+        .ok_or_else(|| format!("no visual expected-failure list for {platform:?}"))?;
+    crate::conformance::ExpectedFailures::parse(text)
+        .map_err(|e| format!("tests/visual/expected-fail/{platform}.txt: {e}"))
+}
+
+/// The entry of `list` for the scene `name` (`<example>.<scene>.<appearance>`):
+/// listed under its full name, or under its name without the appearance.
+pub fn listed<'a>(
+    list: &'a crate::conformance::ExpectedFailures,
+    name: &str,
+) -> Option<&'a crate::conformance::ExpectedFailure> {
+    list.entries.get(name).or_else(|| {
+        let (base, appearance) = name.rsplit_once('.')?;
+        matches!(appearance, "light" | "dark")
+            .then(|| list.entries.get(base))
+            .flatten()
+    })
+}
+
+/// How a scene's failure is recorded for the parent: `step <n> <kind>`, as
+/// an expected-failure entry names it.
+pub fn failure_record(error: &crate::ScenarioError) -> String {
+    format!("step {} {}", error.step, error.kind)
+}
+
+/// The outcome of a scene that produced no capture: an expected failure
+/// when `entry` lists exactly the recorded failure (`record`, from
+/// [`failure_record`]), else not captured, saying how it differs.
+pub fn uncaptured(
+    entry: Option<&crate::conformance::ExpectedFailure>,
+    record: Option<&str>,
+    why: String,
+) -> Outcome {
+    let Some(entry) = entry else {
+        return Outcome::NotCaptured(why);
+    };
+    match record {
+        Some(record) if record.trim() == entry.failure() => Outcome::ExpectedFailure {
+            failure: entry.failure(),
+            reason: entry.reason.clone(),
+        },
+        Some(record) => Outcome::NotCaptured(format!(
+            "{why} (listed as {}, but it failed at {})",
+            entry.failure(),
+            record.trim()
+        )),
+        None => Outcome::NotCaptured(format!(
+            "{why} (listed as {}, but the scene failed before any step)",
+            entry.failure()
+        )),
     }
 }
 
@@ -193,15 +290,25 @@ pub fn check_image_name(image: &str) -> Result<(), String> {
 /// The marker [`reset_output_dir`] leaves in a directory it owns.
 const OWNED: &str = ".aluminium-visual-output";
 
-/// Empty `dir` for a run's output and mark it as the harness's. A
-/// directory that exists without the marker (one the harness did not
-/// create) is left alone and is an error, so a wrong path never loses
-/// files.
-pub fn reset_output_dir(dir: &Path) -> Result<(), String> {
+/// Empty `dir` for a run's output and mark it as the harness's.
+///
+/// A directory with the marker is the harness's: it is emptied. One that
+/// exists without it (an earlier run's output that a CI cache restored
+/// before the marker existed, say) is emptied only if everything in it is
+/// output this run writes itself ([`holds_only_outputs`]): a capture of one
+/// of the `known` scenes, the report beside such captures, or the marker.
+/// Anything else, a file of the user's among them, leaves the directory
+/// untouched and is an error, so a wrong path never loses a file.
+///
+/// `known` is every output this run writes, as a path relative to `dir`
+/// without its extension (`gallery.light`, `probe/probe.reduced-motion`,
+/// `run0/tune.settings`).
+pub fn reset_output_dir(dir: &Path, known: &[String]) -> Result<(), String> {
     if dir.exists() {
-        if !dir.join(OWNED).is_file() {
+        if !dir.join(OWNED).is_file() && !holds_only_outputs(dir, known) {
             return Err(format!(
-                "{} exists and is not a visual-report directory; not deleting it",
+                "{} exists, is not marked as a visual-report directory and holds files this \
+                 run does not write; not deleting it",
                 dir.display()
             ));
         }
@@ -209,6 +316,54 @@ pub fn reset_output_dir(dir: &Path) -> Result<(), String> {
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     std::fs::write(dir.join(OWNED), "").map_err(|e| format!("{}: {e}", dir.display()))
+}
+
+/// The extensions of a scene's capture files.
+const CAPTURE_FILES: [&str; 4] = [".png", ".layout.txt", ".no-image.txt", ".source.txt"];
+
+/// The report files, written beside the captures.
+const REPORT_FILES: [&str; 3] = ["index.html", "review.md", "review.json"];
+
+/// Whether everything in `dir` is output the run writes: a capture file of
+/// a `known` scene (an exact name, in a subdirectory only where a known
+/// scene is), the marker, or a report file at the top beside at least one
+/// such capture. A symlink, any other file or directory, or a report with
+/// no captures makes it not the run's.
+pub fn holds_only_outputs(dir: &Path, known: &[String]) -> bool {
+    fn walk(dir: &Path, prefix: &str, known: &[String], captures: &mut usize) -> Option<usize> {
+        let mut reports = 0;
+        for entry in std::fs::read_dir(dir).ok()? {
+            let entry = entry.ok()?;
+            let kind = entry.file_type().ok()?;
+            let name = entry.file_name().into_string().ok()?;
+            let path = format!("{prefix}{name}");
+            if kind.is_dir() {
+                let inner = format!("{path}/");
+                if !known.iter().any(|k| k.starts_with(&inner)) {
+                    return None;
+                }
+                walk(&entry.path(), &inner, known, captures)?;
+            } else if kind.is_file() {
+                if prefix.is_empty() && (name == OWNED || REPORT_FILES.contains(&name.as_str())) {
+                    reports += usize::from(name != OWNED);
+                    continue;
+                }
+                let stem = CAPTURE_FILES
+                    .iter()
+                    .find_map(|ext| path.strip_suffix(ext))?;
+                if !known.iter().any(|k| k == stem) {
+                    return None;
+                }
+                *captures += 1;
+            } else {
+                return None;
+            }
+        }
+        Some(reports)
+    }
+    let mut captures = 0;
+    dir.is_dir()
+        && walk(dir, "", known, &mut captures).is_some_and(|reports| reports == 0 || captures > 0)
 }
 
 /// `tests/visual/baselines/<runner image>` in the repository.
@@ -415,6 +570,68 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A listed scene's missing capture is expected only with the listed
+    /// failure; the appearance-free name covers both appearances.
+    #[test]
+    fn a_listed_scene_fails_only_as_listed() {
+        let list = crate::conformance::ExpectedFailures::parse(
+            "notes.alert: step 2 missing-hook hold_next_alert — no alert hold (owner WS-7)\n\
+             notes.search.dark: step 1 missing-hook type_in_toolbar_search — no hook (owner WS-6)\n",
+        )
+        .unwrap();
+        let alert = listed(&list, "notes.alert.light").expect("covers light");
+        assert_eq!(listed(&list, "notes.alert.dark"), Some(alert));
+        assert!(listed(&list, "notes.search.light").is_none());
+        assert!(listed(&list, "notes.search.dark").is_some());
+        assert!(listed(&list, "notes.other.light").is_none());
+
+        let expected = uncaptured(
+            Some(alert),
+            Some("step 2 missing-hook hold_next_alert\n"),
+            "exited 1".into(),
+        );
+        assert_eq!(
+            expected,
+            Outcome::ExpectedFailure {
+                failure: "step 2 missing-hook hold_next_alert".into(),
+                reason: "no alert hold (owner WS-7)".into(),
+            }
+        );
+        assert!(!expected.broken() && !expected.failed());
+        assert!(!run_fails(
+            &[SceneResult {
+                outcome: expected,
+                ..SceneResult::not_captured("notes.alert.light", String::new())
+            }],
+            0,
+            false,
+            false
+        ));
+        // Another step, another kind, or no step at all: not captured.
+        for record in [
+            Some("step 3 missing-hook hold_next_alert"),
+            Some("step 2 expectation"),
+            None,
+        ] {
+            let outcome = uncaptured(Some(alert), record, "exited 1".into());
+            assert!(outcome.broken(), "{outcome:?}");
+            assert!(outcome.detail().contains("listed as step 2"), "{outcome:?}");
+        }
+        // Unlisted: not captured, whatever failed.
+        assert_eq!(
+            uncaptured(None, Some("step 2 expectation"), "exited 1".into()),
+            Outcome::NotCaptured("exited 1".into())
+        );
+    }
+
+    /// Every platform's checked-in list parses.
+    #[test]
+    fn every_platforms_visual_list_parses() {
+        for platform in crate::conformance::PLATFORMS {
+            expected_failures(platform).unwrap();
+        }
+    }
+
     /// A 10×10 white image with a black bar: not blank.
     #[test]
     fn a_run_fails_on_missing_or_blank_scenes_and_on_nothing_compared() {
@@ -594,6 +811,18 @@ mod tests {
         }
     }
 
+    /// The outputs the tests' runs write.
+    fn known() -> Vec<String> {
+        [
+            "gallery.light",
+            "theme.dark",
+            "probe/probe.reduced-motion",
+            "run0/tune.settings",
+        ]
+        .map(String::from)
+        .to_vec()
+    }
+
     #[test]
     fn output_cleanup_deletes_only_a_directory_it_owns() {
         let root = std::env::temp_dir().join(format!("alu-visual-own-{}", std::process::id()));
@@ -602,14 +831,88 @@ mod tests {
         let foreign = root.join("foreign");
         std::fs::create_dir_all(&foreign).unwrap();
         std::fs::write(foreign.join("keep.txt"), "x").unwrap();
-        assert!(reset_output_dir(&foreign).is_err());
+        assert!(reset_output_dir(&foreign, &known()).is_err());
         assert!(foreign.join("keep.txt").is_file());
         // The harness's own: emptied and re-marked.
         let own = root.join("own");
-        reset_output_dir(&own).unwrap();
+        reset_output_dir(&own, &known()).unwrap();
         std::fs::write(own.join("old.png"), "x").unwrap();
-        reset_output_dir(&own).unwrap();
+        reset_output_dir(&own, &known()).unwrap();
         assert!(!own.join("old.png").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// CI on PR #35: a pull request restores main's cache, whose
+    /// `target/visual/<image>` held an earlier run's captures without the
+    /// marker, and the harness refused to start. Such a directory holds
+    /// only this run's outputs, so it is replaced; a directory with
+    /// anything else in it is not.
+    #[test]
+    fn a_markerless_output_dir_from_a_restored_cache_is_replaced() {
+        let root = std::env::temp_dir().join(format!("alu-visual-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let stale = root.join("headless-linux");
+        std::fs::create_dir_all(stale.join("probe")).unwrap();
+        std::fs::create_dir_all(stale.join("run0")).unwrap();
+        for file in [
+            "gallery.light.layout.txt",
+            "gallery.light.no-image.txt",
+            "theme.dark.png",
+            "index.html",
+            "probe/probe.reduced-motion.layout.txt",
+            "run0/tune.settings.png",
+        ] {
+            std::fs::write(stale.join(file), "x").unwrap();
+        }
+        assert!(!stale.join(OWNED).exists());
+        reset_output_dir(&stale, &known()).unwrap();
+        assert!(stale.join(OWNED).is_file());
+        assert!(!stale.join("theme.dark.png").exists());
+        assert!(!stale.join("probe").exists());
+        // A stray file anywhere, even nested, keeps it someone else's.
+        for stray in ["notes.txt", "probe/keep.rs", "Cargo.toml"] {
+            let dir = root.join("mixed");
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("probe")).unwrap();
+            std::fs::write(dir.join("gallery.light.png"), "x").unwrap();
+            std::fs::write(dir.join(stray), "x").unwrap();
+            assert!(reset_output_dir(&dir, &known()).is_err(), "{stray} deleted");
+            assert!(dir.join(stray).is_file());
+        }
+        // Too deep, or a directory no scene writes into.
+        let deep = root.join("deep");
+        std::fs::create_dir_all(deep.join("a/b/c")).unwrap();
+        std::fs::write(deep.join("a/b/c/x.png"), "x").unwrap();
+        assert!(reset_output_dir(&deep, &known()).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Astra's round-1 probe on #42: an unmarked directory holding only
+    /// `family.png` was emptied, and the old allow-list also took an
+    /// `index.html` alone or a directory of any PNGs. Only this run's own
+    /// outputs are recognised now.
+    #[test]
+    fn unmarked_user_files_are_never_deleted() {
+        let root = std::env::temp_dir().join(format!("alu-visual-user-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cases: [&[&str]; 4] = [
+            &["family.png"],
+            &["index.html"],
+            &["holiday/beach.png", "holiday/sunset.png"],
+            &["review.md", "notes.layout.txt"],
+        ];
+        for (i, files) in cases.iter().enumerate() {
+            let dir = root.join(format!("case{i}"));
+            for file in *files {
+                let path = dir.join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, "x").unwrap();
+            }
+            assert!(reset_output_dir(&dir, &known()).is_err(), "{files:?} taken");
+            for file in *files {
+                assert!(dir.join(file).is_file(), "{file} deleted");
+            }
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }

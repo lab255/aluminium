@@ -1,0 +1,51 @@
+window "Forms"
+  split-group
+    group "Gallery"
+      scroll-area
+        text "Components"
+        list "Components" focusable focused
+          list-item "Controls"
+          list-item "Text"
+          list-item "Forms" selected
+          list-item "Lists"
+          list-item "Dialogs"
+          list-item "Navigation"
+          list-item "Feedback"
+        text "System"
+        list "System" focusable
+          list-item "Layout"
+          list-item "Design kit"
+    scroll-area
+      text "Forms" id="nav.forms"
+      text "Grouped"
+      text "Name"
+      text-field "Name" id="forms.name.rest" value="Ada Lovelace"
+      separator
+      text "Text size"
+      pop-up-button "Text size" selected="Medium"
+      separator
+      text "Open at login"
+      switch "Open at login" checked help="Start in the background when you sign in."
+      text "Start in the background when you sign in."
+      separator
+      text "Sync over mobile data"
+      switch "Sync over mobile data" id="forms.mobile.disabled" help="Needs a signed-in account." disabled
+      text "Needs a signed-in account."
+      text "Validation"
+      text "Email *"
+      text-field "Email" id="forms.email.error" value="" placeholder="name@example.com" required
+      text "The address is checked as you type."
+      text "Columns"
+      text "Name"
+      text-field "Name" value="Ada"
+      text "Email"
+      text-field "Email" value="ada@example.com"
+      text "Website"
+      text-field "Website" value="https://example.com"
+      text "Newsletter"
+      checkbox "Newsletter"
+      text "Stacked"
+      text "Name"
+      text-field "Name" value="Ada"
+      text "Email"
+      text-field "Email" value="ada@example.com"

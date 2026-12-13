@@ -83,16 +83,65 @@ impl WindowHandle {
     }
 
     /// Change the window's title (from an event handler, effect or timer).
-    /// Does nothing once the window has closed.
+    /// Does nothing once the window has closed. While a page shown in the
+    /// window titles it (where the idiom puts a page's title in the title
+    /// bar), the page's title stays; this one returns when no page claims
+    /// the title.
     pub fn set_title(&self, title: impl Into<String>) {
         let Some(core) = self.core.upgrade() else {
             return;
         };
         let mut inner = core.borrow_mut();
-        if inner.windows.iter().any(|w| w.id == self.id && w.open) {
+        let title = title.into();
+        let Some(w) = inner.windows.iter_mut().find(|w| w.id == self.id && w.open) else {
+            return;
+        };
+        w.title = title.clone();
+        if w.title_claims.is_empty() {
+            w.shown_title = title.clone();
             inner.tree.mutations.push(Mutation::SetWindowTitle {
                 window: self.id,
-                title: title.into(),
+                title,
+            });
+        }
+    }
+
+    /// Title the window `title` for `claimant`, ahead of its own title and
+    /// of earlier claims, until [`WindowHandle::release_title`]. Claiming
+    /// again moves the claim last.
+    pub(crate) fn claim_title(&self, claimant: u64, title: String) {
+        self.edit_title_claims(|claims| {
+            claims.retain(|(c, _)| *c != claimant);
+            claims.push((claimant, title));
+        });
+    }
+
+    /// Drop `claimant`'s claim: the window takes the claim before it, or
+    /// its own title.
+    pub(crate) fn release_title(&self, claimant: u64) {
+        self.edit_title_claims(|claims| claims.retain(|(c, _)| *c != claimant));
+    }
+
+    fn edit_title_claims(&self, edit: impl FnOnce(&mut Vec<(u64, String)>)) {
+        let Some(core) = self.core.upgrade() else {
+            return;
+        };
+        let Ok(mut inner) = core.try_borrow_mut() else {
+            return;
+        };
+        let Some(w) = inner.windows.iter_mut().find(|w| w.id == self.id && w.open) else {
+            return;
+        };
+        edit(&mut w.title_claims);
+        let title = w
+            .title_claims
+            .last()
+            .map_or_else(|| w.title.clone(), |(_, t)| t.clone());
+        if title != w.shown_title {
+            w.shown_title = title.clone();
+            inner.tree.mutations.push(Mutation::SetWindowTitle {
+                window: self.id,
+                title,
             });
         }
     }
@@ -454,15 +503,24 @@ fn build_window_in(rc: &Rc<RefCell<CoreInner>>, spec: &Window, root_scope: bool)
     // UI, including the size signal. Register the window state BEFORE
     // mounting: `Dyn` effects run during the mount and may look the window
     // up (e.g. `use_breakpoint`).
+    // An app without a theme of its own reads `Theme::system` for the
+    // backend's metrics; the window holds it in a signal so that new
+    // metrics (`UiCore::set_metrics`) re-theme what reads it.
+    let system_theme = {
+        let inner = rc.borrow();
+        let themed = inner.app.upgrade().is_some_and(|app| app.theme.is_some());
+        (!themed).then(|| super::system_theme(&*inner.tree.metrics))
+    };
     let make = || {
         create_scope(|| {
             (
                 crate::reactive::signal(Size::new(spec.width, spec.height)),
                 crate::reactive::signal(Appearance::Light),
+                system_theme.map(crate::reactive::signal),
             )
         })
     };
-    let (scope, (size_signal, appearance_signal)) = if root_scope {
+    let (scope, (size_signal, appearance_signal, system_theme)) = if root_scope {
         crate::reactive::without_scope(make)
     } else {
         make()
@@ -477,6 +535,10 @@ fn build_window_in(rc: &Rc<RefCell<CoreInner>>, spec: &Window, root_scope: bool)
             scope,
             open: true,
             close_handler: None,
+            system_theme,
+            title: spec.title.clone(),
+            title_claims: Vec::new(),
+            shown_title: spec.title.clone(),
         });
     }
     let builder = spec.builder.clone();
@@ -487,6 +549,14 @@ fn build_window_in(rc: &Rc<RefCell<CoreInner>>, spec: &Window, root_scope: bool)
         if let Some(app) = &app {
             crate::theme::provide_app_theme(app);
             crate::components::shell::provide_window_shell(app);
+        }
+        if let Some(theme) = system_theme {
+            super::provide_system_theme(theme);
+        }
+        // WS-9 Phase D (by exception): a theme that paints its own window
+        // does, unless the app chose the window's background itself.
+        if spec.background == crate::protocol::WindowBackground::Default {
+            follow_theme_window_background(rc, window);
         }
         // WS-1 Phase D: the overlay layer exists before the builder runs, so
         // the builder can show overlays; it goes when the window does.
@@ -533,4 +603,41 @@ fn build_window_in(rc: &Rc<RefCell<CoreInner>>, spec: &Window, root_scope: bool)
         mount_view_at(rc, view, root_key, Some(0));
     });
     window
+}
+
+/// Keep `window`'s background the theme's
+/// [`window_background`](crate::theme::Theme::window_background), resolved
+/// in the window's appearance (WS-9 Phase D): `SetWindowBackground` with
+/// the colour when the theme has one, and with `Default` again when it
+/// changes to one that leaves the window to the platform. Nothing is sent
+/// while the background is what `CreateWindow` gave it, nor to a backend
+/// without `window_background_updates`.
+fn follow_theme_window_background(rc: &Rc<RefCell<CoreInner>>, window: WindowId) {
+    use crate::protocol::WindowBackground;
+    let theme = crate::theme::use_theme();
+    let core = Rc::downgrade(rc);
+    let mut sent = WindowBackground::Default;
+    crate::reactive::effect(move || {
+        let wanted = match theme.with(|t| t.window_background) {
+            Some(color) => WindowBackground::Solid(theme.resolve(color)),
+            None => WindowBackground::Default,
+        };
+        let Some(core) = core.upgrade() else { return };
+        let borrowed = core.try_borrow_mut();
+        debug_assert!(
+            borrowed.is_ok(),
+            "window background effect ran with the core borrowed"
+        );
+        let Ok(mut inner) = borrowed else { return };
+        let open = inner.windows.iter().any(|w| w.id == window && w.open);
+        if wanted == sent || !open || !inner.capabilities.window_background_updates {
+            return;
+        }
+        let background = wanted;
+        inner
+            .tree
+            .mutations
+            .push(Mutation::SetWindowBackground { window, background });
+        sent = wanted;
+    });
 }

@@ -143,8 +143,11 @@ impl GtkTestDriver {
     /// model (see `model_lines`); `None` when it shows none.
     pub fn menu_bar_lines(&self, window: WindowId) -> Option<Vec<String>> {
         let state = self.shared.state.borrow();
-        let bar = state.windows.get(&window)?.menu.bar.clone()?;
-        let model = bar.menu_model()?;
+        let entry = state.windows.get(&window)?;
+        let model = match entry.chrome.app_menus() {
+            Some(model) => model,
+            None => entry.menu.bar.clone()?.menu_model()?,
+        };
         let mut out = Vec::new();
         model_lines(&model, 0, &mut out);
         Some(out)
@@ -219,7 +222,10 @@ impl GtkTestDriver {
     pub fn menu_item_state(&self, window: WindowId, path: &[&str]) -> Option<(bool, Option<bool>)> {
         let state = self.shared.state.borrow();
         let entry = state.windows.get(&window)?;
-        let model = entry.menu.bar.as_ref()?.menu_model()?;
+        let model = match entry.chrome.app_menus() {
+            Some(model) => model,
+            None => entry.menu.bar.as_ref()?.menu_model()?,
+        };
         let action = find_action(&model, path)?;
         let name = action.strip_prefix("alu.")?;
         let action = entry.menu.actions.lookup_action(name)?;
@@ -231,13 +237,33 @@ impl GtkTestDriver {
 
     /// Choose a menu bar item in `window` with real clicks: the top-level
     /// title, then each submenu title, then the item, by their labels.
+    /// With libadwaita the menus are the primary menu's submenus: its
+    /// button is clicked first, then every title in `path`.
     pub fn choose_menu_item(&mut self, window: WindowId, path: &[&str]) -> Result<(), String> {
-        let (top, gtk_window) = {
+        let (bar, primary, gtk_window) = {
             let state = self.shared.state.borrow();
             let entry = state.windows.get(&window).ok_or("no such window")?;
-            let bar = entry.menu.bar.clone().ok_or("the window has no menu bar")?;
-            (bar, entry.window.clone())
+            (
+                entry.menu.bar.clone(),
+                entry
+                    .chrome
+                    .app_menus()
+                    .and_then(|_| entry.chrome.primary_menu()),
+                entry.window.clone(),
+            )
         };
+        if let Some(button) = primary {
+            real_click(button.upcast_ref(), 1)?;
+            self.pump(Duration::from_millis(150));
+            for segment in path {
+                let label = mapped_label(gtk_window.upcast_ref(), segment, true)
+                    .ok_or_else(|| format!("no item {segment:?} in the primary menu"))?;
+                real_click(&label, 1)?;
+                self.pump(Duration::from_millis(150));
+            }
+            return Ok(());
+        }
+        let top = bar.ok_or("the window has no menu bar")?;
         let (first, rest) = path.split_first().ok_or("empty path")?;
         let title = mapped_label(top.upcast_ref(), first, false)
             .ok_or_else(|| format!("no menu {first:?} in the bar"))?;
@@ -265,6 +291,13 @@ impl GtkTestDriver {
         menu::shown_context(&self.shared)
             .filter(|c| c.popover().is_visible())
             .map(|c| (c.widget, c.opening))
+    }
+
+    /// The context menu's popover, while it is on screen.
+    pub fn context_menu_popover(&self) -> Option<gtk4::PopoverMenu> {
+        menu::shown_context(&self.shared)
+            .filter(|c| c.popover().is_visible())
+            .map(|c| c.popover().clone())
     }
 
     /// The context menu's lines (see `model_lines`).
@@ -328,6 +361,17 @@ impl GtkTestDriver {
             .collect()
     }
 
+    /// The title of alert `id`, while it is on screen.
+    pub fn alert_title(&self, id: u64) -> Option<String> {
+        self.shared
+            .alerts
+            .borrow()
+            .shown
+            .iter()
+            .find(|a| a.id == id)
+            .map(|a| a.title.clone())
+    }
+
     /// The window of alert `id` (GTK's dialog), while it is on screen.
     pub fn alert_window(&self, id: u64) -> Option<gtk4::Window> {
         self.shared
@@ -340,21 +384,29 @@ impl GtkTestDriver {
             .clone()
     }
 
+    /// The widget that draws alert `id` while it is on screen: libadwaita's
+    /// dialog (inside the alert's window), or GTK's dialog window.
+    pub fn alert_widget(&self, id: u64) -> Option<gtk4::Widget> {
+        let alerts = self.shared.alerts.borrow();
+        let alert = alerts.shown.iter().find(|a| a.id == id)?;
+        #[cfg(feature = "libadwaita")]
+        if let Some(dialog) = &alert.adw_dialog {
+            return Some(dialog.clone().upcast());
+        }
+        alert.dialog.clone().map(|w| w.upcast())
+    }
+
     /// Answer alert `id` as the user would, with real input: click the
     /// button at index `button` (into the buttons as sent), or press
     /// Escape for `None`.
     pub fn respond_to_alert(&mut self, id: u64, button: Option<usize>) -> Result<(), String> {
-        let (dialog, title) = {
+        let title = {
             let alerts = self.shared.alerts.borrow();
             let alert: &alerts::ShownAlert = alerts
                 .shown
                 .iter()
                 .find(|a| a.id == id)
                 .ok_or_else(|| format!("alert {id} is not on screen"))?;
-            let dialog = alert
-                .dialog
-                .clone()
-                .ok_or("the alert's dialog was not found")?;
             let title = match button {
                 Some(index) => {
                     let position = alert
@@ -366,11 +418,14 @@ impl GtkTestDriver {
                 }
                 None => None,
             };
-            (dialog, title)
+            title
         };
+        let dialog = self
+            .alert_widget(id)
+            .ok_or("the alert's dialog was not found")?;
         match title {
             Some(title) => {
-                let target = descendants(dialog.upcast_ref())
+                let target = descendants(&dialog)
                     .into_iter()
                     .find(|w| {
                         w.is_mapped()
@@ -381,9 +436,8 @@ impl GtkTestDriver {
                 real_click(&target, 1)
             }
             None => {
-                let widget: gtk4::Widget = dialog.upcast();
-                real_pointer(&widget).ok_or("the display takes no injected input")?;
-                key_press_on(&widget, Key::Escape, Modifiers::NONE);
+                real_pointer(&dialog).ok_or("the display takes no injected input")?;
+                key_press_on(&dialog, Key::Escape, Modifiers::NONE);
                 Ok(())
             }
         }

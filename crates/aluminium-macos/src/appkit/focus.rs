@@ -73,6 +73,9 @@ pub(super) fn key_views(entry: &WidgetEntry) -> Vec<Retained<NSView>> {
             stepper.retain().into_super().into_super(),
         ],
         NativeWidget::Surface(surface) => vec![surface.retain().into_super()],
+        // Not tab stops in the core's focus order (a page's own controls
+        // are the engine's).
+        NativeWidget::WebView(_) | NativeWidget::LogView(_) => Vec::new(),
         // The panes' widgets are their own key views.
         NativeWidget::SplitView(_) => Vec::new(),
         NativeWidget::Label(_)
@@ -191,7 +194,7 @@ impl Shared {
 
     /// The widget a responder belongs to: the widget whose view it is, is
     /// inside, or (a field editor) is editing for.
-    fn widget_for_responder(&self, responder: &NSResponder) -> Option<WidgetId> {
+    pub(super) fn widget_for_responder(&self, responder: &NSResponder) -> Option<WidgetId> {
         let mut view: Retained<NSView> = match responder.downcast_ref::<NSTextView>() {
             Some(editor) if editor.isFieldEditor() => {
                 // SAFETY: `delegate` returns the text's delegate or nil.
@@ -233,8 +236,15 @@ impl Shared {
         if self.can_focus(id) {
             return Some(id);
         }
-        if kind != WidgetKind::Label {
-            // Disabled or hidden while focused: nothing has focus.
+        // A selectable label, a web view (its page's own fields and
+        // keyboard handling) and a log view (selecting and copying) hold
+        // first responder natively without being a focus target of the
+        // core's; anything else is disabled or hidden while focused, so
+        // nothing has focus.
+        if !matches!(
+            kind,
+            WidgetKind::Label | WidgetKind::WebView | WidgetKind::LogView
+        ) {
             window.makeFirstResponder(None);
         }
         None
@@ -431,7 +441,8 @@ fn focus_view(entry: &WidgetEntry) -> Retained<NSView> {
 }
 
 /// The widgets under `parent`, depth first in subview order: document
-/// order, parents before their content.
+/// order, parents before their content (a split view's panes in pane
+/// order, hosted or not).
 fn widgets_under(parent: &NSView, widgets: &HashMap<WidgetId, WidgetEntry>) -> Vec<WidgetId> {
     fn walk(
         parent: &NSView,
@@ -443,8 +454,20 @@ fn widgets_under(parent: &NSView, widgets: &HashMap<WidgetId, WidgetEntry>) -> V
             match by_view.get(&(&*view as *const NSView as usize)) {
                 Some(&id) => {
                     out.push(id);
-                    if let Some(children) = children_view(&widgets[&id]) {
-                        walk(&children, by_view, widgets, out);
+                    match &widgets[&id].widget {
+                        // A split view's panes, in order, wherever their
+                        // containers are: in the split view, or in the
+                        // items of the controller hosting it (`sidebar.rs`).
+                        NativeWidget::SplitView(split) => {
+                            for pane in split.panes() {
+                                walk(&pane, by_view, widgets, out);
+                            }
+                        }
+                        _ => {
+                            if let Some(children) = children_view(&widgets[&id]) {
+                                walk(&children, by_view, widgets, out);
+                            }
+                        }
                     }
                 }
                 // Not a widget: a surface's effect view, say. Look inside.

@@ -1,0 +1,11 @@
+# Visual scenes for examples/temperature-rs (docs/TESTING.md, "Visual snapshots").
+
+# Boiling (WS-11B's `temperature` capture scene).
+scene in-use
+  type TextInput#0 "100"
+  expect-shown "212"
+
+# Input that is not a number (WS-11B's `temperature-error`).
+scene error
+  click "−40°"
+  type TextInput#0 "abc"

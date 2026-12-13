@@ -8,8 +8,8 @@ use super::native::{self, Native};
 use super::shape::StrokeStyle;
 use super::{dispatch, pointer, Shared, WidgetEntry};
 use aluminium_core::protocol::{
-    ButtonRole, ButtonStyle, ColorValue, ControlSize, Event, ImageFit, PointerMask, Prop, Rect,
-    Rgba, TextAlign, Truncation, WidgetId, WidgetKind,
+    ButtonRole, ButtonStyle, ColorValue, ControlSize, Event, FontWeight, ImageFit, PointerMask,
+    Prop, Rect, Rgba, TextAlign, Truncation, WidgetId, WidgetKind,
 };
 use gtk4::gdk;
 use gtk4::glib;
@@ -76,6 +76,8 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                     buffer.set_text(&text);
                 }
             }
+            // A log's `Text` replaces everything it shows.
+            Native::Log(log) => log.set_text(&text),
             _ => {}
         },
         Prop::Placeholder(placeholder) => match &entry.native {
@@ -136,6 +138,7 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             _ => {}
         },
         Prop::Enabled(enabled) => {
+            entry.state.disabled = !enabled;
             if matches!(entry.native, Native::Button { .. }) {
                 shared.defaults_dirty.set(true);
             }
@@ -180,14 +183,18 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                 entry.state.key_equivalent = Some(shortcut);
             }
         }
-        Prop::ButtonRole(role) => {
-            if matches!(entry.native, Native::Button { .. }) {
+        Prop::ButtonRole(role) => match entry.native {
+            Native::Button { .. } => {
                 entry.state.button_role = role;
                 update_button_classes(entry);
                 // Which button is the window's default may have changed.
                 super::keys::refresh_default_later(shared, &entry.native.root());
             }
-        }
+            // `Capabilities::surface_button_roles`: plain Return or Escape
+            // clicks it (see `keys`).
+            Native::Surface { .. } => entry.state.button_role = role,
+            _ => {}
+        },
         Prop::ButtonStyle(style) => {
             if matches!(entry.native, Native::Button { .. }) {
                 entry.state.button_style = style;
@@ -224,7 +231,19 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             refresh_font(shared, entry);
         }
         Prop::Bold(bold) => {
-            entry.font.bold = bold;
+            entry.font.weight = if bold {
+                FontWeight::BOLD
+            } else {
+                FontWeight::REGULAR
+            };
+            refresh_font(shared, entry);
+        }
+        Prop::FontWeight(weight) => {
+            entry.font.weight = weight;
+            refresh_font(shared, entry);
+        }
+        Prop::LineHeight(factor) => {
+            entry.font.line_height = factor;
             refresh_font(shared, entry);
         }
         Prop::FontFamily(family) => {
@@ -286,9 +305,21 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                 picture.set_filename(None::<&std::path::Path>);
             }
         }
-        Prop::ImageTint(_) => {
-            // Applies to symbols only, which GTK renders empty;
-            // `Capabilities::image_tint` stays false.
+        // `Capabilities::icons`: a semantic icon, tinted by `ImageTint`
+        // (symbols, which GTK renders empty, ignore the tint;
+        // `Capabilities::image_tint` stays false).
+        Prop::Icon(icon) => {
+            entry.state.icon = icon;
+            if let Native::Picture(picture) = &entry.native {
+                super::icons::show(picture, icon, entry.state.icon_tint);
+            }
+        }
+        Prop::ImageTint(tint) => {
+            let tint = resolve_color(tint);
+            entry.state.icon_tint = Some(tint);
+            if let (Native::Picture(picture), Some(icon)) = (&entry.native, entry.state.icon) {
+                super::icons::show(picture, Some(icon), Some(tint));
+            }
         }
         Prop::Fit(fit) => {
             if let Native::Picture(picture) = &entry.native {
@@ -463,6 +494,80 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
         // Sibling order already draws a backdrop below the later siblings
         // over it (GTK draws children in order).
         Prop::Backdrop(_) => {}
+        // `Capabilities::modal_surfaces`: keyboard dispatch stays inside
+        // the topmost visible one (see `keys`).
+        Prop::Modal(modal) => {
+            if matches!(entry.native, Native::Surface { .. }) {
+                entry.state.modal = modal;
+                // The window's default button may now be behind it.
+                super::keys::refresh_default_later(shared, &entry.native.root());
+            }
+        }
+        Prop::SurfaceRole(role) => {
+            // Declared with libadwaita only, whose stylesheet paints them.
+            if let Native::Surface { canvas, .. } = &entry.native {
+                for class in super::adw::ROLE_CLASSES {
+                    canvas.remove_css_class(class);
+                }
+                if let Some(class) = role.and_then(super::adw::role_class) {
+                    canvas.add_css_class(class);
+                }
+            }
+        }
+        Prop::SplitPanes(panes) => {
+            if let Native::Split(split) = &entry.native {
+                split.set_panes(shared, id, panes);
+            }
+        }
+        // GNOME has no per-window divider persistence; the app keeps the
+        // positions it is told through `SplitChanged`.
+        Prop::SplitAutosave(_) => {}
+        // A themed field's chrome: the entry inside keeps its own frame
+        // here until the GTK field-chrome rule reads this marker.
+        Prop::FieldChrome(_) => {}
+        Prop::Borderless(borderless) => {
+            // A flat entry (the theme's `.flat`: no frame or background,
+            // its focus outline kept); a text area with no frame whose
+            // view paints no background (`alu-plain`, see `css.rs`).
+            let flat = |w: &gtk4::Widget| {
+                if borderless {
+                    w.add_css_class("flat");
+                } else {
+                    w.remove_css_class("flat");
+                }
+            };
+            match &entry.native {
+                Native::Entry(input) => flat(input.upcast_ref()),
+                Native::Password(input) => flat(input.upcast_ref()),
+                Native::TextArea { scrolled, view, .. } => {
+                    scrolled.set_has_frame(!borderless);
+                    if borderless {
+                        view.add_css_class("alu-plain");
+                    } else {
+                        view.remove_css_class("alu-plain");
+                    }
+                }
+                _ => {}
+            }
+        }
+        // WS-6E: web and log views.
+        Prop::Url(url) => {
+            #[cfg(feature = "webkit")]
+            if let Native::Web(web) = &entry.native {
+                web.load(&url);
+            }
+            let _ = url;
+        }
+        Prop::MaxLines(max) => {
+            if let Native::Log(log) = &entry.native {
+                log.set_max_lines(max);
+            }
+        }
+        Prop::FollowTail(follow) => {
+            if let Native::Log(log) = &entry.native {
+                log.set_follow_tail(follow);
+            }
+        }
         other => aluminium_core::unhandled!("gtk", "Prop", &other),
     }
 }
@@ -481,6 +586,11 @@ fn apply_enabled(entry: &WidgetEntry, enabled: bool) {
         | Native::Switch { .. }
         | Native::Radio { .. }
         | Native::Spin(_) => entry.native.root().set_sensitive(enabled),
+        // A themed composite (a segmented control drawn as surfaces) is
+        // disabled on its surfaces: insensitive, so it takes no input and
+        // assistive technology reports it disabled. Its look is the
+        // core's (the themed tier draws the disabled colours).
+        Native::Surface { canvas, .. } => canvas.set_sensitive(enabled),
         Native::TextArea { view, .. } => {
             // Not `set_sensitive` on the scrolled window: that would
             // freeze scrolling too. A disabled area is read-only and
@@ -933,6 +1043,11 @@ pub(super) fn refresh_font(shared: &Shared, entry: &mut WidgetEntry) {
             font_class,
             ..
         } => set_font_class(shared, drop_down, font_class, &entry.font),
+        // The app's size and weight, always monospaced.
+        Native::Log(log) => {
+            let font = super::log_view::LogView::font(&entry.font);
+            set_font_class(shared, &log.view, &mut log.font_class, &font);
+        }
         _ => {}
     }
 }

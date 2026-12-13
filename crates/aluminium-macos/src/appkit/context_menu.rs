@@ -69,9 +69,32 @@ pub(super) struct ShownMenu {
     ending: Ending,
 }
 
-/// The test driver's armed answers to the next context menus: a path of
-/// titles to choose, or `None` to dismiss.
-pub(super) type MenuResponses = VecDeque<Option<Vec<String>>>;
+/// The test driver's armed answers to the next context menus.
+pub(super) type MenuResponses = VecDeque<MenuAnswer>;
+
+/// One armed answer to a context menu.
+pub(super) enum MenuAnswer {
+    /// A path of titles to choose, or `None` to dismiss.
+    Path(Option<Vec<String>>),
+    /// Hold it: AppKit tracks a menu in a loop of its own, which a test
+    /// cannot step through, so the driver keeps what the menu shows (its
+    /// items and an image of its window) once it is on screen, then
+    /// dismisses it ([`HeldMenu`]).
+    Hold,
+}
+
+/// A held context menu as it was on screen (see [`MenuAnswer::Hold`]),
+/// until the next context menu opens.
+pub(super) struct HeldMenu {
+    pub(super) window: Option<aluminium_core::protocol::WindowId>,
+    /// Its top-level items: titles, a submenu's as `Title ▸`.
+    pub(super) items: Vec<String>,
+    /// Its window's pixels and frame on screen, if AppKit drew it.
+    pub(super) image: Option<(
+        aluminium_core::inspect::WindowCapture,
+        objc2_foundation::NSRect,
+    )>,
+}
 
 /// Whether a widget of `kind` keeps the platform's own editing menu (the
 /// protocol's exception: text inputs, secure inputs and text areas; a
@@ -365,6 +388,7 @@ impl Shared {
         });
         let answer = {
             let mut st = self.state.borrow_mut();
+            st.held_context_menu = None;
             st.context_shown = Some(ShownMenu {
                 id,
                 opening,
@@ -384,11 +408,14 @@ impl Shared {
                              response armed (respond_to_next_context_menu); dismissing it"
                         );
                     }
-                    None
+                    MenuAnswer::Path(None)
                 })
             })
         };
-        let timer = answer.map(|path| answer_context_menu(menu.clone(), path));
+        let timer = answer.map(|answer| match answer {
+            MenuAnswer::Path(path) => answer_context_menu(menu.clone(), path),
+            MenuAnswer::Hold => hold_context_menu(Rc::downgrade(self), menu.clone(), window),
+        });
         menu.popUpMenuPositioningItem_atLocation_inView(None, view_point(&view, x, y), Some(&view));
         if let Some(timer) = timer {
             timer.invalidate();
@@ -434,9 +461,74 @@ fn answer_context_menu(menu: Retained<NSMenu>, path: Option<Vec<String>>) -> Ret
     timer
 }
 
+/// A timer that keeps what the context menu on screen shows for the test
+/// driver ([`MenuAnswer::Hold`]): once AppKit has drawn its window, its
+/// items and pixels, then it closes the menu.
+fn hold_context_menu(
+    shared: std::rc::Weak<Shared>,
+    menu: Retained<NSMenu>,
+    window: Option<aluminium_core::protocol::WindowId>,
+) -> Retained<NSTimer> {
+    let ticks = std::cell::Cell::new(0u32);
+    let hold = StackBlock::new(move |timer: NonNull<NSTimer>| {
+        // A few ticks, so the menu's window is on screen and drawn.
+        ticks.set(ticks.get() + 1);
+        if ticks.get() < 4 {
+            return;
+        }
+        // SAFETY: the timer is alive while its block runs.
+        unsafe { timer.as_ref() }.invalidate();
+        let items = menu
+            .itemArray()
+            .iter()
+            .filter(|item| !item.isSeparatorItem())
+            .map(|item| match item.submenu() {
+                Some(_) => format!("{} ▸", item.title()),
+                None => item.title().to_string(),
+            })
+            .collect();
+        let image = menu_window().and_then(|w| {
+            super::driver::render_window(&w)
+                .ok()
+                .map(|capture| (capture, w.frame()))
+        });
+        if let Some(shared) = shared.upgrade() {
+            shared.state.borrow_mut().held_context_menu = Some(HeldMenu {
+                window,
+                items,
+                image,
+            });
+        }
+        menu.cancelTrackingWithoutAnimation();
+    })
+    .copy();
+    // SAFETY: the block takes the timer, as the API requires.
+    let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(0.05, true, &hold) };
+    // SAFETY: the mode is an immutable NSString constant exported by
+    // Foundation; the common modes include menu tracking.
+    unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+    timer
+}
+
+/// The window AppKit shows a popped-up menu in (`NSPopupMenuWindow`), while
+/// it is on screen.
+fn menu_window() -> Option<Retained<NSWindow>> {
+    let mtm = objc2::MainThreadMarker::new()?;
+    objc2_app_kit::NSApplication::sharedApplication(mtm)
+        .windows()
+        .iter()
+        .find(|w| {
+            w.isVisible()
+                && w.class()
+                    .name()
+                    .to_string_lossy()
+                    .contains("PopupMenuWindow")
+        })
+}
+
 /// The menu holding the enabled item `path` names (submenu titles, then
 /// the item's title), and its index there.
-fn find_item(menu: &NSMenu, path: &[String]) -> Option<(Retained<NSMenu>, isize)> {
+pub(super) fn find_item(menu: &NSMenu, path: &[String]) -> Option<(Retained<NSMenu>, isize)> {
     let (title, rest) = path.split_first()?;
     // Validate first, so `isEnabled` is what the user sees.
     menu.update();

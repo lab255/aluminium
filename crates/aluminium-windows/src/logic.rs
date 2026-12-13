@@ -983,7 +983,16 @@ mod tests {
                             .child(Button::new("target").shortcut(shortcut))
                             .into()
                     }));
-                    let mut ui = HeadlessUi::new(app);
+                    // The reference with Windows' keyboard (headless
+                    // answers with macOS' by default).
+                    let core = aluminium_core::UiCore::new(app);
+                    core.set_keyboard_platform(aluminium_core::Platform::Windows);
+                    let mut ui = HeadlessUi::from_core(
+                        core,
+                        aluminium_core::headless::headless_capabilities(),
+                    );
+                    let batch = ui.core().init();
+                    ui.apply_mutations(batch);
                     let mut ids: Vec<_> = ui.widgets.keys().copied().collect();
                     ids.sort();
                     let focused = ids

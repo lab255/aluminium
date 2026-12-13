@@ -52,6 +52,11 @@ pub(crate) struct Node {
     pub listen: EventMask,
     /// Text edits so far (see `AppEvent::Node::seq`).
     pub text_seq: u64,
+    /// An editable node whose text a build or the ops client set (at
+    /// creation or since), as opposed to text only the user typed. A
+    /// reused node keeps typed text; text a build set and no longer sets
+    /// remounts it (see the reconciler's `patch_element`).
+    pub text_from_build: bool,
     /// The node is a window's root.
     pub is_root: bool,
     /// `Focusable` as the ops client set it; `None` lets its listeners
@@ -59,6 +64,14 @@ pub(crate) struct Node {
     pub explicit_focusable: Option<bool>,
     /// Lays out as if absent (see [`Tree::set_layout_transparent`]).
     pub layout_transparent: bool,
+    /// The node is a composite (WS-3 Phase B): the runtime expands it
+    /// when it is attached.
+    pub composite: bool,
+    /// The composite whose slot holds this node. Such a node is placed by
+    /// that composite's expansion, which may move it: removing the
+    /// expansion detaches it (keeping the node, its props and children)
+    /// rather than destroying it.
+    pub slot_owner: Option<NodeId>,
 }
 
 /// What a window's layout needs.
@@ -111,6 +124,13 @@ pub(crate) struct TextPolicy {
 pub(crate) struct Removed {
     pub nodes: Vec<NodeId>,
     pub widgets: Vec<WidgetId>,
+    /// Slotted nodes found under the removed subtree: detached, not
+    /// removed (see [`Node::slot_owner`]).
+    pub orphans: Vec<NodeId>,
+    /// Widgets of detached nodes that were destroyed (the nodes stay), by
+    /// node: their per-widget state moves to the node's new widget when it
+    /// is attached again.
+    pub detached: Vec<(NodeId, WidgetId)>,
 }
 
 /// A timer started by the ops client.
@@ -161,10 +181,16 @@ pub(crate) struct Tree {
     /// `LineLimit` and `Truncation` of labels, keyed by taffy node, which
     /// the measure pass applies on top of `layout::measure`.
     pub text_policies: HashMap<taffy::NodeId, TextPolicy>,
+    /// What the layout pass knew of each node at the last layout (WS-9
+    /// Phase D), so the next one visits only what changed.
+    pub layout_memo: slotmap::SecondaryMap<LKey, crate::layout::NodeMemo>,
     /// Focus requests to append after the batch's layout.
     pub pending_focus: Vec<WidgetId>,
     /// The widget with keyboard focus, as last reported by the backend.
     pub focused: Option<WidgetId>,
+    /// Composite nodes attached to a window since the runtime last looked
+    /// (it expands them).
+    pub attached_composites: Vec<NodeId>,
 }
 
 /// The native widget kind of an element kind, if it has one.
@@ -413,8 +439,10 @@ impl Tree {
             scroll_content: HashMap::new(),
             hidden_applied: HashMap::new(),
             text_policies: HashMap::new(),
+            layout_memo: slotmap::SecondaryMap::new(),
             pending_focus: Vec::new(),
             focused: None,
+            attached_composites: Vec::new(),
         }
     }
 
@@ -554,9 +582,12 @@ impl Tree {
             create_props: Vec::new(),
             listen: EventMask::NONE,
             text_seq: 0,
+            text_from_build: is_editable(kind) && props.iter().any(|p| matches!(p, Prop::Text(_))),
             is_root: false,
             explicit_focusable: None,
             layout_transparent: false,
+            composite: false,
+            slot_owner: None,
         });
         self.ids.insert(id, key);
         if let Some(wkind) = wkind {
@@ -666,6 +697,10 @@ impl Tree {
         let node = &mut self.nodes[key];
         node.native_parent = Some(native_parent);
         node.window = Some(window);
+        if node.composite {
+            self.attached_composites.push(node.id);
+        }
+        let node = &self.nodes[key];
         let kind = node.kind;
         if let Some(wkind) = native_kind(kind) {
             let id = WidgetId(self.next_widget);
@@ -707,7 +742,7 @@ impl Tree {
         }
         let gone = node.children.split_off(start);
         for child in gone {
-            self.remove_subtree(child, &mut removed);
+            self.remove_or_rescue(child, &mut removed);
         }
         // Any removal reshapes the taffy tree, whether or not a native
         // widget was involved (virtual columns and spacers still occupy
@@ -736,6 +771,21 @@ impl Tree {
         removed
     }
 
+    /// Remove the unlinked child `key` of a node being removed, unless it
+    /// is slotted: a slotted node outlives the expansion that placed it, so
+    /// it is detached (its widgets destroyed, the node kept) and reported
+    /// as an orphan for its owner to place again.
+    fn remove_or_rescue(&mut self, key: LKey, removed: &mut Removed) {
+        if self.nodes[key].slot_owner.is_some() {
+            self.unlink_taffy(key);
+            self.nodes[key].parent = None;
+            self.detach_subtree(key, removed);
+            removed.orphans.push(self.nodes[key].id);
+        } else {
+            self.remove_subtree(key, removed);
+        }
+    }
+
     /// Destroy native widgets leaf-first, drop logical and taffy nodes, and
     /// clear lookup entries. The caller has unlinked `key` from its parent.
     pub(crate) fn remove_subtree(&mut self, key: LKey, removed: &mut Removed) {
@@ -744,7 +794,7 @@ impl Tree {
         };
         let children = std::mem::take(&mut node.children);
         for child in children {
-            self.remove_subtree(child, removed);
+            self.remove_or_rescue(child, removed);
         }
         let node = self.nodes.remove(key).expect("node exists");
         self.ids.remove(&node.id);
@@ -781,6 +831,78 @@ impl Tree {
         }
     }
 
+    /// Take `key`'s taffy node out of its taffy parent, dirtying the parent.
+    fn unlink_taffy(&mut self, key: LKey) {
+        let taffy_node = self.nodes[key].taffy;
+        if let Some(parent) = self.taffy.parent(taffy_node) {
+            let _ = self.taffy.remove_child(parent, taffy_node);
+            self.taffy.mark_dirty(parent).expect("taffy mark_dirty");
+        }
+        self.layout_dirty = true;
+    }
+
+    /// Detach the attached node `key` from its parent and its window: its
+    /// widgets are destroyed, but the nodes stay, with their props (sent
+    /// again in the `Create`s when the node is attached again), children,
+    /// listeners and slots. A no-op for a detached node.
+    pub(crate) fn detach(&mut self, key: LKey) -> Removed {
+        let mut removed = Removed::default();
+        let Some(parent) = self.nodes[key].parent else {
+            return removed;
+        };
+        self.nodes[parent].children.retain(|c| *c != key);
+        self.unlink_taffy(key);
+        self.nodes[key].parent = None;
+        self.detach_subtree(key, &mut removed);
+        if self.nodes[parent].layout_transparent {
+            self.refresh_layout_style(parent);
+            self.refresh_transparent_parent(parent);
+        }
+        removed
+    }
+
+    /// Destroy the widgets of `key`'s subtree, keeping the nodes, which
+    /// become detached. The caller has unlinked `key` from its parent.
+    fn detach_subtree(&mut self, key: LKey, removed: &mut Removed) {
+        let children = self.nodes[key].children.clone();
+        for child in children {
+            self.detach_subtree(child, removed);
+        }
+        let node = &mut self.nodes[key];
+        node.native_parent = None;
+        node.window = None;
+        let Some(id) = node.widget.take() else {
+            return;
+        };
+        let node_id = node.id;
+        // The props the widget had become the props of its next `Create`.
+        let mut props = node.applied_props.clone();
+        if let Some(text) = self
+            .wanted_text
+            .get(&id)
+            .or_else(|| self.native_text.get(&id))
+        {
+            props.retain(|p| !matches!(p, Prop::Text(_)));
+            props.push(Prop::Text(text.clone()));
+        }
+        self.nodes[key].create_props = props;
+        self.mutations.push(Mutation::Destroy { id });
+        self.pending_creates.remove(&id);
+        self.widget_lookup.remove(&id);
+        self.native_text.remove(&id);
+        self.frames.remove(&id);
+        self.scroll_content.remove(&id);
+        self.hidden_applied.remove(&id);
+        self.composition.remove(&id);
+        self.wanted_text.remove(&id);
+        self.pending_focus.retain(|w| *w != id);
+        if self.focused == Some(id) {
+            self.focused = None;
+        }
+        removed.detached.push((node_id, id));
+        self.layout_dirty = true;
+    }
+
     /// Apply a prop change to a node: the unchanged-value cutoff, echo
     /// suppression and IME holding for editable text, measurement upkeep,
     /// and the `SetProp` (or a merge into the node's pending `Create`).
@@ -791,6 +913,9 @@ impl Tree {
         }
         let widget = self.nodes[key].widget;
         let editable_text = is_editable(kind) && matches!(prop, Prop::Text(_));
+        if editable_text {
+            self.nodes[key].text_from_build = true;
+        }
 
         // Controlled-input echo suppression: don't push a text value the
         // native widget already has (it would reset the caret).
@@ -828,6 +953,13 @@ impl Tree {
                 Some(p) if *p == prop => return,
                 Some(p) => *p = prop.clone(),
                 None => applied.push(prop.clone()),
+            }
+            // `CornerRadius` and `CornerRadii` replace each other: only the
+            // one in effect stays, so the layout pass re-sends only it.
+            match prop {
+                Prop::CornerRadius(_) => applied.retain(|p| !matches!(p, Prop::CornerRadii(_))),
+                Prop::CornerRadii(_) => applied.retain(|p| !matches!(p, Prop::CornerRadius(_))),
+                _ => {}
             }
         }
 
@@ -906,6 +1038,10 @@ impl Tree {
             merge(&mut self.nodes[key].create_props, prop, reselect);
             return;
         };
+        // A surface is sent at most half its laid-out shorter side as a
+        // corner radius (the requested one stays in `applied_props`; the
+        // layout pass re-sends it when the frame changes).
+        let prop = clamp_radius(prop, self.frames.get(&id));
         // Merge into a pending Create for the same widget if one is in
         // flight (initial mount): backends then see a single
         // fully-specified Create.
@@ -988,6 +1124,9 @@ impl Tree {
         self.apply_taffy_style(key, new_style, keep_relaxed);
         if semantics_changed {
             self.layout_dirty = true;
+            // The semantic passes walk only what taffy marks dirty.
+            let taffy_node = self.nodes[key].taffy;
+            self.taffy.mark_dirty(taffy_node).expect("taffy mark_dirty");
         }
         self.refresh_transparent_parent(key);
     }
@@ -1395,7 +1534,11 @@ fn fill_host(child: &mut taffy::Style) {
         width: taffy::Dimension::percent(1.0),
         height: taffy::Dimension::percent(1.0),
     };
-    child.min_size = defaults.min_size;
+    // The child keeps its minimum (the host has the same one): its
+    // percentage size resolves against a host whose height is auto, which
+    // CSS treats as no height at all, so without it a child with a minimum
+    // height (a themed control's control height) would shrink to its
+    // content inside a host that honours the minimum.
     child.max_size = defaults.max_size;
     child.aspect_ratio = None;
     child.margin = defaults.margin;
@@ -1406,4 +1549,25 @@ fn fill_host(child: &mut taffy::Style) {
     child.flex_shrink = 1.0;
     child.grid_row = defaults.grid_row;
     child.grid_column = defaults.grid_column;
+}
+
+/// `prop` with any corner radius it sets clamped to half the shorter side
+/// of `frame` (a radius past that has no shape: a backend that clips to it
+/// draws nothing). Other props, and any prop before the first frame, are
+/// returned as they are.
+pub(crate) fn clamp_radius(prop: Prop, frame: Option<&crate::protocol::Rect>) -> Prop {
+    let Some(frame) = frame else {
+        return prop;
+    };
+    let half = (frame.width.min(frame.height) / 2.0).max(0.0);
+    match prop {
+        Prop::CornerRadius(r) if r > half => Prop::CornerRadius(half),
+        Prop::CornerRadii(r) => Prop::CornerRadii(crate::protocol::CornerRadii::new(
+            r.top_left.min(half),
+            r.top_right.min(half),
+            r.bottom_right.min(half),
+            r.bottom_left.min(half),
+        )),
+        prop => prop,
+    }
 }

@@ -1,9 +1,9 @@
 //! Container builders: stacks, surfaces, spacers and scroll viewports.
 
 use super::{Element, ElementBuilder, ElementKind, View, ViewNode};
-use crate::protocol::{Material, Prop, SurfaceRole};
+use crate::protocol::{CornerRadii, Material, Prop, SurfaceRole};
 use crate::style::{Align, Dim, Justify, Style};
-use crate::theme::{self, Color, ColorToken};
+use crate::theme::{self, Color, ColorToken, Length};
 use std::rc::Rc;
 
 // ---------------------------------------------------------------------------
@@ -77,15 +77,23 @@ impl Surface {
         theme::push_color_prop(&mut self.el, v.into(), Prop::BorderColor);
         self
     }
-    pub fn border_width(mut self, v: f32) -> Self {
-        self.el.push_static_prop(Prop::BorderWidth(v));
+    /// The border width: points, or a theme token
+    /// ([`MetricToken::StrokeHairline`](crate::theme::MetricToken), …)
+    /// resolved against the theme in scope and re-resolved when it changes
+    /// (a `SetProp`, nothing else). The last call wins.
+    pub fn border_width(mut self, v: impl Into<Length>) -> Self {
+        push_length_prop(&mut self.el, v.into(), Prop::BorderWidth);
         self
     }
-    /// The same radius on every corner. The last `corner_radius` or
-    /// `corner_radii` call wins.
-    pub fn corner_radius(mut self, v: f32) -> Self {
-        self.el.props.retain(|p| !matches!(p, Prop::CornerRadii(_)));
-        self.el.push_static_prop(Prop::CornerRadius(v));
+    /// The same radius on every corner: points, or a theme token
+    /// ([`MetricToken::RadiusGroup`](crate::theme::MetricToken::RadiusGroup),
+    /// a [`Radius`](crate::theme::Radius) step, …) resolved against the
+    /// theme in scope and re-resolved when it changes. The last
+    /// `corner_radius` or `corner_radii` call wins.
+    pub fn corner_radius(mut self, v: impl Into<Length>) -> Self {
+        self.el
+            .clear_prop(Prop::CornerRadii(CornerRadii::default()));
+        push_length_prop(&mut self.el, v.into(), Prop::CornerRadius);
         self
     }
     /// Lie behind the later siblings that overlap this surface (a
@@ -111,10 +119,43 @@ impl Surface {
             return self;
         }
         let look = role_look(role);
-        self = self.background(look.background);
         // Metrics are read when the surface mounts, from the theme in scope
         // there (an enclosing `ThemeScope`), and follow theme changes.
         let theme = Rc::new(theme::LazyTheme::default());
+        match look.elevation {
+            None => self = self.background(look.background),
+            // A raised role floats at its elevation: the level's fill (a
+            // tinted kit's) else the role's, and the level's shadow.
+            Some(level) => {
+                let (fill, token) = (theme.clone(), look.background);
+                self.el.push_dyn_prop(
+                    Prop::Background(crate::protocol::ColorValue::Rgba(
+                        crate::protocol::Rgba::new(0, 0, 0, 0),
+                    )),
+                    Rc::new(move || {
+                        let theme = fill.get();
+                        let color = theme.with(|t| t.elevation.get(level).background);
+                        Prop::Background(theme.resolve(color.unwrap_or(token.into())))
+                    }),
+                );
+                let shade = theme.clone();
+                self.el.push_dyn_prop(
+                    Prop::Shadow(None),
+                    Rc::new(move || {
+                        let theme = shade.get();
+                        let shadow = theme.with(|t| t.elevation.get(level).shadow);
+                        Prop::Shadow(shadow.map(|s| {
+                            crate::protocol::Shadow::new(
+                                theme.resolve(s.color),
+                                s.offset_x,
+                                s.offset_y,
+                                s.blur,
+                            )
+                        }))
+                    }),
+                );
+            }
+        }
         if look.border {
             self = self.border_color(ColorToken::Separator);
             let theme = theme.clone();
@@ -153,11 +194,29 @@ impl Surface {
         self
     }
 }
+/// Push a length prop onto `el`: static when the length is points, else
+/// reactive through the theme in scope (WS-9 Phase D), so a theme switch
+/// patches it with `SetProp`. Either way it overrides earlier setters.
+fn push_length_prop(el: &mut Element, length: Length, make: fn(f32) -> Prop) {
+    match length.as_points() {
+        Some(points) => el.push_static_prop(make(points)),
+        None => {
+            let theme = theme::LazyTheme::default();
+            el.push_dyn_prop(
+                make(0.0),
+                Rc::new(move || make(theme.get().with(|t| length.resolve(t)))),
+            );
+        }
+    }
+}
+
 /// The theme's look for a surface role, on backends without native roles.
 struct RoleLook {
     background: ColorToken,
     border: bool,
     radius: RoleRadius,
+    /// The elevation a raised role floats at (`theme.elevation`).
+    elevation: Option<theme::Elevation>,
 }
 
 #[derive(Clone, Copy)]
@@ -168,18 +227,35 @@ enum RoleRadius {
 }
 
 fn role_look(role: SurfaceRole) -> RoleLook {
-    let look = |background, border, radius| RoleLook {
+    use theme::Elevation;
+    let look = |background, border, radius, elevation| RoleLook {
         background,
         border,
         radius,
+        elevation,
     };
     match role {
-        SurfaceRole::Group => look(ColorToken::GroupBackground, true, RoleRadius::Medium),
-        SurfaceRole::Sidebar => look(ColorToken::SidebarBackground, false, RoleRadius::None),
-        SurfaceRole::Toolbar => look(ColorToken::WindowBackground, true, RoleRadius::None),
-        SurfaceRole::Card => look(ColorToken::ElevatedBackground, true, RoleRadius::Large),
-        SurfaceRole::Banner => look(ColorToken::ElevatedBackground, true, RoleRadius::Medium),
-        SurfaceRole::Popover => look(ColorToken::ElevatedBackground, true, RoleRadius::Large),
+        SurfaceRole::Group => look(ColorToken::GroupBackground, true, RoleRadius::Medium, None),
+        SurfaceRole::Sidebar => look(ColorToken::SidebarBackground, false, RoleRadius::None, None),
+        SurfaceRole::Toolbar => look(ColorToken::WindowBackground, true, RoleRadius::None, None),
+        SurfaceRole::Card => look(
+            ColorToken::ElevatedBackground,
+            true,
+            RoleRadius::Large,
+            Some(Elevation::Raised),
+        ),
+        SurfaceRole::Banner => look(
+            ColorToken::ElevatedBackground,
+            true,
+            RoleRadius::Medium,
+            None,
+        ),
+        SurfaceRole::Popover => look(
+            ColorToken::ElevatedBackground,
+            true,
+            RoleRadius::Large,
+            Some(Elevation::Overlay),
+        ),
     }
 }
 

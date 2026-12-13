@@ -100,6 +100,13 @@ pub(crate) enum Native {
         shape: super::shape::Shape,
         paint: super::shape::ShapePaint,
     },
+    /// A split view: pane containers and draggable dividers (see `split`).
+    Split(super::split::Split),
+    /// A web page on WebKitGTK (see `web_view`).
+    #[cfg(feature = "webkit")]
+    Web(super::web_view::WebView),
+    /// A read-only, append-only log (see `log_view`).
+    Log(super::log_view::LogView),
     /// Stand-in for a widget kind this backend does not implement.
     Placeholder(Canvas),
 }
@@ -125,6 +132,10 @@ impl Native {
             Native::Separator(w) => w.clone().upcast(),
             Native::Surface { canvas, .. } => canvas.clone().upcast(),
             Native::Shape { shape, .. } => shape.clone().upcast(),
+            Native::Split(split) => split.canvas.clone().upcast(),
+            #[cfg(feature = "webkit")]
+            Native::Web(web) => web.view.clone().upcast(),
+            Native::Log(log) => log.scrolled.clone().upcast(),
             Native::Placeholder(canvas) => canvas.clone().upcast(),
         }
     }
@@ -138,6 +149,9 @@ impl Native {
             }
             (Native::Surface { canvas, .. }, NativeParent::SurfaceContent(_)) => {
                 Some(canvas.clone())
+            }
+            (Native::Split(split), NativeParent::SplitPane { pane, .. }) => {
+                split.pane(pane as usize)
             }
             _ => None,
         }
@@ -163,7 +177,9 @@ pub(super) fn create(
         let state = shared.state.borrow();
         let found = match parent {
             NativeParent::Window(window) => state.windows.get(&window).map(|w| w.root.clone()),
-            NativeParent::ScrollContent(owner) | NativeParent::SurfaceContent(owner) => state
+            NativeParent::ScrollContent(owner)
+            | NativeParent::SurfaceContent(owner)
+            | NativeParent::SplitPane { split: owner, .. } => state
                 .widgets
                 .get(&owner)
                 .and_then(|entry| entry.native.child_canvas(parent)),
@@ -476,7 +492,13 @@ fn build(
             Native::Separator(gtk4::Separator::new(gtk4::Orientation::Horizontal))
         }
         WidgetKind::Surface => {
-            let canvas = Canvas::with_role(role.unwrap_or(gtk4::AccessibleRole::Group));
+            use gtk4::AccessibleRole as R;
+            let canvas = match role.unwrap_or(R::Group) {
+                role @ (R::Slider | R::SpinButton | R::ProgressBar) => {
+                    Canvas::range_with_role(role)
+                }
+                role => Canvas::with_role(role),
+            };
             let style = super::canvas::SurfaceStyle::default();
             canvas.set_surface_style(style);
             Native::Surface {
@@ -486,6 +508,10 @@ fn build(
                 motion: None,
             }
         }
+        WidgetKind::SplitView => Native::Split(super::split::Split::new()),
+        #[cfg(feature = "webkit")]
+        WidgetKind::WebView => Native::Web(super::web_view::WebView::new(shared, id)),
+        WidgetKind::LogView => Native::Log(super::log_view::LogView::new()),
         WidgetKind::Shape => Native::Shape {
             shape: super::shape::Shape::new(),
             paint: super::shape::ShapePaint::default(),
@@ -523,6 +549,7 @@ fn connect_editable(shared: &Rc<Shared>, id: WidgetId, editable: &impl IsA<gtk4:
 /// already been moved by its canvas.
 pub(super) fn frame_changed(shared: &Shared, entry: &WidgetEntry, frame: Rect) {
     match &entry.native {
+        Native::Split(split) => split.resized(frame.width, frame.height),
         // Contract: a divider's orientation is inferred from its frame.
         Native::Separator(separator) => {
             separator.set_orientation(if frame.width >= frame.height {
@@ -608,5 +635,45 @@ pub(super) fn destroy(entry: &mut WidgetEntry) {
             source.remove();
         }
     }
+    // Held navigations are refused, so WebKit is not left waiting.
+    #[cfg(feature = "webkit")]
+    if let Native::Web(web) = &entry.native {
+        web.destroy();
+    }
     entry.container.remove(&entry.native.root());
+}
+
+/// `Mutation::DecideNavigation` for web view `id`.
+pub(super) fn decide_navigation(shared: &Shared, id: WidgetId, navigation: u64, allow: bool) {
+    let state = shared.state.borrow();
+    match state.widgets.get(&id).map(|e| &e.native) {
+        #[cfg(feature = "webkit")]
+        Some(Native::Web(web)) => web.decide(navigation, allow),
+        _ => {
+            let _ = (navigation, allow);
+            debug_assert!(false, "DecideNavigation for {id}, not a web view");
+        }
+    }
+}
+
+/// `Mutation::PostWebMessage` for web view `id`.
+pub(super) fn post_web_message(shared: &Shared, id: WidgetId, message: String) {
+    let state = shared.state.borrow();
+    match state.widgets.get(&id).map(|e| &e.native) {
+        #[cfg(feature = "webkit")]
+        Some(Native::Web(web)) => web.post(message),
+        _ => {
+            let _ = message;
+            debug_assert!(false, "PostWebMessage for {id}, not a web view");
+        }
+    }
+}
+
+/// `Mutation::AppendText` for log view `id`.
+pub(super) fn append_text(shared: &Shared, id: WidgetId, text: &str) {
+    let state = shared.state.borrow();
+    match state.widgets.get(&id).map(|e| &e.native) {
+        Some(Native::Log(log)) => log.append(text),
+        _ => debug_assert!(false, "AppendText for {id}, not a log view"),
+    }
 }

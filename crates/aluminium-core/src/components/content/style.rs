@@ -64,7 +64,8 @@ pub fn content_styles(theme: &Theme) -> ContentStyles {
 }
 
 /// Paint `surface` with a container style in a state chosen reactively:
-/// background, border colour and width, and corner radius, each a
+/// background and shadow (the style's own, else its elevation's), border
+/// colour and width, and corner radius, each a
 /// reactive prop that follows the theme in scope (and `pick` and `state`,
 /// when they read signals). Every prop is always set, so
 /// a surface re-presented in another state never keeps a stale value.
@@ -94,8 +95,32 @@ pub(crate) fn paint_with(
             Prop::Background(CLEAR.into()),
             Rc::new(move || {
                 let theme = theme.get();
-                let style = theme.with(|t| pick(t).resolve(state()));
-                Prop::Background(theme.resolve(style.background.unwrap_or(Color::Rgba(CLEAR))))
+                // The style's own fill, else its elevation's (a tinted kit
+                // fills raised surfaces instead of shadowing them).
+                let background = theme.with(|t| pick(t).resolve(state()).resolved_background(t));
+                Prop::Background(theme.resolve(background.unwrap_or(Color::Rgba(CLEAR))))
+            }),
+        );
+    }
+    {
+        // The style's own shadow, else its elevation's: a toast floats at
+        // the Overlay level, a dialog at the Dialog level, as the kit draws
+        // them.
+        let (state, pick) = (state.clone(), pick.clone());
+        let theme = Rc::new(theme::LazyTheme::default());
+        el.push_dyn_prop(
+            Prop::Shadow(None),
+            Rc::new(move || {
+                let theme = theme.get();
+                let shadow = theme.with(|t| pick(t).resolve(state()).resolved_shadow(t));
+                Prop::Shadow(shadow.map(|s| {
+                    crate::protocol::Shadow::new(
+                        theme.resolve(s.color),
+                        s.offset_x,
+                        s.offset_y,
+                        s.blur,
+                    )
+                }))
             }),
         );
     }

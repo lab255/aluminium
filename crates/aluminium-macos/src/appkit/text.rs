@@ -9,10 +9,10 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSColor, NSFontAttributeName, NSForegroundColorAttributeName,
-    NSLineBreakMode, NSParagraphStyleAttributeName, NSScrollView, NSSecureTextField,
-    NSSecureTextFieldCell, NSTextAlignment, NSTextField, NSTextFieldCell, NSTextInputClient,
-    NSTextView,
+    NSAutoresizingMaskOptions, NSColor, NSFocusRingType, NSFontAttributeName,
+    NSForegroundColorAttributeName, NSLineBreakMode, NSParagraphStyleAttributeName, NSScrollView,
+    NSSecureTextField, NSSecureTextFieldCell, NSTextAlignment, NSTextField, NSTextFieldCell,
+    NSTextInputClient, NSTextView,
 };
 use objc2_foundation::{
     ns_string, NSAttributedString, NSDictionary, NSObjectProtocol, NSRange, NSRect, NSSize,
@@ -169,6 +169,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             }
             _ => {}
         },
+        Prop::Borderless(borderless) => set_borderless(entry, borderless),
         Prop::TextColor(color) => {
             if let NativeWidget::Label(field) = &entry.widget {
                 // `None` restores the default label colour. Both it and
@@ -771,26 +772,54 @@ impl CenteredSecureTextFieldCell {
     }
 }
 
-/// A text field inside a surface's content (`NativeParent::SurfaceContent`,
-/// themed chrome around a native editor): no bezel and no background of
-/// its own, the surface draws them. A text area loses its scroll view's
-/// border and its background likewise. Other kinds are left alone.
-pub(super) fn drop_native_frame(widget: &NativeWidget) {
-    let field: Option<&NSTextField> = match widget {
-        NativeWidget::TextInput(field) => Some(field),
-        NativeWidget::SecureInput(field) => Some(field),
-        NativeWidget::NumberInput { field, .. } => Some(field),
-        _ => None,
-    };
-    if let Some(field) = field {
-        field.setBezeled(false);
-        field.setBordered(false);
-        field.setDrawsBackground(false);
+/// A native editor's frame: what `set_native_frame` changes.
+pub(super) enum EditorFrame {
+    Field(Retained<NSTextField>),
+    Area(Retained<NSScrollView>, Retained<NSTextView>),
+}
+
+impl EditorFrame {
+    /// The frame parts of `widget`, if it is a native editor.
+    pub(super) fn of(widget: &NativeWidget) -> Option<Self> {
+        match widget {
+            NativeWidget::TextInput(field) | NativeWidget::NumberInput { field, .. } => {
+                Some(Self::Field(field.clone()))
+            }
+            NativeWidget::SecureInput(field) => {
+                Some(Self::Field(Retained::into_super(field.clone())))
+            }
+            NativeWidget::TextArea { scroll, text, .. } => {
+                Some(Self::Area(scroll.clone(), text.clone()))
+            }
+            _ => None,
+        }
     }
-    if let NativeWidget::TextArea { scroll, text, .. } = widget {
-        scroll.setBorderType(objc2_app_kit::NSBorderType::NoBorder);
-        scroll.setDrawsBackground(false);
-        text.setDrawsBackground(false);
+
+    /// Whether the editor draws its own frame. Inside field chrome (a
+    /// surface that paints a field's look, `SurfaceView::
+    /// paints_field_chrome`) it draws none: no bezel and no background of
+    /// its own for a text field, no border and no background for a text
+    /// area's scroll view and text. Anywhere else it keeps the native
+    /// frame it was created with.
+    pub(super) fn set_framed(&self, framed: bool) {
+        match self {
+            Self::Field(field) => {
+                if field.isBezeled() != framed || field.drawsBackground() != framed {
+                    field.setBordered(false);
+                    field.setBezeled(framed);
+                    field.setDrawsBackground(framed);
+                }
+            }
+            Self::Area(scroll, text) => {
+                scroll.setBorderType(if framed {
+                    objc2_app_kit::NSBorderType::BezelBorder
+                } else {
+                    objc2_app_kit::NSBorderType::NoBorder
+                });
+                scroll.setDrawsBackground(framed);
+                text.setDrawsBackground(framed);
+            }
+        }
     }
 }
 
@@ -820,6 +849,61 @@ fn install_centered_secure_text_cell(field: &NSSecureTextField, mtm: MainThreadM
     let cell = CenteredSecureTextFieldCell::new(mtm);
     field.setCell(Some(&cell));
     configure_single_line_field(field);
+}
+
+/// `Prop::Borderless`: a plain editor, its text on the content behind it.
+/// It draws no frame ([`EditorFrame::set_framed`]: a field neither
+/// bezelled nor bordered, without a background; a text area's scroll view
+/// without a border, and no backgrounds) wherever it is, and a field shows
+/// focus by its caret alone (no focus ring), as a note's title in Notes.
+/// The entry remembers it, so field chrome never frames it again
+/// (`refresh_field_chrome`).
+fn set_borderless(entry: &mut WidgetEntry, borderless: bool) {
+    entry.borderless = borderless;
+    let Some(editor) = EditorFrame::of(&entry.widget) else {
+        return;
+    };
+    editor.set_framed(!borderless);
+    if let EditorFrame::Field(field) = &editor {
+        field.setFocusRingType(if borderless {
+            NSFocusRingType::None
+        } else {
+            NSFocusRingType::Default
+        });
+    }
+}
+
+impl super::app::Shared {
+    /// Decide again whether the editors directly inside surface `id` draw
+    /// their own frame, after a prop that makes it field chrome (or stops
+    /// it being so) changed (`EditorFrame::set_framed`).
+    pub(super) fn refresh_field_chrome(&self, id: aluminium_core::protocol::WidgetId) {
+        let (chrome, editors) = {
+            let st = self.state.borrow();
+            let Some(NativeWidget::Surface(surface)) = st.widgets.get(&id).map(|e| &e.widget)
+            else {
+                return;
+            };
+            let content = surface.content();
+            let children: Vec<usize> = content
+                .subviews()
+                .iter()
+                .map(|v| &*v as *const objc2_app_kit::NSView as usize)
+                .collect();
+            let editors: Vec<EditorFrame> = st
+                .widgets
+                .values()
+                .filter(|e| children.contains(&(e.view() as *const objc2_app_kit::NSView as usize)))
+                // A borderless editor draws no frame anywhere.
+                .filter(|e| !e.borderless)
+                .filter_map(|e| EditorFrame::of(&e.widget))
+                .collect();
+            (surface.paints_field_chrome(), editors)
+        };
+        for editor in editors {
+            editor.set_framed(!chrome);
+        }
+    }
 }
 
 #[cfg(test)]

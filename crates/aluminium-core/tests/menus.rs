@@ -3,7 +3,7 @@
 
 mod common;
 use aluminium_core::{
-    MenuItemId, MenuRole, NativeMenu, NativeMenuEntry, Prop, SubmenuRole, WidgetId,
+    MenuItemId, MenuRole, NativeMenu, NativeMenuEntry, Platform, Prop, SubmenuRole, WidgetId,
 };
 use common::*;
 use std::cell::RefCell;
@@ -58,6 +58,8 @@ fn the_menu_bar_reaches_the_backend_as_plain_data() {
             }),
     );
     core.set_capabilities(aluminium_core::headless::headless_capabilities());
+    // A backend with macOS' keyboard (as the headless ones), on every host.
+    core.set_keyboard_platform(Platform::MacOS);
     let batch = core.init();
     let bars = set_menu_bars(&batch);
     assert_eq!(bars.len(), 1, "one SetMenuBar in the initial batch");
@@ -81,7 +83,11 @@ fn the_menu_bar_reaches_the_backend_as_plain_data() {
         panic!("Save is an item")
     };
     assert_eq!(save.title, "Save");
-    assert_eq!(save.shortcut, Some(Shortcut::primary('s')));
+    // The headless backend is macOS: the host's primary arrives as ⌘.
+    assert_eq!(
+        save.shortcut,
+        Some(Shortcut::primary_for('s', Platform::MacOS))
+    );
     assert!(save.enabled && save.action && save.role.is_none());
     assert_eq!(save.checked, None);
     assert_eq!(file.entries[1], NativeMenuEntry::Separator);
@@ -96,7 +102,7 @@ fn the_menu_bar_reaches_the_backend_as_plain_data() {
     };
     assert_eq!(quit.role, Some(MenuRole::Quit));
     assert_eq!(quit.title, MenuRole::Quit.title());
-    assert_eq!(quit.shortcut, MenuRole::Quit.shortcut());
+    assert_eq!(quit.shortcut, MenuRole::Quit.shortcut_for(Platform::MacOS));
     assert!(!quit.action);
 
     let edit = &menus[1];
