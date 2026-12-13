@@ -562,3 +562,113 @@ fn an_identical_rebuild_of_token_spaced_content_does_no_more_layout_than_literal
         "token-spaced rebuild: {token} operations, literal: {literal}"
     );
 }
+
+/// WS-9 Phase D acceptance "tokens in props": a `Surface` built with a
+/// token radius and border width follows a theme switch that changes them
+/// with `SetProp` on that surface, and nothing else.
+#[test]
+fn a_surface_with_token_radius_and_border_follows_the_theme_with_set_prop_only() {
+    let theme = signal(Theme::macos());
+    let core = UiCore::new(
+        App::new()
+            .window(Window::new("t", move || {
+                Column::new()
+                    .child(Button::new("switch").on_click(move || {
+                        theme.update(|t| {
+                            t.metrics.radius_group = 4.0;
+                            t.metrics.stroke.hairline = 2.0;
+                        });
+                    }))
+                    .child(
+                        Surface::new()
+                            .corner_radius(MetricToken::RadiusGroup)
+                            .border_width(MetricToken::StrokeHairline)
+                            .child(Text::new("inside")),
+                    )
+                    .into()
+            }))
+            .theme(theme),
+    );
+    core.set_measurer(HeuristicMeasurer);
+    let init = core.init();
+    let surface = init
+        .iter()
+        .find_map(|m| match m {
+            Mutation::Create {
+                id,
+                kind: WidgetKind::Surface,
+                props,
+                ..
+            } => {
+                assert!(props.contains(&Prop::CornerRadius(10.0)), "{props:?}");
+                assert!(props.contains(&Prop::BorderWidth(1.0)), "{props:?}");
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("the surface");
+    let batch = core.handle_event(Event::Clicked {
+        id: created(&init, "switch"),
+    });
+    let mut props: Vec<Prop> = batch
+        .iter()
+        .map(|m| match m {
+            Mutation::SetProp { id, prop } if *id == surface => prop.clone(),
+            other => panic!("only SetProp on the surface expected, got {other:?}"),
+        })
+        .collect();
+    props.sort_by_key(|p| format!("{p:?}"));
+    assert_eq!(props, vec![Prop::BorderWidth(2.0), Prop::CornerRadius(4.0)]);
+    // Points stay static props.
+    let fixed = Surface::new().corner_radius(6.0).border_width(1.5);
+    let view: crate::view::View = fixed.into();
+    let crate::view::ViewNode::Element(el) = view.node else {
+        panic!("a surface is an element")
+    };
+    assert!(el.props.contains(&Prop::CornerRadius(6.0)));
+    assert!(el.props.contains(&Prop::BorderWidth(1.5)));
+}
+
+/// WS-9 Phase D task 6: stacks and grids take token padding, which follows
+/// the theme in scope.
+#[test]
+fn stacks_and_grids_take_token_padding() {
+    use crate::components::{Grid, HStack, VStack};
+    let place = |layout: LayoutMetrics| {
+        let ui = HeadlessUi::new(
+            App::new()
+                .window(Window::new("t", || {
+                    Column::new()
+                        .child(
+                            VStack::new()
+                                .padding(Space::WindowMargin)
+                                .child(Text::new("v")),
+                        )
+                        .child(
+                            HStack::new()
+                                .padding((Space::Group, 3.0))
+                                .child(Text::new("h")),
+                        )
+                        .child(Grid::new().padding(Insets::ROW).row([Text::new("g")]))
+                        .into()
+                }))
+                .theme(Theme::macos().with_layout(layout)),
+        );
+        ["v", "h", "g"].map(|t| frame(&ui, t))
+    };
+    let (a, b) = (LayoutMetrics::macos(), LayoutMetrics::gnome());
+    let ([va, ha, ga], [vb, hb, gb]) = (place(a), place(b));
+    // Each padding moves its child by exactly the change in its token.
+    assert_eq!(va.x - vb.x, a.window_margin - b.window_margin);
+    assert_eq!(va.y - vb.y, a.window_margin - b.window_margin);
+    assert_eq!(ha.x - hb.x, a.group - b.group);
+    assert_eq!(ga.x - gb.x, a.row_inset_horizontal - b.row_inset_horizontal);
+    // Below the VStack's child: its bottom padding (the token) then the
+    // HStack's fixed 3pt, so only the token's change shows.
+    assert_eq!(
+        (ha.y - (va.y + va.height)) - (hb.y - (vb.y + vb.height)),
+        a.window_margin - b.window_margin
+    );
+    assert_ne!(a.window_margin, b.window_margin, "the tables differ");
+    assert_ne!(a.group, b.group, "the tables differ");
+}
