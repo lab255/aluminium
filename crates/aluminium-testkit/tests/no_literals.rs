@@ -114,6 +114,22 @@ const STYLING_CALLS: &[&str] = &[
     "Shadow",
 ];
 
+/// Stems that make any call a styling call when its name contains one,
+/// so variants (`width_percent`, `max_inset`, `corner_radius_top`) are
+/// covered without listing each.
+const STYLING_STEMS: &[&str] = &[
+    "width", "height", "size", "spacing", "gap", "padding", "margin", "radius", "opacity",
+    "percent", "inset", "offset", "basis",
+];
+
+/// Whether a call named `name` takes layout or styling numbers.
+fn is_styling_call(name: &str) -> bool {
+    STYLING_CALLS.contains(&name) || {
+        let lower = name.to_ascii_lowercase();
+        STYLING_STEMS.iter().any(|stem| lower.contains(stem))
+    }
+}
+
 /// Names that are a literal colour or font size wherever they appear.
 const ALWAYS: &[&str] = &["Rgba::", "Color::rgb", "Color::hex", "font_size"];
 
@@ -236,14 +252,43 @@ fn literals(code: &str) -> Vec<(usize, String)> {
             continue;
         }
         let mut j = i;
-        while j < chars.len() && (chars[j].is_ascii_digit() || chars[j] == '_' || chars[j] == '.') {
-            if chars[j] == '.' && !chars.get(j + 1).is_some_and(char::is_ascii_digit) {
-                break;
+        // `0x`, `0o` and `0b` literals: their digits, in their radix.
+        let radix = match (c, chars.get(i + 1)) {
+            ('0', Some('x' | 'X')) => 16,
+            ('0', Some('o' | 'O')) => 8,
+            ('0', Some('b' | 'B')) => 2,
+            _ => 10,
+        };
+        let value = if radix != 10 {
+            j += 2;
+            while j < chars.len() && (chars[j].is_ascii_hexdigit() || chars[j] == '_') {
+                j += 1;
             }
-            j += 1;
-        }
-        let text: String = chars[i..j].iter().filter(|c| **c != '_').collect();
-        let value: f64 = text.parse().unwrap_or(f64::NAN);
+            let digits: String = chars[i + 2..j].iter().filter(|c| **c != '_').collect();
+            u64::from_str_radix(&digits, radix).map_or(f64::NAN, |v| v as f64)
+        } else {
+            while j < chars.len()
+                && (chars[j].is_ascii_digit() || chars[j] == '_' || chars[j] == '.')
+            {
+                if chars[j] == '.' && !chars.get(j + 1).is_some_and(char::is_ascii_digit) {
+                    break;
+                }
+                j += 1;
+            }
+            // An exponent: `1e2`, `2.5E-3`.
+            if matches!(chars.get(j), Some('e' | 'E')) {
+                let sign = usize::from(matches!(chars.get(j + 1), Some('+' | '-')));
+                if chars.get(j + 1 + sign).is_some_and(char::is_ascii_digit) {
+                    j += 1 + sign;
+                    while j < chars.len() && (chars[j].is_ascii_digit() || chars[j] == '_') {
+                        j += 1;
+                    }
+                }
+            }
+            let text: String = chars[i..j].iter().filter(|c| **c != '_').collect();
+            text.parse().unwrap_or(f64::NAN)
+        };
+        let text: String = chars[i..j].iter().collect();
         if value != 0.0 && value != 1.0 {
             found.push((i, text));
         }
@@ -286,7 +331,7 @@ fn unexplained(source: &str) -> Vec<String> {
             while li < lits.len() && lits[li].0 == col {
                 let call = stack.iter().rev().find(|(name, _)| !name.is_empty());
                 if let Some((name, at)) = call {
-                    if STYLING_CALLS.contains(&name.as_str()) {
+                    if is_styling_call(name) {
                         offenders.push((format!("{} in {name}(..)", lits[li].1), Some(*at)));
                     }
                 }
@@ -414,6 +459,24 @@ fn a_literal_in_a_styling_call_needs_a_comment() {
     );
     // A doc comment documents an item; it does not explain a literal.
     assert_eq!(unexplained("/// docs\nx.gap(7.0)\n").len(), 1);
+}
+
+#[test]
+fn exponents_radix_literals_and_styling_variants_are_caught() {
+    for line in [
+        "    .width(1e2)",
+        "    .width(2.5E+1)",
+        "    .padding(0x10)",
+        "    .width_percent(77.0)",
+        "    .height_percent(50.0)",
+        "    .max_inset(3.0)",
+    ] {
+        assert_eq!(unexplained(line).len(), 1, "{line} is not flagged");
+    }
+    // Zero and one stay exempt however they are written.
+    for line in ["    .width(1e0)", "    .padding(0x0)", "    .opacity(1.0)"] {
+        assert!(unexplained(line).is_empty(), "{line} is flagged");
+    }
 }
 
 #[test]
