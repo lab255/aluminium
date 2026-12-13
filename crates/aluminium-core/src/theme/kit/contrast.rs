@@ -335,6 +335,8 @@ pub fn reference_system_color(
             }
             S::Link => Rgba::rgb(117, 233, 252),
             S::Accent | S::SelectedContentBackground => Rgba::rgb(142, 227, 240),
+            // WS-1D2: dark text on the high-contrast highlight.
+            S::TextOnAccent | S::SelectedContentText => Rgba::rgb(0, 0, 0),
             _ => Rgba::rgb(32, 32, 32),
         },
         Platform::Windows => match color {
@@ -348,6 +350,8 @@ pub fn reference_system_color(
             S::WindowBackground => ad(Rgba::rgb(243, 243, 243), Rgba::rgb(32, 32, 32)),
             S::ControlBackground => ad(Rgba::rgb(255, 255, 255), Rgba::rgb(43, 43, 43)),
             S::Separator => ad(Rgba::new(0, 0, 0, 41), Rgba::new(255, 255, 255, 41)),
+            // WS-1D2: white on the (fixed) accent fill in both appearances.
+            S::TextOnAccent | S::SelectedContentText => Rgba::rgb(255, 255, 255),
         },
         Platform::Linux => match color {
             S::Label if high_contrast => ad(Rgba::rgb(0, 0, 0), Rgba::rgb(255, 255, 255)),
@@ -367,6 +371,8 @@ pub fn reference_system_color(
                 ad(Rgba::new(0, 0, 0, 128), Rgba::new(255, 255, 255, 128))
             }
             S::Separator => ad(Rgba::new(0, 0, 0, 31), Rgba::new(255, 255, 255, 38)),
+            // WS-1D2: libadwaita's accent_fg_color.
+            S::TextOnAccent | S::SelectedContentText => Rgba::rgb(255, 255, 255),
         },
         _ if high_contrast => match color {
             S::Label => ad(Rgba::rgb(0, 0, 0), Rgba::rgb(255, 255, 255)),

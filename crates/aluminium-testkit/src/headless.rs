@@ -8,7 +8,7 @@ use crate::scenario::{
 use crate::tree::{document_positions, state_snapshot, NodeInfo, Tree, WindowInfo};
 use aluminium_core::headless::{FakeWidget, HeadlessUi};
 use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
-use aluminium_core::{App, Event, Key, Modifiers, WidgetId, WidgetKind, WindowId};
+use aluminium_core::{App, ButtonRole, Event, Key, Modifiers, WidgetId, WidgetKind, WindowId};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
@@ -63,16 +63,16 @@ impl Armed {
     }
 }
 
-/// The alert button an answer chooses, given the roles of the alert's
-/// buttons: an index is checked against their count; Return chooses the
-/// `Default`-role button and Escape the `Cancel`-role one (none: no
-/// button), as the core's headless reference answers.
+/// The alert button an answer chooses, checked against the alert's
+/// buttons (their roles, in order): an index is checked against their
+/// count; Return chooses the `Default`-role button and Escape the
+/// `Cancel`-role one (none: no button), as the core's headless reference
+/// answers. Dismissing an alert is pressing Escape in it.
 pub(crate) fn alert_button(
     id: u64,
     response: Option<AlertResponse>,
-    roles: &[aluminium_core::ButtonRole],
+    roles: &[ButtonRole],
 ) -> Result<Option<usize>, String> {
-    use aluminium_core::ButtonRole;
     let with_role = |role| roles.iter().position(|r| *r == role);
     match response {
         Some(AlertResponse::Button(index)) if index < roles.len() => Ok(Some(index)),
@@ -81,9 +81,10 @@ pub(crate) fn alert_button(
             roles.len()
         )),
         Some(AlertResponse::Key(Key::Enter)) => Ok(with_role(ButtonRole::Default)),
-        Some(AlertResponse::Key(Key::Escape)) => Ok(with_role(ButtonRole::Cancel)),
+        Some(AlertResponse::Key(Key::Escape) | AlertResponse::Dismiss) | None => {
+            Ok(with_role(ButtonRole::Cancel))
+        }
         Some(AlertResponse::Key(key)) => Err(format!("alert {id} does not answer {key:?}")),
-        Some(AlertResponse::Dismiss) | None => Ok(None),
     }
 }
 
@@ -137,7 +138,8 @@ impl HeadlessTarget {
                 }
             } else if let Some(id) = self.ui.alerts.keys().min().copied() {
                 // The lowest id is the front alert of its window.
-                let roles: Vec<_> = self.ui.alerts[&id].buttons.iter().map(|b| b.role).collect();
+                let roles: Vec<ButtonRole> =
+                    self.ui.alerts[&id].buttons.iter().map(|b| b.role).collect();
                 let button = alert_button(id, self.armed.alerts.pop_front(), &roles)?;
                 self.ui.complete_alert(id, button);
             } else {

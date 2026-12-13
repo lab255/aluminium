@@ -28,6 +28,7 @@ use crate::runtime::{PanicPolicy, UiCore};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
+use std::time::Duration;
 
 mod chrome;
 pub use chrome::{AppChrome, WidgetChrome, HEADLESS_TITLEBAR_INSETS};
@@ -446,6 +447,8 @@ pub fn headless_capabilities() -> Capabilities {
         open_url: true,
         quit_requests: true,
         surface_button_roles: true,
+        announcements: true,
+        modal_surfaces: true,
         ..Capabilities::default()
     }
 }
@@ -1385,13 +1388,92 @@ impl HeadlessUi {
             }
         }
     }
+    /// Whether work posted through a [`UiHandle`](crate::UiHandle) (from
+    /// another thread, or a local task's wake-up) is waiting to run.
+    /// [`HeadlessUi::flush`] runs it.
+    pub fn has_posted_work(&self) -> bool {
+        self.core.has_posted_work()
+    }
+
+    /// Whether any timer is running (started and not stopped): the app
+    /// still has work scheduled on the headless clock.
+    pub fn has_timers(&self) -> bool {
+        !self.timers.is_empty()
+    }
+
+    /// Milliseconds of the headless clock until the next timer fires, or
+    /// `None` with no timer running.
+    pub fn next_timer_due(&self) -> Option<u64> {
+        self.timers
+            .values()
+            .map(|(period, elapsed)| period.saturating_sub(*elapsed).max(1))
+            .min()
+    }
+
+    /// Run the app until it is idle: no posted work waiting and no timer
+    /// running. Posted work runs first; then the headless clock jumps to
+    /// the next timer, fires it, and so on. Returns the clock time that
+    /// passed, which is exact: the time the last scheduled work needed, not
+    /// a guess from the UI looking quiet. Stops early, `Ok`, when the app
+    /// quits.
+    ///
+    /// Work a thread has yet to post is not visible here: join (or
+    /// otherwise wait for) such a thread first. Errors when timers are
+    /// still running after `max` of clock time (an `interval` that never
+    /// stops, say), or when posted work keeps posting more without end.
+    pub fn run_until_idle(&mut self, max: Duration) -> Result<Duration, String> {
+        let max_ms = u64::try_from(max.as_millis()).unwrap_or(u64::MAX);
+        let mut elapsed = 0u64;
+        let mut drains = 0u32;
+        loop {
+            if self.quit {
+                return Ok(Duration::from_millis(elapsed));
+            }
+            // Signal writes made outside an event leave mutations pending
+            // with nothing posted, so flush before every idle check: the
+            // app is idle only once a flush has nothing left to send.
+            let batch = self.core.flush();
+            let changed = !batch.is_empty();
+            self.apply(batch);
+            if changed || self.has_posted_work() {
+                drains += 1;
+                if drains > IDLE_DRAIN_LIMIT {
+                    return Err(format!(
+                        "posted work kept posting more: not idle after {IDLE_DRAIN_LIMIT} drains \
+                         at {elapsed} ms"
+                    ));
+                }
+                continue;
+            }
+            drains = 0;
+            let Some(due) = self.next_timer_due() else {
+                return Ok(Duration::from_millis(elapsed));
+            };
+            let remaining = max_ms - elapsed;
+            if due > remaining {
+                // Spend what is left of the budget, so a later call with
+                // more budget carries on from here rather than restarting.
+                self.advance_timers(remaining);
+                return Err(format!(
+                    "{} timer(s) still running after {max_ms} ms of headless clock time; \
+                     on screen: {:?}",
+                    self.timers.len(),
+                    self.texts()
+                ));
+            }
+            elapsed += due;
+            self.advance_timers(due);
+        }
+    }
+
     /// Advance the deterministic clock; simultaneous timers fire by ascending id.
     pub fn advance_timers(&mut self, elapsed_ms: u64) {
         let mut due = Vec::new();
         for (&id, (period, elapsed)) in &mut self.timers {
-            *elapsed += elapsed_ms;
-            let count = *elapsed / *period;
-            *elapsed %= *period;
+            // In u128: a period near `u64::MAX` plus a jump must not overflow.
+            let total = u128::from(*elapsed) + u128::from(elapsed_ms);
+            let count = total / u128::from(*period);
+            *elapsed = (total % u128::from(*period)) as u64;
             due.extend(std::iter::repeat_n(id, count as usize));
         }
         due.sort_unstable();
@@ -1428,6 +1510,18 @@ impl HeadlessUi {
                 return true;
             }
             current = w.parent.container();
+        }
+        false
+    }
+
+    /// Whether `id` lies in `ancestor`'s content, at any depth.
+    fn is_inside(&self, id: WidgetId, ancestor: WidgetId) -> bool {
+        let mut current = self.widgets.get(&id).and_then(|w| w.parent.container());
+        while let Some(c) = current {
+            if c == ancestor {
+                return true;
+            }
+            current = self.widgets.get(&c).and_then(|w| w.parent.container());
         }
         false
     }
@@ -1539,6 +1633,15 @@ impl HeadlessUi {
         self.move_focus(Some(next));
     }
 
+    /// The topmost (last in document order) visible modal surface in
+    /// `window`, if one is shown.
+    fn topmost_modal(&self, window: WindowId) -> Option<WidgetId> {
+        self.widgets_in_order(window)
+            .into_iter()
+            .rev()
+            .find(|id| self.widgets[id].chrome.modal && !self.is_hidden(*id))
+    }
+
     /// Simulate a key press while `id` has focus: [`HeadlessUi::press_key`]
     /// in `id`'s window, asserting that `id` is the focused widget.
     pub fn key_down(&mut self, id: WidgetId, key: Key, modifiers: Modifiers) -> Option<WidgetId> {
@@ -1582,7 +1685,15 @@ impl HeadlessUi {
     /// 3. **Key equivalents.** A visible, enabled button whose
     ///    `KeyEquivalent` matches is clicked.
     /// 4. **Button roles.** Plain Return clicks the default button and
-    ///    plain Escape the cancel button, if visible and enabled.
+    ///    plain Escape the cancel button, if visible and enabled: first a
+    ///    clickable surface with that role (`surface_button_roles`), the
+    ///    topmost first, then a native button, in document order.
+    ///
+    /// While a modal surface (`Prop::Modal`) is shown in `window`, every
+    /// step considers only the widgets inside the topmost one: a focused
+    /// control behind it gets no key, which goes on to step 3. A handler
+    /// that shows or closes a modal while the key is dispatched ends the
+    /// dispatch: one key has one owner.
     pub fn press_key(
         &mut self,
         window: WindowId,
@@ -1590,9 +1701,15 @@ impl HeadlessUi {
         modifiers: Modifiers,
     ) -> Option<WidgetId> {
         let plain = modifiers.is_empty();
-        let focused = self
-            .focused
-            .filter(|id| self.widgets.contains_key(id) && self.window_of(*id) == window);
+        // While a modal surface is shown, the widgets behind it are inert:
+        // a focused control outside it gets no key (it falls through to
+        // the modal's roles), and equivalents and roles stay inside it.
+        let modal = self.topmost_modal(window);
+        let focused = self.focused.filter(|id| {
+            self.widgets.contains_key(id)
+                && self.window_of(*id) == window
+                && modal.is_none_or(|modal| self.is_inside(*id, modal))
+        });
         if let Some(id) = focused {
             let w = &self.widgets[&id];
             let (kind, clickable, focusable, composing, checked) =
@@ -1614,6 +1731,11 @@ impl HeadlessUi {
                 WidgetKind::TextArea if key == Key::Enter => return None,
                 WidgetKind::TextInput | WidgetKind::SecureInput if key == Key::Enter && plain => {
                     self.event(Event::Submitted { id });
+                    // One key, one owner: a submit handler that showed or
+                    // closed a modal took the key with it.
+                    if self.topmost_modal(window) != modal {
+                        return None;
+                    }
                 }
                 WidgetKind::Button
                     if plain
@@ -1635,7 +1757,10 @@ impl HeadlessUi {
                     self.event(Event::KeyDown { id, key, modifiers });
                     // The focused surface has the first claim: a key its
                     // handler consumed goes no further.
-                    if self.core.key_consumed() {
+                    if self.core.key_consumed() || self.topmost_modal(window) != modal {
+                        // Consumed, or the handler showed or closed a
+                        // modal: the key is spent (it must not then click
+                        // this surface behind a new dialog).
                         return None;
                     }
                     // The key handler runs app code: activate only if the
@@ -1679,9 +1804,13 @@ impl HeadlessUi {
         if !self.windows.get(&window).is_some_and(|w| w.open) {
             return None;
         }
-        let in_order = self.widgets_in_order(window);
-        // Role surfaces (a popover's scrim): the topmost, last in document
-        // order, comes first.
+        let mut in_order = self.widgets_in_order(window);
+        if let Some(modal) = modal {
+            in_order.retain(|id| self.is_inside(*id, modal));
+        }
+        // Role surfaces (a popover's scrim, a themed default or cancel
+        // button): visible, enabled and clickable ones only, the topmost
+        // (last in document order) first.
         let role_surfaces: Vec<WidgetId> = in_order
             .iter()
             .rev()
@@ -1690,6 +1819,7 @@ impl HeadlessUi {
                 let w = &self.widgets[id];
                 w.kind == WidgetKind::Surface
                     && w.clickable
+                    && w.enabled
                     && w.button_role != ButtonRole::Normal
                     && !self.is_hidden(*id)
             })
@@ -2197,6 +2327,48 @@ impl HeadlessUi {
             alert.buttons.len()
         );
         self.event(Event::AlertCompleted { id, button });
+    }
+
+    /// The button a plain key chooses on alert `id`, as every backend
+    /// answers it: Return its first `Default`-role button, Escape its
+    /// first `Cancel`-role button. `None` for any other key, or when the
+    /// alert has no button with that role.
+    pub fn alert_button_for_key(&self, id: u64, key: Key) -> Option<usize> {
+        let alert = self
+            .alerts
+            .get(&id)
+            .unwrap_or_else(|| panic!("no alert {id} on screen"));
+        let role = match key {
+            Key::Enter => ButtonRole::Default,
+            Key::Escape => ButtonRole::Cancel,
+            _ => return None,
+        };
+        alert.buttons.iter().position(|b| b.role == role)
+    }
+
+    /// Press a plain key in alert `id`, the front alert of its window.
+    /// Return chooses the `Default`-role button and Escape the
+    /// `Cancel`-role button ([`HeadlessUi::alert_button_for_key`]). Escape
+    /// on an alert with no Cancel-role button closes it without one
+    /// (`None`), as the platforms that let Escape close such an alert do.
+    /// Returns whether the key ended the alert; Return with no default
+    /// button, or another key, leaves it up.
+    pub fn press_alert_key(&mut self, id: u64, key: Key) -> bool {
+        match (key, self.alert_button_for_key(id, key)) {
+            (_, Some(button)) => self.complete_alert(id, Some(button)),
+            (Key::Escape, None) => self.complete_alert(id, None),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Dismiss alert `id` as a user does, with Escape: its `Cancel`-role
+    /// button if it has one, otherwise closed without a button. This is
+    /// the contract on every backend ("Alerts" in BACKEND_CONTRACT.md);
+    /// [`HeadlessUi::complete_alert`] with `None` models the other ways an
+    /// alert closes without a button.
+    pub fn dismiss_alert(&mut self, id: u64) {
+        self.press_alert_key(id, Key::Escape);
     }
 
     /// The alert on screen in `window`: the earliest still pending there.
@@ -2731,6 +2903,58 @@ fn unreferenced_variant(category: &str, value: &dyn std::fmt::Debug) -> ! {
         "headless backend has no reference behaviour for {category} {value:?}; \
          add it to headless.rs before emitting this variant"
     )
+}
+
+/// How many drains of posted work in a row (with no clock time passing)
+/// [`HeadlessUi::run_until_idle`] allows before it gives up.
+const IDLE_DRAIN_LIMIT: u32 = 10_000;
+
+/// Environment variable for the facade's until-idle headless mode: with
+/// `ALUMINIUM_HEADLESS_UNTIL_IDLE_MS=<n>` an app built with `aluminium`
+/// runs headless ([`HeadlessUntilIdle`]) until it is idle, for at most
+/// `n` ms of headless clock time.
+pub const UNTIL_IDLE_ENV: &str = "ALUMINIUM_HEADLESS_UNTIL_IDLE_MS";
+
+/// The line [`HeadlessUntilIdle`] writes to stderr when the app went
+/// idle: `ALUMINIUM_HEADLESS_IDLE_AFTER_MS=<n>`, the headless clock time
+/// its timers and posted work needed.
+pub const IDLE_AFTER: &str = "ALUMINIUM_HEADLESS_IDLE_AFTER_MS";
+
+/// Backend that builds the UI, runs it until it is idle
+/// ([`HeadlessUi::run_until_idle`]) and returns: for running an example's
+/// timers and posted work in CI, where [`HeadlessBackend`] stops right
+/// after startup. Still busy after `max` of clock time is an error.
+#[derive(Clone, Copy, Debug)]
+pub struct HeadlessUntilIdle {
+    pub max: Duration,
+}
+
+impl HeadlessUntilIdle {
+    /// From [`UNTIL_IDLE_ENV`], if it is set to a whole number of
+    /// milliseconds. `Some(Err)` explains a value that is not one.
+    pub fn from_env() -> Option<Result<Self, AluError>> {
+        let raw = std::env::var(UNTIL_IDLE_ENV).ok()?;
+        Some(match raw.trim().parse::<u64>() {
+            Ok(ms) => Ok(HeadlessUntilIdle {
+                max: Duration::from_millis(ms),
+            }),
+            Err(_) => Err(AluError::Backend(format!(
+                "{UNTIL_IDLE_ENV}={raw:?}: expected whole milliseconds"
+            ))),
+        })
+    }
+}
+
+impl Backend for HeadlessUntilIdle {
+    fn run(self, core: UiCore) -> Result<(), AluError> {
+        core.set_measurer(HeuristicMeasurer);
+        let mut ui = HeadlessUi::from_core(core, headless_capabilities());
+        let batch = ui.core.init();
+        ui.apply(batch);
+        let elapsed = ui.run_until_idle(self.max).map_err(AluError::Backend)?;
+        eprintln!("{IDLE_AFTER}={}", elapsed.as_millis());
+        Ok(())
+    }
 }
 
 /// Backend that builds the UI and immediately quits. For smoke-testing app

@@ -130,8 +130,8 @@ pub struct Mirror {
     /// Context menus that closed after the last batch (their widget was
     /// hidden), to report with `ContextMenuClosed`.
     closed_menus: Vec<(WidgetId, u64)>,
-    /// Alerts on screen or queued: id → (window, number of buttons).
-    pub alerts: BTreeMap<u64, (WindowId, Vec<aluminium_core::ButtonRole>)>,
+    /// Alerts on screen or queued: id → (window, each button's role).
+    pub alerts: BTreeMap<u64, (WindowId, Vec<ButtonRole>)>,
     /// The widget holding the pointer capture.
     pub capture: Option<PointerCapture>,
     /// The widget a primary press started on, for a clickable surface's
