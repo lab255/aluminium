@@ -323,6 +323,52 @@ Text::dynamic(move || {
 })
 ```
 
+## 9. showcase-settings — a preferences app with every field type (Rust only)
+
+`examples/showcase-settings` (spec: `docs/design/WAVE4B.md` §3.4) is the
+direct comparison against System Settings, Windows Settings and GNOME
+Settings: five panes (General, Appearance, Accounts, Notifications,
+Advanced) in a sidebar, a search field that filters the pane list, and the
+window titled with the current pane. Default 820 × 600, minimum 420 × 480,
+where the sidebar collapses behind a button.
+
+* **Every field type**: toggle, select, segmented, radio group, slider,
+  text, secure text, number, a button row, read-only values
+  (`LabeledContent`), a destructive command behind an `Alert`, a keyed
+  list of accounts, two validation errors (`Field::error_with`, required
+  marks), a `Banner` and inline `ProgressView`. Changes apply at once.
+* **Live appearance**: Theme sets the window's appearance; Accent and
+  Text size restyle the preview group through a `ThemeScope`, whose
+  controls are the themed tier so they draw with the chosen accent.
+* **Disabled propagation**: with "Allow notifications" off, every
+  dependent row is disabled and Tab skips it.
+* **Commands, declared once**: Add and Remove Account, Check Now, Clear
+  Cache, Export and Cancel Export, Reset All Settings (with its `confirm`
+  alert) and View ▸ General…Advanced (⌘1–⌘5). The buttons in the panes
+  are `Button::command`, and the menus derive from the same declarations.
+* **Nothing differs in code by platform**: the presets give grouped boxes
+  joined by separators on macOS (36pt rows), separate 68pt cards 4pt apart
+  on Windows, and 50pt boxed-list rows on GNOME; the idioms order and
+  present the alerts.
+
+Until WS-10B2's `Section::rows_keyed`, `Section::enabled` and the sidebar
+form of `App::settings_scene` land, the window composes the same
+`Settings` panes in a `NavigationSplit`, the accounts are a `List` in a
+`Group`, and each dependent control is disabled on its own (each marked
+`TODO(WS-10B2)` in the source).
+
+Headless tests in `examples/showcase-settings/tests/`: `behaviour.rs`
+(reset and remove alerts by role, disabled propagation and Tab, accessible
+names and descriptions, validation, search, the window title, every
+interactive widget labelled) and `polish.rs` (every pane under the three
+presets through `polish::check_scene`, and the row metrics above). Capture
+scenes are in `tests/visual/scenes/settings.scenes`; macOS captures are in
+`docs/design/screens/wave4/settings/`.
+
+`DESIGN_SYSTEM.md` §5.2 rows it covers: App and Window, NavigationSplit and
+Sidebar, Toolbar (search), Form, Section and Field (every field type), List
+(keyed rows), Settings, Alert, Banner, Progress.
+
 ## Running everything in CI
 
 All nine Rust examples and the seven TypeScript ones smoke-test without a
@@ -332,6 +378,7 @@ display; the whole set is a few lines of shell:
 for ex in counter todo calc temperature colors tictactoe crud gallery theme; do
   ALUMINIUM_HEADLESS=1 cargo run -p "$ex-rs"
 done
+ALUMINIUM_HEADLESS=1 cargo run -p showcase-settings
 for ex in counter todo calc temperature colors tictactoe crud; do
   cargo run -p alu -- run "examples/$ex.ts" --headless
 done
