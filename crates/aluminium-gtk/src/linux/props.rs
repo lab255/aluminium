@@ -558,6 +558,11 @@ fn apply_enabled(entry: &WidgetEntry, enabled: bool) {
         | Native::Switch { .. }
         | Native::Radio { .. }
         | Native::Spin(_) => entry.native.root().set_sensitive(enabled),
+        // A themed composite (a segmented control drawn as surfaces) is
+        // disabled on its surfaces: insensitive, so it takes no input and
+        // assistive technology reports it disabled. Its look is the
+        // core's (the themed tier draws the disabled colours).
+        Native::Surface { canvas, .. } => canvas.set_sensitive(enabled),
         Native::TextArea { view, .. } => {
             // Not `set_sensitive` on the scrolled window: that would
             // freeze scrolling too. A disabled area is read-only and

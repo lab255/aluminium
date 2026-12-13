@@ -556,6 +556,133 @@ impl GtkTestDriver {
         Some(self.shared.state.borrow().windows.get(&id)?.window.clone())
     }
 
+    /// [`BackendTestDriver::perform`], refusing an action the widget
+    /// does not take (a click on a static label) or a widget the backend
+    /// does not have with an error rather than a panic, for a driver
+    /// that reports the refusal (the test kit's scenarios).
+    pub fn try_perform(&mut self, id: WidgetId, action: NativeAction) -> Result<(), String> {
+        // A user cannot operate a disabled control, so neither can the
+        // driver: every action on one is a no-op. `enabled` is what
+        // `snapshot` reports (insensitive, or a read-only text area), and
+        // a control inside an insensitive ancestor (a disabled themed
+        // surface, a window under a sheet) is out of reach too.
+        let enabled = self.snapshot(id).map(|snapshot| snapshot.enabled);
+        let reachable = self
+            .native_widget(id)
+            .is_none_or(|widget| widget.is_sensitive());
+        if enabled == Some(false) || !reachable {
+            return Ok(());
+        }
+        // Clone the handles out first: the action dispatches synchronously
+        // and the resulting batch needs the state.
+        let Some((native, root)) = self
+            .shared
+            .state
+            .borrow()
+            .widgets
+            .get(&id)
+            .map(|entry| (NativeHandles::of(&entry.native), entry.native.root()))
+        else {
+            return Err(format!("perform {action:?} on unknown widget {id}"));
+        };
+        match (action, native) {
+            (NativeAction::Click, NativeHandles::Button(button)) => button.emit_clicked(),
+            (
+                NativeAction::Click,
+                NativeHandles::Surface {
+                    click: Some(click), ..
+                },
+            ) => {
+                // A real primary-button click at the centre, delivered by
+                // GTK; emulated only where the display takes no injected
+                // input. The pointer goes back where it was, unless a
+                // driver hover put it on this surface: then it stays, and
+                // the surface stays hovered.
+                let hovered = self.hover_return.is_some_and(|(on, _)| on == id);
+                if !click_with_real_input(&root, !hovered) {
+                    click_by_signals(&click, &root);
+                }
+            }
+            // A clickable surface whose clicks the pointer controller
+            // reports (pointer events on, as themed controls have) has no
+            // click gesture: a real click at the centre, as a user gives;
+            // where the display takes no injected input, its accessible
+            // press action, which reports the click.
+            (NativeAction::Click, NativeHandles::Surface { click: None, .. })
+                if surface_press_handler(&root).is_some() =>
+            {
+                let hovered = self.hover_return.is_some_and(|(on, _)| on == id);
+                if !click_with_real_input(&root, !hovered) {
+                    if let Some(press) = surface_press_handler(&root) {
+                        press();
+                    }
+                }
+            }
+            (NativeAction::SetText(text), NativeHandles::Entry(input)) => input.set_text(&text),
+            (NativeAction::SetText(text), NativeHandles::Password(input)) => input.set_text(&text),
+            (NativeAction::SetText(text), NativeHandles::TextView(view)) => {
+                view.buffer().set_text(&text)
+            }
+            (NativeAction::Submit, NativeHandles::Entry(input)) => input.emit_activate(),
+            (NativeAction::Submit, NativeHandles::Password(input)) => input.emit_activate(),
+            (NativeAction::Toggle, NativeHandles::Check(check)) => {
+                check.set_active(!check.is_active())
+            }
+            (NativeAction::Toggle, NativeHandles::Switch(switch)) => {
+                switch.set_active(!switch.is_active())
+            }
+            (NativeAction::SetValue(value), NativeHandles::Scale(scale)) => scale.set_value(value),
+            (NativeAction::SetValue(value), NativeHandles::Spin(spin)) => {
+                // Typed and committed, as Enter would.
+                spin.set_text(&props::format_number(value));
+                spin.update();
+            }
+            (NativeAction::Step(up), NativeHandles::Spin(spin)) => spin.spin(
+                if up {
+                    gtk4::SpinType::StepForward
+                } else {
+                    gtk4::SpinType::StepBackward
+                },
+                0.0,
+            ),
+            (NativeAction::Select(index), NativeHandles::Select(drop_down)) => {
+                drop_down.set_selected(index as u32)
+            }
+            (NativeAction::Select(index), NativeHandles::Radio(rows)) => {
+                if let Some(row) = rows.get(index) {
+                    row.set_active(true);
+                }
+            }
+            (
+                NativeAction::Hover(hovered),
+                NativeHandles::Surface {
+                    motion: Some(motion),
+                    ..
+                },
+            ) => {
+                // The real pointer moves onto the surface and back, so GTK
+                // delivers the crossings; emulated only where the display
+                // takes no injected input.
+                if !self.hover_with_real_input(id, &root, hovered) {
+                    if hovered {
+                        motion.emit_by_name::<()>("enter", &[&1.0f64, &1.0f64]);
+                    } else {
+                        motion.emit_by_name::<()>("leave", &[]);
+                    }
+                }
+            }
+            (NativeAction::Focus, _) => {
+                // The control inside the wrapper takes focus, as a click
+                // or Tab would give it.
+                focus::request(&self.shared, id);
+                focus::sync(&self.shared);
+                let _ = root;
+            }
+            (action, _) => return Err(format!("{action:?} is not supported on widget {id}")),
+        }
+        Ok(())
+    }
+
     /// Whether a `Quit` has been applied.
     pub fn is_quit(&self) -> bool {
         self.shared.quit.get()
@@ -652,7 +779,10 @@ impl BackendTestDriver for GtkTestDriver {
             (None, _) => entry.container.frame_of(&root).unwrap_or_default(),
         };
         let mut snapshot = WidgetSnapshot::new(entry.kind, frame);
-        snapshot.enabled = root.is_sensitive();
+        // The widget's own state, as the app set it (the reference's):
+        // a control inside a disabled themed surface is not itself
+        // disabled, though it takes no input (see `try_perform`).
+        snapshot.enabled = root.get_sensitive();
         snapshot.hidden = hidden_in_window(&root);
         snapshot.focused = focus::current(&self.shared) == Some(id);
         snapshot.a11y_role = Some(format!("{:?}", a11y::node(&entry.native).accessible_role()));
@@ -721,119 +851,8 @@ impl BackendTestDriver for GtkTestDriver {
     }
 
     fn perform(&mut self, id: WidgetId, action: NativeAction) {
-        // A user cannot operate a disabled control, so neither can the
-        // driver: every action on one is a no-op. `enabled` is what
-        // `snapshot` reports (insensitive, or a read-only text area).
-        let enabled = self.snapshot(id).map(|snapshot| snapshot.enabled);
-        if enabled == Some(false) {
-            return;
-        }
-        // Clone the handles out first: the action dispatches synchronously
-        // and the resulting batch needs the state.
-        let Some((native, root)) = self
-            .shared
-            .state
-            .borrow()
-            .widgets
-            .get(&id)
-            .map(|entry| (NativeHandles::of(&entry.native), entry.native.root()))
-        else {
-            panic!("perform {action:?} on unknown widget {id}");
-        };
-        match (action, native) {
-            (NativeAction::Click, NativeHandles::Button(button)) => button.emit_clicked(),
-            (
-                NativeAction::Click,
-                NativeHandles::Surface {
-                    click: Some(click), ..
-                },
-            ) => {
-                // A real primary-button click at the centre, delivered by
-                // GTK; emulated only where the display takes no injected
-                // input. The pointer goes back where it was, unless a
-                // driver hover put it on this surface: then it stays, and
-                // the surface stays hovered.
-                let hovered = self.hover_return.is_some_and(|(on, _)| on == id);
-                if !click_with_real_input(&root, !hovered) {
-                    click_by_signals(&click, &root);
-                }
-            }
-            // A clickable surface whose clicks the pointer controller
-            // reports (pointer events on, as themed controls have) has no
-            // click gesture: a real click at the centre, as a user gives;
-            // where the display takes no injected input, its accessible
-            // press action, which reports the click.
-            (NativeAction::Click, NativeHandles::Surface { click: None, .. })
-                if surface_press_handler(&root).is_some() =>
-            {
-                let hovered = self.hover_return.is_some_and(|(on, _)| on == id);
-                if !click_with_real_input(&root, !hovered) {
-                    if let Some(press) = surface_press_handler(&root) {
-                        press();
-                    }
-                }
-            }
-            (NativeAction::SetText(text), NativeHandles::Entry(input)) => input.set_text(&text),
-            (NativeAction::SetText(text), NativeHandles::Password(input)) => input.set_text(&text),
-            (NativeAction::SetText(text), NativeHandles::TextView(view)) => {
-                view.buffer().set_text(&text)
-            }
-            (NativeAction::Submit, NativeHandles::Entry(input)) => input.emit_activate(),
-            (NativeAction::Submit, NativeHandles::Password(input)) => input.emit_activate(),
-            (NativeAction::Toggle, NativeHandles::Check(check)) => {
-                check.set_active(!check.is_active())
-            }
-            (NativeAction::Toggle, NativeHandles::Switch(switch)) => {
-                switch.set_active(!switch.is_active())
-            }
-            (NativeAction::SetValue(value), NativeHandles::Scale(scale)) => scale.set_value(value),
-            (NativeAction::SetValue(value), NativeHandles::Spin(spin)) => {
-                // Typed and committed, as Enter would.
-                spin.set_text(&props::format_number(value));
-                spin.update();
-            }
-            (NativeAction::Step(up), NativeHandles::Spin(spin)) => spin.spin(
-                if up {
-                    gtk4::SpinType::StepForward
-                } else {
-                    gtk4::SpinType::StepBackward
-                },
-                0.0,
-            ),
-            (NativeAction::Select(index), NativeHandles::Select(drop_down)) => {
-                drop_down.set_selected(index as u32)
-            }
-            (NativeAction::Select(index), NativeHandles::Radio(rows)) => {
-                if let Some(row) = rows.get(index) {
-                    row.set_active(true);
-                }
-            }
-            (
-                NativeAction::Hover(hovered),
-                NativeHandles::Surface {
-                    motion: Some(motion),
-                    ..
-                },
-            ) => {
-                // The real pointer moves onto the surface and back, so GTK
-                // delivers the crossings; emulated only where the display
-                // takes no injected input.
-                if !self.hover_with_real_input(id, &root, hovered) {
-                    if hovered {
-                        motion.emit_by_name::<()>("enter", &[&1.0f64, &1.0f64]);
-                    } else {
-                        motion.emit_by_name::<()>("leave", &[]);
-                    }
-                }
-            }
-            (NativeAction::Focus, _) => {
-                // The control inside the wrapper takes focus, as a click
-                // or Tab would give it.
-                focus::request(&self.shared, id);
-                focus::sync(&self.shared);
-                let _ = root;
-            }
-            (action, _) => panic!("{action:?} is not supported on widget {id}"),
+        if let Err(refused) = self.try_perform(id, action) {
+            panic!("{refused}");
         }
     }
 
