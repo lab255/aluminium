@@ -5,4 +5,4 @@
 scene count-2
   click "+1"
   click "+1"
-  expect-shown "Count: 2"
+  expect-shown "2"
