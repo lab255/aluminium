@@ -52,8 +52,8 @@
 //! that later calls [`alu_app_run`] (on macOS, the main thread). Every
 //! `alu_app_*` call, [`alu_handle_apply`] and [`alu_handle_capabilities`]
 //! from another thread fail with [`AluStatus::WrongThread`].
-//! [`alu_handle_post`], [`alu_handle_is_open`] and [`alu_handle_free`] work
-//! from any thread.
+//! [`alu_handle_post`], [`alu_handle_quit`], [`alu_handle_is_open`] and
+//! [`alu_handle_free`] work from any thread.
 //!
 //! # Callbacks
 //!
@@ -65,6 +65,16 @@
 //! scoped to the app delivering the callback: a call for another app made
 //! from the callback behaves as it would outside it.
 //! [`alu_handle_capabilities`] reads the backend's capabilities live.
+//!
+//! # Headless driving
+//!
+//! A host's own tests run the app on the headless reference backend with
+//! [`alu_app_drive_headless`] instead of [`alu_app_run`]: it consumes the
+//! app the same way but returns at once with an [`AluDriver`], whose
+//! [`alu_driver_command`] takes JSON commands (click, type, resize, `dump`
+//! the widgets, `flush` posted work; see [`driver`]) and returns JSON. The
+//! handle and the callback behave as during a run. [`alu_driver_free`]
+//! ends the app. A driver belongs to the app's thread.
 //!
 //! # Errors and panics
 //!
@@ -80,6 +90,7 @@
 
 #![allow(clippy::missing_safety_doc)] // each function documents its contract
 
+pub mod driver;
 pub mod platform;
 pub mod schema;
 
@@ -682,6 +693,25 @@ pub unsafe extern "C" fn alu_handle_is_open(handle: *const AluHandle) -> bool {
     .unwrap_or(false)
 }
 
+/// End the app from any thread: when the core next drains, its batch ends
+/// with `Quit`, and the backend's run returns. The windows are not asked
+/// (no `on_close_requested` veto): this is for a host whose app side can no
+/// longer answer, such as a worker that died. [`AluStatus::Closed`] once
+/// the app is over.
+///
+/// # Safety
+/// `handle` is a live handle pointer.
+#[no_mangle]
+pub unsafe extern "C" fn alu_handle_quit(handle: *const AluHandle) -> AluStatus {
+    guard(|| {
+        // SAFETY: the caller's contract.
+        let h = unsafe { handle.as_ref() }.ok_or_else(|| null("handle"))?;
+        h.handle
+            .run_on_ui(aluminium_core::runtime::quit)
+            .map_err(|_| Failure(AluStatus::Closed, "the app is over".into()))
+    })
+}
+
 /// Free a handle. Null does nothing. Any thread.
 ///
 /// # Safety
@@ -742,6 +772,141 @@ pub unsafe extern "C" fn alu_app_run(app: *mut AluApp, backend: u32) -> AluStatu
             platform::run_headless(core)
         };
         result.map_err(|e| Failure(AluStatus::Backend, e.to_string()))
+    })
+}
+
+/// An app running on the headless backend under a host's test
+/// ([`alu_app_drive_headless`]), driven by JSON commands
+/// ([`alu_driver_command`]; the commands are listed in [`driver`]).
+pub struct AluDriver {
+    id: u64,
+    thread: ThreadId,
+    driver: driver::Driver,
+    /// The last command's result, valid until the next command.
+    result: Vec<u8>,
+}
+
+impl Drop for AluDriver {
+    fn drop(&mut self) {
+        // The app is over: its handles fail with `Closed` from now on.
+        LIVE.with(|live| live.borrow_mut().remove(&self.id));
+    }
+}
+
+/// Run the app on the headless backend for a host's own tests: its first
+/// batch is built, validated and applied, and `*out` is set to a driver
+/// that performs user actions and reads the widgets back
+/// ([`alu_driver_command`]). Unlike [`alu_app_run`] this returns at once;
+/// the app runs until [`alu_driver_free`]. The handle and the event
+/// callback behave as during a run: [`alu_handle_apply`] defers, events
+/// arrive during driver commands.
+///
+/// Consumes the app as [`alu_app_run`] does (including when the call
+/// fails), except from another thread ([`AluStatus::WrongThread`]).
+///
+/// # Safety
+/// `app` is a live app pointer, not used again unless the call returned
+/// [`AluStatus::WrongThread`]; `out` is valid for writes.
+#[no_mangle]
+pub unsafe extern "C" fn alu_app_drive_headless(
+    app: *mut AluApp,
+    out: *mut *mut AluDriver,
+) -> AluStatus {
+    guard(|| {
+        // SAFETY: the caller's contract; the thread is checked first.
+        unsafe { app_ref(app)? };
+        let app = unsafe { Box::from_raw(app) };
+        let AluApp {
+            id, core, thread, ..
+        } = *app;
+        if out.is_null() {
+            LIVE.with(|live| live.borrow_mut().remove(&id));
+            return Err(null("out"));
+        }
+        LIVE.with(|live| {
+            if let Some(l) = live.borrow_mut().get_mut(&id) {
+                l.running = true;
+            }
+        });
+        let driver = Box::new(AluDriver {
+            id,
+            thread,
+            driver: driver::Driver::new(core),
+            result: Vec::new(),
+        });
+        // SAFETY: checked non-null.
+        unsafe { *out = Box::into_raw(driver) };
+        Ok(())
+    })
+}
+
+/// Run one driver command (UTF-8 JSON, see [`driver`]) and set `*out` to
+/// its result, `*out_len` bytes of UTF-8 JSON owned by the driver and
+/// valid until its next command or [`alu_driver_free`]. A command the
+/// headless backend refuses fails with [`AluStatus::InvalidArgument`] and
+/// a message for [`alu_last_error`]. On the app's thread only.
+///
+/// # Safety
+/// `driver` is a live driver pointer; `bytes` is valid for `len` bytes;
+/// `out` and `out_len` are valid for writes.
+#[no_mangle]
+pub unsafe extern "C" fn alu_driver_command(
+    driver: *mut AluDriver,
+    bytes: *const u8,
+    len: usize,
+    out: *mut *const u8,
+    out_len: *mut usize,
+) -> AluStatus {
+    guard(|| {
+        // SAFETY: the caller's contract.
+        let driver = unsafe { driver.as_mut() }.ok_or_else(|| null("driver"))?;
+        if std::thread::current().id() != driver.thread {
+            return Err(Failure(
+                AluStatus::WrongThread,
+                "a driver is used only on its app's thread".into(),
+            ));
+        }
+        if out.is_null() || out_len.is_null() {
+            return Err(null("out"));
+        }
+        let bytes = unsafe { slice(bytes, len)? };
+        let command = std::str::from_utf8(bytes)
+            .map_err(|e| Failure(AluStatus::Decode, format!("the command is not UTF-8: {e}")))?;
+        let result = driver
+            .driver
+            .command(command)
+            .map_err(|e| Failure(AluStatus::InvalidArgument, e))?;
+        driver.result = result.into_bytes();
+        // SAFETY: checked non-null.
+        unsafe {
+            *out = driver.result.as_ptr();
+            *out_len = driver.result.len();
+        }
+        Ok(())
+    })
+}
+
+/// End a headless run and free its driver. Null does nothing. On the
+/// app's thread only.
+///
+/// # Safety
+/// `driver` is null or a live driver pointer, not used again.
+#[no_mangle]
+pub unsafe extern "C" fn alu_driver_free(driver: *mut AluDriver) -> AluStatus {
+    guard(|| {
+        // SAFETY: the caller's contract.
+        let Some(d) = (unsafe { driver.as_ref() }) else {
+            return Ok(());
+        };
+        if std::thread::current().id() != d.thread {
+            return Err(Failure(
+                AluStatus::WrongThread,
+                "a driver is freed on its app's thread".into(),
+            ));
+        }
+        // SAFETY: the caller's contract.
+        drop(unsafe { Box::from_raw(driver) });
+        Ok(())
     })
 }
 

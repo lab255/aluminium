@@ -1,0 +1,29 @@
+[package]
+name = "aluminium-node"
+description = "Node.js adapter for Aluminium (napi-rs): runs the UI on the main thread while the app's JavaScript runs in a worker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+# A Node addon is a dynamic library loaded with `process.dlopen`; `rlib`
+# lets the crate's own tests link it.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+aluminium-core = { workspace = true, features = ["wire"] }
+aluminium-capi = { path = "../aluminium-capi", version = "0.1" }
+napi = { version = "3", features = ["napi6"] }
+napi-derive = "3"
+serde_json = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true }
+objc2-app-kit = { workspace = true }
+
+[build-dependencies]
+napi-build = "2"
