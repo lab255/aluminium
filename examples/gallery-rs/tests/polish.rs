@@ -135,19 +135,6 @@ const KNOWN: &[Known] = &[
         assertion: "contrast",
         contains: &["Label", "\"8\""],
     },
-    // WS-2C / WS-7: the design kits' disabled buttons in dark: their
-    // label colour is below 4.5:1 on the kit's control fill, and the
-    // contrast check does not exempt disabled controls (WCAG 1.4.3 does).
-    Known {
-        pages: &[D::Kit],
-        assertion: "contrast",
-        contains: &["\"Button\"", "(Dark)"],
-    },
-    Known {
-        pages: &[D::Kit],
-        assertion: "contrast",
-        contains: &["\"Delete\"", "(Dark)"],
-    },
     // WS-7 / WS-10: `Page` clamps a readable page to the GNOME preset's
     // 600pt and centres it, which `window_margin` does not allow for
     // (the leading inset at the default width is 180, not 12; at the
