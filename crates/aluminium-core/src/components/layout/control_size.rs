@@ -149,6 +149,8 @@ pub(crate) fn inherit(view: View, size: ControlSize) -> View {
             sv.build = Box::new(move || inherit(build(), size));
             ViewNode::Scoped(sv)
         }
+        // A client node a composite adopts keeps the props its client set.
+        node @ ViewNode::Adopt(_) => node,
         ViewNode::Keyed(kv) => ViewNode::Keyed(KeyedView {
             driver: Rc::new(RefCell::new(Inheriting {
                 inner: kv.driver,

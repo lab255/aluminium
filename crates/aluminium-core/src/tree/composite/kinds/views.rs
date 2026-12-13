@@ -1,0 +1,204 @@
+//! Kinds for the content views (split view, web view, log view), icons and
+//! role surfaces.
+
+use super::{children, pick};
+use crate::protocol::{Icon, SurfaceRole};
+use crate::reactive::effect;
+use crate::tree::composite::{Composite, CompositeSpec, PropSpec, SlotSpec};
+use crate::tree::NodeEventKind;
+use crate::view::web::{LogHandle, WebViewHandle};
+use crate::view::{icon, Column, LogView, Pane, SplitView, Surface, View, WebView};
+
+// --- Split view -----------------------------------------------------------------
+
+pub(crate) static SPLIT_VIEW: CompositeSpec =
+    CompositeSpec::new("SplitView", "view::SplitView", |c| {
+        let mut split = SplitView::new().on_change(c.emitter_with(NodeEventKind::SplitChanged));
+        if c.number("collapseBelow") > 0.0 {
+            split = split.collapse_below(c.number("collapseBelow") as f32);
+        }
+        if let Some(name) = c.opt_text("autosave") {
+            split = split.autosave(name);
+        }
+        for child in c.slot("panes") {
+            let pane = match child.as_kind(&PANE) {
+                Some(pane) => self::pane(&pane),
+                None => Pane::new(child.view()),
+            };
+            split = split.pane(pane);
+        }
+        split.into()
+    })
+    .doc(
+        "Side-by-side panes with draggable dividers. Its `panes` slot takes `Pane`s \
+         (any other node is a pane with the default size). Reports `SplitChanged` \
+         when the user drags a divider or collapses a pane.",
+    )
+    .props(&[
+        PropSpec::number(
+            "collapseBelow",
+            0.0,
+            "Collapse the first collapsible pane when narrower than this (0 for never).",
+        ),
+        PropSpec::opt_text("autosave", "A name to save the pane sizes under."),
+    ])
+    .slots(&[SlotSpec::new("panes", "The panes, leading to trailing.")])
+    .events(&["SplitChanged"]);
+
+pub(crate) static PANE: CompositeSpec = CompositeSpec::new("Pane", "view::Pane", |c| {
+    SplitView::new().pane(pane(c)).into()
+})
+.doc("One pane of a `SplitView`, read as data by its split view.")
+.props(&[
+    PropSpec::number("size", 240.0, "The initial width (ignored for the last pane)."),
+    PropSpec::number("min", 0.0, "The narrowest the user may drag it."),
+    PropSpec::number("max", 0.0, "The widest the user may drag it (0 for no limit)."),
+    PropSpec::flag("collapsible", false, "Let the user collapse it."),
+    PropSpec::flag("collapsed", false, "Start collapsed (implies collapsible)."),
+])
+.slots(&[SlotSpec::new("content", "The pane's content.")]);
+
+fn pane(c: &Composite) -> Pane {
+    let content = match c.first("content") {
+        Some(child) => child.view(),
+        None => Column::new().into(),
+    };
+    let mut pane = Pane::new(content).size(c.number("size") as f32);
+    if c.number("max") > 0.0 {
+        pane = pane.limits(c.number("min") as f32, c.number("max") as f32);
+    } else if c.number("min") > 0.0 {
+        pane = pane.limits(c.number("min") as f32, f32::INFINITY);
+    }
+    if c.flag("collapsed") {
+        pane = pane.collapsed();
+    } else if c.flag("collapsible") {
+        pane = pane.collapsible();
+    }
+    pane
+}
+
+// --- Web view and log view --------------------------------------------------------
+
+pub(crate) static WEB_VIEW: CompositeSpec = CompositeSpec::new("WebView", "view::WebView", |c| {
+    let handle = WebViewHandle::new();
+    let outgoing = c.bound::<String>("postMessage");
+    {
+        let handle = handle.clone();
+        effect(move || {
+            let message = outgoing.get();
+            if !message.is_empty() {
+                handle.post_message(message);
+                outgoing.set(String::new());
+            }
+        });
+    }
+    WebView::new(c.text("url"))
+        .handle(&handle)
+        .on_navigated(c.emitter_with(NodeEventKind::Navigated))
+        .on_title_changed(c.emitter_with(NodeEventKind::TitleChanged))
+        .on_message(c.emitter_with(NodeEventKind::Message))
+        .into()
+})
+.doc(
+    "A web page. Reports `Navigated`, `TitleChanged` and `Message` (from the \
+     page's script). Setting `postMessage` sends the text to the page.",
+)
+.props(&[
+    PropSpec::text("url", "The page's address."),
+    PropSpec::text(
+        "postMessage",
+        "Set to send a message to the page; it reads back as empty once sent.",
+    )
+    .bound(),
+])
+.events(&["Navigated", "TitleChanged", "Message"]);
+
+pub(crate) static LOG_VIEW: CompositeSpec = CompositeSpec::new("LogView", "view::LogView", |c| {
+    let handle = LogHandle::new();
+    let append = c.bound::<String>("append");
+    {
+        let handle = handle.clone();
+        effect(move || {
+            let text = append.get();
+            if !text.is_empty() {
+                handle.append(text);
+                append.set(String::new());
+            }
+        });
+    }
+    let mut log = LogView::new(&handle).follow_tail(c.flag("followTail"));
+    if c.number("maxLines") > 0.0 {
+        log = log.max_lines(c.number("maxLines") as u32);
+    }
+    log.into()
+})
+.doc(
+    "A scrolling, append-only log. Setting `append` adds the text at the end. A \
+     change to `maxLines` or `followTail` starts a new, empty log.",
+)
+.props(&[
+    PropSpec::text(
+        "append",
+        "Set to append text (lines end with a newline); it reads back as empty once appended.",
+    )
+    .bound(),
+    PropSpec::number("maxLines", 0.0, "Drop the oldest lines past this many (0 for no limit)."),
+    PropSpec::flag("followTail", true, "Keep the newest line in view."),
+]);
+
+// --- Icons and surfaces -----------------------------------------------------------
+
+pub(crate) static ICON: CompositeSpec = CompositeSpec::new("Icon", "view::IconView", |c| {
+    let name = c.text("icon");
+    let Some(&which) = Icon::ALL.iter().find(|i| i.name() == name) else {
+        return Column::new().into();
+    };
+    let mut view = icon(which);
+    if c.number("size") > 0.0 {
+        view = view.size(c.number("size") as f32);
+    }
+    if let Some(color) = c.color("color") {
+        view = view.color(color);
+    }
+    if let Some(label) = c.opt_text("a11yLabel") {
+        view = view.a11y_label(label);
+    }
+    view.into()
+})
+.doc(
+    "A standard icon: the platform's symbol where it has one, else the drawn \
+     fallback. Unknown names render nothing.",
+)
+.props(&[
+    PropSpec::text("icon", "The icon's kebab-case name (`chevron-left`)."),
+    PropSpec::number("size", 0.0, "The size in points (the body text size when 0)."),
+    PropSpec::color("color", "The tint (the label colour when unset)."),
+    PropSpec::opt_text("a11yLabel", "The accessible name (decorative when unset)."),
+]);
+
+pub(crate) static SURFACE: CompositeSpec = CompositeSpec::new("Surface", "view::Surface", |c| {
+    let role = pick(
+        c,
+        "role",
+        &[
+            ("Group", SurfaceRole::Group),
+            ("Sidebar", SurfaceRole::Sidebar),
+            ("Toolbar", SurfaceRole::Toolbar),
+            ("Card", SurfaceRole::Card),
+            ("Banner", SurfaceRole::Banner),
+            ("Popover", SurfaceRole::Popover),
+        ],
+    );
+    View::from(Surface::new().role(role).children(children(c, "children")))
+})
+.doc(
+    "A surface in a role: the platform's own background, border and radius for \
+     it, or the theme's.",
+)
+.props(&[PropSpec::choice(
+    "role",
+    &["Group", "Sidebar", "Toolbar", "Card", "Banner", "Popover"],
+    "Group",
+    "What the surface is.",
+)])
+.slots(&[SlotSpec::new("children", "The surface's content.")]);

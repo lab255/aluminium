@@ -19,3 +19,54 @@ pub use layout::{
     ColumnWidth, ControlSizeScope, Grid, GridColumn, GridItem, GridProps, HStack, Inset,
     InsetProps, Page, PageProps, PageScroll, StackProps, VStack,
 };
+
+use crate::tree::composite::kinds as k;
+use crate::tree::composite::CompositeSpec;
+
+/// Every composite kind the tree-ops seam serves (`tree::composite`): the
+/// themed controls, layout primitives and semantic components, by name.
+///
+/// To expose a new component to ops clients, declare its
+/// [`CompositeSpec`] as a `static` beside the component and add one line
+/// here (keep each workstream's lines together). The parity test fails for
+/// a public component builder with no entry.
+pub const COMPOSITES: &[&CompositeSpec] = &[
+    // Themed controls.
+    &k::controls::BUTTON,
+    &k::controls::TEXT_INPUT,
+    &k::controls::SECURE_INPUT,
+    &k::controls::SEARCH_FIELD,
+    &k::controls::CHECKBOX,
+    &k::controls::SWITCH,
+    &k::controls::SELECT,
+    &k::controls::RADIO_GROUP,
+    &k::controls::SEGMENTED,
+    &k::controls::SLIDER,
+    &k::controls::NUMBER_INPUT,
+    &k::controls::PROGRESS_BAR,
+    &k::controls::DIVIDER,
+    // Layout primitives.
+    &k::layout::VSTACK,
+    &k::layout::HSTACK,
+    &k::layout::GRID,
+    &k::layout::INSET,
+    &k::layout::PAGE,
+    &k::layout::CONTROL_SIZE_SCOPE,
+    // Semantic components.
+    &k::content::FORM,
+    &k::content::SECTION,
+    &k::content::FIELD,
+    &k::content::LABELED_CONTENT,
+    &k::content::GROUP,
+    &k::content::LIST,
+    &k::content::EMPTY_STATE,
+    &k::content::BANNER,
+    &k::content::PROGRESS_VIEW,
+    // Content views, icons and surfaces.
+    &k::views::SPLIT_VIEW,
+    &k::views::PANE,
+    &k::views::WEB_VIEW,
+    &k::views::LOG_VIEW,
+    &k::views::ICON,
+    &k::views::SURFACE,
+];

@@ -54,6 +54,7 @@ pub(super) fn mount_view_at(
         ViewNode::Scoped(sv) => {
             in_view_scope(sv, |child| mount_view_at(rc, child, parent, at));
         }
+        ViewNode::Adopt(id) => super::tree::composite::host::adopt(rc, id, parent, at),
     }
 }
 
@@ -124,7 +125,7 @@ pub(super) fn spawn_keyed_effect(
 /// cleanups run, exactly as a full unmount — while the native widgets stay
 /// alive for the reconciler, which then patches them against the freshly
 /// built views instead of tearing the subtree down.
-fn spawn_rebuild_effect(
+pub(super) fn spawn_rebuild_effect(
     rc: &Rc<RefCell<CoreInner>>,
     host: NodeId,
     body: impl Fn(&Rc<RefCell<CoreInner>>, NodeId) + 'static,
@@ -156,9 +157,12 @@ fn spawn_rebuild_effect(
             let inner = rc.borrow();
             inner.tree.window_of(host).map(|win| {
                 let state = inner.windows.iter().find(|w| w.id == win);
+                // An ops client's window keeps its signals in the
+                // composite host.
+                let client = inner.composite.client_windows.get(&win);
                 (
-                    state.map(|w| w.size_signal),
-                    state.map(|w| w.appearance_signal),
+                    state.map(|w| w.size_signal).or(client.map(|c| c.0)),
+                    state.map(|w| w.appearance_signal).or(client.map(|c| c.1)),
                     win,
                 )
             })

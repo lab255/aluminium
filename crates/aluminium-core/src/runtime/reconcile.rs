@@ -109,6 +109,8 @@ fn try_patch(rc: &Rc<RefCell<CoreInner>>, key: NodeId, view: View) -> Result<(),
             spawn_keyed_effect(rc, key, kv.driver);
             Ok(())
         }
+        // A client node a composite adopted, still in its place.
+        ViewNode::Adopt(id) if id == key => Ok(()),
         node => Err(Box::new(View { node })),
     }
 }

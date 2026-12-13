@@ -23,6 +23,11 @@ pub(crate) enum ViewNode {
     Dyn(DynView),
     Keyed(KeyedView),
     Scoped(ScopedView),
+    /// An existing node of the ops client, placed here by a composite that
+    /// renders it in one of its slots (`tree::composite`, WS-3 Phase B).
+    /// The node keeps its widgets while it stays in place; transforms that
+    /// restyle a view's root pass it through unchanged.
+    Adopt(crate::runtime::tree::NodeId),
 }
 
 /// Implements [`ElementBuilder`] for a builder struct with an `el: Element`

@@ -49,6 +49,9 @@ enum HostRole {
     Dyn,
     /// Virtual container owned by a keyed-list effect.
     Keyed,
+    /// A composite node (an ops client's), whose expansion belongs to its
+    /// rebuild effect (`tree::composite`).
+    Composite,
 }
 
 /// Builder-layer state of a `Dyn` or keyed host node. The tree knows
@@ -74,7 +77,7 @@ struct WindowState {
     close_handler: Option<(u64, Rc<dyn Fn() -> CloseDecision>)>,
 }
 
-struct CoreInner {
+pub(crate) struct CoreInner {
     /// The node tree, layout and native emission. The builder layer below
     /// is its client.
     tree: Tree,
@@ -138,6 +141,8 @@ struct CoreInner {
     /// Whether the last `KeyDown` the core handled was consumed by its
     /// handler ([`UiCore::key_consumed`]).
     key_consumed: bool,
+    /// Composites, op themes and adopted nodes (WS-3 Phase B).
+    composite: tree::composite::host::HostState,
 }
 
 impl CoreInner {
@@ -148,8 +153,37 @@ impl CoreInner {
         id
     }
 
-    /// Forget builder-layer state for nodes and widgets the tree removed.
+    /// Forget builder-layer state for nodes and widgets the tree removed
+    /// or detached. Slotted nodes whose composite is gone are removed for
+    /// good, and so are the slots of removed composites.
     fn forget(&mut self, removed: tree::store::Removed) {
+        let mut queue = vec![removed];
+        while let Some(removed) = queue.pop() {
+            let lost = tree::composite::host::orphans_without_owner(self, &removed);
+            let mut doomed = Vec::new();
+            for node in &removed.nodes {
+                doomed.extend(self.composite.forget_node(*node));
+            }
+            doomed.extend(lost);
+            for (node, widget) in &removed.detached {
+                let handlers = self.handlers.remove(widget);
+                let focus = self.focus_handles.remove(widget);
+                if let Some(handle) = &focus {
+                    focus::unbind(handle, *widget);
+                }
+                self.composite.park(*node, handlers, focus);
+            }
+            self.forget_widgets(removed);
+            for node in doomed {
+                if let Ok(key) = self.tree.key(node) {
+                    self.tree.nodes[key].slot_owner = None;
+                    queue.push(self.tree.remove(key));
+                }
+            }
+        }
+    }
+
+    fn forget_widgets(&mut self, removed: tree::store::Removed) {
         for node in removed.nodes {
             self.hosts.remove(&node);
         }
@@ -332,6 +366,7 @@ impl UiCore {
             app_event_sink: None,
             presentation: Default::default(),
             key_consumed: false,
+            composite: Default::default(),
         }));
         UiCore {
             _queue: Rc::new(client::QueueOwner {
@@ -629,6 +664,14 @@ fn teardown(inner: &Rc<RefCell<CoreInner>>) -> Option<Box<dyn Any + Send>> {
         guarded(&mut || dispose_scope(scope));
     }
     guarded(&mut || shutdown_app_state(inner));
+    // The composite host's scopes: composites, op themes, token styles.
+    let host_scopes = inner
+        .try_borrow_mut()
+        .map(|mut core| core.composite.take_scopes())
+        .unwrap_or_default();
+    for scope in host_scopes {
+        guarded(&mut || dispose_scope(scope));
+    }
     let tasks = inner
         .try_borrow_mut()
         .map(|mut core| std::mem::take(&mut core.tasks))

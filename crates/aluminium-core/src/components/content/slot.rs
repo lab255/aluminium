@@ -275,7 +275,8 @@ fn walk(
             });
             false
         }
-        ViewNode::Keyed(_) => false,
+        // A client node a composite adopts is labelled by its client.
+        ViewNode::Keyed(_) | ViewNode::Adopt(_) => false,
     }
 }
 
