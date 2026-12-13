@@ -68,13 +68,19 @@ pub enum Outcome {
     /// The scene was requested but produced no capture (the child failed,
     /// crashed or hung). Always a failure.
     NotCaptured(String),
+    /// No capture, failing exactly as the platform's list says
+    /// ([`expected_failures`]): `failure` is `step <n> <kind>`.
+    ExpectedFailure { failure: String, reason: String },
 }
 
 impl Outcome {
     /// Whether this outcome would fail a gating run.
     pub fn failed(&self) -> bool {
         match self {
-            Outcome::Pass | Outcome::New | Outcome::NoPixels(_) => false,
+            Outcome::Pass
+            | Outcome::New
+            | Outcome::NoPixels(_)
+            | Outcome::ExpectedFailure { .. } => false,
             Outcome::LayoutChanged(_) | Outcome::Blank(_) | Outcome::NotCaptured(_) => true,
             Outcome::Pixels(d) => d.failed,
         }
@@ -104,6 +110,7 @@ impl Outcome {
             Outcome::NoPixels(_) => "layout only",
             Outcome::Blank(_) => "BLANK CAPTURE",
             Outcome::NotCaptured(_) => "NOT CAPTURED",
+            Outcome::ExpectedFailure { .. } => "expected failure",
         }
     }
 
@@ -113,6 +120,7 @@ impl Outcome {
             Outcome::LayoutChanged(lines) => lines.clone(),
             Outcome::Pixels(d) => d.summary(),
             Outcome::NoPixels(why) | Outcome::Blank(why) | Outcome::NotCaptured(why) => why.clone(),
+            Outcome::ExpectedFailure { failure, reason } => format!("{failure} — {reason}"),
         }
     }
 }
@@ -139,6 +147,93 @@ impl SceneResult {
             baseline: None,
             outcome: Outcome::NotCaptured(why),
         }
+    }
+}
+
+/// The checked-in list of native scenes each platform cannot capture yet,
+/// by platform (as [`crate::conformance::PLATFORMS`] names them).
+pub const EXPECTED_FAILURES: [(&str, &str); 3] = [
+    (
+        "macos",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/visual/expected-fail/macos.txt"
+        )),
+    ),
+    (
+        "windows",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/visual/expected-fail/windows.txt"
+        )),
+    ),
+    (
+        "linux",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/visual/expected-fail/linux.txt"
+        )),
+    ),
+];
+
+/// The parsed list of native scenes `platform` cannot capture yet. The
+/// format is the conformance list's
+/// ([`ExpectedFailures`](crate::conformance::ExpectedFailures)), keyed by
+/// scene: a name without its appearance (`.light`, `.dark`) covers both.
+pub fn expected_failures(platform: &str) -> Result<crate::conformance::ExpectedFailures, String> {
+    let (_, text) = EXPECTED_FAILURES
+        .iter()
+        .find(|(name, _)| *name == platform)
+        .ok_or_else(|| format!("no visual expected-failure list for {platform:?}"))?;
+    crate::conformance::ExpectedFailures::parse(text)
+        .map_err(|e| format!("tests/visual/expected-fail/{platform}.txt: {e}"))
+}
+
+/// The entry of `list` for the scene `name` (`<example>.<scene>.<appearance>`):
+/// listed under its full name, or under its name without the appearance.
+pub fn listed<'a>(
+    list: &'a crate::conformance::ExpectedFailures,
+    name: &str,
+) -> Option<&'a crate::conformance::ExpectedFailure> {
+    list.entries.get(name).or_else(|| {
+        let (base, appearance) = name.rsplit_once('.')?;
+        matches!(appearance, "light" | "dark")
+            .then(|| list.entries.get(base))
+            .flatten()
+    })
+}
+
+/// How a scene's failure is recorded for the parent: `step <n> <kind>`, as
+/// an expected-failure entry names it.
+pub fn failure_record(error: &crate::ScenarioError) -> String {
+    format!("step {} {}", error.step, error.kind)
+}
+
+/// The outcome of a scene that produced no capture: an expected failure
+/// when `entry` lists exactly the recorded failure (`record`, from
+/// [`failure_record`]), else not captured, saying how it differs.
+pub fn uncaptured(
+    entry: Option<&crate::conformance::ExpectedFailure>,
+    record: Option<&str>,
+    why: String,
+) -> Outcome {
+    let Some(entry) = entry else {
+        return Outcome::NotCaptured(why);
+    };
+    match record {
+        Some(record) if record.trim() == entry.failure() => Outcome::ExpectedFailure {
+            failure: entry.failure(),
+            reason: entry.reason.clone(),
+        },
+        Some(record) => Outcome::NotCaptured(format!(
+            "{why} (listed as {}, but it failed at {})",
+            entry.failure(),
+            record.trim()
+        )),
+        None => Outcome::NotCaptured(format!(
+            "{why} (listed as {}, but the scene failed before any step)",
+            entry.failure()
+        )),
     }
 }
 
@@ -473,6 +568,68 @@ mod tests {
         );
         assert!(matches!(result.outcome, Outcome::NoPixels(_)) && !result.outcome.failed());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A listed scene's missing capture is expected only with the listed
+    /// failure; the appearance-free name covers both appearances.
+    #[test]
+    fn a_listed_scene_fails_only_as_listed() {
+        let list = crate::conformance::ExpectedFailures::parse(
+            "notes.alert: step 2 missing-hook hold_next_alert — no alert hold (owner WS-7)\n\
+             notes.search.dark: step 1 missing-hook type_in_toolbar_search — no hook (owner WS-6)\n",
+        )
+        .unwrap();
+        let alert = listed(&list, "notes.alert.light").expect("covers light");
+        assert_eq!(listed(&list, "notes.alert.dark"), Some(alert));
+        assert!(listed(&list, "notes.search.light").is_none());
+        assert!(listed(&list, "notes.search.dark").is_some());
+        assert!(listed(&list, "notes.other.light").is_none());
+
+        let expected = uncaptured(
+            Some(alert),
+            Some("step 2 missing-hook hold_next_alert\n"),
+            "exited 1".into(),
+        );
+        assert_eq!(
+            expected,
+            Outcome::ExpectedFailure {
+                failure: "step 2 missing-hook hold_next_alert".into(),
+                reason: "no alert hold (owner WS-7)".into(),
+            }
+        );
+        assert!(!expected.broken() && !expected.failed());
+        assert!(!run_fails(
+            &[SceneResult {
+                outcome: expected,
+                ..SceneResult::not_captured("notes.alert.light", String::new())
+            }],
+            0,
+            false,
+            false
+        ));
+        // Another step, another kind, or no step at all: not captured.
+        for record in [
+            Some("step 3 missing-hook hold_next_alert"),
+            Some("step 2 expectation"),
+            None,
+        ] {
+            let outcome = uncaptured(Some(alert), record, "exited 1".into());
+            assert!(outcome.broken(), "{outcome:?}");
+            assert!(outcome.detail().contains("listed as step 2"), "{outcome:?}");
+        }
+        // Unlisted: not captured, whatever failed.
+        assert_eq!(
+            uncaptured(None, Some("step 2 expectation"), "exited 1".into()),
+            Outcome::NotCaptured("exited 1".into())
+        );
+    }
+
+    /// Every platform's checked-in list parses.
+    #[test]
+    fn every_platforms_visual_list_parses() {
+        for platform in crate::conformance::PLATFORMS {
+            expected_failures(platform).unwrap();
+        }
     }
 
     /// A 10×10 white image with a black bar: not blank.

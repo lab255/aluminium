@@ -122,13 +122,31 @@ pub struct NativeDriver {
     emulating: bool,
     /// Armed context menu answers (`Some(path)` chooses, `None`
     /// dismisses), used in order as menus open.
-    context_answers: VecDeque<Option<Vec<String>>>,
-    /// Armed alert answers (`Some(index)` clicks that button, `None`
-    /// dismisses), used in order as alerts open.
-    alert_answers: VecDeque<Option<usize>>,
+    context_answers: VecDeque<ContextAnswer>,
+    /// Armed alert answers, used in order as alerts open.
+    alert_answers: VecDeque<AlertAnswer>,
     /// The context menus (by opening) and alerts (by id) answered.
     answered_menus: HashSet<u64>,
     answered_alerts: HashSet<u64>,
+}
+
+/// An armed context menu answer.
+#[derive(Clone, PartialEq, Debug)]
+enum ContextAnswer {
+    /// `Some(path)` chooses that item; `None` dismisses (Escape).
+    Respond(Option<Vec<String>>),
+    /// Leave the menu up, unanswered, for `context_menu_items` and
+    /// captures.
+    Hold,
+}
+
+/// An armed alert answer.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum AlertAnswer {
+    /// `Some(index)` clicks that button; `None` dismisses (Escape).
+    Respond(Option<usize>),
+    /// Leave the alert up, unanswered, for `expect-alert` and captures.
+    Hold,
 }
 
 /// Start `app` on GTK with the headless text measurer. Needs a display.
@@ -225,29 +243,29 @@ impl NativeDriver {
     fn adapt_input(&mut self, input: &Input) -> Option<Result<(), String>> {
         Some(match input {
             Input::RespondToNextContextMenu(response) => {
-                self.context_answers.push_back(response.clone());
+                self.context_answers
+                    .push_back(ContextAnswer::Respond(response.clone()));
+                Ok(())
+            }
+            Input::HoldNextContextMenu => {
+                self.context_answers.push_back(ContextAnswer::Hold);
                 Ok(())
             }
             Input::RespondToNextAlert(response) => {
                 self.alert_answers.push_back(match response {
-                    AlertResponse::Button(index) => Some(*index),
+                    AlertResponse::Button(index) => AlertAnswer::Respond(Some(*index)),
                     // The driver answers `None` by pressing Escape, with
                     // real input; it cannot press Return in an alert yet
                     // (owner WS-6).
                     AlertResponse::Key(aluminium_core::Key::Escape) | AlertResponse::Dismiss => {
-                        None
+                        AlertAnswer::Respond(None)
                     }
                     AlertResponse::Key(_) => {
                         return Some(Err(aluminium_core::inspect::missing_hook(
                             "respond_to_next_alert_with_key",
                         )))
                     }
-                    // The driver answers every alert; it cannot leave one up.
-                    AlertResponse::Hold => {
-                        return Some(Err(aluminium_core::inspect::missing_hook(
-                            "hold_next_alert",
-                        )))
-                    }
+                    AlertResponse::Hold => AlertAnswer::Hold,
                 });
                 Ok(())
             }
@@ -334,13 +352,19 @@ impl NativeDriver {
     fn answer_menus_and_alerts(&mut self) {
         if let Some((_, opening)) = self.driver.context_menu() {
             if !self.answered_menus.contains(&opening) {
-                let answer = self.context_answers.front().cloned().flatten();
+                let answer = self
+                    .context_answers
+                    .front()
+                    .cloned()
+                    .unwrap_or(ContextAnswer::Respond(None));
                 let done = match &answer {
-                    Some(path) => {
+                    // Held: counted as answered, and left up.
+                    ContextAnswer::Hold => Ok(()),
+                    ContextAnswer::Respond(Some(path)) => {
                         let path: Vec<&str> = path.iter().map(String::as_str).collect();
                         self.driver.choose_context_menu_item(&path)
                     }
-                    None => self.driver.dismiss_context_menu(),
+                    ContextAnswer::Respond(None) => self.driver.dismiss_context_menu(),
                 };
                 if done.is_ok() {
                     self.context_answers.pop_front();
@@ -353,8 +377,17 @@ impl NativeDriver {
             if self.answered_alerts.contains(&id) {
                 continue;
             }
-            let answer = self.alert_answers.front().copied().flatten();
-            if self.driver.respond_to_alert(id, answer).is_ok() {
+            let answer = self
+                .alert_answers
+                .front()
+                .copied()
+                .unwrap_or(AlertAnswer::Respond(None));
+            let answered = match answer {
+                // Held: counted as answered, and left up.
+                AlertAnswer::Hold => true,
+                AlertAnswer::Respond(button) => self.driver.respond_to_alert(id, button).is_ok(),
+            };
+            if answered {
                 self.alert_answers.pop_front();
                 self.answered_alerts.insert(id);
                 self.driver.pump(Duration::from_millis(50));
@@ -427,6 +460,41 @@ impl TestDriverExt for NativeDriver {
         let metrics = self.driver.core().metrics();
         (metrics.platform() == aluminium_core::Platform::Linux)
             .then(|| (metrics.platform(), metrics.layout_metrics()))
+    }
+
+    /// The context menu on screen in `window`: its top-level items, a
+    /// submenu's title followed by ` ▸` (`GtkTestDriver::context_menu_lines`,
+    /// without shortcuts).
+    fn context_menu_items(&self, window: WindowId) -> Option<Option<Vec<String>>> {
+        use gtk4::prelude::{Cast as _, WidgetExt as _};
+        let in_window = self.driver.context_menu_popover().is_some_and(|popover| {
+            let root = popover.parent().and_then(|p| p.root());
+            let native = self.driver.window(window);
+            match (root, native) {
+                (Some(root), Some(native)) => {
+                    root.upcast::<gtk4::Widget>() == native.upcast::<gtk4::Widget>()
+                }
+                _ => false,
+            }
+        });
+        if !in_window {
+            return Some(None);
+        }
+        Some(Some(menu_items(&self.driver.context_menu_lines())))
+    }
+
+    /// The alerts on screen for `window`, oldest first
+    /// (`GtkTestDriver::alerts` and `alert_title`).
+    fn alert_titles(&self, window: WindowId) -> Option<Vec<String>> {
+        let mut shown: Vec<(u64, String)> = self
+            .driver
+            .alerts()
+            .into_iter()
+            .filter(|(_, w, _)| *w == window)
+            .filter_map(|(id, _, _)| Some((id, self.driver.alert_title(id)?)))
+            .collect();
+        shown.sort();
+        Some(shown.into_iter().map(|(_, title)| title).collect())
     }
 
     /// The table the backend's core lays out with (`UiCore::metrics`).
@@ -513,6 +581,18 @@ impl TestDriverExt for NativeDriver {
     /// What the backend declared to its core, for the shadow.
     fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
         Some(self.driver.core().capabilities())
+    }
+
+    /// Every widget the driver's core holds, in its own numbering.
+    fn core_widgets(&self) -> Option<std::collections::BTreeSet<aluminium_core::WidgetId>> {
+        Some(
+            self.driver
+                .core()
+                .document_order()
+                .into_iter()
+                .flat_map(|(_, ids)| ids)
+                .collect(),
+        )
     }
 
     /// Every widget whose GTK widget is in one of `windows`, parented to
@@ -644,7 +724,40 @@ impl TestDriverExt for NativeDriver {
             || render(&native),
         );
         gtk4::style_context_remove_provider_for_display(&display, &caret);
-        image
+        let mut image = image?;
+        // A held alert is a window of its own: draw it centred over this
+        // one, where a compositing window manager attaches a modal dialog
+        // (under Xvfb with none, GTK leaves it at the screen's origin).
+        let held: Vec<gtk4::Window> = self
+            .driver
+            .alerts()
+            .into_iter()
+            .filter(|(_, w, _)| *w == window)
+            .filter_map(|(id, _, _)| self.driver.alert_window(id))
+            .collect();
+        // A held context menu is a popover with its own surface: draw it
+        // at the point it opens from, below and after it.
+        if let (Some(Some(_)), Some(popover), Some((x, y))) = (
+            self.context_menu_items(window),
+            self.driver.context_menu_popover(),
+            self.driver.context_menu_point(),
+        ) {
+            use gtk4::prelude::Cast as _;
+            let top = render_widget(popover.upcast_ref())?;
+            let scale = f64::from(image.scale);
+            image.draw_over(
+                &top,
+                (f64::from(x) * scale).round() as i64,
+                (f64::from(y) * scale).round() as i64,
+            );
+        }
+        for dialog in held {
+            let top = render_window(&dialog)?;
+            let x = (i64::from(image.width) - i64::from(top.width)) / 2;
+            let y = (i64::from(image.height) - i64::from(top.height)) / 2;
+            image.draw_over(&top, x, y);
+        }
+        Ok(image)
     }
 
     hooked_methods!(driver, before_input = adapt_input);
@@ -674,10 +787,68 @@ fn render(native: &gtk4::ApplicationWindow) -> Result<crate::visual::Image, Stri
         bounds.height() * scale,
     );
     let texture: gdk::Texture = renderer.render_texture(&node, Some(&viewport));
+    image_of_texture(&texture, scale)
+}
+
+/// The top-level items of a context menu from its lines
+/// (`GtkTestDriver::context_menu_lines`): the unindented lines without
+/// separators and shortcuts (` [<Primary>c]`), a submenu's title (one
+/// followed by indented lines) with ` ▸`, as the reference lists them.
+fn menu_items(lines: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        if line.starts_with(' ') || line == "---" {
+            continue;
+        }
+        let title = match line.rfind(" [") {
+            Some(at) if line.ends_with(']') => &line[..at],
+            _ => line.as_str(),
+        };
+        let submenu = lines.get(i + 1).is_some_and(|next| next.starts_with("  "));
+        out.push(if submenu {
+            format!("{title} ▸")
+        } else {
+            title.to_string()
+        });
+    }
+    out
+}
+
+/// A whole toplevel `window` (an alert's dialog) rendered in process.
+fn render_window(window: &gtk4::Window) -> Result<crate::visual::Image, String> {
+    use gtk4::prelude::Cast as _;
+    render_widget(window.upcast_ref())
+}
+
+/// A widget with its own surface (a dialog, a popover) rendered in process,
+/// at its own size.
+fn render_widget(widget: &gtk4::Widget) -> Result<crate::visual::Image, String> {
+    use gtk4::{gdk, graphene};
+    let scale = widget.scale_factor().max(1) as f32;
+    let (w, h) = (widget.width() as f32, widget.height() as f32);
+    let paintable = gtk4::WidgetPaintable::new(Some(widget));
+    let snapshot = gtk4::Snapshot::new();
+    snapshot.scale(scale, scale);
+    paintable.snapshot(&snapshot, w as f64, h as f64);
+    let node = snapshot.to_node().ok_or("the surface painted nothing")?;
+    let renderer = widget
+        .native()
+        .and_then(|n| n.renderer())
+        .ok_or("the surface has no renderer")?;
+    let viewport = graphene::Rect::new(0.0, 0.0, w * scale, h * scale);
+    let texture: gdk::Texture = renderer.render_texture(&node, Some(&viewport));
+    image_of_texture(&texture, scale)
+}
+
+/// A texture's pixels, un-premultiplied (GDK_MEMORY_DEFAULT: B, G, R, A).
+fn image_of_texture(
+    texture: &gtk4::gdk::Texture,
+    scale: f32,
+) -> Result<crate::visual::Image, String> {
+    use gtk4::prelude::TextureExt as _;
     let (w, h) = (texture.width() as usize, texture.height() as usize);
     let stride = w * 4;
     let mut data = vec![0u8; stride * h];
-    // GDK_MEMORY_DEFAULT: B, G, R, A in memory, premultiplied.
     texture.download(&mut data, stride);
     let mut pixels = Vec::with_capacity(w * h * 4);
     for px in data.as_chunks::<4>().0 {
@@ -722,6 +893,23 @@ fn find_by_type(widget: &gtk4::Widget, type_name: &str) -> Option<gtk4::Widget> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Shortcuts and separators dropped, submenus marked, nested items
+    /// left out: the reference's list.
+    #[test]
+    fn a_menus_lines_give_its_top_level_items() {
+        let lines: Vec<String> = [
+            "Copy [<Primary>c]",
+            "---",
+            "Share",
+            "  Mail",
+            "  Messages",
+            "Rename",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(menu_items(&lines), ["Copy", "Share ▸", "Rename"]);
+    }
 
     /// With a menu bar (WS-6C), the window's child is a vertical box: the
     /// menu bar, then the canvas. The search must find the widget of the

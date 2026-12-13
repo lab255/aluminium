@@ -393,3 +393,53 @@ fn expect_shown_ignores_hidden_widgets() {
     let error = run(&missing, &mut HeadlessTarget::new(app(true)())).unwrap_err();
     assert!(error.message.starts_with("no widget matches"), "{error}");
 }
+
+/// A window whose "gone" label the app destroys on Remove's key equivalent;
+/// `extra` widgets first shift every id after them (a native core that
+/// numbers its widgets higher than the reference, as Win32's does).
+fn removable(extra: usize) -> App {
+    App::new().window(
+        Window::new("w", move || {
+            let shown = signal(true);
+            let mut column = Column::new();
+            for i in 0..extra {
+                column = column.child(Text::new(format!("extra {i}")));
+            }
+            column
+                .child(show(move || shown.get(), || Text::new("gone").into()))
+                .child(
+                    Button::new("Remove")
+                        .shortcut(Shortcut::primary('r'))
+                        .on_click(move || shown.set(false)),
+                )
+                .child(Text::new("kept"))
+                .into()
+        })
+        .size(480.0, 360.0),
+    )
+}
+
+/// WS-5D (#51, #53 on Win32): a production driver is not compared with
+/// the reference, and its core numbers widgets differently, so the ids the
+/// reference retires can be live widgets natively. Retirement then comes
+/// from the driver's own core: the label it destroyed is gone, and the
+/// widgets that share the reference's retired id are not reported.
+#[test]
+fn an_uncompared_driver_retires_by_its_own_cores_ids() {
+    let scenario = Scenario::new("remove", || removable(0))
+        .key_with(Key::Character('r'), Modifiers::PRIMARY)
+        .snapshot("removed");
+    let mut target = DriverTarget::new(HeadlessDriver::new(removable(2)), scenario.app());
+    target.compare = false;
+    run(&scenario, &mut target).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        target.driver.snapshot(WidgetId(1)).is_some(),
+        "the driver's #1 is one of its extra labels, still live"
+    );
+    assert_eq!(target.retired().len(), 1, "{:?}", target.retired());
+    assert!(
+        !target.retired().contains(&WidgetId(1)),
+        "retired by the driver's ids, not the reference's: {:?}",
+        target.retired()
+    );
+}
