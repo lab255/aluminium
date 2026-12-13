@@ -736,6 +736,21 @@ impl BackendTestDriver for GtkTestDriver {
                     click_by_signals(&click, &root);
                 }
             }
+            // A clickable surface whose clicks the pointer controller
+            // reports (pointer events on, as themed controls have) has no
+            // click gesture: a real click at the centre, as a user gives;
+            // where the display takes no injected input, its accessible
+            // press action, which reports the click.
+            (NativeAction::Click, NativeHandles::Surface { click: None, .. })
+                if surface_press_handler(&root).is_some() =>
+            {
+                let hovered = self.hover_return.is_some_and(|(on, _)| on == id);
+                if !click_with_real_input(&root, !hovered) {
+                    if let Some(press) = surface_press_handler(&root) {
+                        press();
+                    }
+                }
+            }
             (NativeAction::SetText(text), NativeHandles::Entry(input)) => input.set_text(&text),
             (NativeAction::SetText(text), NativeHandles::Password(input)) => input.set_text(&text),
             (NativeAction::SetText(text), NativeHandles::TextView(view)) => {
@@ -1103,6 +1118,13 @@ mod keysym {
             other => panic!("no X keysym for {other:?}"),
         }
     }
+}
+
+/// The accessible press handler of a surface's canvas, set while the
+/// surface is clickable.
+fn surface_press_handler(root: &gtk4::Widget) -> Option<Rc<dyn Fn()>> {
+    root.downcast_ref::<super::canvas::Canvas>()?
+        .press_handler()
 }
 
 /// Where input cannot be injected (Wayland), emulate GTK's delivery of a

@@ -2,8 +2,9 @@
 
 # X takes the top row: the result shows.
 scene x-wins
-  click Button#0
-  click Button#3
-  click Button#1
-  click Button#4
-  click Button#2
+  click id cell-0
+  click id cell-3
+  click id cell-1
+  click id cell-4
+  click id cell-2
+  expect-shown "X wins"
