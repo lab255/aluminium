@@ -676,6 +676,28 @@ pub(super) fn apply_opacity(hwnd: HWND, opacity: f32) {
     }
 }
 
+/// The opacity `hwnd` is presented at: its layered alpha when it is a
+/// layered window, else 1 (for the test driver's readback).
+pub(super) fn presented_opacity(hwnd: HWND) -> f32 {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetLayeredWindowAttributes, LAYERED_WINDOW_ATTRIBUTES_FLAGS,
+    };
+    // SAFETY: plain queries on a live window; the out pointers are valid.
+    unsafe {
+        if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED.0 as isize == 0 {
+            return 1.0;
+        }
+        let mut alpha = 255u8;
+        let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+        if GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags)).is_err()
+            || flags.0 & LWA_ALPHA.0 == 0
+        {
+            return 1.0;
+        }
+        f32::from(alpha) / 255.0
+    }
+}
+
 /// The resolved stroke of a shape, in pixels.
 pub(super) fn stroke_px(
     stroke: Option<Stroke>,

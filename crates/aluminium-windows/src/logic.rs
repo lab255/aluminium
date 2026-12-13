@@ -17,6 +17,19 @@ pub(crate) fn to_px(v: f32, dpi: u32) -> i32 {
     (v * dpi as f32 / 96.0).round() as i32
 }
 
+/// Fluent's body size for a system message font whose em is `em` points.
+///
+/// Fluent's body text is 14px (WinUI's `BodyTextBlockStyle`, 14/20), the
+/// size Windows 11's own apps use in place of the 9pt (12px) message font.
+/// It is scaled by how far the message font is from that stock 12px, so a
+/// larger system text size still enlarges it, and rounded to whole points.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn fluent_body(em: f32) -> f32 {
+    const STOCK_MESSAGE_EM: f32 = 12.0;
+    const FLUENT_BODY: f32 = 14.0;
+    (FLUENT_BODY * em / STOCK_MESSAGE_EM).round()
+}
+
 /// Device pixels at `dpi` -> logical points.
 pub(crate) fn to_pt(px: i32, dpi: u32) -> f32 {
     px as f32 * 96.0 / dpi.max(1) as f32
@@ -336,6 +349,53 @@ pub(crate) struct KeyButton {
     pub(crate) role: ButtonRole,
 }
 
+/// WCAG relative luminance of an opaque colour.
+fn luminance(c: aluminium_core::protocol::Rgba) -> f64 {
+    let ch = |v: u8| {
+        let v = f64::from(v) / 255.0;
+        if v <= 0.039_28 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
+}
+
+/// The WCAG contrast ratio of two opaque colours.
+pub(crate) fn contrast_ratio(
+    a: aluminium_core::protocol::Rgba,
+    b: aluminium_core::protocol::Rgba,
+) -> f64 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// Text on an accent fill (Fluent's `TextOnAccentFillColorPrimary`):
+/// white, or black where the fill is too light for white to reach 4.5:1
+/// and black contrasts more.
+pub(crate) fn text_on(fill: aluminium_core::protocol::Rgba) -> aluminium_core::protocol::Rgba {
+    use aluminium_core::protocol::Rgba;
+    let (white, black) = (Rgba::rgb(255, 255, 255), Rgba::rgb(0, 0, 0));
+    if contrast_ratio(white, fill) >= 4.5
+        || contrast_ratio(white, fill) >= contrast_ratio(black, fill)
+    {
+        white
+    } else {
+        black
+    }
+}
+
+/// An alert's default button (Return), as an index into `roles` (the
+/// buttons as sent): the `Default` button; without one, the `Cancel`
+/// button; without either, none (Return then presses nothing, as in the
+/// headless reference). A `Destructive` button is never the default.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn alert_default(roles: &[ButtonRole]) -> Option<usize> {
+    let find = |role| roles.iter().position(|r| *r == role);
+    find(ButtonRole::Default).or_else(|| find(ButtonRole::Cancel))
+}
+
 /// The button a key activates after the focused widget passed on it
 /// (steps 3 and 4): the first button whose key equivalent matches exactly,
 /// else, for plain Return or Escape, the first `Default` or `Cancel`
@@ -515,6 +575,31 @@ pub(crate) const NUMBER_CASES: [(f64, f64, f64, f64); 10] = [
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_destructive_alert_button_is_never_the_default() {
+        use aluminium_core::protocol::ButtonRole::{Cancel, Default, Destructive, Normal};
+        // [Delete, Cancel]: Cancel, not Delete.
+        assert_eq!(super::alert_default(&[Destructive, Cancel]), Some(1));
+        // An explicit Default wins.
+        assert_eq!(
+            super::alert_default(&[Destructive, Default, Cancel]),
+            Some(1)
+        );
+        // No Default or Cancel: none, even with a Normal button after a
+        // Destructive one (the task dialog would default to the first).
+        assert_eq!(super::alert_default(&[Destructive, Normal]), None);
+        assert_eq!(super::alert_default(&[Destructive]), None);
+    }
+
+    #[test]
+    fn the_body_font_is_fluents_14_scaled_by_the_message_font() {
+        assert_eq!(super::fluent_body(12.0), 14.0);
+        // 150% text size: an 18px message font.
+        assert_eq!(super::fluent_body(18.0), 21.0);
+        // An odd user font still lands on whole points.
+        assert_eq!(super::fluent_body(13.0), 15.0);
+    }
+
     use super::*;
 
     #[test]
@@ -943,5 +1028,53 @@ mod tests {
         let mut w = ClickCounter::default();
         assert_eq!(w.press(u32::MAX - 100, (0, 0), 0, limits), 1);
         assert_eq!(w.press(100, (0, 0), 0, limits), 2);
+    }
+}
+
+/// The scroll offset (pixels) that brings the span `top..bottom` of a
+/// scroll view's content into its `viewport` from `offset`, moving the
+/// least distance: unchanged when it is already in view; a span taller
+/// than the viewport shows its top.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn reveal_offset(offset: i32, viewport: i32, top: i32, bottom: i32) -> i32 {
+    if top < offset || bottom - top > viewport {
+        top
+    } else if bottom > offset + viewport {
+        bottom - viewport
+    } else {
+        offset
+    }
+}
+
+#[cfg(test)]
+mod reveal_tests {
+    use super::{contrast_ratio, reveal_offset, text_on};
+
+    #[test]
+    fn reveal_moves_the_least_distance() {
+        // In view: unchanged.
+        assert_eq!(reveal_offset(100, 200, 150, 250), 100);
+        // Below: its bottom meets the viewport's.
+        assert_eq!(reveal_offset(0, 200, 300, 340), 140);
+        // Above: its top meets the viewport's.
+        assert_eq!(reveal_offset(300, 200, 120, 160), 120);
+        // Taller than the viewport: its top.
+        assert_eq!(reveal_offset(0, 100, 50, 400), 50);
+    }
+
+    #[test]
+    fn text_on_an_accent_reaches_4_5_to_1() {
+        use aluminium_core::protocol::Rgba;
+        // Windows' default accent, a light accent and a dark one.
+        for fill in [
+            Rgba::rgb(0, 95, 184),
+            Rgba::rgb(153, 235, 255),
+            Rgba::rgb(32, 32, 32),
+        ] {
+            let text = text_on(fill);
+            assert!(contrast_ratio(text, fill) >= 4.5, "{fill:?} -> {text:?}");
+        }
+        assert_eq!(text_on(Rgba::rgb(0, 95, 184)), Rgba::rgb(255, 255, 255));
+        assert_eq!(text_on(Rgba::rgb(153, 235, 255)), Rgba::rgb(0, 0, 0));
     }
 }

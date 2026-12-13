@@ -229,6 +229,8 @@ fn keep_client_size(hwnd: HWND, dpi: u32, width: i32, height: i32) {
             right: width,
             bottom: height,
         };
+        // The window's style does not matter: a window with a menu bar
+        // keeps the standard title bar (`chrome.rs`).
         let _ = AdjustWindowRectExForDpi(
             &mut rect,
             WINDOW_STYLE_TOP_LEVEL,
@@ -288,6 +290,9 @@ pub(super) fn set_menu_bar(shared: &Rc<Shared>, menus: Option<Vec<NativeMenu>>) 
             menu
         });
         attach(hwnd, dpi, menu);
+        // A menu bar takes a custom title band back to the standard title
+        // bar, and removing it gives the band back (`chrome.rs`).
+        super::chrome::refresh(shared, hwnd);
         if let Some(menu) = menu {
             shared.menus.borrow_mut().window_menus.insert(id, menu);
         }

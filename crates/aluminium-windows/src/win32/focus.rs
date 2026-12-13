@@ -149,6 +149,8 @@ pub(super) fn next_focus_event(shared: &Rc<Shared>) -> Option<Event> {
             }
         }
     };
+    // The default emphasis follows a focused push button.
+    super::keyboard::sync_default_emphasis(shared);
     if let Some(root) = clear_native {
         // Native focus would stay on the disabled or hidden control; park
         // it on the top-level window (no widget), where Tab starts over.

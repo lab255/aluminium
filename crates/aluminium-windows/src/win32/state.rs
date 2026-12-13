@@ -2,13 +2,13 @@
 //! `Shared` controller every window procedure reaches.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
     AccessibilityRole, Appearance, ButtonRole, ColorValue, CursorKind, Event, ImageFit,
     NativeParent, PointerButton, PointerMask, Rect, Rgba, Shortcut, Size, TextAlign, Truncation,
-    WidgetId, WidgetKind, WindowAppearance, WindowId,
+    WidgetId, WidgetKind, WindowAppearance, WindowId, WindowInsets, WindowStyle,
 };
 use aluminium_core::{AluError, UiCore};
 
@@ -48,6 +48,19 @@ pub(super) struct WindowData {
     pub(super) reported_appearance: Option<Appearance>,
     /// How the window paints (`appearance.rs`).
     pub(super) palette: Palette,
+    /// The title bar style (`CreateWindow`; `chrome.rs`).
+    pub(super) style: WindowStyle,
+    /// The insets last reported with `WindowInsetsChanged`; `None` before
+    /// the first report (`chrome.rs`).
+    pub(super) insets: Option<WindowInsets>,
+    /// The custom title band's caption buttons (`chrome.rs`).
+    pub(super) caption_buttons: super::chrome::CaptionButtons,
+    /// The caption window over the band's trailing edge (`chrome.rs`);
+    /// null until a custom band needs it.
+    pub(super) caption: HWND,
+    /// The subtitle (`CreateWindow`, `SetWindowSubtitle`), drawn after the
+    /// title in a custom title band (`chrome.rs`).
+    pub(super) subtitle: String,
 }
 
 /// Extra bookkeeping for `Scroll` widgets.
@@ -105,7 +118,8 @@ pub(super) struct WidgetData {
     pub(super) window: WindowId,
     pub(super) frame: Rect,
     pub(super) font_size: f32,
-    pub(super) bold: bool,
+    /// Numeric font weight (400 regular, 700 bold).
+    pub(super) weight: u16,
     pub(super) color: Option<Rgba>,
     pub(super) align: TextAlign,
     pub(super) wrap: bool,
@@ -147,10 +161,15 @@ pub(super) struct WidgetData {
     pub(super) tooltip: String,
     /// A Button's `ButtonRole` and `KeyEquivalent`.
     pub(super) button_role: ButtonRole,
+    /// A surface's `Prop::Modal`: while it is shown, keyboard dispatch
+    /// considers only its subtree (`keyboard.rs`).
+    pub(super) modal: bool,
     pub(super) key_equivalent: Option<Shortcut>,
     /// A Label's text policy.
     pub(super) truncation: Truncation,
     pub(super) line_limit: u32,
+    /// `Prop::LineHeight`: a multiple of the natural line height.
+    pub(super) line_height: Option<f32>,
     /// What the label last painted when it paints itself (a final
     /// ellipsis under a line limit; `label_paint.rs`), else `None`.
     pub(super) rendered: Option<super::label_paint::RenderedLabel>,
@@ -212,11 +231,42 @@ pub(super) struct A11yData {
     pub(super) identifier: String,
     pub(super) hidden: bool,
     pub(super) role: Option<AccessibilityRole>,
+    /// `AccessibilitySelected` (any kind).
+    pub(super) selected: bool,
+    /// `AccessibilityRequired` (any kind).
+    pub(super) required: bool,
+    /// A themed control's state, carried by its outer surface's
+    /// `Enabled`, `Checked`, `Value`, `Range`, `Items` and `Selected`.
+    pub(super) themed: ThemedState,
+}
+
+/// A themed control's state as a surface carries it (`a11y.rs`).
+#[derive(Clone, PartialEq, Debug)]
+pub(super) struct ThemedState {
+    pub(super) enabled: bool,
+    pub(super) checked: bool,
+    pub(super) value: Option<f64>,
+    pub(super) range: Option<(f64, f64)>,
+    pub(super) items: Vec<String>,
+    pub(super) selected: usize,
+}
+
+impl Default for ThemedState {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            checked: false,
+            value: None,
+            range: None,
+            items: Vec::new(),
+            selected: 0,
+        }
+    }
 }
 
 /// Fonts keyed by (size in points as `f32` bits, bold, dpi), each with its
 /// line height (`tmHeight`) in pixels.
-pub(super) type FontCache = HashMap<(u32, bool, u32), (HFONT, i32)>;
+pub(super) type FontCache = HashMap<(u32, u16, u32), (HFONT, i32)>;
 
 /// Mutable maps behind the shared controller.
 pub(super) struct State {
@@ -244,15 +294,44 @@ pub(super) struct State {
     /// windows move together in one `BeginDeferWindowPos` pass per parent
     /// when the batch ends (`frames::flush_frames`).
     pub(super) pending_frames: Vec<WidgetId>,
-    /// Owned brushes of the dark window and control colours
-    /// (`appearance.rs`).
+    /// The backdrop widgets (`Prop::Backdrop`) under each native parent,
+    /// so placing a widget looks at its siblings' backdrops only rather
+    /// than at every widget (`order::place`). Kept in step with
+    /// `WidgetData::backdrop` by `set_backdrop` and `destroy_widget`.
+    pub(super) backdrops: HashMap<NativeParent, BTreeSet<u64>>,
+    /// `ScrollToVisible` requests of the batch being applied, revealed
+    /// once its frames are flushed (`frames::scroll_to_visible`).
+    pub(super) reveal: Vec<WidgetId>,
+    /// Top-level widgets lifted above the earlier siblings they overlap
+    /// (`order::stack_overlaps`).
+    pub(super) lifted: std::collections::HashSet<u64>,
+    /// Each window's top-level widgets in document (core) order, kept by
+    /// `order::place`; their z-order may differ once overlaps are lifted.
+    pub(super) top_order: HashMap<u32, Vec<WidgetId>>,
+    /// Windows whose top-level geometry, visibility or order changed since
+    /// overlaps were last stacked (`order::stack_overlaps`).
+    pub(super) restack: std::collections::HashSet<u32>,
+    /// How many times a window's overlaps were recomputed (for tests).
+    pub(super) stack_passes: u64,
+    /// Requests the backend refused, with the reason, each logged once
+    /// (`chrome::note`).
+    pub(super) notes: Vec<String>,
+    /// Windows this session created and has since closed.
+    pub(super) closed_windows: std::collections::HashSet<u32>,
+    /// Owned brushes of the light and dark window colours and the dark
+    /// control colour (`appearance.rs`).
+    pub(super) light_face_brush: HBRUSH,
     pub(super) dark_face_brush: HBRUSH,
     pub(super) dark_control_brush: HBRUSH,
 }
 
 impl Drop for State {
     fn drop(&mut self) {
-        for brush in [self.dark_face_brush, self.dark_control_brush] {
+        for brush in [
+            self.light_face_brush,
+            self.dark_face_brush,
+            self.dark_control_brush,
+        ] {
             if !brush.0.is_null() {
                 // SAFETY: owned brushes; every window that painted with
                 // them is gone.
@@ -358,7 +437,7 @@ pub(super) struct Shared {
     /// Test driver sessions only: the buttons armed for the next alerts,
     /// in order (`None` dismisses). An alert that opens with none armed is
     /// dismissed.
-    pub(super) alert_responses: RefCell<Option<VecDeque<Option<usize>>>>,
+    pub(super) alert_responses: RefCell<Option<VecDeque<super::alerts::ArmedAlert>>>,
     /// The environment last reported (`environment.rs`), and a test
     /// driver's stand-in for the system's.
     pub(super) environment: Cell<aluminium_core::protocol::Environment>,

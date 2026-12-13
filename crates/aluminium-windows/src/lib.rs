@@ -75,6 +75,7 @@
 //! target-gated); on other platforms [`Backend::run`] returns an error so the
 //! crate still type-checks in cross-platform workspaces.
 
+mod capabilities;
 #[cfg(any(target_os = "windows", test))]
 mod logic;
 #[cfg(any(target_os = "windows", test))]
@@ -107,6 +108,16 @@ impl WindowsBackend {
     pub fn new() -> Self {
         Self { _priv: () }
     }
+
+    /// The capabilities the backend declares for an app built as the
+    /// templates build it (comctl32 6.0 and a Windows 8 manifest), on any
+    /// host: the headless reference uses them to resolve what a Windows
+    /// run does (for example the `ControlStyle::Auto` tier). A running
+    /// backend probes the two manifest-dependent ones, `alerts` and
+    /// `surface_opacity`.
+    pub fn capabilities() -> aluminium_core::Capabilities {
+        capabilities::declared(true, true)
+    }
 }
 
 impl Default for WindowsBackend {
@@ -126,5 +137,15 @@ impl Backend for WindowsBackend {
         Err(AluError::Backend(
             "the aluminium-windows backend only runs on Windows".into(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod capability_tests {
+    #[test]
+    fn the_declared_capabilities_include_phase_d() {
+        let c = super::WindowsBackend::capabilities();
+        assert!(c.window_insets && c.font_weights && c.line_height && c.surface_button_roles);
+        assert!(!c.toolbars && !c.web_view);
     }
 }
