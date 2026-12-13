@@ -472,7 +472,8 @@ fn build_split(split: NavigationSplit) -> View {
         Some(shell) => {
             shell.settings.add_page_host();
             let shell = shell.clone();
-            crate::reactive::on_cleanup(move || shell.settings.remove_page_host());
+            let window = crate::runtime::WindowHandle::current().map(|w| w.id());
+            crate::reactive::on_cleanup(move || shell.settings.remove_page_host(window));
             Some(shell_page(&page_settings))
         }
         None => None,

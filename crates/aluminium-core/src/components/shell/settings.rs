@@ -13,7 +13,7 @@ use crate::runtime::WindowHandle;
 use crate::theme::{Platform, SettingsPresentation};
 use crate::view::{Column, Dyn, View};
 use crate::Window;
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 /// The most panes a settings window shows as toolbar tabs; more get a
@@ -113,26 +113,64 @@ pub fn open_settings() -> bool {
 /// Where the settings are on screen.
 #[derive(Default)]
 pub(crate) struct SettingsState {
-    page: OnceCell<Signal<bool>>,
-    page_hosts: Cell<usize>,
+    /// Per window: whether its settings page is shown, and how many
+    /// NavigationSplits there host it.
+    pages: RefCell<std::collections::HashMap<crate::protocol::WindowId, (Signal<bool>, usize)>>,
     window: RefCell<Option<WindowHandle>>,
     dialog: RefCell<Option<DialogHandle>>,
 }
 
 impl SettingsState {
     /// Whether the settings page is shown (page presentation).
+    /// Whether the settings page is shown in the current window (page
+    /// presentation); in no window outside one.
     pub(crate) fn page(&self) -> Signal<bool> {
-        *self
-            .page
-            .get_or_init(|| crate::reactive::without_scope(|| signal(false)))
+        let window = crate::runtime::WindowHandle::current().map(|w| w.id());
+        let mut pages = self.pages.borrow_mut();
+        match window {
+            Some(id) => {
+                pages
+                    .entry(id)
+                    .or_insert_with(|| (crate::reactive::without_scope(|| signal(false)), 0))
+                    .0
+            }
+            None => crate::reactive::without_scope(|| signal(false)),
+        }
     }
 
+    /// A NavigationSplit in the current window hosts the settings page.
     pub(crate) fn add_page_host(&self) {
-        self.page_hosts.set(self.page_hosts.get() + 1);
+        let _ = self.page();
+        if let Some(id) = crate::runtime::WindowHandle::current().map(|w| w.id()) {
+            if let Some(entry) = self.pages.borrow_mut().get_mut(&id) {
+                entry.1 += 1;
+            }
+        }
     }
 
-    pub(crate) fn remove_page_host(&self) {
-        self.page_hosts.set(self.page_hosts.get().saturating_sub(1));
+    /// The host in `window` is gone; the window's state goes with its last.
+    pub(crate) fn remove_page_host(&self, window: Option<crate::protocol::WindowId>) {
+        let Some(id) = window else {
+            return;
+        };
+        let mut pages = self.pages.borrow_mut();
+        if let Some(entry) = pages.get_mut(&id) {
+            entry.1 = entry.1.saturating_sub(1);
+            if entry.1 == 0 {
+                pages.remove(&id);
+            }
+        }
+    }
+
+    /// The page signal of the current window, if a NavigationSplit there
+    /// hosts the page.
+    fn hosted_page(&self) -> Option<Signal<bool>> {
+        let id = crate::runtime::WindowHandle::current()?.id();
+        self.pages
+            .borrow()
+            .get(&id)
+            .filter(|(_, hosts)| *hosts > 0)
+            .map(|(page, _)| *page)
     }
 
     /// Whether the settings window is open.
@@ -159,8 +197,11 @@ pub(crate) fn open(shell: &Rc<ShellShared>) {
     let presentation =
         crate::reactive::untrack(|| build().presentation).unwrap_or(idiom.settings_presentation);
     match presentation {
-        SettingsPresentation::Page if shell.settings.page_hosts.get() > 0 => {
-            shell.settings.page().set(true);
+        // The page of the window the command came from, where it has one.
+        SettingsPresentation::Page if shell.settings.hosted_page().is_some() => {
+            if let Some(page) = shell.settings.hosted_page() {
+                page.set(true);
+            }
         }
         SettingsPresentation::Dialog => {
             if shell.settings.dialog_open() {

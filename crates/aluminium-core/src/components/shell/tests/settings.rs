@@ -243,3 +243,40 @@ fn a_settings_window_with_many_panes_has_a_sidebar_and_no_settings_entry_of_its_
         "no Settings button in the settings window"
     );
 }
+
+#[test]
+fn a_settings_page_opens_in_the_window_it_was_asked_from() {
+    let doc = |name: &'static str| {
+        Window::new(name, move || {
+            let current = signal(Some(0u8));
+            NavigationSplit::new(
+                move || {
+                    Sidebar::new(current)
+                        .section(SidebarSection::new("Notes").item(SidebarItem::new(0, "All")))
+                },
+                move || Text::new(format!("{name} body")),
+            )
+            .into()
+        })
+        .size(900.0, 600.0)
+    };
+    let app = App::new()
+        .settings(settings)
+        .window(doc("one"))
+        .window(doc("two"));
+    let mut ui = mount(app, Platform::Windows, Caps::Full);
+    shortcut(&mut ui);
+    let pane_in = |ui: &HeadlessUi, window: WindowId| {
+        ui.widgets.iter().any(|(id, w)| {
+            w.text == "general pane" && !ui.is_hidden(*id) && ui.window_of(*id) == window
+        })
+    };
+    assert!(pane_in(&ui, W), "the window asked from shows the page");
+    assert!(
+        !pane_in(&ui, WindowId(2)),
+        "the other window keeps its document"
+    );
+    assert!(visible(&ui, "two body"));
+    ui.press_key(WindowId(2), Key::Character(','), Modifiers::PRIMARY);
+    assert!(pane_in(&ui, WindowId(2)));
+}
