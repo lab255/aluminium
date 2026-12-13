@@ -590,5 +590,10 @@ fn register_classes(hinstance: HINSTANCE) -> Result<(), AluError> {
     register(ALU_GROUP_CLASS, group_proc, button_face)?;
     // Surfaces paint their whole client area in WM_PAINT and skip erasing.
     register(ALU_SURFACE_CLASS, surface_proc, HBRUSH::default())?;
+    register(
+        chrome::CAPTION_CLASS,
+        chrome::caption_proc,
+        HBRUSH::default(),
+    )?;
     Ok(())
 }

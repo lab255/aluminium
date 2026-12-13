@@ -55,6 +55,9 @@ pub(super) struct WindowData {
     pub(super) insets: Option<WindowInsets>,
     /// The custom title band's caption buttons (`chrome.rs`).
     pub(super) caption_buttons: super::chrome::CaptionButtons,
+    /// The caption window over the band's trailing edge (`chrome.rs`);
+    /// null until a custom band needs it.
+    pub(super) caption: HWND,
     /// The subtitle (`CreateWindow`, `SetWindowSubtitle`), drawn after the
     /// title in a custom title band (`chrome.rs`).
     pub(super) subtitle: String,

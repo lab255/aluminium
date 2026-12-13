@@ -352,8 +352,9 @@ fn a_translucent_border_blends_with_the_fill_under_it() {
     );
 }
 
-/// The custom band draws Fluent's caption buttons itself: the close
-/// button turns red under the pointer, and a press and release on the
+/// The custom band draws Fluent's caption buttons itself, in a caption
+/// window above content placed in the band (the test's surface runs under
+/// it): the close button turns red under the pointer, and a press and release on the
 /// maximise button maximises (and restores) the window. Content in the
 /// band keeps its own colour (no compositor wash-out).
 #[test]
@@ -373,9 +374,28 @@ fn the_caption_buttons_hover_and_act_on_release() {
         y: (buttons.top + buttons.bottom) / 2,
     };
     let lparam = |p: POINT| LPARAM(((p.y as u16 as isize) << 16) | (p.x as u16 as isize));
+    // The buttons live in the caption window, above the content in the
+    // band; it answers the hit test with their codes.
+    // SAFETY: plain query on a live window.
+    let caption = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::FindWindowExW(
+            Some(hwnd),
+            None,
+            super::chrome::CAPTION_CLASS,
+            windows::core::PCWSTR::null(),
+        )
+    }
+    .expect("a caption window");
+    for (i, expected) in [HTMINBUTTON, HTMAXBUTTON, HTCLOSE].into_iter().enumerate() {
+        assert_eq!(
+            hit(caption, at(i as i32)),
+            expected,
+            "caption window button {i}"
+        );
+    }
     let send = |msg: u32, hit: u32, p: POINT| {
         // SAFETY: synchronous messages to a live window of this thread.
-        unsafe { SendMessageW(hwnd, msg, Some(WPARAM(hit as usize)), Some(lparam(p))) };
+        unsafe { SendMessageW(caption, msg, Some(WPARAM(hit as usize)), Some(lparam(p))) };
     };
 
     send(WM_NCMOUSEMOVE, HTCLOSE, at(2));
@@ -383,7 +403,7 @@ fn the_caption_buttons_hover_and_act_on_release() {
     // notification the hover tracking posts must not run first.
     // SAFETY: a synchronous paint of a live window of this thread.
     unsafe {
-        let _ = windows::Win32::Graphics::Gdi::UpdateWindow(hwnd);
+        let _ = windows::Win32::Graphics::Gdi::UpdateWindow(caption);
     }
     let capture = driver.capture(W).expect("PrintWindow capture");
     let origin = client_point(hwnd, 0, 0);

@@ -225,7 +225,7 @@ pub(super) fn is_heading(shared: &Shared, hwnd: HWND) -> bool {
 
 /// A message handler for one of the registered classes. `None` falls
 /// through to `DefWindowProcW`.
-type Handler = fn(&Rc<Shared>, HWND, u32, WPARAM, LPARAM) -> Option<LRESULT>;
+pub(super) type Handler = fn(&Rc<Shared>, HWND, u32, WPARAM, LPARAM) -> Option<LRESULT>;
 
 /// The body shared by every registered class: `Rc` bookkeeping on
 /// creation and destruction, then `handler`, then the default procedure,
@@ -235,7 +235,7 @@ type Handler = fn(&Rc<Shared>, HWND, u32, WPARAM, LPARAM) -> Option<LRESULT>;
 /// # Safety
 /// `hwnd` must belong to a class whose `GWLP_USERDATA` follows the
 /// `handle_lifecycle` protocol.
-unsafe fn class_proc(
+pub(super) unsafe fn class_proc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,

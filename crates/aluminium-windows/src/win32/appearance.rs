@@ -602,6 +602,16 @@ fn theme_one(hwnd: HWND, dark: bool) {
         style_progress_bar(hwnd, dark);
         return;
     }
+    if class.eq_ignore_ascii_case("msctls_trackbar32") {
+        // A trackbar keeps the background it fetched with
+        // WM_CTLCOLORSTATIC; re-applying its (default) theme sends
+        // WM_THEMECHANGED, after which it fetches the new appearance's.
+        // SAFETY: hwnd is a live trackbar.
+        unsafe {
+            let _ = SetWindowTheme(hwnd, PCWSTR::null(), PCWSTR::null());
+        }
+        return;
+    }
     // SAFETY: plain query on a live window.
     let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
     let multiline = style & ES_MULTILINE as u32 != 0;

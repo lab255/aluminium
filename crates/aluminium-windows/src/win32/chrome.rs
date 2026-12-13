@@ -14,7 +14,10 @@
 //!   subtle fill on hover and press, and the close button's red. They are
 //!   hit-tested as `HTMINBUTTON`, `HTMAXBUTTON` and `HTCLOSE`, so Windows
 //!   11's snap-layout flyout opens over the maximise button, and act on
-//!   release with the matching `WM_SYSCOMMAND`. The frame is *not*
+//!   release with the matching `WM_SYSCOMMAND`. They live in a caption
+//!   window, a child kept above the content (re-raised after every
+//!   batch), so content the app places in the band never covers them.
+//!   The frame is *not*
 //!   extended over the band for the DWM to draw its buttons: GDI paints
 //!   with alpha 0, which the compositor would add to its frame, washing
 //!   out (in light mode, whiting out) whatever the app places in the band
@@ -41,6 +44,7 @@
 //! lives in the non-client area under the caption), as `Plain` does, and
 //! reports no insets. `Unified` is the platform's default title bar.
 
+use std::ffi::c_void;
 use std::rc::Rc;
 
 use aluminium_core::protocol::{Event, WindowId, WindowInsets, WindowStyle};
@@ -50,27 +54,32 @@ use super::state::{Shared, State};
 use super::util::{colorref, key, wide};
 
 use aluminium_core::protocol::Rgba;
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea;
 use windows::Win32::Graphics::Gdi::{
-    CreateFontIndirectW, CreateSolidBrush, DeleteObject, DrawTextW, FillRect, InvalidateRect,
-    SelectObject, SetBkMode, SetTextColor, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
-    DT_SINGLELINE, DT_VCENTER, HDC, TRANSPARENT,
+    BeginPaint, CreateFontIndirectW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
+    InvalidateRect, SelectObject, SetBkMode, SetTextColor, SetWindowOrgEx, DT_CENTER,
+    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HDC, PAINTSTRUCT,
+    TRANSPARENT,
 };
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetSystemMetricsForDpi, SystemParametersInfoForDpi,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
+    GetActiveWindow, TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetMenu, GetWindowRect, IsZoomed, SendMessageW, HTCAPTION, HTCLIENT, HTCLOSE,
-    HTMAXBUTTON, HTMINBUTTON, HTTOP, HTTOPLEFT, HTTOPRIGHT, NCCALCSIZE_PARAMS, NONCLIENTMETRICSW,
-    SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SM_CXPADDEDBORDER, SM_CYCAPTION,
-    SM_CYSIZEFRAME, SPI_GETNONCLIENTMETRICS, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE,
+    CreateWindowExW, DefWindowProcW, GetMenu, GetParent, GetWindowRect, IsZoomed, SendMessageW,
+    SetWindowPos, ShowWindow, HTCAPTION, HTCLIENT, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP,
+    HTTOPLEFT, HTTOPRIGHT, HWND_TOP, NCCALCSIZE_PARAMS, NONCLIENTMETRICSW, SC_CLOSE, SC_MAXIMIZE,
+    SC_MINIMIZE, SC_RESTORE, SM_CXPADDEDBORDER, SM_CYCAPTION, SM_CYSIZEFRAME,
+    SPI_GETNONCLIENTMETRICS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
+    WINDOW_EX_STYLE as EX_STYLE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_ERASEBKGND,
     WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
-    WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_SYSCOMMAND,
+    WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_SYSCOMMAND, WS_CHILD, WS_CLIPSIBLINGS,
 };
 
 /// The title's leading padding in the band, in logical points (WinUI's
@@ -238,6 +247,7 @@ pub(super) fn refresh(shared: &Rc<Shared>, hwnd: HWND) {
     if style != WindowStyle::FullSizeContent {
         return;
     }
+    place_caption(shared, id, hwnd, dpi, custom(style, hwnd));
     let margins = MARGINS::default();
     // SAFETY: plain DWM call on a live top-level window.
     unsafe {
@@ -277,59 +287,9 @@ pub(super) fn handle(
         }
         dpi
     };
-    let on_button = BUTTONS.contains(&(wparam.0 as u32));
     match msg {
-        // The caption buttons: hover, press and release. The default
-        // procedure would draw classic buttons over them.
-        WM_NCMOUSEMOVE => {
-            let hover = on_button.then_some(wparam.0 as u32);
-            set_button_state(shared, hwnd, dpi, |b| b.hover = hover);
-            let mut track = TRACKMOUSEEVENT {
-                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                dwFlags: TME_LEAVE | TME_NONCLIENT,
-                hwndTrack: hwnd,
-                dwHoverTime: 0,
-            };
-            // SAFETY: track is a valid, sized TRACKMOUSEEVENT.
-            unsafe {
-                let _ = TrackMouseEvent(&mut track);
-            }
-            on_button.then_some(LRESULT(0))
-        }
-        WM_NCMOUSELEAVE => {
-            set_button_state(shared, hwnd, dpi, |b| *b = CaptionButtons::default());
-            None
-        }
-        WM_NCLBUTTONDOWN if on_button => {
-            set_button_state(shared, hwnd, dpi, |b| b.pressed = Some(wparam.0 as u32));
-            Some(LRESULT(0))
-        }
-        WM_NCLBUTTONDBLCLK if on_button => Some(LRESULT(0)),
-        WM_NCLBUTTONUP if on_button => {
-            let hit = wparam.0 as u32;
-            let pressed = button_state(shared, hwnd).pressed;
-            set_button_state(shared, hwnd, dpi, |b| b.pressed = None);
-            if pressed == Some(hit) {
-                // SAFETY: plain query on a live window.
-                let maximised = unsafe { IsZoomed(hwnd) }.as_bool();
-                let command = match hit {
-                    HTMINBUTTON => SC_MINIMIZE,
-                    HTMAXBUTTON if maximised => SC_RESTORE,
-                    HTMAXBUTTON => SC_MAXIMIZE,
-                    _ => SC_CLOSE,
-                };
-                // SAFETY: a system command to a live window of this thread.
-                unsafe {
-                    SendMessageW(
-                        hwnd,
-                        WM_SYSCOMMAND,
-                        Some(WPARAM(command as usize)),
-                        Some(lparam),
-                    );
-                }
-            }
-            Some(LRESULT(0))
-        }
+        WM_NCMOUSEMOVE | WM_NCMOUSELEAVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK
+        | WM_NCLBUTTONUP => button_message(shared, hwnd, hwnd, dpi, msg, wparam, lparam),
         WM_NCCALCSIZE if wparam.0 != 0 => {
             // SAFETY: for WM_NCCALCSIZE with wParam TRUE, lParam points at
             // a mutable NCCALCSIZE_PARAMS; the default procedure fills in
@@ -357,11 +317,261 @@ pub(super) fn handle(
         }
         WM_ACTIVATE => {
             refresh(shared, hwnd);
-            // The title dims when the window is inactive.
+            // The title and the caption glyphs dim when the window is
+            // inactive.
             invalidate_band(hwnd, dpi);
+            let caption = shared
+                .state
+                .borrow()
+                .window_ids
+                .get(&key(hwnd))
+                .and_then(|id| shared.state.borrow().windows.get(&id.0).map(|w| w.caption))
+                .unwrap_or_default();
+            if !caption.0.is_null() {
+                // SAFETY: plain invalidation of a live child window.
+                unsafe {
+                    let _ = InvalidateRect(Some(caption), None, false);
+                }
+            }
             None
         }
         _ => None,
+    }
+}
+
+/// The caption buttons' mouse messages, for top-level window `top`,
+/// arriving at `tracked` (the caption window, or `top` itself): hover,
+/// press, and the system command on release. The default procedure would
+/// draw classic buttons over them.
+fn button_message(
+    shared: &Shared,
+    top: HWND,
+    tracked: HWND,
+    dpi: u32,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> Option<LRESULT> {
+    let on_button = BUTTONS.contains(&(wparam.0 as u32));
+    match msg {
+        WM_NCMOUSEMOVE => {
+            let hover = on_button.then_some(wparam.0 as u32);
+            set_button_state(shared, top, dpi, |b| b.hover = hover);
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE | TME_NONCLIENT,
+                hwndTrack: tracked,
+                dwHoverTime: 0,
+            };
+            // SAFETY: track is a valid, sized TRACKMOUSEEVENT.
+            unsafe {
+                let _ = TrackMouseEvent(&mut track);
+            }
+            on_button.then_some(LRESULT(0))
+        }
+        WM_NCMOUSELEAVE => {
+            set_button_state(shared, top, dpi, |b| *b = CaptionButtons::default());
+            None
+        }
+        WM_NCLBUTTONDOWN if on_button => {
+            set_button_state(shared, top, dpi, |b| b.pressed = Some(wparam.0 as u32));
+            Some(LRESULT(0))
+        }
+        WM_NCLBUTTONDBLCLK if on_button => Some(LRESULT(0)),
+        WM_NCLBUTTONUP if on_button => {
+            let hit = wparam.0 as u32;
+            let pressed = button_state(shared, top).pressed;
+            set_button_state(shared, top, dpi, |b| b.pressed = None);
+            if pressed == Some(hit) {
+                // SAFETY: plain query on a live window.
+                let maximised = unsafe { IsZoomed(top) }.as_bool();
+                let command = match hit {
+                    HTMINBUTTON => SC_MINIMIZE,
+                    HTMAXBUTTON if maximised => SC_RESTORE,
+                    HTMAXBUTTON => SC_MAXIMIZE,
+                    _ => SC_CLOSE,
+                };
+                // SAFETY: a system command to a live window of this thread.
+                unsafe {
+                    SendMessageW(
+                        top,
+                        WM_SYSCOMMAND,
+                        Some(WPARAM(command as usize)),
+                        Some(lparam),
+                    );
+                }
+            }
+            Some(LRESULT(0))
+        }
+        _ => None,
+    }
+}
+
+/// The caption window's class: a child at the band's trailing edge, kept
+/// above the content, that shows the caption buttons. Content the app
+/// places in the band would otherwise cover buttons the window paints
+/// itself. It answers `WM_NCHITTEST` with the buttons' codes (so Windows
+/// 11's snap flyout opens over maximise, as for Windows Terminal's drag
+/// bar) and handles their mouse messages for its top-level window.
+pub(super) const CAPTION_CLASS: PCWSTR = w!("AluminiumCaption");
+
+/// Window procedure for the caption window.
+pub(super) unsafe extern "system" fn caption_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // SAFETY: this proc is only registered for the caption class.
+    unsafe { super::procs::class_proc(hwnd, msg, wparam, lparam, caption_message) }
+}
+
+fn caption_message(
+    shared: &Rc<Shared>,
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> Option<LRESULT> {
+    // SAFETY: plain query on a live child window.
+    let top = unsafe { GetParent(hwnd) }.ok()?;
+    let (dpi, palette, state) = {
+        let st = shared.state.borrow();
+        let (id, _, dpi) = style_of(&st, top)?;
+        let w = st.windows.get(&id.0)?;
+        (dpi, w.palette, w.caption_buttons)
+    };
+    match msg {
+        WM_NCHITTEST => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut origin = windows::Win32::Foundation::POINT::default();
+            // SAFETY: plain coordinate query.
+            unsafe {
+                let _ = windows::Win32::Graphics::Gdi::ClientToScreen(top, &mut origin);
+            }
+            let hit = button_at(top, dpi, x - origin.x, y - origin.y).unwrap_or(HTCAPTION);
+            Some(LRESULT(hit as isize))
+        }
+        WM_NCMOUSEMOVE | WM_NCMOUSELEAVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK
+        | WM_NCLBUTTONUP => button_message(shared, top, hwnd, dpi, msg, wparam, lparam),
+        WM_ERASEBKGND => Some(LRESULT(1)),
+        WM_PAINT => {
+            // SAFETY: plain query.
+            let active = unsafe { GetActiveWindow() } == top;
+            let glyph = super::appearance::title_text_color(palette, active);
+            let all = buttons(top, dpi);
+            let mut ps = PAINTSTRUCT::default();
+            // SAFETY: this is the window's WM_PAINT; the DC is released by
+            // EndPaint. The origin shift maps the top-level's client
+            // coordinates the buttons are laid out in onto this window.
+            unsafe {
+                let hdc = BeginPaint(hwnd, &mut ps);
+                let _ = SetWindowOrgEx(hdc, all.left, all.top, None);
+                paint_buttons(top, hdc, dpi, palette, state, glyph);
+                let _ = EndPaint(hwnd, &ps);
+            }
+            Some(LRESULT(0))
+        }
+        _ => None,
+    }
+}
+
+/// Create, place or hide window `hwnd`'s caption window to match its band.
+fn place_caption(shared: &Rc<Shared>, id: WindowId, hwnd: HWND, dpi: u32, custom: bool) {
+    let existing = shared
+        .state
+        .borrow()
+        .windows
+        .get(&id.0)
+        .map_or(HWND::default(), |w| w.caption);
+    if !custom {
+        if !existing.0.is_null() {
+            // SAFETY: a live child window of this thread.
+            unsafe {
+                let _ = ShowWindow(existing, SW_HIDE);
+            }
+        }
+        return;
+    }
+    let r = buttons(hwnd, dpi);
+    let caption = if existing.0.is_null() {
+        let raw = Rc::into_raw(shared.clone());
+        // SAFETY: a child of a live window; `raw` is released by the
+        // window's WM_NCDESTROY (`procs::handle_lifecycle`), or below if
+        // creation fails.
+        let created = unsafe {
+            let module = GetModuleHandleW(None).unwrap_or_default();
+            CreateWindowExW(
+                EX_STYLE(0),
+                CAPTION_CLASS,
+                PCWSTR::null(),
+                WS_CHILD | WS_CLIPSIBLINGS,
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                Some(hwnd),
+                None,
+                Some(module.into()),
+                Some(raw as *const c_void),
+            )
+        };
+        match created {
+            Ok(caption) => {
+                if let Some(w) = shared.state.borrow_mut().windows.get_mut(&id.0) {
+                    w.caption = caption;
+                }
+                caption
+            }
+            Err(_) => {
+                // SAFETY: the window that would own it was never created.
+                unsafe { drop(Rc::from_raw(raw)) };
+                return;
+            }
+        }
+    } else {
+        existing
+    };
+    // SAFETY: a live child window of this thread.
+    unsafe {
+        let _ = SetWindowPos(
+            caption,
+            Some(HWND_TOP),
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        let _ = InvalidateRect(Some(caption), None, false);
+    }
+}
+
+/// Keep every caption window above its window's content, after a batch
+/// placed widgets.
+pub(super) fn raise_captions(shared: &Shared) {
+    let captions: Vec<HWND> = shared
+        .state
+        .borrow()
+        .windows
+        .values()
+        .map(|w| w.caption)
+        .filter(|c| !c.0.is_null())
+        .collect();
+    for caption in captions {
+        // SAFETY: live child windows of this thread.
+        unsafe {
+            let _ = SetWindowPos(
+                caption,
+                Some(HWND_TOP),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
     }
 }
 
@@ -448,9 +658,19 @@ fn set_button_state(
     };
     if changed {
         let rect = buttons(hwnd, dpi);
-        // SAFETY: plain invalidation of a live window.
+        let caption = {
+            let st = shared.state.borrow();
+            st.window_ids
+                .get(&key(hwnd))
+                .and_then(|id| st.windows.get(&id.0))
+                .map_or(HWND::default(), |w| w.caption)
+        };
+        // SAFETY: plain invalidation of live windows.
         unsafe {
             let _ = InvalidateRect(Some(hwnd), Some(&rect), true);
+            if !caption.0.is_null() {
+                let _ = InvalidateRect(Some(caption), None, false);
+            }
         }
     }
 }

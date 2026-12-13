@@ -302,6 +302,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
         }
     }
     flush_frames(shared);
+    super::chrome::raise_captions(shared);
     let reveal = std::mem::take(&mut shared.state.borrow_mut().reveal);
     for id in reveal {
         super::frames::scroll_to_visible(shared, id);
@@ -436,6 +437,7 @@ pub(super) fn create_window(
                 style,
                 insets: None,
                 caption_buttons: Default::default(),
+                caption: HWND::default(),
                 subtitle,
             },
         );
