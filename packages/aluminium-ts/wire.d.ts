@@ -511,7 +511,9 @@ export type SystemColor =
   | 'WindowBackground'
   | 'ControlBackground'
   | 'Separator'
-  | 'SelectedContentBackground';
+  | 'SelectedContentBackground'
+  | 'TextOnAccent'
+  | 'SelectedContentText';
 
 export type TextAlign =
   | 'Start'

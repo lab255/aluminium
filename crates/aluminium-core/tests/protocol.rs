@@ -71,3 +71,54 @@ fn capabilities_default_to_unsupported_and_round_trip() {
     assert!(core.capabilities().window_appearance_reports);
     assert!(!core.capabilities().window_appearance_override);
 }
+
+/// WS-1D2: text-on-accent and text-on-selection system colours, with
+/// headless values that read on their fills in both appearances.
+#[test]
+fn text_on_accent_and_on_selection_are_system_colours_that_contrast_with_their_fills() {
+    use aluminium_core::{Appearance, DefaultMetrics, PlatformMetrics, Rgba};
+    fn contrast(a: Rgba, b: Rgba) -> f32 {
+        let lum = |c: Rgba| {
+            let ch = |v: u8| {
+                let v = f32::from(v) / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+    for (text, fill) in [
+        (SystemColor::TextOnAccent, SystemColor::Accent),
+        (
+            SystemColor::SelectedContentText,
+            SystemColor::SelectedContentBackground,
+        ),
+    ] {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let t = DefaultMetrics.system_color(text, appearance);
+            let f = DefaultMetrics.system_color(fill, appearance);
+            // At least 3:1: white on macOS's dark accent is 3.65:1, the
+            // platform's own pairing (a native exception to 4.5:1).
+            assert!(
+                contrast(t, f) >= 3.0,
+                "{text:?} on {fill:?} ({appearance:?}): {:.2}",
+                contrast(t, f)
+            );
+        }
+        assert_eq!(text.placeholder_rgba(), Rgba::rgb(255, 255, 255));
+    }
+    // Headless resolves them like any system colour.
+    let mut ui = app(|| {
+        Text::new("on accent")
+            .color(ColorValue::System(SystemColor::TextOnAccent))
+            .into()
+    });
+    ui.flush();
+    let id = ui.find_by_text("on accent").unwrap();
+    assert_eq!(ui.widget(id).text_color, Some(Rgba::rgb(255, 255, 255)));
+}

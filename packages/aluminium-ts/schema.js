@@ -163,7 +163,7 @@ export const schema = {
     "AccessibilityRequired",
     "Backdrop"
   ],
-  "protocolVersion": 2,
+  "protocolVersion": 3,
   "registry": {
     "AccessibilityRole": {
       "ENUM": {
@@ -1886,6 +1886,12 @@ export const schema = {
         },
         "1": {
           "SecondaryLabel": "UNIT"
+        },
+        "10": {
+          "TextOnAccent": "UNIT"
+        },
+        "11": {
+          "SelectedContentText": "UNIT"
         },
         "2": {
           "TertiaryLabel": "UNIT"

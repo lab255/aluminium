@@ -336,6 +336,23 @@ does, Win32 EN_CHANGE does), the backend must guard against it (e.g. a
   light/dark appearance, accent colour and increased contrast without the
   core re-sending anything.
 
+Two system colours name the text that sits on a fill rather than on the
+window (WS-1 Phase D2, protocol version 3):
+
+* `SystemColor::TextOnAccent`: text and glyphs on an accent fill, such as
+  a prominent button's label (AppKit `alternateSelectedControlTextColor`,
+  WinUI `TextOnAccentFillColorPrimary`, libadwaita `accent_fg_color`).
+* `SystemColor::SelectedContentText`: text on
+  `SelectedContentBackground`, such as a selected row's title (AppKit
+  `alternateSelectedControlTextColor`, Win32 `COLOR_HIGHLIGHTTEXT`, GTK
+  `theme_selected_fg_color`).
+
+Map each to the platform's own colour for that pairing, so it reads on the
+fill it pairs with (`Accent`, `SelectedContentBackground`) in both
+appearances and in high contrast. Both are white in the placeholder
+tables (white on the dark placeholder accent is 3.65:1, macOS's own
+pairing: a native exception to the 4.5:1 text rule).
+
 A backend that does not map system colours yet resolves them through
 `SystemColor::placeholder_rgba`, a static light-appearance table, and must
 leave `Capabilities::system_colors` false. The headless backend does the

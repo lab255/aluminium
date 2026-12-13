@@ -311,6 +311,14 @@ pub enum SystemColor {
     Separator,
     /// The background of selected content.
     SelectedContentBackground,
+    /// Text and glyphs drawn on an accent fill (a prominent button's
+    /// label): AppKit `alternateSelectedControlTextColor`, WinUI
+    /// `TextOnAccentFillColorPrimary`, libadwaita `accent_fg_color`.
+    TextOnAccent,
+    /// Text drawn on [`SystemColor::SelectedContentBackground`] (a selected
+    /// row's title): AppKit `alternateSelectedControlTextColor`, Win32
+    /// `COLOR_HIGHLIGHTTEXT`, GTK `theme_selected_fg_color`.
+    SelectedContentText,
 }
 
 impl SystemColor {
@@ -331,6 +339,8 @@ impl SystemColor {
             SystemColor::ControlBackground => Rgba::rgb(255, 255, 255),
             SystemColor::Separator => Rgba::new(0, 0, 0, 26),
             SystemColor::SelectedContentBackground => Rgba::rgb(0, 99, 225),
+            SystemColor::TextOnAccent => Rgba::rgb(255, 255, 255),
+            SystemColor::SelectedContentText => Rgba::rgb(255, 255, 255),
         }
     }
 }

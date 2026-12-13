@@ -324,6 +324,8 @@ fn index_system_color(value: &SystemColor) -> u8 {
         SystemColor::ControlBackground => 7,
         SystemColor::Separator => 8,
         SystemColor::SelectedContentBackground => 9,
+        SystemColor::TextOnAccent => 10,
+        SystemColor::SelectedContentText => 11,
     }
 }
 
@@ -1309,8 +1311,10 @@ fn every_variant_encodes_as_its_declaration_index() {
         SystemColor::ControlBackground,
         SystemColor::Separator,
         SystemColor::SelectedContentBackground,
+        SystemColor::TextOnAccent,
+        SystemColor::SelectedContentText,
     ];
-    assert_eq!(samples.len(), 10, "one sample per variant of SystemColor");
+    assert_eq!(samples.len(), 12, "one sample per variant of SystemColor");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_system_color(value) as usize,
