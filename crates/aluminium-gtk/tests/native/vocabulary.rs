@@ -21,6 +21,10 @@ const MAIN: WindowId = WindowId(1);
 
 pub const CASES: &[Case] = &[
     (
+        "a_toolbar_button_that_opens_a_modal_overlay_hands_return_to_it",
+        a_toolbar_button_that_opens_a_modal_overlay_hands_return_to_it,
+    ),
+    (
         "readbacks_come_from_the_native_controls",
         readbacks_come_from_the_native_controls,
     ),
@@ -1273,4 +1277,49 @@ fn a_driver_click_leaves_the_pointer_where_it_was() {
     driver.perform(surface, NativeAction::Click);
     driver.pump(SETTLE);
     assert_eq!(text_of(&driver, label), "clicks 1 hovered false");
+}
+
+/// Return on a focused header-bar toolbar button activates it; once its
+/// action has opened a modal overlay, the next Return is the overlay's
+/// (its default), not the toolbar button's again, though the button keeps
+/// focus: modal scope comes before native chrome (Astra round 2).
+fn a_toolbar_button_that_opens_a_modal_overlay_hands_return_to_it() {
+    use aluminium_core::view::{Toolbar, ToolbarItem};
+    if !GtkTestDriver::uses_libadwaita() {
+        // Without libadwaita the core composes the toolbar (D1): it is
+        // content, covered by the other modal-overlay cases.
+        return;
+    }
+    let hits = Hits::default();
+    let h = hits.clone();
+    let app = App::new().window(
+        Window::new("Review", || Text::new("content").into())
+            .size(700.0, 380.0)
+            .toolbar(move || {
+                let h = h.clone();
+                Toolbar::new().item(ToolbarItem::button("Open").on_action(move || {
+                    h.borrow_mut().push("toolbar");
+                    if h.borrow().len() == 1 {
+                        open_dialog(&h);
+                    }
+                }))
+            }),
+    );
+    let mut driver = boot(app);
+    let (_, button) = driver
+        .toolbar_widgets(MAIN)
+        .into_iter()
+        .next()
+        .expect("the toolbar item");
+    let button = button.expect("a native toolbar button");
+    assert!(button.grab_focus());
+    press(&mut driver, Key::Enter, Modifiers::NONE);
+    assert_eq!(*hits.borrow(), ["toolbar"]);
+    assert!(
+        button.has_focus(),
+        "the toolbar button keeps focus after opening"
+    );
+    let _dialog = find_text(&driver, "Dialog Cancel");
+    press(&mut driver, Key::Enter, Modifiers::NONE);
+    assert_eq!(*hits.borrow(), ["toolbar", "dialog ok"]);
 }

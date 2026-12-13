@@ -69,7 +69,7 @@ pub(crate) const ROLE_CLASSES: [&str; 5] = [
 
 /// The backend's role rules (libadwaita 1.5+ names every colour used).
 #[cfg(feature = "libadwaita")]
-const ROLE_CSS: &str = "\
+const ROLE_CSS_RULES: &str = "\
 .alu-role-toolbar { background-color: @headerbar_bg_color; color: @headerbar_fg_color; }
 .alu-role-banner { background-color: alpha(@accent_bg_color, 0.3); }
 .alu-role-popover { background-color: @popover_bg_color; color: @popover_fg_color; \
@@ -77,16 +77,58 @@ border-radius: 12px; box-shadow: 0 1px 5px 1px alpha(black, 0.09), 0 2px 14px 3p
 ";
 
 #[cfg(feature = "libadwaita")]
+thread_local! {
+    /// The displays the role rules are on, with their provider: once per
+    /// display, whatever the number of backend instances.
+    static ROLE_CSS: std::cell::RefCell<Vec<(gtk4::glib::WeakRef<gtk4::gdk::Display>, gtk4::CssProvider)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// Style-manager handlers connected and not yet disconnected.
+    static STYLE_HANDLERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Add the role rules to the default display, unless they are on it.
+#[cfg(feature = "libadwaita")]
 fn install_role_css() {
-    if let Some(display) = gtk4::gdk::Display::default() {
+    let Some(display) = gtk4::gdk::Display::default() else {
+        return;
+    };
+    ROLE_CSS.with(|installed| {
+        let mut installed = installed.borrow_mut();
+        installed.retain(|(d, _)| d.upgrade().is_some());
+        if installed
+            .iter()
+            .any(|(d, _)| d.upgrade().as_ref() == Some(&display))
+        {
+            return;
+        }
         let provider = gtk4::CssProvider::new();
-        provider.load_from_string(ROLE_CSS);
+        provider.load_from_string(ROLE_CSS_RULES);
         gtk4::style_context_add_provider_for_display(
             &display,
             &provider,
             gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
+        let weak = gtk4::glib::WeakRef::new();
+        weak.set(Some(&display));
+        installed.push((weak, provider));
+    });
+}
+
+/// The role-rule providers installed and the style-manager handlers
+/// connected, process-wide (the test driver's leak check).
+pub(crate) fn resources() -> (usize, usize) {
+    #[cfg(feature = "libadwaita")]
+    {
+        let providers = ROLE_CSS.with(|i| {
+            i.borrow()
+                .iter()
+                .filter(|(d, _)| d.upgrade().is_some())
+                .count()
+        });
+        (providers, STYLE_HANDLERS.with(|c| c.get()))
     }
+    #[cfg(not(feature = "libadwaita"))]
+    (0, 0)
 }
 
 /// The application: an `AdwApplication` when [`enabled`].
@@ -266,19 +308,39 @@ pub(crate) fn follows_portal_accent() -> bool {
 }
 
 /// Call `on_change` when the style manager's dark, high-contrast or
-/// accent state changes.
-pub(crate) fn connect_style_changed(on_change: impl Fn() + 'static) {
+/// accent state changes. Returns the handlers, for
+/// [`disconnect_style_changed`] when the backend instance is done.
+pub(crate) fn connect_style_changed(
+    on_change: impl Fn() + 'static,
+) -> Vec<gtk4::glib::SignalHandlerId> {
     #[cfg(feature = "libadwaita")]
     if enabled() {
         let on_change = std::rc::Rc::new(on_change);
         let manager = libadwaita::StyleManager::default();
+        let mut handlers = Vec::new();
         for property in ["dark", "high-contrast", "accent-color"] {
             if manager.find_property(property).is_some() {
                 let callback = on_change.clone();
-                manager.connect_notify_local(Some(property), move |_, _| callback());
+                handlers.push(manager.connect_notify_local(Some(property), move |_, _| callback()));
             }
+        }
+        STYLE_HANDLERS.with(|c| c.set(c.get() + handlers.len()));
+        return handlers;
+    }
+    let _ = on_change;
+    Vec::new()
+}
+
+/// Disconnect what [`connect_style_changed`] connected.
+pub(crate) fn disconnect_style_changed(handlers: Vec<gtk4::glib::SignalHandlerId>) {
+    #[cfg(feature = "libadwaita")]
+    if !handlers.is_empty() {
+        let manager = libadwaita::StyleManager::default();
+        STYLE_HANDLERS.with(|c| c.set(c.get().saturating_sub(handlers.len())));
+        for handler in handlers {
+            manager.disconnect(handler);
         }
         return;
     }
-    let _ = on_change;
+    let _ = handlers;
 }

@@ -467,4 +467,12 @@ impl GtkTestDriver {
     pub fn uses_libadwaita() -> bool {
         super::adw::enabled()
     }
+
+    /// The process-wide libadwaita resources backend instances hold: the
+    /// role-rule CSS providers installed (one per display at most) and the
+    /// style-manager handlers connected (none once every instance is
+    /// dropped). `(0, 0)` without libadwaita.
+    pub fn libadwaita_resources() -> (usize, usize) {
+        super::adw::resources()
+    }
 }

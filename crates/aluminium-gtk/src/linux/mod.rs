@@ -152,6 +152,9 @@ pub(crate) struct Shared {
     /// Handlers on the process-wide `GtkSettings`, disconnected on drop so
     /// a finished backend instance leaves nothing behind.
     settings_handlers: RefCell<Vec<glib::SignalHandlerId>>,
+    /// Handlers on libadwaita's process-wide style manager, disconnected
+    /// on drop likewise.
+    style_handlers: RefCell<Vec<glib::SignalHandlerId>>,
     /// The widget last reported focused (`FocusChanged { focused: true }`
     /// without a matching `false` yet).
     focus_reported: Cell<Option<WidgetId>>,
@@ -203,6 +206,7 @@ impl Drop for Shared {
                 settings.disconnect(handler);
             }
         }
+        adw::disconnect_style_changed(self.style_handlers.take());
     }
 }
 
@@ -400,6 +404,12 @@ fn capabilities() -> Capabilities {
 /// window it concerns, else the active window, else any: AT-SPI's
 /// `Announcement` event, read out politely. Nothing happens without a
 /// window or a screen reader.
+///
+/// Not on GTK's test AT context: GTK falls back to it when AT-SPI cannot
+/// reach the accessibility bus (`GTK_A11Y=test` also selects it), and it
+/// has no `announce` method, which `gtk_accessible_announce` calls without
+/// checking (a crash on GTK 4.14 to 4.22). There is no screen reader to
+/// hear it there anyway.
 fn announce(shared: &Shared, window: Option<WindowId>, message: &str) {
     let state = shared.state.borrow();
     let target = window
@@ -409,8 +419,17 @@ fn announce(shared: &Shared, window: Option<WindowId>, message: &str) {
         .map(|w| w.window.clone());
     drop(state);
     if let Some(target) = target {
+        if !can_announce(&target) {
+            return;
+        }
         target.announce(message, gtk4::AccessibleAnnouncementPriority::Medium);
     }
+}
+
+/// Whether `accessible`'s AT context can make an announcement (not GTK's
+/// test context; see [`announce`]).
+fn can_announce(accessible: &impl IsA<gtk4::Accessible>) -> bool {
+    accessible.at_context().type_().name() != "GtkTestATContext"
 }
 
 /// Deferred work, see [`Shared::after_batch`].
@@ -492,6 +511,7 @@ impl Shared {
             compositions: RefCell::new(HashMap::new()),
             frame_check,
             settings_handlers: RefCell::new(Vec::new()),
+            style_handlers: RefCell::new(Vec::new()),
             focus_reported: Cell::new(None),
             syncing_focus: Cell::new(false),
             defaults_dirty: Cell::new(false),
@@ -557,13 +577,14 @@ impl Shared {
             }
         }));
         let weak = Rc::downgrade(self);
-        adw::connect_style_changed(move || {
-            if let Some(shared) = weak.upgrade() {
-                palette::invalidate();
-                sync_appearance(&shared);
-                sync_environment(&shared);
-            }
-        });
+        self.style_handlers
+            .replace(adw::connect_style_changed(move || {
+                if let Some(shared) = weak.upgrade() {
+                    palette::invalidate();
+                    sync_appearance(&shared);
+                    sync_environment(&shared);
+                }
+            }));
         self.settings_handlers.replace(handlers);
         let batch = self.core.init();
         apply(self, batch);
