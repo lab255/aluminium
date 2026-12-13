@@ -69,6 +69,36 @@ pub(super) fn spacing_on_scale(ui: &HeadlessUi, theme: &Theme) -> Result<(), Str
             .into_iter()
             .filter(|id| tagged.contains(id))
             .collect();
+        // Backdrops (group surfaces and cards) lie behind the rows. From a
+        // widget on one backdrop to the next backdrop is that backdrop's
+        // inset (checked below) and the gap between the two backdrops
+        // (checked as a pair of its own), not a gap of its own.
+        let backdrop = |id: WidgetId| ui.widgets[&id].chrome.backdrop;
+        let backdrops: Vec<WidgetId> = siblings
+            .iter()
+            .copied()
+            .filter(|id| backdrop(*id))
+            .collect();
+        let pairs: Vec<[WidgetId; 2]> = siblings
+            .windows(2)
+            .filter(|p| {
+                !(backdrop(p[1])
+                    && enclosing(ui, &tagged, p[0]).is_some_and(|c| backdrop(c) && c != p[1]))
+            })
+            // Two backdrops are adjacent when nothing in front lies
+            // between them (a section header separates two sections).
+            .chain(backdrops.windows(2).filter(|p| {
+                let (top, bottom) = {
+                    let (a, b) = (ui.absolute_frame(p[0]), ui.absolute_frame(p[1]));
+                    (a.y + a.height, b.y)
+                };
+                !siblings.iter().any(|id| {
+                    let f = ui.absolute_frame(*id);
+                    !backdrop(*id) && f.y >= top - EPSILON && f.y + f.height <= bottom + EPSILON
+                })
+            }))
+            .map(|p| [p[0], p[1]])
+            .collect();
         // A widget pinned at its tagged container's trailing inset: the
         // space before it is the line's slack, not a gap anyone chose.
         let pinned_trailing = |id: WidgetId| {
@@ -77,7 +107,7 @@ pub(super) fn spacing_on_scale(ui: &HeadlessUi, theme: &Theme) -> Result<(), Str
                 on_scale((outer.x + outer.width) - (f.x + f.width), &scale)
             })
         };
-        for pair in siblings.windows(2) {
+        for pair in &pairs {
             let (a, b) = (ui.absolute_frame(pair[0]), ui.absolute_frame(pair[1]));
             let below = b.y >= a.y + a.height - EPSILON;
             let overlap_x = b.x < a.x + a.width && a.x < b.x + b.width;
@@ -199,7 +229,7 @@ pub(super) fn form_columns_align(ui: &HeadlessUi, layout: FormLayout) -> Result<
         FormLayout::Grouped => {
             // The group surface behind the widget (sections' surfaces lie
             // behind their rows rather than holding them).
-            let groups: Vec<Rect> = tagged(ui, tags::FORM_GROUP)
+            let groups: Vec<Rect> = super::group_surfaces(ui)
                 .into_iter()
                 .map(|g| ui.absolute_frame(g))
                 .collect();

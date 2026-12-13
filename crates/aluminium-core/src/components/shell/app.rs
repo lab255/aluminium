@@ -248,6 +248,27 @@ impl App {
         self
     }
 
+    /// Settings as the app's only scene (a companion or menu-bar utility):
+    /// the settings window opens when the app starts, as one of its
+    /// windows, and the Settings command and shortcut bring it back rather
+    /// than opening another. Combine it with [`App::window`] for an app
+    /// that also has other windows.
+    pub fn settings_scene(self, build: impl Fn() -> Settings + 'static) -> Self {
+        let build: Rc<dyn Fn() -> Settings> = Rc::new(build);
+        let mut app = self.settings({
+            let build = build.clone();
+            move || build()
+        });
+        let shell = app.shell.get_or_init();
+        let window = super::settings::settings_window(
+            build,
+            platform_idiom().platform,
+            Some(Rc::downgrade(&shell)),
+        );
+        app.windows.push(window);
+        app
+    }
+
     /// Derive the menu bar from the shell.
     fn install_menu_bar(&mut self) {
         let shell = self.shell.get_or_init();
