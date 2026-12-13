@@ -102,6 +102,11 @@ pub(crate) enum Native {
     },
     /// A split view: pane containers and draggable dividers (see `split`).
     Split(super::split::Split),
+    /// A web page on WebKitGTK (see `web_view`).
+    #[cfg(feature = "webkit")]
+    Web(super::web_view::WebView),
+    /// A read-only, append-only log (see `log_view`).
+    Log(super::log_view::LogView),
     /// Stand-in for a widget kind this backend does not implement.
     Placeholder(Canvas),
 }
@@ -128,6 +133,9 @@ impl Native {
             Native::Surface { canvas, .. } => canvas.clone().upcast(),
             Native::Shape { shape, .. } => shape.clone().upcast(),
             Native::Split(split) => split.canvas.clone().upcast(),
+            #[cfg(feature = "webkit")]
+            Native::Web(web) => web.view.clone().upcast(),
+            Native::Log(log) => log.scrolled.clone().upcast(),
             Native::Placeholder(canvas) => canvas.clone().upcast(),
         }
     }
@@ -501,6 +509,9 @@ fn build(
             }
         }
         WidgetKind::SplitView => Native::Split(super::split::Split::new()),
+        #[cfg(feature = "webkit")]
+        WidgetKind::WebView => Native::Web(super::web_view::WebView::new(shared, id)),
+        WidgetKind::LogView => Native::Log(super::log_view::LogView::new()),
         WidgetKind::Shape => Native::Shape {
             shape: super::shape::Shape::new(),
             paint: super::shape::ShapePaint::default(),
@@ -624,5 +635,45 @@ pub(super) fn destroy(entry: &mut WidgetEntry) {
             source.remove();
         }
     }
+    // Held navigations are refused, so WebKit is not left waiting.
+    #[cfg(feature = "webkit")]
+    if let Native::Web(web) = &entry.native {
+        web.destroy();
+    }
     entry.container.remove(&entry.native.root());
+}
+
+/// `Mutation::DecideNavigation` for web view `id`.
+pub(super) fn decide_navigation(shared: &Shared, id: WidgetId, navigation: u64, allow: bool) {
+    let state = shared.state.borrow();
+    match state.widgets.get(&id).map(|e| &e.native) {
+        #[cfg(feature = "webkit")]
+        Some(Native::Web(web)) => web.decide(navigation, allow),
+        _ => {
+            let _ = (navigation, allow);
+            debug_assert!(false, "DecideNavigation for {id}, not a web view");
+        }
+    }
+}
+
+/// `Mutation::PostWebMessage` for web view `id`.
+pub(super) fn post_web_message(shared: &Shared, id: WidgetId, message: String) {
+    let state = shared.state.borrow();
+    match state.widgets.get(&id).map(|e| &e.native) {
+        #[cfg(feature = "webkit")]
+        Some(Native::Web(web)) => web.post(message),
+        _ => {
+            let _ = message;
+            debug_assert!(false, "PostWebMessage for {id}, not a web view");
+        }
+    }
+}
+
+/// `Mutation::AppendText` for log view `id`.
+pub(super) fn append_text(shared: &Shared, id: WidgetId, text: &str) {
+    let state = shared.state.borrow();
+    match state.widgets.get(&id).map(|e| &e.native) {
+        Some(Native::Log(log)) => log.append(text),
+        _ => debug_assert!(false, "AppendText for {id}, not a log view"),
+    }
 }

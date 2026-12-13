@@ -29,11 +29,82 @@ impl DriverHooks for GtkTestDriver {
             Input::SimulateEnvironment(environment) => {
                 BackendTestDriver::simulate_environment(self, Some(*environment))
             }
+            // WS-6D's search field, by the item the shadow resolved.
+            Input::TypeInToolbarSearch {
+                window, item, text, ..
+            } => match item {
+                Some(item) => self.type_in_toolbar_search(*window, *item, text),
+                None => Err("no toolbar search item resolved for this step".into()),
+            },
+            // WS-6E: the page's own events, raised in the page through
+            // WebKit, as on AppKit: a navigation goes through the backend's
+            // policy handler (and the core's decision), a title through
+            // WebKit's title notification, a message through the bridge's
+            // `window.aluminium.postMessage`.
+            Input::WebNavigate { id, url } => {
+                run_in_page(self, *id, &format!("location.href = {}", js_string(url)))?;
+                let deadline = Instant::now() + WEB_SETTLE;
+                while self.web_view_url(*id).as_deref() != Some(url.as_str())
+                    && Instant::now() < deadline
+                {
+                    self.pump(Duration::from_millis(20));
+                }
+                Ok(())
+            }
+            Input::WebSetPageTitle { id, title } => {
+                run_in_page(self, *id, &format!("document.title = {}", js_string(title)))?;
+                self.pump(WEB_SETTLE);
+                Ok(())
+            }
+            Input::WebPostFromPage { id, message } => {
+                run_in_page(
+                    self,
+                    *id,
+                    &format!("window.aluminium.postMessage({})", js_string(message)),
+                )?;
+                self.pump(WEB_SETTLE);
+                Ok(())
+            }
+            // GTK's test driver records every OpenUrl and never opens it
+            // (`GtkTestDriver::opened_urls`): interception is on from the
+            // start.
+            Input::InterceptOpenUrl => Ok(()),
             other => super::hooks::by_name!(self, other)
                 .or_else(|| super::hooks::forward_phase_d(self, other))
                 .unwrap_or_else(|| refuse_unified(other)),
         }
     }
+}
+
+/// How long a page event may take to reach the core.
+const WEB_SETTLE: Duration = Duration::from_millis(2000);
+
+/// Run `script` in web view `id`'s page, returning once WebKit has.
+fn run_in_page(driver: &mut GtkTestDriver, id: WidgetId, script: &str) -> Result<(), String> {
+    driver
+        .evaluate_js(id, &format!("({script}, \"\")"), WEB_SETTLE)
+        .map(drop)
+}
+
+/// `text` as a JavaScript string literal (JSON's escaping is valid
+/// JavaScript).
+fn js_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// How long a resize may take to round-trip through the X server.

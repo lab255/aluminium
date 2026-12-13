@@ -114,7 +114,10 @@ cargo test --workspace
 ```
 
 On Linux you need GTK 4 development headers: `sudo apt-get install
-libgtk-4-dev` (or your distro's equivalent).
+libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev` (or your distro's
+equivalent). libadwaita and WebKitGTK serve aluminium-gtk's default
+`libadwaita` and `webkit` features; build with `--no-default-features` to
+do without them.
 
 ## Architecture
 

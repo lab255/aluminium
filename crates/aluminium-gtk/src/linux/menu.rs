@@ -357,7 +357,7 @@ fn choose_bar_item(shared: &Rc<Shared>, id: MenuItemId, window: Option<WindowId>
 }
 
 /// Report an app item, or perform a role item natively.
-fn activate(shared: &Rc<Shared>, item: &NativeMenuItem, window: Option<WindowId>) {
+pub(super) fn activate(shared: &Rc<Shared>, item: &NativeMenuItem, window: Option<WindowId>) {
     if shared.quit.get() {
         return;
     }
