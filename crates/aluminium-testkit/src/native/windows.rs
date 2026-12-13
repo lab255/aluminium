@@ -572,12 +572,29 @@ mod tests {
     use aluminium_core::prelude::*;
     use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
 
+    /// The real cursor, mouse capture and foreground window are the
+    /// desktop's, shared by every test thread: a test that moves the
+    /// cursor, posts pointer messages or checks capture holds this for its
+    /// whole run, so another such test (on another thread of this binary)
+    /// cannot move the cursor or take the capture under it. One test
+    /// parking the cursor once ended another's press capture.
+    static DESKTOP_POINTER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Hold [`DESKTOP_POINTER`] (a failed test's poison is no reason to
+    /// fail the next).
+    fn desktop_pointer() -> std::sync::MutexGuard<'static, ()> {
+        DESKTOP_POINTER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// A capture never shows hover left by the runner's cursor: with the
     /// real cursor over a surface around a themed text field (hovered, as
     /// the field's chrome is), steadying the capture parks the cursor and
     /// the hover ends.
     #[test]
     fn steadying_a_capture_ends_a_hover_left_by_the_cursor() {
+        let _desktop = desktop_pointer();
         use aluminium_core::theme::{ControlStyle, ThemeScope};
         let hovered = std::rc::Rc::new(std::cell::Cell::new(false));
         let h = hovered.clone();
@@ -629,6 +646,7 @@ mod tests {
     /// another window leaves a drag in the first one going.
     #[test]
     fn a_scenario_pointer_cancel_in_another_window_leaves_the_drag() {
+        let _desktop = desktop_pointer();
         let app = App::new()
             .window(
                 Window::new("Main", || {
