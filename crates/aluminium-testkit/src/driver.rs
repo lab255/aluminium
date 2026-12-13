@@ -116,6 +116,17 @@ pub trait TestDriverExt: BackendTestDriver {
         1.0
     }
 
+    /// The insets `window`'s title bar (and toolbar) cover on the
+    /// platform, read from the native window: what the backend reports
+    /// with `WindowInsetsChanged`. [`DriverTarget`] gives its shadow the
+    /// same insets after every step, so content padded by them is laid
+    /// out alike (a platform's title bar is not the headless reference's
+    /// fixed one). `None` (the default): the shadow keeps its own.
+    fn window_insets(&self, window: WindowId) -> Option<aluminium_core::WindowInsets> {
+        let _ = window;
+        None
+    }
+
     /// Read `field` of `id` back from the native widget: `Ok(None)` when it
     /// does not apply to the widget's kind. The default refuses as a
     /// missing readback.
@@ -265,6 +276,7 @@ impl<D: TestDriverExt> DriverTarget<D> {
             scaled: BTreeSet::new(),
         };
         target.sync_scales();
+        target.sync_insets();
         target
     }
 
@@ -312,6 +324,21 @@ impl<D: TestDriverExt> DriverTarget<D> {
         }
     }
 
+    /// Give the shadow the insets the platform's windows report, where
+    /// the driver reads them (`TestDriverExt::window_insets`). The shadow
+    /// ignores them unless the backend declares `window_insets`, as the
+    /// core does.
+    fn sync_insets(&mut self) {
+        let windows: Vec<WindowId> = self.shadow.ui.windows.keys().copied().collect();
+        for window in windows {
+            if let Some(insets) = self.driver.window_insets(window) {
+                if insets.is_valid() {
+                    self.shadow.ui.set_window_insets(window, insets);
+                }
+            }
+        }
+    }
+
     /// Ids retired so far: every widget the app has destroyed.
     pub fn retired(&self) -> &BTreeSet<WidgetId> {
         &self.retired
@@ -320,6 +347,7 @@ impl<D: TestDriverExt> DriverTarget<D> {
     /// Move ids the shadow no longer has to the retired set.
     fn retire(&mut self) {
         self.sync_scales();
+        self.sync_insets();
         let now: BTreeSet<WidgetId> = self.shadow.ui.widgets.keys().copied().collect();
         self.retired.extend(self.live.difference(&now));
         self.retired.retain(|id| !now.contains(id));
@@ -580,6 +608,12 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
     }
 
     /// The driver's clipboard, if it equals the shadow's.
+    /// Placed by the shadow: frames match the backend's after every step
+    /// (they are compared), so the point is where the platform shows it.
+    fn window_point(&self, id: WidgetId) -> Result<(WindowId, f32, f32), String> {
+        self.shadow.window_point(id)
+    }
+
     fn clipboard(&self) -> Result<Option<String>, String> {
         let want = self.shadow.clipboard()?;
         // WS-1D's `BackendTestDriver::clipboard_text`.

@@ -54,6 +54,11 @@ pub enum Locator {
     /// The earliest widget, in document order, whose test identifier
     /// (`AccessibilityIdentifier`, set with `.test_id()`) equals this.
     TestId(String),
+    /// The earliest widget, in document order, with this button role
+    /// (`Prop::ButtonRole`): a dialog's default or cancel button. Not
+    /// [`ButtonRole::Normal`](aluminium_core::ButtonRole::Normal), which
+    /// every other button has.
+    Role(aluminium_core::ButtonRole),
 }
 
 impl Locator {
@@ -91,6 +96,10 @@ impl Locator {
             Locator::TestId(test_id) => nodes
                 .iter()
                 .find(|n| n.test_id.as_deref() == Some(test_id.as_str())),
+            Locator::Role(role) => nodes
+                .iter()
+                .filter(|_| *role != aluminium_core::ButtonRole::Normal)
+                .find(|n| n.button_role == *role),
         };
         hit.map(|n| n.id)
             .ok_or_else(|| format!("no widget matches {self}"))
@@ -151,11 +160,23 @@ impl Locator {
             if n.clickable {
                 return Ok(n.id);
             }
-            node = match n.parent {
-                aluminium_core::NativeParent::SurfaceContent(p)
-                | aluminium_core::NativeParent::ScrollContent(p) => tree.node(p),
-                _ => None,
-            };
+            node = crate::tree::container_of(n.parent).and_then(|p| tree.node(p));
+        }
+        Ok(hit)
+    }
+
+    /// The widget a secondary click on what this locator names asks for a
+    /// context menu from: the widget itself if it has one
+    /// (`Prop::ContextMenu`), else the nearest container that does (a
+    /// list row's title is a label in the row), else the widget.
+    pub fn resolve_context_menu(&self, tree: &Tree) -> Result<WidgetId, String> {
+        let hit = self.resolve(tree)?;
+        let mut node = tree.node(hit);
+        while let Some(n) = node {
+            if n.context_menu {
+                return Ok(n.id);
+            }
+            node = crate::tree::container_of(n.parent).and_then(|p| tree.node(p));
         }
         Ok(hit)
     }
@@ -169,6 +190,7 @@ impl fmt::Display for Locator {
             Locator::Nth(kind, index) => write!(f, "{kind:?}[{index}]"),
             Locator::Id(id) => write!(f, "{id}"),
             Locator::TestId(test_id) => write!(f, "test id {test_id:?}"),
+            Locator::Role(role) => write!(f, "the {role:?} button"),
         }
     }
 }
@@ -423,6 +445,12 @@ pub enum Step {
     ExpectClipboard(Option<String>),
     /// The URLs the app opened since [`Step::InterceptOpenUrl`], in order.
     ExpectOpenedUrls(Vec<String>),
+    /// Press and release the primary pointer button at the centre of the
+    /// located widget, in its window's coordinates (placed by the
+    /// reference layout, [`ScenarioTarget::window_point`]). For what takes
+    /// pointer events rather than clicks: a list row, located by its
+    /// title, gets the press its label lets through.
+    PointerClick { target: Locator },
 }
 
 /// A pointer press: WS-1D's `inspect::PointerPress`, mirrored until that
@@ -573,6 +601,7 @@ impl fmt::Display for Step {
             Step::InterceptOpenUrl => write!(f, "intercept opened URLs"),
             Step::ExpectClipboard(text) => write!(f, "expect the clipboard to hold {text:?}"),
             Step::ExpectOpenedUrls(urls) => write!(f, "expect opened URLs {urls:?}"),
+            Step::PointerClick { target } => write!(f, "pointer click at the centre of {target}"),
         }
     }
 }
@@ -969,6 +998,14 @@ impl Scenario {
         self.step(Step::ExpectClipboard(text.map(str::to_string)))
     }
 
+    /// Press and release the primary button at the centre of `target`
+    /// ([`Step::PointerClick`]).
+    pub fn pointer_click(self, target: impl Into<Locator>) -> Self {
+        self.step(Step::PointerClick {
+            target: target.into(),
+        })
+    }
+
     pub fn expect_opened_urls(self, urls: &[&str]) -> Self {
         self.step(Step::ExpectOpenedUrls(
             urls.iter().map(|u| u.to_string()).collect(),
@@ -1236,6 +1273,12 @@ pub trait ScenarioTarget {
     /// refuses.
     fn clipboard(&self) -> Result<Option<String>, String> {
         Err("this target cannot read the clipboard".to_string())
+    }
+
+    /// Widget `id`'s centre in its window's content coordinates, and the
+    /// window ([`Step::PointerClick`]). The default refuses.
+    fn window_point(&self, id: WidgetId) -> Result<(WindowId, f32, f32), String> {
+        Err(format!("this target cannot place {id} in its window"))
     }
 
     /// The URLs opened since [`Step::InterceptOpenUrl`]
@@ -1620,7 +1663,7 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                 x,
                 y,
             } => locator
-                .resolve(&target.tree())
+                .resolve_context_menu(&target.tree())
                 .and_then(|id| target.input(&Input::SecondaryClick { id, x: *x, y: *y })),
             Step::RespondToNextAlert(response) => {
                 target.input(&Input::RespondToNextAlert(*response))
@@ -1661,6 +1704,23 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
             Step::PointerCancel { window } => {
                 target.input(&Input::PointerCancel { window: *window })
             }
+            Step::PointerClick { target: locator } => (|| {
+                let id = locator.resolve(&target.tree())?;
+                let (window, x, y) = target.window_point(id)?;
+                let press = PointerPress::new(aluminium_core::PointerButton::Primary);
+                target.input(&Input::PointerDown {
+                    window,
+                    x,
+                    y,
+                    press,
+                })?;
+                target.input(&Input::PointerUp {
+                    window,
+                    x,
+                    y,
+                    press,
+                })
+            })(),
             Step::SimulateEnvironment(environment) => {
                 target.input(&Input::SimulateEnvironment(*environment))
             }
