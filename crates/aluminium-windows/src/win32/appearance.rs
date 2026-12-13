@@ -73,7 +73,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
-use windows::Win32::UI::Controls::{SetWindowTheme, PBM_SETBARCOLOR, PBM_SETBKCOLOR};
+use windows::Win32::UI::Controls::{SetWindowTheme, CLR_DEFAULT, PBM_SETBARCOLOR, PBM_SETBKCOLOR};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, GetClassNameW, GetWindowLongW, SendMessageW, SystemParametersInfoW,
     ES_MULTILINE, GWL_STYLE, SPI_GETHIGHCONTRAST, SPI_SETHIGHCONTRAST,
@@ -570,8 +570,28 @@ fn dark_theme_for(class: &str, multiline: bool) -> Option<PCWSTR> {
 /// A progress bar draws without visual styles in both appearances, so it
 /// takes colours: the accent on a track of the separator colour (the
 /// themed bar is green on a light trough even in a dark window).
-fn style_progress_bar(hwnd: HWND, dark: bool) {
-    let palette = if dark { Palette::Dark } else { Palette::Light };
+pub(super) fn style_progress_bar(hwnd: HWND, palette: Palette) {
+    if palette == Palette::HighContrast {
+        // The contrast theme's own colours: the default theme and
+        // CLR_DEFAULT, which draw in the system's highlight and face.
+        // SAFETY: hwnd is a live progress bar.
+        unsafe {
+            let _ = SetWindowTheme(hwnd, PCWSTR::null(), PCWSTR::null());
+            SendMessageW(
+                hwnd,
+                PBM_SETBARCOLOR,
+                None,
+                Some(LPARAM(CLR_DEFAULT as u32 as isize)),
+            );
+            SendMessageW(
+                hwnd,
+                PBM_SETBKCOLOR,
+                None,
+                Some(LPARAM(CLR_DEFAULT as u32 as isize)),
+            );
+        }
+        return;
+    }
     let track =
         super::widgets::composite(system_rgba(SystemColor::Separator, palette), palette.face());
     // SAFETY: hwnd is a live progress bar; empty theme names turn visual
@@ -599,7 +619,14 @@ fn theme_one(hwnd: HWND, dark: bool) {
     let len = unsafe { GetClassNameW(hwnd, &mut buf) }.max(0) as usize;
     let class = String::from_utf16_lossy(&buf[..len]);
     if class.eq_ignore_ascii_case("msctls_progress32") {
-        style_progress_bar(hwnd, dark);
+        let palette = if high_contrast() {
+            Palette::HighContrast
+        } else if dark {
+            Palette::Dark
+        } else {
+            Palette::Light
+        };
+        style_progress_bar(hwnd, palette);
         return;
     }
     if class.eq_ignore_ascii_case("msctls_trackbar32") {
