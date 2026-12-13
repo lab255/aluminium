@@ -197,8 +197,10 @@ the window's, so a grid beside a sidebar stacks sooner than one that has
 the window to itself. Only the layout changes: no widget is created or
 destroyed, and a field being edited keeps its edit. A column's minimum is
 the widest of its one-column cells at their minimum content width (a fixed
-column's is its width). A cell spanning rows (a section background) spans
-the stacked rows of the rows it covered. The default, `GridCollapse::Never`,
+column's is its width). While such a grid keeps its columns, a fill
+column is never narrower than that minimum (`minmax(auto, fr)`), since the
+grid has room for it then. A cell spanning rows (a section background)
+spans the stacked rows of the rows it covered. The default, `GridCollapse::Never`,
 keeps the columns and lets cells shrink.
 
 ### Page
