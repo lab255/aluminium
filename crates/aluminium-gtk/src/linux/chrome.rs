@@ -11,8 +11,9 @@
 //!   `Navigation` at the start, `Primary` at the end, `Principal` and
 //!   `Search` in the title's place (a `GtkSearchEntry`).
 //! * **Without it** a `GtkHeaderBar` is the window's title bar (title and
-//!   subtitle in the title widget), the menu bar stays above the content,
-//!   and toolbars are declared unsupported (the core composes them).
+//!   subtitle in the title widget) and the menu bar stays above the
+//!   content. Toolbar items go in the header bar as with libadwaita, and
+//!   the primary menu holds only the toolbar's `Secondary` items.
 //! * **Styles.** `Plain` and `Unified` are the same on GNOME: the header
 //!   bar is the toolbar's band. `FullSizeContent` runs the content under
 //!   a flat header bar (`extend-content-to-top-edge`, or the header bar
@@ -536,9 +537,7 @@ fn build_item(
             }
         }
     };
-    if item.placement == ToolbarPlacement::Secondary
-        && matches!(item.kind, ToolbarItemKind::Button)
-        && chrome.uses_primary_menu()
+    if item.placement == ToolbarPlacement::Secondary && matches!(item.kind, ToolbarItemKind::Button)
     {
         // A checked command keeps its state: a boolean-state action, which
         // the menu draws with a check mark. Activating it only reports;
