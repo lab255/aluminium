@@ -387,21 +387,13 @@ pub(crate) fn text_on(fill: aluminium_core::protocol::Rgba) -> aluminium_core::p
 }
 
 /// An alert's default button (Return), as an index into `roles` (the
-/// buttons as sent), given their display `order`: the `Default` button;
-/// without one, the `Cancel` button; without either, the first button in
-/// display order that is not `Destructive`. A `Destructive` button is
-/// never the default; `None` when every button is destructive.
+/// buttons as sent): the `Default` button; without one, the `Cancel`
+/// button; without either, none (Return then presses nothing, as in the
+/// headless reference). A `Destructive` button is never the default.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub(crate) fn alert_default(roles: &[ButtonRole], order: &[usize]) -> Option<usize> {
+pub(crate) fn alert_default(roles: &[ButtonRole]) -> Option<usize> {
     let find = |role| roles.iter().position(|r| *r == role);
-    find(ButtonRole::Default)
-        .or_else(|| find(ButtonRole::Cancel))
-        .or_else(|| {
-            order
-                .iter()
-                .copied()
-                .find(|&i| roles.get(i).is_some_and(|r| *r != ButtonRole::Destructive))
-        })
+    find(ButtonRole::Default).or_else(|| find(ButtonRole::Cancel))
 }
 
 /// The button a key activates after the focused widget passed on it
@@ -587,21 +579,16 @@ mod tests {
     fn a_destructive_alert_button_is_never_the_default() {
         use aluminium_core::protocol::ButtonRole::{Cancel, Default, Destructive, Normal};
         // [Delete, Cancel]: Cancel, not Delete.
-        assert_eq!(
-            super::alert_default(&[Destructive, Cancel], &[0, 1]),
-            Some(1)
-        );
+        assert_eq!(super::alert_default(&[Destructive, Cancel]), Some(1));
         // An explicit Default wins.
         assert_eq!(
-            super::alert_default(&[Destructive, Default, Cancel], &[0, 1, 2]),
+            super::alert_default(&[Destructive, Default, Cancel]),
             Some(1)
         );
-        // No Default or Cancel: the first non-destructive in display order.
-        assert_eq!(
-            super::alert_default(&[Destructive, Normal], &[0, 1]),
-            Some(1)
-        );
-        assert_eq!(super::alert_default(&[Destructive], &[0]), None);
+        // No Default or Cancel: none, even with a Normal button after a
+        // Destructive one (the task dialog would default to the first).
+        assert_eq!(super::alert_default(&[Destructive, Normal]), None);
+        assert_eq!(super::alert_default(&[Destructive]), None);
     }
 
     #[test]

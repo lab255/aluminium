@@ -10,10 +10,10 @@
 //!   the main icon (information, warning, error). Buttons are custom task
 //!   dialog buttons in Windows order: the `Cancel` button last, the others
 //!   as sent. The default (Return) is the `Default` button; without one,
-//!   the `Cancel` button; without either, the first button that is not
-//!   `Destructive`. A `Destructive` button is never the default
-//!   (coordinator ruling), though Windows would default to the first
-//!   button, often the destructive one. Windows has no destructive button
+//!   the `Cancel` button; without either, none: a task dialog always
+//!   defaults to some button (the first, often the destructive one), so
+//!   Return is filtered out while such an alert is open. A `Destructive`
+//!   button is never the default (coordinator ruling). Windows has no destructive button
 //!   style, so `Destructive` looks like any other. The
 //!   reported index is always into the buttons as sent.
 //! * **Dismissal.** Escape and the close box are allowed: they choose the
@@ -297,10 +297,10 @@ fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: HWND) -> Option<usize>
         })
         .collect();
     let roles: Vec<ButtonRole> = alert.buttons.iter().map(|b| b.role).collect();
-    let default = crate::logic::alert_default(&roles, &display_order(&alert.buttons));
+    let default = crate::logic::alert_default(&roles);
     // A task dialog always has a default (0 means the first button), so
-    // with none allowed (only Destructive buttons) Return is filtered out
-    // of the dialog's loop instead (`NoReturn`).
+    // with none (no Default or Cancel button) Return is filtered out of
+    // the dialog's loop instead (`NoReturn`).
     let no_default = default.is_none();
     let default = default.map_or(0, |i| FIRST_BUTTON + i as i32);
     // TD_INFORMATION_ICON, TD_WARNING_ICON, TD_ERROR_ICON
@@ -376,9 +376,9 @@ fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: HWND) -> Option<usize>
 }
 
 /// While alive, a thread message filter (`WH_MSGFILTER`) drops plain
-/// Return from dialog loops on this thread: an alert whose buttons are all
-/// `Destructive` has no default, and Return must not press one (focused
-/// or first). Space and clicks still do.
+/// Return from dialog loops on this thread: an alert with no Default or
+/// Cancel button has no default, and Return must not press one (focused
+/// or first). Escape, Space and clicks still answer.
 struct NoReturn(HHOOK);
 
 impl NoReturn {
