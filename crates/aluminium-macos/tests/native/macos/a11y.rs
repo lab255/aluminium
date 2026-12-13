@@ -53,30 +53,12 @@ fn the_gallerys_accessibility_tree_is_the_headless_one() {
     let mut headless = HeadlessUi::from_core(UiCore::new(gallery_app()), capabilities);
     let batch = headless.core().init();
     headless.apply_mutations(batch);
-    let expected = without_unexposed_states(&headless.a11y_tree());
+    let expected = headless.a11y_tree();
     let actual = native.a11y_tree();
     assert_eq!(
         actual, expected,
         "\n--- native ---\n{actual}\n--- headless ---\n{expected}"
     );
-}
-
-/// The reference without the two states AppKit does not expose yet: a
-/// selected list row and a required field (the conformance expected-fail
-/// entry `accessibility-states`).
-// TODO(WS-4): drop this once AppKit exposes AccessibilitySelected and
-// AccessibilityRequired.
-fn without_unexposed_states(tree: &str) -> String {
-    tree.lines()
-        .map(|line| {
-            // Bare flags only (`selected=` is the selected item's text).
-            let words: Vec<&str> = line
-                .split(' ')
-                .filter(|w| *w != "selected" && *w != "required")
-                .collect();
-            words.join(" ") + "\n"
-        })
-        .collect()
 }
 
 /// The accessibility props reach the platform tree: a label (and its

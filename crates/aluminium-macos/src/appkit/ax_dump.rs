@@ -172,7 +172,10 @@ impl Shared {
             match by_element.get(&view_ptr(&child)) {
                 Some(&(id, kind)) => {
                     self.dump_element(&child, id, depth, out);
-                    if matches!(kind, WidgetKind::Surface | WidgetKind::Scroll) {
+                    if matches!(
+                        kind,
+                        WidgetKind::Surface | WidgetKind::Scroll | WidgetKind::SplitView
+                    ) {
                         self.dump_children(&child, depth + 1, by_element, out);
                     }
                 }
@@ -285,7 +288,9 @@ impl Shared {
                 msg_send![element, isAccessibilityFocused],
             )
         };
-        if !enabled {
+        // A split view is a container AppKit reports as not enabled; it has
+        // no enabled state of its own in the reference.
+        if !enabled && name != "split-group" {
             let _ = write!(out, " disabled");
         }
         // SAFETY: BOOL accessibility getters with no arguments.
