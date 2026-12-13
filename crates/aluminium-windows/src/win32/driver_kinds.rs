@@ -347,9 +347,13 @@ impl Win32TestDriver {
                 },
             },
         };
-        // SAFETY: plain window-manager and input calls; `point` is valid
-        // for writes and the inputs are fully initialized.
+        let mut parked = POINT::default();
+        // SAFETY: plain window-manager and input calls; the points are
+        // valid for writes and the inputs are fully initialized.
         unsafe {
+            // Put the cursor back afterwards, so a later test does not
+            // start with it over its window.
+            let _ = GetCursorPos(&mut parked);
             let _ = ClientToScreen(hwnd, &mut point);
             let _ = SetForegroundWindow(GetAncestor(hwnd, GA_ROOT));
             SetCursorPos(point.x, point.y).map_err(|e| format!("SetCursorPos: {e}"))?;
@@ -363,6 +367,8 @@ impl Win32TestDriver {
             }
         }
         self.pump(Duration::from_millis(100));
+        // SAFETY: a plain cursor call.
+        let _ = unsafe { SetCursorPos(parked.x, parked.y) };
         Ok(())
     }
 
