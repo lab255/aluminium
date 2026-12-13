@@ -299,7 +299,12 @@ pub enum SystemColor {
     TertiaryLabel,
     /// Placeholder text in empty inputs.
     PlaceholderText,
-    /// Link text.
+    /// Link text, and the accent used as a text colour: text and glyphs
+    /// in the accent hue on the window or a control background (a link, a
+    /// plain button's title, an accent-tinted label). Unlike
+    /// [`SystemColor::Accent`], which is a fill, it is tuned to read as
+    /// text on the window in each appearance (AppKit `linkColor`, WinUI
+    /// `AccentTextFillColorPrimary`, libadwaita `accent_color`).
     Link,
     /// The user's accent colour.
     Accent,
@@ -311,6 +316,14 @@ pub enum SystemColor {
     Separator,
     /// The background of selected content.
     SelectedContentBackground,
+    /// Text and glyphs drawn on an accent fill (a prominent button's
+    /// label): AppKit `alternateSelectedControlTextColor`, WinUI
+    /// `TextOnAccentFillColorPrimary`, libadwaita `accent_fg_color`.
+    TextOnAccent,
+    /// Text drawn on [`SystemColor::SelectedContentBackground`] (a selected
+    /// row's title): AppKit `alternateSelectedControlTextColor`, Win32
+    /// `COLOR_HIGHLIGHTTEXT`, GTK `theme_selected_fg_color`.
+    SelectedContentText,
 }
 
 impl SystemColor {
@@ -331,6 +344,8 @@ impl SystemColor {
             SystemColor::ControlBackground => Rgba::rgb(255, 255, 255),
             SystemColor::Separator => Rgba::new(0, 0, 0, 26),
             SystemColor::SelectedContentBackground => Rgba::rgb(0, 99, 225),
+            SystemColor::TextOnAccent => Rgba::rgb(255, 255, 255),
+            SystemColor::SelectedContentText => Rgba::rgb(255, 255, 255),
         }
     }
 }
@@ -478,6 +493,17 @@ pub enum AccessibilityRole {
     Log,
     /// A container of panes separated by dividers.
     SplitGroup,
+    /// One option of a radio group: a native `RadioGroup`'s options are
+    /// exposed as `RadioButton` children of it, and a themed radio
+    /// option carries this role on its own surface.
+    RadioButton,
+    /// A status message: a toast, a banner's text, a status bar item.
+    /// Assistive technology treats it as a polite live region (AppKit
+    /// `NSAccessibilityRole` group with the status subrole, UIA
+    /// `LiveSetting::Polite`, ATK `ROLE_STATUSBAR`/`GTK_ACCESSIBLE_ROLE_STATUS`).
+    /// To have a message read out when it appears, also call
+    /// [`announce`](crate::view::announce).
+    Status,
 }
 
 impl AccessibilityRole {
@@ -508,6 +534,8 @@ impl AccessibilityRole {
             AccessibilityRole::WebArea => "web-area",
             AccessibilityRole::Log => "log",
             AccessibilityRole::SplitGroup => "split-group",
+            AccessibilityRole::RadioButton => "radio-button",
+            AccessibilityRole::Status => "status",
         }
     }
 
@@ -522,6 +550,7 @@ impl AccessibilityRole {
                 | AccessibilityRole::Checkbox
                 | AccessibilityRole::Switch
                 | AccessibilityRole::RadioGroup
+                | AccessibilityRole::RadioButton
                 | AccessibilityRole::Slider
                 | AccessibilityRole::PopUpButton
                 | AccessibilityRole::TextField
@@ -906,10 +935,19 @@ pub struct Capabilities {
     /// core's answer.
     pub quit_requests: bool,
     /// Accepts `ButtonRole::Default` and `ButtonRole::Cancel` on a clickable
-    /// `Surface`: plain Return or Escape clicks the topmost such surface
-    /// before any button (see "Keyboard dispatch"). The core gives a
-    /// popover's scrim the Cancel role, so Escape dismisses it.
+    /// `Surface`: plain Return or Escape clicks the topmost visible,
+    /// enabled such surface before any button, unless the focused widget
+    /// took the key (see "Keyboard dispatch"). The core gives a popover's
+    /// scrim the Cancel role, so Escape dismisses it, and themed buttons
+    /// their own role, so Return and Escape reach them as native ones.
     pub surface_button_roles: bool,
+    /// Reads `Mutation::Announce` messages out through assistive
+    /// technology (AppKit `NSAccessibilityAnnouncementRequestedNotification`,
+    /// UIA `RaiseNotificationEvent`, GTK `gtk_accessible_announce`).
+    pub announcements: bool,
+    /// Honours `Prop::Modal`: key equivalents and button roles stay inside
+    /// the topmost visible modal surface of the window.
+    pub modal_surfaces: bool,
 }
 
 /// A settable property of a native widget.
@@ -1133,6 +1171,13 @@ pub enum Prop {
     /// sibling is topmost for Tab and UI Automation order) keeps it at the
     /// bottom of its siblings' z-order. Only `Surface` takes it.
     Backdrop(bool),
+    /// A `Surface` that is modal in its window (an in-window dialog on the
+    /// overlay layer): while the topmost visible modal surface is shown,
+    /// key equivalents and button roles consider only the widgets inside
+    /// it, so the dialog's default button beats the content's (see
+    /// "Keyboard dispatch"). Needs `Capabilities::modal_surfaces`. Only
+    /// `Surface` takes it.
+    Modal(bool),
 }
 
 /// Where a native widget is attached and what its frames are relative to.
@@ -1433,6 +1478,15 @@ pub enum Mutation {
     /// widget in no scroll view. Always supported.
     ScrollToVisible {
         id: WidgetId,
+    },
+    /// Have assistive technology read `message` out politely (after what
+    /// it is reading), without moving focus: a toast appearing, a task
+    /// finishing. `window` is the window it concerns, if any (some
+    /// platforms post it on that window's element). Nothing is reported
+    /// back; with no screen reader running it does nothing.
+    Announce {
+        window: Option<WindowId>,
+        message: String,
     },
 }
 
@@ -2723,7 +2777,9 @@ pub enum WindowStyle {
 /// The part of a window's content area that its title bar, toolbar and
 /// window buttons cover, in logical points from each edge. `leading` and
 /// `trailing` follow the reading direction (leading is left in
-/// left-to-right layouts). Build one with [`WindowInsets::new`].
+/// left-to-right layouts) and cover the content area only: window buttons
+/// inside the title bar band (macOS's traffic lights) are above the
+/// content, so they add nothing to `leading`. Build one with [`WindowInsets::new`].
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 #[non_exhaustive]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]

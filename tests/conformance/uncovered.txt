@@ -50,3 +50,5 @@ Mutation::SetActivationPolicy: new in WS-1D; activation policy scenario pending 
 Mutation::SetClipboardText: new in WS-1D; clipboard scenario pending, uses clipboard_text (WS-7 Phase D)
 Mutation::OpenUrl: new in WS-1D; open-URL scenario pending (WS-7 Phase D)
 Mutation::ScrollToVisible: new in WS-1D; scroll-to-visible scenario pending (WS-7 Phase D)
+Mutation::Announce: new in WS-1D2 (for WS-10B toasts); announcement scenario pending, needs a driver readback of announcements and Capabilities::announcements on a backend (WS-7 Phase D)
+Prop::Modal: new in WS-1D2 (for WS-10B dialogs); modal-dialog scenario pending (Return in a show_modal_overlay dialog presses its default, not the window's), needs Capabilities::modal_surfaces on a backend (WS-7 Phase D)
