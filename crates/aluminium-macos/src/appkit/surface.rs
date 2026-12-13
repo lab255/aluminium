@@ -1309,8 +1309,15 @@ impl CornerSpec {
         }
     }
 
+    /// Set the radius and the rounded corners on `layer`. The radius is
+    /// limited to half the layer's shorter side, as `rounded_path` limits
+    /// it: past that Core Animation draws nothing in a masking layer, and a
+    /// pill radius (999) would make the surface vanish. The surface applies
+    /// it again whenever its frame changes (`update_shape`).
     fn apply(&self, layer: &CALayer) {
-        layer.setCornerRadius(self.radius);
+        let size = layer.bounds().size;
+        let limit = (size.width.min(size.height) / 2.0).max(0.0);
+        layer.setCornerRadius(self.radius.min(limit));
         // SAFETY: `maskedCorners` is a `CACornerMask` (NSUInteger) property.
         let _: () = unsafe { msg_send![layer, setMaskedCorners: self.masked] };
     }

@@ -71,6 +71,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_label_and_its_controls_share_a_baseline_in_a_row,
     ),
     (
+        "chrome::a_pill_radius_is_half_the_shorter_side_and_still_draws",
+        a_pill_radius_is_half_the_shorter_side_and_still_draws,
+    ),
+    (
         "chrome::a_toolbar_click_runs_its_handler_and_a_disabled_item_does_not",
         a_toolbar_click_runs_its_handler_and_a_disabled_item_does_not,
     ),
@@ -1444,6 +1448,42 @@ impl OneRow {
         // SAFETY: NSObject's `init` on an allocated instance.
         unsafe { objc2::msg_send![super(this), init] }
     }
+}
+
+/// A pill radius (999, as `RadiusStyle::Pill` sends) is limited to half the
+/// surface's shorter side, as AppKit draws nothing in a masking layer whose
+/// radius is larger; the surface still paints, and the limit follows a
+/// frame change.
+fn a_pill_radius_is_half_the_shorter_side_and_still_draws() {
+    let app = App::new().window(
+        Window::new("Pill", || {
+            Column::new()
+                .padding(20.0)
+                .child(
+                    Surface::new()
+                        .width(200.0)
+                        .height(40.0)
+                        .corner_radius(999.0)
+                        .background(aluminium_core::Rgba::rgb(255, 0, 0))
+                        .test_id("pill"),
+                )
+                .into()
+        })
+        .size(300.0, 120.0),
+    );
+    let driver = driver(app);
+    let pill = driver.view(by_test_id(&driver, "pill")).unwrap();
+    let layer = pill.layer().unwrap();
+    assert!(layer.masksToBounds());
+    assert_eq!(layer.cornerRadius(), 20.0);
+    let rep = super::common::render_layer(&pill);
+    let colour = super::common::densest_pixel(&rep);
+    assert!(
+        colour.redComponent() > 0.8 && colour.greenComponent() < 0.3,
+        "the pill is drawn: {colour:?}"
+    );
+    pill.setFrameSize(NSSize::new(200.0, 24.0));
+    assert_eq!(layer.cornerRadius(), 12.0, "after a frame change");
 }
 
 fn sidebar_rows_and_the_scroll_gutter_follow_the_user_settings() {
