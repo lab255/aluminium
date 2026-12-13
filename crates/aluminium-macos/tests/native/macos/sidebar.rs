@@ -61,6 +61,14 @@ pub const TESTS: &[(&str, fn())] = &[
         "sidebar::a_sidebar_that_starts_collapsed_shows_its_pane_when_it_expands",
         a_sidebar_that_starts_collapsed_shows_its_pane_when_it_expands,
     ),
+    (
+        "sidebar::a_window_resize_is_neither_reported_nor_saved",
+        a_window_resize_is_neither_reported_nor_saved,
+    ),
+    (
+        "sidebar::a_fixed_pane_after_the_sidebar_keeps_its_exact_size",
+        a_fixed_pane_after_the_sidebar_keeps_its_exact_size,
+    ),
 ];
 
 thread_local! {
@@ -579,7 +587,6 @@ fn a_sidebar_that_starts_collapsed_shows_its_pane_when_it_expands() {
     );
     let mut driver = driver(app);
     let window = WindowId(1);
-    make_key(&mut driver, window);
     driver.pump(SETTLE);
     let controller = controller(&driver);
     let items = items(&controller);
@@ -605,4 +612,104 @@ fn a_sidebar_that_starts_collapsed_shows_its_pane_when_it_expands() {
     );
     let inbox = driver.view(by_test_id(&driver, "inbox")).unwrap();
     assert!(!inbox.isHiddenOrHasHiddenAncestor());
+}
+
+const AUTOSAVE: &str = "sidebar-test";
+
+fn autosaved_app() -> App {
+    take_changes();
+    App::new().window(
+        Window::new("Mailboxes", || {
+            SplitView::new()
+                .pane(
+                    Pane::new(Text::new("sidebar"))
+                        .size(220.0)
+                        .limits(150.0, 400.0)
+                        .sidebar(),
+                )
+                .pane(Pane::new(Text::new("content")).limits(200.0, f32::INFINITY))
+                .on_change(|c| CHANGES.with(|l| l.borrow_mut().push(c)))
+                .autosave(AUTOSAVE)
+                .into()
+        })
+        .style(WindowStyle::Unified)
+        .size(800.0, 500.0),
+    )
+}
+
+/// A narrower window squeezes the hosted sidebar for display only (the
+/// contract's clamp): the core is not told and the autosave keeps the
+/// size the user dragged, which comes back as the window grows.
+fn a_window_resize_is_neither_reported_nor_saved() {
+    MacosTestDriver::forget_split_positions(AUTOSAVE);
+    let window = WindowId(1);
+    {
+        let mut driver = driver(autosaved_app());
+        driver.pump(SETTLE);
+        let controller = controller(&driver);
+        controller
+            .splitView()
+            .setPosition_ofDividerAtIndex(300.0, 0);
+        driver.pump(SETTLE);
+        let last = take_changes().pop().expect("the drag is reported");
+        assert_eq!(last.sizes[0], 300.0);
+
+        driver.resize_window(window, 420.0, 500.0).unwrap();
+        driver.pump(SETTLE);
+        assert!(
+            slot(&controller, 0).size.width < 300.0,
+            "squeezed to fit: {:?}",
+            slot(&controller, 0)
+        );
+        let changes = take_changes();
+        assert!(changes.is_empty(), "the squeeze is reported: {changes:?}");
+
+        driver.resize_window(window, 800.0, 500.0).unwrap();
+        settle_until(&mut driver, || slot(&controller, 0).size.width == 300.0);
+        assert_eq!(slot(&controller, 0).size.width, 300.0, "back as it grows");
+        let changes = take_changes();
+        assert!(changes.is_empty(), "the growth is reported: {changes:?}");
+    }
+    let mut driver = driver(autosaved_app());
+    driver.pump(SETTLE);
+    let restored = slot(&controller(&driver), 0).size.width;
+    MacosTestDriver::forget_split_positions(AUTOSAVE);
+    assert_eq!(restored, 300.0, "the autosave keeps the dragged size");
+}
+
+/// A pane after the first gets the size the core gave it, its limits
+/// included: the divider's point is not taken out of it.
+fn a_fixed_pane_after_the_sidebar_keeps_its_exact_size() {
+    let app = App::new().window(
+        Window::new("Mailboxes", || {
+            SplitView::new()
+                .pane(Pane::new(Text::new("sidebar")).size(200.0).sidebar())
+                .pane(
+                    Pane::new(Text::new("list"))
+                        .size(400.0)
+                        .limits(400.0, 400.0),
+                )
+                .pane(Pane::new(Text::new("content")))
+                .into()
+        })
+        .style(WindowStyle::Unified)
+        .size(900.0, 500.0),
+    );
+    let mut driver = driver(app);
+    driver.pump(SETTLE);
+    assert!(driver.sidebar_controller(WindowId(1)).is_some(), "hosted");
+    let split = only(&driver, WidgetKind::SplitView);
+    let widths: Vec<(f64, f64)> = driver
+        .split_panes(split)
+        .iter()
+        .map(|p| {
+            let f = in_window(p);
+            (f.origin.x, f.size.width)
+        })
+        .collect();
+    assert_eq!(
+        widths,
+        vec![(0.0, 200.0), (201.0, 400.0), (602.0, 298.0)],
+        "each pane at its size, a 1 pt divider after each but the last"
+    );
 }
