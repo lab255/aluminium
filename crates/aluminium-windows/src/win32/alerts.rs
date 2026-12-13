@@ -42,7 +42,8 @@ use super::util::wide;
 use super::widgets::get_window_text;
 
 use windows::core::{HRESULT, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, S_OK, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, S_OK, WPARAM};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Controls::{
     TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TASKDIALOG_FLAGS, TASKDIALOG_NOTIFICATIONS,
     TDF_ALLOW_DIALOG_CANCELLATION, TDF_CALLBACK_TIMER, TDF_POSITION_RELATIVE_TO_WINDOW,
@@ -52,7 +53,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetFocus, IsWindowEnabled, VK_ESCAPE, VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, PostMessageW, RegisterWindowMessageW, IDCANCEL, WM_KEYDOWN, WM_KEYUP, WM_NULL,
+    CallNextHookEx, DestroyWindow, PostMessageW, RegisterWindowMessageW, SetWindowsHookExW,
+    UnhookWindowsHookEx, HHOOK, IDCANCEL, MSG, MSGF_DIALOGBOX, WH_MSGFILTER, WM_CHAR, WM_KEYDOWN,
+    WM_KEYUP, WM_NULL,
 };
 
 /// The first custom button id; button `i` as sent is `FIRST_BUTTON + i`.
@@ -294,8 +297,12 @@ fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: HWND) -> Option<usize>
         })
         .collect();
     let roles: Vec<ButtonRole> = alert.buttons.iter().map(|b| b.role).collect();
-    let default = crate::logic::alert_default(&roles, &display_order(&alert.buttons))
-        .map_or(0, |i| FIRST_BUTTON + i as i32);
+    let default = crate::logic::alert_default(&roles, &display_order(&alert.buttons));
+    // A task dialog always has a default (0 means the first button), so
+    // with none allowed (only Destructive buttons) Return is filtered out
+    // of the dialog's loop instead (`NoReturn`).
+    let no_default = default.is_none();
+    let default = default.map_or(0, |i| FIRST_BUTTON + i as i32);
     // TD_INFORMATION_ICON, TD_WARNING_ICON, TD_ERROR_ICON
     // (MAKEINTRESOURCEW(-3), (-1), (-2)).
     let icon = match alert.style {
@@ -357,12 +364,66 @@ fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: HWND) -> Option<usize>
     };
     // SAFETY: every pointer in `config` (strings, buttons, callback data)
     // outlives the call, which runs the dialog's modal loop on this thread.
-    let result = unsafe { comctl32().task_dialog_indirect(&config) };
+    let result = {
+        let _filter = no_default.then(NoReturn::install);
+        unsafe { comctl32().task_dialog_indirect(&config) }
+    };
     enable_again(disabled);
     match result {
         Some((hr, pressed)) if hr.is_ok() => reported_button(&alert.buttons, pressed),
         _ => None,
     }
+}
+
+/// While alive, a thread message filter (`WH_MSGFILTER`) drops plain
+/// Return from dialog loops on this thread: an alert whose buttons are all
+/// `Destructive` has no default, and Return must not press one (focused
+/// or first). Space and clicks still do.
+struct NoReturn(HHOOK);
+
+impl NoReturn {
+    fn install() -> NoReturn {
+        // SAFETY: a thread-local hook on this thread, removed on drop.
+        let hook = unsafe {
+            SetWindowsHookExW(
+                WH_MSGFILTER,
+                Some(no_return_filter),
+                None,
+                GetCurrentThreadId(),
+            )
+        }
+        .unwrap_or_default();
+        NoReturn(hook)
+    }
+}
+
+impl Drop for NoReturn {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: the hook installed by `install`.
+            unsafe {
+                let _ = UnhookWindowsHookEx(self.0);
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn no_return_filter(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == MSGF_DIALOGBOX as i32 && lparam.0 != 0 {
+        // SAFETY: for WH_MSGFILTER, lparam points at the MSG being filtered.
+        let msg = unsafe { &*(lparam.0 as *const MSG) };
+        let key = msg.message == WM_KEYDOWN || msg.message == WM_CHAR;
+        let enter = if msg.message == WM_CHAR {
+            msg.wParam.0 == 0x0D
+        } else {
+            msg.wParam.0 == usize::from(VK_RETURN.0)
+        };
+        if key && enter {
+            return LRESULT(1);
+        }
+    }
+    // SAFETY: passing the hook on.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
 /// For app-modal native UI (alerts, file dialogs) owned by `owner`:

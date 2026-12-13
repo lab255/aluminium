@@ -246,3 +246,46 @@ fn return_and_escape_on_a_destructive_alert_without_a_default_both_cancel() {
     );
     assert!(driver.alert_dialog().is_none());
 }
+
+/// Blocker from review, round 2: an alert whose only button is
+/// Destructive has no default, through the real task dialog: Return does
+/// not press Delete (the dialog gives up and closes with no button), and
+/// Escape closes it with no button.
+#[test]
+fn return_on_a_destructive_only_alert_presses_nothing() {
+    use aluminium_core::inspect::AlertResponse;
+    use aluminium_core::protocol::Key;
+    let _serial = serial();
+    let results = Results::default();
+    let r = results.clone();
+    let mut driver = start(
+        App::new().window(
+            Window::new("Alerts", move || {
+                let r = r.clone();
+                Column::new()
+                    .padding(12.0)
+                    .child(Button::new("Ask").on_click(move || {
+                        let r = r.clone();
+                        show_alert(
+                            AlertOptions::new("Delete the file?")
+                                .button(AlertButton::new("Delete").role(ButtonRole::Destructive)),
+                            move |b| r.borrow_mut().push(b),
+                        );
+                    }))
+                    .into()
+            })
+            .size(300.0, 160.0),
+        ),
+    );
+    for key in [Key::Enter, Key::Escape] {
+        BackendTestDriver::respond_to_next_alert(&mut driver, AlertResponse::Key(key)).unwrap();
+        driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
+        driver.pump(SETTLE * 4);
+    }
+    assert_eq!(
+        *results.borrow(),
+        [None, None],
+        "neither Return nor Escape pressed Delete"
+    );
+    assert!(driver.alert_dialog().is_none());
+}
