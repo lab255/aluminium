@@ -691,8 +691,9 @@ elsewhere), `menu "View" "Toggle Sidebar"` (a menu bar item by its path),
 "Placeholder" "text"` picks one), `context-menu L "Item" …` (L's context
 menu, or its row's, and the item by its path; no path dismisses it),
 `click-row L` (a pointer press and release at L's centre: a list row by
-its title), `alert N` / `alert dismiss` (the answer to the next alert,
-given before the step that opens it), `resize W H`, `wait MS`,
+its title), `alert N` / `alert dismiss` / `alert hold` (the answer to the next alert,
+given before the step that opens it; `hold` leaves it up for
+`expect-alert "Title"` and the capture), `resize W H`, `wait MS`,
 `expect-shown "text"`, `expect-absent L`. A locator `L` is `"text"`,
 `placeholder "text"`, `id name` (a `.test_id()`), `label "name"` (the
 accessible name, `.a11y_label()`), `role default` /
@@ -701,6 +702,21 @@ accessible name, `.a11y_label()`), `role default` /
 A malformed file, or one naming no example, fails the run; an expectation
 that fails makes the scene `NOT CAPTURED`. The syntax is in
 `visual::scenes`.
+
+**Scenes a platform cannot capture yet** are listed, one per line, in
+`tests/visual/expected-fail/<platform>.txt` (`macos`, `windows`, `linux`;
+`visual::expected_failures`), in the conformance lists' format:
+`<scene>: step <n> <kind> — <reason> (owner WS-n)`. `<scene>` is a scene
+with or without its appearance (`showcase-notes.delete-alert` covers
+`.light` and `.dark`). A native run judges a listed scene by the step its
+process failed at (the child records `step <n> <kind>` beside its capture):
+that failure is `expected failure` in the report and does not fail the job;
+another step or kind is `NOT CAPTURED`, saying how it differs. A listed
+scene that captures is an `UNEXPECTED PASS` and an entry naming no scene a
+`STALE ENTRY`; both fail the job, so the list shrinks as hooks land. An app
+lists its own scenes in the PR that adds them, typically an `alert hold`
+scene on a platform without `hold_next_alert`, or a `toolbar-search` scene
+without `type_in_toolbar_search`. Headless runs ignore the list.
 
 **Adding a scene for an example** is a one-file change: create or edit
 `tests/visual/scenes/<example>.scenes`,
