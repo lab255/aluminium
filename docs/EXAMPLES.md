@@ -297,52 +297,84 @@ show_alert(
 );
 ```
 
-## 8. gallery — every widget, plus the responsive demo (Rust only)
+## 8. gallery — every component in every state (Rust only)
 
 ```sh
 cargo run -p gallery-rs
 ALUMINIUM_HEADLESS=1 cargo run -p gallery-rs   # CI validation
 ```
 
-Every widget kind in one window: text styling (a text role, a colour
-token, wrap, alignment), buttons, checkbox-gated enabling, a slider with a live label,
-a text input with placeholder, submit counter, and clear button, a text
-area with a live character/line count (Enter inserts a newline — no
-submit), a progress bar mirroring a slider with an "Indeterminate"
-checkbox for the platform's marquee animation, a drop-down with a
-"Picked: …" label, a form-controls section — a labeled switch that
-`show`-mounts a hint, a radio group driving a size label, and a
-half-step number input, with 1-pt dividers between the three — and the
-same image three times at a non-square frame — Contain letterboxed, Cover
-cropped, Stretch distorted. Resize it — below 600 pt all eight sections
-stack; wider, two rows of three with the form controls beside the image
-strip along the bottom — and note that every control keeps its value
-across the switch. This is also the manual QA app: if a backend renders
-the gallery correctly and every control responds, the backend works.
+A sidebar app (`docs/design/WAVE4B.md` §3.2), and the place to see every
+state of every component on each platform. A `NavigationSplit` holds a
+`Sidebar` of nine destinations in two sections (Components: Controls,
+Text, Forms, Lists, Dialogs, Navigation, Feedback; System: Layout, Design
+kit) and a `Page` per destination. The toolbar has the three appearance
+commands (Automatic, Light, Dark) and a search field that filters the
+sidebar. Default 960 × 640, minimum 480 × 400, where the sidebar collapses
+and keeps its selection.
+
+Each page is a set of groups. The Controls page's groups are state
+matrices: a `Grid` with one column per state (rest, focused, disabled,
+small) and one row per variant; it shows as many states side by side as
+the detail pane has room for (all four at the default size, else two, else
+one), from the window's width less the sidebar beside it. Every cell has `test_id("<page>.<control>.<state>")` and every page
+heading `nav.<page>`. Everything runs under `Theme::system()`; only the
+Design kit page shows a kit (Aluminium, Graphite, Sorbet, Paper), each in a
+`ThemeScope` beside the platform's own controls. The Layout page's metrics
+overlay tints bands exactly as large as the window margin, control,
+group and row-inset spacing, with a legend of token names and values.
 
 Worth stealing:
 
-* **A live window readout** from `use_window_size()` + `use_breakpoint()` —
-  handy debug chrome while developing responsive layouts. (`Size` is at the
-  crate root, not the prelude: `aluminium::Size`.)
-* **Section helpers returning `Column`**: `section(title)` returns the
-  builder, not a `View`, so callers keep chaining `.child(...)` — a cheap
-  way to share structure without a component abstraction.
-* **One signal, several widgets**: the progress section's `Slider` and
-  `ProgressBar` share a signal, and the select and radio sections' labels
-  index the same `FRUITS`/`SIZES` arrays their widgets were built from —
-  the widgets can never disagree.
-* **The settings-row idiom**: `Switch` has no built-in label, so the form
-  section pairs it with a `Text` and a `Spacer` in an `HStack` — and gates a
-  hint with `show(...)`, mounting and destroying the subtree rather than
-  hiding it.
+* **Declare commands once.** The View menu, the toolbar, the GNOME primary
+  menu and the context menu specimen all come from `App::commands`;
+  `Command::checked_with` keeps the appearance commands' checkmarks right
+  everywhere.
+* **State outside the views.** `Gallery` is a `Copy` struct of signals made
+  before the app starts, so a page rebuilt by a `Dyn` (selection,
+  breakpoint) keeps every value.
+* **A filtered sidebar** is a `Dyn` that rebuilds the `Sidebar` from the
+  search text; the selection signal is shared, so it survives filtering.
 
-```rust
-Text::dynamic(move || {
-    let s = size.get();
-    format!("{:.0} × {:.0} pt · {:?}", s.width, s.height, bp.get())
-})
-```
+**Scenes and coverage.** The capture scenes are in
+`tests/visual/scenes/gallery.scenes` (each captured as
+`gallery.<scene>.light` and `.dark`; `gallery.light`/`.dark` is the
+initial window). A scene picks a page from the keyboard (it focuses a
+sidebar section and types the page's first letter), since a sidebar row
+selects on a press rather than a click. Native captures (the window's
+content, from the visual harness) are in
+[`docs/design/screens/wave4/gallery/`](design/screens/wave4/gallery/):
+macOS (local, macOS 27) at the top level, and GNOME (`ubuntu-26.04`) in
+`gnome/` and Windows (`windows-2025`) in `windows/` from CI's native
+visual report, as `<scene>.light.png` and `<scene>.dark.png`, with
+`initial.*` the initial window. Two kinds of scene are parked (commented
+out in `tests/visual/scenes/gallery.scenes` with their owners) until they
+can be captured natively: `search` (no native test driver can type into
+the toolbar's search field; WS-7D) and the alerts (no native driver can
+hold an alert up for the capture; WS-7). `tests/shell.rs` covers both
+headless. The
+`DESIGN_SYSTEM.md` §5.2 rows the gallery covers:
+
+| §5.2 row | Scene |
+|---|---|
+| App, Window | `gallery`, `gallery.compact` |
+| NavigationSplit, Sidebar | `gallery`, `gallery.compact`, `gallery.navigation` (nested); search in `tests/shell.rs` (no native capture yet, WS-7D) |
+| Tabs | `gallery.navigation` |
+| Toolbar | every scene (the window toolbar); toolbar search in `tests/shell.rs` |
+| Commands and menus | `gallery.navigation` (context menu, command button); the View menu |
+| Inspector | `gallery.navigation-inspector` |
+| Form, Section, Field | `gallery.forms`, `gallery.forms-error`, `gallery.dialogs-dialog` |
+| List | `gallery.lists` |
+| EmptyState | `gallery.lists`, `gallery.feedback` |
+| Alert | `tests/shell.rs` (`dont_ask_again_does_not_ask_again`; no native capture yet, WS-7) |
+| Dialog | `gallery.dialogs-dialog` |
+| Banner | `gallery.feedback` |
+| Toast | `gallery.feedback-toast` |
+| StatusBar | `gallery.feedback` |
+| Progress | `gallery.controls`, `gallery.feedback` |
+
+Not covered here: Settings (the Notes and Settings showcases) and Table
+(not built yet).
 
 ## 9. theme — the kit playground (Rust only)
 

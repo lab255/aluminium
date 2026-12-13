@@ -1,174 +1,641 @@
-## minimum 320x400
-window 1 "Aluminium Gallery" 320x400
-  Scroll #1 [0,0 320x400]
-    Label #2 "Aluminium gallery" [18,20 284x31]
-    Label #3 "320 × 400 pt · Compact" [18,57 284x19]
-    Label #4 "Resize the window: sections sit side by side when there is room and stack vertically below 600 pt." [18,84 284x57]
-    Scroll #5 [20,149 280x231]
-      Label #56 "Text" [0,8 280x19]
-      Label #57 "Plain label" [0,35 280x19]
-      Label #58 "Title 3 role" [0,62 280x21]
-      Label #59 "Accent colour" [0,91 280x19]
-      Label #60 "Labels can opt into word wrap with .wrap(): this paragraph re-flows to fit whatever width the layout gives it, and the row of sections below reflows around it. Native text, native wrapping — the core only computes the frame." [0,118 280x133]
-      Label #61 "Centered within its box" [0,259 280x19]
-      Label #62 "Controls" [0,298 280x19]
-      Button #63 "Click me" [0,325 85x27]
-      Label #64 "0 clicks" [93,329 65x19]
-      Checkbox #65 "I have read the fine print" [0,360 280x19] unchecked
-      Button #66 "Continue" [0,387 280x27] disabled
-      Label #67 "Level: 35 %" [0,434 280x19]
-      Slider #68 [0,461 180x24] value=35
-      Label #69 "Input" [0,505 280x19]
-      TextInput #70 "" [0,532 180x24]
-      Label #71 "Hello, stranger." [0,564 280x19]
-      Label #72 "Enter pressed 0 time(s)" [0,591 280x19]
-      Button #73 "Clear" [0,630 280x27] disabled
-      Label #74 "Text area" [0,677 280x19]
-      TextArea #75 "" [0,704 240x96]
-      Label #76 "0 chars · 1 line(s)" [0,808 280x19]
-      Label #77 "Progress" [0,847 280x19]
-      Label #78 "Progress: 40 %" [0,874 280x19]
-      Slider #79 [0,901 180x24] value=0.4
-      ProgressBar #80 [0,933 180x12] value=0.4
-      Checkbox #81 "Indeterminate" [0,953 280x19] unchecked
-      Label #82 "Select" [0,992 280x19]
-      Select #83 [0,1019 280x27] selected=0
-      Label #84 "Picked: Apple" [0,1054 280x19]
-      Label #85 "Form controls" [0,1093 280x19]
-      Label #86 "Advanced options" [0,1124 125x19]
-      Switch #87 [226,1120 54x24] unchecked
-      Divider #88 [0,1160 280x1]
-      RadioGroup #89 [0,1169 280x73] selected=0
-      Label #90 "Size: Small" [0,1250 280x19]
-      Divider #91 [0,1277 280x1]
-      Label #92 "Quantity: 1" [0,1286 280x19]
-      NumberInput #93 [0,1313 200x24] value=1
-      Label #94 "Image" [0,1357 280x19]
-      Image #95 [0,1384 120x80]
-      Label #96 "Contain" [-2,1470 124x19]
-      Image #97 [136,1384 120x80]
-      Label #98 "Cover" [134,1470 124x19]
-      Image #99 [272,1384 120x80]
-      Label #100 "Stretch" [270,1470 124x19]
-      Surface #101 [0,1509 280x129]
-        Label #102 "Glass & appearance" [12,12 256x19]
-        Label #103 "Effective appearance: Light" [12,39 256x19]
-        Label #104 "1-second clock: 0" [12,66 256x19]
-        SecureInput #105 "" [12,93 180x24]
+## minimum 480x400
+window 1 "Controls" 480x400
+  SplitView #1 [0,0 480x400]
+    Surface #2 [0,0 220x640] hidden
+      Scroll #3 [0,0 220x640]
+        Label #4 "Components" [4,4 212x14]
+        Surface #5 [4,24 212x200]
+          Surface #6 [2,2 208x28]
+            Shape #7 [8,6 16x16]
+            Label #8 "Controls" [32,5 168x19]
+          Surface #9 [2,30 208x28]
+            Shape #10 [8,6 16x16]
+            Label #11 "Text" [32,5 168x19]
+          Surface #12 [2,58 208x28]
+            Shape #13 [8,6 16x16]
+            Label #14 "Forms" [32,5 168x19]
+          Surface #15 [2,86 208x28]
+            Shape #16 [8,6 16x16]
+            Label #17 "Lists" [32,5 168x19]
+          Surface #18 [2,114 208x28]
+            Shape #19 [8,6 16x16]
+            Label #20 "Dialogs" [32,5 168x19]
+          Surface #21 [2,142 208x28]
+            Shape #22 [8,6 16x16]
+            Label #23 "Navigation" [32,5 168x19]
+          Surface #24 [2,170 208x28]
+            Shape #25 [8,6 16x16]
+            Label #26 "Feedback" [32,5 168x19]
+        Label #27 "System" [4,230 212x14]
+        Surface #28 [4,250 212x60]
+          Surface #29 [2,2 208x28]
+            Shape #30 [8,6 16x16]
+            Label #31 "Layout" [32,5 168x19]
+          Surface #32 [2,30 208x28]
+            Shape #33 [8,6 16x16]
+            Label #34 "Design kit" [32,5 168x19]
+    Button #204 "Show Sidebar" [4,4 115x27]
+    Scroll #35 [0,35 480x365]
+      Label #36 "Controls" [18,20 444x31]
+      Label #37 "Buttons" [20,59 440x19]
+      Surface #38 [20,84 440x342]
+        Label #39 "" [10,8 4x19]
+        Label #40 "Rest" [101,11 163x14]
+        Label #41 "Focused*" [268,11 162x14]
+        Label #205 "Bordered" [10,39 65x19]
+        Button #206 "Button" [103,35 70x27]
+        Button #207 "Button" [270,35 70x27]
+        Label #208 "Prominent" [10,74 72x19]
+        Button #209 "Button" [103,70 70x27]
+        Button #210 "Button" [270,70 70x27]
+        Label #211 "Plain" [10,109 42x19]
+        Button #212 "Button" [103,105 70x27]
+        Button #213 "Button" [270,105 70x27]
+        Label #214 "Destructive" [10,144 87x19]
+        Button #215 "Delete" [103,140 70x27]
+        Button #216 "Delete" [270,140 70x27]
+        Label #217 "" [10,175 4x19]
+        Label #218 "Disabled" [101,178 163x14]
+        Label #219 "Small" [268,178 162x14]
+        Label #220 "Bordered" [10,206 65x19]
+        Button #221 "Button" [103,202 70x27] disabled
+        Button #222 "Button" [270,202 70x27]
+        Label #223 "Prominent" [10,241 72x19]
+        Button #224 "Button" [103,237 70x27] disabled
+        Button #225 "Button" [270,237 70x27]
+        Label #226 "Plain" [10,276 42x19]
+        Button #227 "Button" [103,272 70x27] disabled
+        Button #228 "Button" [270,272 70x27]
+        Label #229 "Destructive" [10,311 87x19]
+        Button #230 "Delete" [103,307 70x27] disabled
+        Button #231 "Delete" [270,307 70x27]
+      Label #64 "Toggles" [20,434 440x19]
+      Surface #65 [20,459 440x460]
+        Label #66 "" [10,8 4x19]
+        Label #67 "Rest" [109,11 159x14]
+        Label #68 "Focused*" [272,11 158x14]
+        Label #232 "Checkbox off" [10,35 95x19]
+        Checkbox #233 "Off" [111,35 45x19] unchecked
+        Checkbox #234 "Off" [274,35 45x19] unchecked
+        Label #235 "Checkbox on" [10,62 87x19]
+        Checkbox #236 "On" [111,62 38x19] checked
+        Checkbox #237 "On" [274,62 38x19] checked
+        Label #238 "Switch off" [10,92 80x19]
+        Switch #239 [111,89 54x24] unchecked
+        Switch #240 [274,89 54x24] unchecked
+        Label #241 "Switch on" [10,124 72x19]
+        Switch #242 [111,121 54x24] checked
+        Switch #243 [274,121 54x24] checked
+        Label #244 "Radio" [10,180 42x19]
+        RadioGroup #245 [111,153 60x73] selected=0
+        RadioGroup #246 [274,153 60x73] selected=0
+        Label #247 "" [10,234 4x19]
+        Label #248 "Disabled" [109,237 159x14]
+        Label #249 "Small" [272,237 158x14]
+        Label #250 "Checkbox off" [10,261 95x19]
+        Checkbox #251 "Off" [111,261 45x19] disabled unchecked
+        Checkbox #252 "Off" [274,261 45x19] unchecked
+        Label #253 "Checkbox on" [10,288 87x19]
+        Checkbox #254 "On" [111,288 38x19] disabled checked
+        Checkbox #255 "On" [274,288 38x19] checked
+        Label #256 "Switch off" [10,318 80x19]
+        Switch #257 [111,315 54x24] disabled unchecked
+        Switch #258 [274,315 54x24] unchecked
+        Label #259 "Switch on" [10,350 72x19]
+        Switch #260 [111,347 54x24] disabled checked
+        Switch #261 [274,347 54x24] checked
+        Label #262 "Radio" [10,406 42x19]
+        RadioGroup #263 [111,379 60x73] disabled selected=0
+        RadioGroup #264 [274,379 60x73] selected=0
+      Label #96 "Selection and range" [20,927 440x19]
+      Surface #97 [20,952 440x384]
+        Label #98 "" [10,8 4x19]
+        Label #99 "Rest" [86,11 170x14]
+        Label #100 "Focused*" [260,11 170x14]
+        Label #265 "Select" [10,39 50x19]
+        Select #266 [88,35 78x27] selected=0
+        Select #267 [262,35 78x27] selected=0
+        Label #268 "Segmented" [10,74 72x19]
+        Surface #269 [88,70 112x27]
+          Surface #270 [2,2 36x23]
+            Label #271 "A" [12,2 12x19]
+          Surface #272 [38,2 36x23]
+            Label #273 "B" [12,2 12x19]
+          Surface #274 [74,2 36x23]
+            Label #275 "C" [12,2 12x19]
+        Surface #276 [262,70 112x27]
+          Surface #277 [2,2 36x23]
+            Label #278 "A" [12,2 12x19]
+          Surface #279 [38,2 36x23]
+            Label #280 "B" [12,2 12x19]
+          Surface #281 [74,2 36x23]
+            Label #282 "C" [12,2 12x19]
+        Label #283 "Slider" [10,108 50x19]
+        Slider #284 [88,105 166x24] value=0.4
+        Slider #285 [262,105 166x24] value=0.4
+        Label #286 "Number" [10,140 50x19]
+        NumberInput #287 [88,137 166x24] value=1
+        NumberInput #288 [262,137 166x24] value=1
+        Label #289 "Progress" [10,169 65x19]
+        ProgressBar #290 [88,173 166x12] value=0.6
+        Label #291 "" [260,169 170x19]
+        Label #292 "" [10,196 4x19]
+        Label #293 "Disabled" [86,199 170x14]
+        Label #294 "Small" [260,199 170x14]
+        Label #295 "Select" [10,227 50x19]
+        Select #296 [88,223 78x27] disabled selected=0
+        Select #297 [262,223 78x27] selected=0
+        Label #298 "Segmented" [10,262 72x19]
+        Surface #299 [88,258 112x27] disabled
+          Surface #300 [2,2 36x23]
+            Label #301 "A" [12,2 12x19]
+          Surface #302 [38,2 36x23]
+            Label #303 "B" [12,2 12x19]
+          Surface #304 [74,2 36x23]
+            Label #305 "C" [12,2 12x19]
+        Surface #306 [262,259 109x25]
+          Surface #307 [2,2 35x21]
+            Label #308 "A" [12,2 11x17]
+          Surface #309 [37,2 35x21]
+            Label #310 "B" [12,2 11x17]
+          Surface #311 [72,2 35x21]
+            Label #312 "C" [12,2 11x17]
+        Label #313 "Slider" [10,296 50x19]
+        Slider #314 [88,293 166x24] disabled value=0.4
+        Slider #315 [262,293 166x24] value=0.4
+        Label #316 "Number" [10,328 50x19]
+        NumberInput #317 [88,325 166x24] disabled value=1
+        NumberInput #318 [262,325 166x24] value=1
+        Label #319 "Progress" [10,357 65x19]
+        Label #320 "" [86,357 170x19]
+        ProgressBar #321 [262,361 166x12] value=0
+      Label #152 "Text entry" [20,1344 440x19]
+      Surface #153 [20,1369 440x532]
+        Label #154 "" [10,8 4x19]
+        Label #155 "Rest" [109,11 159x14]
+        Label #156 "Focused*" [272,11 158x14]
+        Label #322 "Text field" [10,38 80x19]
+        TextInput #323 "" [111,35 155x24]
+        TextInput #324 "" [274,35 154x24]
+        Label #325 "Secure field" [10,70 95x19]
+        SecureInput #326 "hunter2" [111,67 155x24]
+        SecureInput #327 "hunter2" [274,67 154x24]
+        Label #328 "Search field" [10,106 95x19]
+        Surface #329 [111,99 155x32]
+          Shape #330 [8,10 13x13]
+          TextInput #331 "" [27,4 120x24]
+          Surface #332 [8,4 0x0] hidden
+            Shape #333 [0,0 0x0]
+        Surface #334 [274,99 154x32]
+          Shape #335 [8,10 13x13]
+          TextInput #336 "" [27,4 119x24]
+          Surface #337 [8,4 0x0] hidden
+            Shape #338 [0,0 0x0]
+        Label #339 "Text area" [10,178 72x19]
+        TextArea #340 "A few lines of notes." [111,139 155x96]
+        TextArea #341 "A few lines of notes." [274,139 154x96]
+        Label #342 "" [10,243 4x19]
+        Label #343 "Disabled" [109,246 159x14]
+        Label #344 "Small" [272,246 158x14]
+        Label #345 "Text field" [10,273 80x19]
+        TextInput #346 "" [111,270 155x24] disabled
+        TextInput #347 "" [274,270 154x24]
+        Label #348 "Secure field" [10,305 95x19]
+        SecureInput #349 "hunter2" [111,302 155x24] disabled
+        SecureInput #350 "hunter2" [274,302 154x24]
+        Label #351 "Search field" [10,341 95x19]
+        Surface #352 [111,334 155x32]
+          Shape #353 [8,10 13x13]
+          TextInput #354 "" [27,4 120x24] disabled
+          Surface #355 [8,4 0x0] hidden
+            Shape #356 [0,0 0x0]
+        Surface #357 [274,334 154x32]
+          Shape #358 [8,10 13x13]
+          TextInput #359 "" [27,4 119x24]
+          Surface #360 [8,4 0x0] hidden
+            Shape #361 [0,0 0x0]
+        Label #362 "Text area" [10,413 72x19]
+        TextArea #363 "A few lines of notes." [111,374 155x96] disabled
+        TextArea #364 "A few lines of notes." [274,374 154x96]
+        Surface #195 [12,478 416x46]
+        Surface #196 [12,243 0x0] hidden
+        Label #197 "Error *" [12,482 57x19]
+        Label #198 "Error *" [77,243 0x0] hidden
+        Label #199 "Error *" [77,243 0x0] hidden
+        TextInput #200 "" [77,478 351x24]
+        Label #201 "Enter a name." [77,243 0x0] hidden
+        Label #202 "Enter a name." [77,508 351x16]
+      Label #203 "* Only one control can have keyboard focus at a time, so the Focused column looks like Rest here; each family is captured focused in a scene of its own (controls-focus-buttons, controls-focus-text)." [18,1909 444x48]
 
-## default 760x560
-window 1 "Aluminium Gallery" 760x560
-  Scroll #1 [0,0 760x560]
-    Label #2 "Aluminium gallery" [18,20 724x31]
-    Label #3 "760 × 560 pt · Medium" [18,57 724x19]
-    Label #4 "Resize the window: sections sit side by side when there is room and stack vertically below 600 pt." [18,84 724x38]
-    Scroll #5 [20,130 720x410]
-      Label #6 "Text" [0,8 281x19]
-      Label #7 "Plain label" [0,35 281x19]
-      Label #8 "Title 3 role" [0,62 281x21]
-      Label #9 "Accent colour" [0,91 281x19]
-      Label #10 "Labels can opt into word wrap with .wrap(): this paragraph re-flows to fit whatever width the layout gives it, and the row of sections below reflows around it. Native text, native wrapping — the core only computes the frame." [0,118 281x133]
-      Label #11 "Centered within its box" [0,259 281x19]
-      Label #12 "Controls" [301,8 219x19]
-      Button #13 "Click me" [301,35 85x27]
-      Label #14 "0 clicks" [394,39 65x19]
-      Checkbox #15 "I have read the fine print" [301,70 219x19] unchecked
-      Button #16 "Continue" [301,97 219x27] disabled
-      Label #17 "Level: 35 %" [301,144 219x19]
-      Slider #18 [301,171 180x24] value=35
-      Label #19 "Input" [540,8 180x19]
-      TextInput #20 "" [540,35 180x24]
-      Label #21 "Hello, stranger." [540,67 180x19]
-      Label #22 "Enter pressed 0 time(s)" [540,94 180x19]
-      Button #23 "Clear" [540,133 180x27] disabled
-      Label #24 "Text area" [0,298 288x19]
-      TextArea #25 "" [0,325 240x96]
-      Label #26 "0 chars · 1 line(s)" [0,429 288x19]
-      Label #27 "Progress" [308,298 229x19]
-      Label #28 "Progress: 40 %" [308,325 229x19]
-      Slider #29 [308,352 180x24] value=0.4
-      ProgressBar #30 [308,384 180x12] value=0.4
-      Checkbox #31 "Indeterminate" [308,404 229x19] unchecked
-      Label #32 "Select" [557,298 163x19]
-      Select #33 [557,325 163x27] selected=0
-      Label #34 "Picked: Apple" [557,360 163x19]
-      Label #35 "Form controls" [0,468 308x19]
-      Label #36 "Advanced options" [0,499 125x19]
-      Switch #37 [254,495 54x24] unchecked
-      Divider #38 [0,535 308x1]
-      RadioGroup #39 [0,544 308x73] selected=0
-      Label #40 "Size: Small" [0,625 308x19]
-      Divider #41 [0,652 308x1]
-      Label #42 "Quantity: 1" [0,661 308x19]
-      NumberInput #43 [0,688 200x24] value=1
-      Label #44 "Image" [328,468 392x19]
-      Image #45 [328,495 120x80]
-      Label #46 "Contain" [326,581 124x19]
-      Image #47 [464,495 120x80]
-      Label #48 "Cover" [462,581 124x19]
-      Image #49 [600,495 120x80]
-      Label #50 "Stretch" [598,581 124x19]
-      Surface #51 [0,732 720x129]
-        Label #52 "Glass & appearance" [12,12 696x19]
-        Label #53 "Effective appearance: Light" [12,39 696x19]
-        Label #54 "1-second clock: 0" [12,66 696x19]
-        SecureInput #55 "" [12,93 180x24]
+## default 960x640
+window 1 "Controls" 960x640
+  SplitView #1 [0,0 960x640]
+    Surface #2 [0,0 220x640]
+      Scroll #3 [0,0 220x640]
+        Label #4 "Components" [4,4 212x14]
+        Surface #5 [4,24 212x200]
+          Surface #6 [2,2 208x28]
+            Shape #7 [8,6 16x16]
+            Label #8 "Controls" [32,5 168x19]
+          Surface #9 [2,30 208x28]
+            Shape #10 [8,6 16x16]
+            Label #11 "Text" [32,5 168x19]
+          Surface #12 [2,58 208x28]
+            Shape #13 [8,6 16x16]
+            Label #14 "Forms" [32,5 168x19]
+          Surface #15 [2,86 208x28]
+            Shape #16 [8,6 16x16]
+            Label #17 "Lists" [32,5 168x19]
+          Surface #18 [2,114 208x28]
+            Shape #19 [8,6 16x16]
+            Label #20 "Dialogs" [32,5 168x19]
+          Surface #21 [2,142 208x28]
+            Shape #22 [8,6 16x16]
+            Label #23 "Navigation" [32,5 168x19]
+          Surface #24 [2,170 208x28]
+            Shape #25 [8,6 16x16]
+            Label #26 "Feedback" [32,5 168x19]
+        Label #27 "System" [4,230 212x14]
+        Surface #28 [4,250 212x60]
+          Surface #29 [2,2 208x28]
+            Shape #30 [8,6 16x16]
+            Label #31 "Layout" [32,5 168x19]
+          Surface #32 [2,30 208x28]
+            Shape #33 [8,6 16x16]
+            Label #34 "Design kit" [32,5 168x19]
+    Scroll #35 [0,0 739x640]
+      Label #36 "Controls" [18,20 703x31]
+      Label #37 "Buttons" [20,59 699x19]
+      Surface #38 [20,84 699x175]
+        Label #39 "" [10,8 4x19]
+        Label #40 "Rest" [101,11 144x14]
+        Label #41 "Focused*" [249,11 144x14]
+        Label #42 "Disabled" [397,11 144x14]
+        Label #43 "Small" [545,11 144x14]
+        Label #44 "Bordered" [10,39 65x19]
+        Button #45 "Button" [103,35 70x27]
+        Button #46 "Button" [251,35 70x27]
+        Button #47 "Button" [399,35 70x27] disabled
+        Button #48 "Button" [547,35 70x27]
+        Label #49 "Prominent" [10,74 72x19]
+        Button #50 "Button" [103,70 70x27]
+        Button #51 "Button" [251,70 70x27]
+        Button #52 "Button" [399,70 70x27] disabled
+        Button #53 "Button" [547,70 70x27]
+        Label #54 "Plain" [10,109 42x19]
+        Button #55 "Button" [103,105 70x27]
+        Button #56 "Button" [251,105 70x27]
+        Button #57 "Button" [399,105 70x27] disabled
+        Button #58 "Button" [547,105 70x27]
+        Label #59 "Destructive" [10,144 87x19]
+        Button #60 "Delete" [103,140 70x27]
+        Button #61 "Delete" [251,140 70x27]
+        Button #62 "Delete" [399,140 70x27] disabled
+        Button #63 "Delete" [547,140 70x27]
+      Label #64 "Toggles" [20,267 699x19]
+      Surface #65 [20,292 699x234]
+        Label #66 "" [10,8 4x19]
+        Label #67 "Rest" [109,11 142x14]
+        Label #68 "Focused*" [255,11 142x14]
+        Label #69 "Disabled" [401,11 142x14]
+        Label #70 "Small" [547,11 142x14]
+        Label #71 "Checkbox off" [10,35 95x19]
+        Checkbox #72 "Off" [111,35 45x19] unchecked
+        Checkbox #73 "Off" [257,35 45x19] unchecked
+        Checkbox #74 "Off" [403,35 45x19] disabled unchecked
+        Checkbox #75 "Off" [549,35 45x19] unchecked
+        Label #76 "Checkbox on" [10,62 87x19]
+        Checkbox #77 "On" [111,62 38x19] checked
+        Checkbox #78 "On" [257,62 38x19] checked
+        Checkbox #79 "On" [403,62 38x19] disabled checked
+        Checkbox #80 "On" [549,62 38x19] checked
+        Label #81 "Switch off" [10,92 80x19]
+        Switch #82 [111,89 54x24] unchecked
+        Switch #83 [257,89 54x24] unchecked
+        Switch #84 [403,89 54x24] disabled unchecked
+        Switch #85 [549,89 54x24] unchecked
+        Label #86 "Switch on" [10,124 72x19]
+        Switch #87 [111,121 54x24] checked
+        Switch #88 [257,121 54x24] checked
+        Switch #89 [403,121 54x24] disabled checked
+        Switch #90 [549,121 54x24] checked
+        Label #91 "Radio" [10,180 42x19]
+        RadioGroup #92 [111,153 60x73] selected=0
+        RadioGroup #93 [257,153 60x73] selected=0
+        RadioGroup #94 [403,153 60x73] disabled selected=0
+        RadioGroup #95 [549,153 60x73] selected=0
+      Label #96 "Selection and range" [20,534 699x19]
+      Surface #97 [20,559 699x196]
+        Label #98 "" [10,8 4x19]
+        Label #99 "Rest" [86,11 148x14]
+        Label #100 "Focused*" [238,11 148x14]
+        Label #101 "Disabled" [390,11 147x14]
+        Label #102 "Small" [541,11 148x14]
+        Label #103 "Select" [10,39 50x19]
+        Select #104 [88,35 78x27] selected=0
+        Select #105 [240,35 78x27] selected=0
+        Select #106 [392,35 78x27] disabled selected=0
+        Select #107 [543,35 78x27] selected=0
+        Label #108 "Segmented" [10,74 72x19]
+        Surface #109 [88,70 112x27]
+          Surface #110 [2,2 36x23]
+            Label #111 "A" [12,2 12x19]
+          Surface #112 [38,2 36x23]
+            Label #113 "B" [12,2 12x19]
+          Surface #114 [74,2 36x23]
+            Label #115 "C" [12,2 12x19]
+        Surface #116 [240,70 112x27]
+          Surface #117 [2,2 36x23]
+            Label #118 "A" [12,2 12x19]
+          Surface #119 [38,2 36x23]
+            Label #120 "B" [12,2 12x19]
+          Surface #121 [74,2 36x23]
+            Label #122 "C" [12,2 12x19]
+        Surface #123 [392,70 112x27] disabled
+          Surface #124 [2,2 36x23]
+            Label #125 "A" [12,2 12x19]
+          Surface #126 [38,2 36x23]
+            Label #127 "B" [12,2 12x19]
+          Surface #128 [74,2 36x23]
+            Label #129 "C" [12,2 12x19]
+        Surface #130 [543,71 109x25]
+          Surface #131 [2,2 35x21]
+            Label #132 "A" [12,2 11x17]
+          Surface #133 [37,2 35x21]
+            Label #134 "B" [12,2 11x17]
+          Surface #135 [72,2 35x21]
+            Label #136 "C" [12,2 11x17]
+        Label #137 "Slider" [10,108 50x19]
+        Slider #138 [88,105 144x24] value=0.4
+        Slider #139 [240,105 144x24] value=0.4
+        Slider #140 [392,105 143x24] disabled value=0.4
+        Slider #141 [543,105 144x24] value=0.4
+        Label #142 "Number" [10,140 50x19]
+        NumberInput #143 [88,137 144x24] value=1
+        NumberInput #144 [240,137 144x24] value=1
+        NumberInput #145 [392,137 143x24] disabled value=1
+        NumberInput #146 [543,137 144x24] value=1
+        Label #147 "Progress" [10,169 65x19]
+        ProgressBar #148 [88,173 144x12] value=0.6
+        Label #149 "" [238,169 148x19]
+        Label #150 "" [390,169 147x19]
+        ProgressBar #151 [543,173 144x12] value=0
+      Label #152 "Text entry" [20,763 699x19]
+      Surface #153 [20,788 699x297]
+        Label #154 "" [10,8 4x19]
+        Label #155 "Rest" [109,11 142x14]
+        Label #156 "Focused*" [255,11 142x14]
+        Label #157 "Disabled" [401,11 142x14]
+        Label #158 "Small" [547,11 142x14]
+        Label #159 "Text field" [10,38 80x19]
+        TextInput #160 "" [111,35 138x24]
+        TextInput #161 "" [257,35 138x24]
+        TextInput #162 "" [403,35 138x24] disabled
+        TextInput #163 "" [549,35 138x24]
+        Label #164 "Secure field" [10,70 95x19]
+        SecureInput #165 "hunter2" [111,67 138x24]
+        SecureInput #166 "hunter2" [257,67 138x24]
+        SecureInput #167 "hunter2" [403,67 138x24] disabled
+        SecureInput #168 "hunter2" [549,67 138x24]
+        Label #169 "Search field" [10,106 95x19]
+        Surface #170 [111,99 138x32]
+          Shape #171 [8,10 13x13]
+          TextInput #172 "" [27,4 103x24]
+          Surface #173 [8,4 0x0] hidden
+            Shape #174 [0,0 0x0]
+        Surface #175 [257,99 138x32]
+          Shape #176 [8,10 13x13]
+          TextInput #177 "" [27,4 103x24]
+          Surface #178 [8,4 0x0] hidden
+            Shape #179 [0,0 0x0]
+        Surface #180 [403,99 138x32]
+          Shape #181 [8,10 13x13]
+          TextInput #182 "" [27,4 103x24] disabled
+          Surface #183 [8,4 0x0] hidden
+            Shape #184 [0,0 0x0]
+        Surface #185 [549,99 138x32]
+          Shape #186 [8,10 13x13]
+          TextInput #187 "" [27,4 103x24]
+          Surface #188 [8,4 0x0] hidden
+            Shape #189 [0,0 0x0]
+        Label #190 "Text area" [10,178 72x19]
+        TextArea #191 "A few lines of notes." [111,139 138x96]
+        TextArea #192 "A few lines of notes." [257,139 138x96]
+        TextArea #193 "A few lines of notes." [403,139 138x96] disabled
+        TextArea #194 "A few lines of notes." [549,139 138x96]
+        Surface #195 [12,243 675x46]
+        Surface #196 [12,243 0x0] hidden
+        Label #197 "Error *" [12,247 57x19]
+        Label #198 "Error *" [77,243 0x0] hidden
+        Label #199 "Error *" [77,243 0x0] hidden
+        TextInput #200 "" [77,243 610x24]
+        Label #201 "Enter a name." [77,243 0x0] hidden
+        Label #202 "Enter a name." [77,273 610x16]
+      Label #203 "* Only one control can have keyboard focus at a time, so the Focused column looks like Rest here; each family is captured focused in a scene of its own (controls-focus-buttons, controls-focus-text)." [18,1093 703x32]
 
 ## large 1280x900
-window 1 "Aluminium Gallery" 1280x900
-  Scroll #1 [0,0 1280x900]
-    Label #2 "Aluminium gallery" [18,20 1244x31]
-    Label #3 "1280 × 900 pt · Expanded" [18,57 1244x19]
-    Label #4 "Resize the window: sections sit side by side when there is room and stack vertically below 600 pt." [18,84 1244x19]
-    Scroll #5 [20,111 1240x769]
-      Label #6 "Text" [0,8 801x19]
-      Label #7 "Plain label" [0,35 801x19]
-      Label #8 "Title 3 role" [0,62 801x21]
-      Label #9 "Accent colour" [0,91 801x19]
-      Label #10 "Labels can opt into word wrap with .wrap(): this paragraph re-flows to fit whatever width the layout gives it, and the row of sections below reflows around it. Native text, native wrapping — the core only computes the frame." [0,118 801x57]
-      Label #11 "Centered within its box" [0,183 801x19]
-      Label #12 "Controls" [821,8 219x19]
-      Button #13 "Click me" [821,35 85x27]
-      Label #14 "0 clicks" [914,39 65x19]
-      Checkbox #15 "I have read the fine print" [821,70 219x19] unchecked
-      Button #16 "Continue" [821,97 219x27] disabled
-      Label #17 "Level: 35 %" [821,144 219x19]
-      Slider #18 [821,171 180x24] value=35
-      Label #19 "Input" [1060,8 180x19]
-      TextInput #20 "" [1060,35 180x24]
-      Label #21 "Hello, stranger." [1060,67 180x19]
-      Label #22 "Enter pressed 0 time(s)" [1060,94 180x19]
-      Button #23 "Clear" [1060,133 180x27] disabled
-      Label #24 "Text area" [0,222 462x19]
-      TextArea #25 "" [0,249 240x96]
-      Label #26 "0 chars · 1 line(s)" [0,353 462x19]
-      Label #27 "Progress" [482,222 401x19]
-      Label #28 "Progress: 40 %" [482,249 401x19]
-      Slider #29 [482,276 180x24] value=0.4
-      ProgressBar #30 [482,308 180x12] value=0.4
-      Checkbox #31 "Indeterminate" [482,328 401x19] unchecked
-      Label #32 "Select" [903,222 337x19]
-      Select #33 [903,249 337x27] selected=0
-      Label #34 "Picked: Apple" [903,284 337x19]
-      Label #35 "Form controls" [0,392 828x19]
-      Label #36 "Advanced options" [0,423 125x19]
-      Switch #37 [774,419 54x24] unchecked
-      Divider #38 [0,459 828x1]
-      RadioGroup #39 [0,468 828x73] selected=0
-      Label #40 "Size: Small" [0,549 828x19]
-      Divider #41 [0,576 828x1]
-      Label #42 "Quantity: 1" [0,585 828x19]
-      NumberInput #43 [0,612 200x24] value=1
-      Label #44 "Image" [848,392 392x19]
-      Image #45 [848,419 120x80]
-      Label #46 "Contain" [846,505 124x19]
-      Image #47 [984,419 120x80]
-      Label #48 "Cover" [982,505 124x19]
-      Image #49 [1120,419 120x80]
-      Label #50 "Stretch" [1118,505 124x19]
-      Surface #51 [0,656 1240x129]
-        Label #52 "Glass & appearance" [12,12 1216x19]
-        Label #53 "Effective appearance: Light" [12,39 1216x19]
-        Label #54 "1-second clock: 0" [12,66 1216x19]
-        SecureInput #55 "" [12,93 180x24]
+window 1 "Controls" 1280x900
+  SplitView #1 [0,0 1280x900]
+    Surface #2 [0,0 220x900]
+      Scroll #3 [0,0 220x900]
+        Label #4 "Components" [4,4 212x14]
+        Surface #5 [4,24 212x200]
+          Surface #6 [2,2 208x28]
+            Shape #7 [8,6 16x16]
+            Label #8 "Controls" [32,5 168x19]
+          Surface #9 [2,30 208x28]
+            Shape #10 [8,6 16x16]
+            Label #11 "Text" [32,5 168x19]
+          Surface #12 [2,58 208x28]
+            Shape #13 [8,6 16x16]
+            Label #14 "Forms" [32,5 168x19]
+          Surface #15 [2,86 208x28]
+            Shape #16 [8,6 16x16]
+            Label #17 "Lists" [32,5 168x19]
+          Surface #18 [2,114 208x28]
+            Shape #19 [8,6 16x16]
+            Label #20 "Dialogs" [32,5 168x19]
+          Surface #21 [2,142 208x28]
+            Shape #22 [8,6 16x16]
+            Label #23 "Navigation" [32,5 168x19]
+          Surface #24 [2,170 208x28]
+            Shape #25 [8,6 16x16]
+            Label #26 "Feedback" [32,5 168x19]
+        Label #27 "System" [4,230 212x14]
+        Surface #28 [4,250 212x60]
+          Surface #29 [2,2 208x28]
+            Shape #30 [8,6 16x16]
+            Label #31 "Layout" [32,5 168x19]
+          Surface #32 [2,30 208x28]
+            Shape #33 [8,6 16x16]
+            Label #34 "Design kit" [32,5 168x19]
+    Scroll #35 [0,0 1059x900]
+      Label #36 "Controls" [18,20 1023x31]
+      Label #37 "Buttons" [20,59 1019x19]
+      Surface #38 [20,84 1019x175]
+        Label #39 "" [10,8 4x19]
+        Label #40 "Rest" [101,11 224x14]
+        Label #41 "Focused*" [329,11 224x14]
+        Label #42 "Disabled" [557,11 224x14]
+        Label #43 "Small" [785,11 224x14]
+        Label #44 "Bordered" [10,39 65x19]
+        Button #45 "Button" [103,35 70x27]
+        Button #46 "Button" [331,35 70x27]
+        Button #47 "Button" [559,35 70x27] disabled
+        Button #48 "Button" [787,35 70x27]
+        Label #49 "Prominent" [10,74 72x19]
+        Button #50 "Button" [103,70 70x27]
+        Button #51 "Button" [331,70 70x27]
+        Button #52 "Button" [559,70 70x27] disabled
+        Button #53 "Button" [787,70 70x27]
+        Label #54 "Plain" [10,109 42x19]
+        Button #55 "Button" [103,105 70x27]
+        Button #56 "Button" [331,105 70x27]
+        Button #57 "Button" [559,105 70x27] disabled
+        Button #58 "Button" [787,105 70x27]
+        Label #59 "Destructive" [10,144 87x19]
+        Button #60 "Delete" [103,140 70x27]
+        Button #61 "Delete" [331,140 70x27]
+        Button #62 "Delete" [559,140 70x27] disabled
+        Button #63 "Delete" [787,140 70x27]
+      Label #64 "Toggles" [20,267 1019x19]
+      Surface #65 [20,292 1019x234]
+        Label #66 "" [10,8 4x19]
+        Label #67 "Rest" [109,11 222x14]
+        Label #68 "Focused*" [335,11 222x14]
+        Label #69 "Disabled" [561,11 222x14]
+        Label #70 "Small" [787,11 222x14]
+        Label #71 "Checkbox off" [10,35 95x19]
+        Checkbox #72 "Off" [111,35 45x19] unchecked
+        Checkbox #73 "Off" [337,35 45x19] unchecked
+        Checkbox #74 "Off" [563,35 45x19] disabled unchecked
+        Checkbox #75 "Off" [789,35 45x19] unchecked
+        Label #76 "Checkbox on" [10,62 87x19]
+        Checkbox #77 "On" [111,62 38x19] checked
+        Checkbox #78 "On" [337,62 38x19] checked
+        Checkbox #79 "On" [563,62 38x19] disabled checked
+        Checkbox #80 "On" [789,62 38x19] checked
+        Label #81 "Switch off" [10,92 80x19]
+        Switch #82 [111,89 54x24] unchecked
+        Switch #83 [337,89 54x24] unchecked
+        Switch #84 [563,89 54x24] disabled unchecked
+        Switch #85 [789,89 54x24] unchecked
+        Label #86 "Switch on" [10,124 72x19]
+        Switch #87 [111,121 54x24] checked
+        Switch #88 [337,121 54x24] checked
+        Switch #89 [563,121 54x24] disabled checked
+        Switch #90 [789,121 54x24] checked
+        Label #91 "Radio" [10,180 42x19]
+        RadioGroup #92 [111,153 60x73] selected=0
+        RadioGroup #93 [337,153 60x73] selected=0
+        RadioGroup #94 [563,153 60x73] disabled selected=0
+        RadioGroup #95 [789,153 60x73] selected=0
+      Label #96 "Selection and range" [20,534 1019x19]
+      Surface #97 [20,559 1019x196]
+        Label #98 "" [10,8 4x19]
+        Label #99 "Rest" [86,11 228x14]
+        Label #100 "Focused*" [318,11 228x14]
+        Label #101 "Disabled" [550,11 227x14]
+        Label #102 "Small" [781,11 228x14]
+        Label #103 "Select" [10,39 50x19]
+        Select #104 [88,35 78x27] selected=0
+        Select #105 [320,35 78x27] selected=0
+        Select #106 [552,35 78x27] disabled selected=0
+        Select #107 [783,35 78x27] selected=0
+        Label #108 "Segmented" [10,74 72x19]
+        Surface #109 [88,70 112x27]
+          Surface #110 [2,2 36x23]
+            Label #111 "A" [12,2 12x19]
+          Surface #112 [38,2 36x23]
+            Label #113 "B" [12,2 12x19]
+          Surface #114 [74,2 36x23]
+            Label #115 "C" [12,2 12x19]
+        Surface #116 [320,70 112x27]
+          Surface #117 [2,2 36x23]
+            Label #118 "A" [12,2 12x19]
+          Surface #119 [38,2 36x23]
+            Label #120 "B" [12,2 12x19]
+          Surface #121 [74,2 36x23]
+            Label #122 "C" [12,2 12x19]
+        Surface #123 [552,70 112x27] disabled
+          Surface #124 [2,2 36x23]
+            Label #125 "A" [12,2 12x19]
+          Surface #126 [38,2 36x23]
+            Label #127 "B" [12,2 12x19]
+          Surface #128 [74,2 36x23]
+            Label #129 "C" [12,2 12x19]
+        Surface #130 [783,71 109x25]
+          Surface #131 [2,2 35x21]
+            Label #132 "A" [12,2 11x17]
+          Surface #133 [37,2 35x21]
+            Label #134 "B" [12,2 11x17]
+          Surface #135 [72,2 35x21]
+            Label #136 "C" [12,2 11x17]
+        Label #137 "Slider" [10,108 50x19]
+        Slider #138 [88,105 224x24] value=0.4
+        Slider #139 [320,105 224x24] value=0.4
+        Slider #140 [552,105 223x24] disabled value=0.4
+        Slider #141 [783,105 224x24] value=0.4
+        Label #142 "Number" [10,140 50x19]
+        NumberInput #143 [88,137 224x24] value=1
+        NumberInput #144 [320,137 224x24] value=1
+        NumberInput #145 [552,137 223x24] disabled value=1
+        NumberInput #146 [783,137 224x24] value=1
+        Label #147 "Progress" [10,169 65x19]
+        ProgressBar #148 [88,173 224x12] value=0.6
+        Label #149 "" [318,169 228x19]
+        Label #150 "" [550,169 227x19]
+        ProgressBar #151 [783,173 224x12] value=0
+      Label #152 "Text entry" [20,763 1019x19]
+      Surface #153 [20,788 1019x297]
+        Label #154 "" [10,8 4x19]
+        Label #155 "Rest" [109,11 222x14]
+        Label #156 "Focused*" [335,11 222x14]
+        Label #157 "Disabled" [561,11 222x14]
+        Label #158 "Small" [787,11 222x14]
+        Label #159 "Text field" [10,38 80x19]
+        TextInput #160 "" [111,35 218x24]
+        TextInput #161 "" [337,35 218x24]
+        TextInput #162 "" [563,35 218x24] disabled
+        TextInput #163 "" [789,35 218x24]
+        Label #164 "Secure field" [10,70 95x19]
+        SecureInput #165 "hunter2" [111,67 218x24]
+        SecureInput #166 "hunter2" [337,67 218x24]
+        SecureInput #167 "hunter2" [563,67 218x24] disabled
+        SecureInput #168 "hunter2" [789,67 218x24]
+        Label #169 "Search field" [10,106 95x19]
+        Surface #170 [111,99 218x32]
+          Shape #171 [8,10 13x13]
+          TextInput #172 "" [27,4 183x24]
+          Surface #173 [8,4 0x0] hidden
+            Shape #174 [0,0 0x0]
+        Surface #175 [337,99 218x32]
+          Shape #176 [8,10 13x13]
+          TextInput #177 "" [27,4 183x24]
+          Surface #178 [8,4 0x0] hidden
+            Shape #179 [0,0 0x0]
+        Surface #180 [563,99 218x32]
+          Shape #181 [8,10 13x13]
+          TextInput #182 "" [27,4 183x24] disabled
+          Surface #183 [8,4 0x0] hidden
+            Shape #184 [0,0 0x0]
+        Surface #185 [789,99 218x32]
+          Shape #186 [8,10 13x13]
+          TextInput #187 "" [27,4 183x24]
+          Surface #188 [8,4 0x0] hidden
+            Shape #189 [0,0 0x0]
+        Label #190 "Text area" [10,178 72x19]
+        TextArea #191 "A few lines of notes." [111,139 218x96]
+        TextArea #192 "A few lines of notes." [337,139 218x96]
+        TextArea #193 "A few lines of notes." [563,139 218x96] disabled
+        TextArea #194 "A few lines of notes." [789,139 218x96]
+        Surface #195 [12,243 995x46]
+        Surface #196 [12,243 0x0] hidden
+        Label #197 "Error *" [12,247 57x19]
+        Label #198 "Error *" [77,243 0x0] hidden
+        Label #199 "Error *" [77,243 0x0] hidden
+        TextInput #200 "" [77,243 930x24]
+        Label #201 "Enter a name." [77,243 0x0] hidden
+        Label #202 "Enter a name." [77,273 930x16]
+      Label #203 "* Only one control can have keyboard focus at a time, so the Focused column looks like Rest here; each family is captured focused in a scene of its own (controls-focus-buttons, controls-focus-text)." [18,1093 1023x32]
 

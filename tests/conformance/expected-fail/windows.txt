@@ -32,3 +32,6 @@ reopen: step 0 missing-hook simulate_reopen — Win32 declares `reopen` off: Win
 scroll-to-visible: step 0 missing-readback scrolled_into_view — the test kit cannot tell whether Win32 shows a widget within its scroll view (no `TestDriverExt::scrolled_into_view` for Win32TestDriver: the visible rect of the enclosing scroll view against the widget's frame; owner WS-7, with a scroll-offset readback from WS-5, wave 4)
 alert-held: step 0 missing-hook hold_next_alert — Win32TestDriver answers every alert and has no hook to leave one up unanswered for `expect-alert` and captures (`hold_next_alert`; AppKit holds a sheet, GTK leaves the GtkAlertDialog up; owner WS-5, wave 4)
 context-menu-held: step 0 missing-hook hold_next_context_menu — Win32TestDriver answers every context menu (TrackPopupMenu runs its own modal loop) and has no hook to keep one for `expect-context-menu` and captures (`hold_next_context_menu`; AppKit keeps what the menu showed, GTK leaves the popover up; owner WS-5, wave 4)
+
+# The gallery (WS-11 C1, #54).
+gallery-accessibility: step 0 a11y-mismatch 4e9759bea5179529 — the four themed SegmentedControls on the Controls page are UIA groups, not radio groups with their selection ("Segmented, Rest" … "Segmented, Small" are group, the reference has radio-group); Win32 needs a UIA fragment provider for a themed segmented control (owner WS-5, cc WS-2C)

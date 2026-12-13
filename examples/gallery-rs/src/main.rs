@@ -1,430 +1,2005 @@
-//! The Aluminium widget gallery — every widget kind in one window, plus a
-//! responsive-layout demo. This doubles as the manual QA app: if a backend
-//! renders this correctly and every control responds, the backend works.
+//! The Aluminium gallery: every component in every state, in a sidebar app
+//! (`docs/design/WAVE4B.md` §3.2).
 //!
-//! What to try:
+//! A `NavigationSplit` holds a sidebar of nine destinations in two
+//! sections and a detail page per destination. The window's toolbar has
+//! the appearance commands and a search field that filters the sidebar.
+//! Each page is a `Page` of groups; inside a group a `Grid` has one column
+//! per state and one row per variant, so captures are comparable across
+//! platforms and runs.
 //!
-//! * **Resize the window.** Below 600 pt wide the sections stack in a
-//!   `Column`; wider, they sit side by side in a `Row`. The switch is a
-//!   [`Dyn`] over [`use_breakpoint`], so it happens exactly at the
-//!   breakpoint — not on every resize pixel — and all control state
-//!   (slider, checkbox, input) survives the rebuild.
-//! * Drag the slider and watch the label track it live.
-//! * Toggle the checkbox to enable the "Continue" button.
-//! * Type in the input; press Enter to bump the submit counter.
-//! * Type in the text area; the character/line count tracks every edit
-//!   (Enter inserts a newline here — no submit).
-//! * Drag the progress slider; the bar mirrors it. Check "Indeterminate"
-//!   for the platform's marquee animation, un-check to snap back.
-//! * Pick a fruit in the drop-down and watch the label follow.
-//! * Flip the "Advanced options" switch to mount a hint, pick a size in
-//!   the radio group, and step the quantity by 0.5 with the number
-//!   input's arrows (or type a value and press Enter — out-of-range
-//!   commits clamp, garbage reverts). Dividers separate the three demos.
-//! * Compare the three image fits: letterboxed, cropped, stretched.
+//! Everything runs under `Theme::system()`, the platform's own design
+//! system. Only the Design kit page shows a kit, inside a `ThemeScope`.
+//! What differs per platform (the sidebar's look, where the toolbar's
+//! commands go, alert button order, grouped forms) comes from the idiom,
+//! the preset and the backend's capabilities, never from this file.
+//!
+//! The sample data is fixed, and nothing reads the clock, the network or
+//! the user's files, so every capture scene
+//! (`tests/visual/scenes/gallery.scenes`) is deterministic. Every
+//! destination has `test_id("nav.<destination>")` on its page, and every
+//! state-matrix cell `test_id("<page>.<control>.<state>")`.
+//!
+//! The test kit compiles this file on its own (its `build.rs` copies
+//! `src/main.rs`), so the whole gallery lives in this one file.
 //!
 //! Run natively:            cargo run -p gallery-rs
 //! Validate without a GUI:  ALUMINIUM_HEADLESS=1 cargo run -p gallery-rs
 
+use aluminium::components::layout::{ControlSizeScope, Grid, GridColumn, GridItem, PageWidth};
+use aluminium::components::shell::{
+    Alert, AlertAction, Command, CommandButton, CommandGroup, CommandMenu, Commands, Dialog,
+    Inspector, NavigationSplit, Sidebar, SidebarItem, SidebarSection, StatusBar, Tab, Tabs, Toast,
+    Toolbar as ShellToolbar, ToolbarItem as ShellToolbarItem,
+};
+use aluminium::controls::{SearchField, Segmented};
 use aluminium::prelude::*;
-use std::time::{SystemTime, UNIX_EPOCH};
+use aluminium::style::{Align, Dim, Style};
+use aluminium::theme::{DesignKit, FormContext, FormStyle};
 
-/// A paragraph long enough to demonstrate word wrap at any window width.
-const LONG_TEXT: &str = "Labels can opt into word wrap with .wrap(): this \
-paragraph re-flows to fit whatever width the layout gives it, and the row \
-of sections below reflows around it. Native text, native wrapping — the \
-core only computes the frame.";
+/// The window's default content size (WAVE4B §3.2: 960 × 640), in points.
+/// A window size is the app's choice; no token describes it.
+pub const DEFAULT_SIZE: (f32, f32) = (960.0, 640.0);
 
-/// The options shown by the Select demo. The picked-item label indexes into
-/// the same list, so the two can never disagree.
-const FRUITS: &[&str] = &["Apple", "Banana", "Cherry", "Dragonfruit", "Elderberry"];
+/// The window's minimum content size (WAVE4B §3.2: 480 × 400), in points:
+/// below the 600-point compact breakpoint, so the sidebar collapses.
+pub const MIN_SIZE: (f32, f32) = (480.0, 400.0);
 
-/// The options shown by the RadioGroup demo, same trick as `FRUITS`.
-const SIZES: &[&str] = &["Small", "Medium", "Large"];
+/// The height of a frame that holds a nested split view or an empty state
+/// on a scrolling page, in points. A frame inside a scroll view has no
+/// height of its own to fill, and no token gives a specimen's height.
+const FRAME_HEIGHT: f32 = 220.0;
 
-/// Committed test image, relative to the workspace root the example is run
-/// from. If it is missing the image renders empty (never a panic), so
-/// headless runs stay safe.
-const GRADIENT: &str = "examples/gallery-rs/assets/gradient.png";
+// ---------------------------------------------------------------------------
+// Destinations
 
-fn main() -> Result<(), aluminium::AluError> {
-    App::new()
-        .window(
-            Window::new("Aluminium Gallery", ui)
-                .size(760.0, 560.0)
-                .min_size(320.0, 400.0)
-                .titlebar_transparent(true)
-                .background(WindowBackground::Glass)
-                .movable_by_background(true),
-        )
-        .run()
+/// The gallery's nine destinations.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Destination {
+    Controls,
+    Text,
+    Forms,
+    Lists,
+    Dialogs,
+    Navigation,
+    Feedback,
+    Layout,
+    Kit,
 }
 
-/// The gallery window's content. Public so the accessibility snapshot test
-/// (`tests/a11y.rs`) can build it headlessly.
-pub fn ui() -> View {
-    // Reactive window metrics. `use_breakpoint()` is a memo over the window
-    // size: dependents re-run only when the breakpoint actually changes.
-    let size = use_window_size();
-    let bp = use_breakpoint();
+impl Destination {
+    /// Every destination, in sidebar order.
+    pub const ALL: [Destination; 9] = [
+        Destination::Controls,
+        Destination::Text,
+        Destination::Forms,
+        Destination::Lists,
+        Destination::Dialogs,
+        Destination::Navigation,
+        Destination::Feedback,
+        Destination::Layout,
+        Destination::Kit,
+    ];
 
-    // Shared state, created once in the window scope. It lives *outside*
-    // the responsive `Dyn` below, so switching between Row and Column
-    // layouts rebuilds widgets but keeps every value.
-    let clicks = signal(0u32);
-    let level = signal(35.0f64);
-    let agreed = signal(false);
-    let name = signal(String::new());
-    let submits = signal(0u32);
-    let notes = signal(String::new());
-    let progress = signal(0.4f64);
-    let busy = signal(false);
-    let fruit = signal(0usize);
-    let advanced = signal(false);
-    let shirt = signal(0usize);
-    let qty = signal(1.0f64);
-    let password = signal(String::new());
-    let hovered = signal(false);
-    let clock = signal(0_u64);
-    let timer = interval(1_000, move || {
-        clock.set(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |v| v.as_secs()),
-        );
+    /// The title in the sidebar, the window title and the page heading.
+    pub fn title(self) -> &'static str {
+        match self {
+            Destination::Controls => "Controls",
+            Destination::Text => "Text",
+            Destination::Forms => "Forms",
+            Destination::Lists => "Lists",
+            Destination::Dialogs => "Dialogs",
+            Destination::Navigation => "Navigation",
+            Destination::Feedback => "Feedback",
+            Destination::Layout => "Layout",
+            Destination::Kit => "Design kit",
+        }
+    }
+
+    /// The stable id: the page's `test_id` is `nav.<id>`, and its cells'
+    /// are `<id>.<control>.<state>`.
+    pub fn id(self) -> &'static str {
+        match self {
+            Destination::Controls => "controls",
+            Destination::Text => "text",
+            Destination::Forms => "forms",
+            Destination::Lists => "lists",
+            Destination::Dialogs => "dialogs",
+            Destination::Navigation => "navigation",
+            Destination::Feedback => "feedback",
+            Destination::Layout => "layout",
+            Destination::Kit => "kit",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Destination::Controls => Icon::Settings,
+            Destination::Text => Icon::Document,
+            Destination::Forms => Icon::Edit,
+            Destination::Lists => Icon::List,
+            Destination::Dialogs => Icon::Info,
+            Destination::Navigation => Icon::Sidebar,
+            Destination::Feedback => Icon::Bell,
+            Destination::Layout => Icon::Grid,
+            Destination::Kit => Icon::Star,
+        }
+    }
+
+    /// Whether it is in the sidebar's System section (else Components).
+    fn is_system(self) -> bool {
+        matches!(self, Destination::Layout | Destination::Kit)
+    }
+}
+
+/// The window's appearance, chosen with the View menu's commands (also in
+/// the toolbar).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Mode {
+    Automatic,
+    Light,
+    Dark,
+}
+
+impl Mode {
+    const ALL: [Mode; 3] = [Mode::Automatic, Mode::Light, Mode::Dark];
+
+    fn command_id(self) -> &'static str {
+        match self {
+            Mode::Automatic => "appearance.automatic",
+            Mode::Light => "appearance.light",
+            Mode::Dark => "appearance.dark",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Mode::Automatic => "Automatic",
+            Mode::Light => "Light",
+            Mode::Dark => "Dark",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Mode::Automatic => Icon::Fullscreen,
+            Mode::Light => Icon::Sun,
+            Mode::Dark => Icon::Moon,
+        }
+    }
+
+    fn window_appearance(self) -> WindowAppearance {
+        match self {
+            Mode::Automatic => WindowAppearance::System,
+            Mode::Light => WindowAppearance::Light,
+            Mode::Dark => WindowAppearance::Dark,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// State
+
+/// The app's state: shared by the commands, the toolbar and the window.
+/// Every signal is created once, before the app starts, so rebuilding a
+/// page (a `Dyn` over the selection or the breakpoint) keeps every value.
+#[derive(Clone, Copy)]
+pub struct Gallery {
+    /// The sidebar's selection.
+    pub selection: Signal<Option<Destination>>,
+    /// The toolbar search field's text, which filters the sidebar.
+    pub filter: Signal<String>,
+    /// The appearance the window is forced to.
+    pub mode: Signal<Mode>,
+    /// The Layout page's metrics overlay.
+    pub overlay: Signal<bool>,
+    /// What the last sample command did (the context menu's commands).
+    pub last_command: Signal<String>,
+    controls: ControlsState,
+    /// The Design kit page's specimens: the platform's, then each of
+    /// [`kits`] in order. Kept here, as each page's state is, so edits
+    /// survive a visit to another page.
+    kit: [ControlsState; KIT_SPECIMENS],
+    forms: FormsState,
+    lists: ListsState,
+    dialogs: DialogsState,
+    navigation: NavigationState,
+    feedback: FeedbackState,
+}
+
+impl Gallery {
+    /// Fresh state, on the Controls page.
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Self {
+            selection: signal(Some(Destination::Controls)),
+            filter: signal(String::new()),
+            mode: signal(Mode::Automatic),
+            overlay: signal(false),
+            last_command: signal(String::new()),
+            controls: ControlsState::new(),
+            kit: std::array::from_fn(|_| ControlsState::new()),
+            forms: FormsState::new(),
+            lists: ListsState::new(),
+            dialogs: DialogsState::new(),
+            navigation: NavigationState::new(),
+            feedback: FeedbackState::new(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The app
+
+fn main() -> Result<(), aluminium::AluError> {
+    app().run()
+}
+
+/// The gallery app: its name, commands and one window. Public so the
+/// tests in `tests/` build exactly what `main` runs.
+pub fn app() -> App {
+    let gallery = Gallery::new();
+    let (width, height) = DEFAULT_SIZE;
+    let (min_width, min_height) = MIN_SIZE;
+    App::new()
+        .name("Aluminium Gallery")
+        .commands(move || commands(gallery))
+        .window(
+            Window::new(Destination::Controls.title(), move || window(gallery))
+                .size(width, height)
+                .min_size(min_width, min_height)
+                .toolbar(move || toolbar(gallery).into()),
+        )
+}
+
+/// Every command, declared once. The menu bar, the toolbar, the context
+/// menu specimen and the primary menu (on GNOME, or where there is no
+/// menu bar) all come from these.
+pub fn commands(gallery: Gallery) -> Commands {
+    let appearance = Mode::ALL.map(|mode| {
+        Command::new(mode.command_id(), mode.title())
+            .icon(mode.icon())
+            .help(format!(
+                "Show the gallery in the {} appearance",
+                mode.title()
+            ))
+            .checked_with(move || gallery.mode.get() == mode)
+            .on_invoke(move || gallery.mode.set(mode))
     });
-    timer.detach(); // the window scope's cleanup remains authoritative
-    let appearance_read = use_appearance();
-    let appearance = signal(Appearance::Light);
-    effect(move || appearance.set(appearance_read()));
+    let sample = |id: &str, title: &str, done: &'static str| {
+        let last = gallery.last_command;
+        Command::new(id, title).on_invoke(move || last.set(done.to_string()))
+    };
+    Commands::standard()
+        .group(CommandGroup::View, appearance)
+        .command(
+            CommandGroup::View,
+            Command::new("view.metrics", "Show Metrics Overlay")
+                .icon(Icon::Grid)
+                .checked_with(move || gallery.overlay.get())
+                .on_invoke(move || gallery.overlay.update(|on| *on = !*on)),
+        )
+        .group(
+            CommandGroup::Custom("Item".to_string()),
+            [
+                sample("item.duplicate", "Duplicate", "Duplicated Report.pdf"),
+                sample("item.rename", "Rename…", "Renamed Report.pdf"),
+                sample(
+                    "item.trash",
+                    "Move to Trash",
+                    "Moved Report.pdf to the Trash",
+                )
+                .role(aluminium::components::shell::CommandRole::Destructive),
+            ],
+        )
+}
 
-    // The title bar is transparent and shows no title, so the page's own
-    // heading names the window.
-    Page::new()
-        // Header with a live readout of the window size and breakpoint,
-        // under the heading so it fits at any width.
-        .child(
-            VStack::new()
-                .spacing(Space::Related)
-                .child(Text::new("Aluminium gallery").text_style(TextRole::Title1))
-                .child(
-                    Text::dynamic(move || {
-                        let s = size.get();
-                        format!("{:.0} × {:.0} pt · {:?}", s.width, s.height, bp.get())
-                    })
-                    .color(ColorToken::SecondaryLabel),
-                ),
-        )
-        .child(
-            Text::new(
-                "Resize the window: sections sit side by side when there is \
-                 room and stack vertically below 600 pt.",
-            )
-            .wrap()
-            .color(ColorToken::SecondaryLabel),
-        )
-        // The responsive body. The scroll viewport stays put; only the
-        // arrangement inside it rebuilds when the breakpoint flips.
-        .child(Scroll::new(Dyn::new(move || {
-            if bp.get() == Breakpoint::Compact {
-                Column::new()
-                    .gap(Space::Group)
-                    .padding(Insets::symmetric(0.0, Space::Sm))
-                    .child(text_section())
-                    .child(controls_section(clicks, level, agreed))
-                    .child(input_section(name, submits))
-                    .child(textarea_section(notes))
-                    .child(progress_section(progress, busy))
-                    .child(select_section(fruit))
-                    .child(form_section(advanced, shirt, qty))
-                    .child(image_section())
-                    .child(glass_section(password, hovered, clock, appearance))
-                    .into()
-            } else {
-                // Two rows of three sections, then the form controls next
-                // to the image strip — the strip keeps its intrinsic width
-                // for the three fits and the form takes the leftover.
-                Column::new()
-                    .gap(Space::Group)
-                    .padding(Insets::symmetric(0.0, Space::Sm))
-                    .child(
-                        HStack::new()
-                            .spacing(Space::Group)
-                            .align(Align::Start)
-                            .child(text_section().grow())
-                            .child(controls_section(clicks, level, agreed).grow())
-                            .child(input_section(name, submits).grow()),
-                    )
-                    .child(
-                        HStack::new()
-                            .spacing(Space::Group)
-                            .align(Align::Start)
-                            .child(textarea_section(notes).grow())
-                            .child(progress_section(progress, busy).grow())
-                            .child(select_section(fruit).grow()),
-                    )
-                    .child(
-                        HStack::new()
-                            .spacing(Space::Group)
-                            .align(Align::Start)
-                            .child(form_section(advanced, shirt, qty).grow())
-                            .child(image_section()),
-                    )
-                    .child(glass_section(password, hovered, clock, appearance))
-                    .into()
-            }
-        })))
+/// The window's toolbar: the appearance commands and the sidebar search.
+/// Where they go (the unified toolbar, the command bar's overflow, the
+/// header bar and its primary menu) is the platform's choice.
+pub fn toolbar(gallery: Gallery) -> ShellToolbar {
+    let mut toolbar = ShellToolbar::new().item(ShellToolbarItem::flexible_space());
+    for mode in Mode::ALL {
+        toolbar = toolbar.item(
+            ShellToolbarItem::command(mode.command_id()).placement(ToolbarPlacement::Secondary),
+        );
+    }
+    // TODO(WS-10B2): a segmented toolbar item over the three appearance
+    // commands (WAVE4B §3.2's "( Auto │ Light │ Dark )").
+    toolbar.item(ShellToolbarItem::search("Search").bind(gallery.filter))
+}
+
+/// The window: the sidebar split, the window title following the page,
+/// and the forced appearance.
+pub fn window(gallery: Gallery) -> View {
+    // The window title names the page (in the toolbar on macOS, the title
+    // bar on Windows, the header bar on GNOME).
+    if let Some(handle) = WindowHandle::current() {
+        effect(move || {
+            let title = gallery
+                .selection
+                .get()
+                .unwrap_or(Destination::Controls)
+                .title();
+            handle.set_title(title);
+        });
+    }
+    // The appearance commands force the window's appearance; the first run
+    // leaves it to the system.
+    let set_appearance = use_appearance_setter();
+    let first = std::cell::Cell::new(true);
+    effect(move || {
+        let mode = gallery.mode.get();
+        if !first.replace(false) {
+            set_appearance(mode.window_appearance());
+        }
+    });
+    NavigationSplit::new(move || sidebar(gallery), move || content(gallery))
+        .autosave("gallery.sidebar")
         .into()
 }
 
-fn glass_section(
-    password: Signal<String>,
-    hovered: Signal<bool>,
-    clock: Signal<u64>,
-    appearance: Signal<Appearance>,
-) -> Surface {
-    // Read once: the gallery never switches themes.
-    let (border, radius) = use_theme().with(|t| (t.metrics.border_width, t.metrics.radius.large));
-    Surface::new()
-        .material(Some(Material::Glass))
-        .dynamic_background(move || {
-            if hovered.get() {
-                Color::from(ColorToken::FillHover)
-            } else {
-                // A faint white veil over the glass material, which no
-                // colour token describes.
-                Color::from(Rgba::new(255, 255, 255, 24))
-            }
-        })
-        .border_color(ColorToken::Separator)
-        .border_width(border)
-        .corner_radius(radius)
-        .padding(Space::Md)
-        .gap(Space::Control)
-        .on_hover(move |value| hovered.set(value))
-        .child(Text::new("Glass & appearance").text_style(TextRole::Headline))
-        .child(Text::dynamic(move || {
-            format!("Effective appearance: {:?}", appearance.get())
-        }))
-        .child(
-            Text::dynamic(move || format!("1-second clock: {}", clock.get()))
-                .font_family(FontFamily::Mono),
-        )
-        .child(
-            SecureInput::new()
-                .placeholder("Secure input")
-                .a11y_label("Password")
-                .bind(password),
-        )
-}
-
-/// Static text styling: a text role, a colour token, wrapping, and
-/// alignment.
-fn text_section() -> Column {
-    section("Text")
-        .child(Text::new("Plain label"))
-        .child(Text::new("Title 3 role").text_style(TextRole::Title3))
-        .child(Text::new("Accent colour").color(ColorToken::Accent))
-        .child(Text::new(LONG_TEXT).wrap())
-        .child(Text::new("Centered within its box").align_text(TextAlign::Center))
-}
-
-/// Buttons, checkbox, and the slider-with-live-label demo.
-fn controls_section(clicks: Signal<u32>, level: Signal<f64>, agreed: Signal<bool>) -> Column {
-    section("Controls")
-        .child(
-            HStack::new()
+/// The sidebar: Components and System, filtered by the toolbar search
+/// (case-insensitive). A filtered-out destination stays selected.
+pub fn sidebar(gallery: Gallery) -> View {
+    let rebuilt = Dyn::new(move || {
+        let query = gallery.filter.with(|f| f.trim().to_lowercase());
+        let shown = |d: &Destination| query.is_empty() || d.title().to_lowercase().contains(&query);
+        let section = |title: &str, system: bool| {
+            Destination::ALL
+                .iter()
+                .filter(|d| d.is_system() == system && shown(d))
+                .fold(SidebarSection::new(title), |section, d| {
+                    section.item(SidebarItem::new(*d, d.title()).icon(d.icon()))
+                })
+        };
+        let (components, system) = (section("Components", false), section("System", true));
+        if components.items.is_empty() && system.items.is_empty() {
+            return Column::new()
+                .padding(Space::Md)
                 .child(
-                    Button::new("Click me")
-                        .tooltip("Counts your clicks")
-                        .on_click(move || clicks.update(|c| *c += 1)),
+                    Text::new("No Results")
+                        .text_style(TextRole::Headline)
+                        .color(ColorToken::SecondaryLabel),
                 )
-                .child(Text::dynamic(move || format!("{} clicks", clicks.get()))),
-        )
-        // The checkbox drives the button's enabled() binding; clicking
-        // "Continue" un-checks it again, disabling itself.
-        .child(Checkbox::new("I have read the fine print").bind(agreed))
-        .child(
-            Button::new("Continue")
-                .enabled(move || agreed.get())
-                .on_click(move || agreed.set(false)),
-        )
-        .child(breathing_room())
-        // A slider bound to a live value label: both read the same signal.
-        .child(Text::dynamic(move || {
-            format!("Level: {:.0} %", level.get())
-        }))
-        .child(Slider::new(0.0, 100.0).a11y_label("Level").bind(level))
+                .into();
+        }
+        let mut sidebar = Sidebar::new(gallery.selection).label("Gallery");
+        for section in [components, system] {
+            if !section.items.is_empty() {
+                sidebar = sidebar.section(section);
+            }
+        }
+        sidebar.into()
+    })
+    .container_style(fill());
+    rebuilt.into()
 }
 
-/// Text input: two-way binding, placeholder, submit, and a clear button.
-fn input_section(name: Signal<String>, submits: Signal<u32>) -> Column {
-    section("Input")
-        .child(
-            TextInput::new()
-                .placeholder("Type your name…")
-                .a11y_label("Name")
-                .bind(name)
-                .on_submit(move || submits.update(|n| *n += 1)),
-        )
-        .child(Text::dynamic(move || {
-            name.with(|n| {
-                if n.is_empty() {
-                    "Hello, stranger.".to_string()
-                } else {
-                    format!("Hello, {n}!")
+/// The detail pane: the selected destination's page.
+pub fn content(gallery: Gallery) -> View {
+    Dyn::new(move || {
+        let destination = gallery.selection.get().unwrap_or(Destination::Controls);
+        page(gallery, destination)
+    })
+    .container_style(fill())
+    .into()
+}
+
+/// The style of a `Dyn` that fills its pane: it grows, and it may shrink
+/// below its content, so a page's scroll view, not the window, takes the
+/// overflow.
+fn fill() -> Style {
+    let mut style = Style::default();
+    style.flex_grow = 1.0;
+    style.flex_shrink = 1.0;
+    style.min_width = Dim::Px(0.0);
+    style.min_height = Dim::Px(0.0);
+    style.align_self = Some(Align::Stretch);
+    style
+}
+
+/// The page for `destination`, with its heading and `nav.<id>` test id.
+pub fn page(gallery: Gallery, destination: Destination) -> View {
+    let body: Vec<View> = match destination {
+        Destination::Controls => controls_page(gallery.controls, Destination::Controls.id()),
+        Destination::Text => text_page(),
+        Destination::Forms => forms_page(gallery.forms),
+        Destination::Lists => lists_page(gallery.lists),
+        Destination::Dialogs => dialogs_page(gallery.dialogs),
+        Destination::Navigation => navigation_page(gallery),
+        Destination::Feedback => feedback_page(gallery.feedback),
+        Destination::Layout => layout_page(gallery.overlay),
+        Destination::Kit => kit_page(gallery.kit),
+    };
+    // The state matrices use the page's whole width; the rest keep a
+    // readable column.
+    let width = match destination {
+        Destination::Controls | Destination::Kit | Destination::Navigation => PageWidth::Full,
+        _ => PageWidth::Readable,
+    };
+    // The heading is what `Page::title` builds (a `Title1` text first in the
+    // column), written out so it can carry the destination's test id.
+    // TODO(WS-10): `Page::title` and `Page::test_id` exist now, but the
+    // title's heading carries a polish tag, and its label's 2pt alignment
+    // inset then reads as an off-scale inset (core layout, alignment
+    // rects): switch once that is fixed.
+    let mut page = Page::new().width(width).child(
+        Text::new(destination.title())
+            .text_style(TextRole::Title1)
+            .test_id(format!("nav.{}", destination.id())),
+    );
+    for view in body {
+        page = page.child(view);
+    }
+    page.into()
+}
+
+// ---------------------------------------------------------------------------
+// Shared pieces
+
+/// A titled specimen whose content brings its own surface (a form, a list,
+/// a banner): a headline above it, `Space::SectionHeader` apart.
+fn specimen(title: &str, content: impl Into<View>) -> VStack {
+    VStack::new()
+        .spacing(Space::SectionHeader)
+        .child(Text::new(title).wrap().text_style(TextRole::Headline))
+        .child(content)
+}
+
+/// Secondary text: a caption under a specimen, or a result beside a
+/// button.
+fn note(text: impl Into<String>) -> Text {
+    Text::new(text)
+        .wrap()
+        .text_style(TextRole::Footnote)
+        .color(ColorToken::SecondaryLabel)
+}
+
+/// A live result beside a button.
+fn result(text: Signal<String>, id: &str) -> Text {
+    Text::dynamic(move || text.get())
+        .color(ColorToken::SecondaryLabel)
+        .test_id(id.to_string())
+}
+
+/// Two specimens side by side when the window has room, stacked at compact
+/// width. The views are built again when the breakpoint changes; their
+/// state lives in signals created outside.
+fn pair(left: impl Fn() -> View + 'static, right: impl Fn() -> View + 'static) -> View {
+    let breakpoint = use_breakpoint();
+    Dyn::new(move || {
+        if breakpoint.get() == Breakpoint::Compact {
+            VStack::new()
+                .spacing(Space::Group)
+                .child(left())
+                .child(right())
+                .into()
+        } else {
+            HStack::new()
+                .spacing(Space::Group)
+                .align(Align::Start)
+                .child(Column::new().grow().child(left()))
+                .child(Column::new().grow().child(right()))
+                .into()
+        }
+    })
+    .into()
+}
+
+/// A state matrix: a header row naming the states, then one row per
+/// variant, its name in a leading column. Every cell's view is built by
+/// `cell(variant, state)`; `None` leaves the cell empty. The cells of a
+/// variant for which `stretch(variant)` holds fill their column (the
+/// control needs a zero minimum width and a 100% width); the others keep
+/// their natural width at the column's leading edge.
+///
+/// The states are shown as many at a time as the detail pane has room
+/// for ([`states_per_row`]): all of them, or two (a header row and the
+/// variants for the first two states, then for the next two), or one, so
+/// no column is narrower than its controls. The cells are built again
+/// when that count changes; their values live in signals created outside.
+fn matrix(
+    states: &'static [&'static str],
+    variants: &'static [&'static str],
+    stretch: impl Fn(usize) -> bool + 'static,
+    cell: impl Fn(usize, usize) -> Option<View> + 'static,
+) -> View {
+    let per_row = states_per_row(states.len());
+    Dyn::new(move || {
+        let per_row = per_row.get();
+        let columns = std::iter::once(GridColumn::fit())
+            .chain((0..per_row).map(|_| GridColumn::fill()))
+            .collect::<Vec<_>>();
+        let mut grid = Grid::new()
+            .columns(columns)
+            .row_spacing(Space::Control)
+            .column_spacing(Space::Control)
+            .align(Align::Center);
+        for (chunk, names) in states.chunks(per_row).enumerate() {
+            let first = chunk * per_row;
+            let mut header = vec![GridItem::new(Text::new(""))];
+            for name in names {
+                // A state's name is one word: in a column too narrow for
+                // it (large text at the minimum width) it truncates.
+                // The Focused column is focused only in its own scenes
+                // (one control holds focus at a time): its heading is
+                // marked, and the page's footnote says so.
+                let shown = if *name == "Focused" { "Focused*" } else { name };
+                header.push(GridItem::new(
+                    Text::new(shown)
+                        .truncation(Truncation::End)
+                        .text_style(TextRole::Caption)
+                        .color(ColorToken::SecondaryLabel),
+                ));
+            }
+            grid = grid.row(header);
+            for (v, variant) in variants.iter().enumerate() {
+                let mut row = vec![GridItem::new(
+                    Text::new(*variant).wrap().color(ColorToken::SecondaryLabel),
+                )];
+                for s in first..first + per_row {
+                    let view = (s < states.len())
+                        .then(|| cell(v, s))
+                        .flatten()
+                        .unwrap_or_else(|| Text::new("").into());
+                    let justify = if stretch(v) {
+                        Align::Stretch
+                    } else {
+                        Align::Start
+                    };
+                    row.push(GridItem::new(view).justify(justify));
                 }
-            })
-        }))
-        .child(Text::dynamic(move || {
-            format!("Enter pressed {} time(s)", submits.get())
-        }))
-        .child(breathing_room())
-        .child(
-            Button::new("Clear")
-                .on_click(move || name.set(String::new()))
-                .enabled(move || name.with(|n| !n.is_empty())),
-        )
+                grid = grid.row(row);
+            }
+        }
+        grid.into()
+    })
+    .into()
 }
 
-/// Multi-line text area with a live character/line count reading the same
-/// signal. Enter inserts a newline — there is no submit event to demo.
-fn textarea_section(notes: Signal<String>) -> Column {
-    section("Text area")
-        .child(TextArea::new().a11y_label("Notes").bind(notes).height(96.0))
+/// The width, in percent, of a matrix cell's control that fills its
+/// column (text entries, sliders, number fields, progress bars).
+const WHOLE_COLUMN: f32 = 100.0;
+
+/// The width, in points, a state matrix takes beside its state columns:
+/// the column of variant names (up to "Checkbox off") and its group
+/// card's insets. No token measures a column of labels; the shell test
+/// `the_state_matrices_keep_their_cells_apart_across_the_breakpoint`
+/// holds it on every platform.
+const MATRIX_LEADING: f32 = 110.0;
+
+/// The narrowest a matrix's state column may be, in points: the widest
+/// control of fixed width in a cell (the three-segment control, 112pt)
+/// and the gap to the next column. No token measures a control; the same
+/// shell test holds it.
+const STATE_COLUMN: f32 = 118.0;
+
+/// How many of a matrix's `states` fit side by side in the detail pane:
+/// all, else [`COMPACT_STATES`], else one. The pane is the window less the
+/// sidebar beside it (at its platform's ideal width, which it opens at;
+/// the split reports no width the app could follow while it is dragged)
+/// and the page's margins. A memo: the matrix rebuilds only when the count changes.
+fn states_per_row(states: usize) -> Memo<usize> {
+    let size = use_window_size();
+    let theme = use_theme();
+    memo(move || {
+        let width = size.get().width;
+        let (sidebar, margin) =
+            theme.with(|t| (t.layout.sidebar_width.ideal, t.space(Space::WindowMargin)));
+        let beside = if Breakpoint::from_width(width) == Breakpoint::Compact {
+            0.0
+        } else {
+            sidebar
+        };
+        let room = width - beside - 2.0 * margin - MATRIX_LEADING;
+        let fit = (room / STATE_COLUMN).floor().max(1.0) as usize;
+        [states, COMPACT_STATES, 1]
+            .into_iter()
+            .find(|n| *n <= fit)
+            .unwrap_or(1)
+    })
+}
+
+/// How many states a matrix shows side by side at compact width.
+const COMPACT_STATES: usize = 2;
+
+/// The `test_id` of a state-matrix cell: `<page>.<control>.<state>`, the
+/// names lower-cased with spaces as hyphens.
+fn cell_id(page: &str, control: &str, state: &str) -> String {
+    let slug = |s: &str| s.to_lowercase().replace(' ', "-");
+    format!("{page}.{}.{}", slug(control), slug(state))
+}
+
+// ---------------------------------------------------------------------------
+// Controls
+
+/// The Controls page's states, as columns.
+const CONTROL_STATES: [&str; 4] = ["Rest", "Focused", "Disabled", "Small"];
+
+/// Options for the selection specimens.
+const FRUITS: [&str; 3] = ["Apple", "Banana", "Cherry"];
+const SEGMENTS: [&str; 3] = ["A", "B", "C"];
+const RADIO: [&str; 3] = ["One", "Two", "Three"];
+
+/// One signal per matrix cell that holds a value, so every cell is live
+/// but independent.
+#[derive(Clone, Copy)]
+struct ControlsState {
+    toggles: [Signal<bool>; 16],
+    choices: [Signal<usize>; 12],
+    values: [Signal<f64>; 8],
+    texts: [Signal<String>; 17],
+}
+
+impl ControlsState {
+    fn new() -> Self {
+        Self {
+            toggles: std::array::from_fn(|i| signal(i % 8 >= 4)),
+            choices: std::array::from_fn(|_| signal(0)),
+            values: std::array::from_fn(|i| signal(if i < 4 { 0.4 } else { 1.0 })),
+            texts: std::array::from_fn(|i| {
+                signal(match i / 4 {
+                    // The text field and the search field start empty, so
+                    // their placeholders show; the secure field holds a
+                    // password, the text area a sentence.
+                    1 => "hunter2".to_string(),
+                    3 => "A few lines of notes.".to_string(),
+                    _ => String::new(),
+                })
+            }),
+        }
+    }
+}
+
+/// Applies a matrix state to a control: disabled, small, or as it is.
+fn state_props(state: usize) -> (bool, ControlSize) {
+    match CONTROL_STATES.get(state) {
+        Some(&"Disabled") => (false, ControlSize::Regular),
+        Some(&"Small") => (true, ControlSize::Small),
+        _ => (true, ControlSize::Regular),
+    }
+}
+
+/// The Controls page's groups. `page` prefixes the cells' test ids: the
+/// Controls page's id, or the Design kit page's and the kit's name, so ids
+/// stay unique where the kit page repeats the groups.
+fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
+    const BUTTONS: [&str; 4] = ["Bordered", "Prominent", "Plain", "Destructive"];
+    let buttons = BUTTONS;
+    let id_page = page.to_string();
+    let button_group = Group::new("Buttons").child(matrix(
+        &CONTROL_STATES,
+        &BUTTONS,
+        |_| false,
+        move |v, s| {
+            let page = id_page.as_str();
+            let (enabled, size) = state_props(s);
+            let (title, style, role) = match v {
+                0 => ("Button", ButtonStyle::Bordered, ButtonRole::Normal),
+                1 => ("Button", ButtonStyle::Prominent, ButtonRole::Normal),
+                2 => ("Button", ButtonStyle::Plain, ButtonRole::Normal),
+                _ => ("Delete", ButtonStyle::Bordered, ButtonRole::Destructive),
+            };
+            Some(
+                Button::new(title)
+                    .button_style(style)
+                    .role(role)
+                    .enabled(enabled)
+                    .control_size(size)
+                    .a11y_label(format!("{} button, {}", buttons[v], CONTROL_STATES[s]))
+                    .test_id(cell_id(
+                        page,
+                        &format!("button {}", buttons[v]),
+                        CONTROL_STATES[s],
+                    ))
+                    .into(),
+            )
+        },
+    ));
+
+    const TOGGLES: [&str; 5] = [
+        "Checkbox off",
+        "Checkbox on",
+        "Switch off",
+        "Switch on",
+        "Radio",
+    ];
+    let toggles = TOGGLES;
+    let id_page = page.to_string();
+    let toggle_group = Group::new("Toggles").child(matrix(
+        &CONTROL_STATES,
+        &TOGGLES,
+        |_| false,
+        move |v, s| {
+            let page = id_page.as_str();
+            let (enabled, size) = state_props(s);
+            let id = cell_id(page, toggles[v], CONTROL_STATES[s]);
+            let label = format!("{}, {}", toggles[v], CONTROL_STATES[s]);
+            let view: View = match v {
+                0 | 1 => {
+                    let on = state.toggles[v * 4 + s];
+                    ControlSizeScope::new(
+                        size,
+                        Checkbox::new(if v == 0 { "Off" } else { "On" })
+                            .bind(on)
+                            .enabled(enabled)
+                            .a11y_label(label)
+                            .test_id(id),
+                    )
+                    .into()
+                }
+                2 | 3 => {
+                    let on = state.toggles[v * 4 + s];
+                    ControlSizeScope::new(
+                        size,
+                        Switch::new()
+                            .bind(on)
+                            .enabled(enabled)
+                            .a11y_label(label)
+                            .test_id(id),
+                    )
+                    .into()
+                }
+                _ => ControlSizeScope::new(
+                    size,
+                    RadioGroup::new(RADIO)
+                        .bind(state.choices[s])
+                        .enabled(enabled)
+                        .a11y_label(label)
+                        .test_id(id),
+                )
+                .into(),
+            };
+            Some(view)
+        },
+    ));
+
+    const SELECTION: [&str; 5] = ["Select", "Segmented", "Slider", "Number", "Progress"];
+    let selection = SELECTION;
+    let id_page = page.to_string();
+    let selection_group = Group::new("Selection and range").child(matrix(
+        &CONTROL_STATES,
+        &SELECTION,
+        // Sliders, number fields and progress bars fill their column
+        // (their natural width overflows a narrow content pane).
+        |v| v >= 2,
+        move |v, s| {
+            let page = id_page.as_str();
+            let (enabled, size) = state_props(s);
+            let id = cell_id(page, selection[v], CONTROL_STATES[s]);
+            let label = format!("{}, {}", selection[v], CONTROL_STATES[s]);
+            let view: View = match v {
+                0 => ControlSizeScope::new(
+                    size,
+                    Select::new(FRUITS)
+                        .bind(state.choices[4 + s])
+                        .enabled(enabled)
+                        .a11y_label(label)
+                        .test_id(id),
+                )
+                .into(),
+                1 => Segmented::new(SEGMENTS)
+                    .bind(state.choices[8 + s])
+                    .enabled(enabled)
+                    .control_size(size)
+                    .a11y_label(label)
+                    .test_id(id)
+                    .into(),
+                2 => ControlSizeScope::new(
+                    size,
+                    Slider::new(0.0, 1.0)
+                        .bind(state.values[s])
+                        .enabled(enabled)
+                        .a11y_label(label)
+                        .test_id(id)
+                        .width_percent(WHOLE_COLUMN)
+                        .min_width(0.0),
+                )
+                .into(),
+                3 => ControlSizeScope::new(
+                    size,
+                    NumberInput::new(0.0, 10.0)
+                        .bind(state.values[4 + s])
+                        .enabled(enabled)
+                        .a11y_label(label)
+                        .test_id(id)
+                        .width_percent(WHOLE_COLUMN)
+                        .min_width(0.0),
+                )
+                .into(),
+                // A progress bar has no focused or disabled state: the
+                // first column is determinate, the small column
+                // indeterminate.
+                _ => match s {
+                    0 => ProgressBar::new()
+                        .value(|| 0.6)
+                        .a11y_label(label)
+                        .test_id(id)
+                        .width_percent(WHOLE_COLUMN)
+                        .min_width(0.0)
+                        .into(),
+                    3 => ControlSizeScope::new(
+                        size,
+                        ProgressBar::new()
+                            .indeterminate(|| true)
+                            .a11y_label(label)
+                            .test_id(id)
+                            .width_percent(WHOLE_COLUMN)
+                            .min_width(0.0),
+                    )
+                    .into(),
+                    _ => return None,
+                },
+            };
+            Some(view)
+        },
+    ));
+
+    const ENTRIES: [&str; 4] = ["Text field", "Secure field", "Search field", "Text area"];
+    let entries = ENTRIES;
+    let id_page = page.to_string();
+    // Text entries fill their column: at their natural width (180pt) four
+    // of them overflow the content pane and overlap.
+    let entry_matrix = matrix(
+        &CONTROL_STATES,
+        &ENTRIES,
+        |_| true,
+        move |v, s| {
+            let page = id_page.as_str();
+            let (enabled, size) = state_props(s);
+            let text = state.texts[v * 4 + s];
+            let id = cell_id(page, entries[v], CONTROL_STATES[s]);
+            let label = format!("{}, {}", entries[v], CONTROL_STATES[s]);
+            // An entry focused below the fold (the `controls-focus-text`
+            // capture, or Tab) scrolls into view, so its focus shows.
+            let handle = FocusHandle::new();
+            let reveal = {
+                let handle = handle.clone();
+                move |focused: bool| {
+                    if focused {
+                        handle.scroll_to_visible();
+                    }
+                }
+            };
+            let control: View = match v {
+                0 => TextInput::new()
+                    .placeholder("Name")
+                    .bind(text)
+                    .enabled(enabled)
+                    .a11y_label(label)
+                    .test_id(id)
+                    .focus_handle(&handle)
+                    .on_focus(reveal)
+                    .width_percent(WHOLE_COLUMN)
+                    .min_width(0.0)
+                    .into(),
+                1 => SecureInput::new()
+                    .placeholder("Password")
+                    .bind(text)
+                    .enabled(enabled)
+                    .a11y_label(label)
+                    .test_id(id)
+                    .focus_handle(&handle)
+                    .on_focus(reveal)
+                    .width_percent(WHOLE_COLUMN)
+                    .min_width(0.0)
+                    .into(),
+                // A search field composes a field and its clear button and
+                // has no width builders: a full-width row that may shrink
+                // lets it grow to the column.
+                2 => Row::new()
+                    .width_percent(WHOLE_COLUMN)
+                    .min_width(0.0)
+                    .child(
+                        SearchField::new()
+                            .placeholder("Find")
+                            .bind(text)
+                            .enabled(enabled)
+                            .a11y_label(label)
+                            .test_id(id)
+                            .grow(),
+                    )
+                    .into(),
+                _ => TextArea::new()
+                    .bind(text)
+                    .enabled(enabled)
+                    .a11y_label(label)
+                    .test_id(id)
+                    .focus_handle(&handle)
+                    .on_focus(reveal)
+                    .width_percent(WHOLE_COLUMN)
+                    .min_width(0.0)
+                    .into(),
+            };
+            Some(ControlSizeScope::new(size, control).into())
+        },
+    );
+    // The error state: a field with its error under it, as the idiom
+    // presents a form's errors (the Forms page has more).
+    let error_text = state.texts[16];
+    let error_id = cell_id(page, "text field", "error");
+    let entry_group = Group::new("Text entry").child(entry_matrix).child(
+        Form::new().style(FormStyle::Columns).field(
+            Field::new("Error", move || {
+                TextInput::new()
+                    .placeholder("Name")
+                    .bind(error_text)
+                    .test_id(error_id.clone())
+            })
+            .required(true)
+            .error("Enter a name."),
+        ),
+    );
+
+    vec![
+        button_group.into(),
+        toggle_group.into(),
+        selection_group.into(),
+        entry_group.into(),
+        note(
+            "* Only one control can have keyboard focus at a time, so the \
+             Focused column looks like Rest here; each family is captured \
+             focused in a scene of its own (controls-focus-buttons, \
+             controls-focus-text).",
+        )
+        .into(),
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// Text
+
+/// A paragraph long enough to wrap at any width.
+const PARAGRAPH: &str = "Text wraps to the width its container gives it. This \
+paragraph re-flows when the window is resized, and keeps the line height its \
+text role sets.";
+
+fn text_page() -> Vec<View> {
+    let roles = [
+        (TextRole::LargeTitle, "Large Title"),
+        (TextRole::Title1, "Title 1"),
+        (TextRole::Title2, "Title 2"),
+        (TextRole::Title3, "Title 3"),
+        (TextRole::Headline, "Headline"),
+        (TextRole::Body, "Body"),
+        (TextRole::Callout, "Callout"),
+        (TextRole::Footnote, "Footnote"),
+        (TextRole::Caption, "Caption"),
+    ];
+    let ramp = roles
+        .iter()
+        .fold(Group::new("Type ramp"), |group, (role, name)| {
+            group.child(Text::new(*name).wrap().text_style(*role))
+        });
+    let colours = [
+        (ColorToken::Label, "Label"),
+        (ColorToken::SecondaryLabel, "Secondary label"),
+        (ColorToken::TertiaryLabel, "Tertiary label"),
+        (ColorToken::AccentText, "Accent text"),
+        (ColorToken::Link, "Link"),
+        (ColorToken::Info, "Information"),
+        (ColorToken::Success, "Success"),
+        (ColorToken::Warning, "Warning"),
+        (ColorToken::Danger, "Danger"),
+    ];
+    let colour_group = colours
+        .iter()
+        .fold(Group::new("Colour roles"), |group, (token, name)| {
+            group.child(Text::new(*name).wrap().color(*token))
+        });
+    let wrapping = Group::new("Wrapping and truncation")
+        .child(Text::new(PARAGRAPH).wrap())
         .child(
+            Text::new(
+                "A single line that truncates at its end when the window is too \
+                 narrow to show all of it, rather than wrapping.",
+            )
+            .truncation(Truncation::End),
+        );
+    let selectable = Group::new("Selectable text").child(
+        Text::new("This text can be selected and copied: ID 7F3A-21C9.")
+            .wrap()
+            .selectable(true),
+    );
+    vec![
+        ramp.into(),
+        colour_group.into(),
+        wrapping.into(),
+        selectable.into(),
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// Forms
+
+const TEXT_SIZES: [&str; 3] = ["Small", "Medium", "Large"];
+
+#[derive(Clone, Copy)]
+struct FormsState {
+    name: Signal<String>,
+    size: Signal<usize>,
+    login: Signal<bool>,
+    mobile: Signal<bool>,
+    column_name: Signal<String>,
+    column_email: Signal<String>,
+    column_website: Signal<String>,
+    news: Signal<bool>,
+    stacked_name: Signal<String>,
+    stacked_email: Signal<String>,
+    email: Signal<String>,
+}
+
+impl FormsState {
+    fn new() -> Self {
+        Self {
+            name: signal("Ada Lovelace".to_string()),
+            size: signal(1),
+            login: signal(true),
+            mobile: signal(false),
+            column_name: signal("Ada".to_string()),
+            column_email: signal("ada@example.com".to_string()),
+            column_website: signal("https://example.com".to_string()),
+            news: signal(false),
+            stacked_name: signal("Ada".to_string()),
+            stacked_email: signal("ada@example.com".to_string()),
+            email: signal(String::new()),
+        }
+    }
+}
+
+/// The validation message for `email`: none while it is empty or has an
+/// `@` with something either side.
+fn email_error(email: &str) -> Option<String> {
+    let valid = email
+        .split_once('@')
+        .is_some_and(|(user, host)| !user.is_empty() && !host.is_empty());
+    (!email.is_empty() && !valid).then(|| "Enter a valid email address.".to_string())
+}
+
+fn forms_page(state: FormsState) -> Vec<View> {
+    // The section's title names the style, as the Columns and Stacked
+    // specimens' titles do (a specimen title above it read as a second
+    // heading).
+    let grouped = Form::new().style(FormStyle::Grouped).section(
+        Section::new("Grouped")
+            .field(Field::new("Name", move || {
+                TextInput::new().bind(state.name).test_id("forms.name.rest")
+            }))
+            .field(Field::new("Text size", move || {
+                Select::new(TEXT_SIZES).bind(state.size)
+            }))
+            .field(
+                Field::toggle("Open at login", state.login)
+                    .help("Start in the background when you sign in."),
+            )
+            .field(
+                Field::new("Sync over mobile data", move || {
+                    Switch::new()
+                        .bind(state.mobile)
+                        .enabled(false)
+                        .test_id("forms.mobile.disabled")
+                })
+                .help("Needs a signed-in account."),
+            ),
+    );
+    let columns = move || -> View {
+        Form::new()
+            .style(FormStyle::Columns)
+            .section(
+                Section::untitled()
+                    .field(Field::new("Name", move || {
+                        TextInput::new().bind(state.column_name)
+                    }))
+                    .field(Field::new("Email", move || {
+                        TextInput::new().bind(state.column_email)
+                    }))
+                    .field(Field::new("Website", move || {
+                        TextInput::new().bind(state.column_website)
+                    }))
+                    .field(Field::new("Newsletter", move || {
+                        Checkbox::new("Send me news").bind(state.news)
+                    })),
+            )
+            .into()
+    };
+    let stacked = move || -> View {
+        Form::new()
+            .style(FormStyle::Stacked)
+            .section(
+                Section::untitled()
+                    .field(Field::new("Name", move || {
+                        TextInput::new().bind(state.stacked_name)
+                    }))
+                    .field(Field::new("Email", move || {
+                        TextInput::new().bind(state.stacked_email)
+                    })),
+            )
+            .into()
+    };
+    let validation = Form::new().style(FormStyle::Grouped).section(
+        Section::new("Validation")
+            .footer("The address is checked as you type.")
+            .field(
+                Field::new("Email", move || {
+                    TextInput::new()
+                        .placeholder("name@example.com")
+                        .bind(state.email)
+                        .test_id("forms.email.error")
+                })
+                .required(true)
+                .error_with(move || state.email.with(|e| email_error(e))),
+            ),
+    );
+    // Validation comes second, so its error shows in the window as it
+    // opens (the `forms-error` capture).
+    vec![
+        grouped.into(),
+        validation.into(),
+        pair(
+            move || specimen("Columns", columns()).into(),
+            move || specimen("Stacked", stacked()).into(),
+        ),
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// Lists
+
+#[derive(Clone, Copy)]
+struct ListsState {
+    mailbox: Signal<Option<&'static str>>,
+    files: Signal<Vec<&'static str>>,
+    event: Signal<Option<&'static str>>,
+    items: Signal<Vec<String>>,
+}
+
+impl ListsState {
+    fn new() -> Self {
+        Self {
+            mailbox: signal(Some("inbox")),
+            files: signal(vec!["report", "notes"]),
+            event: signal(None),
+            items: signal(Vec::new()),
+        }
+    }
+}
+
+/// The single-selection specimen's rows: key, title, icon, unread count.
+///
+/// TODO(WS-10): WAVE4B §3.2 shows Archive disabled (a row that cannot be
+/// selected); `ListRow` has no disabled state yet, so it is an ordinary
+/// row until the List owner adds one.
+const MAILBOXES: [(&str, &str, Icon, &str); 4] = [
+    ("inbox", "Inbox", Icon::Mail, "12"),
+    ("drafts", "Drafts", Icon::Edit, "3"),
+    ("sent", "Sent", Icon::Send, ""),
+    ("archive", "Archive", Icon::Folder, ""),
+];
+
+/// The multiple-selection specimen's rows: key, file name, icon.
+const FILES: [(&str, &str, Icon); 4] = [
+    ("report", "Report.pdf", Icon::Document),
+    ("notes", "Notes.txt", Icon::File),
+    ("photo", "Photo.png", Icon::Image),
+    ("budget", "Budget.xlsx", Icon::Grid),
+];
+
+/// The detail rows: key, title, subtitle, icon.
+const EVENTS: [(&str, &str, &str, Icon); 3] = [
+    ("review", "Design review", "Tomorrow, 10:00", Icon::Calendar),
+    ("notes", "Release notes", "Draft", Icon::Document),
+    ("sync", "Weekly sync", "Friday, 14:30", Icon::Users),
+];
+
+fn lists_page(state: ListsState) -> Vec<View> {
+    let single = move || -> View {
+        List::new(
+            || MAILBOXES.to_vec(),
+            |m| m.0,
+            |m| {
+                let row = ListRow::new(m.1).icon(m.2);
+                if m.3.is_empty() {
+                    row
+                } else {
+                    row.accessory(Text::new(m.3).color(ColorToken::SecondaryLabel))
+                }
+            },
+        )
+        .label("Mailboxes")
+        .selection(state.mailbox)
+        .sizing(aluminium::components::content::ListSizing::FitContent)
+        .into()
+    };
+    let multiple = move || -> View {
+        List::new(|| FILES.to_vec(), |f| f.0, |f| ListRow::new(f.1).icon(f.2))
+            .label("Files")
+            .multi_selection(state.files)
+            .sizing(aluminium::components::content::ListSizing::FitContent)
+            .into()
+    };
+    let detail = move || -> View {
+        List::new(
+            || EVENTS.to_vec(),
+            |e| e.0,
+            |e| {
+                ListRow::new(e.1)
+                    .subtitle(e.2)
+                    .icon(e.3)
+                    .accessory(icon(Icon::ChevronRight))
+            },
+        )
+        .label("Events")
+        .selection(state.event)
+        .sizing(aluminium::components::content::ListSizing::FitContent)
+        .into()
+    };
+    let empty = move || -> View {
+        let items = state.items;
+        Column::new()
+            .height(FRAME_HEIGHT)
+            .min_height(FRAME_HEIGHT)
+            .child(
+                List::new(
+                    move || items.get(),
+                    |i| i.clone(),
+                    |i| ListRow::new(i.clone()),
+                )
+                .label("Items")
+                .empty(move || {
+                    EmptyState::new("No Items")
+                        .icon("tray")
+                        .message("Items you add appear here.")
+                        .action("Add Item", move || {
+                            items.update(|v| v.push(format!("Item {}", v.len() + 1)))
+                        })
+                }),
+            )
+            .into()
+    };
+    vec![
+        pair(
+            move || specimen("Single selection", single()).into(),
+            move || specimen("Multiple selection", multiple()).into(),
+        ),
+        pair(
+            move || specimen("Rows with detail", detail()).into(),
+            move || specimen("Empty", empty()).into(),
+        ),
+        note(
+            "A list shows its selection in the accent colours while it has \
+             focus and in the unfocused colours otherwise: click one list, \
+             and the others show the unfocused state.",
+        )
+        .into(),
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// Dialogs
+
+#[derive(Clone, Copy)]
+struct DialogsState {
+    alert: Signal<String>,
+    destructive: Signal<String>,
+    suppress: Signal<bool>,
+    /// The choice "Don't ask again" was checked with: the trigger makes it
+    /// without asking from then on.
+    remembered: Signal<Option<usize>>,
+    suppression: Signal<String>,
+    dialog: Signal<String>,
+    dialog_name: Signal<String>,
+    files: Signal<String>,
+}
+
+impl DialogsState {
+    fn new() -> Self {
+        let none = || signal("No result yet".to_string());
+        Self {
+            alert: none(),
+            destructive: none(),
+            suppress: signal(false),
+            remembered: signal(None),
+            suppression: none(),
+            dialog: none(),
+            dialog_name: signal(String::new()),
+            files: none(),
+        }
+    }
+}
+
+/// The title of the alert action at `index` in `titles`, or "Cancelled"
+/// when the alert was dismissed.
+fn chose(titles: &[&str], index: Option<usize>) -> String {
+    match index.and_then(|i| titles.get(i)) {
+        Some(title) => format!("Chose {title}"),
+        None => "Cancelled".to_string(),
+    }
+}
+
+/// A row of a button that opens something and the result beside it.
+fn trigger(button: Button, result_view: Text) -> HStack {
+    HStack::new()
+        .spacing(Space::Control)
+        .child(button)
+        .child(result_view)
+}
+
+fn dialogs_page(state: DialogsState) -> Vec<View> {
+    let alerts = Group::new("Alerts")
+        .child(trigger(
+            Button::new("Show Alert")
+                .test_id("dialogs.alert")
+                .on_click(move || {
+                    let titles = ["Save", "Cancel"];
+                    Alert::new("Save changes to “Report”?")
+                        .message("Your changes will be lost if you don’t save them.")
+                        .action(AlertAction::default(titles[0]))
+                        .action(AlertAction::cancel())
+                        .on_choose(move |i| state.alert.set(chose(&titles, i)))
+                        .show();
+                }),
+            result(state.alert, "dialogs.alert.result"),
+        ))
+        .child(trigger(
+            Button::new("Show Destructive Alert")
+                .test_id("dialogs.alert-destructive")
+                .on_click(move || {
+                    let titles = ["Archive", "Delete", "Cancel"];
+                    Alert::new("Delete “Report”?")
+                        .message("This item will be deleted immediately. You can’t undo this.")
+                        .style(AlertStyle::Warning)
+                        .action(AlertAction::default(titles[0]))
+                        .action(AlertAction::destructive(titles[1]))
+                        .action(AlertAction::cancel())
+                        .on_choose(move |i| state.destructive.set(chose(&titles, i)))
+                        .show();
+                }),
+            result(state.destructive, "dialogs.alert-destructive.result"),
+        ))
+        .child(trigger(
+            Button::new("Show Alert with Suppression")
+                .test_id("dialogs.alert-suppression")
+                .on_click(move || {
+                    let titles = ["Empty Trash", "Cancel"];
+                    // Asked not to ask again: make the remembered choice.
+                    if state.suppress.get_untracked() {
+                        let choice = chose(&titles, state.remembered.get_untracked());
+                        state.suppression.set(format!("{choice} without asking"));
+                        return;
+                    }
+                    Alert::new("Empty the Trash?")
+                        .message("Items in the Trash will be deleted.")
+                        .action(AlertAction::destructive(titles[0]))
+                        .action(AlertAction::cancel())
+                        .suppression("Don’t ask again", state.suppress)
+                        .on_choose(move |i| {
+                            let mut text = chose(&titles, i);
+                            state.remembered.set(i);
+                            if state.suppress.get() {
+                                text.push_str(", won’t ask again");
+                            }
+                            state.suppression.set(text);
+                        })
+                        .show();
+                }),
+            result(state.suppression, "dialogs.alert-suppression.result"),
+        ));
+
+    let dialog = Group::new("Dialog with a form").child(trigger(
+        Button::new("Show Dialog")
+            .test_id("dialogs.dialog")
+            .on_click(move || {
+                let name = state.dialog_name;
+                Dialog::new("New Project", move || {
+                    Form::new()
+                        .context(FormContext::Dialog)
+                        .section(Section::untitled().field(Field::new("Name", move || {
+                            TextInput::new().placeholder("Untitled").bind(name)
+                        })))
+                })
+                .action(AlertAction::default("Create"))
+                .action(AlertAction::cancel())
+                .on_action(move |i| {
+                    let text = match i {
+                        Some(0) => format!("Created “{}”", name.with(|n| n.clone())),
+                        _ => "Cancelled".to_string(),
+                    };
+                    state.dialog.set(text);
+                })
+                .show();
+            }),
+        result(state.dialog, "dialogs.dialog.result"),
+    ));
+
+    let files = Group::new("File dialogs").child(
+        trigger(
+            Button::new("Open…").on_click(move || {
+                open_file_dialog(FileDialogOptions::default(), move |path| {
+                    state.files.set(match path {
+                        Some(p) => format!(
+                            "Opened {}",
+                            p.file_name()
+                                .map_or_else(String::new, |n| n.to_string_lossy().into())
+                        ),
+                        None => "Cancelled".to_string(),
+                    });
+                });
+            }),
+            result(state.files, "dialogs.files.result"),
+        )
+        .child(Button::new("Save…").on_click(move || {
+            save_file_dialog(FileDialogOptions::default(), move |path| {
+                state.files.set(match path {
+                    Some(p) => format!(
+                        "Saved {}",
+                        p.file_name()
+                            .map_or_else(String::new, |n| n.to_string_lossy().into())
+                    ),
+                    None => "Cancelled".to_string(),
+                });
+            });
+        })),
+    );
+
+    let anchor = FocusHandle::new();
+    // In a row of its own, so the button keeps its width (a group's
+    // column stretches its children).
+    let popover = Group::new("Popover").child(
+        HStack::new().child(Button::new("Show Popover").focus_handle(&anchor).on_click(
+            move || {
+                Popover::new(|| {
+                    VStack::new()
+                        .spacing(Space::Related)
+                        .child(Text::new("Popover").text_style(TextRole::Headline))
+                        .child(note("Click outside or press Escape to close it."))
+                        .into()
+                })
+                .anchor(&anchor)
+                .show();
+            },
+        )),
+    );
+
+    vec![
+        alerts.into(),
+        dialog.into(),
+        files.into(),
+        popover.into(),
+        note(
+            "Each idiom orders the buttons and binds Return and Escape: the \
+             default button trailing on macOS, leading on Windows, Cancel \
+             first on GNOME. A destructive button is never the default.",
+        )
+        .into(),
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// Navigation
+
+const TAB_TITLES: [&str; 3] = ["General", "Advanced", "About"];
+
+#[derive(Clone, Copy)]
+struct NavigationState {
+    tab: Signal<usize>,
+    folder: Signal<Option<&'static str>>,
+}
+
+impl NavigationState {
+    fn new() -> Self {
+        Self {
+            tab: signal(0),
+            folder: signal(Some("all")),
+        }
+    }
+}
+
+fn navigation_page(gallery: Gallery) -> Vec<View> {
+    let state = gallery.navigation;
+    let tabs = TAB_TITLES
+        .iter()
+        .enumerate()
+        .fold(Tabs::new(state.tab), |tabs, (i, title)| {
+            tabs.tab(Tab::new(i, *title, move || {
+                note(format!("The {} tab’s content.", TAB_TITLES[i]))
+            }))
+        });
+
+    let folder = state.folder;
+    let split = Column::new()
+        .height(FRAME_HEIGHT)
+        .min_height(FRAME_HEIGHT)
+        .child(
+            NavigationSplit::new(
+                move || {
+                    Sidebar::new(folder).label("Folders").section(
+                        SidebarSection::new("Library")
+                            .item(
+                                SidebarItem::new("all", "All Notes")
+                                    .icon(Icon::Folder)
+                                    .badge("8"),
+                            )
+                            .item(SidebarItem::new("shared", "Shared").icon(Icon::Users))
+                            .item(SidebarItem::new("trash", "Trash").icon(Icon::Delete)),
+                    )
+                },
+                move || {
+                    Dyn::new(move || {
+                        let title = match folder.get() {
+                            Some("shared") => "Shared",
+                            Some("trash") => "Trash",
+                            _ => "All Notes",
+                        };
+                        Column::new()
+                            .padding(Space::Md)
+                            .gap(Space::Related)
+                            .child(Text::new(title).text_style(TextRole::Title3))
+                            .child(note("The content follows the sidebar's selection."))
+                            .into()
+                    })
+                },
+            )
+            .inspector(Inspector::new(|| {
+                Column::new()
+                    .padding(Space::Md)
+                    .gap(Space::Related)
+                    .child(Text::new("Inspector").text_style(TextRole::Headline))
+                    .child(note(
+                        "Shown in an expanded window; hidden below 1000 points.",
+                    ))
+            })),
+        );
+
+    let placements = Group::new("Toolbar placements").child(note(
+        "This window's toolbar holds the three appearance commands \
+         (secondary placement) and a search field (search placement). The \
+         platform decides where they go: the unified toolbar on macOS, the \
+         command bar and its overflow on Windows, the header bar and its \
+         primary menu on GNOME.",
+    ));
+
+    let last = gallery.last_command;
+    let menu = Group::new("Context menu")
+        .child(
+            Surface::new()
+                .padding(Space::Md)
+                .background(ColorToken::ControlBackground)
+                .border_color(ColorToken::Separator)
+                .a11y_label("Report.pdf")
+                .context_menu(|| {
+                    CommandMenu::new()
+                        .command("item.duplicate")
+                        .command("item.rename")
+                        .separator()
+                        .command("item.trash")
+                        .into()
+                })
+                .child(Text::new("Secondary-click Report.pdf for its menu").wrap()),
+        )
+        .child(trigger(
+            Button::command("item.duplicate"),
             Text::dynamic(move || {
-                notes.with(|t| {
-                    // `lines()` yields nothing for "", but an empty area
-                    // still shows one (empty) line.
-                    let lines = t.lines().count().max(1);
-                    format!("{} chars · {} line(s)", t.chars().count(), lines)
+                last.with(|l| {
+                    if l.is_empty() {
+                        "No command yet".to_string()
+                    } else {
+                        l.clone()
+                    }
                 })
             })
-            .color(ColorToken::SecondaryLabel),
-        )
+            .color(ColorToken::SecondaryLabel)
+            .test_id("navigation.menu.result"),
+        ));
+
+    vec![
+        specimen("Tabs", tabs).into(),
+        specimen("Sidebar, content and inspector", split).into(),
+        placements.into(),
+        menu.into(),
+    ]
 }
 
-/// A slider and a progress bar sharing one signal, so dragging the slider
-/// fills the bar, plus a checkbox flipping the bar to indeterminate.
-fn progress_section(progress: Signal<f64>, busy: Signal<bool>) -> Column {
-    section("Progress")
-        .child(Text::dynamic(move || {
-            format!("Progress: {:.0} %", progress.get() * 100.0)
-        }))
-        .child(Slider::new(0.0, 1.0).a11y_label("Progress").bind(progress))
-        .child(
-            ProgressBar::new()
-                .a11y_label("Progress bar")
-                .value(move || progress.get())
-                .indeterminate(move || busy.get()),
-        )
-        // While checked the bar shows the platform's marquee animation and
-        // ignores the value; un-checking snaps back to the slider position.
-        .child(Checkbox::new("Indeterminate").bind(busy))
+// ---------------------------------------------------------------------------
+// Feedback
+
+#[derive(Clone, Copy)]
+struct FeedbackState {
+    banners: [Signal<bool>; 4],
+    toast: Signal<String>,
 }
 
-/// Drop-down bound to an index signal, with a label naming the picked item.
-fn select_section(fruit: Signal<usize>) -> Column {
-    section("Select")
-        .child(
-            Select::new(FRUITS.iter().copied())
-                .a11y_label("Fruit")
-                .bind(fruit),
-        )
-        .child(Text::dynamic(move || {
-            format!(
-                "Picked: {}",
-                FRUITS.get(fruit.get()).copied().unwrap_or("?")
+impl FeedbackState {
+    fn new() -> Self {
+        Self {
+            banners: std::array::from_fn(|_| signal(true)),
+            toast: signal("No toast yet".to_string()),
+        }
+    }
+}
+
+fn feedback_page(state: FeedbackState) -> Vec<View> {
+    let banner =
+        |i: usize, severity: Severity, title: &'static str, action: Option<&'static str>| {
+            let shown = state.banners[i];
+            show(
+                move || shown.get(),
+                move || {
+                    let mut banner =
+                        Banner::new(severity, title).on_dismiss(move || shown.set(false));
+                    if let Some(action) = action {
+                        banner = banner.action(action, || {});
+                    }
+                    banner.into()
+                },
             )
-        }))
+        };
+    let any_dismissed = move || state.banners.iter().any(|b| !b.get());
+    let banners = VStack::new()
+        .spacing(Space::Related)
+        .child(banner(
+            0,
+            Severity::Info,
+            "A new version is available.",
+            Some("Update"),
+        ))
+        .child(banner(
+            1,
+            Severity::Success,
+            "Your changes were saved.",
+            None,
+        ))
+        .child(banner(
+            2,
+            Severity::Warning,
+            "Storage is almost full.",
+            Some("Manage"),
+        ))
+        .child(banner(
+            3,
+            Severity::Error,
+            "Couldn’t connect to the server.",
+            Some("Retry"),
+        ))
+        .child(show(any_dismissed, move || {
+            Button::new("Show All Banners")
+                .on_click(move || state.banners.iter().for_each(|b| b.set(true)))
+                .into()
+        }));
+
+    let progress = Group::new("Progress")
+        .child(
+            ProgressView::new(0.6)
+                .label("Exporting…")
+                .value_label("60%"),
+        )
+        .child(ProgressView::indeterminate().label("Syncing…"))
+        .child(ProgressView::new(0.25));
+
+    let toast = state.toast;
+    // The window's toast queue, taken while the page is built (a click
+    // handler runs outside the build).
+    let queue = aluminium::components::shell::use_toasts();
+    let undo_queue = queue.clone();
+    let toasts = Group::new("Toasts").child(
+        HStack::new()
+            .spacing(Space::Control)
+            .child(
+                Button::new("Show Toast")
+                    .test_id("feedback.toast")
+                    .on_click(move || {
+                        queue.show(Toast::new("Your note was shared."));
+                        toast.set("Showed a toast".to_string());
+                    }),
+            )
+            .child(
+                Button::new("Show Undo Toast")
+                    .test_id("feedback.toast-undo")
+                    .on_click(move || {
+                        undo_queue
+                            .show(Toast::new("Note deleted").action("Undo", move || {
+                                toast.set("Restored the note".to_string())
+                            }));
+                        toast.set("Deleted the note".to_string());
+                    }),
+            )
+            .child(result(toast, "feedback.toast.result")),
+    );
+
+    let empty = pair(
+        || {
+            specimen(
+                "Empty state with an action",
+                Column::new()
+                    .height(FRAME_HEIGHT)
+                    .min_height(FRAME_HEIGHT)
+                    .child(
+                        EmptyState::new("No Documents")
+                            .icon("doc")
+                            .message("Documents you create appear here.")
+                            .action("New Document", || {}),
+                    ),
+            )
+            .into()
+        },
+        || {
+            specimen(
+                "Empty state",
+                Column::new()
+                    .height(FRAME_HEIGHT)
+                    .min_height(FRAME_HEIGHT)
+                    .child(
+                        EmptyState::new("No Selection")
+                            .icon("square.dashed")
+                            .message("Select an item to see its details."),
+                    ),
+            )
+            .into()
+        },
+    );
+
+    let status = specimen(
+        "Status bar",
+        StatusBar::new().text("12 items").trailing_text("Synced"),
+    );
+
+    vec![
+        specimen("Banners", banners).into(),
+        progress.into(),
+        toasts.into(),
+        empty,
+        status.into(),
+    ]
 }
 
-/// The form-control batch: a Switch gating a hint, a RadioGroup driving a
-/// label, and a fractional-step NumberInput, with a 1-pt Divider between
-/// each demo (full width here, because the parent is a Column).
-fn form_section(advanced: Signal<bool>, shirt: Signal<usize>, qty: Signal<f64>) -> Column {
-    section("Form controls")
-        // A Switch is a bare toggle with no built-in label, so the
-        // settings-row idiom pairs it with a Text pushed apart by a Spacer.
+// ---------------------------------------------------------------------------
+// Layout
+
+fn layout_page(overlay: Signal<bool>) -> Vec<View> {
+    let vstack = Group::new("VStack").child(
+        VStack::new()
+            .spacing(Space::Related)
+            .child(Text::new("First"))
+            .child(Text::new("Second, Space::Related below the first").wrap())
+            .child(Text::new("Third")),
+    );
+    let hstack = Group::new("HStack, baseline alignment").child(
+        HStack::new()
+            .spacing(Space::Control)
+            .align(Align::Baseline)
+            .child(Text::new("Label"))
+            .child(
+                TextInput::new()
+                    .placeholder("Field")
+                    .a11y_label("Baseline field"),
+            )
+            .child(Button::new("Button"))
+            .child(Text::new("Caption").text_style(TextRole::Caption)),
+    );
+    let grid = Group::new("Grid").child(
+        Grid::new()
+            .columns([GridColumn::fit(), GridColumn::fill()])
+            .row_spacing(Space::Related)
+            .column_spacing(Space::Control)
+            .row([
+                GridItem::new(Text::new("Kind").color(ColorToken::SecondaryLabel)),
+                GridItem::new(Text::new("Document")),
+            ])
+            .row([
+                GridItem::new(Text::new("Size").color(ColorToken::SecondaryLabel)),
+                GridItem::new(Text::new("1.2 MB")),
+            ])
+            .row([
+                GridItem::new(Text::new("Modified").color(ColorToken::SecondaryLabel)),
+                GridItem::new(Text::new("Yesterday")),
+            ]),
+    );
+    let widths = Group::new("Page widths").child(note(
+        "A page grows to the theme's readable width and centres beyond it; \
+         a full-width page (a split view, an editor) takes the whole window.",
+    ));
+    let inset = Group::new("Inset").child(
+        Inset::new(
+            Surface::new()
+                .padding(Space::Md)
+                .background(ColorToken::ControlBackground)
+                .child(Text::new("Inset by the window margin").wrap()),
+        )
+        .insets(Space::WindowMargin),
+    );
+
+    let metrics = Group::new("Metrics overlay")
         .child(
             HStack::new()
-                .child(Text::new("Advanced options"))
-                .child(Spacer::new())
-                .child(Switch::new().a11y_label("Advanced options").bind(advanced)),
+                .spacing(Space::Control)
+                .child(Text::new("Show metrics"))
+                .child(
+                    Switch::new()
+                        .bind(overlay)
+                        .a11y_label("Show metrics")
+                        .test_id("layout.metrics.toggle"),
+                ),
         )
-        // The switch gates this hint through show(): flipping it on mounts
-        // the label, flipping it off destroys the subtree (not just hides).
-        .child(show(
-            move || advanced.get(),
-            || {
-                Text::new("Advanced mode is on.")
-                    .color(ColorToken::Accent)
+        .child(metrics_reference(overlay));
+
+    // The overlay first, so it shows whole in the window as it opens
+    // (the `layout-metrics` capture).
+    vec![
+        metrics.into(),
+        vstack.into(),
+        hstack.into(),
+        grid.into(),
+        widths.into(),
+        inset.into(),
+    ]
+}
+
+/// The overlay legend's heading, shown only while the overlay is on.
+pub const OVERLAY_LEGEND: &str = "Each band is as large as the metric it names:";
+
+/// The metrics the overlay draws, each with its tint.
+///
+/// The tints are the one place the gallery uses literal colours: the
+/// overlay marks spacing, which no colour token describes, and must look
+/// the same under every theme so a reviewer can read it.
+fn overlay_tints() -> [(Space, &'static str, Rgba); 4] {
+    [
+        // Translucent red, green, blue and amber: measurement marks, not
+        // theme colours (see above).
+        (
+            Space::WindowMargin,
+            "WindowMargin",
+            // Translucent red: a measurement mark.
+            Rgba::new(230, 60, 60, 90),
+        ),
+        // Translucent green: a measurement mark.
+        (Space::Control, "Control", Rgba::new(40, 170, 90, 90)),
+        // Translucent blue: a measurement mark.
+        (Space::Group, "Group", Rgba::new(50, 110, 230, 90)),
+        (
+            Space::RowInsetHorizontal,
+            "RowInsetHorizontal",
+            // Translucent amber: a measurement mark.
+            Rgba::new(230, 160, 30, 90),
+        ),
+    ]
+}
+
+/// A reference form whose margins and gaps are bands exactly as large as
+/// the metric they stand for: clear while the overlay is off, tinted (with
+/// a legend of token names and values) while it is on. The bands always
+/// take their space, so turning the overlay on moves nothing.
+fn metrics_reference(overlay: Signal<bool>) -> View {
+    let theme = use_theme();
+    Dyn::new(move || {
+        let tints = overlay_tints();
+        // Read inside the `Dyn`, so the bands follow a theme change.
+        let lengths = theme.with(|t| tints.map(|(space, _, _)| t.space(space)));
+        let swatch = theme.with(|t| t.space(Space::Md));
+        let band = move |i: usize, horizontal: bool| -> View {
+            let (_, name, tint) = tints[i];
+            let length = lengths[i];
+            let surface = Surface::new()
+                .dynamic_background(move || {
+                    if overlay.get() {
+                        Color::from(tint)
+                    } else {
+                        // Fully transparent: the band keeps its space
+                        // but shows nothing while the overlay is off.
+                        Color::from(Rgba::new(0, 0, 0, 0))
+                    }
+                })
+                .a11y_hidden(true)
+                .test_id(format!("layout.metrics.{}", name.to_lowercase()));
+            if horizontal {
+                surface.width(length).into()
+            } else {
+                surface.height(length).into()
+            }
+        };
+        let field = |label: &str| {
+            HStack::new()
+                .spacing(Space::Control)
+                .align(Align::Baseline)
+                .child(Text::new(label))
+                .child(TextInput::new().a11y_label(label.to_string()).grow())
+        };
+        let form = Column::new()
+            .grow()
+            .child(band(0, false))
+            .child(field("Name"))
+            .child(band(1, false))
+            .child(field("Email"))
+            .child(band(2, false))
+            .child(
+                Row::new()
+                    .child(band(3, true))
+                    .child(Checkbox::new("Remember me"))
+                    .child(Spacer::new()),
+            )
+            .child(band(0, false));
+        let reference = Row::new()
+            .align(Align::Stretch)
+            .child(band(0, true))
+            .child(form)
+            .child(band(0, true));
+        let legend = show(
+            move || overlay.get(),
+            move || {
+                tints
+                    .iter()
+                    .zip(lengths)
+                    .fold(
+                        VStack::new()
+                            .spacing(Space::Related)
+                            .child(note(OVERLAY_LEGEND)),
+                        |legend, ((_, name, tint), length)| {
+                            legend.child(
+                                HStack::new()
+                                    .spacing(Space::Related)
+                                    .align(Align::Center)
+                                    .child(
+                                        Surface::new()
+                                            .background(Color::from(*tint))
+                                            .width(swatch)
+                                            .height(swatch)
+                                            .a11y_hidden(true),
+                                    )
+                                    .child(note(format!("{name}: {length} pt"))),
+                            )
+                        },
+                    )
                     .into()
             },
-        ))
-        .child(Divider::new())
-        // One logical widget: the whole group is a single id with a single
-        // bound index — a Select with every option visible. The label
-        // indexes the same SIZES array, so they can never disagree.
-        .child(
-            RadioGroup::new(SIZES.iter().copied())
-                .a11y_label("Size")
-                .bind(shirt),
-        )
-        .child(Text::dynamic(move || {
-            format!("Size: {}", SIZES.get(shirt.get()).copied().unwrap_or("?"))
-        }))
-        .child(Divider::new())
-        // Fractional step: the arrows move in halves, clamped to 0..=10.
-        // Typing works too — commits on Enter or focus loss, garbage
-        // reverts.
-        .child(Text::dynamic(move || format!("Quantity: {}", qty.get())))
-        .child(
-            NumberInput::new(0.0, 10.0)
-                .step(0.5)
-                .a11y_label("Quantity")
-                .bind(qty),
-        )
+        );
+        VStack::new()
+            .spacing(Space::Control)
+            .child(reference)
+            .child(legend)
+            .into()
+    })
+    .into()
 }
 
-/// The same image three times, once per fit. The frame is deliberately
-/// non-square so the three behaviors are visibly different: Contain
-/// letterboxes, Cover crops (clipped to the frame), Stretch distorts.
-fn image_section() -> Column {
-    section("Image").child(
-        HStack::new()
-            .spacing(Space::Lg)
-            .align(Align::Start)
-            .child(fitted_image("Contain", ImageFit::Contain))
-            .child(fitted_image("Cover", ImageFit::Cover))
-            .child(fitted_image("Stretch", ImageFit::Stretch)),
+// ---------------------------------------------------------------------------
+// Design kit
+
+/// The built-in kits the Design kit page shows (WAVE4B §2.6), by name,
+/// beside the platform's own controls.
+fn kits() -> Vec<(&'static str, Theme)> {
+    vec![
+        ("Aluminium", DesignKit::aluminium().build()),
+        ("Graphite", DesignKit::graphite().build()),
+        ("Sorbet", DesignKit::sorbet().build()),
+        ("Paper", DesignKit::paper().build()),
+    ]
+}
+
+/// The Design kit page's specimens: the platform's controls and each kit's.
+const KIT_SPECIMENS: usize = 5;
+
+fn kit_page(state: [ControlsState; KIT_SPECIMENS]) -> Vec<View> {
+    let mut views: Vec<View> = vec![specimen(
+        "Platform",
+        VStack::new()
+            .spacing(Space::Group)
+            .children(controls_page(state[0], "kit.platform").into_iter().take(2)),
     )
-}
-
-/// One labeled image at a fixed 120×80 frame.
-fn fitted_image(label: &str, fit: ImageFit) -> VStack {
-    VStack::new()
-        .spacing(Space::Related)
-        .child(
-            Image::new(GRADIENT)
-                .fit(fit)
-                .a11y_label(format!("Gradient, {label}"))
-                .width(120.0)
-                .height(80.0),
-        )
-        .child(Text::new(label).color(ColorToken::SecondaryLabel))
-}
-
-/// Extra room between two groups inside one section: the theme's
-/// `Space::Xs` step (a `Spacer` takes points, not a `Space`).
-fn breathing_room() -> Spacer {
-    Spacer::fixed(use_theme().with(|t| t.metrics.spacing.xs))
-}
-
-/// A titled section column, shared by the sections above.
-fn section(title: &str) -> Column {
-    Column::new()
-        .gap(Space::Control)
-        .child(Text::new(title).text_style(TextRole::Headline))
+    .into()];
+    for (i, (name, theme)) in kits().into_iter().enumerate() {
+        let kit_state = state[i + 1];
+        views.push(
+            specimen(
+                name,
+                ThemeScope::new_with(theme, move || {
+                    let prefix = format!("kit.{}", name.to_lowercase());
+                    VStack::new()
+                        .spacing(Space::Group)
+                        .children(controls_page(kit_state, &prefix).into_iter().take(2))
+                }),
+            )
+            .into(),
+        );
+    }
+    views
 }

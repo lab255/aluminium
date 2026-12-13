@@ -1,202 +1,471 @@
 # Mutation stream of gallery-rs: init, then its scenario.
 > init
-CreateWindow { window: WindowId(1), title: "Aluminium Gallery", width: 760.0, height: 560.0, min_width: 320.0, min_height: 400.0, titlebar_transparent: true, background: Glass, movable_by_background: true, appearance: System, style: Plain, subtitle: "" }
-StartTimer { id: 1, ms: 1000 }
-Create { id: WidgetId(1), kind: Scroll, parent: Window(WindowId(1)), props: [], before: None }
-Create { id: WidgetId(2), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Aluminium gallery"), FontSize(22.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(3), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("760 × 560 pt · Medium"), TextColor(Some(System(SecondaryLabel)))], before: None }
-Create { id: WidgetId(4), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Resize the window: sections sit side by side when there is room and stack vertically below 600 pt."), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
-Create { id: WidgetId(5), kind: Scroll, parent: ScrollContent(WidgetId(1)), props: [], before: None }
-Create { id: WidgetId(6), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Text"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
-Create { id: WidgetId(7), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Plain label")], before: None }
-Create { id: WidgetId(8), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Title 3 role"), FontSize(15.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(9), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Accent colour"), TextColor(Some(System(Accent)))], before: None }
-Create { id: WidgetId(10), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Labels can opt into word wrap with .wrap(): this paragraph re-flows to fit whatever width the layout gives it, and the row of sections below reflows around it. Native text, native wrapping — the core only computes the frame."), Wrap(true)], before: None }
-Create { id: WidgetId(11), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Centered within its box"), Align(Center)], before: None }
-Create { id: WidgetId(12), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Controls"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
-Create { id: WidgetId(13), kind: Button, parent: ScrollContent(WidgetId(5)), props: [Text("Click me"), Tooltip("Counts your clicks")], before: None }
-Create { id: WidgetId(14), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("0 clicks")], before: None }
-Create { id: WidgetId(15), kind: Checkbox, parent: ScrollContent(WidgetId(5)), props: [Text("I have read the fine print"), Checked(false)], before: None }
-Create { id: WidgetId(16), kind: Button, parent: ScrollContent(WidgetId(5)), props: [Text("Continue"), Enabled(false)], before: None }
-Create { id: WidgetId(17), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Level: 35 %")], before: None }
-Create { id: WidgetId(18), kind: Slider, parent: ScrollContent(WidgetId(5)), props: [Range { min: 0.0, max: 100.0 }, AccessibilityLabel("Level"), Value(35.0)], before: None }
-Create { id: WidgetId(19), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Input"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
-Create { id: WidgetId(20), kind: TextInput, parent: ScrollContent(WidgetId(5)), props: [Placeholder("Type your name…"), AccessibilityLabel("Name"), Text("")], before: None }
-Create { id: WidgetId(21), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Hello, stranger.")], before: None }
-Create { id: WidgetId(22), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Enter pressed 0 time(s)")], before: None }
-Create { id: WidgetId(23), kind: Button, parent: ScrollContent(WidgetId(5)), props: [Text("Clear"), Enabled(false)], before: None }
-Create { id: WidgetId(24), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Text area"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
-Create { id: WidgetId(25), kind: TextArea, parent: ScrollContent(WidgetId(5)), props: [AccessibilityLabel("Notes"), Text("")], before: None }
-Create { id: WidgetId(26), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("0 chars · 1 line(s)"), TextColor(Some(System(SecondaryLabel)))], before: None }
-Create { id: WidgetId(27), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Progress"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
-Create { id: WidgetId(28), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Progress: 40 %")], before: None }
-Create { id: WidgetId(29), kind: Slider, parent: ScrollContent(WidgetId(5)), props: [Range { min: 0.0, max: 1.0 }, AccessibilityLabel("Progress"), Value(0.4)], before: None }
-Create { id: WidgetId(30), kind: ProgressBar, parent: ScrollContent(WidgetId(5)), props: [Range { min: 0.0, max: 1.0 }, AccessibilityLabel("Progress bar"), Value(0.4), Indeterminate(false)], before: None }
-Create { id: WidgetId(31), kind: Checkbox, parent: ScrollContent(WidgetId(5)), props: [Text("Indeterminate"), Checked(false)], before: None }
-Create { id: WidgetId(32), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Select"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
-Create { id: WidgetId(33), kind: Select, parent: ScrollContent(WidgetId(5)), props: [Items(["Apple", "Banana", "Cherry", "Dragonfruit", "Elderberry"]), AccessibilityLabel("Fruit"), Selected(0)], before: None }
-Create { id: WidgetId(34), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Picked: Apple")], before: None }
-Create { id: WidgetId(35), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Form controls"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
-Create { id: WidgetId(36), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Advanced options")], before: None }
-Create { id: WidgetId(37), kind: Switch, parent: ScrollContent(WidgetId(5)), props: [AccessibilityLabel("Advanced options"), Checked(false)], before: None }
-Create { id: WidgetId(38), kind: Divider, parent: ScrollContent(WidgetId(5)), props: [], before: None }
-Create { id: WidgetId(39), kind: RadioGroup, parent: ScrollContent(WidgetId(5)), props: [Items(["Small", "Medium", "Large"]), AccessibilityLabel("Size"), Selected(0)], before: None }
-Create { id: WidgetId(40), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Size: Small")], before: None }
-Create { id: WidgetId(41), kind: Divider, parent: ScrollContent(WidgetId(5)), props: [], before: None }
-Create { id: WidgetId(42), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Quantity: 1")], before: None }
-Create { id: WidgetId(43), kind: NumberInput, parent: ScrollContent(WidgetId(5)), props: [Range { min: 0.0, max: 10.0 }, Step(0.5), AccessibilityLabel("Quantity"), Value(1.0)], before: None }
-Create { id: WidgetId(44), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Image"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
-Create { id: WidgetId(45), kind: Image, parent: ScrollContent(WidgetId(5)), props: [Source("examples/gallery-rs/assets/gradient.png"), Fit(Contain), AccessibilityLabel("Gradient, Contain")], before: None }
-Create { id: WidgetId(46), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Contain"), TextColor(Some(System(SecondaryLabel)))], before: None }
-Create { id: WidgetId(47), kind: Image, parent: ScrollContent(WidgetId(5)), props: [Source("examples/gallery-rs/assets/gradient.png"), Fit(Cover), AccessibilityLabel("Gradient, Cover")], before: None }
-Create { id: WidgetId(48), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Cover"), TextColor(Some(System(SecondaryLabel)))], before: None }
-Create { id: WidgetId(49), kind: Image, parent: ScrollContent(WidgetId(5)), props: [Source("examples/gallery-rs/assets/gradient.png"), Fit(Stretch), AccessibilityLabel("Gradient, Stretch")], before: None }
-Create { id: WidgetId(50), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Stretch"), TextColor(Some(System(SecondaryLabel)))], before: None }
-Create { id: WidgetId(51), kind: Surface, parent: ScrollContent(WidgetId(5)), props: [Material(Some(Glass)), BorderWidth(1.0), CornerRadius(10.0), Hoverable(true), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 24 })), BorderColor(System(Separator))], before: None }
-Create { id: WidgetId(52), kind: Label, parent: SurfaceContent(WidgetId(51)), props: [Text("Glass & appearance"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
-Create { id: WidgetId(53), kind: Label, parent: SurfaceContent(WidgetId(51)), props: [Text("Effective appearance: Light")], before: None }
-Create { id: WidgetId(54), kind: Label, parent: SurfaceContent(WidgetId(51)), props: [FontFamily(Mono), Text("1-second clock: 0")], before: None }
-Create { id: WidgetId(55), kind: SecureInput, parent: SurfaceContent(WidgetId(51)), props: [Placeholder("Secure input"), AccessibilityLabel("Password"), Text("")], before: None }
-SetFrame { id: WidgetId(1), frame: Rect { x: 0.0, y: 0.0, width: 760.0, height: 560.0 } }
-SetScrollContentSize { id: WidgetId(1), width: 764.0, height: 560.0 }
-SetFrame { id: WidgetId(2), frame: Rect { x: 18.0, y: 20.0, width: 724.0, height: 31.0 } }
-SetFrame { id: WidgetId(3), frame: Rect { x: 18.0, y: 57.0, width: 724.0, height: 19.0 } }
-SetFrame { id: WidgetId(4), frame: Rect { x: 18.0, y: 84.0, width: 724.0, height: 38.0 } }
-SetFrame { id: WidgetId(5), frame: Rect { x: 20.0, y: 130.0, width: 720.0, height: 410.0 } }
-SetScrollContentSize { id: WidgetId(5), width: 724.0, height: 869.0 }
-SetFrame { id: WidgetId(6), frame: Rect { x: 0.0, y: 8.0, width: 281.0, height: 19.0 } }
-SetFrame { id: WidgetId(7), frame: Rect { x: 0.0, y: 35.0, width: 281.0, height: 19.0 } }
-SetFrame { id: WidgetId(8), frame: Rect { x: 0.0, y: 62.0, width: 281.0, height: 21.0 } }
-SetFrame { id: WidgetId(9), frame: Rect { x: 0.0, y: 91.0, width: 281.0, height: 19.0 } }
-SetFrame { id: WidgetId(10), frame: Rect { x: 0.0, y: 118.0, width: 281.0, height: 133.0 } }
-SetFrame { id: WidgetId(11), frame: Rect { x: 0.0, y: 259.0, width: 281.0, height: 19.0 } }
-SetFrame { id: WidgetId(12), frame: Rect { x: 301.0, y: 8.0, width: 219.0, height: 19.0 } }
-SetFrame { id: WidgetId(13), frame: Rect { x: 301.0, y: 35.0, width: 85.0, height: 27.0 } }
-SetFrame { id: WidgetId(14), frame: Rect { x: 394.0, y: 39.0, width: 65.0, height: 19.0 } }
-SetFrame { id: WidgetId(15), frame: Rect { x: 301.0, y: 70.0, width: 219.0, height: 19.0 } }
-SetFrame { id: WidgetId(16), frame: Rect { x: 301.0, y: 97.0, width: 219.0, height: 27.0 } }
-SetFrame { id: WidgetId(17), frame: Rect { x: 301.0, y: 144.0, width: 219.0, height: 19.0 } }
-SetFrame { id: WidgetId(18), frame: Rect { x: 301.0, y: 171.0, width: 180.0, height: 24.0 } }
-SetFrame { id: WidgetId(19), frame: Rect { x: 540.0, y: 8.0, width: 180.0, height: 19.0 } }
-SetFrame { id: WidgetId(20), frame: Rect { x: 540.0, y: 35.0, width: 180.0, height: 24.0 } }
-SetFrame { id: WidgetId(21), frame: Rect { x: 540.0, y: 67.0, width: 180.0, height: 19.0 } }
-SetFrame { id: WidgetId(22), frame: Rect { x: 540.0, y: 94.0, width: 180.0, height: 19.0 } }
-SetFrame { id: WidgetId(23), frame: Rect { x: 540.0, y: 133.0, width: 180.0, height: 27.0 } }
-SetFrame { id: WidgetId(24), frame: Rect { x: 0.0, y: 298.0, width: 288.0, height: 19.0 } }
-SetFrame { id: WidgetId(25), frame: Rect { x: 0.0, y: 325.0, width: 240.0, height: 96.0 } }
-SetFrame { id: WidgetId(26), frame: Rect { x: 0.0, y: 429.0, width: 288.0, height: 19.0 } }
-SetFrame { id: WidgetId(27), frame: Rect { x: 308.0, y: 298.0, width: 229.0, height: 19.0 } }
-SetFrame { id: WidgetId(28), frame: Rect { x: 308.0, y: 325.0, width: 229.0, height: 19.0 } }
-SetFrame { id: WidgetId(29), frame: Rect { x: 308.0, y: 352.0, width: 180.0, height: 24.0 } }
-SetFrame { id: WidgetId(30), frame: Rect { x: 308.0, y: 384.0, width: 180.0, height: 12.0 } }
-SetFrame { id: WidgetId(31), frame: Rect { x: 308.0, y: 404.0, width: 229.0, height: 19.0 } }
-SetFrame { id: WidgetId(32), frame: Rect { x: 557.0, y: 298.0, width: 163.0, height: 19.0 } }
-SetFrame { id: WidgetId(33), frame: Rect { x: 557.0, y: 325.0, width: 163.0, height: 27.0 } }
-SetFrame { id: WidgetId(34), frame: Rect { x: 557.0, y: 360.0, width: 163.0, height: 19.0 } }
-SetFrame { id: WidgetId(35), frame: Rect { x: 0.0, y: 468.0, width: 308.0, height: 19.0 } }
-SetFrame { id: WidgetId(36), frame: Rect { x: 0.0, y: 499.0, width: 125.0, height: 19.0 } }
-SetFrame { id: WidgetId(37), frame: Rect { x: 254.0, y: 495.0, width: 54.0, height: 24.0 } }
-SetFrame { id: WidgetId(38), frame: Rect { x: 0.0, y: 535.0, width: 308.0, height: 1.0 } }
-SetFrame { id: WidgetId(39), frame: Rect { x: 0.0, y: 544.0, width: 308.0, height: 73.0 } }
-SetFrame { id: WidgetId(40), frame: Rect { x: 0.0, y: 625.0, width: 308.0, height: 19.0 } }
-SetFrame { id: WidgetId(41), frame: Rect { x: 0.0, y: 652.0, width: 308.0, height: 1.0 } }
-SetFrame { id: WidgetId(42), frame: Rect { x: 0.0, y: 661.0, width: 308.0, height: 19.0 } }
-SetFrame { id: WidgetId(43), frame: Rect { x: 0.0, y: 688.0, width: 200.0, height: 24.0 } }
-SetFrame { id: WidgetId(44), frame: Rect { x: 328.0, y: 468.0, width: 392.0, height: 19.0 } }
-SetFrame { id: WidgetId(45), frame: Rect { x: 328.0, y: 495.0, width: 120.0, height: 80.0 } }
-SetFrame { id: WidgetId(46), frame: Rect { x: 326.0, y: 581.0, width: 124.0, height: 19.0 } }
-SetFrame { id: WidgetId(47), frame: Rect { x: 464.0, y: 495.0, width: 120.0, height: 80.0 } }
-SetFrame { id: WidgetId(48), frame: Rect { x: 462.0, y: 581.0, width: 124.0, height: 19.0 } }
-SetFrame { id: WidgetId(49), frame: Rect { x: 600.0, y: 495.0, width: 120.0, height: 80.0 } }
-SetFrame { id: WidgetId(50), frame: Rect { x: 598.0, y: 581.0, width: 124.0, height: 19.0 } }
-SetFrame { id: WidgetId(51), frame: Rect { x: 0.0, y: 732.0, width: 720.0, height: 129.0 } }
-SetFrame { id: WidgetId(52), frame: Rect { x: 12.0, y: 12.0, width: 696.0, height: 19.0 } }
-SetFrame { id: WidgetId(53), frame: Rect { x: 12.0, y: 39.0, width: 696.0, height: 19.0 } }
-SetFrame { id: WidgetId(54), frame: Rect { x: 12.0, y: 66.0, width: 696.0, height: 19.0 } }
-SetFrame { id: WidgetId(55), frame: Rect { x: 12.0, y: 93.0, width: 180.0, height: 24.0 } }
+CreateWindow { window: WindowId(1), title: "Controls", width: 960.0, height: 640.0, min_width: 480.0, min_height: 400.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "" }
+SetWindowTitle { window: WindowId(1), title: "Controls" }
+SetToolbar { window: WindowId(1), toolbar: Some(NativeToolbar { items: [NativeToolbarItem { id: ToolbarItemId(1), title: "", icon: None, placement: Primary, kind: FlexibleSpace, enabled: true, checked: None, tooltip: "" }, NativeToolbarItem { id: ToolbarItemId(2), title: "Automatic", icon: Some(Fullscreen), placement: Secondary, kind: Button, enabled: true, checked: Some(true), tooltip: "Show the gallery in the Automatic appearance" }, NativeToolbarItem { id: ToolbarItemId(3), title: "Light", icon: Some(Sun), placement: Secondary, kind: Button, enabled: true, checked: Some(false), tooltip: "Show the gallery in the Light appearance" }, NativeToolbarItem { id: ToolbarItemId(4), title: "Dark", icon: Some(Moon), placement: Secondary, kind: Button, enabled: true, checked: Some(false), tooltip: "Show the gallery in the Dark appearance" }, NativeToolbarItem { id: ToolbarItemId(5), title: "", icon: None, placement: Search, kind: Search { placeholder: "Search" }, enabled: true, checked: None, tooltip: "" }] }) }
+Create { id: WidgetId(1), kind: SplitView, parent: Window(WindowId(1)), props: [SplitAutosave("gallery.sidebar"), SplitPanes([SplitPane { size: 220.0, min: 180.0, max: 320.0, collapsible: true, collapsed: false, role: Content }, SplitPane { size: 240.0, min: 180.0, max: inf, collapsible: false, collapsed: false, role: Content }])], before: None }
+Create { id: WidgetId(2), kind: Surface, parent: SplitPane { split: WidgetId(1), pane: 0 }, props: [AccessibilityLabel("Gallery"), Background(Rgba(Rgba { r: 226, g: 226, b: 226, a: 255 })), CornerRadius(0.0)], before: None }
+Create { id: WidgetId(3), kind: Scroll, parent: SurfaceContent(WidgetId(2)), props: [], before: None }
+Create { id: WidgetId(4), kind: Label, parent: ScrollContent(WidgetId(3)), props: [Text("Components"), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(5), kind: Surface, parent: ScrollContent(WidgetId(3)), props: [AccessibilityRole(List), AccessibilityLabel("Components"), Focusable(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0)], before: None }
+Create { id: WidgetId(6), kind: Surface, parent: SurfaceContent(WidgetId(5)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Controls"), PointerEvents(PointerMask(3)), AccessibilitySelected(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 31 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: None }
+Create { id: WidgetId(7), kind: Shape, parent: SurfaceContent(WidgetId(6)), props: [Path(ShapePath { view_box: Size { width: 24.0, height: 24.0 }, commands: [MoveTo { x: 9.671, y: 4.136 }, CubicTo { c1x: 9.785, c1y: 2.935, c2x: 10.794, c2y: 2.017, x: 12.0, y: 2.017 }, CubicTo { c1x: 13.207, c1y: 2.017, c2x: 14.216, c2y: 2.935, x: 14.33, y: 4.136 }, CubicTo { c1x: 14.397, c1y: 4.896, c2x: 14.831, c2y: 5.575, x: 15.491, y: 5.957 }, CubicTo { c1x: 16.152, c1y: 6.338, c2x: 16.957, c2y: 6.373, x: 17.649, y: 6.051 }, CubicTo { c1x: 18.745, c1y: 5.553, c2x: 20.04, c2y: 5.969, x: 20.643, y: 7.011 }, CubicTo { c1x: 21.245, c1y: 8.054, c2x: 20.958, c2y: 9.383, x: 19.979, y: 10.084 }, CubicTo { c1x: 19.355, c1y: 10.522, c2x: 18.983, c2y: 11.237, x: 18.983, y: 11.999 }, CubicTo { c1x: 18.983, c1y: 12.762, c2x: 19.355, c2y: 13.477, x: 19.979, y: 13.915 }, CubicTo { c1x: 20.958, c1y: 14.616, c2x: 21.245, c2y: 15.945, x: 20.643, y: 16.988 }, CubicTo { c1x: 20.04, c1y: 18.03, c2x: 18.745, c2y: 18.446, x: 17.649, y: 17.948 }, CubicTo { c1x: 16.957, c1y: 17.626, c2x: 16.152, c2y: 17.661, x: 15.491, y: 18.042 }, CubicTo { c1x: 14.831, c1y: 18.424, c2x: 14.397, c2y: 19.103, x: 14.33, y: 19.863 }, CubicTo { c1x: 14.216, c1y: 21.064, c2x: 13.207, c2y: 21.982, x: 12.001, y: 21.982 }, CubicTo { c1x: 10.794, c1y: 21.982, c2x: 9.785, c2y: 21.064, x: 9.671, y: 19.863 }, CubicTo { c1x: 9.604, c1y: 19.103, c2x: 9.17, c2y: 18.423, x: 8.509, y: 18.042 }, CubicTo { c1x: 7.848, c1y: 17.66, c2x: 7.043, c2y: 17.625, x: 6.351, y: 17.948 }, CubicTo { c1x: 5.255, c1y: 18.446, c2x: 3.96, c2y: 18.03, x: 3.357, y: 16.988 }, CubicTo { c1x: 2.755, c1y: 15.945, c2x: 3.042, c2y: 14.616, x: 4.021, y: 13.915 }, CubicTo { c1x: 4.645, c1y: 13.477, c2x: 5.017, c2y: 12.762, x: 5.017, y: 11.999 }, CubicTo { c1x: 5.017, c1y: 11.237, c2x: 4.645, c2y: 10.522, x: 4.021, y: 10.084 }, CubicTo { c1x: 3.044, c1y: 9.383, c2x: 2.757, c2y: 8.054, x: 3.359, y: 7.013 }, CubicTo { c1x: 3.961, c1y: 5.971, c2x: 5.254, c2y: 5.555, x: 6.35, y: 6.051 }, CubicTo { c1x: 7.042, c1y: 6.373, c2x: 7.847, c2y: 6.338, x: 8.508, y: 5.957 }, CubicTo { c1x: 9.168, c1y: 5.575, c2x: 9.602, c2y: 4.896, x: 9.669, y: 4.136 }, MoveTo { x: 15.0, y: 12.0 }, CubicTo { c1x: 15.0, c1y: 13.657, c2x: 13.657, c2y: 15.0, x: 12.0, y: 15.0 }, CubicTo { c1x: 10.343, c1y: 15.0, c2x: 9.0, c2y: 13.657, x: 9.0, y: 12.0 }, CubicTo { c1x: 9.0, c1y: 10.343, c2x: 10.343, c2y: 9.0, x: 12.0, y: 9.0 }, CubicTo { c1x: 13.657, c1y: 9.0, c2x: 15.0, c2y: 10.343, x: 15.0, y: 12.0 }, Close], fill_rule: NonZero }), Fill(None), Stroke(Some(Stroke { color: System(SecondaryLabel), width: 1.3333334, cap: Round, join: Round }))], before: None }
+Create { id: WidgetId(8), kind: Label, parent: SurfaceContent(WidgetId(6)), props: [Text("Controls"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(9), kind: Surface, parent: SurfaceContent(WidgetId(5)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Text"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: None }
+Create { id: WidgetId(10), kind: Shape, parent: SurfaceContent(WidgetId(9)), props: [Path(ShapePath { view_box: Size { width: 24.0, height: 24.0 }, commands: [MoveTo { x: 6.0, y: 22.0 }, CubicTo { c1x: 4.895, c1y: 22.0, c2x: 4.0, c2y: 21.105, x: 4.0, y: 20.0 }, LineTo { x: 4.0, y: 4.0 }, CubicTo { c1x: 4.0, c1y: 2.895, c2x: 4.895, c2y: 2.0, x: 6.0, y: 2.0 }, LineTo { x: 14.0, y: 2.0 }, CubicTo { c1x: 14.639, c1y: 1.999, c2x: 15.253, c2y: 2.253, x: 15.704, y: 2.706 }, LineTo { x: 19.292, y: 6.294 }, CubicTo { c1x: 19.746, c1y: 6.745, c2x: 20.001, c2y: 7.36, x: 20.0, y: 8.0 }, LineTo { x: 20.0, y: 20.0 }, CubicTo { c1x: 20.0, c1y: 21.105, c2x: 19.105, c2y: 22.0, x: 18.0, y: 22.0 }, Close, MoveTo { x: 14.0, y: 2.0 }, LineTo { x: 14.0, y: 7.0 }, CubicTo { c1x: 14.0, c1y: 7.552, c2x: 14.448, c2y: 8.0, x: 15.0, y: 8.0 }, LineTo { x: 20.0, y: 8.0 }, MoveTo { x: 10.0, y: 9.0 }, LineTo { x: 8.0, y: 9.0 }, MoveTo { x: 16.0, y: 13.0 }, LineTo { x: 8.0, y: 13.0 }, MoveTo { x: 16.0, y: 17.0 }, LineTo { x: 8.0, y: 17.0 }], fill_rule: NonZero }), Fill(None), Stroke(Some(Stroke { color: System(SecondaryLabel), width: 1.3333334, cap: Round, join: Round }))], before: None }
+Create { id: WidgetId(11), kind: Label, parent: SurfaceContent(WidgetId(9)), props: [Text("Text"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(12), kind: Surface, parent: SurfaceContent(WidgetId(5)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Forms"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: None }
+Create { id: WidgetId(13), kind: Shape, parent: SurfaceContent(WidgetId(12)), props: [Path(ShapePath { view_box: Size { width: 24.0, height: 24.0 }, commands: [MoveTo { x: 21.174, y: 6.812 }, CubicTo { c1x: 22.275, c1y: 5.711, c2x: 22.275, c2y: 3.926, x: 21.174, y: 2.826 }, CubicTo { c1x: 20.074, c1y: 1.725, c2x: 18.289, c2y: 1.724, x: 17.188, y: 2.825 }, LineTo { x: 3.842, y: 16.174 }, CubicTo { c1x: 3.61, c1y: 16.406, c2x: 3.438, c2y: 16.691, x: 3.342, y: 17.004 }, LineTo { x: 2.021, y: 21.356 }, CubicTo { c1x: 1.968, c1y: 21.532, c2x: 2.017, c2y: 21.723, x: 2.147, y: 21.853 }, CubicTo { c1x: 2.277, c1y: 21.983, c2x: 2.468, c2y: 22.031, x: 2.644, y: 21.978 }, LineTo { x: 6.997, y: 20.658 }, CubicTo { c1x: 7.31, c1y: 20.563, c2x: 7.595, c2y: 20.392, x: 7.827, y: 20.161 }, Close, MoveTo { x: 15.0, y: 5.0 }, LineTo { x: 19.0, y: 9.0 }], fill_rule: NonZero }), Fill(None), Stroke(Some(Stroke { color: System(SecondaryLabel), width: 1.3333334, cap: Round, join: Round }))], before: None }
+Create { id: WidgetId(14), kind: Label, parent: SurfaceContent(WidgetId(12)), props: [Text("Forms"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(15), kind: Surface, parent: SurfaceContent(WidgetId(5)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Lists"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: None }
+Create { id: WidgetId(16), kind: Shape, parent: SurfaceContent(WidgetId(15)), props: [Path(ShapePath { view_box: Size { width: 24.0, height: 24.0 }, commands: [MoveTo { x: 3.0, y: 5.0 }, LineTo { x: 3.01, y: 5.0 }, MoveTo { x: 3.0, y: 12.0 }, LineTo { x: 3.01, y: 12.0 }, MoveTo { x: 3.0, y: 19.0 }, LineTo { x: 3.01, y: 19.0 }, MoveTo { x: 8.0, y: 5.0 }, LineTo { x: 21.0, y: 5.0 }, MoveTo { x: 8.0, y: 12.0 }, LineTo { x: 21.0, y: 12.0 }, MoveTo { x: 8.0, y: 19.0 }, LineTo { x: 21.0, y: 19.0 }], fill_rule: NonZero }), Fill(None), Stroke(Some(Stroke { color: System(SecondaryLabel), width: 1.3333334, cap: Round, join: Round }))], before: None }
+Create { id: WidgetId(17), kind: Label, parent: SurfaceContent(WidgetId(15)), props: [Text("Lists"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(18), kind: Surface, parent: SurfaceContent(WidgetId(5)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Dialogs"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: None }
+Create { id: WidgetId(19), kind: Shape, parent: SurfaceContent(WidgetId(18)), props: [Path(ShapePath { view_box: Size { width: 24.0, height: 24.0 }, commands: [MoveTo { x: 22.0, y: 12.0 }, CubicTo { c1x: 22.0, c1y: 17.523, c2x: 17.523, c2y: 22.0, x: 12.0, y: 22.0 }, CubicTo { c1x: 6.477, c1y: 22.0, c2x: 2.0, c2y: 17.523, x: 2.0, y: 12.0 }, CubicTo { c1x: 2.0, c1y: 6.477, c2x: 6.477, c2y: 2.0, x: 12.0, y: 2.0 }, CubicTo { c1x: 17.523, c1y: 2.0, c2x: 22.0, c2y: 6.477, x: 22.0, y: 12.0 }, Close, MoveTo { x: 12.0, y: 16.0 }, LineTo { x: 12.0, y: 12.0 }, MoveTo { x: 12.0, y: 8.0 }, LineTo { x: 12.01, y: 8.0 }], fill_rule: NonZero }), Fill(None), Stroke(Some(Stroke { color: System(SecondaryLabel), width: 1.3333334, cap: Round, join: Round }))], before: None }
+Create { id: WidgetId(20), kind: Label, parent: SurfaceContent(WidgetId(18)), props: [Text("Dialogs"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(21), kind: Surface, parent: SurfaceContent(WidgetId(5)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Navigation"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: None }
+Create { id: WidgetId(22), kind: Shape, parent: SurfaceContent(WidgetId(21)), props: [Path(ShapePath { view_box: Size { width: 24.0, height: 24.0 }, commands: [MoveTo { x: 5.0, y: 3.0 }, LineTo { x: 19.0, y: 3.0 }, CubicTo { c1x: 20.105, c1y: 3.0, c2x: 21.0, c2y: 3.895, x: 21.0, y: 5.0 }, LineTo { x: 21.0, y: 19.0 }, CubicTo { c1x: 21.0, c1y: 20.105, c2x: 20.105, c2y: 21.0, x: 19.0, y: 21.0 }, LineTo { x: 5.0, y: 21.0 }, CubicTo { c1x: 3.895, c1y: 21.0, c2x: 3.0, c2y: 20.105, x: 3.0, y: 19.0 }, LineTo { x: 3.0, y: 5.0 }, CubicTo { c1x: 3.0, c1y: 3.895, c2x: 3.895, c2y: 3.0, x: 5.0, y: 3.0 }, Close, MoveTo { x: 9.0, y: 3.0 }, LineTo { x: 9.0, y: 21.0 }], fill_rule: NonZero }), Fill(None), Stroke(Some(Stroke { color: System(SecondaryLabel), width: 1.3333334, cap: Round, join: Round }))], before: None }
+Create { id: WidgetId(23), kind: Label, parent: SurfaceContent(WidgetId(21)), props: [Text("Navigation"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(24), kind: Surface, parent: SurfaceContent(WidgetId(5)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Feedback"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: None }
+Create { id: WidgetId(25), kind: Shape, parent: SurfaceContent(WidgetId(24)), props: [Path(ShapePath { view_box: Size { width: 24.0, height: 24.0 }, commands: [MoveTo { x: 10.268, y: 21.0 }, CubicTo { c1x: 10.625, c1y: 21.619, c2x: 11.286, c2y: 22.0, x: 12.0, y: 22.0 }, CubicTo { c1x: 12.714, c1y: 22.0, c2x: 13.375, c2y: 21.619, x: 13.732, y: 21.0 }, MoveTo { x: 3.262, y: 15.326 }, CubicTo { c1x: 2.995, c1y: 15.619, c2x: 2.926, c2y: 16.041, x: 3.086, y: 16.403 }, CubicTo { c1x: 3.245, c1y: 16.766, c2x: 3.604, c2y: 17.0, x: 4.0, y: 17.0 }, LineTo { x: 20.0, y: 17.0 }, CubicTo { c1x: 20.396, c1y: 17.0, c2x: 20.755, c2y: 16.767, x: 20.915, y: 16.405 }, CubicTo { c1x: 21.075, c1y: 16.042, c2x: 21.006, c2y: 15.62, x: 20.74, y: 15.327 }, CubicTo { c1x: 19.41, c1y: 13.956, c2x: 18.0, c2y: 12.499, x: 18.0, y: 8.0 }, CubicTo { c1x: 18.0, c1y: 4.686, c2x: 15.314, c2y: 2.0, x: 12.0, y: 2.0 }, CubicTo { c1x: 8.686, c1y: 2.0, c2x: 6.0, c2y: 4.686, x: 6.0, y: 8.0 }, CubicTo { c1x: 6.0, c1y: 12.499, c2x: 4.589, c2y: 13.956, x: 3.262, y: 15.326 }], fill_rule: NonZero }), Fill(None), Stroke(Some(Stroke { color: System(SecondaryLabel), width: 1.3333334, cap: Round, join: Round }))], before: None }
+Create { id: WidgetId(26), kind: Label, parent: SurfaceContent(WidgetId(24)), props: [Text("Feedback"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(27), kind: Label, parent: ScrollContent(WidgetId(3)), props: [Text("System"), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(28), kind: Surface, parent: ScrollContent(WidgetId(3)), props: [AccessibilityRole(List), AccessibilityLabel("System"), Focusable(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0)], before: None }
+Create { id: WidgetId(29), kind: Surface, parent: SurfaceContent(WidgetId(28)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Layout"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: None }
+Create { id: WidgetId(30), kind: Shape, parent: SurfaceContent(WidgetId(29)), props: [Path(ShapePath { view_box: Size { width: 24.0, height: 24.0 }, commands: [MoveTo { x: 4.0, y: 3.0 }, LineTo { x: 9.0, y: 3.0 }, CubicTo { c1x: 9.552, c1y: 3.0, c2x: 10.0, c2y: 3.448, x: 10.0, y: 4.0 }, LineTo { x: 10.0, y: 9.0 }, CubicTo { c1x: 10.0, c1y: 9.552, c2x: 9.552, c2y: 10.0, x: 9.0, y: 10.0 }, LineTo { x: 4.0, y: 10.0 }, CubicTo { c1x: 3.448, c1y: 10.0, c2x: 3.0, c2y: 9.552, x: 3.0, y: 9.0 }, LineTo { x: 3.0, y: 4.0 }, CubicTo { c1x: 3.0, c1y: 3.448, c2x: 3.448, c2y: 3.0, x: 4.0, y: 3.0 }, Close, MoveTo { x: 15.0, y: 3.0 }, LineTo { x: 20.0, y: 3.0 }, CubicTo { c1x: 20.552, c1y: 3.0, c2x: 21.0, c2y: 3.448, x: 21.0, y: 4.0 }, LineTo { x: 21.0, y: 9.0 }, CubicTo { c1x: 21.0, c1y: 9.552, c2x: 20.552, c2y: 10.0, x: 20.0, y: 10.0 }, LineTo { x: 15.0, y: 10.0 }, CubicTo { c1x: 14.448, c1y: 10.0, c2x: 14.0, c2y: 9.552, x: 14.0, y: 9.0 }, LineTo { x: 14.0, y: 4.0 }, CubicTo { c1x: 14.0, c1y: 3.448, c2x: 14.448, c2y: 3.0, x: 15.0, y: 3.0 }, Close, MoveTo { x: 15.0, y: 14.0 }, LineTo { x: 20.0, y: 14.0 }, CubicTo { c1x: 20.552, c1y: 14.0, c2x: 21.0, c2y: 14.448, x: 21.0, y: 15.0 }, LineTo { x: 21.0, y: 20.0 }, CubicTo { c1x: 21.0, c1y: 20.552, c2x: 20.552, c2y: 21.0, x: 20.0, y: 21.0 }, LineTo { x: 15.0, y: 21.0 }, CubicTo { c1x: 14.448, c1y: 21.0, c2x: 14.0, c2y: 20.552, x: 14.0, y: 20.0 }, LineTo { x: 14.0, y: 15.0 }, CubicTo { c1x: 14.0, c1y: 14.448, c2x: 14.448, c2y: 14.0, x: 15.0, y: 14.0 }, Close, MoveTo { x: 4.0, y: 14.0 }, LineTo { x: 9.0, y: 14.0 }, CubicTo { c1x: 9.552, c1y: 14.0, c2x: 10.0, c2y: 14.448, x: 10.0, y: 15.0 }, LineTo { x: 10.0, y: 20.0 }, CubicTo { c1x: 10.0, c1y: 20.552, c2x: 9.552, c2y: 21.0, x: 9.0, y: 21.0 }, LineTo { x: 4.0, y: 21.0 }, CubicTo { c1x: 3.448, c1y: 21.0, c2x: 3.0, c2y: 20.552, x: 3.0, y: 20.0 }, LineTo { x: 3.0, y: 15.0 }, CubicTo { c1x: 3.0, c1y: 14.448, c2x: 3.448, c2y: 14.0, x: 4.0, y: 14.0 }, Close], fill_rule: NonZero }), Fill(None), Stroke(Some(Stroke { color: System(SecondaryLabel), width: 1.3333334, cap: Round, join: Round }))], before: None }
+Create { id: WidgetId(31), kind: Label, parent: SurfaceContent(WidgetId(29)), props: [Text("Layout"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(32), kind: Surface, parent: SurfaceContent(WidgetId(28)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Design kit"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: None }
+Create { id: WidgetId(33), kind: Shape, parent: SurfaceContent(WidgetId(32)), props: [Path(ShapePath { view_box: Size { width: 24.0, height: 24.0 }, commands: [MoveTo { x: 11.525, y: 2.295 }, CubicTo { c1x: 11.614, c1y: 2.114, c2x: 11.798, c2y: 2.0, x: 12.0, y: 2.0 }, CubicTo { c1x: 12.202, c1y: 2.0, c2x: 12.386, c2y: 2.114, x: 12.475, y: 2.295 }, LineTo { x: 14.785, y: 6.974 }, CubicTo { c1x: 15.093, c1y: 7.599, c2x: 15.69, c2y: 8.033, x: 16.38, y: 8.134 }, LineTo { x: 21.546, y: 8.89 }, CubicTo { c1x: 21.746, c1y: 8.919, c2x: 21.912, c2y: 9.059, x: 21.974, y: 9.251 }, CubicTo { c1x: 22.036, c1y: 9.442, c2x: 21.984, c2y: 9.653, x: 21.84, y: 9.794 }, LineTo { x: 18.104, y: 13.432 }, CubicTo { c1x: 17.603, c1y: 13.919, c2x: 17.375, c2y: 14.622, x: 17.493, y: 15.31 }, LineTo { x: 18.375, y: 20.45 }, CubicTo { c1x: 18.41, c1y: 20.65, c2x: 18.329, c2y: 20.852, x: 18.165, y: 20.971 }, CubicTo { c1x: 18.001, c1y: 21.09, c2x: 17.783, c2y: 21.105, x: 17.604, y: 21.01 }, LineTo { x: 12.986, y: 18.582 }, CubicTo { c1x: 12.368, c1y: 18.257, c2x: 11.631, c2y: 18.257, x: 11.013, y: 18.582 }, LineTo { x: 6.396, y: 21.01 }, CubicTo { c1x: 6.217, c1y: 21.105, c2x: 6.0, c2y: 21.089, x: 5.836, y: 20.97 }, CubicTo { c1x: 5.673, c1y: 20.851, c2x: 5.591, c2y: 20.649, x: 5.626, y: 20.45 }, LineTo { x: 6.507, y: 15.311 }, CubicTo { c1x: 6.625, c1y: 14.622, c2x: 6.397, c2y: 13.919, x: 5.896, y: 13.432 }, LineTo { x: 2.16, y: 9.795 }, CubicTo { c1x: 2.014, c1y: 9.654, c2x: 1.962, c2y: 9.443, x: 2.024, y: 9.25 }, CubicTo { c1x: 2.087, c1y: 9.058, c2x: 2.253, c2y: 8.917, x: 2.454, y: 8.889 }, LineTo { x: 7.619, y: 8.134 }, CubicTo { c1x: 8.31, c1y: 8.034, c2x: 8.907, c2y: 7.6, x: 9.216, y: 6.974 }, Close], fill_rule: NonZero }), Fill(None), Stroke(Some(Stroke { color: System(SecondaryLabel), width: 1.3333334, cap: Round, join: Round }))], before: None }
+Create { id: WidgetId(34), kind: Label, parent: SurfaceContent(WidgetId(32)), props: [Text("Design kit"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(35), kind: Scroll, parent: SplitPane { split: WidgetId(1), pane: 1 }, props: [], before: None }
+Create { id: WidgetId(36), kind: Label, parent: ScrollContent(WidgetId(35)), props: [Text("Controls"), AccessibilityIdentifier("nav.controls"), FontSize(22.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
+Create { id: WidgetId(37), kind: Label, parent: ScrollContent(WidgetId(35)), props: [Text("Buttons"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
+Create { id: WidgetId(38), kind: Surface, parent: ScrollContent(WidgetId(35)), props: [AccessibilityLabel("Buttons"), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 10 })), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 15 })), BorderWidth(1.0), CornerRadius(10.0)], before: None }
+Create { id: WidgetId(39), kind: Label, parent: SurfaceContent(WidgetId(38)), props: [Text("")], before: None }
+Create { id: WidgetId(40), kind: Label, parent: SurfaceContent(WidgetId(38)), props: [Text("Rest"), Truncation(End), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(41), kind: Label, parent: SurfaceContent(WidgetId(38)), props: [Text("Focused*"), Truncation(End), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(42), kind: Label, parent: SurfaceContent(WidgetId(38)), props: [Text("Disabled"), Truncation(End), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(43), kind: Label, parent: SurfaceContent(WidgetId(38)), props: [Text("Small"), Truncation(End), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(44), kind: Label, parent: SurfaceContent(WidgetId(38)), props: [Text("Bordered"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(45), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Button"), ButtonStyle(Bordered), ButtonRole(Normal), Enabled(true), ControlSize(Regular), AccessibilityLabel("Bordered button, Rest"), AccessibilityIdentifier("controls.button-bordered.rest")], before: None }
+Create { id: WidgetId(46), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Button"), ButtonStyle(Bordered), ButtonRole(Normal), Enabled(true), ControlSize(Regular), AccessibilityLabel("Bordered button, Focused"), AccessibilityIdentifier("controls.button-bordered.focused")], before: None }
+Create { id: WidgetId(47), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Button"), ButtonStyle(Bordered), ButtonRole(Normal), Enabled(false), ControlSize(Regular), AccessibilityLabel("Bordered button, Disabled"), AccessibilityIdentifier("controls.button-bordered.disabled")], before: None }
+Create { id: WidgetId(48), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Button"), ButtonStyle(Bordered), ButtonRole(Normal), Enabled(true), ControlSize(Small), AccessibilityLabel("Bordered button, Small"), AccessibilityIdentifier("controls.button-bordered.small")], before: None }
+Create { id: WidgetId(49), kind: Label, parent: SurfaceContent(WidgetId(38)), props: [Text("Prominent"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(50), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Button"), ButtonStyle(Prominent), ButtonRole(Normal), Enabled(true), ControlSize(Regular), AccessibilityLabel("Prominent button, Rest"), AccessibilityIdentifier("controls.button-prominent.rest")], before: None }
+Create { id: WidgetId(51), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Button"), ButtonStyle(Prominent), ButtonRole(Normal), Enabled(true), ControlSize(Regular), AccessibilityLabel("Prominent button, Focused"), AccessibilityIdentifier("controls.button-prominent.focused")], before: None }
+Create { id: WidgetId(52), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Button"), ButtonStyle(Prominent), ButtonRole(Normal), Enabled(false), ControlSize(Regular), AccessibilityLabel("Prominent button, Disabled"), AccessibilityIdentifier("controls.button-prominent.disabled")], before: None }
+Create { id: WidgetId(53), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Button"), ButtonStyle(Prominent), ButtonRole(Normal), Enabled(true), ControlSize(Small), AccessibilityLabel("Prominent button, Small"), AccessibilityIdentifier("controls.button-prominent.small")], before: None }
+Create { id: WidgetId(54), kind: Label, parent: SurfaceContent(WidgetId(38)), props: [Text("Plain"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(55), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Button"), ButtonStyle(Plain), ButtonRole(Normal), Enabled(true), ControlSize(Regular), AccessibilityLabel("Plain button, Rest"), AccessibilityIdentifier("controls.button-plain.rest")], before: None }
+Create { id: WidgetId(56), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Button"), ButtonStyle(Plain), ButtonRole(Normal), Enabled(true), ControlSize(Regular), AccessibilityLabel("Plain button, Focused"), AccessibilityIdentifier("controls.button-plain.focused")], before: None }
+Create { id: WidgetId(57), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Button"), ButtonStyle(Plain), ButtonRole(Normal), Enabled(false), ControlSize(Regular), AccessibilityLabel("Plain button, Disabled"), AccessibilityIdentifier("controls.button-plain.disabled")], before: None }
+Create { id: WidgetId(58), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Button"), ButtonStyle(Plain), ButtonRole(Normal), Enabled(true), ControlSize(Small), AccessibilityLabel("Plain button, Small"), AccessibilityIdentifier("controls.button-plain.small")], before: None }
+Create { id: WidgetId(59), kind: Label, parent: SurfaceContent(WidgetId(38)), props: [Text("Destructive"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(60), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Delete"), ButtonStyle(Bordered), ButtonRole(Destructive), Enabled(true), ControlSize(Regular), AccessibilityLabel("Destructive button, Rest"), AccessibilityIdentifier("controls.button-destructive.rest")], before: None }
+Create { id: WidgetId(61), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Delete"), ButtonStyle(Bordered), ButtonRole(Destructive), Enabled(true), ControlSize(Regular), AccessibilityLabel("Destructive button, Focused"), AccessibilityIdentifier("controls.button-destructive.focused")], before: None }
+Create { id: WidgetId(62), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Delete"), ButtonStyle(Bordered), ButtonRole(Destructive), Enabled(false), ControlSize(Regular), AccessibilityLabel("Destructive button, Disabled"), AccessibilityIdentifier("controls.button-destructive.disabled")], before: None }
+Create { id: WidgetId(63), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Delete"), ButtonStyle(Bordered), ButtonRole(Destructive), Enabled(true), ControlSize(Small), AccessibilityLabel("Destructive button, Small"), AccessibilityIdentifier("controls.button-destructive.small")], before: None }
+Create { id: WidgetId(64), kind: Label, parent: ScrollContent(WidgetId(35)), props: [Text("Toggles"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
+Create { id: WidgetId(65), kind: Surface, parent: ScrollContent(WidgetId(35)), props: [AccessibilityLabel("Toggles"), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 10 })), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 15 })), BorderWidth(1.0), CornerRadius(10.0)], before: None }
+Create { id: WidgetId(66), kind: Label, parent: SurfaceContent(WidgetId(65)), props: [Text("")], before: None }
+Create { id: WidgetId(67), kind: Label, parent: SurfaceContent(WidgetId(65)), props: [Text("Rest"), Truncation(End), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(68), kind: Label, parent: SurfaceContent(WidgetId(65)), props: [Text("Focused*"), Truncation(End), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(69), kind: Label, parent: SurfaceContent(WidgetId(65)), props: [Text("Disabled"), Truncation(End), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(70), kind: Label, parent: SurfaceContent(WidgetId(65)), props: [Text("Small"), Truncation(End), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(71), kind: Label, parent: SurfaceContent(WidgetId(65)), props: [Text("Checkbox off"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(72), kind: Checkbox, parent: SurfaceContent(WidgetId(65)), props: [Text("Off"), Enabled(true), AccessibilityLabel("Checkbox off, Rest"), AccessibilityIdentifier("controls.checkbox-off.rest"), ControlSize(Regular), Checked(false)], before: None }
+Create { id: WidgetId(73), kind: Checkbox, parent: SurfaceContent(WidgetId(65)), props: [Text("Off"), Enabled(true), AccessibilityLabel("Checkbox off, Focused"), AccessibilityIdentifier("controls.checkbox-off.focused"), ControlSize(Regular), Checked(false)], before: None }
+Create { id: WidgetId(74), kind: Checkbox, parent: SurfaceContent(WidgetId(65)), props: [Text("Off"), Enabled(false), AccessibilityLabel("Checkbox off, Disabled"), AccessibilityIdentifier("controls.checkbox-off.disabled"), ControlSize(Regular), Checked(false)], before: None }
+Create { id: WidgetId(75), kind: Checkbox, parent: SurfaceContent(WidgetId(65)), props: [Text("Off"), Enabled(true), AccessibilityLabel("Checkbox off, Small"), AccessibilityIdentifier("controls.checkbox-off.small"), ControlSize(Small), Checked(false)], before: None }
+Create { id: WidgetId(76), kind: Label, parent: SurfaceContent(WidgetId(65)), props: [Text("Checkbox on"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(77), kind: Checkbox, parent: SurfaceContent(WidgetId(65)), props: [Text("On"), Enabled(true), AccessibilityLabel("Checkbox on, Rest"), AccessibilityIdentifier("controls.checkbox-on.rest"), ControlSize(Regular), Checked(true)], before: None }
+Create { id: WidgetId(78), kind: Checkbox, parent: SurfaceContent(WidgetId(65)), props: [Text("On"), Enabled(true), AccessibilityLabel("Checkbox on, Focused"), AccessibilityIdentifier("controls.checkbox-on.focused"), ControlSize(Regular), Checked(true)], before: None }
+Create { id: WidgetId(79), kind: Checkbox, parent: SurfaceContent(WidgetId(65)), props: [Text("On"), Enabled(false), AccessibilityLabel("Checkbox on, Disabled"), AccessibilityIdentifier("controls.checkbox-on.disabled"), ControlSize(Regular), Checked(true)], before: None }
+Create { id: WidgetId(80), kind: Checkbox, parent: SurfaceContent(WidgetId(65)), props: [Text("On"), Enabled(true), AccessibilityLabel("Checkbox on, Small"), AccessibilityIdentifier("controls.checkbox-on.small"), ControlSize(Small), Checked(true)], before: None }
+Create { id: WidgetId(81), kind: Label, parent: SurfaceContent(WidgetId(65)), props: [Text("Switch off"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(82), kind: Switch, parent: SurfaceContent(WidgetId(65)), props: [Enabled(true), AccessibilityLabel("Switch off, Rest"), AccessibilityIdentifier("controls.switch-off.rest"), ControlSize(Regular), Checked(false)], before: None }
+Create { id: WidgetId(83), kind: Switch, parent: SurfaceContent(WidgetId(65)), props: [Enabled(true), AccessibilityLabel("Switch off, Focused"), AccessibilityIdentifier("controls.switch-off.focused"), ControlSize(Regular), Checked(false)], before: None }
+Create { id: WidgetId(84), kind: Switch, parent: SurfaceContent(WidgetId(65)), props: [Enabled(false), AccessibilityLabel("Switch off, Disabled"), AccessibilityIdentifier("controls.switch-off.disabled"), ControlSize(Regular), Checked(false)], before: None }
+Create { id: WidgetId(85), kind: Switch, parent: SurfaceContent(WidgetId(65)), props: [Enabled(true), AccessibilityLabel("Switch off, Small"), AccessibilityIdentifier("controls.switch-off.small"), ControlSize(Small), Checked(false)], before: None }
+Create { id: WidgetId(86), kind: Label, parent: SurfaceContent(WidgetId(65)), props: [Text("Switch on"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(87), kind: Switch, parent: SurfaceContent(WidgetId(65)), props: [Enabled(true), AccessibilityLabel("Switch on, Rest"), AccessibilityIdentifier("controls.switch-on.rest"), ControlSize(Regular), Checked(true)], before: None }
+Create { id: WidgetId(88), kind: Switch, parent: SurfaceContent(WidgetId(65)), props: [Enabled(true), AccessibilityLabel("Switch on, Focused"), AccessibilityIdentifier("controls.switch-on.focused"), ControlSize(Regular), Checked(true)], before: None }
+Create { id: WidgetId(89), kind: Switch, parent: SurfaceContent(WidgetId(65)), props: [Enabled(false), AccessibilityLabel("Switch on, Disabled"), AccessibilityIdentifier("controls.switch-on.disabled"), ControlSize(Regular), Checked(true)], before: None }
+Create { id: WidgetId(90), kind: Switch, parent: SurfaceContent(WidgetId(65)), props: [Enabled(true), AccessibilityLabel("Switch on, Small"), AccessibilityIdentifier("controls.switch-on.small"), ControlSize(Small), Checked(true)], before: None }
+Create { id: WidgetId(91), kind: Label, parent: SurfaceContent(WidgetId(65)), props: [Text("Radio"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(92), kind: RadioGroup, parent: SurfaceContent(WidgetId(65)), props: [Items(["One", "Two", "Three"]), Enabled(true), AccessibilityLabel("Radio, Rest"), AccessibilityIdentifier("controls.radio.rest"), ControlSize(Regular), Selected(0)], before: None }
+Create { id: WidgetId(93), kind: RadioGroup, parent: SurfaceContent(WidgetId(65)), props: [Items(["One", "Two", "Three"]), Enabled(true), AccessibilityLabel("Radio, Focused"), AccessibilityIdentifier("controls.radio.focused"), ControlSize(Regular), Selected(0)], before: None }
+Create { id: WidgetId(94), kind: RadioGroup, parent: SurfaceContent(WidgetId(65)), props: [Items(["One", "Two", "Three"]), Enabled(false), AccessibilityLabel("Radio, Disabled"), AccessibilityIdentifier("controls.radio.disabled"), ControlSize(Regular), Selected(0)], before: None }
+Create { id: WidgetId(95), kind: RadioGroup, parent: SurfaceContent(WidgetId(65)), props: [Items(["One", "Two", "Three"]), Enabled(true), AccessibilityLabel("Radio, Small"), AccessibilityIdentifier("controls.radio.small"), ControlSize(Small), Selected(0)], before: None }
+Create { id: WidgetId(96), kind: Label, parent: ScrollContent(WidgetId(35)), props: [Text("Selection and range"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
+Create { id: WidgetId(97), kind: Surface, parent: ScrollContent(WidgetId(35)), props: [AccessibilityLabel("Selection and range"), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 10 })), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 15 })), BorderWidth(1.0), CornerRadius(10.0)], before: None }
+Create { id: WidgetId(98), kind: Label, parent: SurfaceContent(WidgetId(97)), props: [Text("")], before: None }
+Create { id: WidgetId(99), kind: Label, parent: SurfaceContent(WidgetId(97)), props: [Text("Rest"), Truncation(End), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(100), kind: Label, parent: SurfaceContent(WidgetId(97)), props: [Text("Focused*"), Truncation(End), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(101), kind: Label, parent: SurfaceContent(WidgetId(97)), props: [Text("Disabled"), Truncation(End), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(102), kind: Label, parent: SurfaceContent(WidgetId(97)), props: [Text("Small"), Truncation(End), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(103), kind: Label, parent: SurfaceContent(WidgetId(97)), props: [Text("Select"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(104), kind: Select, parent: SurfaceContent(WidgetId(97)), props: [Items(["Apple", "Banana", "Cherry"]), Enabled(true), AccessibilityLabel("Select, Rest"), AccessibilityIdentifier("controls.select.rest"), ControlSize(Regular), Selected(0)], before: None }
+Create { id: WidgetId(105), kind: Select, parent: SurfaceContent(WidgetId(97)), props: [Items(["Apple", "Banana", "Cherry"]), Enabled(true), AccessibilityLabel("Select, Focused"), AccessibilityIdentifier("controls.select.focused"), ControlSize(Regular), Selected(0)], before: None }
+Create { id: WidgetId(106), kind: Select, parent: SurfaceContent(WidgetId(97)), props: [Items(["Apple", "Banana", "Cherry"]), Enabled(false), AccessibilityLabel("Select, Disabled"), AccessibilityIdentifier("controls.select.disabled"), ControlSize(Regular), Selected(0)], before: None }
+Create { id: WidgetId(107), kind: Select, parent: SurfaceContent(WidgetId(97)), props: [Items(["Apple", "Banana", "Cherry"]), Enabled(true), AccessibilityLabel("Select, Small"), AccessibilityIdentifier("controls.select.small"), ControlSize(Small), Selected(0)], before: None }
+Create { id: WidgetId(108), kind: Label, parent: SurfaceContent(WidgetId(97)), props: [Text("Segmented"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(109), kind: Surface, parent: SurfaceContent(WidgetId(97)), props: [AccessibilityRole(RadioGroup), PointerEvents(PointerMask(1)), AccessibilityLabel("Segmented, Rest"), AccessibilityIdentifier("controls.segmented.rest"), Focusable(true), Hoverable(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 13 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(6.0), Shadow(None), Enabled(true), Items(["A", "B", "C"]), Selected(0)], before: None }
+Create { id: WidgetId(110), kind: Surface, parent: SurfaceContent(WidgetId(109)), props: [Focusable(false), AccessibilityHidden(true), PointerEvents(PointerMask(1)), Clickable(true), Hoverable(true), Background(System(ControlBackground)), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(4.0), Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 26 }), offset_x: 0.0, offset_y: 1.0, blur: 2.0 }))], before: None }
+Create { id: WidgetId(111), kind: Label, parent: SurfaceContent(WidgetId(110)), props: [Text("A"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(112), kind: Surface, parent: SurfaceContent(WidgetId(109)), props: [Focusable(false), AccessibilityHidden(true), PointerEvents(PointerMask(1)), Clickable(true), Hoverable(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(4.0), Shadow(None)], before: None }
+Create { id: WidgetId(113), kind: Label, parent: SurfaceContent(WidgetId(112)), props: [Text("B"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(114), kind: Surface, parent: SurfaceContent(WidgetId(109)), props: [Focusable(false), AccessibilityHidden(true), PointerEvents(PointerMask(1)), Clickable(true), Hoverable(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(4.0), Shadow(None)], before: None }
+Create { id: WidgetId(115), kind: Label, parent: SurfaceContent(WidgetId(114)), props: [Text("C"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(116), kind: Surface, parent: SurfaceContent(WidgetId(97)), props: [AccessibilityRole(RadioGroup), PointerEvents(PointerMask(1)), AccessibilityLabel("Segmented, Focused"), AccessibilityIdentifier("controls.segmented.focused"), Focusable(true), Hoverable(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 13 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(6.0), Shadow(None), Enabled(true), Items(["A", "B", "C"]), Selected(0)], before: None }
+Create { id: WidgetId(117), kind: Surface, parent: SurfaceContent(WidgetId(116)), props: [Focusable(false), AccessibilityHidden(true), PointerEvents(PointerMask(1)), Clickable(true), Hoverable(true), Background(System(ControlBackground)), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(4.0), Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 26 }), offset_x: 0.0, offset_y: 1.0, blur: 2.0 }))], before: None }
+Create { id: WidgetId(118), kind: Label, parent: SurfaceContent(WidgetId(117)), props: [Text("A"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(119), kind: Surface, parent: SurfaceContent(WidgetId(116)), props: [Focusable(false), AccessibilityHidden(true), PointerEvents(PointerMask(1)), Clickable(true), Hoverable(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(4.0), Shadow(None)], before: None }
+Create { id: WidgetId(120), kind: Label, parent: SurfaceContent(WidgetId(119)), props: [Text("B"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(121), kind: Surface, parent: SurfaceContent(WidgetId(116)), props: [Focusable(false), AccessibilityHidden(true), PointerEvents(PointerMask(1)), Clickable(true), Hoverable(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(4.0), Shadow(None)], before: None }
+Create { id: WidgetId(122), kind: Label, parent: SurfaceContent(WidgetId(121)), props: [Text("C"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(123), kind: Surface, parent: SurfaceContent(WidgetId(97)), props: [AccessibilityRole(RadioGroup), PointerEvents(PointerMask(1)), AccessibilityLabel("Segmented, Disabled"), AccessibilityIdentifier("controls.segmented.disabled"), Hoverable(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 13 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(6.0), Shadow(None), Enabled(false), Focusable(false), Items(["A", "B", "C"]), Selected(0)], before: None }
+Create { id: WidgetId(124), kind: Surface, parent: SurfaceContent(WidgetId(123)), props: [Focusable(false), AccessibilityHidden(true), PointerEvents(PointerMask(1)), Clickable(true), Hoverable(true), Background(System(ControlBackground)), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(4.0), Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 26 }), offset_x: 0.0, offset_y: 1.0, blur: 2.0 }))], before: None }
+Create { id: WidgetId(125), kind: Label, parent: SurfaceContent(WidgetId(124)), props: [Text("A"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(TertiaryLabel)))], before: None }
+Create { id: WidgetId(126), kind: Surface, parent: SurfaceContent(WidgetId(123)), props: [Focusable(false), AccessibilityHidden(true), PointerEvents(PointerMask(1)), Clickable(true), Hoverable(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(4.0), Shadow(None)], before: None }
+Create { id: WidgetId(127), kind: Label, parent: SurfaceContent(WidgetId(126)), props: [Text("B"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(TertiaryLabel)))], before: None }
+Create { id: WidgetId(128), kind: Surface, parent: SurfaceContent(WidgetId(123)), props: [Focusable(false), AccessibilityHidden(true), PointerEvents(PointerMask(1)), Clickable(true), Hoverable(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(4.0), Shadow(None)], before: None }
+Create { id: WidgetId(129), kind: Label, parent: SurfaceContent(WidgetId(128)), props: [Text("C"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(TertiaryLabel)))], before: None }
+Create { id: WidgetId(130), kind: Surface, parent: SurfaceContent(WidgetId(97)), props: [AccessibilityRole(RadioGroup), PointerEvents(PointerMask(1)), AccessibilityLabel("Segmented, Small"), AccessibilityIdentifier("controls.segmented.small"), Focusable(true), Hoverable(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 13 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(6.0), Shadow(None), Enabled(true), Items(["A", "B", "C"]), Selected(0)], before: None }
+Create { id: WidgetId(131), kind: Surface, parent: SurfaceContent(WidgetId(130)), props: [Focusable(false), AccessibilityHidden(true), PointerEvents(PointerMask(1)), Clickable(true), Hoverable(true), Background(System(ControlBackground)), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(4.0), Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 26 }), offset_x: 0.0, offset_y: 1.0, blur: 2.0 }))], before: None }
+Create { id: WidgetId(132), kind: Label, parent: SurfaceContent(WidgetId(131)), props: [Text("A"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(133), kind: Surface, parent: SurfaceContent(WidgetId(130)), props: [Focusable(false), AccessibilityHidden(true), PointerEvents(PointerMask(1)), Clickable(true), Hoverable(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(4.0), Shadow(None)], before: None }
+Create { id: WidgetId(134), kind: Label, parent: SurfaceContent(WidgetId(133)), props: [Text("B"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(135), kind: Surface, parent: SurfaceContent(WidgetId(130)), props: [Focusable(false), AccessibilityHidden(true), PointerEvents(PointerMask(1)), Clickable(true), Hoverable(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(4.0), Shadow(None)], before: None }
+Create { id: WidgetId(136), kind: Label, parent: SurfaceContent(WidgetId(135)), props: [Text("C"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(137), kind: Label, parent: SurfaceContent(WidgetId(97)), props: [Text("Slider"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(138), kind: Slider, parent: SurfaceContent(WidgetId(97)), props: [Range { min: 0.0, max: 1.0 }, Enabled(true), AccessibilityLabel("Slider, Rest"), AccessibilityIdentifier("controls.slider.rest"), ControlSize(Regular), Value(0.4)], before: None }
+Create { id: WidgetId(139), kind: Slider, parent: SurfaceContent(WidgetId(97)), props: [Range { min: 0.0, max: 1.0 }, Enabled(true), AccessibilityLabel("Slider, Focused"), AccessibilityIdentifier("controls.slider.focused"), ControlSize(Regular), Value(0.4)], before: None }
+Create { id: WidgetId(140), kind: Slider, parent: SurfaceContent(WidgetId(97)), props: [Range { min: 0.0, max: 1.0 }, Enabled(false), AccessibilityLabel("Slider, Disabled"), AccessibilityIdentifier("controls.slider.disabled"), ControlSize(Regular), Value(0.4)], before: None }
+Create { id: WidgetId(141), kind: Slider, parent: SurfaceContent(WidgetId(97)), props: [Range { min: 0.0, max: 1.0 }, Enabled(true), AccessibilityLabel("Slider, Small"), AccessibilityIdentifier("controls.slider.small"), ControlSize(Small), Value(0.4)], before: None }
+Create { id: WidgetId(142), kind: Label, parent: SurfaceContent(WidgetId(97)), props: [Text("Number"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(143), kind: NumberInput, parent: SurfaceContent(WidgetId(97)), props: [Range { min: 0.0, max: 10.0 }, Step(1.0), Enabled(true), AccessibilityLabel("Number, Rest"), AccessibilityIdentifier("controls.number.rest"), ControlSize(Regular), Value(1.0)], before: None }
+Create { id: WidgetId(144), kind: NumberInput, parent: SurfaceContent(WidgetId(97)), props: [Range { min: 0.0, max: 10.0 }, Step(1.0), Enabled(true), AccessibilityLabel("Number, Focused"), AccessibilityIdentifier("controls.number.focused"), ControlSize(Regular), Value(1.0)], before: None }
+Create { id: WidgetId(145), kind: NumberInput, parent: SurfaceContent(WidgetId(97)), props: [Range { min: 0.0, max: 10.0 }, Step(1.0), Enabled(false), AccessibilityLabel("Number, Disabled"), AccessibilityIdentifier("controls.number.disabled"), ControlSize(Regular), Value(1.0)], before: None }
+Create { id: WidgetId(146), kind: NumberInput, parent: SurfaceContent(WidgetId(97)), props: [Range { min: 0.0, max: 10.0 }, Step(1.0), Enabled(true), AccessibilityLabel("Number, Small"), AccessibilityIdentifier("controls.number.small"), ControlSize(Small), Value(1.0)], before: None }
+Create { id: WidgetId(147), kind: Label, parent: SurfaceContent(WidgetId(97)), props: [Text("Progress"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(148), kind: ProgressBar, parent: SurfaceContent(WidgetId(97)), props: [Range { min: 0.0, max: 1.0 }, AccessibilityLabel("Progress, Rest"), AccessibilityIdentifier("controls.progress.rest"), Value(0.6)], before: None }
+Create { id: WidgetId(149), kind: Label, parent: SurfaceContent(WidgetId(97)), props: [Text("")], before: None }
+Create { id: WidgetId(150), kind: Label, parent: SurfaceContent(WidgetId(97)), props: [Text("")], before: None }
+Create { id: WidgetId(151), kind: ProgressBar, parent: SurfaceContent(WidgetId(97)), props: [Range { min: 0.0, max: 1.0 }, AccessibilityLabel("Progress, Small"), AccessibilityIdentifier("controls.progress.small"), Indeterminate(true)], before: None }
+Create { id: WidgetId(152), kind: Label, parent: ScrollContent(WidgetId(35)), props: [Text("Text entry"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
+Create { id: WidgetId(153), kind: Surface, parent: ScrollContent(WidgetId(35)), props: [AccessibilityLabel("Text entry"), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 10 })), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 15 })), BorderWidth(1.0), CornerRadius(10.0)], before: None }
+Create { id: WidgetId(154), kind: Label, parent: SurfaceContent(WidgetId(153)), props: [Text("")], before: None }
+Create { id: WidgetId(155), kind: Label, parent: SurfaceContent(WidgetId(153)), props: [Text("Rest"), Truncation(End), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(156), kind: Label, parent: SurfaceContent(WidgetId(153)), props: [Text("Focused*"), Truncation(End), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(157), kind: Label, parent: SurfaceContent(WidgetId(153)), props: [Text("Disabled"), Truncation(End), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(158), kind: Label, parent: SurfaceContent(WidgetId(153)), props: [Text("Small"), Truncation(End), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(159), kind: Label, parent: SurfaceContent(WidgetId(153)), props: [Text("Text field"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(160), kind: TextInput, parent: SurfaceContent(WidgetId(153)), props: [Placeholder("Name"), Enabled(true), AccessibilityLabel("Text field, Rest"), AccessibilityIdentifier("controls.text-field.rest"), ControlSize(Regular), Text("")], before: None }
+Create { id: WidgetId(161), kind: TextInput, parent: SurfaceContent(WidgetId(153)), props: [Placeholder("Name"), Enabled(true), AccessibilityLabel("Text field, Focused"), AccessibilityIdentifier("controls.text-field.focused"), ControlSize(Regular), Text("")], before: None }
+Create { id: WidgetId(162), kind: TextInput, parent: SurfaceContent(WidgetId(153)), props: [Placeholder("Name"), Enabled(false), AccessibilityLabel("Text field, Disabled"), AccessibilityIdentifier("controls.text-field.disabled"), ControlSize(Regular), Text("")], before: None }
+Create { id: WidgetId(163), kind: TextInput, parent: SurfaceContent(WidgetId(153)), props: [Placeholder("Name"), Enabled(true), AccessibilityLabel("Text field, Small"), AccessibilityIdentifier("controls.text-field.small"), ControlSize(Small), Text("")], before: None }
+Create { id: WidgetId(164), kind: Label, parent: SurfaceContent(WidgetId(153)), props: [Text("Secure field"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(165), kind: SecureInput, parent: SurfaceContent(WidgetId(153)), props: [Placeholder("Password"), Enabled(true), AccessibilityLabel("Secure field, Rest"), AccessibilityIdentifier("controls.secure-field.rest"), ControlSize(Regular), Text("hunter2")], before: None }
+Create { id: WidgetId(166), kind: SecureInput, parent: SurfaceContent(WidgetId(153)), props: [Placeholder("Password"), Enabled(true), AccessibilityLabel("Secure field, Focused"), AccessibilityIdentifier("controls.secure-field.focused"), ControlSize(Regular), Text("hunter2")], before: None }
+Create { id: WidgetId(167), kind: SecureInput, parent: SurfaceContent(WidgetId(153)), props: [Placeholder("Password"), Enabled(false), AccessibilityLabel("Secure field, Disabled"), AccessibilityIdentifier("controls.secure-field.disabled"), ControlSize(Regular), Text("hunter2")], before: None }
+Create { id: WidgetId(168), kind: SecureInput, parent: SurfaceContent(WidgetId(153)), props: [Placeholder("Password"), Enabled(true), AccessibilityLabel("Secure field, Small"), AccessibilityIdentifier("controls.secure-field.small"), ControlSize(Small), Text("hunter2")], before: None }
+Create { id: WidgetId(169), kind: Label, parent: SurfaceContent(WidgetId(153)), props: [Text("Search field"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(170), kind: Surface, parent: SurfaceContent(WidgetId(153)), props: [AccessibilityRole(Group), FieldChrome(true), Hoverable(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 13 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 38 })), BorderWidth(1.0), CornerRadius(12.0), Shadow(None)], before: None }
+Create { id: WidgetId(171), kind: Shape, parent: SurfaceContent(WidgetId(170)), props: [Path(ShapePath { view_box: Size { width: 16.0, height: 16.0 }, commands: [MoveTo { x: 11.5, y: 7.0 }, CubicTo { c1x: 11.5, c1y: 9.485281, c2x: 9.485281, c2y: 11.5, x: 7.0, y: 11.5 }, CubicTo { c1x: 4.5147185, c1y: 11.5, c2x: 2.5, c2y: 9.485281, x: 2.5, y: 7.0 }, CubicTo { c1x: 2.5, c1y: 4.5147185, c2x: 4.5147185, c2y: 2.5, x: 7.0, y: 2.5 }, CubicTo { c1x: 9.485281, c1y: 2.5, c2x: 11.5, c2y: 4.5147185, x: 11.5, y: 7.0 }, Close, MoveTo { x: 10.0, y: 10.0 }, LineTo { x: 13.5, y: 13.5 }], fill_rule: NonZero }), Fill(None), Stroke(Some(Stroke { color: System(SecondaryLabel), width: 2.0, cap: Butt, join: Miter }))], before: None }
+Create { id: WidgetId(172), kind: TextInput, parent: SurfaceContent(WidgetId(170)), props: [Placeholder("Find"), AccessibilityLabel("Search field, Rest"), AccessibilityIdentifier("controls.search-field.rest"), ControlSize(Regular), Text(""), Enabled(true)], before: None }
+Create { id: WidgetId(173), kind: Surface, parent: SurfaceContent(WidgetId(170)), props: [AccessibilityLabel("Clear"), AccessibilityRole(Button), Focusable(false), Clickable(true), Hidden(true)], before: None }
+Create { id: WidgetId(174), kind: Shape, parent: SurfaceContent(WidgetId(173)), props: [Path(ShapePath { view_box: Size { width: 16.0, height: 16.0 }, commands: [MoveTo { x: 5.0, y: 5.0 }, LineTo { x: 11.0, y: 11.0 }, MoveTo { x: 11.0, y: 5.0 }, LineTo { x: 5.0, y: 11.0 }], fill_rule: NonZero }), Fill(None), Stroke(Some(Stroke { color: System(SecondaryLabel), width: 2.0, cap: Butt, join: Miter }))], before: None }
+Create { id: WidgetId(175), kind: Surface, parent: SurfaceContent(WidgetId(153)), props: [AccessibilityRole(Group), FieldChrome(true), Hoverable(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 13 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 38 })), BorderWidth(1.0), CornerRadius(12.0), Shadow(None)], before: None }
+Create { id: WidgetId(176), kind: Shape, parent: SurfaceContent(WidgetId(175)), props: [Path(ShapePath { view_box: Size { width: 16.0, height: 16.0 }, commands: [MoveTo { x: 11.5, y: 7.0 }, CubicTo { c1x: 11.5, c1y: 9.485281, c2x: 9.485281, c2y: 11.5, x: 7.0, y: 11.5 }, CubicTo { c1x: 4.5147185, c1y: 11.5, c2x: 2.5, c2y: 9.485281, x: 2.5, y: 7.0 }, CubicTo { c1x: 2.5, c1y: 4.5147185, c2x: 4.5147185, c2y: 2.5, x: 7.0, y: 2.5 }, CubicTo { c1x: 9.485281, c1y: 2.5, c2x: 11.5, c2y: 4.5147185, x: 11.5, y: 7.0 }, Close, MoveTo { x: 10.0, y: 10.0 }, LineTo { x: 13.5, y: 13.5 }], fill_rule: NonZero }), Fill(None), Stroke(Some(Stroke { color: System(SecondaryLabel), width: 2.0, cap: Butt, join: Miter }))], before: None }
+Create { id: WidgetId(177), kind: TextInput, parent: SurfaceContent(WidgetId(175)), props: [Placeholder("Find"), AccessibilityLabel("Search field, Focused"), AccessibilityIdentifier("controls.search-field.focused"), ControlSize(Regular), Text(""), Enabled(true)], before: None }
+Create { id: WidgetId(178), kind: Surface, parent: SurfaceContent(WidgetId(175)), props: [AccessibilityLabel("Clear"), AccessibilityRole(Button), Focusable(false), Clickable(true), Hidden(true)], before: None }
+Create { id: WidgetId(179), kind: Shape, parent: SurfaceContent(WidgetId(178)), props: [Path(ShapePath { view_box: Size { width: 16.0, height: 16.0 }, commands: [MoveTo { x: 5.0, y: 5.0 }, LineTo { x: 11.0, y: 11.0 }, MoveTo { x: 11.0, y: 5.0 }, LineTo { x: 5.0, y: 11.0 }], fill_rule: NonZero }), Fill(None), Stroke(Some(Stroke { color: System(SecondaryLabel), width: 2.0, cap: Butt, join: Miter }))], before: None }
+Create { id: WidgetId(180), kind: Surface, parent: SurfaceContent(WidgetId(153)), props: [AccessibilityRole(Group), FieldChrome(true), Hoverable(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 10 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 38 })), BorderWidth(1.0), CornerRadius(12.0), Shadow(None)], before: None }
+Create { id: WidgetId(181), kind: Shape, parent: SurfaceContent(WidgetId(180)), props: [Path(ShapePath { view_box: Size { width: 16.0, height: 16.0 }, commands: [MoveTo { x: 11.5, y: 7.0 }, CubicTo { c1x: 11.5, c1y: 9.485281, c2x: 9.485281, c2y: 11.5, x: 7.0, y: 11.5 }, CubicTo { c1x: 4.5147185, c1y: 11.5, c2x: 2.5, c2y: 9.485281, x: 2.5, y: 7.0 }, CubicTo { c1x: 2.5, c1y: 4.5147185, c2x: 4.5147185, c2y: 2.5, x: 7.0, y: 2.5 }, CubicTo { c1x: 9.485281, c1y: 2.5, c2x: 11.5, c2y: 4.5147185, x: 11.5, y: 7.0 }, Close, MoveTo { x: 10.0, y: 10.0 }, LineTo { x: 13.5, y: 13.5 }], fill_rule: NonZero }), Fill(None), Stroke(Some(Stroke { color: System(SecondaryLabel), width: 2.0, cap: Butt, join: Miter }))], before: None }
+Create { id: WidgetId(182), kind: TextInput, parent: SurfaceContent(WidgetId(180)), props: [Placeholder("Find"), AccessibilityLabel("Search field, Disabled"), AccessibilityIdentifier("controls.search-field.disabled"), ControlSize(Regular), Text(""), Enabled(false)], before: None }
+Create { id: WidgetId(183), kind: Surface, parent: SurfaceContent(WidgetId(180)), props: [AccessibilityLabel("Clear"), AccessibilityRole(Button), Focusable(false), Clickable(true), Hidden(true)], before: None }
+Create { id: WidgetId(184), kind: Shape, parent: SurfaceContent(WidgetId(183)), props: [Path(ShapePath { view_box: Size { width: 16.0, height: 16.0 }, commands: [MoveTo { x: 5.0, y: 5.0 }, LineTo { x: 11.0, y: 11.0 }, MoveTo { x: 11.0, y: 5.0 }, LineTo { x: 5.0, y: 11.0 }], fill_rule: NonZero }), Fill(None), Stroke(Some(Stroke { color: System(SecondaryLabel), width: 2.0, cap: Butt, join: Miter }))], before: None }
+Create { id: WidgetId(185), kind: Surface, parent: SurfaceContent(WidgetId(153)), props: [AccessibilityRole(Group), FieldChrome(true), Hoverable(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 13 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 38 })), BorderWidth(1.0), CornerRadius(12.0), Shadow(None)], before: None }
+Create { id: WidgetId(186), kind: Shape, parent: SurfaceContent(WidgetId(185)), props: [Path(ShapePath { view_box: Size { width: 16.0, height: 16.0 }, commands: [MoveTo { x: 11.5, y: 7.0 }, CubicTo { c1x: 11.5, c1y: 9.485281, c2x: 9.485281, c2y: 11.5, x: 7.0, y: 11.5 }, CubicTo { c1x: 4.5147185, c1y: 11.5, c2x: 2.5, c2y: 9.485281, x: 2.5, y: 7.0 }, CubicTo { c1x: 2.5, c1y: 4.5147185, c2x: 4.5147185, c2y: 2.5, x: 7.0, y: 2.5 }, CubicTo { c1x: 9.485281, c1y: 2.5, c2x: 11.5, c2y: 4.5147185, x: 11.5, y: 7.0 }, Close, MoveTo { x: 10.0, y: 10.0 }, LineTo { x: 13.5, y: 13.5 }], fill_rule: NonZero }), Fill(None), Stroke(Some(Stroke { color: System(SecondaryLabel), width: 2.0, cap: Butt, join: Miter }))], before: None }
+Create { id: WidgetId(187), kind: TextInput, parent: SurfaceContent(WidgetId(185)), props: [Placeholder("Find"), AccessibilityLabel("Search field, Small"), AccessibilityIdentifier("controls.search-field.small"), ControlSize(Small), Text(""), Enabled(true)], before: None }
+Create { id: WidgetId(188), kind: Surface, parent: SurfaceContent(WidgetId(185)), props: [AccessibilityLabel("Clear"), AccessibilityRole(Button), Focusable(false), Clickable(true), Hidden(true)], before: None }
+Create { id: WidgetId(189), kind: Shape, parent: SurfaceContent(WidgetId(188)), props: [Path(ShapePath { view_box: Size { width: 16.0, height: 16.0 }, commands: [MoveTo { x: 5.0, y: 5.0 }, LineTo { x: 11.0, y: 11.0 }, MoveTo { x: 11.0, y: 5.0 }, LineTo { x: 5.0, y: 11.0 }], fill_rule: NonZero }), Fill(None), Stroke(Some(Stroke { color: System(SecondaryLabel), width: 2.0, cap: Butt, join: Miter }))], before: None }
+Create { id: WidgetId(190), kind: Label, parent: SurfaceContent(WidgetId(153)), props: [Text("Text area"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(191), kind: TextArea, parent: SurfaceContent(WidgetId(153)), props: [Enabled(true), AccessibilityLabel("Text area, Rest"), AccessibilityIdentifier("controls.text-area.rest"), Text("A few lines of notes.")], before: None }
+Create { id: WidgetId(192), kind: TextArea, parent: SurfaceContent(WidgetId(153)), props: [Enabled(true), AccessibilityLabel("Text area, Focused"), AccessibilityIdentifier("controls.text-area.focused"), Text("A few lines of notes.")], before: None }
+Create { id: WidgetId(193), kind: TextArea, parent: SurfaceContent(WidgetId(153)), props: [Enabled(false), AccessibilityLabel("Text area, Disabled"), AccessibilityIdentifier("controls.text-area.disabled"), Text("A few lines of notes.")], before: None }
+Create { id: WidgetId(194), kind: TextArea, parent: SurfaceContent(WidgetId(153)), props: [Enabled(true), AccessibilityLabel("Text area, Small"), AccessibilityIdentifier("controls.text-area.small"), Text("A few lines of notes.")], before: None }
+Create { id: WidgetId(195), kind: Surface, parent: SurfaceContent(WidgetId(153)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0)], before: None }
+Create { id: WidgetId(196), kind: Surface, parent: SurfaceContent(WidgetId(153)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0), Hidden(true)], before: None }
+Create { id: WidgetId(197), kind: Label, parent: SurfaceContent(WidgetId(153)), props: [Text("Error *"), Align(End), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
+Create { id: WidgetId(198), kind: Label, parent: SurfaceContent(WidgetId(153)), props: [Text("Error *"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
+Create { id: WidgetId(199), kind: Label, parent: SurfaceContent(WidgetId(153)), props: [Text("Error *"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
+Create { id: WidgetId(200), kind: TextInput, parent: SurfaceContent(WidgetId(153)), props: [Placeholder("Name"), AccessibilityIdentifier("controls.text-field.error"), AccessibilityLabel("Error"), AccessibilityRequired(true), Text(""), AccessibilityHelp("Enter a name.")], before: None }
+Create { id: WidgetId(201), kind: Label, parent: SurfaceContent(WidgetId(153)), props: [Wrap(true), Text("Enter a name."), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
+Create { id: WidgetId(202), kind: Label, parent: SurfaceContent(WidgetId(153)), props: [Wrap(true), Text("Enter a name."), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 })))], before: None }
+Create { id: WidgetId(203), kind: Label, parent: ScrollContent(WidgetId(35)), props: [Text("* Only one control can have keyboard focus at a time, so the Focused column looks like Rest here; each family is captured focused in a scene of its own (controls-focus-buttons, controls-focus-text)."), Wrap(true), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+SetMenuBar { menus: Some([NativeMenu { title: "Aluminium Gallery", entries: [Item(NativeMenuItem { id: MenuItemId(1), title: "About Aluminium Gallery", shortcut: <role default>, enabled: true, checked: None, role: Some(About), action: false }), Item(NativeMenuItem { id: MenuItemId(2), title: "Quit Aluminium Gallery", shortcut: <role default>, enabled: true, checked: None, role: Some(Quit), action: false })], role: None }, NativeMenu { title: "File", entries: [Separator, Item(NativeMenuItem { id: MenuItemId(3), title: "Close Window", shortcut: <role default>, enabled: true, checked: None, role: Some(CloseWindow), action: false })], role: None }, NativeMenu { title: "Edit", entries: [Item(NativeMenuItem { id: MenuItemId(4), title: "Undo", shortcut: <role default>, enabled: true, checked: None, role: Some(Undo), action: false }), Item(NativeMenuItem { id: MenuItemId(5), title: "Redo", shortcut: <role default>, enabled: true, checked: None, role: Some(Redo), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(6), title: "Cut", shortcut: <role default>, enabled: true, checked: None, role: Some(Cut), action: false }), Item(NativeMenuItem { id: MenuItemId(7), title: "Copy", shortcut: <role default>, enabled: true, checked: None, role: Some(Copy), action: false }), Item(NativeMenuItem { id: MenuItemId(8), title: "Paste", shortcut: <role default>, enabled: true, checked: None, role: Some(Paste), action: false }), Item(NativeMenuItem { id: MenuItemId(9), title: "Delete", shortcut: <role default>, enabled: true, checked: None, role: Some(Delete), action: false }), Item(NativeMenuItem { id: MenuItemId(10), title: "Select All", shortcut: <role default>, enabled: true, checked: None, role: Some(SelectAll), action: false })], role: None }, NativeMenu { title: "View", entries: [Item(NativeMenuItem { id: MenuItemId(11), title: "Automatic", shortcut: None, enabled: true, checked: Some(true), role: None, action: true }), Item(NativeMenuItem { id: MenuItemId(12), title: "Light", shortcut: None, enabled: true, checked: Some(false), role: None, action: true }), Item(NativeMenuItem { id: MenuItemId(13), title: "Dark", shortcut: None, enabled: true, checked: Some(false), role: None, action: true }), Item(NativeMenuItem { id: MenuItemId(14), title: "Show Metrics Overlay", shortcut: None, enabled: true, checked: Some(false), role: None, action: true })], role: None }, NativeMenu { title: "Item", entries: [Item(NativeMenuItem { id: MenuItemId(15), title: "Duplicate", shortcut: None, enabled: true, checked: None, role: None, action: true }), Item(NativeMenuItem { id: MenuItemId(16), title: "Rename…", shortcut: None, enabled: true, checked: None, role: None, action: true }), Item(NativeMenuItem { id: MenuItemId(17), title: "Move to Trash", shortcut: None, enabled: true, checked: None, role: None, action: true })], role: None }, NativeMenu { title: "Window", entries: [Item(NativeMenuItem { id: MenuItemId(18), title: "Minimize", shortcut: <role default>, enabled: true, checked: None, role: Some(Minimize), action: false }), Item(NativeMenuItem { id: MenuItemId(19), title: "Zoom", shortcut: <role default>, enabled: true, checked: None, role: Some(Zoom), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(20), title: "Bring All to Front", shortcut: <role default>, enabled: true, checked: None, role: Some(BringAllToFront), action: false })], role: Some(Window) }, NativeMenu { title: "Help", entries: [], role: Some(Help) }]) }
+SetFrame { id: WidgetId(1), frame: Rect { x: 0.0, y: 0.0, width: 960.0, height: 640.0 } }
+SetFrame { id: WidgetId(2), frame: Rect { x: 0.0, y: 0.0, width: 220.0, height: 640.0 } }
+SetFrame { id: WidgetId(3), frame: Rect { x: 0.0, y: 0.0, width: 220.0, height: 640.0 } }
+SetScrollContentSize { id: WidgetId(3), width: 220.0, height: 640.0 }
+SetFrame { id: WidgetId(4), frame: Rect { x: 4.0, y: 4.0, width: 212.0, height: 14.0 } }
+SetFrame { id: WidgetId(5), frame: Rect { x: 4.0, y: 24.0, width: 212.0, height: 200.0 } }
+SetFrame { id: WidgetId(6), frame: Rect { x: 2.0, y: 2.0, width: 208.0, height: 28.0 } }
+SetFrame { id: WidgetId(7), frame: Rect { x: 8.0, y: 6.0, width: 16.0, height: 16.0 } }
+SetFrame { id: WidgetId(8), frame: Rect { x: 32.0, y: 5.0, width: 168.0, height: 19.0 } }
+SetFrame { id: WidgetId(9), frame: Rect { x: 2.0, y: 30.0, width: 208.0, height: 28.0 } }
+SetFrame { id: WidgetId(10), frame: Rect { x: 8.0, y: 6.0, width: 16.0, height: 16.0 } }
+SetFrame { id: WidgetId(11), frame: Rect { x: 32.0, y: 5.0, width: 168.0, height: 19.0 } }
+SetFrame { id: WidgetId(12), frame: Rect { x: 2.0, y: 58.0, width: 208.0, height: 28.0 } }
+SetFrame { id: WidgetId(13), frame: Rect { x: 8.0, y: 6.0, width: 16.0, height: 16.0 } }
+SetFrame { id: WidgetId(14), frame: Rect { x: 32.0, y: 5.0, width: 168.0, height: 19.0 } }
+SetFrame { id: WidgetId(15), frame: Rect { x: 2.0, y: 86.0, width: 208.0, height: 28.0 } }
+SetFrame { id: WidgetId(16), frame: Rect { x: 8.0, y: 6.0, width: 16.0, height: 16.0 } }
+SetFrame { id: WidgetId(17), frame: Rect { x: 32.0, y: 5.0, width: 168.0, height: 19.0 } }
+SetFrame { id: WidgetId(18), frame: Rect { x: 2.0, y: 114.0, width: 208.0, height: 28.0 } }
+SetFrame { id: WidgetId(19), frame: Rect { x: 8.0, y: 6.0, width: 16.0, height: 16.0 } }
+SetFrame { id: WidgetId(20), frame: Rect { x: 32.0, y: 5.0, width: 168.0, height: 19.0 } }
+SetFrame { id: WidgetId(21), frame: Rect { x: 2.0, y: 142.0, width: 208.0, height: 28.0 } }
+SetFrame { id: WidgetId(22), frame: Rect { x: 8.0, y: 6.0, width: 16.0, height: 16.0 } }
+SetFrame { id: WidgetId(23), frame: Rect { x: 32.0, y: 5.0, width: 168.0, height: 19.0 } }
+SetFrame { id: WidgetId(24), frame: Rect { x: 2.0, y: 170.0, width: 208.0, height: 28.0 } }
+SetFrame { id: WidgetId(25), frame: Rect { x: 8.0, y: 6.0, width: 16.0, height: 16.0 } }
+SetFrame { id: WidgetId(26), frame: Rect { x: 32.0, y: 5.0, width: 168.0, height: 19.0 } }
+SetFrame { id: WidgetId(27), frame: Rect { x: 4.0, y: 230.0, width: 212.0, height: 14.0 } }
+SetFrame { id: WidgetId(28), frame: Rect { x: 4.0, y: 250.0, width: 212.0, height: 60.0 } }
+SetFrame { id: WidgetId(29), frame: Rect { x: 2.0, y: 2.0, width: 208.0, height: 28.0 } }
+SetFrame { id: WidgetId(30), frame: Rect { x: 8.0, y: 6.0, width: 16.0, height: 16.0 } }
+SetFrame { id: WidgetId(31), frame: Rect { x: 32.0, y: 5.0, width: 168.0, height: 19.0 } }
+SetFrame { id: WidgetId(32), frame: Rect { x: 2.0, y: 30.0, width: 208.0, height: 28.0 } }
+SetFrame { id: WidgetId(33), frame: Rect { x: 8.0, y: 6.0, width: 16.0, height: 16.0 } }
+SetFrame { id: WidgetId(34), frame: Rect { x: 32.0, y: 5.0, width: 168.0, height: 19.0 } }
+SetFrame { id: WidgetId(35), frame: Rect { x: 0.0, y: 0.0, width: 739.0, height: 640.0 } }
+SetScrollContentSize { id: WidgetId(35), width: 743.0, height: 1145.0 }
+SetFrame { id: WidgetId(36), frame: Rect { x: 18.0, y: 20.0, width: 703.0, height: 31.0 } }
+SetFrame { id: WidgetId(37), frame: Rect { x: 20.0, y: 59.0, width: 699.0, height: 19.0 } }
+SetFrame { id: WidgetId(38), frame: Rect { x: 20.0, y: 84.0, width: 699.0, height: 175.0 } }
+SetFrame { id: WidgetId(39), frame: Rect { x: 10.0, y: 8.0, width: 4.0, height: 19.0 } }
+SetFrame { id: WidgetId(40), frame: Rect { x: 101.0, y: 11.0, width: 144.0, height: 14.0 } }
+SetFrame { id: WidgetId(41), frame: Rect { x: 249.0, y: 11.0, width: 144.0, height: 14.0 } }
+SetFrame { id: WidgetId(42), frame: Rect { x: 397.0, y: 11.0, width: 144.0, height: 14.0 } }
+SetFrame { id: WidgetId(43), frame: Rect { x: 545.0, y: 11.0, width: 144.0, height: 14.0 } }
+SetFrame { id: WidgetId(44), frame: Rect { x: 10.0, y: 39.0, width: 65.0, height: 19.0 } }
+SetFrame { id: WidgetId(45), frame: Rect { x: 103.0, y: 35.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(46), frame: Rect { x: 251.0, y: 35.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(47), frame: Rect { x: 399.0, y: 35.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(48), frame: Rect { x: 547.0, y: 35.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(49), frame: Rect { x: 10.0, y: 74.0, width: 72.0, height: 19.0 } }
+SetFrame { id: WidgetId(50), frame: Rect { x: 103.0, y: 70.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(51), frame: Rect { x: 251.0, y: 70.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(52), frame: Rect { x: 399.0, y: 70.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(53), frame: Rect { x: 547.0, y: 70.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(54), frame: Rect { x: 10.0, y: 109.0, width: 42.0, height: 19.0 } }
+SetFrame { id: WidgetId(55), frame: Rect { x: 103.0, y: 105.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(56), frame: Rect { x: 251.0, y: 105.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(57), frame: Rect { x: 399.0, y: 105.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(58), frame: Rect { x: 547.0, y: 105.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(59), frame: Rect { x: 10.0, y: 144.0, width: 87.0, height: 19.0 } }
+SetFrame { id: WidgetId(60), frame: Rect { x: 103.0, y: 140.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(61), frame: Rect { x: 251.0, y: 140.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(62), frame: Rect { x: 399.0, y: 140.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(63), frame: Rect { x: 547.0, y: 140.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(64), frame: Rect { x: 20.0, y: 267.0, width: 699.0, height: 19.0 } }
+SetFrame { id: WidgetId(65), frame: Rect { x: 20.0, y: 292.0, width: 699.0, height: 234.0 } }
+SetFrame { id: WidgetId(66), frame: Rect { x: 10.0, y: 8.0, width: 4.0, height: 19.0 } }
+SetFrame { id: WidgetId(67), frame: Rect { x: 109.0, y: 11.0, width: 142.0, height: 14.0 } }
+SetFrame { id: WidgetId(68), frame: Rect { x: 255.0, y: 11.0, width: 142.0, height: 14.0 } }
+SetFrame { id: WidgetId(69), frame: Rect { x: 401.0, y: 11.0, width: 142.0, height: 14.0 } }
+SetFrame { id: WidgetId(70), frame: Rect { x: 547.0, y: 11.0, width: 142.0, height: 14.0 } }
+SetFrame { id: WidgetId(71), frame: Rect { x: 10.0, y: 35.0, width: 95.0, height: 19.0 } }
+SetFrame { id: WidgetId(72), frame: Rect { x: 111.0, y: 35.0, width: 45.0, height: 19.0 } }
+SetFrame { id: WidgetId(73), frame: Rect { x: 257.0, y: 35.0, width: 45.0, height: 19.0 } }
+SetFrame { id: WidgetId(74), frame: Rect { x: 403.0, y: 35.0, width: 45.0, height: 19.0 } }
+SetFrame { id: WidgetId(75), frame: Rect { x: 549.0, y: 35.0, width: 45.0, height: 19.0 } }
+SetFrame { id: WidgetId(76), frame: Rect { x: 10.0, y: 62.0, width: 87.0, height: 19.0 } }
+SetFrame { id: WidgetId(77), frame: Rect { x: 111.0, y: 62.0, width: 38.0, height: 19.0 } }
+SetFrame { id: WidgetId(78), frame: Rect { x: 257.0, y: 62.0, width: 38.0, height: 19.0 } }
+SetFrame { id: WidgetId(79), frame: Rect { x: 403.0, y: 62.0, width: 38.0, height: 19.0 } }
+SetFrame { id: WidgetId(80), frame: Rect { x: 549.0, y: 62.0, width: 38.0, height: 19.0 } }
+SetFrame { id: WidgetId(81), frame: Rect { x: 10.0, y: 92.0, width: 80.0, height: 19.0 } }
+SetFrame { id: WidgetId(82), frame: Rect { x: 111.0, y: 89.0, width: 54.0, height: 24.0 } }
+SetFrame { id: WidgetId(83), frame: Rect { x: 257.0, y: 89.0, width: 54.0, height: 24.0 } }
+SetFrame { id: WidgetId(84), frame: Rect { x: 403.0, y: 89.0, width: 54.0, height: 24.0 } }
+SetFrame { id: WidgetId(85), frame: Rect { x: 549.0, y: 89.0, width: 54.0, height: 24.0 } }
+SetFrame { id: WidgetId(86), frame: Rect { x: 10.0, y: 124.0, width: 72.0, height: 19.0 } }
+SetFrame { id: WidgetId(87), frame: Rect { x: 111.0, y: 121.0, width: 54.0, height: 24.0 } }
+SetFrame { id: WidgetId(88), frame: Rect { x: 257.0, y: 121.0, width: 54.0, height: 24.0 } }
+SetFrame { id: WidgetId(89), frame: Rect { x: 403.0, y: 121.0, width: 54.0, height: 24.0 } }
+SetFrame { id: WidgetId(90), frame: Rect { x: 549.0, y: 121.0, width: 54.0, height: 24.0 } }
+SetFrame { id: WidgetId(91), frame: Rect { x: 10.0, y: 180.0, width: 42.0, height: 19.0 } }
+SetFrame { id: WidgetId(92), frame: Rect { x: 111.0, y: 153.0, width: 60.0, height: 73.0 } }
+SetFrame { id: WidgetId(93), frame: Rect { x: 257.0, y: 153.0, width: 60.0, height: 73.0 } }
+SetFrame { id: WidgetId(94), frame: Rect { x: 403.0, y: 153.0, width: 60.0, height: 73.0 } }
+SetFrame { id: WidgetId(95), frame: Rect { x: 549.0, y: 153.0, width: 60.0, height: 73.0 } }
+SetFrame { id: WidgetId(96), frame: Rect { x: 20.0, y: 534.0, width: 699.0, height: 19.0 } }
+SetFrame { id: WidgetId(97), frame: Rect { x: 20.0, y: 559.0, width: 699.0, height: 196.0 } }
+SetFrame { id: WidgetId(98), frame: Rect { x: 10.0, y: 8.0, width: 4.0, height: 19.0 } }
+SetFrame { id: WidgetId(99), frame: Rect { x: 86.0, y: 11.0, width: 148.0, height: 14.0 } }
+SetFrame { id: WidgetId(100), frame: Rect { x: 238.0, y: 11.0, width: 148.0, height: 14.0 } }
+SetFrame { id: WidgetId(101), frame: Rect { x: 390.0, y: 11.0, width: 147.0, height: 14.0 } }
+SetFrame { id: WidgetId(102), frame: Rect { x: 541.0, y: 11.0, width: 148.0, height: 14.0 } }
+SetFrame { id: WidgetId(103), frame: Rect { x: 10.0, y: 39.0, width: 50.0, height: 19.0 } }
+SetFrame { id: WidgetId(104), frame: Rect { x: 88.0, y: 35.0, width: 78.0, height: 27.0 } }
+SetFrame { id: WidgetId(105), frame: Rect { x: 240.0, y: 35.0, width: 78.0, height: 27.0 } }
+SetFrame { id: WidgetId(106), frame: Rect { x: 392.0, y: 35.0, width: 78.0, height: 27.0 } }
+SetFrame { id: WidgetId(107), frame: Rect { x: 543.0, y: 35.0, width: 78.0, height: 27.0 } }
+SetFrame { id: WidgetId(108), frame: Rect { x: 10.0, y: 74.0, width: 72.0, height: 19.0 } }
+SetFrame { id: WidgetId(109), frame: Rect { x: 88.0, y: 70.0, width: 112.0, height: 27.0 } }
+SetFrame { id: WidgetId(110), frame: Rect { x: 2.0, y: 2.0, width: 36.0, height: 23.0 } }
+SetFrame { id: WidgetId(111), frame: Rect { x: 12.0, y: 2.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(112), frame: Rect { x: 38.0, y: 2.0, width: 36.0, height: 23.0 } }
+SetFrame { id: WidgetId(113), frame: Rect { x: 12.0, y: 2.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(114), frame: Rect { x: 74.0, y: 2.0, width: 36.0, height: 23.0 } }
+SetFrame { id: WidgetId(115), frame: Rect { x: 12.0, y: 2.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(116), frame: Rect { x: 240.0, y: 70.0, width: 112.0, height: 27.0 } }
+SetFrame { id: WidgetId(117), frame: Rect { x: 2.0, y: 2.0, width: 36.0, height: 23.0 } }
+SetFrame { id: WidgetId(118), frame: Rect { x: 12.0, y: 2.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(119), frame: Rect { x: 38.0, y: 2.0, width: 36.0, height: 23.0 } }
+SetFrame { id: WidgetId(120), frame: Rect { x: 12.0, y: 2.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(121), frame: Rect { x: 74.0, y: 2.0, width: 36.0, height: 23.0 } }
+SetFrame { id: WidgetId(122), frame: Rect { x: 12.0, y: 2.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(123), frame: Rect { x: 392.0, y: 70.0, width: 112.0, height: 27.0 } }
+SetFrame { id: WidgetId(124), frame: Rect { x: 2.0, y: 2.0, width: 36.0, height: 23.0 } }
+SetFrame { id: WidgetId(125), frame: Rect { x: 12.0, y: 2.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(126), frame: Rect { x: 38.0, y: 2.0, width: 36.0, height: 23.0 } }
+SetFrame { id: WidgetId(127), frame: Rect { x: 12.0, y: 2.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(128), frame: Rect { x: 74.0, y: 2.0, width: 36.0, height: 23.0 } }
+SetFrame { id: WidgetId(129), frame: Rect { x: 12.0, y: 2.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(130), frame: Rect { x: 543.0, y: 71.0, width: 109.0, height: 25.0 } }
+SetFrame { id: WidgetId(131), frame: Rect { x: 2.0, y: 2.0, width: 35.0, height: 21.0 } }
+SetFrame { id: WidgetId(132), frame: Rect { x: 12.0, y: 2.0, width: 11.0, height: 17.0 } }
+SetFrame { id: WidgetId(133), frame: Rect { x: 37.0, y: 2.0, width: 35.0, height: 21.0 } }
+SetFrame { id: WidgetId(134), frame: Rect { x: 12.0, y: 2.0, width: 11.0, height: 17.0 } }
+SetFrame { id: WidgetId(135), frame: Rect { x: 72.0, y: 2.0, width: 35.0, height: 21.0 } }
+SetFrame { id: WidgetId(136), frame: Rect { x: 12.0, y: 2.0, width: 11.0, height: 17.0 } }
+SetFrame { id: WidgetId(137), frame: Rect { x: 10.0, y: 108.0, width: 50.0, height: 19.0 } }
+SetFrame { id: WidgetId(138), frame: Rect { x: 88.0, y: 105.0, width: 144.0, height: 24.0 } }
+SetFrame { id: WidgetId(139), frame: Rect { x: 240.0, y: 105.0, width: 144.0, height: 24.0 } }
+SetFrame { id: WidgetId(140), frame: Rect { x: 392.0, y: 105.0, width: 143.0, height: 24.0 } }
+SetFrame { id: WidgetId(141), frame: Rect { x: 543.0, y: 105.0, width: 144.0, height: 24.0 } }
+SetFrame { id: WidgetId(142), frame: Rect { x: 10.0, y: 140.0, width: 50.0, height: 19.0 } }
+SetFrame { id: WidgetId(143), frame: Rect { x: 88.0, y: 137.0, width: 144.0, height: 24.0 } }
+SetFrame { id: WidgetId(144), frame: Rect { x: 240.0, y: 137.0, width: 144.0, height: 24.0 } }
+SetFrame { id: WidgetId(145), frame: Rect { x: 392.0, y: 137.0, width: 143.0, height: 24.0 } }
+SetFrame { id: WidgetId(146), frame: Rect { x: 543.0, y: 137.0, width: 144.0, height: 24.0 } }
+SetFrame { id: WidgetId(147), frame: Rect { x: 10.0, y: 169.0, width: 65.0, height: 19.0 } }
+SetFrame { id: WidgetId(148), frame: Rect { x: 88.0, y: 173.0, width: 144.0, height: 12.0 } }
+SetFrame { id: WidgetId(149), frame: Rect { x: 238.0, y: 169.0, width: 148.0, height: 19.0 } }
+SetFrame { id: WidgetId(150), frame: Rect { x: 390.0, y: 169.0, width: 147.0, height: 19.0 } }
+SetFrame { id: WidgetId(151), frame: Rect { x: 543.0, y: 173.0, width: 144.0, height: 12.0 } }
+SetFrame { id: WidgetId(152), frame: Rect { x: 20.0, y: 763.0, width: 699.0, height: 19.0 } }
+SetFrame { id: WidgetId(153), frame: Rect { x: 20.0, y: 788.0, width: 699.0, height: 297.0 } }
+SetFrame { id: WidgetId(154), frame: Rect { x: 10.0, y: 8.0, width: 4.0, height: 19.0 } }
+SetFrame { id: WidgetId(155), frame: Rect { x: 109.0, y: 11.0, width: 142.0, height: 14.0 } }
+SetFrame { id: WidgetId(156), frame: Rect { x: 255.0, y: 11.0, width: 142.0, height: 14.0 } }
+SetFrame { id: WidgetId(157), frame: Rect { x: 401.0, y: 11.0, width: 142.0, height: 14.0 } }
+SetFrame { id: WidgetId(158), frame: Rect { x: 547.0, y: 11.0, width: 142.0, height: 14.0 } }
+SetFrame { id: WidgetId(159), frame: Rect { x: 10.0, y: 38.0, width: 80.0, height: 19.0 } }
+SetFrame { id: WidgetId(160), frame: Rect { x: 111.0, y: 35.0, width: 138.0, height: 24.0 } }
+SetFrame { id: WidgetId(161), frame: Rect { x: 257.0, y: 35.0, width: 138.0, height: 24.0 } }
+SetFrame { id: WidgetId(162), frame: Rect { x: 403.0, y: 35.0, width: 138.0, height: 24.0 } }
+SetFrame { id: WidgetId(163), frame: Rect { x: 549.0, y: 35.0, width: 138.0, height: 24.0 } }
+SetFrame { id: WidgetId(164), frame: Rect { x: 10.0, y: 70.0, width: 95.0, height: 19.0 } }
+SetFrame { id: WidgetId(165), frame: Rect { x: 111.0, y: 67.0, width: 138.0, height: 24.0 } }
+SetFrame { id: WidgetId(166), frame: Rect { x: 257.0, y: 67.0, width: 138.0, height: 24.0 } }
+SetFrame { id: WidgetId(167), frame: Rect { x: 403.0, y: 67.0, width: 138.0, height: 24.0 } }
+SetFrame { id: WidgetId(168), frame: Rect { x: 549.0, y: 67.0, width: 138.0, height: 24.0 } }
+SetFrame { id: WidgetId(169), frame: Rect { x: 10.0, y: 106.0, width: 95.0, height: 19.0 } }
+SetFrame { id: WidgetId(170), frame: Rect { x: 111.0, y: 99.0, width: 138.0, height: 32.0 } }
+SetFrame { id: WidgetId(171), frame: Rect { x: 8.0, y: 10.0, width: 13.0, height: 13.0 } }
+SetFrame { id: WidgetId(172), frame: Rect { x: 27.0, y: 4.0, width: 103.0, height: 24.0 } }
+SetFrame { id: WidgetId(173), frame: Rect { x: 8.0, y: 4.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(174), frame: Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(175), frame: Rect { x: 257.0, y: 99.0, width: 138.0, height: 32.0 } }
+SetFrame { id: WidgetId(176), frame: Rect { x: 8.0, y: 10.0, width: 13.0, height: 13.0 } }
+SetFrame { id: WidgetId(177), frame: Rect { x: 27.0, y: 4.0, width: 103.0, height: 24.0 } }
+SetFrame { id: WidgetId(178), frame: Rect { x: 8.0, y: 4.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(179), frame: Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(180), frame: Rect { x: 403.0, y: 99.0, width: 138.0, height: 32.0 } }
+SetFrame { id: WidgetId(181), frame: Rect { x: 8.0, y: 10.0, width: 13.0, height: 13.0 } }
+SetFrame { id: WidgetId(182), frame: Rect { x: 27.0, y: 4.0, width: 103.0, height: 24.0 } }
+SetFrame { id: WidgetId(183), frame: Rect { x: 8.0, y: 4.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(184), frame: Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(185), frame: Rect { x: 549.0, y: 99.0, width: 138.0, height: 32.0 } }
+SetFrame { id: WidgetId(186), frame: Rect { x: 8.0, y: 10.0, width: 13.0, height: 13.0 } }
+SetFrame { id: WidgetId(187), frame: Rect { x: 27.0, y: 4.0, width: 103.0, height: 24.0 } }
+SetFrame { id: WidgetId(188), frame: Rect { x: 8.0, y: 4.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(189), frame: Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(190), frame: Rect { x: 10.0, y: 178.0, width: 72.0, height: 19.0 } }
+SetFrame { id: WidgetId(191), frame: Rect { x: 111.0, y: 139.0, width: 138.0, height: 96.0 } }
+SetFrame { id: WidgetId(192), frame: Rect { x: 257.0, y: 139.0, width: 138.0, height: 96.0 } }
+SetFrame { id: WidgetId(193), frame: Rect { x: 403.0, y: 139.0, width: 138.0, height: 96.0 } }
+SetFrame { id: WidgetId(194), frame: Rect { x: 549.0, y: 139.0, width: 138.0, height: 96.0 } }
+SetFrame { id: WidgetId(195), frame: Rect { x: 12.0, y: 243.0, width: 675.0, height: 46.0 } }
+SetFrame { id: WidgetId(196), frame: Rect { x: 12.0, y: 243.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(197), frame: Rect { x: 12.0, y: 247.0, width: 57.0, height: 19.0 } }
+SetFrame { id: WidgetId(198), frame: Rect { x: 77.0, y: 243.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(199), frame: Rect { x: 77.0, y: 243.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(200), frame: Rect { x: 77.0, y: 243.0, width: 610.0, height: 24.0 } }
+SetFrame { id: WidgetId(201), frame: Rect { x: 77.0, y: 243.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(202), frame: Rect { x: 77.0, y: 273.0, width: 610.0, height: 16.0 } }
+SetFrame { id: WidgetId(203), frame: Rect { x: 18.0, y: 1093.0, width: 703.0, height: 32.0 } }
 > WindowAppearanceChanged { window: WindowId(1), appearance: Light }
-# step 0: Click on "Click me"
-> Clicked { id: WidgetId(13) }
-SetProp { id: WidgetId(14), prop: Text("1 clicks") }
-# step 1: expect "1 clicks" Text("1 clicks")
-# step 2: Toggle on "I have read the fine print"
-> Toggled { id: WidgetId(15), value: true }
-SetProp { id: WidgetId(16), prop: Enabled(true) }
-# step 3: expect "Continue" Enabled(true)
-# step 4: SetText("Ada") on placeholder "Type your name…"
-> TextChanged { id: WidgetId(20), text: "Ada" }
-SetProp { id: WidgetId(21), prop: Text("Hello, Ada!") }
-SetProp { id: WidgetId(23), prop: Enabled(true) }
-# step 5: Submit on placeholder "Type your name…"
-> Submitted { id: WidgetId(20) }
-SetProp { id: WidgetId(22), prop: Text("Enter pressed 1 time(s)") }
-# step 6: expect "Hello, Ada!" Text("Hello, Ada!")
-# step 7: expect "Enter pressed 1 time(s)" Text("Enter pressed 1 time(s)")
-# step 8: SetValue(80.0) on Slider[0]
-> ValueChanged { id: WidgetId(18), value: 80.0 }
-SetProp { id: WidgetId(17), prop: Text("Level: 80 %") }
-# step 9: Select(1) on Select[0]
-> SelectionChanged { id: WidgetId(33), index: 1 }
-SetProp { id: WidgetId(34), prop: Text("Picked: Banana") }
-# step 10: Toggle on Switch[0]
-> Toggled { id: WidgetId(37), value: true }
-Create { id: WidgetId(56), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Advanced mode is on."), TextColor(Some(System(Accent)))], before: Some(WidgetId(38)) }
-SetScrollContentSize { id: WidgetId(5), width: 724.0, height: 888.0 }
-SetFrame { id: WidgetId(56), frame: Rect { x: 0.0, y: 527.0, width: 308.0, height: 19.0 } }
-SetFrame { id: WidgetId(38), frame: Rect { x: 0.0, y: 554.0, width: 308.0, height: 1.0 } }
-SetFrame { id: WidgetId(39), frame: Rect { x: 0.0, y: 563.0, width: 308.0, height: 73.0 } }
-SetFrame { id: WidgetId(40), frame: Rect { x: 0.0, y: 644.0, width: 308.0, height: 19.0 } }
-SetFrame { id: WidgetId(41), frame: Rect { x: 0.0, y: 671.0, width: 308.0, height: 1.0 } }
-SetFrame { id: WidgetId(42), frame: Rect { x: 0.0, y: 680.0, width: 308.0, height: 19.0 } }
-SetFrame { id: WidgetId(43), frame: Rect { x: 0.0, y: 707.0, width: 200.0, height: 24.0 } }
-SetFrame { id: WidgetId(51), frame: Rect { x: 0.0, y: 751.0, width: 720.0, height: 129.0 } }
-# step 11: Select(2) on RadioGroup[0]
-> SelectionChanged { id: WidgetId(39), index: 2 }
-SetProp { id: WidgetId(40), prop: Text("Size: Large") }
-# step 12: Step(true) on NumberInput[0]
-> ValueChanged { id: WidgetId(43), value: 1.5 }
-SetProp { id: WidgetId(42), prop: Text("Quantity: 1.5") }
-# step 13: snapshot "interacted"
-# step 14: Resize { width: 480.0, height: 640.0 } window 1
-> WindowResized { window: WindowId(1), width: 480.0, height: 640.0 }
-SetProp { id: WidgetId(3), prop: Text("480 × 640 pt · Compact") }
-Destroy { id: WidgetId(6) }
-Destroy { id: WidgetId(7) }
-Destroy { id: WidgetId(8) }
-Destroy { id: WidgetId(9) }
-Destroy { id: WidgetId(10) }
-Destroy { id: WidgetId(11) }
-Destroy { id: WidgetId(12) }
-Destroy { id: WidgetId(13) }
-Destroy { id: WidgetId(14) }
-Destroy { id: WidgetId(15) }
-Destroy { id: WidgetId(16) }
-Destroy { id: WidgetId(17) }
-Destroy { id: WidgetId(18) }
-Destroy { id: WidgetId(19) }
-Destroy { id: WidgetId(20) }
-Destroy { id: WidgetId(21) }
-Destroy { id: WidgetId(22) }
-Destroy { id: WidgetId(23) }
-Destroy { id: WidgetId(24) }
-Destroy { id: WidgetId(25) }
-Destroy { id: WidgetId(26) }
-Destroy { id: WidgetId(27) }
-Destroy { id: WidgetId(28) }
-Destroy { id: WidgetId(29) }
-Destroy { id: WidgetId(30) }
-Destroy { id: WidgetId(31) }
-Destroy { id: WidgetId(32) }
-Destroy { id: WidgetId(33) }
-Destroy { id: WidgetId(34) }
-Destroy { id: WidgetId(35) }
-Destroy { id: WidgetId(36) }
-Destroy { id: WidgetId(37) }
-Destroy { id: WidgetId(56) }
-Destroy { id: WidgetId(38) }
-Destroy { id: WidgetId(39) }
-Destroy { id: WidgetId(40) }
-Destroy { id: WidgetId(41) }
+# step 0: expect "Buttons" Text("Buttons")
+# step 1: Toggle on test id "controls.checkbox-off.rest"
+> Toggled { id: WidgetId(72), value: true }
+# step 2: expect test id "controls.checkbox-off.rest" Checked(true)
+# step 3: SetText("Ada") on test id "controls.text-field.rest"
+> TextChanged { id: WidgetId(160), text: "Ada" }
+# step 4: expect test id "controls.text-field.rest" Text("Ada")
+# step 5: SetValue(0.8) on test id "controls.slider.rest"
+> ValueChanged { id: WidgetId(138), value: 0.8 }
+# step 6: Select(2) on test id "controls.select.rest"
+> SelectionChanged { id: WidgetId(104), index: 2 }
+# step 7: snapshot "controls"
+# step 8: choose menu item ["View", "Dark"] in window 1
+> MenuAction { item: MenuItemId(13), window: Some(WindowId(1)) }
+SetWindowAppearance { window: WindowId(1), appearance: Dark }
+SetToolbarItemState { window: WindowId(1), item: ToolbarItemId(2), enabled: true, checked: Some(false) }
+SetToolbarItemState { window: WindowId(1), item: ToolbarItemId(4), enabled: true, checked: Some(true) }
+SetMenuItemState { item: MenuItemId(11), enabled: true, checked: Some(false) }
+SetMenuItemState { item: MenuItemId(13), enabled: true, checked: Some(true) }
+> WindowAppearanceChanged { window: WindowId(1), appearance: Dark }
+SetProp { id: WidgetId(2), prop: Background(Rgba(Rgba { r: 42, g: 42, b: 42, a: 255 })) }
+SetProp { id: WidgetId(6), prop: Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 38 })) }
+SetProp { id: WidgetId(38), prop: Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 13 })) }
+SetProp { id: WidgetId(38), prop: BorderColor(Rgba(Rgba { r: 255, g: 255, b: 255, a: 15 })) }
+SetProp { id: WidgetId(65), prop: Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 13 })) }
+SetProp { id: WidgetId(65), prop: BorderColor(Rgba(Rgba { r: 255, g: 255, b: 255, a: 15 })) }
+SetProp { id: WidgetId(97), prop: Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 13 })) }
+SetProp { id: WidgetId(97), prop: BorderColor(Rgba(Rgba { r: 255, g: 255, b: 255, a: 15 })) }
+SetProp { id: WidgetId(109), prop: Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 18 })) }
+SetProp { id: WidgetId(110), prop: Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 64 }), offset_x: 0.0, offset_y: 1.0, blur: 2.0 })) }
+SetProp { id: WidgetId(116), prop: Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 18 })) }
+SetProp { id: WidgetId(117), prop: Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 64 }), offset_x: 0.0, offset_y: 1.0, blur: 2.0 })) }
+SetProp { id: WidgetId(123), prop: Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 18 })) }
+SetProp { id: WidgetId(124), prop: Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 64 }), offset_x: 0.0, offset_y: 1.0, blur: 2.0 })) }
+SetProp { id: WidgetId(130), prop: Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 18 })) }
+SetProp { id: WidgetId(131), prop: Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 64 }), offset_x: 0.0, offset_y: 1.0, blur: 2.0 })) }
+SetProp { id: WidgetId(153), prop: Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 13 })) }
+SetProp { id: WidgetId(153), prop: BorderColor(Rgba(Rgba { r: 255, g: 255, b: 255, a: 15 })) }
+SetProp { id: WidgetId(170), prop: Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 18 })) }
+SetProp { id: WidgetId(170), prop: BorderColor(Rgba(Rgba { r: 255, g: 255, b: 255, a: 38 })) }
+SetProp { id: WidgetId(175), prop: Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 18 })) }
+SetProp { id: WidgetId(175), prop: BorderColor(Rgba(Rgba { r: 255, g: 255, b: 255, a: 38 })) }
+SetProp { id: WidgetId(180), prop: Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 13 })) }
+SetProp { id: WidgetId(180), prop: BorderColor(Rgba(Rgba { r: 255, g: 255, b: 255, a: 38 })) }
+SetProp { id: WidgetId(185), prop: Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 18 })) }
+SetProp { id: WidgetId(185), prop: BorderColor(Rgba(Rgba { r: 255, g: 255, b: 255, a: 38 })) }
+SetProp { id: WidgetId(201), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 69, b: 58, a: 255 }))) }
+SetProp { id: WidgetId(202), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 69, b: 58, a: 255 }))) }
+# step 9: snapshot "dark"
+# step 10: Resize { width: 480.0, height: 400.0 } window 1
+> WindowResized { window: WindowId(1), width: 480.0, height: 400.0 }
+SetProp { id: WidgetId(1), prop: SplitPanes([SplitPane { size: 0.0, min: 180.0, max: 320.0, collapsible: true, collapsed: true, role: Content }, SplitPane { size: 240.0, min: 180.0, max: inf, collapsible: false, collapsed: false, role: Content }]) }
+Create { id: WidgetId(204), kind: Button, parent: SplitPane { split: WidgetId(1), pane: 1 }, props: [Text("Show Sidebar"), ButtonStyle(Plain)], before: Some(WidgetId(35)) }
 Destroy { id: WidgetId(42) }
 Destroy { id: WidgetId(43) }
 Destroy { id: WidgetId(44) }
@@ -206,118 +475,482 @@ Destroy { id: WidgetId(47) }
 Destroy { id: WidgetId(48) }
 Destroy { id: WidgetId(49) }
 Destroy { id: WidgetId(50) }
+Destroy { id: WidgetId(51) }
 Destroy { id: WidgetId(52) }
 Destroy { id: WidgetId(53) }
 Destroy { id: WidgetId(54) }
 Destroy { id: WidgetId(55) }
-Destroy { id: WidgetId(51) }
-Create { id: WidgetId(57), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Text"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
-Create { id: WidgetId(58), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Plain label")], before: None }
-Create { id: WidgetId(59), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Title 3 role"), FontSize(15.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(60), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Accent colour"), TextColor(Some(System(Accent)))], before: None }
-Create { id: WidgetId(61), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Labels can opt into word wrap with .wrap(): this paragraph re-flows to fit whatever width the layout gives it, and the row of sections below reflows around it. Native text, native wrapping — the core only computes the frame."), Wrap(true)], before: None }
-Create { id: WidgetId(62), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Centered within its box"), Align(Center)], before: None }
-Create { id: WidgetId(63), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Controls"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
-Create { id: WidgetId(64), kind: Button, parent: ScrollContent(WidgetId(5)), props: [Text("Click me"), Tooltip("Counts your clicks")], before: None }
-Create { id: WidgetId(65), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("1 clicks")], before: None }
-Create { id: WidgetId(66), kind: Checkbox, parent: ScrollContent(WidgetId(5)), props: [Text("I have read the fine print"), Checked(true)], before: None }
-Create { id: WidgetId(67), kind: Button, parent: ScrollContent(WidgetId(5)), props: [Text("Continue"), Enabled(true)], before: None }
-Create { id: WidgetId(68), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Level: 80 %")], before: None }
-Create { id: WidgetId(69), kind: Slider, parent: ScrollContent(WidgetId(5)), props: [Range { min: 0.0, max: 100.0 }, AccessibilityLabel("Level"), Value(80.0)], before: None }
-Create { id: WidgetId(70), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Input"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
-Create { id: WidgetId(71), kind: TextInput, parent: ScrollContent(WidgetId(5)), props: [Placeholder("Type your name…"), AccessibilityLabel("Name"), Text("Ada")], before: None }
-Create { id: WidgetId(72), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Hello, Ada!")], before: None }
-Create { id: WidgetId(73), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Enter pressed 1 time(s)")], before: None }
-Create { id: WidgetId(74), kind: Button, parent: ScrollContent(WidgetId(5)), props: [Text("Clear"), Enabled(true)], before: None }
-Create { id: WidgetId(75), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Text area"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
-Create { id: WidgetId(76), kind: TextArea, parent: ScrollContent(WidgetId(5)), props: [AccessibilityLabel("Notes"), Text("")], before: None }
-Create { id: WidgetId(77), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("0 chars · 1 line(s)"), TextColor(Some(System(SecondaryLabel)))], before: None }
-Create { id: WidgetId(78), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Progress"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
-Create { id: WidgetId(79), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Progress: 40 %")], before: None }
-Create { id: WidgetId(80), kind: Slider, parent: ScrollContent(WidgetId(5)), props: [Range { min: 0.0, max: 1.0 }, AccessibilityLabel("Progress"), Value(0.4)], before: None }
-Create { id: WidgetId(81), kind: ProgressBar, parent: ScrollContent(WidgetId(5)), props: [Range { min: 0.0, max: 1.0 }, AccessibilityLabel("Progress bar"), Value(0.4), Indeterminate(false)], before: None }
-Create { id: WidgetId(82), kind: Checkbox, parent: ScrollContent(WidgetId(5)), props: [Text("Indeterminate"), Checked(false)], before: None }
-Create { id: WidgetId(83), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Select"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
-Create { id: WidgetId(84), kind: Select, parent: ScrollContent(WidgetId(5)), props: [Items(["Apple", "Banana", "Cherry", "Dragonfruit", "Elderberry"]), AccessibilityLabel("Fruit"), Selected(1)], before: None }
-Create { id: WidgetId(85), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Picked: Banana")], before: None }
-Create { id: WidgetId(86), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Form controls"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
-Create { id: WidgetId(87), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Advanced options")], before: None }
-Create { id: WidgetId(88), kind: Switch, parent: ScrollContent(WidgetId(5)), props: [AccessibilityLabel("Advanced options"), Checked(true)], before: None }
-Create { id: WidgetId(89), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Advanced mode is on."), TextColor(Some(System(Accent)))], before: None }
-Create { id: WidgetId(90), kind: Divider, parent: ScrollContent(WidgetId(5)), props: [], before: None }
-Create { id: WidgetId(91), kind: RadioGroup, parent: ScrollContent(WidgetId(5)), props: [Items(["Small", "Medium", "Large"]), AccessibilityLabel("Size"), Selected(2)], before: None }
-Create { id: WidgetId(92), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Size: Large")], before: None }
-Create { id: WidgetId(93), kind: Divider, parent: ScrollContent(WidgetId(5)), props: [], before: None }
-Create { id: WidgetId(94), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Quantity: 1.5")], before: None }
-Create { id: WidgetId(95), kind: NumberInput, parent: ScrollContent(WidgetId(5)), props: [Range { min: 0.0, max: 10.0 }, Step(0.5), AccessibilityLabel("Quantity"), Value(1.5)], before: None }
-Create { id: WidgetId(96), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Image"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
-Create { id: WidgetId(97), kind: Image, parent: ScrollContent(WidgetId(5)), props: [Source("examples/gallery-rs/assets/gradient.png"), Fit(Contain), AccessibilityLabel("Gradient, Contain")], before: None }
-Create { id: WidgetId(98), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Contain"), TextColor(Some(System(SecondaryLabel)))], before: None }
-Create { id: WidgetId(99), kind: Image, parent: ScrollContent(WidgetId(5)), props: [Source("examples/gallery-rs/assets/gradient.png"), Fit(Cover), AccessibilityLabel("Gradient, Cover")], before: None }
-Create { id: WidgetId(100), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Cover"), TextColor(Some(System(SecondaryLabel)))], before: None }
-Create { id: WidgetId(101), kind: Image, parent: ScrollContent(WidgetId(5)), props: [Source("examples/gallery-rs/assets/gradient.png"), Fit(Stretch), AccessibilityLabel("Gradient, Stretch")], before: None }
-Create { id: WidgetId(102), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Stretch"), TextColor(Some(System(SecondaryLabel)))], before: None }
-Create { id: WidgetId(103), kind: Surface, parent: ScrollContent(WidgetId(5)), props: [Material(Some(Glass)), BorderWidth(1.0), CornerRadius(10.0), Hoverable(true), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 24 })), BorderColor(System(Separator))], before: None }
-Create { id: WidgetId(104), kind: Label, parent: SurfaceContent(WidgetId(103)), props: [Text("Glass & appearance"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
-Create { id: WidgetId(105), kind: Label, parent: SurfaceContent(WidgetId(103)), props: [Text("Effective appearance: Light")], before: None }
-Create { id: WidgetId(106), kind: Label, parent: SurfaceContent(WidgetId(103)), props: [FontFamily(Mono), Text("1-second clock: 0")], before: None }
-Create { id: WidgetId(107), kind: SecureInput, parent: SurfaceContent(WidgetId(103)), props: [Placeholder("Secure input"), AccessibilityLabel("Password"), Text("")], before: None }
-SetFrame { id: WidgetId(1), frame: Rect { x: 0.0, y: 0.0, width: 480.0, height: 640.0 } }
-SetScrollContentSize { id: WidgetId(1), width: 484.0, height: 640.0 }
-SetFrame { id: WidgetId(2), frame: Rect { x: 18.0, y: 20.0, width: 444.0, height: 31.0 } }
-SetFrame { id: WidgetId(3), frame: Rect { x: 18.0, y: 57.0, width: 444.0, height: 19.0 } }
-SetFrame { id: WidgetId(4), frame: Rect { x: 18.0, y: 84.0, width: 444.0, height: 38.0 } }
-SetFrame { id: WidgetId(5), frame: Rect { x: 20.0, y: 130.0, width: 440.0, height: 490.0 } }
-SetScrollContentSize { id: WidgetId(5), width: 440.0, height: 1608.0 }
-SetFrame { id: WidgetId(57), frame: Rect { x: 0.0, y: 8.0, width: 440.0, height: 19.0 } }
-SetFrame { id: WidgetId(58), frame: Rect { x: 0.0, y: 35.0, width: 440.0, height: 19.0 } }
-SetFrame { id: WidgetId(59), frame: Rect { x: 0.0, y: 62.0, width: 440.0, height: 21.0 } }
-SetFrame { id: WidgetId(60), frame: Rect { x: 0.0, y: 91.0, width: 440.0, height: 19.0 } }
-SetFrame { id: WidgetId(61), frame: Rect { x: 0.0, y: 118.0, width: 440.0, height: 76.0 } }
-SetFrame { id: WidgetId(62), frame: Rect { x: 0.0, y: 202.0, width: 440.0, height: 19.0 } }
-SetFrame { id: WidgetId(63), frame: Rect { x: 0.0, y: 241.0, width: 440.0, height: 19.0 } }
-SetFrame { id: WidgetId(64), frame: Rect { x: 0.0, y: 268.0, width: 85.0, height: 27.0 } }
-SetFrame { id: WidgetId(65), frame: Rect { x: 93.0, y: 272.0, width: 65.0, height: 19.0 } }
-SetFrame { id: WidgetId(66), frame: Rect { x: 0.0, y: 303.0, width: 440.0, height: 19.0 } }
-SetFrame { id: WidgetId(67), frame: Rect { x: 0.0, y: 330.0, width: 440.0, height: 27.0 } }
-SetFrame { id: WidgetId(68), frame: Rect { x: 0.0, y: 377.0, width: 440.0, height: 19.0 } }
-SetFrame { id: WidgetId(69), frame: Rect { x: 0.0, y: 404.0, width: 180.0, height: 24.0 } }
-SetFrame { id: WidgetId(70), frame: Rect { x: 0.0, y: 448.0, width: 440.0, height: 19.0 } }
-SetFrame { id: WidgetId(71), frame: Rect { x: 0.0, y: 475.0, width: 180.0, height: 24.0 } }
-SetFrame { id: WidgetId(72), frame: Rect { x: 0.0, y: 507.0, width: 440.0, height: 19.0 } }
-SetFrame { id: WidgetId(73), frame: Rect { x: 0.0, y: 534.0, width: 440.0, height: 19.0 } }
-SetFrame { id: WidgetId(74), frame: Rect { x: 0.0, y: 573.0, width: 440.0, height: 27.0 } }
-SetFrame { id: WidgetId(75), frame: Rect { x: 0.0, y: 620.0, width: 440.0, height: 19.0 } }
-SetFrame { id: WidgetId(76), frame: Rect { x: 0.0, y: 647.0, width: 240.0, height: 96.0 } }
-SetFrame { id: WidgetId(77), frame: Rect { x: 0.0, y: 751.0, width: 440.0, height: 19.0 } }
-SetFrame { id: WidgetId(78), frame: Rect { x: 0.0, y: 790.0, width: 440.0, height: 19.0 } }
-SetFrame { id: WidgetId(79), frame: Rect { x: 0.0, y: 817.0, width: 440.0, height: 19.0 } }
-SetFrame { id: WidgetId(80), frame: Rect { x: 0.0, y: 844.0, width: 180.0, height: 24.0 } }
-SetFrame { id: WidgetId(81), frame: Rect { x: 0.0, y: 876.0, width: 180.0, height: 12.0 } }
-SetFrame { id: WidgetId(82), frame: Rect { x: 0.0, y: 896.0, width: 440.0, height: 19.0 } }
-SetFrame { id: WidgetId(83), frame: Rect { x: 0.0, y: 935.0, width: 440.0, height: 19.0 } }
-SetFrame { id: WidgetId(84), frame: Rect { x: 0.0, y: 962.0, width: 440.0, height: 27.0 } }
-SetFrame { id: WidgetId(85), frame: Rect { x: 0.0, y: 997.0, width: 440.0, height: 19.0 } }
-SetFrame { id: WidgetId(86), frame: Rect { x: 0.0, y: 1036.0, width: 440.0, height: 19.0 } }
-SetFrame { id: WidgetId(87), frame: Rect { x: 0.0, y: 1067.0, width: 125.0, height: 19.0 } }
-SetFrame { id: WidgetId(88), frame: Rect { x: 386.0, y: 1063.0, width: 54.0, height: 24.0 } }
-SetFrame { id: WidgetId(89), frame: Rect { x: 0.0, y: 1095.0, width: 440.0, height: 19.0 } }
-SetFrame { id: WidgetId(90), frame: Rect { x: 0.0, y: 1122.0, width: 440.0, height: 1.0 } }
-SetFrame { id: WidgetId(91), frame: Rect { x: 0.0, y: 1131.0, width: 440.0, height: 73.0 } }
-SetFrame { id: WidgetId(92), frame: Rect { x: 0.0, y: 1212.0, width: 440.0, height: 19.0 } }
-SetFrame { id: WidgetId(93), frame: Rect { x: 0.0, y: 1239.0, width: 440.0, height: 1.0 } }
-SetFrame { id: WidgetId(94), frame: Rect { x: 0.0, y: 1248.0, width: 440.0, height: 19.0 } }
-SetFrame { id: WidgetId(95), frame: Rect { x: 0.0, y: 1275.0, width: 200.0, height: 24.0 } }
-SetFrame { id: WidgetId(96), frame: Rect { x: 0.0, y: 1319.0, width: 440.0, height: 19.0 } }
-SetFrame { id: WidgetId(97), frame: Rect { x: 0.0, y: 1346.0, width: 120.0, height: 80.0 } }
-SetFrame { id: WidgetId(98), frame: Rect { x: -2.0, y: 1432.0, width: 124.0, height: 19.0 } }
-SetFrame { id: WidgetId(99), frame: Rect { x: 136.0, y: 1346.0, width: 120.0, height: 80.0 } }
-SetFrame { id: WidgetId(100), frame: Rect { x: 134.0, y: 1432.0, width: 124.0, height: 19.0 } }
-SetFrame { id: WidgetId(101), frame: Rect { x: 272.0, y: 1346.0, width: 120.0, height: 80.0 } }
-SetFrame { id: WidgetId(102), frame: Rect { x: 270.0, y: 1432.0, width: 124.0, height: 19.0 } }
-SetFrame { id: WidgetId(103), frame: Rect { x: 0.0, y: 1471.0, width: 440.0, height: 129.0 } }
-SetFrame { id: WidgetId(104), frame: Rect { x: 12.0, y: 12.0, width: 416.0, height: 19.0 } }
-SetFrame { id: WidgetId(105), frame: Rect { x: 12.0, y: 39.0, width: 416.0, height: 19.0 } }
-SetFrame { id: WidgetId(106), frame: Rect { x: 12.0, y: 66.0, width: 416.0, height: 19.0 } }
-SetFrame { id: WidgetId(107), frame: Rect { x: 12.0, y: 93.0, width: 180.0, height: 24.0 } }
-# step 15: snapshot "stacked"
+Destroy { id: WidgetId(56) }
+Destroy { id: WidgetId(57) }
+Destroy { id: WidgetId(58) }
+Destroy { id: WidgetId(59) }
+Destroy { id: WidgetId(60) }
+Destroy { id: WidgetId(61) }
+Destroy { id: WidgetId(62) }
+Destroy { id: WidgetId(63) }
+Create { id: WidgetId(205), kind: Label, parent: SurfaceContent(WidgetId(38)), props: [Text("Bordered"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(206), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Button"), ButtonStyle(Bordered), ButtonRole(Normal), Enabled(true), ControlSize(Regular), AccessibilityLabel("Bordered button, Rest"), AccessibilityIdentifier("controls.button-bordered.rest")], before: None }
+Create { id: WidgetId(207), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Button"), ButtonStyle(Bordered), ButtonRole(Normal), Enabled(true), ControlSize(Regular), AccessibilityLabel("Bordered button, Focused"), AccessibilityIdentifier("controls.button-bordered.focused")], before: None }
+Create { id: WidgetId(208), kind: Label, parent: SurfaceContent(WidgetId(38)), props: [Text("Prominent"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(209), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Button"), ButtonStyle(Prominent), ButtonRole(Normal), Enabled(true), ControlSize(Regular), AccessibilityLabel("Prominent button, Rest"), AccessibilityIdentifier("controls.button-prominent.rest")], before: None }
+Create { id: WidgetId(210), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Button"), ButtonStyle(Prominent), ButtonRole(Normal), Enabled(true), ControlSize(Regular), AccessibilityLabel("Prominent button, Focused"), AccessibilityIdentifier("controls.button-prominent.focused")], before: None }
+Create { id: WidgetId(211), kind: Label, parent: SurfaceContent(WidgetId(38)), props: [Text("Plain"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(212), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Button"), ButtonStyle(Plain), ButtonRole(Normal), Enabled(true), ControlSize(Regular), AccessibilityLabel("Plain button, Rest"), AccessibilityIdentifier("controls.button-plain.rest")], before: None }
+Create { id: WidgetId(213), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Button"), ButtonStyle(Plain), ButtonRole(Normal), Enabled(true), ControlSize(Regular), AccessibilityLabel("Plain button, Focused"), AccessibilityIdentifier("controls.button-plain.focused")], before: None }
+Create { id: WidgetId(214), kind: Label, parent: SurfaceContent(WidgetId(38)), props: [Text("Destructive"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(215), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Delete"), ButtonStyle(Bordered), ButtonRole(Destructive), Enabled(true), ControlSize(Regular), AccessibilityLabel("Destructive button, Rest"), AccessibilityIdentifier("controls.button-destructive.rest")], before: None }
+Create { id: WidgetId(216), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Delete"), ButtonStyle(Bordered), ButtonRole(Destructive), Enabled(true), ControlSize(Regular), AccessibilityLabel("Destructive button, Focused"), AccessibilityIdentifier("controls.button-destructive.focused")], before: None }
+Create { id: WidgetId(217), kind: Label, parent: SurfaceContent(WidgetId(38)), props: [Text("")], before: None }
+Create { id: WidgetId(218), kind: Label, parent: SurfaceContent(WidgetId(38)), props: [Text("Disabled"), Truncation(End), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(219), kind: Label, parent: SurfaceContent(WidgetId(38)), props: [Text("Small"), Truncation(End), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(220), kind: Label, parent: SurfaceContent(WidgetId(38)), props: [Text("Bordered"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(221), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Button"), ButtonStyle(Bordered), ButtonRole(Normal), Enabled(false), ControlSize(Regular), AccessibilityLabel("Bordered button, Disabled"), AccessibilityIdentifier("controls.button-bordered.disabled")], before: None }
+Create { id: WidgetId(222), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Button"), ButtonStyle(Bordered), ButtonRole(Normal), Enabled(true), ControlSize(Small), AccessibilityLabel("Bordered button, Small"), AccessibilityIdentifier("controls.button-bordered.small")], before: None }
+Create { id: WidgetId(223), kind: Label, parent: SurfaceContent(WidgetId(38)), props: [Text("Prominent"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(224), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Button"), ButtonStyle(Prominent), ButtonRole(Normal), Enabled(false), ControlSize(Regular), AccessibilityLabel("Prominent button, Disabled"), AccessibilityIdentifier("controls.button-prominent.disabled")], before: None }
+Create { id: WidgetId(225), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Button"), ButtonStyle(Prominent), ButtonRole(Normal), Enabled(true), ControlSize(Small), AccessibilityLabel("Prominent button, Small"), AccessibilityIdentifier("controls.button-prominent.small")], before: None }
+Create { id: WidgetId(226), kind: Label, parent: SurfaceContent(WidgetId(38)), props: [Text("Plain"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(227), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Button"), ButtonStyle(Plain), ButtonRole(Normal), Enabled(false), ControlSize(Regular), AccessibilityLabel("Plain button, Disabled"), AccessibilityIdentifier("controls.button-plain.disabled")], before: None }
+Create { id: WidgetId(228), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Button"), ButtonStyle(Plain), ButtonRole(Normal), Enabled(true), ControlSize(Small), AccessibilityLabel("Plain button, Small"), AccessibilityIdentifier("controls.button-plain.small")], before: None }
+Create { id: WidgetId(229), kind: Label, parent: SurfaceContent(WidgetId(38)), props: [Text("Destructive"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(230), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Delete"), ButtonStyle(Bordered), ButtonRole(Destructive), Enabled(false), ControlSize(Regular), AccessibilityLabel("Destructive button, Disabled"), AccessibilityIdentifier("controls.button-destructive.disabled")], before: None }
+Create { id: WidgetId(231), kind: Button, parent: SurfaceContent(WidgetId(38)), props: [Text("Delete"), ButtonStyle(Bordered), ButtonRole(Destructive), Enabled(true), ControlSize(Small), AccessibilityLabel("Destructive button, Small"), AccessibilityIdentifier("controls.button-destructive.small")], before: None }
+Destroy { id: WidgetId(69) }
+Destroy { id: WidgetId(70) }
+Destroy { id: WidgetId(71) }
+Destroy { id: WidgetId(72) }
+Destroy { id: WidgetId(73) }
+Destroy { id: WidgetId(74) }
+Destroy { id: WidgetId(75) }
+Destroy { id: WidgetId(76) }
+Destroy { id: WidgetId(77) }
+Destroy { id: WidgetId(78) }
+Destroy { id: WidgetId(79) }
+Destroy { id: WidgetId(80) }
+Destroy { id: WidgetId(81) }
+Destroy { id: WidgetId(82) }
+Destroy { id: WidgetId(83) }
+Destroy { id: WidgetId(84) }
+Destroy { id: WidgetId(85) }
+Destroy { id: WidgetId(86) }
+Destroy { id: WidgetId(87) }
+Destroy { id: WidgetId(88) }
+Destroy { id: WidgetId(89) }
+Destroy { id: WidgetId(90) }
+Destroy { id: WidgetId(91) }
+Destroy { id: WidgetId(92) }
+Destroy { id: WidgetId(93) }
+Destroy { id: WidgetId(94) }
+Destroy { id: WidgetId(95) }
+Create { id: WidgetId(232), kind: Label, parent: SurfaceContent(WidgetId(65)), props: [Text("Checkbox off"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(233), kind: Checkbox, parent: SurfaceContent(WidgetId(65)), props: [Text("Off"), Enabled(true), AccessibilityLabel("Checkbox off, Rest"), AccessibilityIdentifier("controls.checkbox-off.rest"), ControlSize(Regular), Checked(true)], before: None }
+Create { id: WidgetId(234), kind: Checkbox, parent: SurfaceContent(WidgetId(65)), props: [Text("Off"), Enabled(true), AccessibilityLabel("Checkbox off, Focused"), AccessibilityIdentifier("controls.checkbox-off.focused"), ControlSize(Regular), Checked(false)], before: None }
+Create { id: WidgetId(235), kind: Label, parent: SurfaceContent(WidgetId(65)), props: [Text("Checkbox on"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(236), kind: Checkbox, parent: SurfaceContent(WidgetId(65)), props: [Text("On"), Enabled(true), AccessibilityLabel("Checkbox on, Rest"), AccessibilityIdentifier("controls.checkbox-on.rest"), ControlSize(Regular), Checked(true)], before: None }
+Create { id: WidgetId(237), kind: Checkbox, parent: SurfaceContent(WidgetId(65)), props: [Text("On"), Enabled(true), AccessibilityLabel("Checkbox on, Focused"), AccessibilityIdentifier("controls.checkbox-on.focused"), ControlSize(Regular), Checked(true)], before: None }
+Create { id: WidgetId(238), kind: Label, parent: SurfaceContent(WidgetId(65)), props: [Text("Switch off"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(239), kind: Switch, parent: SurfaceContent(WidgetId(65)), props: [Enabled(true), AccessibilityLabel("Switch off, Rest"), AccessibilityIdentifier("controls.switch-off.rest"), ControlSize(Regular), Checked(false)], before: None }
+Create { id: WidgetId(240), kind: Switch, parent: SurfaceContent(WidgetId(65)), props: [Enabled(true), AccessibilityLabel("Switch off, Focused"), AccessibilityIdentifier("controls.switch-off.focused"), ControlSize(Regular), Checked(false)], before: None }
+Create { id: WidgetId(241), kind: Label, parent: SurfaceContent(WidgetId(65)), props: [Text("Switch on"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(242), kind: Switch, parent: SurfaceContent(WidgetId(65)), props: [Enabled(true), AccessibilityLabel("Switch on, Rest"), AccessibilityIdentifier("controls.switch-on.rest"), ControlSize(Regular), Checked(true)], before: None }
+Create { id: WidgetId(243), kind: Switch, parent: SurfaceContent(WidgetId(65)), props: [Enabled(true), AccessibilityLabel("Switch on, Focused"), AccessibilityIdentifier("controls.switch-on.focused"), ControlSize(Regular), Checked(true)], before: None }
+Create { id: WidgetId(244), kind: Label, parent: SurfaceContent(WidgetId(65)), props: [Text("Radio"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(245), kind: RadioGroup, parent: SurfaceContent(WidgetId(65)), props: [Items(["One", "Two", "Three"]), Enabled(true), AccessibilityLabel("Radio, Rest"), AccessibilityIdentifier("controls.radio.rest"), ControlSize(Regular), Selected(0)], before: None }
+Create { id: WidgetId(246), kind: RadioGroup, parent: SurfaceContent(WidgetId(65)), props: [Items(["One", "Two", "Three"]), Enabled(true), AccessibilityLabel("Radio, Focused"), AccessibilityIdentifier("controls.radio.focused"), ControlSize(Regular), Selected(0)], before: None }
+Create { id: WidgetId(247), kind: Label, parent: SurfaceContent(WidgetId(65)), props: [Text("")], before: None }
+Create { id: WidgetId(248), kind: Label, parent: SurfaceContent(WidgetId(65)), props: [Text("Disabled"), Truncation(End), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(249), kind: Label, parent: SurfaceContent(WidgetId(65)), props: [Text("Small"), Truncation(End), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(250), kind: Label, parent: SurfaceContent(WidgetId(65)), props: [Text("Checkbox off"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(251), kind: Checkbox, parent: SurfaceContent(WidgetId(65)), props: [Text("Off"), Enabled(false), AccessibilityLabel("Checkbox off, Disabled"), AccessibilityIdentifier("controls.checkbox-off.disabled"), ControlSize(Regular), Checked(false)], before: None }
+Create { id: WidgetId(252), kind: Checkbox, parent: SurfaceContent(WidgetId(65)), props: [Text("Off"), Enabled(true), AccessibilityLabel("Checkbox off, Small"), AccessibilityIdentifier("controls.checkbox-off.small"), ControlSize(Small), Checked(false)], before: None }
+Create { id: WidgetId(253), kind: Label, parent: SurfaceContent(WidgetId(65)), props: [Text("Checkbox on"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(254), kind: Checkbox, parent: SurfaceContent(WidgetId(65)), props: [Text("On"), Enabled(false), AccessibilityLabel("Checkbox on, Disabled"), AccessibilityIdentifier("controls.checkbox-on.disabled"), ControlSize(Regular), Checked(true)], before: None }
+Create { id: WidgetId(255), kind: Checkbox, parent: SurfaceContent(WidgetId(65)), props: [Text("On"), Enabled(true), AccessibilityLabel("Checkbox on, Small"), AccessibilityIdentifier("controls.checkbox-on.small"), ControlSize(Small), Checked(true)], before: None }
+Create { id: WidgetId(256), kind: Label, parent: SurfaceContent(WidgetId(65)), props: [Text("Switch off"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(257), kind: Switch, parent: SurfaceContent(WidgetId(65)), props: [Enabled(false), AccessibilityLabel("Switch off, Disabled"), AccessibilityIdentifier("controls.switch-off.disabled"), ControlSize(Regular), Checked(false)], before: None }
+Create { id: WidgetId(258), kind: Switch, parent: SurfaceContent(WidgetId(65)), props: [Enabled(true), AccessibilityLabel("Switch off, Small"), AccessibilityIdentifier("controls.switch-off.small"), ControlSize(Small), Checked(false)], before: None }
+Create { id: WidgetId(259), kind: Label, parent: SurfaceContent(WidgetId(65)), props: [Text("Switch on"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(260), kind: Switch, parent: SurfaceContent(WidgetId(65)), props: [Enabled(false), AccessibilityLabel("Switch on, Disabled"), AccessibilityIdentifier("controls.switch-on.disabled"), ControlSize(Regular), Checked(true)], before: None }
+Create { id: WidgetId(261), kind: Switch, parent: SurfaceContent(WidgetId(65)), props: [Enabled(true), AccessibilityLabel("Switch on, Small"), AccessibilityIdentifier("controls.switch-on.small"), ControlSize(Small), Checked(true)], before: None }
+Create { id: WidgetId(262), kind: Label, parent: SurfaceContent(WidgetId(65)), props: [Text("Radio"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(263), kind: RadioGroup, parent: SurfaceContent(WidgetId(65)), props: [Items(["One", "Two", "Three"]), Enabled(false), AccessibilityLabel("Radio, Disabled"), AccessibilityIdentifier("controls.radio.disabled"), ControlSize(Regular), Selected(0)], before: None }
+Create { id: WidgetId(264), kind: RadioGroup, parent: SurfaceContent(WidgetId(65)), props: [Items(["One", "Two", "Three"]), Enabled(true), AccessibilityLabel("Radio, Small"), AccessibilityIdentifier("controls.radio.small"), ControlSize(Small), Selected(0)], before: None }
+Destroy { id: WidgetId(101) }
+Destroy { id: WidgetId(102) }
+Destroy { id: WidgetId(103) }
+Destroy { id: WidgetId(104) }
+Destroy { id: WidgetId(105) }
+Destroy { id: WidgetId(106) }
+Destroy { id: WidgetId(107) }
+Destroy { id: WidgetId(108) }
+Destroy { id: WidgetId(111) }
+Destroy { id: WidgetId(110) }
+Destroy { id: WidgetId(113) }
+Destroy { id: WidgetId(112) }
+Destroy { id: WidgetId(115) }
+Destroy { id: WidgetId(114) }
+Destroy { id: WidgetId(109) }
+Destroy { id: WidgetId(118) }
+Destroy { id: WidgetId(117) }
+Destroy { id: WidgetId(120) }
+Destroy { id: WidgetId(119) }
+Destroy { id: WidgetId(122) }
+Destroy { id: WidgetId(121) }
+Destroy { id: WidgetId(116) }
+Destroy { id: WidgetId(125) }
+Destroy { id: WidgetId(124) }
+Destroy { id: WidgetId(127) }
+Destroy { id: WidgetId(126) }
+Destroy { id: WidgetId(129) }
+Destroy { id: WidgetId(128) }
+Destroy { id: WidgetId(123) }
+Destroy { id: WidgetId(132) }
+Destroy { id: WidgetId(131) }
+Destroy { id: WidgetId(134) }
+Destroy { id: WidgetId(133) }
+Destroy { id: WidgetId(136) }
+Destroy { id: WidgetId(135) }
+Destroy { id: WidgetId(130) }
+Destroy { id: WidgetId(137) }
+Destroy { id: WidgetId(138) }
+Destroy { id: WidgetId(139) }
+Destroy { id: WidgetId(140) }
+Destroy { id: WidgetId(141) }
+Destroy { id: WidgetId(142) }
+Destroy { id: WidgetId(143) }
+Destroy { id: WidgetId(144) }
+Destroy { id: WidgetId(145) }
+Destroy { id: WidgetId(146) }
+Destroy { id: WidgetId(147) }
+Destroy { id: WidgetId(148) }
+Destroy { id: WidgetId(149) }
+Destroy { id: WidgetId(150) }
+Destroy { id: WidgetId(151) }
+Create { id: WidgetId(265), kind: Label, parent: SurfaceContent(WidgetId(97)), props: [Text("Select"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(266), kind: Select, parent: SurfaceContent(WidgetId(97)), props: [Items(["Apple", "Banana", "Cherry"]), Enabled(true), AccessibilityLabel("Select, Rest"), AccessibilityIdentifier("controls.select.rest"), ControlSize(Regular), Selected(2)], before: None }
+Create { id: WidgetId(267), kind: Select, parent: SurfaceContent(WidgetId(97)), props: [Items(["Apple", "Banana", "Cherry"]), Enabled(true), AccessibilityLabel("Select, Focused"), AccessibilityIdentifier("controls.select.focused"), ControlSize(Regular), Selected(0)], before: None }
+Create { id: WidgetId(268), kind: Label, parent: SurfaceContent(WidgetId(97)), props: [Text("Segmented"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(269), kind: Surface, parent: SurfaceContent(WidgetId(97)), props: [AccessibilityRole(RadioGroup), PointerEvents(PointerMask(1)), AccessibilityLabel("Segmented, Rest"), AccessibilityIdentifier("controls.segmented.rest"), Focusable(true), Hoverable(true), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 18 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(6.0), Shadow(None), Enabled(true), Items(["A", "B", "C"]), Selected(0)], before: None }
+Create { id: WidgetId(270), kind: Surface, parent: SurfaceContent(WidgetId(269)), props: [Focusable(false), AccessibilityHidden(true), PointerEvents(PointerMask(1)), Clickable(true), Hoverable(true), Background(System(ControlBackground)), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(4.0), Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 64 }), offset_x: 0.0, offset_y: 1.0, blur: 2.0 }))], before: None }
+Create { id: WidgetId(271), kind: Label, parent: SurfaceContent(WidgetId(270)), props: [Text("A"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(272), kind: Surface, parent: SurfaceContent(WidgetId(269)), props: [Focusable(false), AccessibilityHidden(true), PointerEvents(PointerMask(1)), Clickable(true), Hoverable(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(4.0), Shadow(None)], before: None }
+Create { id: WidgetId(273), kind: Label, parent: SurfaceContent(WidgetId(272)), props: [Text("B"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(274), kind: Surface, parent: SurfaceContent(WidgetId(269)), props: [Focusable(false), AccessibilityHidden(true), PointerEvents(PointerMask(1)), Clickable(true), Hoverable(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(4.0), Shadow(None)], before: None }
+Create { id: WidgetId(275), kind: Label, parent: SurfaceContent(WidgetId(274)), props: [Text("C"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(276), kind: Surface, parent: SurfaceContent(WidgetId(97)), props: [AccessibilityRole(RadioGroup), PointerEvents(PointerMask(1)), AccessibilityLabel("Segmented, Focused"), AccessibilityIdentifier("controls.segmented.focused"), Focusable(true), Hoverable(true), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 18 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(6.0), Shadow(None), Enabled(true), Items(["A", "B", "C"]), Selected(0)], before: None }
+Create { id: WidgetId(277), kind: Surface, parent: SurfaceContent(WidgetId(276)), props: [Focusable(false), AccessibilityHidden(true), PointerEvents(PointerMask(1)), Clickable(true), Hoverable(true), Background(System(ControlBackground)), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(4.0), Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 64 }), offset_x: 0.0, offset_y: 1.0, blur: 2.0 }))], before: None }
+Create { id: WidgetId(278), kind: Label, parent: SurfaceContent(WidgetId(277)), props: [Text("A"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(279), kind: Surface, parent: SurfaceContent(WidgetId(276)), props: [Focusable(false), AccessibilityHidden(true), PointerEvents(PointerMask(1)), Clickable(true), Hoverable(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(4.0), Shadow(None)], before: None }
+Create { id: WidgetId(280), kind: Label, parent: SurfaceContent(WidgetId(279)), props: [Text("B"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(281), kind: Surface, parent: SurfaceContent(WidgetId(276)), props: [Focusable(false), AccessibilityHidden(true), PointerEvents(PointerMask(1)), Clickable(true), Hoverable(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(4.0), Shadow(None)], before: None }
+Create { id: WidgetId(282), kind: Label, parent: SurfaceContent(WidgetId(281)), props: [Text("C"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(283), kind: Label, parent: SurfaceContent(WidgetId(97)), props: [Text("Slider"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(284), kind: Slider, parent: SurfaceContent(WidgetId(97)), props: [Range { min: 0.0, max: 1.0 }, Enabled(true), AccessibilityLabel("Slider, Rest"), AccessibilityIdentifier("controls.slider.rest"), ControlSize(Regular), Value(0.8)], before: None }
+Create { id: WidgetId(285), kind: Slider, parent: SurfaceContent(WidgetId(97)), props: [Range { min: 0.0, max: 1.0 }, Enabled(true), AccessibilityLabel("Slider, Focused"), AccessibilityIdentifier("controls.slider.focused"), ControlSize(Regular), Value(0.4)], before: None }
+Create { id: WidgetId(286), kind: Label, parent: SurfaceContent(WidgetId(97)), props: [Text("Number"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(287), kind: NumberInput, parent: SurfaceContent(WidgetId(97)), props: [Range { min: 0.0, max: 10.0 }, Step(1.0), Enabled(true), AccessibilityLabel("Number, Rest"), AccessibilityIdentifier("controls.number.rest"), ControlSize(Regular), Value(1.0)], before: None }
+Create { id: WidgetId(288), kind: NumberInput, parent: SurfaceContent(WidgetId(97)), props: [Range { min: 0.0, max: 10.0 }, Step(1.0), Enabled(true), AccessibilityLabel("Number, Focused"), AccessibilityIdentifier("controls.number.focused"), ControlSize(Regular), Value(1.0)], before: None }
+Create { id: WidgetId(289), kind: Label, parent: SurfaceContent(WidgetId(97)), props: [Text("Progress"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(290), kind: ProgressBar, parent: SurfaceContent(WidgetId(97)), props: [Range { min: 0.0, max: 1.0 }, AccessibilityLabel("Progress, Rest"), AccessibilityIdentifier("controls.progress.rest"), Value(0.6)], before: None }
+Create { id: WidgetId(291), kind: Label, parent: SurfaceContent(WidgetId(97)), props: [Text("")], before: None }
+Create { id: WidgetId(292), kind: Label, parent: SurfaceContent(WidgetId(97)), props: [Text("")], before: None }
+Create { id: WidgetId(293), kind: Label, parent: SurfaceContent(WidgetId(97)), props: [Text("Disabled"), Truncation(End), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(294), kind: Label, parent: SurfaceContent(WidgetId(97)), props: [Text("Small"), Truncation(End), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(295), kind: Label, parent: SurfaceContent(WidgetId(97)), props: [Text("Select"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(296), kind: Select, parent: SurfaceContent(WidgetId(97)), props: [Items(["Apple", "Banana", "Cherry"]), Enabled(false), AccessibilityLabel("Select, Disabled"), AccessibilityIdentifier("controls.select.disabled"), ControlSize(Regular), Selected(0)], before: None }
+Create { id: WidgetId(297), kind: Select, parent: SurfaceContent(WidgetId(97)), props: [Items(["Apple", "Banana", "Cherry"]), Enabled(true), AccessibilityLabel("Select, Small"), AccessibilityIdentifier("controls.select.small"), ControlSize(Small), Selected(0)], before: None }
+Create { id: WidgetId(298), kind: Label, parent: SurfaceContent(WidgetId(97)), props: [Text("Segmented"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(299), kind: Surface, parent: SurfaceContent(WidgetId(97)), props: [AccessibilityRole(RadioGroup), PointerEvents(PointerMask(1)), AccessibilityLabel("Segmented, Disabled"), AccessibilityIdentifier("controls.segmented.disabled"), Hoverable(true), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 18 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(6.0), Shadow(None), Enabled(false), Focusable(false), Items(["A", "B", "C"]), Selected(0)], before: None }
+Create { id: WidgetId(300), kind: Surface, parent: SurfaceContent(WidgetId(299)), props: [Focusable(false), AccessibilityHidden(true), PointerEvents(PointerMask(1)), Clickable(true), Hoverable(true), Background(System(ControlBackground)), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(4.0), Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 64 }), offset_x: 0.0, offset_y: 1.0, blur: 2.0 }))], before: None }
+Create { id: WidgetId(301), kind: Label, parent: SurfaceContent(WidgetId(300)), props: [Text("A"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(TertiaryLabel)))], before: None }
+Create { id: WidgetId(302), kind: Surface, parent: SurfaceContent(WidgetId(299)), props: [Focusable(false), AccessibilityHidden(true), PointerEvents(PointerMask(1)), Clickable(true), Hoverable(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(4.0), Shadow(None)], before: None }
+Create { id: WidgetId(303), kind: Label, parent: SurfaceContent(WidgetId(302)), props: [Text("B"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(TertiaryLabel)))], before: None }
+Create { id: WidgetId(304), kind: Surface, parent: SurfaceContent(WidgetId(299)), props: [Focusable(false), AccessibilityHidden(true), PointerEvents(PointerMask(1)), Clickable(true), Hoverable(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(4.0), Shadow(None)], before: None }
+Create { id: WidgetId(305), kind: Label, parent: SurfaceContent(WidgetId(304)), props: [Text("C"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(TertiaryLabel)))], before: None }
+Create { id: WidgetId(306), kind: Surface, parent: SurfaceContent(WidgetId(97)), props: [AccessibilityRole(RadioGroup), PointerEvents(PointerMask(1)), AccessibilityLabel("Segmented, Small"), AccessibilityIdentifier("controls.segmented.small"), Focusable(true), Hoverable(true), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 18 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(6.0), Shadow(None), Enabled(true), Items(["A", "B", "C"]), Selected(0)], before: None }
+Create { id: WidgetId(307), kind: Surface, parent: SurfaceContent(WidgetId(306)), props: [Focusable(false), AccessibilityHidden(true), PointerEvents(PointerMask(1)), Clickable(true), Hoverable(true), Background(System(ControlBackground)), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(4.0), Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 64 }), offset_x: 0.0, offset_y: 1.0, blur: 2.0 }))], before: None }
+Create { id: WidgetId(308), kind: Label, parent: SurfaceContent(WidgetId(307)), props: [Text("A"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(309), kind: Surface, parent: SurfaceContent(WidgetId(306)), props: [Focusable(false), AccessibilityHidden(true), PointerEvents(PointerMask(1)), Clickable(true), Hoverable(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(4.0), Shadow(None)], before: None }
+Create { id: WidgetId(310), kind: Label, parent: SurfaceContent(WidgetId(309)), props: [Text("B"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(311), kind: Surface, parent: SurfaceContent(WidgetId(306)), props: [Focusable(false), AccessibilityHidden(true), PointerEvents(PointerMask(1)), Clickable(true), Hoverable(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(4.0), Shadow(None)], before: None }
+Create { id: WidgetId(312), kind: Label, parent: SurfaceContent(WidgetId(311)), props: [Text("C"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(313), kind: Label, parent: SurfaceContent(WidgetId(97)), props: [Text("Slider"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(314), kind: Slider, parent: SurfaceContent(WidgetId(97)), props: [Range { min: 0.0, max: 1.0 }, Enabled(false), AccessibilityLabel("Slider, Disabled"), AccessibilityIdentifier("controls.slider.disabled"), ControlSize(Regular), Value(0.4)], before: None }
+Create { id: WidgetId(315), kind: Slider, parent: SurfaceContent(WidgetId(97)), props: [Range { min: 0.0, max: 1.0 }, Enabled(true), AccessibilityLabel("Slider, Small"), AccessibilityIdentifier("controls.slider.small"), ControlSize(Small), Value(0.4)], before: None }
+Create { id: WidgetId(316), kind: Label, parent: SurfaceContent(WidgetId(97)), props: [Text("Number"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(317), kind: NumberInput, parent: SurfaceContent(WidgetId(97)), props: [Range { min: 0.0, max: 10.0 }, Step(1.0), Enabled(false), AccessibilityLabel("Number, Disabled"), AccessibilityIdentifier("controls.number.disabled"), ControlSize(Regular), Value(1.0)], before: None }
+Create { id: WidgetId(318), kind: NumberInput, parent: SurfaceContent(WidgetId(97)), props: [Range { min: 0.0, max: 10.0 }, Step(1.0), Enabled(true), AccessibilityLabel("Number, Small"), AccessibilityIdentifier("controls.number.small"), ControlSize(Small), Value(1.0)], before: None }
+Create { id: WidgetId(319), kind: Label, parent: SurfaceContent(WidgetId(97)), props: [Text("Progress"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(320), kind: Label, parent: SurfaceContent(WidgetId(97)), props: [Text("")], before: None }
+Create { id: WidgetId(321), kind: ProgressBar, parent: SurfaceContent(WidgetId(97)), props: [Range { min: 0.0, max: 1.0 }, AccessibilityLabel("Progress, Small"), AccessibilityIdentifier("controls.progress.small"), Indeterminate(true)], before: None }
+Destroy { id: WidgetId(157) }
+Destroy { id: WidgetId(158) }
+Destroy { id: WidgetId(159) }
+Destroy { id: WidgetId(160) }
+Destroy { id: WidgetId(161) }
+Destroy { id: WidgetId(162) }
+Destroy { id: WidgetId(163) }
+Destroy { id: WidgetId(164) }
+Destroy { id: WidgetId(165) }
+Destroy { id: WidgetId(166) }
+Destroy { id: WidgetId(167) }
+Destroy { id: WidgetId(168) }
+Destroy { id: WidgetId(169) }
+Destroy { id: WidgetId(171) }
+Destroy { id: WidgetId(172) }
+Destroy { id: WidgetId(174) }
+Destroy { id: WidgetId(173) }
+Destroy { id: WidgetId(170) }
+Destroy { id: WidgetId(176) }
+Destroy { id: WidgetId(177) }
+Destroy { id: WidgetId(179) }
+Destroy { id: WidgetId(178) }
+Destroy { id: WidgetId(175) }
+Destroy { id: WidgetId(181) }
+Destroy { id: WidgetId(182) }
+Destroy { id: WidgetId(184) }
+Destroy { id: WidgetId(183) }
+Destroy { id: WidgetId(180) }
+Destroy { id: WidgetId(186) }
+Destroy { id: WidgetId(187) }
+Destroy { id: WidgetId(189) }
+Destroy { id: WidgetId(188) }
+Destroy { id: WidgetId(185) }
+Destroy { id: WidgetId(190) }
+Destroy { id: WidgetId(191) }
+Destroy { id: WidgetId(192) }
+Destroy { id: WidgetId(193) }
+Destroy { id: WidgetId(194) }
+Create { id: WidgetId(322), kind: Label, parent: SurfaceContent(WidgetId(153)), props: [Text("Text field"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: Some(WidgetId(195)) }
+Create { id: WidgetId(323), kind: TextInput, parent: SurfaceContent(WidgetId(153)), props: [Placeholder("Name"), Enabled(true), AccessibilityLabel("Text field, Rest"), AccessibilityIdentifier("controls.text-field.rest"), ControlSize(Regular), Text("Ada")], before: Some(WidgetId(195)) }
+Create { id: WidgetId(324), kind: TextInput, parent: SurfaceContent(WidgetId(153)), props: [Placeholder("Name"), Enabled(true), AccessibilityLabel("Text field, Focused"), AccessibilityIdentifier("controls.text-field.focused"), ControlSize(Regular), Text("")], before: Some(WidgetId(195)) }
+Create { id: WidgetId(325), kind: Label, parent: SurfaceContent(WidgetId(153)), props: [Text("Secure field"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: Some(WidgetId(195)) }
+Create { id: WidgetId(326), kind: SecureInput, parent: SurfaceContent(WidgetId(153)), props: [Placeholder("Password"), Enabled(true), AccessibilityLabel("Secure field, Rest"), AccessibilityIdentifier("controls.secure-field.rest"), ControlSize(Regular), Text("hunter2")], before: Some(WidgetId(195)) }
+Create { id: WidgetId(327), kind: SecureInput, parent: SurfaceContent(WidgetId(153)), props: [Placeholder("Password"), Enabled(true), AccessibilityLabel("Secure field, Focused"), AccessibilityIdentifier("controls.secure-field.focused"), ControlSize(Regular), Text("hunter2")], before: Some(WidgetId(195)) }
+Create { id: WidgetId(328), kind: Label, parent: SurfaceContent(WidgetId(153)), props: [Text("Search field"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: Some(WidgetId(195)) }
+Create { id: WidgetId(329), kind: Surface, parent: SurfaceContent(WidgetId(153)), props: [AccessibilityRole(Group), FieldChrome(true), Hoverable(true), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 18 })), BorderColor(Rgba(Rgba { r: 255, g: 255, b: 255, a: 38 })), BorderWidth(1.0), CornerRadius(12.0), Shadow(None)], before: Some(WidgetId(195)) }
+Create { id: WidgetId(330), kind: Shape, parent: SurfaceContent(WidgetId(329)), props: [Path(ShapePath { view_box: Size { width: 16.0, height: 16.0 }, commands: [MoveTo { x: 11.5, y: 7.0 }, CubicTo { c1x: 11.5, c1y: 9.485281, c2x: 9.485281, c2y: 11.5, x: 7.0, y: 11.5 }, CubicTo { c1x: 4.5147185, c1y: 11.5, c2x: 2.5, c2y: 9.485281, x: 2.5, y: 7.0 }, CubicTo { c1x: 2.5, c1y: 4.5147185, c2x: 4.5147185, c2y: 2.5, x: 7.0, y: 2.5 }, CubicTo { c1x: 9.485281, c1y: 2.5, c2x: 11.5, c2y: 4.5147185, x: 11.5, y: 7.0 }, Close, MoveTo { x: 10.0, y: 10.0 }, LineTo { x: 13.5, y: 13.5 }], fill_rule: NonZero }), Fill(None), Stroke(Some(Stroke { color: System(SecondaryLabel), width: 2.0, cap: Butt, join: Miter }))], before: None }
+Create { id: WidgetId(331), kind: TextInput, parent: SurfaceContent(WidgetId(329)), props: [Placeholder("Find"), AccessibilityLabel("Search field, Rest"), AccessibilityIdentifier("controls.search-field.rest"), ControlSize(Regular), Text(""), Enabled(true)], before: None }
+Create { id: WidgetId(332), kind: Surface, parent: SurfaceContent(WidgetId(329)), props: [AccessibilityLabel("Clear"), AccessibilityRole(Button), Focusable(false), Clickable(true), Hidden(true)], before: None }
+Create { id: WidgetId(333), kind: Shape, parent: SurfaceContent(WidgetId(332)), props: [Path(ShapePath { view_box: Size { width: 16.0, height: 16.0 }, commands: [MoveTo { x: 5.0, y: 5.0 }, LineTo { x: 11.0, y: 11.0 }, MoveTo { x: 11.0, y: 5.0 }, LineTo { x: 5.0, y: 11.0 }], fill_rule: NonZero }), Fill(None), Stroke(Some(Stroke { color: System(SecondaryLabel), width: 2.0, cap: Butt, join: Miter }))], before: None }
+Create { id: WidgetId(334), kind: Surface, parent: SurfaceContent(WidgetId(153)), props: [AccessibilityRole(Group), FieldChrome(true), Hoverable(true), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 18 })), BorderColor(Rgba(Rgba { r: 255, g: 255, b: 255, a: 38 })), BorderWidth(1.0), CornerRadius(12.0), Shadow(None)], before: Some(WidgetId(195)) }
+Create { id: WidgetId(335), kind: Shape, parent: SurfaceContent(WidgetId(334)), props: [Path(ShapePath { view_box: Size { width: 16.0, height: 16.0 }, commands: [MoveTo { x: 11.5, y: 7.0 }, CubicTo { c1x: 11.5, c1y: 9.485281, c2x: 9.485281, c2y: 11.5, x: 7.0, y: 11.5 }, CubicTo { c1x: 4.5147185, c1y: 11.5, c2x: 2.5, c2y: 9.485281, x: 2.5, y: 7.0 }, CubicTo { c1x: 2.5, c1y: 4.5147185, c2x: 4.5147185, c2y: 2.5, x: 7.0, y: 2.5 }, CubicTo { c1x: 9.485281, c1y: 2.5, c2x: 11.5, c2y: 4.5147185, x: 11.5, y: 7.0 }, Close, MoveTo { x: 10.0, y: 10.0 }, LineTo { x: 13.5, y: 13.5 }], fill_rule: NonZero }), Fill(None), Stroke(Some(Stroke { color: System(SecondaryLabel), width: 2.0, cap: Butt, join: Miter }))], before: None }
+Create { id: WidgetId(336), kind: TextInput, parent: SurfaceContent(WidgetId(334)), props: [Placeholder("Find"), AccessibilityLabel("Search field, Focused"), AccessibilityIdentifier("controls.search-field.focused"), ControlSize(Regular), Text(""), Enabled(true)], before: None }
+Create { id: WidgetId(337), kind: Surface, parent: SurfaceContent(WidgetId(334)), props: [AccessibilityLabel("Clear"), AccessibilityRole(Button), Focusable(false), Clickable(true), Hidden(true)], before: None }
+Create { id: WidgetId(338), kind: Shape, parent: SurfaceContent(WidgetId(337)), props: [Path(ShapePath { view_box: Size { width: 16.0, height: 16.0 }, commands: [MoveTo { x: 5.0, y: 5.0 }, LineTo { x: 11.0, y: 11.0 }, MoveTo { x: 11.0, y: 5.0 }, LineTo { x: 5.0, y: 11.0 }], fill_rule: NonZero }), Fill(None), Stroke(Some(Stroke { color: System(SecondaryLabel), width: 2.0, cap: Butt, join: Miter }))], before: None }
+Create { id: WidgetId(339), kind: Label, parent: SurfaceContent(WidgetId(153)), props: [Text("Text area"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: Some(WidgetId(195)) }
+Create { id: WidgetId(340), kind: TextArea, parent: SurfaceContent(WidgetId(153)), props: [Enabled(true), AccessibilityLabel("Text area, Rest"), AccessibilityIdentifier("controls.text-area.rest"), Text("A few lines of notes.")], before: Some(WidgetId(195)) }
+Create { id: WidgetId(341), kind: TextArea, parent: SurfaceContent(WidgetId(153)), props: [Enabled(true), AccessibilityLabel("Text area, Focused"), AccessibilityIdentifier("controls.text-area.focused"), Text("A few lines of notes.")], before: Some(WidgetId(195)) }
+Create { id: WidgetId(342), kind: Label, parent: SurfaceContent(WidgetId(153)), props: [Text("")], before: Some(WidgetId(195)) }
+Create { id: WidgetId(343), kind: Label, parent: SurfaceContent(WidgetId(153)), props: [Text("Disabled"), Truncation(End), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: Some(WidgetId(195)) }
+Create { id: WidgetId(344), kind: Label, parent: SurfaceContent(WidgetId(153)), props: [Text("Small"), Truncation(End), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: Some(WidgetId(195)) }
+Create { id: WidgetId(345), kind: Label, parent: SurfaceContent(WidgetId(153)), props: [Text("Text field"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: Some(WidgetId(195)) }
+Create { id: WidgetId(346), kind: TextInput, parent: SurfaceContent(WidgetId(153)), props: [Placeholder("Name"), Enabled(false), AccessibilityLabel("Text field, Disabled"), AccessibilityIdentifier("controls.text-field.disabled"), ControlSize(Regular), Text("")], before: Some(WidgetId(195)) }
+Create { id: WidgetId(347), kind: TextInput, parent: SurfaceContent(WidgetId(153)), props: [Placeholder("Name"), Enabled(true), AccessibilityLabel("Text field, Small"), AccessibilityIdentifier("controls.text-field.small"), ControlSize(Small), Text("")], before: Some(WidgetId(195)) }
+Create { id: WidgetId(348), kind: Label, parent: SurfaceContent(WidgetId(153)), props: [Text("Secure field"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: Some(WidgetId(195)) }
+Create { id: WidgetId(349), kind: SecureInput, parent: SurfaceContent(WidgetId(153)), props: [Placeholder("Password"), Enabled(false), AccessibilityLabel("Secure field, Disabled"), AccessibilityIdentifier("controls.secure-field.disabled"), ControlSize(Regular), Text("hunter2")], before: Some(WidgetId(195)) }
+Create { id: WidgetId(350), kind: SecureInput, parent: SurfaceContent(WidgetId(153)), props: [Placeholder("Password"), Enabled(true), AccessibilityLabel("Secure field, Small"), AccessibilityIdentifier("controls.secure-field.small"), ControlSize(Small), Text("hunter2")], before: Some(WidgetId(195)) }
+Create { id: WidgetId(351), kind: Label, parent: SurfaceContent(WidgetId(153)), props: [Text("Search field"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: Some(WidgetId(195)) }
+Create { id: WidgetId(352), kind: Surface, parent: SurfaceContent(WidgetId(153)), props: [AccessibilityRole(Group), FieldChrome(true), Hoverable(true), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 13 })), BorderColor(Rgba(Rgba { r: 255, g: 255, b: 255, a: 38 })), BorderWidth(1.0), CornerRadius(12.0), Shadow(None)], before: Some(WidgetId(195)) }
+Create { id: WidgetId(353), kind: Shape, parent: SurfaceContent(WidgetId(352)), props: [Path(ShapePath { view_box: Size { width: 16.0, height: 16.0 }, commands: [MoveTo { x: 11.5, y: 7.0 }, CubicTo { c1x: 11.5, c1y: 9.485281, c2x: 9.485281, c2y: 11.5, x: 7.0, y: 11.5 }, CubicTo { c1x: 4.5147185, c1y: 11.5, c2x: 2.5, c2y: 9.485281, x: 2.5, y: 7.0 }, CubicTo { c1x: 2.5, c1y: 4.5147185, c2x: 4.5147185, c2y: 2.5, x: 7.0, y: 2.5 }, CubicTo { c1x: 9.485281, c1y: 2.5, c2x: 11.5, c2y: 4.5147185, x: 11.5, y: 7.0 }, Close, MoveTo { x: 10.0, y: 10.0 }, LineTo { x: 13.5, y: 13.5 }], fill_rule: NonZero }), Fill(None), Stroke(Some(Stroke { color: System(SecondaryLabel), width: 2.0, cap: Butt, join: Miter }))], before: None }
+Create { id: WidgetId(354), kind: TextInput, parent: SurfaceContent(WidgetId(352)), props: [Placeholder("Find"), AccessibilityLabel("Search field, Disabled"), AccessibilityIdentifier("controls.search-field.disabled"), ControlSize(Regular), Text(""), Enabled(false)], before: None }
+Create { id: WidgetId(355), kind: Surface, parent: SurfaceContent(WidgetId(352)), props: [AccessibilityLabel("Clear"), AccessibilityRole(Button), Focusable(false), Clickable(true), Hidden(true)], before: None }
+Create { id: WidgetId(356), kind: Shape, parent: SurfaceContent(WidgetId(355)), props: [Path(ShapePath { view_box: Size { width: 16.0, height: 16.0 }, commands: [MoveTo { x: 5.0, y: 5.0 }, LineTo { x: 11.0, y: 11.0 }, MoveTo { x: 11.0, y: 5.0 }, LineTo { x: 5.0, y: 11.0 }], fill_rule: NonZero }), Fill(None), Stroke(Some(Stroke { color: System(SecondaryLabel), width: 2.0, cap: Butt, join: Miter }))], before: None }
+Create { id: WidgetId(357), kind: Surface, parent: SurfaceContent(WidgetId(153)), props: [AccessibilityRole(Group), FieldChrome(true), Hoverable(true), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 18 })), BorderColor(Rgba(Rgba { r: 255, g: 255, b: 255, a: 38 })), BorderWidth(1.0), CornerRadius(12.0), Shadow(None)], before: Some(WidgetId(195)) }
+Create { id: WidgetId(358), kind: Shape, parent: SurfaceContent(WidgetId(357)), props: [Path(ShapePath { view_box: Size { width: 16.0, height: 16.0 }, commands: [MoveTo { x: 11.5, y: 7.0 }, CubicTo { c1x: 11.5, c1y: 9.485281, c2x: 9.485281, c2y: 11.5, x: 7.0, y: 11.5 }, CubicTo { c1x: 4.5147185, c1y: 11.5, c2x: 2.5, c2y: 9.485281, x: 2.5, y: 7.0 }, CubicTo { c1x: 2.5, c1y: 4.5147185, c2x: 4.5147185, c2y: 2.5, x: 7.0, y: 2.5 }, CubicTo { c1x: 9.485281, c1y: 2.5, c2x: 11.5, c2y: 4.5147185, x: 11.5, y: 7.0 }, Close, MoveTo { x: 10.0, y: 10.0 }, LineTo { x: 13.5, y: 13.5 }], fill_rule: NonZero }), Fill(None), Stroke(Some(Stroke { color: System(SecondaryLabel), width: 2.0, cap: Butt, join: Miter }))], before: None }
+Create { id: WidgetId(359), kind: TextInput, parent: SurfaceContent(WidgetId(357)), props: [Placeholder("Find"), AccessibilityLabel("Search field, Small"), AccessibilityIdentifier("controls.search-field.small"), ControlSize(Small), Text(""), Enabled(true)], before: None }
+Create { id: WidgetId(360), kind: Surface, parent: SurfaceContent(WidgetId(357)), props: [AccessibilityLabel("Clear"), AccessibilityRole(Button), Focusable(false), Clickable(true), Hidden(true)], before: None }
+Create { id: WidgetId(361), kind: Shape, parent: SurfaceContent(WidgetId(360)), props: [Path(ShapePath { view_box: Size { width: 16.0, height: 16.0 }, commands: [MoveTo { x: 5.0, y: 5.0 }, LineTo { x: 11.0, y: 11.0 }, MoveTo { x: 11.0, y: 5.0 }, LineTo { x: 5.0, y: 11.0 }], fill_rule: NonZero }), Fill(None), Stroke(Some(Stroke { color: System(SecondaryLabel), width: 2.0, cap: Butt, join: Miter }))], before: None }
+Create { id: WidgetId(362), kind: Label, parent: SurfaceContent(WidgetId(153)), props: [Text("Text area"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: Some(WidgetId(195)) }
+Create { id: WidgetId(363), kind: TextArea, parent: SurfaceContent(WidgetId(153)), props: [Enabled(false), AccessibilityLabel("Text area, Disabled"), AccessibilityIdentifier("controls.text-area.disabled"), Text("A few lines of notes.")], before: Some(WidgetId(195)) }
+Create { id: WidgetId(364), kind: TextArea, parent: SurfaceContent(WidgetId(153)), props: [Enabled(true), AccessibilityLabel("Text area, Small"), AccessibilityIdentifier("controls.text-area.small"), Text("A few lines of notes.")], before: Some(WidgetId(195)) }
+SetFrame { id: WidgetId(1), frame: Rect { x: 0.0, y: 0.0, width: 480.0, height: 400.0 } }
+SetProp { id: WidgetId(2), prop: Hidden(true) }
+SetFrame { id: WidgetId(204), frame: Rect { x: 4.0, y: 4.0, width: 115.0, height: 27.0 } }
+SetFrame { id: WidgetId(35), frame: Rect { x: 0.0, y: 35.0, width: 480.0, height: 365.0 } }
+SetScrollContentSize { id: WidgetId(35), width: 484.0, height: 1977.0 }
+SetFrame { id: WidgetId(36), frame: Rect { x: 18.0, y: 20.0, width: 444.0, height: 31.0 } }
+SetFrame { id: WidgetId(37), frame: Rect { x: 20.0, y: 59.0, width: 440.0, height: 19.0 } }
+SetFrame { id: WidgetId(38), frame: Rect { x: 20.0, y: 84.0, width: 440.0, height: 342.0 } }
+SetFrame { id: WidgetId(40), frame: Rect { x: 101.0, y: 11.0, width: 163.0, height: 14.0 } }
+SetFrame { id: WidgetId(41), frame: Rect { x: 268.0, y: 11.0, width: 162.0, height: 14.0 } }
+SetFrame { id: WidgetId(205), frame: Rect { x: 10.0, y: 39.0, width: 65.0, height: 19.0 } }
+SetFrame { id: WidgetId(206), frame: Rect { x: 103.0, y: 35.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(207), frame: Rect { x: 270.0, y: 35.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(208), frame: Rect { x: 10.0, y: 74.0, width: 72.0, height: 19.0 } }
+SetFrame { id: WidgetId(209), frame: Rect { x: 103.0, y: 70.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(210), frame: Rect { x: 270.0, y: 70.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(211), frame: Rect { x: 10.0, y: 109.0, width: 42.0, height: 19.0 } }
+SetFrame { id: WidgetId(212), frame: Rect { x: 103.0, y: 105.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(213), frame: Rect { x: 270.0, y: 105.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(214), frame: Rect { x: 10.0, y: 144.0, width: 87.0, height: 19.0 } }
+SetFrame { id: WidgetId(215), frame: Rect { x: 103.0, y: 140.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(216), frame: Rect { x: 270.0, y: 140.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(217), frame: Rect { x: 10.0, y: 175.0, width: 4.0, height: 19.0 } }
+SetFrame { id: WidgetId(218), frame: Rect { x: 101.0, y: 178.0, width: 163.0, height: 14.0 } }
+SetFrame { id: WidgetId(219), frame: Rect { x: 268.0, y: 178.0, width: 162.0, height: 14.0 } }
+SetFrame { id: WidgetId(220), frame: Rect { x: 10.0, y: 206.0, width: 65.0, height: 19.0 } }
+SetFrame { id: WidgetId(221), frame: Rect { x: 103.0, y: 202.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(222), frame: Rect { x: 270.0, y: 202.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(223), frame: Rect { x: 10.0, y: 241.0, width: 72.0, height: 19.0 } }
+SetFrame { id: WidgetId(224), frame: Rect { x: 103.0, y: 237.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(225), frame: Rect { x: 270.0, y: 237.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(226), frame: Rect { x: 10.0, y: 276.0, width: 42.0, height: 19.0 } }
+SetFrame { id: WidgetId(227), frame: Rect { x: 103.0, y: 272.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(228), frame: Rect { x: 270.0, y: 272.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(229), frame: Rect { x: 10.0, y: 311.0, width: 87.0, height: 19.0 } }
+SetFrame { id: WidgetId(230), frame: Rect { x: 103.0, y: 307.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(231), frame: Rect { x: 270.0, y: 307.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(64), frame: Rect { x: 20.0, y: 434.0, width: 440.0, height: 19.0 } }
+SetFrame { id: WidgetId(65), frame: Rect { x: 20.0, y: 459.0, width: 440.0, height: 460.0 } }
+SetFrame { id: WidgetId(67), frame: Rect { x: 109.0, y: 11.0, width: 159.0, height: 14.0 } }
+SetFrame { id: WidgetId(68), frame: Rect { x: 272.0, y: 11.0, width: 158.0, height: 14.0 } }
+SetFrame { id: WidgetId(232), frame: Rect { x: 10.0, y: 35.0, width: 95.0, height: 19.0 } }
+SetFrame { id: WidgetId(233), frame: Rect { x: 111.0, y: 35.0, width: 45.0, height: 19.0 } }
+SetFrame { id: WidgetId(234), frame: Rect { x: 274.0, y: 35.0, width: 45.0, height: 19.0 } }
+SetFrame { id: WidgetId(235), frame: Rect { x: 10.0, y: 62.0, width: 87.0, height: 19.0 } }
+SetFrame { id: WidgetId(236), frame: Rect { x: 111.0, y: 62.0, width: 38.0, height: 19.0 } }
+SetFrame { id: WidgetId(237), frame: Rect { x: 274.0, y: 62.0, width: 38.0, height: 19.0 } }
+SetFrame { id: WidgetId(238), frame: Rect { x: 10.0, y: 92.0, width: 80.0, height: 19.0 } }
+SetFrame { id: WidgetId(239), frame: Rect { x: 111.0, y: 89.0, width: 54.0, height: 24.0 } }
+SetFrame { id: WidgetId(240), frame: Rect { x: 274.0, y: 89.0, width: 54.0, height: 24.0 } }
+SetFrame { id: WidgetId(241), frame: Rect { x: 10.0, y: 124.0, width: 72.0, height: 19.0 } }
+SetFrame { id: WidgetId(242), frame: Rect { x: 111.0, y: 121.0, width: 54.0, height: 24.0 } }
+SetFrame { id: WidgetId(243), frame: Rect { x: 274.0, y: 121.0, width: 54.0, height: 24.0 } }
+SetFrame { id: WidgetId(244), frame: Rect { x: 10.0, y: 180.0, width: 42.0, height: 19.0 } }
+SetFrame { id: WidgetId(245), frame: Rect { x: 111.0, y: 153.0, width: 60.0, height: 73.0 } }
+SetFrame { id: WidgetId(246), frame: Rect { x: 274.0, y: 153.0, width: 60.0, height: 73.0 } }
+SetFrame { id: WidgetId(247), frame: Rect { x: 10.0, y: 234.0, width: 4.0, height: 19.0 } }
+SetFrame { id: WidgetId(248), frame: Rect { x: 109.0, y: 237.0, width: 159.0, height: 14.0 } }
+SetFrame { id: WidgetId(249), frame: Rect { x: 272.0, y: 237.0, width: 158.0, height: 14.0 } }
+SetFrame { id: WidgetId(250), frame: Rect { x: 10.0, y: 261.0, width: 95.0, height: 19.0 } }
+SetFrame { id: WidgetId(251), frame: Rect { x: 111.0, y: 261.0, width: 45.0, height: 19.0 } }
+SetFrame { id: WidgetId(252), frame: Rect { x: 274.0, y: 261.0, width: 45.0, height: 19.0 } }
+SetFrame { id: WidgetId(253), frame: Rect { x: 10.0, y: 288.0, width: 87.0, height: 19.0 } }
+SetFrame { id: WidgetId(254), frame: Rect { x: 111.0, y: 288.0, width: 38.0, height: 19.0 } }
+SetFrame { id: WidgetId(255), frame: Rect { x: 274.0, y: 288.0, width: 38.0, height: 19.0 } }
+SetFrame { id: WidgetId(256), frame: Rect { x: 10.0, y: 318.0, width: 80.0, height: 19.0 } }
+SetFrame { id: WidgetId(257), frame: Rect { x: 111.0, y: 315.0, width: 54.0, height: 24.0 } }
+SetFrame { id: WidgetId(258), frame: Rect { x: 274.0, y: 315.0, width: 54.0, height: 24.0 } }
+SetFrame { id: WidgetId(259), frame: Rect { x: 10.0, y: 350.0, width: 72.0, height: 19.0 } }
+SetFrame { id: WidgetId(260), frame: Rect { x: 111.0, y: 347.0, width: 54.0, height: 24.0 } }
+SetFrame { id: WidgetId(261), frame: Rect { x: 274.0, y: 347.0, width: 54.0, height: 24.0 } }
+SetFrame { id: WidgetId(262), frame: Rect { x: 10.0, y: 406.0, width: 42.0, height: 19.0 } }
+SetFrame { id: WidgetId(263), frame: Rect { x: 111.0, y: 379.0, width: 60.0, height: 73.0 } }
+SetFrame { id: WidgetId(264), frame: Rect { x: 274.0, y: 379.0, width: 60.0, height: 73.0 } }
+SetFrame { id: WidgetId(96), frame: Rect { x: 20.0, y: 927.0, width: 440.0, height: 19.0 } }
+SetFrame { id: WidgetId(97), frame: Rect { x: 20.0, y: 952.0, width: 440.0, height: 384.0 } }
+SetFrame { id: WidgetId(99), frame: Rect { x: 86.0, y: 11.0, width: 170.0, height: 14.0 } }
+SetFrame { id: WidgetId(100), frame: Rect { x: 260.0, y: 11.0, width: 170.0, height: 14.0 } }
+SetFrame { id: WidgetId(265), frame: Rect { x: 10.0, y: 39.0, width: 50.0, height: 19.0 } }
+SetFrame { id: WidgetId(266), frame: Rect { x: 88.0, y: 35.0, width: 78.0, height: 27.0 } }
+SetFrame { id: WidgetId(267), frame: Rect { x: 262.0, y: 35.0, width: 78.0, height: 27.0 } }
+SetFrame { id: WidgetId(268), frame: Rect { x: 10.0, y: 74.0, width: 72.0, height: 19.0 } }
+SetFrame { id: WidgetId(269), frame: Rect { x: 88.0, y: 70.0, width: 112.0, height: 27.0 } }
+SetFrame { id: WidgetId(270), frame: Rect { x: 2.0, y: 2.0, width: 36.0, height: 23.0 } }
+SetFrame { id: WidgetId(271), frame: Rect { x: 12.0, y: 2.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(272), frame: Rect { x: 38.0, y: 2.0, width: 36.0, height: 23.0 } }
+SetFrame { id: WidgetId(273), frame: Rect { x: 12.0, y: 2.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(274), frame: Rect { x: 74.0, y: 2.0, width: 36.0, height: 23.0 } }
+SetFrame { id: WidgetId(275), frame: Rect { x: 12.0, y: 2.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(276), frame: Rect { x: 262.0, y: 70.0, width: 112.0, height: 27.0 } }
+SetFrame { id: WidgetId(277), frame: Rect { x: 2.0, y: 2.0, width: 36.0, height: 23.0 } }
+SetFrame { id: WidgetId(278), frame: Rect { x: 12.0, y: 2.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(279), frame: Rect { x: 38.0, y: 2.0, width: 36.0, height: 23.0 } }
+SetFrame { id: WidgetId(280), frame: Rect { x: 12.0, y: 2.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(281), frame: Rect { x: 74.0, y: 2.0, width: 36.0, height: 23.0 } }
+SetFrame { id: WidgetId(282), frame: Rect { x: 12.0, y: 2.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(283), frame: Rect { x: 10.0, y: 108.0, width: 50.0, height: 19.0 } }
+SetFrame { id: WidgetId(284), frame: Rect { x: 88.0, y: 105.0, width: 166.0, height: 24.0 } }
+SetFrame { id: WidgetId(285), frame: Rect { x: 262.0, y: 105.0, width: 166.0, height: 24.0 } }
+SetFrame { id: WidgetId(286), frame: Rect { x: 10.0, y: 140.0, width: 50.0, height: 19.0 } }
+SetFrame { id: WidgetId(287), frame: Rect { x: 88.0, y: 137.0, width: 166.0, height: 24.0 } }
+SetFrame { id: WidgetId(288), frame: Rect { x: 262.0, y: 137.0, width: 166.0, height: 24.0 } }
+SetFrame { id: WidgetId(289), frame: Rect { x: 10.0, y: 169.0, width: 65.0, height: 19.0 } }
+SetFrame { id: WidgetId(290), frame: Rect { x: 88.0, y: 173.0, width: 166.0, height: 12.0 } }
+SetFrame { id: WidgetId(291), frame: Rect { x: 260.0, y: 169.0, width: 170.0, height: 19.0 } }
+SetFrame { id: WidgetId(292), frame: Rect { x: 10.0, y: 196.0, width: 4.0, height: 19.0 } }
+SetFrame { id: WidgetId(293), frame: Rect { x: 86.0, y: 199.0, width: 170.0, height: 14.0 } }
+SetFrame { id: WidgetId(294), frame: Rect { x: 260.0, y: 199.0, width: 170.0, height: 14.0 } }
+SetFrame { id: WidgetId(295), frame: Rect { x: 10.0, y: 227.0, width: 50.0, height: 19.0 } }
+SetFrame { id: WidgetId(296), frame: Rect { x: 88.0, y: 223.0, width: 78.0, height: 27.0 } }
+SetFrame { id: WidgetId(297), frame: Rect { x: 262.0, y: 223.0, width: 78.0, height: 27.0 } }
+SetFrame { id: WidgetId(298), frame: Rect { x: 10.0, y: 262.0, width: 72.0, height: 19.0 } }
+SetFrame { id: WidgetId(299), frame: Rect { x: 88.0, y: 258.0, width: 112.0, height: 27.0 } }
+SetFrame { id: WidgetId(300), frame: Rect { x: 2.0, y: 2.0, width: 36.0, height: 23.0 } }
+SetFrame { id: WidgetId(301), frame: Rect { x: 12.0, y: 2.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(302), frame: Rect { x: 38.0, y: 2.0, width: 36.0, height: 23.0 } }
+SetFrame { id: WidgetId(303), frame: Rect { x: 12.0, y: 2.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(304), frame: Rect { x: 74.0, y: 2.0, width: 36.0, height: 23.0 } }
+SetFrame { id: WidgetId(305), frame: Rect { x: 12.0, y: 2.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(306), frame: Rect { x: 262.0, y: 259.0, width: 109.0, height: 25.0 } }
+SetFrame { id: WidgetId(307), frame: Rect { x: 2.0, y: 2.0, width: 35.0, height: 21.0 } }
+SetFrame { id: WidgetId(308), frame: Rect { x: 12.0, y: 2.0, width: 11.0, height: 17.0 } }
+SetFrame { id: WidgetId(309), frame: Rect { x: 37.0, y: 2.0, width: 35.0, height: 21.0 } }
+SetFrame { id: WidgetId(310), frame: Rect { x: 12.0, y: 2.0, width: 11.0, height: 17.0 } }
+SetFrame { id: WidgetId(311), frame: Rect { x: 72.0, y: 2.0, width: 35.0, height: 21.0 } }
+SetFrame { id: WidgetId(312), frame: Rect { x: 12.0, y: 2.0, width: 11.0, height: 17.0 } }
+SetFrame { id: WidgetId(313), frame: Rect { x: 10.0, y: 296.0, width: 50.0, height: 19.0 } }
+SetFrame { id: WidgetId(314), frame: Rect { x: 88.0, y: 293.0, width: 166.0, height: 24.0 } }
+SetFrame { id: WidgetId(315), frame: Rect { x: 262.0, y: 293.0, width: 166.0, height: 24.0 } }
+SetFrame { id: WidgetId(316), frame: Rect { x: 10.0, y: 328.0, width: 50.0, height: 19.0 } }
+SetFrame { id: WidgetId(317), frame: Rect { x: 88.0, y: 325.0, width: 166.0, height: 24.0 } }
+SetFrame { id: WidgetId(318), frame: Rect { x: 262.0, y: 325.0, width: 166.0, height: 24.0 } }
+SetFrame { id: WidgetId(319), frame: Rect { x: 10.0, y: 357.0, width: 65.0, height: 19.0 } }
+SetFrame { id: WidgetId(320), frame: Rect { x: 86.0, y: 357.0, width: 170.0, height: 19.0 } }
+SetFrame { id: WidgetId(321), frame: Rect { x: 262.0, y: 361.0, width: 166.0, height: 12.0 } }
+SetFrame { id: WidgetId(152), frame: Rect { x: 20.0, y: 1344.0, width: 440.0, height: 19.0 } }
+SetFrame { id: WidgetId(153), frame: Rect { x: 20.0, y: 1369.0, width: 440.0, height: 532.0 } }
+SetFrame { id: WidgetId(155), frame: Rect { x: 109.0, y: 11.0, width: 159.0, height: 14.0 } }
+SetFrame { id: WidgetId(156), frame: Rect { x: 272.0, y: 11.0, width: 158.0, height: 14.0 } }
+SetFrame { id: WidgetId(322), frame: Rect { x: 10.0, y: 38.0, width: 80.0, height: 19.0 } }
+SetFrame { id: WidgetId(323), frame: Rect { x: 111.0, y: 35.0, width: 155.0, height: 24.0 } }
+SetFrame { id: WidgetId(324), frame: Rect { x: 274.0, y: 35.0, width: 154.0, height: 24.0 } }
+SetFrame { id: WidgetId(325), frame: Rect { x: 10.0, y: 70.0, width: 95.0, height: 19.0 } }
+SetFrame { id: WidgetId(326), frame: Rect { x: 111.0, y: 67.0, width: 155.0, height: 24.0 } }
+SetFrame { id: WidgetId(327), frame: Rect { x: 274.0, y: 67.0, width: 154.0, height: 24.0 } }
+SetFrame { id: WidgetId(328), frame: Rect { x: 10.0, y: 106.0, width: 95.0, height: 19.0 } }
+SetFrame { id: WidgetId(329), frame: Rect { x: 111.0, y: 99.0, width: 155.0, height: 32.0 } }
+SetFrame { id: WidgetId(330), frame: Rect { x: 8.0, y: 10.0, width: 13.0, height: 13.0 } }
+SetFrame { id: WidgetId(331), frame: Rect { x: 27.0, y: 4.0, width: 120.0, height: 24.0 } }
+SetFrame { id: WidgetId(332), frame: Rect { x: 8.0, y: 4.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(333), frame: Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(334), frame: Rect { x: 274.0, y: 99.0, width: 154.0, height: 32.0 } }
+SetFrame { id: WidgetId(335), frame: Rect { x: 8.0, y: 10.0, width: 13.0, height: 13.0 } }
+SetFrame { id: WidgetId(336), frame: Rect { x: 27.0, y: 4.0, width: 119.0, height: 24.0 } }
+SetFrame { id: WidgetId(337), frame: Rect { x: 8.0, y: 4.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(338), frame: Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(339), frame: Rect { x: 10.0, y: 178.0, width: 72.0, height: 19.0 } }
+SetFrame { id: WidgetId(340), frame: Rect { x: 111.0, y: 139.0, width: 155.0, height: 96.0 } }
+SetFrame { id: WidgetId(341), frame: Rect { x: 274.0, y: 139.0, width: 154.0, height: 96.0 } }
+SetFrame { id: WidgetId(342), frame: Rect { x: 10.0, y: 243.0, width: 4.0, height: 19.0 } }
+SetFrame { id: WidgetId(343), frame: Rect { x: 109.0, y: 246.0, width: 159.0, height: 14.0 } }
+SetFrame { id: WidgetId(344), frame: Rect { x: 272.0, y: 246.0, width: 158.0, height: 14.0 } }
+SetFrame { id: WidgetId(345), frame: Rect { x: 10.0, y: 273.0, width: 80.0, height: 19.0 } }
+SetFrame { id: WidgetId(346), frame: Rect { x: 111.0, y: 270.0, width: 155.0, height: 24.0 } }
+SetFrame { id: WidgetId(347), frame: Rect { x: 274.0, y: 270.0, width: 154.0, height: 24.0 } }
+SetFrame { id: WidgetId(348), frame: Rect { x: 10.0, y: 305.0, width: 95.0, height: 19.0 } }
+SetFrame { id: WidgetId(349), frame: Rect { x: 111.0, y: 302.0, width: 155.0, height: 24.0 } }
+SetFrame { id: WidgetId(350), frame: Rect { x: 274.0, y: 302.0, width: 154.0, height: 24.0 } }
+SetFrame { id: WidgetId(351), frame: Rect { x: 10.0, y: 341.0, width: 95.0, height: 19.0 } }
+SetFrame { id: WidgetId(352), frame: Rect { x: 111.0, y: 334.0, width: 155.0, height: 32.0 } }
+SetFrame { id: WidgetId(353), frame: Rect { x: 8.0, y: 10.0, width: 13.0, height: 13.0 } }
+SetFrame { id: WidgetId(354), frame: Rect { x: 27.0, y: 4.0, width: 120.0, height: 24.0 } }
+SetFrame { id: WidgetId(355), frame: Rect { x: 8.0, y: 4.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(356), frame: Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(357), frame: Rect { x: 274.0, y: 334.0, width: 154.0, height: 32.0 } }
+SetFrame { id: WidgetId(358), frame: Rect { x: 8.0, y: 10.0, width: 13.0, height: 13.0 } }
+SetFrame { id: WidgetId(359), frame: Rect { x: 27.0, y: 4.0, width: 119.0, height: 24.0 } }
+SetFrame { id: WidgetId(360), frame: Rect { x: 8.0, y: 4.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(361), frame: Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(362), frame: Rect { x: 10.0, y: 413.0, width: 72.0, height: 19.0 } }
+SetFrame { id: WidgetId(363), frame: Rect { x: 111.0, y: 374.0, width: 155.0, height: 96.0 } }
+SetFrame { id: WidgetId(364), frame: Rect { x: 274.0, y: 374.0, width: 154.0, height: 96.0 } }
+SetFrame { id: WidgetId(195), frame: Rect { x: 12.0, y: 478.0, width: 416.0, height: 46.0 } }
+SetFrame { id: WidgetId(197), frame: Rect { x: 12.0, y: 482.0, width: 57.0, height: 19.0 } }
+SetFrame { id: WidgetId(200), frame: Rect { x: 77.0, y: 478.0, width: 351.0, height: 24.0 } }
+SetFrame { id: WidgetId(202), frame: Rect { x: 77.0, y: 508.0, width: 351.0, height: 16.0 } }
+SetFrame { id: WidgetId(203), frame: Rect { x: 18.0, y: 1909.0, width: 444.0, height: 48.0 } }
+# step 11: expect "Show Sidebar" Text("Show Sidebar")
+# step 12: expect "Buttons" Text("Buttons")
+# step 13: snapshot "compact"

@@ -7,9 +7,10 @@
 
 Event::AppearanceChanged: the legacy process-wide event; the headless reference and the core's own reports use WindowAppearanceChanged, which the system-appearance scenario covers, and backends must prefer it
 
-# The core never emits these two: no API changes an open window's title or
-# subtitle (a window's title and subtitle are fixed at CreateWindow). They
-# exist for the wire and the backends. A scenario follows the core API that
-# sends them (requested from WS-1).
+# The core never emits this one: no API changes an open window's subtitle
+# (a window's subtitle is fixed at CreateWindow). It exists for the wire and
+# the backends. A scenario follows the core API that sends it (requested
+# from WS-1). SetWindowTitle is covered since WS-10B's WindowHandle::set_title:
+# the gallery's title follows its page (gallery-accessibility).
 Mutation::SetWindowSubtitle: the core has no API that changes a subtitle after the window opens, so nothing sends it (WS-1 request; then a scenario from WS-7)
 
