@@ -24,7 +24,7 @@ pub(crate) fn pretend_legacy(on: bool) {
     LEGACY.with(|legacy| legacy.set(on));
 }
 
-fn legacy() -> bool {
+pub(super) fn legacy() -> bool {
     LEGACY.with(Cell::get)
 }
 

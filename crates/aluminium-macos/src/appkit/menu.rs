@@ -444,7 +444,18 @@ impl Shared {
         };
         let Some(delegate) = delegate else { return };
         let app = NSApplication::sharedApplication(mtm);
-        self.unregister_menu_items(|entry| entry.opening.is_none());
+        // The bar's items, not the status items' menus (`status_item.rs`).
+        let status_items: Vec<MenuItemId> = {
+            let st = self.state.borrow();
+            st.menu_items
+                .keys()
+                .copied()
+                .filter(|id| self.is_status_menu_item(*id))
+                .collect()
+        };
+        self.unregister_menu_items(|entry| {
+            entry.opening.is_none() && !status_items.contains(&entry.model.id)
+        });
         let Some(menus) = menus else {
             self.state.borrow_mut().menu_bar = None;
             install_main_menu(mtm, &app, &delegate);
@@ -671,9 +682,15 @@ impl Shared {
             .copied()
     }
 
-    /// A menu bar item was chosen (`aluMenuItem:`): report it.
+    /// A menu bar or status item menu item was chosen (`aluMenuItem:`):
+    /// report it.
     pub(super) fn menu_bar_item_chosen(self: &Rc<Self>, id: MenuItemId) {
-        let window = self.key_window_id();
+        // A status item's menu belongs to no window.
+        let window = if self.is_status_menu_item(id) {
+            None
+        } else {
+            self.key_window_id()
+        };
         self.dispatch(Event::MenuAction { item: id, window });
     }
 

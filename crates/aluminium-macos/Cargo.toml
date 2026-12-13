@@ -32,6 +32,7 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = [
     "std",
     "CGPath",
     "CGColor",
+    # Scroll-wheel events for the test driver (`driver_kinds.rs`).
     # The test driver's middle-button presses: an `NSEvent` cannot name
     # the button, its `CGEvent` can.
     "CGEvent",
@@ -39,6 +40,27 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = [
 ] }
 # `CFRunLoopPerformBlock`, for the waker (`src/appkit/wake.rs`).
 objc2-core-foundation = { workspace = true, features = ["CFRunLoop", "block2"] }
+# `WKWebView` for `WidgetKind::WebView` (`src/appkit/web_view.rs`). WebKit
+# ships with macOS; only the classes the backend uses are enabled.
+objc2-web-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-app-kit",
+    "objc2-core-foundation",
+    "WKWebView",
+    "WKWebViewConfiguration",
+    "WKNavigation",
+    "WKNavigationAction",
+    "WKNavigationDelegate",
+    "WKUIDelegate",
+    "WKFrameInfo",
+    "WKWindowFeatures",
+    "WKScriptMessage",
+    "WKScriptMessageHandler",
+    "WKUserContentController",
+    "WKUserScript",
+    "WKPreferences",
+] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # The native tests build the gallery example, which is written against the

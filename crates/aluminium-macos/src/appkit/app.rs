@@ -180,6 +180,7 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.key_events = true;
     capabilities.key_equivalents = true;
     capabilities.button_roles = true;
+    capabilities.surface_button_roles = true;
     capabilities.button_styles = true;
     capabilities.control_sizes = true;
     capabilities.tooltips = true;
@@ -190,6 +191,16 @@ pub(super) fn capabilities() -> Capabilities {
     // reported with `composing`, and the end of a composition with
     // `discarded_text` and `cancelled` (see `text.rs`).
     capabilities.ime_composition = true;
+    // WS-4 Phase E: the app-level kinds (`web_view.rs`, `log_view.rs`,
+    // `status_item.rs`, `services.rs`) and quitting through the core.
+    capabilities.web_view = true;
+    capabilities.log_view = true;
+    capabilities.status_items = true;
+    capabilities.activation_policy = true;
+    capabilities.reopen = true;
+    capabilities.clipboard_write = true;
+    capabilities.open_url = true;
+    capabilities.quit_requests = true;
     // Phase D: native chrome (see `window.rs`, `toolbar.rs`, `split.rs`).
     capabilities.window_styles = true;
     capabilities.window_insets = true;
@@ -370,6 +381,8 @@ pub(super) struct Shared {
     pub(super) text_measurers: Vec<MacTextMeasurer>,
     /// This controller's number in the waker's registry (`wake.rs`).
     pub(super) wake_key: Cell<u64>,
+    /// Status items, the clipboard and URL boundaries (`services.rs`).
+    pub(super) services: RefCell<super::services::Services>,
 }
 
 impl Drop for Shared {
@@ -471,6 +484,7 @@ impl Shared {
             metrics,
             text_measurers,
             wake_key: Cell::new(0),
+            services: RefCell::new(super::services::Services::new(options.test_driver)),
         });
         let delegate = AluDelegate::new(mtm, Rc::downgrade(&shared));
         shared.state.borrow_mut().delegate = Some(delegate.clone());
@@ -769,6 +783,7 @@ impl Shared {
                             // layout).
                             self.place_children(id);
                         });
+                        self.log_frame_changed(id);
                     }
                     None => violation(format_args!("SetFrame for unknown widget {id}")),
                 }
@@ -866,6 +881,13 @@ impl Shared {
                 ..
             } => self.show_context_menu(id, &menu, x, y, opening),
             Mutation::CloseContextMenu { id, opening, .. } => self.close_context_menu(id, opening),
+            mutation @ (Mutation::SetClipboardText { .. }
+            | Mutation::OpenUrl { .. }
+            | Mutation::SetActivationPolicy { .. }
+            | Mutation::SetStatusItem { .. }
+            | Mutation::AppendText { .. }
+            | Mutation::DecideNavigation { .. }
+            | Mutation::PostWebMessage { .. }) => self.apply_service_mutation(mutation),
             other => aluminium_core::unhandled!("appkit", "Mutation", &other),
         }
     }

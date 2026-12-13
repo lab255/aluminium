@@ -4,7 +4,10 @@
 #
 # They always run, except on a draft pull request that neither has the
 # `native` label nor changes a backend, the test kit, the conformance lists,
-# the visual baselines or CI. The inputs are the pull request's current state (the workflow reads
+# the visual baselines or scenes, CI, or what the visual report shows (the
+# core's components, controls and theme, and the examples): every pull
+# request that touches a backend, a component or an example gets a visual
+# report from all three platforms (WS-7 Phase D). The inputs are the pull request's current state (the workflow reads
 # it from the API, so re-running a job after labelling sees the label):
 #
 #   EVENT    the event name (pull_request, push, ...)
@@ -27,7 +30,13 @@ decide() {
        <<<"${CHANGED:-}"; then
     echo "a draft that changes what the native jobs test"; return 0
   fi
-  echo "a draft that neither has the native label nor changes a backend, the test kit or CI"
+  if grep -qE '^(crates/aluminium-core/src/(components|controls|theme)/|examples/)' \
+       <<<"${CHANGED:-}"; then
+    echo "a draft that changes a component, a control, the theme or an example (visual report)"
+    return 0
+  fi
+  echo "a draft that neither has the native label nor changes a backend, the test kit, CI," \
+       "a component, a control, the theme or an example"
   return 1
 }
 

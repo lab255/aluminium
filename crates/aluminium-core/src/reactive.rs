@@ -1508,4 +1508,18 @@ mod tests {
         dispose_scope(scope);
         assert_eq!(drops.get(), 3, "context, signal value and effect closure");
     }
+
+    /// A popover shown with no current window (a windowless status-item
+    /// app) is a logged no-op whose closed handle owns no signal: showing
+    /// and dropping many leaves the runtime as it was.
+    #[test]
+    fn a_windowless_popover_no_op_allocates_no_signal() {
+        let before = with_rt(|rt| rt.signals.len());
+        for _ in 0..100 {
+            let handle = crate::Popover::new(|| crate::Text::new("contents").into()).show();
+            assert!(!handle.is_open());
+        }
+        let after = with_rt(|rt| rt.signals.len());
+        assert_eq!(after, before, "live signal slots after 100 closed handles");
+    }
 }

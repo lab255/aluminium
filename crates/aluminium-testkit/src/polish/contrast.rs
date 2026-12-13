@@ -2,8 +2,9 @@
 
 use super::{violation, Violation};
 use aluminium_core::metrics::PlatformMetrics;
-use aluminium_core::theme::{ColorToken, Theme};
-use aluminium_core::{Appearance, ColorValue, Rgba};
+pub use aluminium_core::theme::kit::CONTRAST_PAIRS;
+use aluminium_core::theme::{ContrastIssue, Theme};
+use aluminium_core::{Appearance, Rgba};
 
 /// A WCAG 2 relative luminance, 0 (black) to 1 (white), of an sRGB colour
 /// (alpha ignored).
@@ -41,39 +42,10 @@ pub fn over(top: Rgba, bottom: Rgba) -> Rgba {
     )
 }
 
-/// A text colour token over a background token, with its minimum ratio.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct ContrastPair {
-    pub text: ColorToken,
-    pub background: ColorToken,
-    pub minimum: f64,
-}
-
-impl ContrastPair {
-    /// The pairs every built-in theme must meet: body text (primary and
-    /// secondary) on every background it is drawn on, and text on the
-    /// accent (prominent buttons), all at 4.5:1. Tertiary text is for
-    /// placeholders and disabled controls, which WCAG exempts.
-    pub const TEXT: [ContrastPair; 6] = [
-        ContrastPair::new(ColorToken::Label, ColorToken::WindowBackground),
-        ContrastPair::new(ColorToken::SecondaryLabel, ColorToken::WindowBackground),
-        ContrastPair::new(ColorToken::Label, ColorToken::ControlBackground),
-        ContrastPair::new(ColorToken::SecondaryLabel, ColorToken::ControlBackground),
-        ContrastPair::new(ColorToken::Label, ColorToken::ElevatedBackground),
-        ContrastPair::new(ColorToken::OnAccent, ColorToken::Accent),
-    ];
-
-    pub const fn new(text: ColorToken, background: ColorToken) -> Self {
-        Self {
-            text,
-            background,
-            minimum: 4.5,
-        }
-    }
-}
-
-/// **`contrast`** over a theme: every [`ContrastPair::TEXT`] pair, resolved
-/// in `appearance` (system colours through `metrics`), meets its minimum.
+/// **`contrast`** over a theme: every pair of the core's contrast table
+/// ([`CONTRAST_PAIRS`]: text, secondary text, text on fills, large text
+/// and non-text UI, each at its WCAG minimum) that fails in `appearance`
+/// at standard contrast. See [`theme_contrast_with`].
 pub fn theme_contrast(
     theme: &Theme,
     metrics: &dyn PlatformMetrics,
@@ -83,48 +55,46 @@ pub fn theme_contrast(
 }
 
 /// [`theme_contrast`] with the platform's "increase contrast" setting on
-/// or off: on, the theme's high-contrast overrides apply.
+/// or off. Built on [`Theme::contrast_report`] for `metrics`' platform
+/// (WS-9C), so the rules are the core's and nowhere else: 4.5:1 for text,
+/// 3:1 for large text and non-text UI (7:1 and 4.5:1 at high contrast),
+/// system colours at the values that platform reports
+/// ([`reference_system_color`](aluminium_core::theme::kit::reference_system_color)),
+/// and a documented native exception only for that platform's own preset
+/// with the pair's composited colours unchanged
+/// ([`theme_contrast_exceptions`] lists those).
 pub fn theme_contrast_with(
     theme: &Theme,
     metrics: &dyn PlatformMetrics,
     appearance: Appearance,
     increase_contrast: bool,
 ) -> Vec<Violation> {
-    let rgba = |token: ColorToken| match theme.resolve_with(token, appearance, increase_contrast) {
-        ColorValue::Rgba(c) => c,
-        ColorValue::System(s) => metrics.system_color(s, appearance),
-        _ => Rgba::rgb(0, 0, 0),
-    };
-    let mut out = Vec::new();
-    for pair in ContrastPair::TEXT {
-        let mut bg = rgba(pair.background);
-        if bg.a < 255 {
-            let mut window = rgba(ColorToken::WindowBackground);
-            window.a = 255;
-            bg = over(bg, window);
-        }
-        let fg = rgba(pair.text);
-        let ratio = contrast_ratio(fg, bg);
-        if ratio + 1e-9 < pair.minimum {
-            out.push(violation(
-                "contrast",
-                format!(
-                    "theme {:?} ({appearance:?}{}): {:?} {fg:?} on {:?} {bg:?} is \
-                     {ratio:.2}:1, below {}:1",
-                    theme.name,
-                    if increase_contrast {
-                        ", high contrast"
-                    } else {
-                        ""
-                    },
-                    pair.text,
-                    pair.background,
-                    pair.minimum
-                ),
-            ));
-        }
-    }
-    out
+    let report = theme.contrast_report(metrics.platform());
+    report
+        .issues
+        .iter()
+        .filter(|i| i.appearance == appearance && i.high_contrast == increase_contrast)
+        .map(|issue| violation("contrast", format!("theme {:?}: {issue}", theme.name)))
+        .collect()
+}
+
+/// The pairs below their minimum that [`theme_contrast_with`] waives in
+/// `appearance` at the given contrast: a platform preset's documented
+/// native exceptions (each issue names its
+/// [`NativeException`](aluminium_core::theme::kit::NativeException) and
+/// reason).
+pub fn theme_contrast_exceptions(
+    theme: &Theme,
+    metrics: &dyn PlatformMetrics,
+    appearance: Appearance,
+    increase_contrast: bool,
+) -> Vec<ContrastIssue> {
+    theme
+        .contrast_report(metrics.platform())
+        .native_exceptions
+        .into_iter()
+        .filter(|i| i.appearance == appearance && i.high_contrast == increase_contrast)
+        .collect()
 }
 
 #[cfg(test)]
