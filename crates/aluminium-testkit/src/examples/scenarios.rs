@@ -130,7 +130,10 @@ pub fn bespoke_scenario(example: Example) -> Option<Scenario> {
             .key(Key::End)
             .snapshot("custom-dark")
             .select(Locator::test_id("kit.preset"), 0)
-            .expect(Locator::test_id("kit.name"), Expect::Text("Aluminium".into()))
+            .expect(
+                Locator::test_id("kit.name"),
+                Expect::Text("Aluminium".into()),
+            )
             .snapshot("aluminium-dark"),
         "todo-rs" => s
             .type_text(Locator::placeholder("What needs doing?"), "Buy milk")
