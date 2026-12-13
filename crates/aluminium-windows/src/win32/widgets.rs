@@ -58,8 +58,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCOUNT, CB_GETCURSEL, CB_GETITEMHEIGHT, CB_RESETCONTENT,
     CB_SETCURSEL, CB_SETITEMHEIGHT, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN,
     GWL_STYLE, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNA, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_SETFONT, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_GROUP, WS_TABSTOP,
-    WS_VISIBLE, WS_VSCROLL,
+    WM_SETFONT, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_CONTROLPARENT,
+    WS_GROUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 pub(super) fn create_widget(
@@ -175,7 +175,13 @@ pub(super) fn create_widget(
         ),
         // Painted surface class (GDI fill + border). Material is intentionally
         // ignored below; native blur has no faithful Win32 equivalent.
-        WidgetKind::Surface => (ALU_SURFACE_CLASS, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN),
+        // `WS_CLIPSIBLINGS`: a surface paints its whole rect, so without it
+        // a backdrop at the bottom of the z-order paints over the rows that
+        // lie on it whenever it repaints after them.
+        WidgetKind::Surface => (
+            ALU_SURFACE_CLASS,
+            WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+        ),
         // Drawn with Direct2D by the surface class (`draw.rs`).
         WidgetKind::Shape => (ALU_SURFACE_CLASS, WS_CHILD | WS_VISIBLE),
         // An empty STATIC keeps the id valid for the frames, props and

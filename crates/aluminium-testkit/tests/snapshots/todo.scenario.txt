@@ -1,24 +1,39 @@
 ## two-todos
-window 1 "Todos" 380x520
-  Scroll #1 [0,0 380x520]
-    TextInput #2 "" [16,16 293x24]
-    Button #3 "Add" [317,16 47x27] disabled
-    Scroll #5 [16,59 348x410]
-      Checkbox #8 "Buy milk" [0,6 83x19] unchecked
-      Button #9 "✕" [316,2 32x27]
-      Checkbox #10 "Walk" [0,37 53x19] unchecked
-      Button #11 "✕" [316,33 32x27]
-    Label #6 "2 left · 0 done" [16,481 118x19]
-    Button #7 "Clear completed" [226,477 138x27] disabled
+window 1 "Todos" 400x520
+  Scroll #1 [0,0 400x520]
+    TextInput #2 "" [20,20 305x24]
+    Button #3 "Add" [333,20 47x27] disabled
+    Surface #4 [20,55 360x402]
+      Scroll #5 [0,0 360x402]
+        Surface #11 [2,2 356x28]
+          Label #12 "Buy milk" [8,5 279x19]
+          Checkbox #13 "Done" [295,5 53x19] unchecked
+        Surface #14 [2,30 356x28]
+          Label #15 "Walk" [8,5 279x19]
+          Checkbox #16 "Done" [295,5 53x19] unchecked
+      Image #6 [154,148 52x52] hidden
+      Label #7 "Nothing to Do" [114,206 133x24] hidden
+      Label #8 "Add a task above to get started." [57,236 246x19] hidden
+    Label #9 "2 todos left" [20,477 95x19]
+    Button #10 "Clear Completed" [242,473 138x27] disabled
 
 ## cleared
-window 1 "Todos" 380x520
-  Scroll #1 [0,0 380x520]
-    TextInput #2 "" [16,16 293x24]
-    Button #3 "Add" [317,16 47x27] disabled
-    Scroll #5 [16,59 348x410]
-      Checkbox #8 "Walk" [0,6 53x19] unchecked
-      Button #9 "✕" [316,2 32x27]
-    Label #6 "1 left · 0 done" [16,481 118x19]
-    Button #7 "Clear completed" [226,477 138x27] disabled
+window 1 "Todos" 400x520
+  Scroll #1 [0,0 400x520]
+    TextInput #2 "" [20,20 305x24]
+    Button #3 "Add" [333,20 47x27] disabled
+    Surface #4 [20,55 360x359]
+      Scroll #5 [0,0 360x359]
+        Surface #14 [2,2 356x28]
+          Label #15 "Walk" [8,5 279x19]
+          Checkbox #16 "Done" [295,5 53x19] unchecked
+      Image #6 [154,148 52x52] hidden
+      Label #7 "Nothing to Do" [114,206 133x24] hidden
+      Label #8 "Add a task above to get started." [57,236 246x19] hidden
+    Surface #17 [20,422 360x43]
+      Label #18 "Cleared 1 completed todo" [12,12 198x19]
+      Button #19 "Undo" [218,8 55x27]
+      Button #20 "Dismiss" [281,8 77x27]
+    Label #9 "1 todo left" [20,477 87x19]
+    Button #10 "Clear Completed" [242,473 138x27] disabled
 

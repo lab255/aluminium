@@ -597,6 +597,49 @@ fn step(verb: &str, args: &[Word]) -> Result<SceneStep, String> {
 mod tests {
     use super::*;
 
+    /// The registry scene for a capture scene the examples supply
+    /// (`examples::capture_scenes`, WS-11B): `<example>` is its
+    /// `in-use` scene, `<example>-<state>` its `<state>` scene, and a scene
+    /// with no steps is the example's initial window.
+    fn registry_name(supplied: &crate::examples::CaptureScene) -> String {
+        let (example, state) = supplied
+            .name
+            .split_once('-')
+            .unwrap_or((supplied.name, "in-use"));
+        if (supplied.scenario)().steps.is_empty() {
+            example.to_string()
+        } else {
+            format!("{example}.{state}")
+        }
+    }
+
+    /// Every capture scene WS-11B supplies for the rebuilt examples is in
+    /// the registry, and reaches the same window: run headless, both end
+    /// with the same tree.
+    #[test]
+    fn every_supplied_capture_scene_is_in_the_registry() {
+        let registry = all().expect("the registry parses");
+        for supplied in crate::examples::capture_scenes() {
+            let want = registry_name(&supplied);
+            let scene = registry
+                .iter()
+                .find(|s| s.name() == want)
+                .unwrap_or_else(|| panic!("{}: no registry scene {want}", supplied.name));
+            let end = |scenario: Scenario| {
+                let mut target = crate::HeadlessTarget::new(scenario.app());
+                crate::run(&scenario, &mut target)
+                    .unwrap_or_else(|e| panic!("{}: {e}", scenario.name));
+                crate::headless::tree_of(&target.ui).render()
+            };
+            assert_eq!(
+                end(scene.scenario()),
+                end((supplied.scenario)()),
+                "{want} does not reach {}'s state",
+                supplied.name
+            );
+        }
+    }
+
     #[test]
     fn a_scene_file_parses_into_named_states() {
         let states = parse(

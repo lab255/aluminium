@@ -1,4 +1,16 @@
 # Visual scenes for examples/crud-rs (docs/TESTING.md, "Visual snapshots").
 
 scene filtered
-  type placeholder "Surname prefix" "Muster"
+  type placeholder "Filter by surname" "Muster"
+  expect-shown "Erika Mustermann"
+
+# The first contact selected from the keyboard (WS-11B's `crud` capture
+# scene).
+scene in-use
+  focus Surface#0
+  key Home
+
+# Below the compact breakpoint the list sits above the form (WS-11B's
+# `crud-compact`).
+scene compact
+  resize 360 440

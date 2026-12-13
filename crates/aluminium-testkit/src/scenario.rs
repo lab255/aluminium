@@ -492,14 +492,16 @@ impl PointerPress {
     }
 }
 
-/// How to answer an alert: WS-1D's `inspect::AlertResponse`, mirrored
-/// until that lands in the core (without its `Key` variant, which no
-/// scenario uses yet).
+/// How to answer an alert: WS-1D's `inspect::AlertResponse`, mirrored.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum AlertResponse {
     /// Click the button at this index into the alert's buttons as sent.
     Button(usize),
+    /// Press this key in the alert: Return answers with the
+    /// `Default`-role button and Escape with the `Cancel`-role one; with
+    /// no such button the alert closes without one.
+    Key(aluminium_core::Key),
     /// Close the alert without a button.
     Dismiss,
 }

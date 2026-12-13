@@ -1645,6 +1645,64 @@ fn a_backdrop_stays_below_the_rows_it_lies_behind() {
         backdrops.first(),
         "the backdrop is at the bottom of the z-order"
     );
+    // ...and does not paint over the rows above it: it clips its siblings.
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, GWL_STYLE, WS_CLIPSIBLINGS,
+        };
+        let hwnd = driver.hwnd(backdrops[0]).unwrap();
+        // SAFETY: plain query on a live window.
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
+        assert_ne!(
+            style & WS_CLIPSIBLINGS.0 as isize,
+            0,
+            "the backdrop clips its siblings, so it never paints over the rows"
+        );
+    }
+    // The labels on it paint its fill behind their text, not the window's:
+    // the backdrop is their sibling, so their parent's background is the
+    // wrong answer to WM_CTLCOLORSTATIC.
+    {
+        use windows::Win32::Graphics::Gdi::{GetDC, ReleaseDC};
+        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_CTLCOLORSTATIC};
+        let fill = {
+            let st = driver.session().shared.state.borrow();
+            st.widgets[&backdrops[0].0].surface_brush
+        };
+        assert!(!fill.0.is_null(), "a grouped section's backdrop is painted");
+        let labels: Vec<WidgetId> = driver
+            .widgets()
+            .into_iter()
+            .filter(|id| {
+                driver.snapshot(*id).is_some_and(|s| {
+                    s.kind == WidgetKind::Label && !s.hidden && s.text.as_deref() == Some("Name")
+                })
+            })
+            .collect();
+        assert!(!labels.is_empty(), "the Name label");
+        for id in labels {
+            let hwnd = driver.hwnd(id).unwrap();
+            // SAFETY: the DC is released below; the label and its parent
+            // are live windows of this thread; the brush is compared, not
+            // kept.
+            let brush = unsafe {
+                let parent = GetParent(hwnd).expect("a parent");
+                let hdc = GetDC(Some(hwnd));
+                let answer = SendMessageW(
+                    parent,
+                    WM_CTLCOLORSTATIC,
+                    Some(WPARAM(hdc.0 as usize)),
+                    Some(LPARAM(hwnd.0 as isize)),
+                );
+                ReleaseDC(Some(hwnd), hdc);
+                answer.0
+            };
+            assert_eq!(
+                brush, fill.0 as isize,
+                "{id}: the label paints the backdrop's fill"
+            );
+        }
+    }
     let visible = |driver: &Win32TestDriver, kind: WidgetKind, text: Option<&str>| {
         driver
             .widgets()

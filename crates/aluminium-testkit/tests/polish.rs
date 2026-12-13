@@ -947,3 +947,28 @@ fn separate_forms_on_one_page_are_not_compared() {
         );
     }
 }
+
+/// A dark mount resolves the view's own colours dark: the model reports the
+/// window's appearance to the core, as a backend does.
+#[test]
+fn a_dark_mount_resolves_the_views_colours_dark() {
+    use aluminium_core::components::Page;
+    use aluminium_core::Text;
+    for preset in Preset::ALL {
+        let layout = polish::mount_with(
+            polish::MountOptions::new(preset, (320.0, 200.0)).appearance(Appearance::Dark),
+            || {
+                Page::new()
+                    .child(Text::new("Secondary").color(ColorToken::SecondaryLabel))
+                    .into()
+            },
+        );
+        let node = layout
+            .nodes
+            .iter()
+            .find(|n| n.text == "Secondary")
+            .expect("the label");
+        let want = layout.token(ColorToken::SecondaryLabel);
+        assert_eq!(layout.text_color(node), want, "{preset}");
+    }
+}

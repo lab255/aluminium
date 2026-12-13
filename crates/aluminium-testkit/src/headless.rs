@@ -64,22 +64,27 @@ impl Armed {
 }
 
 /// The alert button an answer chooses, checked against the alert's
-/// buttons (their roles, in order). Dismissing an alert is pressing
-/// Escape in it: its Cancel-role button, if it has one, on every backend.
+/// buttons (their roles, in order): an index is checked against their
+/// count; Return chooses the `Default`-role button and Escape the
+/// `Cancel`-role one (none: no button), as the core's headless reference
+/// answers. Dismissing an alert is pressing Escape in it.
 pub(crate) fn alert_button(
     id: u64,
     response: Option<AlertResponse>,
     roles: &[ButtonRole],
 ) -> Result<Option<usize>, String> {
-    let buttons = roles.len();
+    let with_role = |role| roles.iter().position(|r| *r == role);
     match response {
-        Some(AlertResponse::Button(index)) if index < buttons => Ok(Some(index)),
+        Some(AlertResponse::Button(index)) if index < roles.len() => Ok(Some(index)),
         Some(AlertResponse::Button(index)) => Err(format!(
-            "alert {id} has {buttons} buttons, so button {index} cannot be chosen"
+            "alert {id} has {} buttons, so button {index} cannot be chosen",
+            roles.len()
         )),
-        Some(AlertResponse::Dismiss) | None => {
-            Ok(roles.iter().position(|r| *r == ButtonRole::Cancel))
+        Some(AlertResponse::Key(Key::Enter)) => Ok(with_role(ButtonRole::Default)),
+        Some(AlertResponse::Key(Key::Escape) | AlertResponse::Dismiss) | None => {
+            Ok(with_role(ButtonRole::Cancel))
         }
+        Some(AlertResponse::Key(key)) => Err(format!("alert {id} does not answer {key:?}")),
     }
 }
 

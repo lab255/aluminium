@@ -32,9 +32,15 @@ impl DriverHooks for Win32TestDriver {
                 Ok(())
             }
             Input::RespondToNextAlert(response) => {
+                // Win32TestDriver has no key answer yet (owner WS-5).
                 self.respond_to_next_alert(match response {
                     AlertResponse::Button(index) => Some(*index),
                     AlertResponse::Dismiss => None,
+                    AlertResponse::Key(_) => {
+                        return Err(aluminium_core::inspect::missing_hook(
+                            "respond_to_next_alert_with_key",
+                        ))
+                    }
                 });
                 Ok(())
             }

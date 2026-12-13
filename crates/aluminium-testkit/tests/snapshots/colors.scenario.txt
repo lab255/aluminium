@@ -1,48 +1,88 @@
 ## coral
-window 1 "Color Mixer" 460x440
-  Scroll #1 [0,0 460x440]
-    Label #2 "R" [20,24 16x19]
-    Slider #3 [44,20 354x24] value=255
-    Label #4 "255" [406,24 34x19]
-    Label #5 "G" [20,56 16x19]
-    Slider #6 [44,52 354x24] value=127
-    Label #7 "127" [406,56 34x19]
-    Label #8 "B" [20,88 16x19]
-    Slider #9 [44,84 354x24] value=80
-    Label #10 "80" [406,88 34x19]
-    Surface #11 [20,128 420x72]
-    Label #12 "#FF7F50" [193,206 74x24]
-    Label #13 "rgb(255, 127, 80)" [164,236 133x19]
-    Button #14 "Coral" [36,366 62x27]
-    Button #15 "Mint" [110,366 55x27]
-    Button #16 "Sky" [177,366 47x27]
-    Button #17 "Sun" [236,366 47x27]
-    Button #18 "Plum" [295,366 55x27]
-    Button #19 "Slate" [362,366 62x27]
-    Checkbox #20 "Web safe" [20,401 83x19] unchecked
-    Label #21 "snaps the mix to multiples of 51" [111,401 246x19]
+window 1 "Color Mixer" 560x360
+  Scroll #1 [0,0 560x360]
+    Surface #2 [20,20 340x174]
+    Label #3 "Red" [20,20 0x0] hidden
+    Label #4 "Red" [32,20 0x0] hidden
+    Label #5 "Red" [32,31 27x19]
+    Slider #6 [168,28 180x24] value=255
+    Divider #7 [32,60 328x1]
+    Label #8 "Green" [20,20 0x0] hidden
+    Label #9 "Green" [32,61 0x0] hidden
+    Label #10 "Green" [32,72 42x19]
+    Slider #11 [168,69 180x24] value=127
+    Divider #12 [32,101 328x1]
+    Label #13 "Blue" [20,20 0x0] hidden
+    Label #14 "Blue" [32,102 0x0] hidden
+    Label #15 "Blue" [32,113 35x19]
+    Slider #16 [168,110 180x24] value=80
+    Divider #17 [32,142 328x1]
+    Label #18 "Web safe" [20,20 0x0] hidden
+    Label #19 "Web safe" [32,143 0x0] hidden
+    Label #20 "Web safe" [32,151 65x19]
+    Label #21 "Snaps each channel to a multiple of 51." [32,172 231x14]
+    Switch #22 [294,157 54x24] unchecked
+    Label #23 "Snaps each channel to a multiple of 51." [20,20 0x0] hidden
+    Surface #24 [380,20 160x218]
+    Label #25 "#FF7F50" [423,244 74x24]
+    Label #26 "rgb(255, 127, 80)" [394,274 133x19]
+    Surface #27 [20,313 520x27]
+      Surface #28 [2,2 79x23]
+        Label #29 "Coral" [18,2 42x19]
+      Surface #30 [81,2 72x23]
+        Label #31 "Mint" [18,2 35x19]
+      Surface #32 [153,2 64x23]
+        Label #33 "Sky" [18,2 27x19]
+      Surface #34 [217,2 63x23]
+        Label #35 "Sun" [18,2 27x19]
+      Surface #36 [280,2 72x23]
+        Label #37 "Plum" [19,2 35x19]
+      Surface #38 [352,2 79x23]
+        Label #39 "Slate" [19,2 42x19]
+      Surface #40 [431,2 87x23]
+        Label #41 "Custom" [19,2 50x19]
 
-## web-safe-red
-window 1 "Color Mixer" 460x440
-  Scroll #1 [0,0 460x440]
-    Label #2 "R" [20,24 16x19]
-    Slider #3 [44,20 354x24] value=255
-    Label #4 "255" [406,24 34x19]
-    Label #5 "G" [20,56 16x19]
-    Slider #6 [44,52 354x24] value=127
-    Label #7 "127" [406,56 34x19]
-    Label #8 "B" [20,88 16x19]
-    Slider #9 [44,84 354x24] value=80
-    Label #10 "80" [406,88 34x19]
-    Surface #11 [20,128 420x72]
-    Label #12 "#FF6666" [193,206 74x24]
-    Label #13 "rgb(255, 102, 102)" [160,236 140x19]
-    Button #14 "Coral" [36,366 62x27]
-    Button #15 "Mint" [110,366 55x27]
-    Button #16 "Sky" [177,366 47x27]
-    Button #17 "Sun" [236,366 47x27]
-    Button #18 "Plum" [295,366 55x27]
-    Button #19 "Slate" [362,366 62x27]
-    Checkbox #20 "Web safe" [20,401 83x19] checked
-    Label #21 "snaps the mix to multiples of 51" [111,401 246x19]
+## web-safe-custom
+window 1 "Color Mixer" 560x360
+  Scroll #1 [0,0 560x360]
+    Surface #2 [20,20 340x174]
+    Label #3 "Red" [20,20 0x0] hidden
+    Label #4 "Red" [32,20 0x0] hidden
+    Label #5 "Red" [32,31 27x19]
+    Slider #6 [168,28 180x24] value=0
+    Divider #7 [32,60 328x1]
+    Label #8 "Green" [20,20 0x0] hidden
+    Label #9 "Green" [32,61 0x0] hidden
+    Label #10 "Green" [32,72 42x19]
+    Slider #11 [168,69 180x24] value=127
+    Divider #12 [32,101 328x1]
+    Label #13 "Blue" [20,20 0x0] hidden
+    Label #14 "Blue" [32,102 0x0] hidden
+    Label #15 "Blue" [32,113 35x19]
+    Slider #16 [168,110 180x24] value=80
+    Divider #17 [32,142 328x1]
+    Label #18 "Web safe" [20,20 0x0] hidden
+    Label #19 "Web safe" [32,143 0x0] hidden
+    Label #20 "Web safe" [32,151 65x19]
+    Label #21 "Snaps each channel to a multiple of 51." [32,172 231x14]
+    Switch #22 [294,157 54x24] checked
+    Label #23 "Snaps each channel to a multiple of 51." [20,20 0x0] hidden
+    Surface #24 [380,20 160x218]
+    Label #25 "#006666" [423,244 74x24]
+    Label #26 "rgb(0, 102, 102)" [398,274 125x19]
+    Surface #27 [20,313 520x27]
+      Surface #28 [2,2 79x23]
+        Label #29 "Coral" [18,2 42x19]
+      Surface #30 [81,2 72x23]
+        Label #31 "Mint" [18,2 35x19]
+      Surface #32 [153,2 64x23]
+        Label #33 "Sky" [18,2 27x19]
+      Surface #34 [217,2 63x23]
+        Label #35 "Sun" [18,2 27x19]
+      Surface #36 [280,2 72x23]
+        Label #37 "Plum" [19,2 35x19]
+      Surface #38 [352,2 79x23]
+        Label #39 "Slate" [19,2 42x19]
+      Surface #40 [431,2 87x23]
+        Label #41 "Custom" [19,2 50x19]
 
