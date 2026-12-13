@@ -568,6 +568,15 @@ impl ScenarioTarget for HeadlessTarget {
         Ok((self.ui.window_of(id), self.ui.absolute_frame(id)))
     }
 
+    fn scrolled_into_view(&self, id: WidgetId) -> Result<bool, String> {
+        self.widget(id)?;
+        Ok(self.ui.chrome.scrolled_into_view.contains(&id))
+    }
+
+    fn web_messages(&self, id: WidgetId) -> Result<Vec<String>, String> {
+        Ok(self.widget(id)?.chrome.posted_messages.clone())
+    }
+
     fn window_insets(&self, window: WindowId) -> Result<aluminium_core::WindowInsets, String> {
         self.ui
             .windows

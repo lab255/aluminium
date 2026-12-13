@@ -127,6 +127,20 @@ pub trait TestDriverExt: BackendTestDriver {
         None
     }
 
+    /// Whether the platform shows `id` within its scroll view (scrolled
+    /// into view). `None` (the default): the driver cannot tell.
+    fn scrolled_into_view(&self, id: WidgetId) -> Option<bool> {
+        let _ = id;
+        None
+    }
+
+    /// The messages web view `id`'s page received from the app, read from
+    /// the page. `None` (the default): the driver cannot read them.
+    fn web_messages(&self, id: WidgetId) -> Option<Vec<String>> {
+        let _ = id;
+        None
+    }
+
     /// Read `field` of `id` back from the native widget: `Ok(None)` when it
     /// does not apply to the widget's kind. The default refuses as a
     /// missing readback.
@@ -674,6 +688,20 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
         }
     }
 
+    /// Read back natively ([`TestDriverExt::scrolled_into_view`]).
+    fn scrolled_into_view(&self, id: WidgetId) -> Result<bool, String> {
+        self.driver
+            .scrolled_into_view(id)
+            .ok_or_else(|| crate::native::hooks::missing_readback_named("scrolled_into_view"))
+    }
+
+    /// Read from the page natively ([`TestDriverExt::web_messages`]).
+    fn web_messages(&self, id: WidgetId) -> Result<Vec<String>, String> {
+        self.driver
+            .web_messages(id)
+            .ok_or_else(|| crate::native::hooks::missing_readback_named("web_messages"))
+    }
+
     /// The URLs the driver intercepted, if they equal the shadow's.
     fn opened_urls(&self) -> Result<Vec<String>, String> {
         let want = self.shadow.opened_urls()?;
@@ -849,6 +877,14 @@ impl TestDriverExt for HeadlessDriver {
 
     fn window_insets(&self, window: WindowId) -> Option<aluminium_core::WindowInsets> {
         self.target.window_insets(window).ok()
+    }
+
+    fn scrolled_into_view(&self, id: WidgetId) -> Option<bool> {
+        self.target.scrolled_into_view(id).ok()
+    }
+
+    fn web_messages(&self, id: WidgetId) -> Option<Vec<String>> {
+        self.target.web_messages(id).ok()
     }
 
     fn opened_urls(&self) -> Result<Vec<String>, String> {

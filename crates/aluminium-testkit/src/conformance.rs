@@ -1908,7 +1908,10 @@ fn web_view() -> Scenario {
     .expect_shown("web title Page")
     .web_post_from_page(Locator::nth(WidgetKind::WebView, 0), "ping")
     .expect_shown("web message ping")
+    .expect_web_messages(Locator::nth(WidgetKind::WebView, 0), &[])
     .click("Post")
+    // The page received the app's message.
+    .expect_web_messages(Locator::nth(WidgetKind::WebView, 0), &["hello page"])
 }
 
 /// `MaxLines`, `FollowTail` and `AppendText`: appended lines, capped.
@@ -2140,7 +2143,10 @@ fn scroll_to_visible() -> Scenario {
             .into()
         })
     })
+    .expect_scrolled_into_view("far", false)
     .click("Jump")
+    // The far button is revealed, not just asked about.
+    .expect_scrolled_into_view("far", true)
 }
 
 /// `AccessibilitySelected` and `AccessibilityRequired`, in the platform

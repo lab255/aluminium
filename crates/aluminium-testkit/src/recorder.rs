@@ -60,6 +60,8 @@ pub struct MirrorWidget {
     pub test_id: Option<String>,
     /// `Prop::AccessibilityLabel`, to locate a widget by it.
     pub a11y_label: Option<String>,
+    /// The messages the core posted to a web view's page.
+    pub posted_messages: Vec<String>,
     pub key_equivalent: Option<Shortcut>,
     pub button_role: ButtonRole,
     /// An input method has marked text in this input.
@@ -271,6 +273,7 @@ impl Mirror {
                         clickable: false,
                         test_id: None,
                         a11y_label: None,
+                        posted_messages: Vec::new(),
                         key_equivalent: None,
                         button_role: ButtonRole::Normal,
                         composing: false,
@@ -502,13 +505,14 @@ impl Mirror {
                         "contract: navigation {navigation} decided twice"
                     );
                 }
-                Mutation::PostWebMessage { id, .. } => {
+                Mutation::PostWebMessage { id, message } => {
                     let w = self.widget_mut(*id, "PostWebMessage");
                     assert_eq!(
                         w.kind,
                         WidgetKind::WebView,
                         "contract: PostWebMessage to {id}"
                     );
+                    w.posted_messages.push(message.clone());
                 }
                 Mutation::AppendText { id, text } => {
                     let w = self.widget_mut(*id, "AppendText");
@@ -2046,6 +2050,21 @@ impl ScenarioTarget for RecordingTarget {
             .window_of(id)
             .ok_or_else(|| format!("{id} is in no window"))?;
         Ok((window, self.mirror.absolute_frame(id)))
+    }
+
+    fn scrolled_into_view(&self, id: WidgetId) -> Result<bool, String> {
+        if !self.mirror.widgets.contains_key(&id) {
+            return Err(format!("{id} is not mounted"));
+        }
+        Ok(self.mirror.scrolled_into_view.contains(&id))
+    }
+
+    fn web_messages(&self, id: WidgetId) -> Result<Vec<String>, String> {
+        self.mirror
+            .widgets
+            .get(&id)
+            .map(|w| w.posted_messages.clone())
+            .ok_or_else(|| format!("{id} is not mounted"))
     }
 
     fn window_insets(&self, window: WindowId) -> Result<WindowInsets, String> {

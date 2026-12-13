@@ -87,6 +87,29 @@ impl<A: ScenarioTarget, B: ScenarioTarget> ScenarioTarget for Lockstep<A, B> {
             ))
         }
     }
+    fn scrolled_into_view(&self, id: WidgetId) -> Result<bool, String> {
+        let (a, b) = (
+            self.a.scrolled_into_view(id)?,
+            self.b.scrolled_into_view(id)?,
+        );
+        if a == b {
+            Ok(a)
+        } else {
+            Err(format!(
+                "targets disagree on {id} scrolled into view: {a} and {b}"
+            ))
+        }
+    }
+    fn web_messages(&self, id: WidgetId) -> Result<Vec<String>, String> {
+        let (a, b) = (self.a.web_messages(id)?, self.b.web_messages(id)?);
+        if a == b {
+            Ok(a)
+        } else {
+            Err(format!(
+                "targets disagree on {id}'s page messages: {a:?} and {b:?}"
+            ))
+        }
+    }
     fn opened_urls(&self) -> Result<Vec<String>, String> {
         let (a, b) = (self.a.opened_urls()?, self.b.opened_urls()?);
         if a == b {

@@ -180,6 +180,33 @@ impl TestDriverExt for NativeDriver {
         ))
     }
 
+    /// Whether AppKit shows the widget's view within its clip views:
+    /// its `visibleRect` is not empty.
+    fn scrolled_into_view(&self, id: WidgetId) -> Option<bool> {
+        let view = self.driver.view(id)?;
+        let Some(scroll) = view.enclosingScrollView() else {
+            // Not in a scroll view: nothing scrolls it out of view.
+            return Some(true);
+        };
+        let document = scroll.documentView()?;
+        let shown = scroll.documentVisibleRect();
+        let frame = view.convertRect_toView(view.bounds(), Some(&document));
+        let overlap = |a0: f64, a1: f64, b0: f64, b1: f64| a0 < b1 && b0 < a1;
+        Some(
+            overlap(
+                frame.origin.x,
+                frame.origin.x + frame.size.width,
+                shown.origin.x,
+                shown.origin.x + shown.size.width,
+            ) && overlap(
+                frame.origin.y,
+                frame.origin.y + frame.size.height,
+                shown.origin.y,
+                shown.origin.y + shown.size.height,
+            ),
+        )
+    }
+
     /// What the backend declared to its core, for the shadow.
     fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
         Some(self.driver.core().capabilities())
