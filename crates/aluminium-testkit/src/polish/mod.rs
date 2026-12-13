@@ -297,10 +297,53 @@ fn on_scale(gap: f32, values: &[f32]) -> bool {
 /// ([`Layout::follows_the_window`]) is flexible space (a `Spacer`, a
 /// justified stack, a growing sibling), which the layout primitives
 /// produce on purpose, so it is not checked; a fixed gap of any size is.
+/// Nor is a gap with an untagged sibling inside it (a heading between two
+/// tagged frames): the tagged frames are not adjacent, and the untagged
+/// one is not asserted on.
+///
+/// A tagged widget directly inside a tagged container (a surface or scroll
+/// view) is inset on the scale from the container's leading or trailing
+/// edge, measured for its row: from the first sibling beside it to the
+/// last (the gaps between them are checked above). A side counts as
+/// fitting when that inset is on the scale (or 0), or when the row's edge
+/// lines up with a sibling's edge whose row fits (a grid column, a stack
+/// cell). A widget centred under a wider sibling that fits, or centred in
+/// a container that grows with the window (both insets follow it), is
+/// placed by alignment (an empty state's lines) and is not checked.
 pub fn spacing_on_scale(layout: &Layout) -> Vec<Violation> {
     let values = on_scale_values(&layout.theme);
     let vertical = |r: &Rect| (r.y, r.y + r.height);
     let horizontal = |r: &Rect| (r.x, r.x + r.width);
+    let siblings = |node: &Node| -> Vec<&Node> {
+        layout
+            .nodes
+            .iter()
+            .filter(|n| n.visible && n.parent == node.parent && n.index != node.index)
+            .collect()
+    };
+    // An untagged sibling of the group lies wholly inside the gap between
+    // `end` and `start` along `span` (and, for a gap within a row,
+    // overlaps the row across it).
+    let interrupted = |group: &[&Node],
+                       end: f32,
+                       start: f32,
+                       span: &dyn Fn(&Rect) -> (f32, f32),
+                       across: Option<(f32, f32)>| {
+        let Some(first) = group.first() else {
+            return false;
+        };
+        siblings(first).into_iter().chain([*first]).any(|n| {
+            let (s, e) = span(&n.frame);
+            n.tags.is_empty()
+                && e - s > EPSILON
+                && s >= end - EPSILON
+                && e <= start + EPSILON
+                && across.is_none_or(|(a, b)| {
+                    let (y0, y1) = vertical(&n.frame);
+                    y0 < b - EPSILON && a < y1 - EPSILON
+                })
+        })
+    };
     let mut out = Vec::new();
     for group in layout.sibling_groups(|n| !n.tags.is_empty()) {
         let rows = bands(&group, vertical);
@@ -308,6 +351,7 @@ pub fn spacing_on_scale(layout: &Layout) -> Vec<Violation> {
             let gap = pair[1].start - pair[0].end;
             if gap > EPSILON
                 && !on_scale(gap, &values)
+                && !interrupted(&group, pair[0].end, pair[1].start, &vertical, None)
                 && !layout.follows_the_window(&pair[0].nodes, &pair[1].nodes, vertical)
             {
                 out.push(violation(
@@ -327,6 +371,13 @@ pub fn spacing_on_scale(layout: &Layout) -> Vec<Violation> {
                 let gap = pair[1].start - pair[0].end;
                 if gap > EPSILON
                     && !on_scale(gap, &values)
+                    && !interrupted(
+                        &group,
+                        pair[0].end,
+                        pair[1].start,
+                        &horizontal,
+                        Some((row.start, row.end)),
+                    )
                     && !layout.follows_the_window(&pair[0].nodes, &pair[1].nodes, horizontal)
                 {
                     out.push(violation(
@@ -343,7 +394,29 @@ pub fn spacing_on_scale(layout: &Layout) -> Vec<Violation> {
         }
     }
     // A tagged widget inside a tagged container (a surface or scroll
-    // view): its leading or its trailing inset is on the scale.
+    // view): its row's leading or trailing inset is on the scale (see
+    // above). Strictly on the scale: a wide inset is no flexible space
+    // here, since only one of the two sides has to fit.
+    let fits =
+        |inset: f32| inset.abs() < EPSILON || values.iter().any(|v| (inset - v).abs() < EPSILON);
+    let insets = |node: &Node, container: &Node| {
+        (
+            node.frame.x - container.frame.x,
+            container.frame.x + container.frame.width - (node.frame.x + node.frame.width),
+        )
+    };
+    // Each side's inset in every resized layout, or `None` once a frame is
+    // gone from one.
+    let resized_insets = |node: &Node, container: &Node| -> Vec<Option<(f32, f32)>> {
+        layout
+            .resized
+            .iter()
+            .map(|frames| {
+                let (n, c) = (frames.get(&node.id)?, frames.get(&container.id)?);
+                Some((n.x - c.x, c.x + c.width - (n.x + n.width)))
+            })
+            .collect()
+    };
     for node in layout
         .nodes
         .iter()
@@ -356,19 +429,65 @@ pub fn spacing_on_scale(layout: &Layout) -> Vec<Violation> {
         let Some(container) = container.filter(|c| !c.tags.is_empty()) else {
             continue;
         };
-        let leading = node.frame.x - container.frame.x;
-        let trailing =
-            container.frame.x + container.frame.width - (node.frame.x + node.frame.width);
-        // Strictly on the scale: a wide inset is no flexible space here,
-        // since only one of the two sides has to fit.
-        let fits = |inset: f32| {
-            inset.abs() < EPSILON || values.iter().any(|v| (inset - v).abs() < EPSILON)
+        let (leading, trailing) = insets(node, container);
+        let solid = |n: &Node| n.frame.width > EPSILON && n.frame.height > EPSILON;
+        // The insets of `of`'s row in the container: from the leading edge
+        // of the first sibling beside it to the trailing edge of the last
+        // (siblings whose vertical spans overlap its own; not a backdrop
+        // behind it).
+        let row_insets = |of: &Node| -> (f32, f32) {
+            let (b0, b1) = vertical(&of.frame);
+            let (mut x0, mut x1) = (of.frame.x, of.frame.x + of.frame.width);
+            for n in siblings(of).into_iter().filter(|n| solid(n)) {
+                let (a0, a1) = vertical(&n.frame);
+                if a0 < b1 - EPSILON && b0 < a1 - EPSILON && !contains(&n.frame, &of.frame) {
+                    x0 = x0.min(n.frame.x);
+                    x1 = x1.max(n.frame.x + n.frame.width);
+                }
+            }
+            (
+                x0 - container.frame.x,
+                container.frame.x + container.frame.width - x1,
+            )
         };
-        if !fits(leading) && !fits(trailing) {
+        let (row_leading, row_trailing) = row_insets(node);
+        let others: Vec<&Node> = siblings(node)
+            .into_iter()
+            .filter(|n| solid(n) && !contains(&n.frame, &node.frame))
+            .collect();
+        // The row's edge lines up with another sibling's edge whose own row
+        // inset fits: a column of a grid, a cell of a stack.
+        let leading_lined_up = others.iter().any(|n| {
+            (n.frame.x - container.frame.x - row_leading).abs() < EPSILON && fits(row_insets(n).0)
+        });
+        let trailing_lined_up = others.iter().any(|n| {
+            (container.frame.x + container.frame.width - (n.frame.x + n.frame.width) - row_trailing)
+                .abs()
+                < EPSILON
+                && fits(row_insets(n).1)
+        });
+        let moved = |side: fn((f32, f32)) -> f32| {
+            resized_insets(node, container)
+                .iter()
+                .any(|r| r.is_none_or(|r| (side(r) - side((leading, trailing))).abs() > 0.01))
+        };
+        let centred = (leading - trailing).abs() < 1.0
+            && others.iter().any(|n| {
+                let (l, t) = row_insets(n);
+                n.frame.width > node.frame.width + EPSILON && (fits(l) || fits(t))
+            });
+        // Both sides follow the window: centred in a growing container.
+        // (One side alone does whenever the widget is aligned to the other,
+        // so it says nothing about the inset that is meant to fit.)
+        let flexible = moved(|(l, _)| l) && moved(|(_, t)| t);
+        let leading_fits = fits(row_leading) || leading_lined_up;
+        let trailing_fits = fits(row_trailing) || trailing_lined_up;
+        if !leading_fits && !trailing_fits && !centred && !flexible {
             out.push(violation(
                 "spacing_on_scale",
                 format!(
-                    "{} is inset {leading} / {trailing} in {}: neither is on the scale {values:?}",
+                    "{} is inset {row_leading} / {row_trailing} (its row's) in {}: neither is \
+                     on the scale {values:?}",
                     layout.describe(node),
                     layout.describe(container)
                 ),
@@ -528,10 +647,14 @@ fn union(frames: impl Iterator<Item = Rect>) -> Option<Rect> {
 ///   coincide (the trailing edge of their text under
 ///   [`LabelAlignment::Trailing`], the leading edge otherwise) and the
 ///   controls' leading alignment edges coincide.
+///
+/// Separate forms that share a group (every `Form` tags its parts with
+/// the empty group) are told apart as [`forms`] does, and compared only
+/// within themselves.
 pub fn form_columns_align(layout: &Layout) -> Vec<Violation> {
     let mut out = Vec::new();
-    for form in layout.groups_of("form.") {
-        let tagged = |name: &str| layout.tagged(name, &form);
+    for (form, members) in forms(layout) {
+        let tagged = |name: &str| members_tagged(&members, name);
         let (labels, controls) = (tagged("form.label"), tagged("form.control"));
         let mut rows = tagged("form.row");
         if rows.is_empty() {
@@ -631,6 +754,93 @@ pub fn form_columns_align(layout: &Layout) -> Vec<Violation> {
         ));
     }
     out
+}
+
+/// The forms on a layout: for each group of `form.*` tags, its tagged
+/// nodes, split into separate forms where they can be told apart. Every
+/// `Form` tags its parts with the empty group, so one page's forms share
+/// it. A form's sections (`form.group` surfaces, with their
+/// `form.section.*` headers and footers) are siblings in one grid, so the
+/// sections of one native parent belong to one form until a sibling with
+/// no `form.*` tag of the group comes between them (a heading, another
+/// component). Each of the group's tagged nodes then belongs to the form
+/// whose span holds its centre; nodes outside every form's span (forms
+/// tagged by hand, with no `form.group`) make one form of their own. The
+/// name is the group, with `#2`, `#3`… after the first form.
+pub fn forms(layout: &Layout) -> Vec<(String, Vec<&Node>)> {
+    let vertical = |r: &Rect| (r.y, r.y + r.height);
+    let mut out = Vec::new();
+    for group in layout.groups_of("form.") {
+        let in_group = |n: &Node| {
+            n.tags
+                .iter()
+                .any(|t| t.name.starts_with("form.") && t.group == group)
+        };
+        let section = |n: &Node| {
+            n.tags.iter().any(|t| {
+                t.group == group
+                    && matches!(
+                        t.name.as_str(),
+                        "form.group" | "form.section.header" | "form.section.footer"
+                    )
+            })
+        };
+        // Each form's span: its window and its bounds.
+        let mut spans: Vec<(WindowId, Rect)> = Vec::new();
+        for siblings in layout.sibling_groups(|_| true) {
+            if !siblings.iter().any(|n| section(n)) {
+                continue;
+            }
+            let mut current: Option<(WindowId, Rect)> = None;
+            for band in bands(&siblings, vertical) {
+                let nodes: Vec<&Node> = band.nodes.iter().map(|i| layout.node(*i)).collect();
+                if !nodes.iter().any(|n| in_group(n)) {
+                    spans.extend(current.take());
+                    continue;
+                }
+                for n in nodes.into_iter().filter(|n| section(n)) {
+                    current = Some(match current {
+                        Some((w, r)) => (w, union([r, n.frame].into_iter()).unwrap_or(r)),
+                        None => (n.window, n.frame),
+                    });
+                }
+            }
+            spans.extend(current);
+        }
+        let mut split: Vec<Vec<&Node>> = vec![Vec::new(); spans.len() + 1];
+        for node in layout.nodes.iter().filter(|n| n.visible && in_group(n)) {
+            let (cx, cy) = (
+                node.frame.x + node.frame.width / 2.0,
+                node.frame.y + node.frame.height / 2.0,
+            );
+            let at = spans.iter().position(|(w, r)| {
+                *w == node.window
+                    && cx >= r.x - EPSILON
+                    && cx <= r.x + r.width + EPSILON
+                    && cy >= r.y - EPSILON
+                    && cy <= r.y + r.height + EPSILON
+            });
+            split[at.unwrap_or(spans.len())].push(node);
+        }
+        for (n, form) in split.into_iter().filter(|f| !f.is_empty()).enumerate() {
+            let name = if n == 0 {
+                group.clone()
+            } else {
+                format!("{group}#{}", n + 1)
+            };
+            out.push((name, form));
+        }
+    }
+    out
+}
+
+/// The members carrying a tag named `name` (of any group).
+fn members_tagged<'a>(members: &[&'a Node], name: &str) -> Vec<&'a Node> {
+    members
+        .iter()
+        .copied()
+        .filter(|n| n.tags.iter().any(|t| t.name == name))
+        .collect()
 }
 
 fn contains(outer: &Rect, inner: &Rect) -> bool {
@@ -920,12 +1130,13 @@ pub fn contrast_in_layout(layout: &Layout) -> Vec<Violation> {
 /// [`Node::first_baseline`]: a native readback where the backend reports
 /// one, else what the control draws by its metrics. A stacked label (above
 /// its control) and a control that draws no text (a switch, a slider) have
-/// nothing to share, so are not compared.
+/// nothing to share, so are not compared. Separate forms are told apart
+/// as [`forms`] does.
 pub fn baselines_align(layout: &Layout) -> Vec<Violation> {
     let mut out = Vec::new();
-    for form in layout.groups_of("form.") {
-        let controls = layout.tagged("form.control", &form);
-        for label in layout.tagged("form.label", &form) {
+    for (form, members) in forms(layout) {
+        let controls = members_tagged(&members, "form.control");
+        for label in members_tagged(&members, "form.label") {
             let Some(label_baseline) = label.first_baseline() else {
                 continue;
             };

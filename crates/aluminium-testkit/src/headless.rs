@@ -233,13 +233,16 @@ impl HeadlessTarget {
 }
 
 /// Whether `item` is a toolbar search field with this placeholder.
+/// Whether `item` is the search field `placeholder` names (`""`: any
+/// search field, the first in the toolbar).
 pub(crate) fn is_search(
     item: &aluminium_core::protocol::NativeToolbarItem,
     placeholder: &str,
 ) -> bool {
     matches!(
         &item.kind,
-        aluminium_core::protocol::ToolbarItemKind::Search { placeholder: p } if p == placeholder
+        aluminium_core::protocol::ToolbarItemKind::Search { placeholder: p }
+            if placeholder.is_empty() || p == placeholder
     )
 }
 
@@ -297,6 +300,9 @@ pub fn tree_of(ui: &HeadlessUi) -> Tree {
                 placeholder: w.placeholder.clone(),
                 test_id: w.a11y_identifier.clone(),
                 clickable: w.clickable,
+                context_menu: w.context_menu,
+                button_role: w.button_role,
+                a11y_label: w.a11y_label.clone(),
                 state: snapshot_in(ui, *id),
             })
             .collect(),
@@ -548,6 +554,18 @@ impl ScenarioTarget for HeadlessTarget {
 
     fn clipboard(&self) -> Result<Option<String>, String> {
         Ok(self.ui.chrome.clipboard.clone())
+    }
+
+    fn window_point(&self, id: WidgetId) -> Result<(WindowId, f32, f32), String> {
+        if !self.ui.widgets.contains_key(&id) {
+            return Err(format!("{id} is not mounted"));
+        }
+        let frame = self.ui.absolute_frame(id);
+        Ok((
+            self.ui.window_of(id),
+            frame.x + frame.width / 2.0,
+            frame.y + frame.height / 2.0,
+        ))
     }
 
     fn opened_urls(&self) -> Result<Vec<String>, String> {

@@ -684,9 +684,20 @@ or harness change). Each `scene <name>` block (lower-case letters, digits,
 `toggle L`, `type L "text"`, `submit L`, `set L 42`, `select L 2`,
 `spin L up|down`, `focus L`, `hover L`, `press X Y` (the primary button held down at a window point, for a pressed state), `key Name` (`Enter`, `Tab`,
 `Space`, `Escape`, `Backspace`, `Delete`, arrows, `Home`, `End`, `PageUp`,
-`PageDown`, `F1`…`F24`, or one character), `resize W H`, `wait MS`,
+`PageDown`, `F1`…`F24`, or one character, after modifiers joined by
+`+`: `key primary+shift+f`, where `primary` is ⌘ on macOS and Ctrl
+elsewhere), `menu "View" "Toggle Sidebar"` (a menu bar item by its path),
+`toolbar-search "text"` (the toolbar's search field; `toolbar-search
+"Placeholder" "text"` picks one), `context-menu L "Item" …` (L's context
+menu, or its row's, and the item by its path; no path dismisses it),
+`click-row L` (a pointer press and release at L's centre: a list row by
+its title), `alert N` / `alert dismiss` (the answer to the next alert,
+given before the step that opens it), `resize W H`, `wait MS`,
 `expect-shown "text"`, `expect-absent L`. A locator `L` is `"text"`,
-`placeholder "text"`, `id name` (a `.test_id()`) or `Kind#n` (`Button#3`).
+`placeholder "text"`, `id name` (a `.test_id()`), `label "name"` (the
+accessible name, `.a11y_label()`), `role default` /
+`role cancel` / `role destructive` (a dialog's button by its role) or
+`Kind#n` (`Button#3`).
 A malformed file, or one naming no example, fails the run; an expectation
 that fails makes the scene `NOT CAPTURED`. The syntax is in
 `visual::scenes`.

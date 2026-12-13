@@ -58,6 +58,8 @@ pub struct MirrorWidget {
     pub clickable: bool,
     /// `Prop::AccessibilityIdentifier`.
     pub test_id: Option<String>,
+    /// `Prop::AccessibilityLabel`, to locate a widget by it.
+    pub a11y_label: Option<String>,
     pub key_equivalent: Option<Shortcut>,
     pub button_role: ButtonRole,
     /// An input method has marked text in this input.
@@ -270,6 +272,7 @@ impl Mirror {
                         focusable: false,
                         clickable: false,
                         test_id: None,
+                        a11y_label: None,
                         key_equivalent: None,
                         button_role: ButtonRole::Normal,
                         composing: false,
@@ -587,14 +590,42 @@ impl Mirror {
         let w = &self.widgets[&id];
         let mut frame = w.frame.unwrap_or_default();
         let mut parent = w.parent;
-        while let NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) = parent {
+        while let Some(p) = crate::tree::container_of(parent) {
             let pw = &self.widgets[&p];
             let f = pw.frame.unwrap_or_default();
-            frame.x += f.x;
-            frame.y += f.y;
+            let (ox, oy) = self.content_origin(parent);
+            frame.x += f.x + ox;
+            frame.y += f.y + oy;
             parent = pw.parent;
         }
         frame
+    }
+
+    /// Where `parent`'s coordinate space starts relative to its
+    /// container's frame origin: a split pane's offset, as
+    /// `HeadlessUi::content_origin` places it.
+    fn content_origin(&self, parent: NativeParent) -> (f32, f32) {
+        match parent {
+            NativeParent::SplitPane { split, pane } => {
+                let w = &self.widgets[&split];
+                let width = w.frame.map_or(0.0, |f| f.width);
+                let offsets = split_pane_offsets_in(&w.split_panes, width);
+                (offsets.get(pane as usize).copied().unwrap_or(0.0), 0.0)
+            }
+            _ => (0.0, 0.0),
+        }
+    }
+
+    /// Whether `parent` hides its content: a collapsed split pane does.
+    fn parent_hides(&self, parent: NativeParent) -> bool {
+        match parent {
+            NativeParent::SplitPane { split, pane } => self
+                .widgets
+                .get(&split)
+                .and_then(|w| w.split_panes.get(pane as usize))
+                .is_some_and(|p| p.collapsed),
+            _ => false,
+        }
     }
 
     /// The widget that takes a pointer press at `(x, y)` in `window`, by
@@ -614,12 +645,16 @@ impl Mirror {
             if !contains(f, x, y) {
                 continue;
             }
-            let content = match w.kind {
-                WidgetKind::Surface => Some(NativeParent::SurfaceContent(id)),
-                WidgetKind::Scroll => Some(NativeParent::ScrollContent(id)),
-                _ => None,
+            let content: Vec<NativeParent> = match w.kind {
+                WidgetKind::Surface => vec![NativeParent::SurfaceContent(id)],
+                WidgetKind::Scroll => vec![NativeParent::ScrollContent(id)],
+                WidgetKind::SplitView => (0..w.split_panes.len() as u32)
+                    .map(|pane| NativeParent::SplitPane { split: id, pane })
+                    .filter(|p| !self.parent_hides(*p))
+                    .collect(),
+                _ => Vec::new(),
             };
-            if let Some(hit) = content.and_then(|c| self.hit_in(c, x, y)) {
+            if let Some(hit) = content.into_iter().find_map(|c| self.hit_in(c, x, y)) {
                 return Some(hit);
             }
             let takes_pointer = match w.kind {
@@ -653,7 +688,7 @@ impl Mirror {
             let Some(w) = self.widgets.get(&id) else {
                 return false;
             };
-            if w.hidden {
+            if w.hidden || self.parent_hides(w.parent) {
                 return true;
             }
             current = crate::tree::container_of(w.parent);
@@ -788,6 +823,9 @@ impl Mirror {
                     placeholder: w.placeholder.clone(),
                     test_id: w.test_id.clone(),
                     clickable: w.clickable,
+                    context_menu: w.context_menu,
+                    button_role: w.button_role,
+                    a11y_label: w.a11y_label.clone(),
                     state: Some(self.snapshot(*id, w)),
                 })
                 .collect(),
@@ -885,6 +923,7 @@ fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
         Prop::Focusable(f) => w.focusable = *f,
         Prop::Clickable(c) => w.clickable = *c,
         Prop::AccessibilityIdentifier(id) => w.test_id = Some(id.clone()),
+        Prop::AccessibilityLabel(label) => w.a11y_label = Some(label.clone()),
         Prop::KeyEquivalent(shortcut) => w.key_equivalent = Some(*shortcut),
         Prop::ButtonRole(role) => w.button_role = *role,
         Prop::Tooltip(tip) => w.tooltip = Some(tip.clone()).filter(|t| !t.is_empty()),
@@ -1650,8 +1689,7 @@ impl RecordingTarget {
         loop {
             match self.mirror.widgets.get(&id)?.parent {
                 NativeParent::Window(window) => return Some(window),
-                NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) => id = p,
-                _ => return None,
+                parent => id = crate::tree::container_of(parent)?,
             }
         }
     }
@@ -2003,6 +2041,18 @@ impl ScenarioTarget for RecordingTarget {
 
     fn clipboard(&self) -> Result<Option<String>, String> {
         Ok(self.mirror.clipboard.clone())
+    }
+
+    fn window_point(&self, id: WidgetId) -> Result<(WindowId, f32, f32), String> {
+        let window = self
+            .window_of(id)
+            .ok_or_else(|| format!("{id} is in no window"))?;
+        let frame = self.mirror.absolute_frame(id);
+        Ok((
+            window,
+            frame.x + frame.width / 2.0,
+            frame.y + frame.height / 2.0,
+        ))
     }
 
     fn opened_urls(&self) -> Result<Vec<String>, String> {

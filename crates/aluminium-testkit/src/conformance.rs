@@ -1868,6 +1868,9 @@ fn split_view() -> Scenario {
 
 /// `Url`, `NavigationRequested`, `DecideNavigation`, `WebViewNavigated`,
 /// `WebViewTitleChanged`, `WebViewMessage` and `PostWebMessage`.
+/// A page every web engine loads without the network.
+const PAGE: &str = "about:blank?page";
+
 fn web_view() -> Scenario {
     Scenario::new("web-view", || {
         window("Web", || {
@@ -1883,7 +1886,7 @@ fn web_view() -> Scenario {
                 }))
                 .child(
                     WebView::new("about:blank")
-                        .on_navigation(|request| request.url.starts_with("about:"))
+                        .on_navigation(|request| !request.url.starts_with("https:"))
                         .on_navigated(move |url| last.set(format!("navigated {url}")))
                         .on_title_changed(move |t| last.set(format!("title {t}")))
                         .on_message(move |m| last.set(format!("message {m}")))
@@ -1893,14 +1896,14 @@ fn web_view() -> Scenario {
                 .into()
         })
     })
-    .web_navigate(Locator::nth(WidgetKind::WebView, 0), "about:page")
-    .expect_shown("web navigated about:page")
+    .web_navigate(Locator::nth(WidgetKind::WebView, 0), PAGE)
+    .expect_shown(&format!("web navigated {PAGE}"))
     // Denied by the app's policy: nothing loads.
     .web_navigate(
         Locator::nth(WidgetKind::WebView, 0),
         "https://example.invalid/",
     )
-    .expect_shown("web navigated about:page")
+    .expect_shown(&format!("web navigated {PAGE}"))
     .web_set_page_title(Locator::nth(WidgetKind::WebView, 0), "Page")
     .expect_shown("web title Page")
     .web_post_from_page(Locator::nth(WidgetKind::WebView, 0), "ping")
@@ -1940,13 +1943,20 @@ fn log_view() -> Scenario {
 }
 
 /// `WindowInsetsChanged`: a full-size-content window reports the title
-/// bar it draws its content under, and padded content clears it.
+/// bar it draws its content under, and padded content clears it. The
+/// title bar is the platform's (AppKit's is 32pt on macOS 27), so the
+/// label says only that it is at least the reference's 28pt; natively the
+/// shadow takes the platform's insets (`TestDriverExt::window_insets`), so
+/// frames still compare exactly.
 fn window_insets() -> Scenario {
     Scenario::new("window-insets", || {
         App::new().window(
             Window::new("Insets", || {
                 SafeArea::new(
-                    Text::dynamic(|| format!("top {}", use_window_insets().top)).test_id("label"),
+                    Text::dynamic(|| {
+                        format!("clears the title bar {}", use_window_insets().top >= 28.0)
+                    })
+                    .test_id("label"),
                 )
                 .into()
             })
