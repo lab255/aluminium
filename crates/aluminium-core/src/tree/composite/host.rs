@@ -45,6 +45,9 @@ pub(crate) struct HostState {
     /// [`AdoptView`]), by kind: the client's own `SetProp` takes the kind
     /// back.
     defaulted: HashMap<NodeId, HashSet<Discriminant<Prop>>>,
+    /// The defaults each adopted root's latest placement gave (see
+    /// [`adopt_defaults`]), re-applied when its subtree changes.
+    adopted: HashMap<NodeId, Adopted>,
     /// Scopes to dispose once the core is not borrowed.
     dispose: Vec<Scope>,
     /// Scopes owning signals that live composites may still read (a
@@ -137,6 +140,7 @@ impl HostState {
     pub(crate) fn forget_node(&mut self, node: NodeId) -> Vec<NodeId> {
         self.parked.remove(&node);
         self.defaulted.remove(&node);
+        self.adopted.remove(&node);
         if let Some(scope) = self.style_scopes.remove(&node) {
             self.dispose.push(scope);
         }
@@ -334,6 +338,9 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
                         before,
                     })?;
                     expand_attached(rc);
+                    // Into an adopted subtree: the defaults around it reach
+                    // the new nodes (and may move to a new first control).
+                    readopt_around(&mut rc.borrow_mut(), child);
                     Ok(())
                 }
             };
@@ -1109,51 +1116,155 @@ pub(crate) fn adopt(
     expand_attached(rc);
 }
 
+/// What an adopted root's latest placement gave its subtree.
+pub(crate) struct Adopted {
+    defaults: Vec<AdoptDefault>,
+    /// The description's latest text, kept by its effect.
+    help: Rc<RefCell<Option<String>>>,
+}
+
 /// Give an adopted node's subtree the defaults of the components around
 /// it (see [`AdoptView`]), where the client has not set its own. Runs at
-/// each placement and re-render; a reactive default's effect belongs to
-/// the render placing it.
+/// each placement and re-render; a default no longer given is cleared, and
+/// a client `InsertChild` into the subtree re-applies them. A reactive
+/// default's effect belongs to the render placing it.
 pub(crate) fn adopt_defaults(rc: &Rc<RefCell<CoreInner>>, adopt: &AdoptView) {
-    if adopt.defaults.is_empty() {
-        return;
-    }
-    let mut description = None;
-    let control = {
+    let root = adopt.id;
+    let help = Rc::new(RefCell::new(None));
+    {
         let mut inner = rc.borrow_mut();
-        let Ok(key) = inner.tree.key(adopt.id) else {
+        if adopt.defaults.is_empty() && !inner.composite.adopted.contains_key(&root) {
+            return;
+        }
+        inner.composite.adopted.insert(
+            root,
+            Adopted {
+                defaults: adopt.defaults.clone(),
+                help: help.clone(),
+            },
+        );
+    }
+    let description = adopt.defaults.iter().find_map(|d| match d {
+        AdoptDefault::Description(text) => Some(text.clone()),
+        _ => None,
+    });
+    let Some(text) = description else {
+        let mut inner = rc.borrow_mut();
+        reapply_defaults(&mut inner, root);
+        if adopt.defaults.is_empty() {
+            inner.composite.adopted.remove(&root);
+        }
+        return;
+    };
+    let weak = Rc::downgrade(rc);
+    effect(move || {
+        *help.borrow_mut() = Some(text());
+        let Some(rc) = weak.upgrade() else { return };
+        let Ok(mut inner) = rc.try_borrow_mut() else {
             return;
         };
-        let control = first_control(&inner, key);
-        for default in &adopt.defaults {
-            match default {
-                AdoptDefault::Control(prop) => {
-                    if let Some(control) = control {
-                        set_default(&mut inner, control, prop.clone());
-                    }
+        reapply_defaults(&mut inner, root);
+    });
+}
+
+/// Re-apply the defaults of every adopted root around `id` (outermost
+/// first, so an inner one's wins).
+fn readopt_around(inner: &mut CoreInner, id: NodeId) {
+    let Ok(mut cursor) = inner.tree.key(id) else {
+        return;
+    };
+    let mut roots = Vec::new();
+    loop {
+        let node = inner.tree.nodes[cursor].id;
+        if inner.composite.adopted.contains_key(&node) {
+            roots.push(node);
+        }
+        match inner.tree.nodes[cursor].parent {
+            Some(parent) => cursor = parent,
+            None => break,
+        }
+    }
+    for root in roots.into_iter().rev() {
+        reapply_defaults(inner, root);
+    }
+}
+
+/// Apply adopted root `root`'s defaults to its subtree as it is now, and
+/// clear those it set earlier that it no longer gives (a cleared `help`,
+/// `required` turned off, a control no longer first).
+fn reapply_defaults(inner: &mut CoreInner, root: NodeId) {
+    let Some(entry) = inner.composite.adopted.get(&root) else {
+        return;
+    };
+    let defaults = entry.defaults.clone();
+    let help = entry.help.borrow().clone();
+    let Ok(key) = inner.tree.key(root) else {
+        return;
+    };
+    let control = first_control(inner, key);
+    let mut wanted: Vec<(LKey, Prop)> = Vec::new();
+    for default in &defaults {
+        match default {
+            AdoptDefault::Control(prop) => {
+                wanted.extend(control.map(|control| (control, prop.clone())));
+            }
+            AdoptDefault::Description(_) => {
+                if let (Some(control), Some(text)) = (control, &help) {
+                    wanted.push((control, Prop::AccessibilityHelp(text.clone())));
                 }
-                AdoptDefault::Description(text) => description = Some(text.clone()),
-                AdoptDefault::ControlSize(size) => {
-                    for sized in sized_controls(&inner, key) {
-                        set_default(&mut inner, sized, Prop::ControlSize(*size));
-                    }
+            }
+            AdoptDefault::ControlSize(size) => {
+                for sized in sized_controls(inner, key) {
+                    wanted.push((sized, Prop::ControlSize(*size)));
                 }
             }
         }
-        control.map(|key| inner.tree.nodes[key].id)
-    };
-    if let (Some(control), Some(text)) = (control, description) {
-        let weak = Rc::downgrade(rc);
-        effect(move || {
-            let help = Prop::AccessibilityHelp(text());
-            let Some(rc) = weak.upgrade() else { return };
-            let Ok(mut inner) = rc.try_borrow_mut() else {
-                return;
-            };
-            if let Ok(key) = inner.tree.key(control) {
-                set_default(&mut inner, key, help);
-            }
-        });
     }
+    // What this root set and no longer gives goes back to unset. A nested
+    // adopted root's subtree keeps its own.
+    let mut stack = vec![key];
+    while let Some(node) = stack.pop() {
+        let id = inner.tree.nodes[node].id;
+        if node != key && inner.composite.adopted.contains_key(&id) {
+            continue;
+        }
+        stack.extend(inner.tree.nodes[node].children.iter().copied());
+        let Some(kinds) = inner.composite.defaulted.get(&id) else {
+            continue;
+        };
+        let stale: Vec<Discriminant<Prop>> = kinds
+            .iter()
+            .filter(|kind| {
+                !wanted
+                    .iter()
+                    .any(|(n, prop)| *n == node && discriminant(prop) == **kind)
+            })
+            .copied()
+            .collect();
+        for kind in stale {
+            if let Some(unset) = unset_prop(kind) {
+                inner.tree.set_prop(node, unset);
+            }
+            if let Some(kinds) = inner.composite.defaulted.get_mut(&id) {
+                kinds.remove(&kind);
+            }
+        }
+    }
+    for (node, prop) in wanted {
+        set_default(inner, node, prop);
+    }
+}
+
+/// The unset value of an adopted default's prop kind.
+fn unset_prop(kind: Discriminant<Prop>) -> Option<Prop> {
+    [
+        Prop::AccessibilityLabel(String::new()),
+        Prop::AccessibilityHelp(String::new()),
+        Prop::AccessibilityRequired(false),
+        Prop::ControlSize(crate::protocol::ControlSize::Regular),
+    ]
+    .into_iter()
+    .find(|prop| discriminant(prop) == kind)
 }
 
 /// Set `prop` on `key` unless the client set a prop of its kind.

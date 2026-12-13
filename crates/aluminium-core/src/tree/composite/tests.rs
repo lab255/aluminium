@@ -1814,3 +1814,96 @@ fn a_text_composites_edit_count_survives_a_tier_change() {
     ui.flush();
     assert_eq!(ui.widget(editor).text, "fresh");
 }
+
+/// A field's adopted defaults follow its props both ways: clearing `help`
+/// clears the control's description, and `required` turned off clears
+/// its required mark.
+#[test]
+fn a_fields_adopted_defaults_clear_when_its_props_do() {
+    let mut ui = client(&[
+        create(1, "Field"),
+        prop(1, "label", text("Name")),
+        prop(1, "help", text("Shown to others.")),
+        prop(1, "required", Value::Bool(true)),
+        primitive(2, NodeKind::TextInput),
+        slot(1, "control", 2),
+        open(1),
+    ]);
+    let help = |ui: &HeadlessUi| {
+        let w = ui.widget(ui.only(WidgetKind::TextInput));
+        w.a11y_help.clone().filter(|h| !h.is_empty())
+    };
+    let required = |ui: &HeadlessUi| {
+        ui.widget(ui.only(WidgetKind::TextInput))
+            .chrome
+            .a11y_required
+    };
+    assert_eq!(help(&ui).as_deref(), Some("Shown to others."));
+    assert!(required(&ui));
+
+    ui.core()
+        .apply_ops(&[prop(1, "help", Value::Null)])
+        .unwrap();
+    ui.flush();
+    assert_eq!(help(&ui), None, "a cleared help clears the description");
+    assert!(required(&ui));
+
+    ui.core()
+        .apply_ops(&[prop(1, "required", Value::Bool(false))])
+        .unwrap();
+    ui.flush();
+    assert!(!required(&ui), "required off clears the mark");
+    let input = ui.only(WidgetKind::TextInput);
+    assert_eq!(ui.widget(input).a11y_label.as_deref(), Some("Name"));
+}
+
+/// A control the client inserts later into a primitive a field adopted
+/// gets the field's label, description and required mark.
+#[test]
+fn a_control_inserted_later_into_a_fields_primitive_gets_its_defaults() {
+    let mut ui = client(&[
+        create(1, "Field"),
+        prop(1, "label", text("Name")),
+        prop(1, "help", text("Shown to others.")),
+        prop(1, "required", Value::Bool(true)),
+        column(2),
+        slot(1, "control", 2),
+        open(1),
+    ]);
+    ui.core()
+        .apply_ops(&[primitive(3, NodeKind::TextInput), insert(2, 3)])
+        .unwrap();
+    ui.flush();
+    let input = ui.widget(ui.only(WidgetKind::TextInput));
+    assert_eq!(input.a11y_label.as_deref(), Some("Name"));
+    assert_eq!(input.a11y_help.as_deref(), Some("Shown to others."));
+    assert!(input.chrome.a11y_required);
+}
+
+/// A control the client inserts later under a control size scope takes
+/// its size.
+#[test]
+fn a_control_inserted_later_under_a_control_size_scope_takes_its_size() {
+    use crate::protocol::ControlSize;
+    use crate::Prop;
+    let mut ui = client(&[
+        create(1, "ControlSizeScope"),
+        prop(1, "controlSize", text("Small")),
+        column(2),
+        slot(1, "content", 2),
+        open(1),
+    ]);
+    ui.core()
+        .apply_ops(&[
+            primitive(3, NodeKind::Button),
+            Op::SetProp {
+                id: NodeId(3),
+                prop: Prop::Text("Late".into()),
+            },
+            insert(2, 3),
+        ])
+        .unwrap();
+    ui.flush();
+    let late = ui.find_by_text("Late").unwrap();
+    assert_eq!(ui.widget(late).control_size, ControlSize::Small);
+}
