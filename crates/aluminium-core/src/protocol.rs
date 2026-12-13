@@ -948,6 +948,11 @@ pub struct Capabilities {
     /// Honours `Prop::Modal`: key equivalents and button roles stay inside
     /// the topmost visible modal surface of the window.
     pub modal_surfaces: bool,
+    /// Applies `Mutation::SetToolbarSearchText` and
+    /// `Mutation::FocusToolbarItem` to a native toolbar's search field.
+    /// Without it the core sends neither: a search field's text is only
+    /// reported, never written, and focusing it warns once.
+    pub toolbar_search_control: bool,
 }
 
 /// A settable property of a native widget.
@@ -1487,6 +1492,28 @@ pub enum Mutation {
     Announce {
         window: Option<WindowId>,
         message: String,
+    },
+    /// Replace the text of search field `item` on the window's current
+    /// toolbar, as the app wrote it (sent right after `SetToolbar` for a
+    /// field that starts with text). Do not report it back with
+    /// `ToolbarSearchChanged`; keep the insertion point at the end. Ignore
+    /// an id that is not a search field of the current toolbar. Needs
+    /// `Capabilities::toolbar_search_control`.
+    SetToolbarSearchText {
+        window: WindowId,
+        item: ToolbarItemId,
+        text: String,
+    },
+    /// Give keyboard focus to search field `item` on the window's current
+    /// toolbar (AppKit: make its field first responder, revealing it from
+    /// the overflow or an expanding search item; Win32: focus its edit
+    /// control; GTK: grab the entry's focus, opening its search bar). Like
+    /// `Mutation::Focus`, it does not activate the window. Ignore an id
+    /// that is not a search field of the current toolbar. Needs
+    /// `Capabilities::toolbar_search_control`.
+    FocusToolbarItem {
+        window: WindowId,
+        item: ToolbarItemId,
     },
 }
 

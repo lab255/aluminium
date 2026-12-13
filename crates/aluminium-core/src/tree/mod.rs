@@ -74,6 +74,10 @@ pub(crate) use store::{TextOutcome, Tree};
 /// `SelectedContentText`; `AccessibilityRole` gained `RadioButton` and
 /// `Status`; `Mutation::Announce`, `Prop::Modal` and the capabilities
 /// `announcements` and `modal_surfaces` are new.
+///
+/// TODO(WS-10B2, at merge): the next free version: `Mutation` gained
+/// `SetToolbarSearchText` and `FocusToolbarItem`, and `Capabilities`
+/// gained `toolbar_search_control`.
 pub const PROTOCOL_VERSION: u32 = 3;
 
 /// A node, named by the client. Ids are allocated by the client and never
