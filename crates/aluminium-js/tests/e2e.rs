@@ -7,12 +7,26 @@ use aluminium_core::{ImageFit, WidgetKind, WindowId};
 use aluminium_js::build_app;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// A fresh scratch directory for one test's script files.
+/// A scratch directory of its own for each call. Tests run in parallel in
+/// one process, and two of them may pick the same name: a directory named
+/// only by the name and the process id would be shared, and one test could
+/// load a script another is still writing.
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("aluminium-js-e2e-{name}-{}", std::process::id()));
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let call = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "aluminium-js-e2e-{name}-{}-{call}",
+        std::process::id()
+    ));
     fs::create_dir_all(&dir).expect("create scratch dir");
     dir
+}
+
+#[test]
+fn each_call_gets_a_scratch_directory_of_its_own() {
+    assert_ne!(scratch("same"), scratch("same"));
 }
 
 #[test]

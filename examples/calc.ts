@@ -7,6 +7,11 @@
 // Run natively:            cargo run -p alu -- run examples/calc.ts
 // Validate without a GUI:  cargo run -p alu -- run examples/calc.ts --headless
 
+// Layout values are the default macOS theme's, as the Rust twin gets them
+// from tokens (window margin 20, control spacing 8, button spacing 12; text
+// roles as point sizes) until the design kit reaches TypeScript (WS-8
+// Phase D).
+
 import { signal, Column, Row, Text, Button, run } from 'aluminium';
 
 // ---- State machine ------------------------------------------------------
@@ -243,28 +248,29 @@ const KEYS = [
   ['0', '.', '⌫', '='],
 ];
 
-run({ title: 'Calculator', width: 280, height: 400, minWidth: 240, minHeight: 340 }, () => {
+run({ title: 'Calculator', width: 280, height: 400, minWidth: 240, minHeight: 360 }, () => {
   // All state in one signal: every key press is a pure state transition,
   // and the display label re-renders from whatever the state says.
   const calc = signal(initial());
 
   return Column(
-    Text(() => display(calc.get())).fontSize(30).textAlign('end'),
-    // Every button grows to share its row's width, and every row grows to
-    // share the grid's height, so the keyboard fills the window.
-    ...KEYS.map((row) =>
-      Row(
-        ...row.map((key) =>
-          Button(key)
-            .fontSize(18)
-            .onClick(() => calc.update((c: Calc) => press(c, key)))
-            .grow(),
-        ),
-      )
-        .gap(8)
-        .grow(),
-    ),
+    // The display sits at the bottom of the space above the keypad, in the
+    // large title role (26 pt).
+    Column(Text(() => display(calc.get())).fontSize(26).textAlign('end')).grow().justify('end'),
+    // Large native push buttons, each growing to share its row's width.
+    Column(
+      ...KEYS.map((row) =>
+        Row(
+          ...row.map((key) =>
+            Button(key)
+              .controlSize('large')
+              .onClick(() => calc.update((c: Calc) => press(c, key)))
+              .grow(),
+          ),
+        ).gap(8),
+      ),
+    ).gap(8),
   )
-    .padding(12)
+    .padding(20)
     .gap(8);
 });

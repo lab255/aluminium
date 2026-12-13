@@ -38,6 +38,11 @@ fn system_color(color: SystemColor) -> Retained<NSColor> {
         SystemColor::ControlBackground => NSColor::controlBackgroundColor(),
         SystemColor::Separator => NSColor::separatorColor(),
         SystemColor::SelectedContentBackground => NSColor::selectedContentBackgroundColor(),
+        // Text on an accent fill and on a selected row: the same AppKit
+        // colour, which follows the accent and the window's key state.
+        SystemColor::TextOnAccent | SystemColor::SelectedContentText => {
+            NSColor::alternateSelectedControlTextColor()
+        }
         other => {
             aluminium_core::unhandled!("appkit", "SystemColor", &other);
             srgb(other.placeholder_rgba())

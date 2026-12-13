@@ -33,6 +33,15 @@
 //! A key none of these consume goes to AppKit, which moves focus on Tab,
 //! runs menu key equivalents, and so on.
 //!
+//! While a modal surface (`Prop::Modal`) is shown in the window, steps 2
+//! to 4 consider only the widgets inside the topmost one (the last in
+//! document order, which AppKit draws over the others): a focused control
+//! behind it gets no key, and only its buttons answer key equivalents and
+//! roles, so a dialog's default beats the document's. A handler that shows
+//! or closes a modal while the key is dispatched ends the dispatch: one
+//! key has one owner. Menu shortcuts are the app's, not the window's, and
+//! still run.
+//!
 //! Return never presses a focused clickable surface, themed or plain: it
 //! goes to the `Default` button (step 4), or does nothing when there is
 //! none. Only Space presses a focused surface.
@@ -341,7 +350,13 @@ impl Shared {
         let Some((key, modifiers)) = key_of(event) else {
             return native();
         };
-        let focused = self.focused_in(window);
+        // While a modal surface is shown, the widgets behind it are inert.
+        let modal = self.topmost_modal(window);
+        let inside = |id: WidgetId| match &modal {
+            Some(modal) => self.is_inside(id, modal),
+            None => true,
+        };
+        let focused = self.focused_in(window).filter(|&id| inside(id));
         let mut handled = false;
         if let Some(id) = focused {
             if key == Key::F(10)
@@ -366,8 +381,13 @@ impl Shared {
                 Focused::Consumed => return true,
                 Focused::Continue => {}
             }
+            // The focused widget's reply (a submit, a key handler) ran app
+            // code: one that showed or closed a modal took the key with it.
+            if !same_modal(&self.topmost_modal(window), &modal) {
+                return true;
+            }
         }
-        let (by_equivalent, by_role) = self.buttons_for(window, key, modifiers);
+        let (by_equivalent, by_role) = self.buttons_for(window, key, modifiers, modal.as_deref());
         if let Some(button) = by_equivalent {
             // SAFETY: `performClick:` takes a nullable sender; the button
             // sends its action, which reports `Clicked`.
@@ -480,13 +500,42 @@ impl Shared {
         }
     }
 
+    /// The topmost visible modal surface of `window`: the last in document
+    /// order, which AppKit draws over the others.
+    fn topmost_modal(&self, window: &NSWindow) -> Option<Retained<NSView>> {
+        let ids = self.widgets_in_order(window);
+        let st = self.state.borrow();
+        ids.iter()
+            .rev()
+            .find_map(|id| match st.widgets.get(id).map(|e| &e.widget) {
+                Some(NativeWidget::Surface(surface))
+                    if surface.is_modal() && !surface.isHiddenOrHasHiddenAncestor() =>
+                {
+                    Some(surface.clone().into_super())
+                }
+                _ => None,
+            })
+    }
+
+    /// Whether widget `id`'s view is `modal` or inside it.
+    fn is_inside(&self, id: WidgetId, modal: &NSView) -> bool {
+        let view = self
+            .state
+            .borrow()
+            .widgets
+            .get(&id)
+            .map(|e| objc2::Message::retain(e.view()));
+        view.is_some_and(|view| view.isDescendantOf(modal))
+    }
+
     /// Steps 3 and 4: the button a key equivalent picks in `window`, and
-    /// the one a role picks, if any.
+    /// the one a role picks, if any; only inside `modal` when one is shown.
     fn buttons_for(
         &self,
         window: &NSWindow,
         key: Key,
         modifiers: Modifiers,
+        modal: Option<&NSView>,
     ) -> (Option<Retained<NSButton>>, Option<Retained<NSButton>>) {
         let role = match (key, modifiers.is_empty()) {
             (Key::Enter, true) => Some(ButtonRole::Default),
@@ -503,8 +552,10 @@ impl Shared {
                 let NativeWidget::Button(button) = &entry.widget else {
                     return None;
                 };
-                (button.isEnabled() && !button.isHiddenOrHasHiddenAncestor())
-                    .then(|| (button.clone(), entry.key_equivalent, entry.button_role))
+                (button.isEnabled()
+                    && !button.isHiddenOrHasHiddenAncestor()
+                    && modal.is_none_or(|modal| button.isDescendantOf(modal)))
+                .then(|| (button.clone(), entry.key_equivalent, entry.button_role))
             })
             .collect();
         drop(st);
@@ -517,6 +568,15 @@ impl Shared {
             .find(|(_, _, r)| Some(*r) == role)
             .map(|(button, _, _)| button.clone());
         (by_equivalent, by_role)
+    }
+}
+
+/// Whether two topmost-modal readings are the same surface (or both none).
+fn same_modal(a: &Option<Retained<NSView>>, b: &Option<Retained<NSView>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => std::ptr::eq(&**a, &**b),
+        (None, None) => true,
+        _ => false,
     }
 }
 
