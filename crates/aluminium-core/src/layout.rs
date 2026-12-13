@@ -1014,66 +1014,95 @@ impl SemanticPass<'_> {
         if parent.layout_transparent && parent.children.len() == 1 {
             return;
         }
-        let axis = self.axis(parent);
         let mut margins = self.static_margins(key);
-        // First baselines: per row (one row unless this is a grid), the
-        // lowest margin-top + baseline, then each child's top margin makes
-        // up its difference. A child with no text (a slider, a switch) is
-        // centred on the row's first line of text: its middle goes where
-        // the middle of that line's glyphs is. In a row with no text at
-        // all, children align their bottom edges.
-        if axis != Axis::Column {
-            let row_of = |child: &Node| match axis {
-                Axis::Grid => child
-                    .style
-                    .semantics()
-                    .and_then(|s| s.cell)
-                    .map_or(0, |cell| cell.row),
-                _ => 0,
-            };
-            // Per row, how far the first text child's baseline is below the
-            // middle of its glyphs.
-            let mut middles: HashMap<u16, f32> = HashMap::new();
-            let mut anchors: Vec<Option<f32>> = vec![None; parent.children.len()];
-            for (i, &c) in parent.children.iter().enumerate() {
-                let child = &nodes[self.through(c)];
-                if !Self::aligns_baseline(parent, axis, child) {
-                    continue;
-                }
-                anchors[i] = self.baseline(c);
-                if anchors[i].is_some() {
-                    if let Some(middle) = self.glyph_middle(c) {
-                        middles.entry(row_of(child)).or_insert(middle);
-                    }
-                }
-            }
-            let mut lowest: HashMap<u16, f32> = HashMap::new();
-            let mut tops: Vec<Option<(u16, f32)>> = vec![None; parent.children.len()];
-            for (i, &c) in parent.children.iter().enumerate() {
-                let child = &nodes[self.through(c)];
-                if !Self::aligns_baseline(parent, axis, child) {
-                    continue;
-                }
-                let row = row_of(child);
-                let height = self.layout(c).size.height;
-                let baseline = anchors[i].unwrap_or_else(|| match middles.get(&row) {
-                    Some(middle) => height / 2.0 + middle,
-                    None => height,
-                });
-                let at = margins[i].top + baseline;
-                tops[i] = Some((row, at));
-                let max = lowest.entry(row).or_insert(at);
-                *max = max.max(at);
-            }
-            for (i, top) in tops.into_iter().enumerate() {
-                if let Some((row, at)) = top {
-                    margins[i].top += lowest.get(&row).copied().unwrap_or(at) - at;
-                }
-            }
-        }
+        self.baseline_tops(
+            key,
+            &mut margins,
+            |pass, c| Some(pass.baseline(c)),
+            |pass, c| Some(pass.layout(c).size.height),
+        );
         for (&c, m) in parent.children.iter().zip(margins) {
             self.set_margin(nodes[c].taffy, m);
         }
+    }
+
+    /// First baselines: per row (one row unless this is a grid), the
+    /// lowest margin-top + baseline, then each child's top margin in
+    /// `margins` makes up its difference. A child with no text (a slider,
+    /// a switch) is centred on the row's first line of text: its middle
+    /// goes where the middle of that line's glyphs is. In a row with no
+    /// text at all, children align their bottom edges.
+    ///
+    /// `baseline` and `height` give a child's first baseline and frame
+    /// height: from the computed layout, or [predicted](Self::predict_tops)
+    /// before it. `None` from either (a prediction that cannot be made)
+    /// leaves `margins` alone and returns `None`.
+    fn baseline_tops(
+        &self,
+        key: LKey,
+        margins: &mut [Edges],
+        baseline: impl Fn(&Self, LKey) -> Option<Option<f32>>,
+        height: impl Fn(&Self, LKey) -> Option<f32>,
+    ) -> Option<()> {
+        let nodes = self.nodes;
+        let parent = &nodes[key];
+        let axis = self.axis(parent);
+        if axis == Axis::Column {
+            return Some(());
+        }
+        let row_of = |child: &Node| match axis {
+            Axis::Grid => child
+                .style
+                .semantics()
+                .and_then(|s| s.cell)
+                .map_or(0, |cell| cell.row),
+            _ => 0,
+        };
+        // Per row, how far the first text child's baseline is below the
+        // middle of its glyphs.
+        let mut middles: HashMap<u16, f32> = HashMap::new();
+        let mut anchors: Vec<Option<f32>> = vec![None; parent.children.len()];
+        for (i, &c) in parent.children.iter().enumerate() {
+            let child = &nodes[self.through(c)];
+            if !Self::aligns_baseline(parent, axis, child) {
+                continue;
+            }
+            anchors[i] = baseline(self, c)?;
+            if anchors[i].is_some() {
+                if let Some(middle) = self.glyph_middle(c) {
+                    middles.entry(row_of(child)).or_insert(middle);
+                }
+            }
+        }
+        let mut lowest: HashMap<u16, f32> = HashMap::new();
+        let mut tops: Vec<Option<(u16, f32)>> = vec![None; parent.children.len()];
+        for (i, &c) in parent.children.iter().enumerate() {
+            let child = &nodes[self.through(c)];
+            if !Self::aligns_baseline(parent, axis, child) {
+                continue;
+            }
+            let row = row_of(child);
+            let baseline = match anchors[i] {
+                Some(anchor) => anchor,
+                None => {
+                    let height = height(self, c)?;
+                    match middles.get(&row) {
+                        Some(middle) => height / 2.0 + middle,
+                        None => height,
+                    }
+                }
+            };
+            let at = margins[i].top + baseline;
+            tops[i] = Some((row, at));
+            let max = lowest.entry(row).or_insert(at);
+            *max = max.max(at);
+        }
+        for (i, top) in tops.into_iter().enumerate() {
+            if let Some((row, at)) = top {
+                margins[i].top += lowest.get(&row).copied().unwrap_or(at) - at;
+            }
+        }
+        Some(())
     }
 
     /// Each child's margins as its style sets them, pushed out to its
@@ -1127,6 +1156,12 @@ impl SemanticPass<'_> {
             return;
         }
         let axis = self.axis(node);
+        if let Some(margins) = self.predict_tops(key) {
+            for (&c, m) in node.children.iter().zip(margins) {
+                self.set_margin(nodes[c].taffy, m);
+            }
+            return;
+        }
         let margins = self.static_margins(key);
         for (&c, mut m) in node.children.iter().zip(margins) {
             let taffy_node = nodes[c].taffy;
@@ -1143,6 +1178,164 @@ impl SemanticPass<'_> {
             }
             self.set_margin(taffy_node, m);
         }
+    }
+
+    /// Before a layout, a row's margins with its baseline participants'
+    /// top margins predicted, when none of them has a baseline margin yet
+    /// (every top margin is still its static one: the store just created or
+    /// restyled them, so they have only their style's margins). Predicted
+    /// from natural sizes, as the pass after the layout would place them if
+    /// every text control in the row keeps to one line. `None` (keep the
+    /// current top margins) when the row is already placed or the
+    /// prediction needs a frame only the layout knows (a container whose
+    /// line is not at its top). The pass after the layout still checks it:
+    /// a wrong prediction (a label that wraps) costs the round it would have
+    /// cost anyway, and a row whose baselines already meet with no margin
+    /// predicts what it has.
+    fn predict_tops(&self, key: LKey) -> Option<Vec<Edges>> {
+        let nodes = self.nodes;
+        let node = &nodes[key];
+        let axis = self.axis(node);
+        if axis == Axis::Column {
+            return None;
+        }
+        let static_margins = self.static_margins(key);
+        let unplaced = node.children.iter().zip(&static_margins).all(|(&c, m)| {
+            if !Self::aligns_baseline(node, axis, &nodes[self.through(c)]) {
+                return true;
+            }
+            let top = self
+                .taffy
+                .style(nodes[c].taffy)
+                .expect("taffy style")
+                .margin
+                .top;
+            top.resolve_to_option(0.0, |_, _| 0.0)
+                .is_some_and(|top| (top - m.top).abs() < MARGIN_EPSILON)
+        });
+        if !unplaced {
+            return None;
+        }
+        let mut margins = static_margins;
+        self.baseline_tops(
+            key,
+            &mut margins,
+            |pass, c| pass.predicted_baseline(c),
+            |pass, c| pass.predicted_size(c).map(|s| s.height),
+        )?;
+        Some(margins)
+    }
+
+    /// [`Self::baseline`] before a layout: `Some(None)` for no text, `None`
+    /// when it cannot be predicted (a container whose first line is not at
+    /// its top edge plus padding and margin, a leaf of unknown size).
+    fn predicted_baseline(&self, key: LKey) -> Option<Option<f32>> {
+        let nodes = self.nodes;
+        let node = &nodes[key];
+        if node.hidden {
+            return Some(None);
+        }
+        if node.children.is_empty() {
+            if self.leaf_baseline(key, 0.0, 0.0).is_none() {
+                return Some(None);
+            }
+            let size = self.predicted_size(key)?;
+            return Some(self.leaf_baseline(key, size.width, size.height));
+        }
+        if node.kind == ElementKind::Scroll {
+            return Some(None);
+        }
+        let Some(first) = self.line_child(key) else {
+            return Some(None);
+        };
+        let top = self.predicted_top(key, first)?;
+        Some(self.predicted_baseline(first)?.map(|b| top + b))
+    }
+
+    /// Where `child` will sit below the top of `parent`'s frame, when that
+    /// needs no layout: the first child of a column packed at its start, or
+    /// any child of a row that does not centre or end-align it, at
+    /// `parent`'s top padding and border plus its own top margin.
+    fn predicted_top(&self, parent: LKey, child: LKey) -> Option<f32> {
+        use taffy::{AlignItems, Display, FlexDirection, JustifyContent};
+        let nodes = self.nodes;
+        let style = self.taffy.style(nodes[parent].taffy).ok()?;
+        let child_style = self.taffy.style(nodes[child].taffy).ok()?;
+        if style.display != Display::Flex {
+            return None;
+        }
+        let at_top = match style.flex_direction {
+            FlexDirection::Column => {
+                let first = nodes[parent].children.iter().find(|&&c| !nodes[c].hidden);
+                first == Some(&child)
+                    && [
+                        None,
+                        Some(JustifyContent::START),
+                        Some(JustifyContent::FLEX_START),
+                    ]
+                    .contains(&style.justify_content)
+            }
+            FlexDirection::Row => [
+                None,
+                Some(AlignItems::START),
+                Some(AlignItems::FLEX_START),
+                Some(AlignItems::STRETCH),
+            ]
+            .contains(&child_style.align_self.or(style.align_items)),
+            _ => false,
+        };
+        if !at_top {
+            return None;
+        }
+        let margin = child_style.margin.top.resolve_to_option(0.0, |_, _| 0.0)?;
+        Some(points(style.padding.top)? + points(style.border.top)? + margin)
+    }
+
+    /// A leaf's frame size before a layout: its natural (one-line) size
+    /// within its style's fixed and minimum sizes. `None` for a container.
+    fn predicted_size(&self, key: LKey) -> Option<taffy::Size<f32>> {
+        let node = &self.nodes[key];
+        if !node.children.is_empty() {
+            return None;
+        }
+        let style = self.taffy.style(node.taffy).ok()?;
+        let fixed = |d: taffy::Dimension| d.into_option();
+        let known = taffy::Size {
+            width: fixed(style.size.width),
+            height: fixed(style.size.height),
+        };
+        let ctx = self.taffy.get_node_context(node.taffy);
+        // Without a measure context the style sizes it; only the height
+        // matters to a baseline (the width only to how text wraps, and a
+        // node without a context has no text to wrap).
+        if ctx.is_none() && known.height.is_none() {
+            return None;
+        }
+        let natural = measure(
+            known,
+            taffy::Size {
+                width: AvailableSpace::MaxContent,
+                height: AvailableSpace::MaxContent,
+            },
+            ctx,
+            self.measurer,
+            self.metrics,
+        );
+        let edges = |a: LengthPercentage, b: LengthPercentage| Some(points(a)? + points(b)?);
+        let clamp = |v: f32, min: taffy::Dimension, max: taffy::Dimension| {
+            let v = min.into_option().map_or(v, |m| v.max(m));
+            max.into_option().map_or(v, |m| v.min(m))
+        };
+        let width = natural.width
+            + edges(style.padding.left, style.padding.right)?
+            + edges(style.border.left, style.border.right)?;
+        let height = natural.height
+            + edges(style.padding.top, style.padding.bottom)?
+            + edges(style.border.top, style.border.bottom)?;
+        Some(taffy::Size {
+            width: clamp(width, style.min_size.width, style.max_size.width),
+            height: clamp(height, style.min_size.height, style.max_size.height),
+        })
     }
 
     fn alignment_insets(&self, node: &Node) -> Edges {
@@ -1229,19 +1422,25 @@ impl SemanticPass<'_> {
             let first = self.line_child(key)?;
             return Some(self.layout(first).location.y + self.baseline(first)?);
         }
+        let size = self.layout(key).size;
+        self.leaf_baseline(key, size.width, size.height)
+    }
+
+    /// A leaf's first baseline from the top of a `width` × `frame_height`
+    /// frame; `None` when it draws no text.
+    fn leaf_baseline(&self, key: LKey, width: f32, frame_height: f32) -> Option<f32> {
+        let node = &self.nodes[key];
         let kind = widget_kind(node.kind)?;
         let m = control_metrics(kind, node.style.control_size, self.metrics);
         if m.text_inset.is_none() && !has_text(kind) {
             return None;
         }
-        let layout = self.layout(key);
         let ctx = self.taffy.get_node_context(node.taffy);
         let text_style = ctx.map_or_else(
             || node.style.text_style(self.metrics),
             |ctx| ctx.text_style.clone(),
         );
         let font = self.measurer.font_metrics(&text_style);
-        let frame_height = layout.size.height;
         if m.text_inset.is_none() {
             // A text control whose backend reports no text inset (Win32 and
             // GTK until their Phase D): assume its first line is centred in
@@ -1265,11 +1464,11 @@ impl SemanticPass<'_> {
                 Some(ctx) => {
                     measure(
                         taffy::Size {
-                            width: Some(layout.size.width),
+                            width: Some(width),
                             height: None,
                         },
                         taffy::Size {
-                            width: AvailableSpace::Definite(layout.size.width),
+                            width: AvailableSpace::Definite(width),
                             height: AvailableSpace::MaxContent,
                         },
                         Some(ctx),
