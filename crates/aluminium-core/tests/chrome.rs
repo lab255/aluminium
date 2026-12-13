@@ -1994,3 +1994,32 @@ fn announce_without_the_capability_sends_nothing() {
     assert_eq!(sent.get(), Some(false));
     assert!(ui.chrome.announcements.is_empty());
 }
+
+/// A full-window modal sheet: `show_modal_overlay(Fill, ..)` gives its
+/// content the whole window, as `show_overlay(Fill, ..)` does, rather than
+/// collapsing a growing child to its natural (zero) height.
+#[test]
+fn a_fill_modal_overlay_gives_its_content_the_whole_window() {
+    use aluminium_core::view::{show_modal_overlay, show_overlay, OverlayPlacement};
+    for modal in [false, true] {
+        let mut ui = HeadlessUi::new(App::new().window(
+            Window::new("Sheet", move || {
+                let sheet = || Surface::new().grow().test_id("sheet").into();
+                if modal {
+                    let _ = show_modal_overlay(OverlayPlacement::Fill, sheet);
+                } else {
+                    let _ = show_overlay(OverlayPlacement::Fill, sheet);
+                }
+                Text::new("Behind").into()
+            })
+            .size(400.0, 300.0),
+        ));
+        let sheet = ui.find_by_test_id("sheet").expect("shown");
+        let frame = ui.absolute_frame(sheet);
+        assert_eq!(
+            (frame.x, frame.y, frame.width, frame.height),
+            (0.0, 0.0, 400.0, 300.0),
+            "modal: {modal}"
+        );
+    }
+}

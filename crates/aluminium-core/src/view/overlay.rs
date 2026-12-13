@@ -352,6 +352,11 @@ pub fn show_modal_overlay(
             .a11y_hidden(true);
         scrim.el_mut().style = fill();
         let mut dialog = Surface::new().child(content());
+        // Filling, the dialog takes the whole layer, so a growing child
+        // gets the window's height as it does under `show_overlay(Fill)`.
+        if matches!(placement, OverlayPlacement::Fill) {
+            dialog = dialog.grow();
+        }
         if modal {
             dialog.el_mut().push_static_prop(Prop::Modal(true));
         }
