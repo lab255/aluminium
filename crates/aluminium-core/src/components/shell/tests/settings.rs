@@ -87,7 +87,7 @@ fn assert_presented(ui: &HeadlessUi, platform: Platform, caps: Caps, name: &str)
             let settings = windows[1];
             assert_eq!(ui.windows[&settings].title, "General", "{name}");
             for pane in ["General", "Accounts"] {
-                if caps == Caps::Full {
+                if caps.capabilities().toolbars {
                     assert!(ui.toolbar_item(settings, pane).is_some(), "{name}");
                 } else {
                     assert!(visible(ui, pane), "{name}: a composed toolbar");
@@ -193,6 +193,52 @@ fn without_a_page_host_a_page_idiom_opens_a_window() {
     assert_eq!(open_windows(&ui).len(), 2);
 }
 
+/// Opening the settings builds them once, whatever the presentation,
+/// and switching panes does not build them again.
+#[test]
+fn opening_the_settings_builds_them_once() {
+    for (name, platform) in PLATFORMS {
+        let builds = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counter = builds.clone();
+        let app = App::new()
+            .name("Notes")
+            .settings(move || {
+                counter.set(counter.get() + 1);
+                settings()
+            })
+            .window(
+                Window::new("Notes", || {
+                    let current = signal(Some(0u8));
+                    NavigationSplit::new(
+                        move || {
+                            Sidebar::new(current).section(
+                                SidebarSection::new("Notes").item(SidebarItem::new(0, "All")),
+                            )
+                        },
+                        || Text::new("note body"),
+                    )
+                    .into()
+                })
+                .size(900.0, 600.0),
+            );
+        let mut ui = mount(app, platform, Caps::Full);
+        let before = builds.get();
+        shortcut(&mut ui);
+        assert!(visible(&ui, "general pane"), "{name}");
+        if platform == Platform::MacOS {
+            let window = open_windows(&ui)[1];
+            let accounts = ui.toolbar_item(window, "Accounts").unwrap().id;
+            ui.click_toolbar(window, accounts).unwrap();
+        } else {
+            let tabs = tagged(&ui, tags::TAB);
+            assert_eq!(tabs.len(), 2, "{name}: a tab per pane");
+            ui.click_id(tabs[1]);
+        }
+        assert!(visible(&ui, "accounts pane"), "{name}");
+        assert_eq!(builds.get() - before, 1, "{name}: built once");
+    }
+}
+
 #[test]
 fn an_app_may_choose_its_settings_presentation() {
     let app = App::new()
@@ -242,4 +288,41 @@ fn a_settings_window_with_many_panes_has_a_sidebar_and_no_settings_entry_of_its_
         !visible(&ui, "Settings"),
         "no Settings button in the settings window"
     );
+}
+
+#[test]
+fn a_settings_page_opens_in_the_window_it_was_asked_from() {
+    let doc = |name: &'static str| {
+        Window::new(name, move || {
+            let current = signal(Some(0u8));
+            NavigationSplit::new(
+                move || {
+                    Sidebar::new(current)
+                        .section(SidebarSection::new("Notes").item(SidebarItem::new(0, "All")))
+                },
+                move || Text::new(format!("{name} body")),
+            )
+            .into()
+        })
+        .size(900.0, 600.0)
+    };
+    let app = App::new()
+        .settings(settings)
+        .window(doc("one"))
+        .window(doc("two"));
+    let mut ui = mount(app, Platform::Windows, Caps::Full);
+    shortcut(&mut ui);
+    let pane_in = |ui: &HeadlessUi, window: WindowId| {
+        ui.widgets.iter().any(|(id, w)| {
+            w.text == "general pane" && !ui.is_hidden(*id) && ui.window_of(*id) == window
+        })
+    };
+    assert!(pane_in(&ui, W), "the window asked from shows the page");
+    assert!(
+        !pane_in(&ui, WindowId(2)),
+        "the other window keeps its document"
+    );
+    assert!(visible(&ui, "two body"));
+    ui.press_key(WindowId(2), Key::Character(','), Modifiers::PRIMARY);
+    assert!(pane_in(&ui, WindowId(2)));
 }
