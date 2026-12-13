@@ -219,6 +219,9 @@ pub(super) struct SurfaceViewIvars {
     /// Whether the layer's border width is the role's 1 pt outline, to
     /// take away with the role.
     role_border_width: Cell<bool>,
+    /// Whether the layer's border colour is the role's, to take away with
+    /// the role.
+    role_border_color: Cell<bool>,
     tracking: RefCell<Option<Retained<NSTrackingArea>>>,
     /// The `Material` prop; `None` draws `background` on this view's layer.
     material: Cell<Option<aluminium_core::Material>>,
@@ -539,6 +542,7 @@ impl SurfaceView {
             radii: Cell::new(None),
             explicit_border_width: Cell::new(false),
             role_border_width: Cell::new(false),
+            role_border_color: Cell::new(false),
             tracking: RefCell::new(None),
             material: Cell::new(None),
             pending_material: Cell::new(None),
@@ -798,10 +802,16 @@ impl SurfaceView {
         };
         set_layer_color(self, self, LayerColor::Background, own);
         set_layer_color(&content, self, LayerColor::Background, tint);
-        // Without a BorderColor prop, keep Core Animation's default.
+        // Without a BorderColor prop or a role's, Core Animation's default
+        // (opaque black), put back when a role's colour goes with the role.
         if let Some(border) = &border {
             set_layer_color(self, self, LayerColor::Border, Some(border));
+        } else if self.ivars().role_border_color.get() {
+            set_layer_color(self, self, LayerColor::Border, Some(&NSColor::blackColor()));
         }
+        self.ivars()
+            .role_border_color
+            .set(explicit_border.is_none() && role_border.is_some());
         // A role's outline is 1 pt (a BorderWidth prop sets its own width),
         // and goes with the role.
         if !self.ivars().explicit_border_width.get() {

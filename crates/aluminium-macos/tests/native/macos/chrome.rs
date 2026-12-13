@@ -1327,6 +1327,14 @@ fn an_explicit_zero_beats_the_role_and_the_role_leaves_nothing_behind() {
                 .gap(10.0)
                 .child(card("square").corner_radius(0.0).border_width(0.0))
                 .child(card("plain"))
+                .child(card("framed").border_width(2.0))
+                .child(
+                    Surface::new()
+                        .width(200.0)
+                        .height(20.0)
+                        .border_width(2.0)
+                        .test_id("roleless"),
+                )
                 .into()
         })
         .size(300.0, 200.0),
@@ -1349,6 +1357,36 @@ fn an_explicit_zero_beats_the_role_and_the_role_leaves_nothing_behind() {
     let layer = driver.view(plain).unwrap().layer().unwrap();
     assert_eq!(layer.cornerRadius(), 0.0, "the role's radius went with it");
     assert_eq!(layer.borderWidth(), 0.0, "the role's outline went with it");
+
+    // With the app's own border width, the role's colour goes and the
+    // border is drawn as on a surface that never had a role.
+    let framed = by_test_id(&driver, "framed");
+    driver.apply(vec![Mutation::SetProp {
+        id: framed,
+        prop: Prop::SurfaceRole(None),
+    }]);
+    driver.pump(SETTLE);
+    let colour = |id: WidgetId| {
+        let layer = driver.view(id).unwrap().layer().unwrap();
+        assert_eq!(layer.borderWidth(), 2.0);
+        let c = layer.borderColor().expect("a border colour");
+        let n = objc2_core_graphics::CGColor::number_of_components(Some(&c));
+        let p = objc2_core_graphics::CGColor::components(Some(&c));
+        // SAFETY: `components` points at `n` CGFloats owned by the colour.
+        let c = unsafe { std::slice::from_raw_parts(p, n) };
+        // As RGBA, whether the colour is grey or RGB.
+        match c {
+            [g, a] => [*g, *g, *g, *a],
+            [r, g, b, a] => [*r, *g, *b, *a],
+            other => panic!("unexpected colour components {other:?}"),
+        }
+    };
+    let roleless = by_test_id(&driver, "roleless");
+    assert_eq!(
+        colour(framed),
+        colour(roleless),
+        "the role's border colour stayed behind"
+    );
 }
 
 use objc2_app_kit::NSOutlineViewDataSource;
