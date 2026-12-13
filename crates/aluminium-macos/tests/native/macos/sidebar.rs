@@ -73,12 +73,22 @@ pub const TESTS: &[(&str, fn())] = &[
         "sidebar::the_driver_says_when_a_hosted_divider_does_not_move",
         the_driver_says_when_a_hosted_divider_does_not_move,
     ),
+    (
+        "sidebar::a_split_pushed_down_by_a_heading_leaves_the_sidebar_layout",
+        a_split_pushed_down_by_a_heading_leaves_the_sidebar_layout,
+    ),
+    (
+        "sidebar::new_pane_roles_rebuild_the_sidebar_layout",
+        new_pane_roles_rebuild_the_sidebar_layout,
+    ),
 ];
 
 thread_local! {
     static CHANGES: RefCell<Vec<SplitChange>> = const { RefCell::new(Vec::new()) };
     static ROLES: RefCell<Option<Signal<bool>>> = const { RefCell::new(None) };
     static TOGGLES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static HEADING: RefCell<Option<Signal<bool>>> = const { RefCell::new(None) };
+    static INSPECTOR: RefCell<Option<Signal<bool>>> = const { RefCell::new(None) };
 }
 
 fn take_changes() -> Vec<SplitChange> {
@@ -753,4 +763,126 @@ fn the_driver_says_when_a_hosted_divider_does_not_move() {
     assert!(moved.is_err(), "a divider that cannot move: {moved:?}");
     assert_eq!(slot(&controller, 0).size.width, 220.0);
     assert!(take_changes().is_empty());
+}
+
+/// A heading appearing above the hosted split view moves it off the
+/// window's top: it no longer fills the window, so it goes back to its own
+/// split view, and comes back to the sidebar layout with the heading gone.
+fn a_split_pushed_down_by_a_heading_leaves_the_sidebar_layout() {
+    take_changes();
+    let app = App::new().window(
+        Window::new("Mailboxes", || {
+            let heading = signal(false);
+            HEADING.with(|s| *s.borrow_mut() = Some(heading));
+            Column::new()
+                .child(aluminium_core::view::Dyn::new(move || {
+                    if heading.get() {
+                        Text::new("Heading").into()
+                    } else {
+                        Column::new().into()
+                    }
+                }))
+                .child(sidebar_split(true))
+                .into()
+        })
+        .style(WindowStyle::Unified)
+        .size(800.0, 500.0),
+    );
+    let mut driver = driver(app);
+    let window = WindowId(1);
+    driver.pump(SETTLE);
+    assert!(driver.sidebar_controller(window).is_some(), "hosted");
+    let split = only(&driver, WidgetKind::SplitView);
+    let set = |driver: &mut MacosTestDriver, on: bool| {
+        HEADING.with(|s| s.borrow().unwrap().set(on));
+        let batch = driver.core().flush();
+        driver.apply(batch);
+        driver.pump(SETTLE);
+    };
+
+    set(&mut driver, true);
+    let frame = driver.snapshot(split).unwrap().frame;
+    assert!(
+        frame.y > 0.0,
+        "the heading pushed the split view down: {frame:?}"
+    );
+    assert!(
+        driver.sidebar_controller(window).is_none(),
+        "a split view below a heading is not the window's sidebar layout"
+    );
+    let pane = in_window(&driver.split_panes(split)[0]);
+    let root = in_window(&driver.root_view(window).unwrap());
+    assert_eq!(
+        root.origin.y + root.size.height - (pane.origin.y + pane.size.height),
+        f64::from(frame.y),
+        "the panes are where the core put the split view"
+    );
+
+    set(&mut driver, false);
+    assert!(driver.sidebar_controller(window).is_some(), "hosted again");
+}
+
+/// New roles on the same split view (sidebar and content to content and
+/// inspector) rebuild the sidebar layout's items.
+fn new_pane_roles_rebuild_the_sidebar_layout() {
+    take_changes();
+    let app = App::new().window(
+        Window::new("Main", || {
+            let inspector = signal(false);
+            INSPECTOR.with(|s| *s.borrow_mut() = Some(inspector));
+            aluminium_core::view::Dyn::new(move || {
+                let on = inspector.get();
+                let mut first = Pane::new(Text::new("first")).size(220.0);
+                let mut second = Pane::new(Text::new("second"));
+                if on {
+                    second = second.inspector();
+                } else {
+                    first = first.sidebar();
+                }
+                SplitView::new()
+                    .pane(first)
+                    .pane(second)
+                    .test_id("split")
+                    .into()
+            })
+            .into()
+        })
+        .style(WindowStyle::Unified)
+        .size(800.0, 500.0),
+    );
+    let mut driver = driver(app);
+    let window = WindowId(1);
+    driver.pump(SETTLE);
+    let split = only(&driver, WidgetKind::SplitView);
+    let behaviours = |driver: &MacosTestDriver| {
+        items(&controller(driver))
+            .iter()
+            .map(|i| i.behavior())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        behaviours(&driver),
+        [
+            NSSplitViewItemBehavior::Sidebar,
+            NSSplitViewItemBehavior::Default
+        ]
+    );
+
+    INSPECTOR.with(|s| s.borrow().unwrap().set(true));
+    let batch = driver.core().flush();
+    driver.apply(batch);
+    driver.pump(SETTLE);
+    assert_eq!(
+        only(&driver, WidgetKind::SplitView),
+        split,
+        "the same split view"
+    );
+    assert_eq!(
+        behaviours(&driver),
+        [
+            NSSplitViewItemBehavior::Default,
+            NSSplitViewItemBehavior::Inspector
+        ]
+    );
+    assert!(driver.sidebar_controller(window).is_some());
 }

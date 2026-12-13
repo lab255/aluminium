@@ -292,6 +292,9 @@ pub(super) struct SidebarHost {
     wrapper: Retained<NSViewController>,
     host: Retained<WindowHost>,
     items: Vec<Retained<NSSplitViewItem>>,
+    /// The panes' roles the items were made for (`refresh_sidebar_hosts`
+    /// rebuilds them when the roles change).
+    roles: Vec<PaneRole>,
     /// The observer of the controller's split view resizing.
     observer: Retained<ProtocolObject<dyn NSObjectProtocol>>,
     /// The style mask lacked `FullSizeContentView` before hosting.
@@ -348,28 +351,34 @@ impl Shared {
     /// After a batch: host each window's root split view that asks for
     /// the sidebar layout, and put back the ones that no longer do.
     pub(super) fn refresh_sidebar_hosts(self: &Rc<Self>) {
-        let windows: Vec<(
-            WindowId,
-            Retained<NSWindow>,
-            Retained<FlippedView>,
-            WindowStyle,
-        )> = self
+        let windows: Vec<_> = self
             .state
             .borrow()
             .windows
             .iter()
-            .map(|(&id, e)| (id, e.window.clone(), e.root.clone(), e.style))
+            .map(|(&id, e)| {
+                (
+                    id,
+                    e.window.clone(),
+                    e.root.clone(),
+                    e.style,
+                    e.content_size,
+                )
+            })
             .collect();
-        for (id, window, root, style) in windows {
-            let current = self
-                .state
-                .borrow()
-                .windows
-                .get(&id)
-                .and_then(|e| e.sidebar.as_ref().map(|h| h.split.clone()));
-            let wanted = self.root_split(&root, current.as_deref());
+        for (id, window, root, style, core_size) in windows {
+            let current = self.state.borrow().windows.get(&id).and_then(|e| {
+                e.sidebar
+                    .as_ref()
+                    .map(|h| (h.split.clone(), h.roles.clone()))
+            });
+            let wanted = self.root_split(&root, current.as_ref().map(|c| &*c.0), core_size);
+            // The same split view with the same roles: its items stand.
             let same = match (&wanted, &current) {
-                (Some(a), Some(b)) => std::ptr::eq(&**a, &**b),
+                (Some(a), Some((b, roles))) => {
+                    std::ptr::eq(&**a, &**b)
+                        && a.model().iter().map(|p| p.role).eq(roles.iter().copied())
+                }
                 (None, None) => true,
                 _ => false,
             };
@@ -396,13 +405,15 @@ impl Shared {
 
     /// The split view at `root` that asks for the sidebar layout: a
     /// visible direct child filling it, with a pane role. The first by
-    /// widget id. The one already hosted (`current`) need not fill the
-    /// root: mid-way through a live resize the root and the core's frame
-    /// for the split view are a step apart.
+    /// widget id. The one already hosted (`current`) may instead fill the
+    /// content size the core last heard of (`core_size`): mid-way through
+    /// a live resize the root and the core's frame for the split view are
+    /// a step apart. Either way it starts at the root's origin.
     fn root_split(
         &self,
         root: &FlippedView,
         current: Option<&AluSplitView>,
+        core_size: (f32, f32),
     ) -> Option<Retained<AluSplitView>> {
         let st = self.state.borrow();
         let bounds = root.bounds().size;
@@ -417,15 +428,18 @@ impl Shared {
                 // SAFETY: `superview` is a plain property read.
                 let parent = unsafe { split.superview() };
                 let frame = split.frame();
+                let sized = |w: f64, h: f64| {
+                    (frame.size.width - w).abs() < 0.5 && (frame.size.height - h).abs() < 0.5
+                };
+                let hosted = current.is_some_and(|c| std::ptr::eq(c, &**split));
                 let fills = frame.origin.x.abs() < 0.5
                     && frame.origin.y.abs() < 0.5
-                    && (frame.size.width - bounds.width).abs() < 0.5
-                    && (frame.size.height - bounds.height).abs() < 0.5;
-                let hosted = current.is_some_and(|c| std::ptr::eq(c, &**split));
+                    && (sized(bounds.width, bounds.height)
+                        || (hosted && sized(f64::from(core_size.0), f64::from(core_size.1))));
                 parent.is_some_and(|p| std::ptr::eq(&*p, root as &NSView))
                     && wants_host(&split.model())
                     && !split.isHidden()
-                    && (fills || hosted)
+                    && fills
             })
             .collect();
         found.sort_by_key(|(id, _)| id.0);
@@ -543,6 +557,7 @@ impl Shared {
             wrapper,
             host,
             items,
+            roles: model.iter().map(|p| p.role).collect(),
             observer,
             added_full_size,
             applying,
