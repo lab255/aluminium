@@ -216,6 +216,54 @@ fn hover_reports_moves_only_while_no_button_is_down() {
     );
 }
 
+/// The hosted runner's real cursor moving under the window, or the move
+/// Windows generates itself for `SetCursorPos`, used to add a `Move` the
+/// scripted sequence never made (6 events for 4, Moves at (-6, -6)). The
+/// driver delivers only the moves it posted once it drives the pointer.
+#[test]
+fn a_real_cursor_move_during_a_scripted_press_is_not_reported() {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
+    let _serial = serial();
+    let mut driver = start(pad(PointerMask::PRESS
+        | PointerMask::DRAG
+        | PointerMask::HOVER));
+    driver
+        .pointer_down(W, (40.0, 40.0), PointerButton::Primary, Modifiers::NONE)
+        .unwrap();
+    // The real cursor moves elsewhere over the surface, outside the
+    // driver's sequence, as a person or the runner's desktop would move it.
+    let root = driver.window_hwnd(W).unwrap();
+    let scale = driver.window_scale(W);
+    let mut real = POINT {
+        x: (90.0 * scale) as i32,
+        y: (90.0 * scale) as i32,
+    };
+    // SAFETY: plain coordinate conversion and cursor call.
+    unsafe {
+        let _ = ClientToScreen(root, &mut real);
+        let _ = SetCursorPos(real.x, real.y);
+    }
+    driver.pump(SETTLE);
+    driver
+        .pointer_up(W, (40.0, 40.0), PointerButton::Primary, Modifiers::NONE)
+        .unwrap();
+    // And with no button down (hover), likewise.
+    // SAFETY: as above.
+    unsafe {
+        let _ = SetCursorPos(real.x - 10, real.y - 10);
+    }
+    driver.pump(SETTLE);
+    assert_eq!(
+        summary(&pointer_events(&driver.take_events())),
+        vec![
+            (PointerPhase::Down, P, 20, 20, 1),
+            (PointerPhase::Up, P, 20, 20, 1),
+        ]
+    );
+}
+
 #[test]
 fn losing_the_capture_cancels_at_the_last_position_and_no_up_follows() {
     let _serial = serial();
@@ -1098,5 +1146,83 @@ fn deactivating_the_window_cancels_a_captured_drag() {
             (PointerPhase::Down, P, 20, 20, 1),
             (PointerPhase::Cancel, P, 20, 20, 0),
         ]
+    );
+}
+
+/// `pointer_cancel` ends only that window's capture: cancelling another
+/// window leaves the drag going; cancelling its own ends it.
+#[test]
+fn a_pointer_cancel_for_another_window_leaves_the_drag() {
+    let _serial = serial();
+    let app = App::new()
+        .window(
+            Window::new("Main", || {
+                Column::new()
+                    .padding(20.0)
+                    .child(
+                        Surface::new()
+                            .width(100.0)
+                            .height(100.0)
+                            .on_pointer_events(PointerMask::PRESS | PointerMask::DRAG, |_| {}),
+                    )
+                    .into()
+            })
+            .size(200.0, 200.0),
+        )
+        .window(Window::new("Other", || Text::new("other").into()).size(200.0, 100.0));
+    let mut driver = start(app);
+    driver.take_events();
+    driver
+        .pointer_down(W, (40.0, 40.0), PointerButton::Primary, Modifiers::NONE)
+        .unwrap();
+    // SAFETY: plain capture query.
+    assert!(
+        !unsafe { GetCapture() }.0.is_null(),
+        "the press did not capture"
+    );
+    BackendTestDriver::pointer_cancel(&mut driver, WindowId(2)).unwrap();
+    driver.pump(SETTLE);
+    // SAFETY: as above.
+    assert!(
+        !unsafe { GetCapture() }.0.is_null(),
+        "another window's cancel ended the drag"
+    );
+    BackendTestDriver::pointer_cancel(&mut driver, W).unwrap();
+    driver.pump(SETTLE);
+    // SAFETY: as above.
+    assert!(
+        unsafe { GetCapture() }.0.is_null(),
+        "its own cancel left the capture"
+    );
+    assert_eq!(
+        summary(&pointer_events(&driver.take_events())),
+        vec![
+            (PointerPhase::Down, P, 20, 20, 1),
+            (PointerPhase::Cancel, P, 20, 20, 0),
+        ]
+    );
+}
+
+/// A closed window reads back closed; an id that never named a window
+/// does not read back at all.
+#[test]
+fn a_window_snapshot_tells_closed_from_never_existed() {
+    let _serial = serial();
+    let mut driver = start(
+        App::new()
+            .quit_on_last_window_closed(false)
+            .window(Window::new("Main", || Text::new("main").into()).size(200.0, 100.0))
+            .window(Window::new("Other", || Text::new("other").into()).size(200.0, 100.0)),
+    );
+    assert!(driver.window_snapshot(WindowId(2)).is_some_and(|s| s.open));
+    driver.request_window_close(WindowId(2)).unwrap();
+    driver.pump(SETTLE);
+    assert!(
+        driver.window_snapshot(WindowId(2)).is_some_and(|s| !s.open),
+        "a closed window"
+    );
+    assert!(
+        driver.window_snapshot(WindowId(99)).is_none(),
+        "an unknown id"
     );
 }

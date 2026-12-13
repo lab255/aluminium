@@ -10,6 +10,15 @@
 //! string (it is the accessible name). Every other label is drawn by the
 //! STATIC itself.
 //!
+//! A label with a line height other than the font's natural one
+//! (`Prop::LineHeight`) is painted here too, since a STATIC has no line
+//! spacing: each line sits in a box `factor × tmHeight` tall, centred in
+//! it (CSS's half-leading). Its text is what the STATIC would show: its
+//! hard lines, wrapped when it wraps ([`spaced_lines`]), cut to its line
+//! limit, and ellipsized only with `Truncation::End`. The measurer breaks
+//! lines the same way, so the frame the core lays out holds exactly the
+//! lines drawn.
+//!
 //! The lines last painted are kept on the widget (`WidgetData::rendered`)
 //! for the test driver's readbacks.
 
@@ -25,9 +34,9 @@ use super::widgets::get_window_text;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, DrawTextW, EndPaint, FillRect, GetSysColorBrush, GetTextExtentPoint32W,
-    GetTextMetricsW, SelectObject, SetBkMode, COLOR_BTNFACE, DRAW_TEXT_FORMAT, DT_CENTER, DT_LEFT,
-    DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, HBRUSH, HDC, HFONT, HGDIOBJ, PAINTSTRUCT, TEXTMETRICW,
-    TRANSPARENT,
+    GetTextMetricsW, SelectObject, SetBkMode, COLOR_BTNFACE, DRAW_TEXT_FORMAT, DT_CENTER,
+    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, HBRUSH, HDC, HFONT, HGDIOBJ,
+    PAINTSTRUCT, TEXTMETRICW, TRANSPARENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetParent, SendMessageW, WM_CTLCOLORSTATIC, WM_GETFONT, WM_NCDESTROY, WM_PAINT,
@@ -41,11 +50,51 @@ pub(super) struct RenderedLabel {
     pub(super) lines: Vec<String>,
     /// The line limit the lines were laid out to.
     pub(super) limit: u32,
+    /// Each line's painted top, in client pixels.
+    pub(super) tops: Vec<i32>,
 }
 
 /// Whether a label with these props is painted here (see the module docs).
 pub(super) fn paints_itself(w: &WidgetData) -> bool {
-    w.wrap && w.line_limit > 1 && w.truncation == Truncation::End
+    (w.wrap && w.line_limit > 1 && w.truncation == Truncation::End)
+        || spacing(w.line_height).is_some()
+}
+
+/// A line-height factor that changes anything (not `None` or 1).
+pub(super) fn spacing(line_height: Option<f32>) -> Option<f32> {
+    line_height.filter(|f| f.is_finite() && *f > 0.0 && (f - 1.0).abs() > 1e-4)
+}
+
+/// The pixel height of one line box: `factor × tm_height`, at least 1.
+pub(super) fn line_step(tm_height: i32, factor: f32) -> i32 {
+    ((tm_height as f32 * factor).round() as i32).max(1)
+}
+
+/// How a self-painted label lays out its lines.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Layout {
+    /// The line-limit ellipsis mode (wraps, limit over one, `End`).
+    ellipsis_mode: bool,
+    wrap: bool,
+    /// The line limit; 0 for none.
+    limit: u32,
+    /// `Truncation::End`: a line that does not fit ends with `…`.
+    end_ellipsis: bool,
+    align: TextAlign,
+    factor: f32,
+}
+
+impl Layout {
+    fn of(w: &WidgetData) -> Self {
+        Layout {
+            ellipsis_mode: w.wrap && w.line_limit > 1 && w.truncation == Truncation::End,
+            wrap: w.wrap,
+            limit: w.line_limit,
+            end_ellipsis: w.truncation == Truncation::End,
+            align: w.align,
+            factor: spacing(w.line_height).unwrap_or(1.0),
+        }
+    }
 }
 
 /// Break `text` into at most `limit` lines that each satisfy `fits`,
@@ -148,6 +197,42 @@ fn take_line<'a>(rest: &'a str, fits: &dyn Fn(&str) -> bool) -> (String, &'a str
         Some(i) => (&rest[..i], &rest[i + 1..]),
         None => (rest, ""),
     };
+    break_line(rest, candidate, after_break, fits)
+}
+
+/// The lines of a label laid out with a line height but no line-limit
+/// ellipsis: its hard lines, each broken to `fits` when the label wraps
+/// (`fits` is `Some`), else whole. Each paragraph is broken on its own, so
+/// the work is linear in the text, not in lines × text.
+pub(super) fn spaced_lines(text: &str, fits: Option<&dyn Fn(&str) -> bool>) -> Vec<String> {
+    let mut lines = Vec::new();
+    for paragraph in text.split('\n') {
+        let paragraph = paragraph.trim_end_matches('\r');
+        let Some(fits) = fits else {
+            lines.push(paragraph.to_string());
+            continue;
+        };
+        let mut rest = paragraph;
+        loop {
+            let (line, tail) = break_line(rest, rest, "", fits);
+            lines.push(line);
+            if tail.is_empty() {
+                break;
+            }
+            rest = tail;
+        }
+    }
+    lines
+}
+
+/// Break `candidate` (the first paragraph of `rest`, ending before
+/// `after_break`) to what fits; the line and what follows it in `rest`.
+fn break_line<'a>(
+    rest: &'a str,
+    candidate: &'a str,
+    after_break: &'a str,
+    fits: &dyn Fn(&str) -> bool,
+) -> (String, &'a str) {
     let candidate = candidate.trim_end_matches('\r');
     // How much of the paragraph fits, found by measuring prefixes about as
     // long as the line (never the rest of a long paragraph).
@@ -246,7 +331,7 @@ unsafe extern "system" fn label_proc(
             let mut st = shared.state.borrow_mut();
             st.widgets.get_mut(&id.0).and_then(|w| {
                 if paints_itself(w) {
-                    Some((w.line_limit, w.align))
+                    Some(Layout::of(w))
                 } else {
                     w.rendered = None;
                     None
@@ -254,10 +339,14 @@ unsafe extern "system" fn label_proc(
             })
         };
         match mode {
-            Some((limit, align)) if !panicked(&shared) => {
-                let lines = paint(hwnd, limit, align);
+            Some(layout) if !panicked(&shared) => {
+                let (lines, tops) = paint(hwnd, layout);
                 if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
-                    w.rendered = Some(RenderedLabel { lines, limit });
+                    w.rendered = Some(RenderedLabel {
+                        lines,
+                        limit: layout.limit,
+                        tops,
+                    });
                 }
                 LRESULT(0)
             }
@@ -268,7 +357,8 @@ unsafe extern "system" fn label_proc(
 }
 
 /// Paint the label (this is its `WM_PAINT`) and return the lines drawn.
-fn paint(hwnd: HWND, limit: u32, align: TextAlign) -> Vec<String> {
+fn paint(hwnd: HWND, layout: Layout) -> (Vec<String>, Vec<i32>) {
+    let Layout { align, factor, .. } = layout;
     let text = get_window_text(hwnd);
     let mut ps = PAINTSTRUCT::default();
     // SAFETY: hwnd is live and this is its WM_PAINT; the DC is released by
@@ -300,14 +390,33 @@ fn paint(hwnd: HWND, limit: u32, align: TextAlign) -> Vec<String> {
         let _ = GetTextMetricsW(hdc, &mut tm);
         let width = client.right - client.left;
         let fits = |s: &str| text_width(hdc, s) <= width;
-        let lines = wrap_lines(&text, limit as usize, &fits);
+        let lines = if layout.ellipsis_mode {
+            wrap_lines(&text, layout.limit as usize, &fits)
+        } else {
+            let mut lines =
+                spaced_lines(&text, layout.wrap.then_some(&fits as &dyn Fn(&str) -> bool));
+            if layout.limit > 0 {
+                lines.truncate(layout.limit as usize);
+            }
+            lines
+        };
+        // A line that does not fit is ellipsized only under `End`.
+        let ellipsis = if layout.end_ellipsis && !layout.ellipsis_mode {
+            DT_END_ELLIPSIS
+        } else {
+            DRAW_TEXT_FORMAT(0)
+        };
+        let mut tops = Vec::with_capacity(lines.len());
         let align_flag: DRAW_TEXT_FORMAT = match align {
             TextAlign::Center => DT_CENTER,
             TextAlign::End => DT_RIGHT,
             _ => DT_LEFT,
         };
+        let step = line_step(tm.tmHeight, factor);
+        let half_leading = (step - tm.tmHeight) / 2;
         for (i, line) in lines.iter().enumerate() {
-            let top = client.top + i as i32 * tm.tmHeight;
+            let top = client.top + i as i32 * step + half_leading;
+            tops.push(top);
             let mut rect = RECT {
                 left: client.left,
                 top,
@@ -319,19 +428,19 @@ fn paint(hwnd: HWND, limit: u32, align: TextAlign) -> Vec<String> {
                 hdc,
                 &mut buf,
                 &mut rect,
-                DT_SINGLELINE | DT_NOPREFIX | align_flag,
+                DT_SINGLELINE | DT_NOPREFIX | align_flag | ellipsis,
             );
         }
         if let Some(old) = old {
             SelectObject(hdc, old);
         }
         let _ = EndPaint(hwnd, &ps);
-        lines
+        (lines, tops)
     }
 }
 
 /// The width of `s` in `hdc`'s font, in pixels.
-fn text_width(hdc: HDC, s: &str) -> i32 {
+pub(super) fn text_width(hdc: HDC, s: &str) -> i32 {
     let units: Vec<u16> = s.encode_utf16().collect();
     let mut size = SIZE::default();
     // SAFETY: the buffer and size are valid for the call.
@@ -341,7 +450,25 @@ fn text_width(hdc: HDC, s: &str) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::wrap_lines;
+    use super::{spaced_lines, wrap_lines};
+
+    #[test]
+    fn spaced_lines_keep_hard_breaks_and_wrap_each_paragraph() {
+        let width = |n: usize| move |s: &str| s.chars().count() <= n;
+        assert_eq!(spaced_lines("One\nTwo", None), ["One", "Two"]);
+        let fits = width(9);
+        assert_eq!(
+            spaced_lines("alpha beta gamma\ndelta", Some(&fits)),
+            ["alpha", "beta", "gamma", "delta"]
+        );
+        // Linear in the text: a long paragraph never rescans what follows.
+        let long = "word ".repeat(40_000);
+        let fits = width(40);
+        let start = std::time::Instant::now();
+        let lines = spaced_lines(&long, Some(&fits));
+        assert_eq!(lines.len(), 5_000);
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    }
 
     /// One character per unit of width.
     fn fits(width: usize) -> impl Fn(&str) -> bool {
