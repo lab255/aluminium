@@ -5,6 +5,11 @@
 // Run natively:            cargo run -p alu -- run examples/todo.ts
 // Validate without a GUI:  cargo run -p alu -- run examples/todo.ts --headless
 
+// Layout values are the default macOS theme's, as the Rust twin gets them
+// from tokens (window margin 20, control spacing 8, button spacing 12; text
+// roles as point sizes) until the design kit reaches TypeScript (WS-8
+// Phase D).
+
 import {
   signal,
   computed,
@@ -51,8 +56,6 @@ run({ title: 'Todos', width: 380, height: 520, minWidth: 300, minHeight: 360 }, 
   const remove = (id: number) => todos.set(todos.get().filter((t: Todo) => t.id !== id));
 
   return Column(
-    Text('Todos').fontSize(24).bold(),
-
     // Entry row: input two-way bound to `draft`, button enabled only while
     // there is something to add.
     Row(
@@ -69,7 +72,7 @@ run({ title: 'Todos', width: 380, height: 520, minWidth: 300, minHeight: 360 }, 
       () => todos.get().length === 0,
       () =>
         Text('Nothing to do yet — type above and press Enter.')
-          .color('#828282')
+          .color({ system: 'secondaryLabel' })
           .wrap(),
     ),
 
@@ -87,6 +90,8 @@ run({ title: 'Todos', width: 380, height: 520, minWidth: 300, minHeight: 360 }, 
             Button('✕').onClick(() => remove(todo.id)),
           )
             .gap(8)
+            // 2 pt above and below each row space the rows of the list.
+            .padding([0, 2])
             .align('center'),
         // Keyed by id: a row keeps its widgets when others come and go.
         (todo: Todo) => todo.id,
@@ -101,8 +106,11 @@ run({ title: 'Todos', width: 380, height: 520, minWidth: 300, minHeight: 360 }, 
       Button('Clear completed')
         .onClick(() => todos.set(todos.get().filter((t: Todo) => !t.done)))
         .enabled(() => completed.get() > 0),
-    ).align('center'),
+    )
+      .gap(8)
+      .align('center'),
   )
+    // The page margin is the large spacing step (16 pt) here, as in Rust.
     .padding(16)
-    .gap(12);
+    .gap(8);
 });
