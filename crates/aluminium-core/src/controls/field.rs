@@ -63,6 +63,7 @@ fn chrome(
         theme: theme.clone(),
         pick: Rc::new(pick),
         flags: Rc::new(move || m.flags(false)),
+        cap: super::state::control_cap(editor.style.control_size),
     };
     // The chrome takes the editor's place in layout and its visibility;
     // the editor fills the chrome. Focus behaviour (autofocus, a focus
@@ -334,6 +335,7 @@ impl From<SearchField> for View {
                     style
                 }),
                 flags: Rc::new(move || m.flags(false)),
+                cap: None,
             };
             let magnifier = glyph(glyphs::magnifier(), |t| t.type_scale.body.size, &secondary);
             let clear = {

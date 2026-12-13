@@ -127,6 +127,10 @@ fn build(props: ButtonProps, on_click: Option<Rc<dyn Fn()>>, common: Common) -> 
             style
         }),
         flags: Rc::new(move || m.flags(false)),
+        // A link is as tall as its text; other buttons as their size.
+        cap: (variant != ButtonStyle::Link)
+            .then(|| super::state::control_cap(props.size))
+            .flatten(),
     };
     let label = reader(props.label);
     let text = {

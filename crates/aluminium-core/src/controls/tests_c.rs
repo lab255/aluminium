@@ -227,3 +227,194 @@ fn only_default_and_cancel_put_a_keyboard_role_on_the_surface() {
         assert_eq!(ui.widget(id).button_role, ButtonRole::Normal);
     }
 }
+
+// ---- Task 2: container styles ----
+
+/// The shell components' containers (WS-10B) have styles, and every
+/// container paints with the tokens WS-9C added for it.
+#[test]
+fn the_shell_containers_have_styles_on_their_own_tokens() {
+    use crate::theme::{Color, ColorToken as T, ComponentStyle, Components};
+    let c = Components::standard();
+    for (name, style) in [
+        ("sidebar", c.sidebar),
+        ("inspector", c.inspector),
+        ("status_bar", c.status_bar),
+        ("scrim", c.scrim),
+        ("toast", c.toast),
+        ("dialog", c.dialog),
+    ] {
+        assert_ne!(style, ComponentStyle::default(), "{name} has a style");
+    }
+    let token = |t| Some(Color::Token(t));
+    assert_eq!(c.group.rest.background, token(T::GroupBackground));
+    assert_eq!(c.sidebar.rest.background, token(T::SidebarBackground));
+    assert_eq!(c.scrim.rest.background, token(T::Scrim));
+    assert_eq!(c.banner.rest.background, token(T::InfoBackground));
+    assert_eq!(c.list_row.selected.background, token(T::SelectedBackground));
+    assert_eq!(c.list_row.selected.foreground, token(T::SelectedLabel));
+    assert_eq!(c.button.link.rest.foreground, token(T::Link));
+    // Strokes: the regular border around controls, the strong one around
+    // an indicator that must stand out at 3:1, a hairline around
+    // containers.
+    assert_eq!(c.text_field.rest.border, token(T::Border));
+    assert_eq!(c.button.bordered.rest.border, token(T::Border));
+    assert_eq!(c.checkbox.rest.border, token(T::StrongBorder));
+    assert_eq!(c.radio.rest.border, token(T::StrongBorder));
+    assert_eq!(c.group.rest.border, token(T::Separator));
+}
+
+/// Stroke widths come from the theme's stroke scale.
+#[test]
+fn control_and_container_strokes_follow_the_stroke_scale() {
+    let mut theme = Theme::aluminium();
+    theme.metrics.stroke.hairline = 0.5;
+    theme.metrics.stroke.regular = 1.5;
+    let c = theme.components;
+    let width = |s: crate::theme::StateStyle| s.border_width.unwrap().resolve(&theme);
+    assert_eq!(width(c.text_field.rest), 1.5);
+    assert_eq!(width(c.checkbox.rest), 1.5);
+    assert_eq!(width(c.group.rest), 0.5);
+    assert_eq!(width(c.dialog.rest), 0.5);
+    assert_eq!(c.divider.rest.height.unwrap().resolve(&theme), 0.5);
+}
+
+/// A style that names an elevation draws the theme's shadow for it, and
+/// its fill where it has none; an explicit shadow or fill wins.
+#[test]
+fn an_elevation_resolves_through_the_theme() {
+    use crate::theme::{Color, Elevation, ElevationLevel, Shadow, StateStyle};
+    let mut theme = Theme::aluminium();
+    let shadow = Shadow::new(
+        Color::Rgba(crate::protocol::Rgba::rgb(1, 2, 3)),
+        0.0,
+        5.0,
+        9.0,
+    );
+    let fill = Color::Rgba(crate::protocol::Rgba::rgb(9, 9, 9));
+    theme.elevation.dialog = ElevationLevel::new(Some(shadow), Some(fill));
+    let dialog = theme.components.dialog.rest;
+    assert_eq!(dialog.elevation, Some(Elevation::Dialog));
+    assert_eq!(dialog.resolved_shadow(&theme), Some(shadow));
+    assert_eq!(dialog.resolved_background(&theme), Some(fill));
+    let own = Shadow::new(
+        Color::Rgba(crate::protocol::Rgba::rgb(4, 4, 4)),
+        1.0,
+        1.0,
+        1.0,
+    );
+    let style = StateStyle::default()
+        .elevation(Elevation::Dialog)
+        .shadow(own)
+        .background(crate::theme::ColorToken::Accent);
+    assert_eq!(style.resolved_shadow(&theme), Some(own));
+    assert_eq!(
+        style.resolved_background(&theme),
+        Some(Color::Token(crate::theme::ColorToken::Accent))
+    );
+    assert_eq!(StateStyle::default().resolved_shadow(&theme), None);
+}
+
+/// A themed bordered button casts the theme's raised shadow: changing the
+/// theme's `Elevations` restyles it with no rebuild.
+#[test]
+fn a_themed_button_casts_the_themes_raised_shadow() {
+    use crate::theme::{Color, ElevationLevel, Shadow};
+    let theme = signal(Theme::aluminium());
+    let mut ui =
+        ui(move || crate::theme::ThemeScope::new(theme, Button::new("Save").test_id("b")).into());
+    let id = ui.find_by_test_id("b").unwrap();
+    let expected = |t: &Theme| {
+        let s = t.elevation.raised.shadow.unwrap();
+        (
+            t.resolve(s.color, crate::protocol::Appearance::Light),
+            s.offset_y,
+            s.blur,
+        )
+    };
+    let got = |ui: &HeadlessUi| {
+        let s = ui.widget(id).shadow.clone().expect("a shadow");
+        (s.color, s.offset_y, s.blur)
+    };
+    assert_eq!(got(&ui), expected(&Theme::aluminium()));
+    let mut kit = Theme::aluminium();
+    let red = crate::protocol::Rgba::rgb(200, 0, 0);
+    kit.elevation.raised =
+        ElevationLevel::new(Some(Shadow::new(Color::Rgba(red), 0.0, 3.0, 7.0)), None);
+    theme.set(kit);
+    ui.flush();
+    assert_eq!(got(&ui), (red.into(), 3.0, 7.0));
+}
+
+/// Windows draws a settings card (a group) with the control radius, 4pt,
+/// not the overlay radius; elsewhere a group keeps the large radius.
+#[test]
+fn a_fluent_group_has_the_card_radius() {
+    let radius = |t: &Theme| t.components.group.rest.radius.unwrap().resolve(t);
+    assert_eq!(radius(&Theme::fluent()), 4.0);
+    assert_eq!(radius(&Theme::macos()), Theme::macos().metrics.radius.large);
+    assert_eq!(
+        radius(&Theme::adwaita()),
+        Theme::adwaita().metrics.radius.large
+    );
+}
+
+/// A pill design kit sets `RadiusMedium` to "fully rounded" (999). No
+/// themed surface is sent a corner radius past half its shorter side: a
+/// backend that clips content to the shape draws nothing for one (the
+/// themed selects vanished on macOS under a pill kit, WAVE4B X7). The
+/// controls are still capsules.
+#[test]
+fn a_pill_kit_never_sends_a_radius_past_half_the_box() {
+    use crate::protocol::WidgetKind;
+    use crate::theme::kit::{DesignKit, RadiusScale};
+    use crate::view::{Checkbox, RadioGroup, Select, Slider, Switch};
+    let theme = DesignKit::aluminium()
+        .radius(RadiusScale::pill(12.0))
+        .build();
+    assert_eq!(theme.metrics.radius.medium, 999.0, "the kit under test");
+    let ui = themed_app(Platform::MacOS, theme, || {
+        Column::new()
+            .child(
+                Select::new(["One", "Two"])
+                    .a11y_label("Size")
+                    .test_id("select"),
+            )
+            .child(Button::new("Save").test_id("button"))
+            .child(TextInput::new().a11y_label("Name"))
+            .child(crate::controls::Segmented::new(["A", "B"]).a11y_label("Seg"))
+            .child(Checkbox::new("Check"))
+            .child(Switch::new().a11y_label("Sw"))
+            .child(Slider::new(0.0, 1.0).a11y_label("Sl"))
+            .child(RadioGroup::new(["X", "Y"]).a11y_label("R"))
+            .into()
+    });
+    let mut checked = 0;
+    for (id, w) in &ui.widgets {
+        if w.kind != WidgetKind::Surface {
+            continue;
+        }
+        let f = ui.absolute_frame(*id);
+        // An empty part (a rail's fill at zero) draws nothing anyway.
+        if f.width == 0.0 || f.height == 0.0 {
+            continue;
+        }
+        let half = f.width.min(f.height) / 2.0;
+        // Frames snap to pixels; a sub-point excess is that, not the bug.
+        assert!(
+            w.corner_radius <= half + 0.5,
+            "{:?} {:?}: radius {} on a {}x{} surface",
+            w.a11y_role,
+            w.a11y_identifier,
+            w.corner_radius,
+            f.width,
+            f.height
+        );
+        checked += 1;
+    }
+    assert!(checked >= 8, "{checked} surfaces");
+    // Still a capsule: the select's radius is half its height.
+    let select = ui.find_by_test_id("select").unwrap();
+    let f = ui.absolute_frame(select);
+    assert_eq!(ui.widget(select).corner_radius, f.height / 2.0);
+}
