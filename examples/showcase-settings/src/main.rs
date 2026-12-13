@@ -984,10 +984,7 @@ fn sidebar(p: Prefs) -> View {
             .into()
     })
     .grow();
-    // TODO(WS-3B): a `Dyn` whose widgets sit straight in a split pane
-    // rebuilds out of order ("placed before #n, which is not a sibling");
-    // a surface gives the rebuilt sidebar a native parent of its own.
-    Surface::new().grow().child(list).into()
+    list.into()
 }
 
 /// `pane`'s content, in a page.

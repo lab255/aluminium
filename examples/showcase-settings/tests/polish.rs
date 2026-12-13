@@ -43,15 +43,6 @@ const KNOWN: &[(&str, &str, &str, &str)] = &[
     // segments, under those platforms' 32pt and 34pt minimum targets.
     ("windows", "hit_targets", "x23]", "WS-2C"),
     ("gnome", "hit_targets", "x23]", "WS-2C"),
-    // Two grouped rows that can show an error (Server URL, Port) are 17pt
-    // (40pt on Windows) apart: the form keeps the gap of the error line it
-    // has not shown.
-    (
-        "*",
-        "spacing_on_scale",
-        "\"https://sync.example.com\" [[",
-        "WS-10B2",
-    ),
     // The polish mount has no `App::commands`, so a command button shows
     // its id: at 200% text in the 420pt window, "diagnostics.cancel" (18
     // characters) needs more than the button's 213-247pt, which the
@@ -62,13 +53,57 @@ const KNOWN: &[(&str, &str, &str, &str)] = &[
         "\"diagnostics.cancel\"",
         "WS-7D (a polish mount with the app's commands)",
     ),
-    // Zero-size frames (a form's hidden help and error labels, a list's
-    // hidden accessories) checked against the pixel grid.
+    // Checks `main` turned on with component tags (WS-9D/#49), which
+    // measure what this app cannot change:
+    // - a row whose control has a trailing value (Cache size's slider and
+    //   "2 GB", Sync every's number and "minutes", the quiet-hours times,
+    //   the accent swatches) is measured by its first native control, not
+    //   by the field's control slot, so its trailing inset differs;
     (
         "*",
-        "pixel_grid",
-        " 0x0]]",
-        "WS-7D (skip empty frames) / WS-10",
+        "form_columns_align",
+        "the control inset from each row's trailing edge differ",
+        "WS-7D (measure the control slot)",
+    ),
+    // - on Windows the Form puts each card's control at the trailing edge
+    //   (the Settings app's cards), which the check reads as unaligned
+    //   leading edges;
+    (
+        "windows",
+        "form_columns_align",
+        "the controls' leading edges differ",
+        "WS-7D / WS-10B (Windows card alignment)",
+    ),
+    // - under the Windows and GNOME presets a number input's first
+    //   baseline is 3-4pt above its row label's (not on macOS);
+    (
+        "windows",
+        "baselines_align",
+        "NumberInput",
+        "WS-7D (preset metrics) / WS-10B",
+    ),
+    (
+        "gnome",
+        "baselines_align",
+        "NumberInput",
+        "WS-7D (preset metrics) / WS-10B",
+    ),
+    // - the gap from the Accounts list to the Selected account header
+    //   spans the Add Account button, which carries no polish tag;
+    (
+        "*",
+        "spacing_on_scale",
+        "\"Selected account\"",
+        "WS-7D (untagged buttons between sections)",
+    ),
+    // - the banner's Sign In sits after the growing text column and
+    //   before Dismiss, so neither of its insets in the banner is a scale
+    //   value (the trailing one is Dismiss plus a gap plus the padding).
+    (
+        "*",
+        "spacing_on_scale",
+        "\"Sign In\"",
+        "WS-7D / WS-10A (banner actions)",
     ),
 ];
 
