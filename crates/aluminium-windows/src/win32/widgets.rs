@@ -465,10 +465,8 @@ pub(super) fn create_widget(
     for prop in props {
         apply_prop(shared, id, prop);
     }
-    if matches!(kind, WidgetKind::WebView | WidgetKind::LogView) {
-        // Their roles (web area, log) come from the kind, not from an
-        // accessibility prop the core may never send: annotate them now.
-        super::a11y::refresh(shared, id);
+    if kind == WidgetKind::LogView {
+        super::log_view::props_applied(shared, id);
     }
     if kind == WidgetKind::NumberInput {
         // Whatever Value/Range did (or did not) arrive, the EDIT starts

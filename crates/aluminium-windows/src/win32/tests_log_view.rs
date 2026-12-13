@@ -292,3 +292,21 @@ fn a_log_view_is_a_log_to_accessibility() {
         "a log element in:\n{tree}"
     );
 }
+
+/// A log built on text it holds, with `follow_tail(false)`, opens at its
+/// top: the core sends `Text` before `FollowTail`, and the scroll to the
+/// end waits until every prop is applied.
+#[test]
+fn a_prefilled_log_that_does_not_follow_opens_at_the_top() {
+    let _serial = serial();
+    let action: Action = Rc::default();
+    let handle = LogHandle::new();
+    handle.append(numbered(0, 200));
+    let h = handle.clone();
+    let driver = start(log_app(&action, move || {
+        LogView::new(&h).follow_tail(false)
+    }));
+    let id = nth(&driver, WidgetKind::LogView, 0);
+    assert_eq!(driver.log_top_line(id).as_deref(), Some("line 0"));
+    assert_eq!(driver.log_at_end(id), Some(false));
+}

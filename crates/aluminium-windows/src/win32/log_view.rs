@@ -91,6 +91,8 @@ struct LogData {
     /// and DPI it was made for.
     font: HFONT,
     font_key: (u32, u32),
+    /// Its creation's props are still being applied.
+    building: bool,
 }
 
 impl Drop for LogData {
@@ -189,8 +191,22 @@ pub(super) fn created(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
             stats: LogStats::default(),
             font: HFONT::default(),
             font_key: (0, 0),
+            building: true,
         },
     );
+}
+
+/// The creation's props are all applied: a log that holds text opens at
+/// its end if it follows the tail. (The core sends `Text` before
+/// `FollowTail`, so scrolling earlier would ignore `follow_tail(false)`.)
+pub(super) fn props_applied(shared: &Shared, id: WidgetId) {
+    let mut logs = shared.appliance.logs.borrow_mut();
+    if let Some(log) = logs.map.get_mut(&id.0) {
+        log.building = false;
+        if log.follow_tail && log.following {
+            scroll_to_end(log.hwnd);
+        }
+    }
 }
 
 /// The widget was destroyed.
@@ -267,7 +283,7 @@ pub(super) fn set_follow_tail(shared: &Shared, id: WidgetId, follow: bool) {
     let mut logs = shared.appliance.logs.borrow_mut();
     if let Some(log) = logs.map.get_mut(&id.0) {
         log.follow_tail = follow;
-        if follow && log.following {
+        if follow && log.following && !log.building {
             scroll_to_end(log.hwnd);
         }
     }
@@ -307,8 +323,9 @@ pub(super) fn set_text(shared: &Shared, id: WidgetId, text: &str) {
             Some(LPARAM(text_w.as_ptr() as isize)),
         );
     }
-    // A prefilled log opens at its end (it follows until the user scrolls).
-    if log.follow_tail && log.following {
+    // A reset log shows its end if it follows (a prefilled one waits for
+    // the rest of its props: `props_applied`).
+    if log.follow_tail && log.following && !log.building {
         scroll_to_end(log.hwnd);
     }
 }
