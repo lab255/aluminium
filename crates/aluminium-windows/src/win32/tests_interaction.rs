@@ -2381,7 +2381,31 @@ fn an_editor_in_themed_field_chrome_has_no_frame() {
         };
         style & WS_BORDER.0 != 0 || ex & WS_EX_CLIENTEDGE.0 != 0
     };
-    assert!(framed(0), "a native field keeps its frame");
+    let describe = |n: usize| {
+        let id = nth(&driver, WidgetKind::TextInput, n);
+        let hwnd = driver.hwnd(id).unwrap();
+        let st = driver.session().shared.state.borrow();
+        let w = &st.widgets[&id.0];
+        let parent = match w.parent {
+            NativeParent::SurfaceContent(p) => st.widgets.get(&p.0).map(|p| {
+                format!(
+                    "surface role={:?} bg={:?} border={:?}/{}",
+                    p.a11y.role, p.background, p.border_color, p.border_width
+                )
+            }),
+            other => Some(format!("{other:?}")),
+        };
+        // SAFETY: plain queries.
+        let (style, ex) = unsafe {
+            (
+                GetWindowLongW(hwnd, GWL_STYLE) as u32,
+                GetWindowLongW(hwnd, GWL_EXSTYLE) as u32,
+            )
+        };
+        format!("#{n} style={style:#x} ex={ex:#x} parent={parent:?}")
+    };
+    let all = (0..3).map(describe).collect::<Vec<_>>().join("\n");
+    assert!(framed(0), "a native field keeps its frame\n{all}");
     assert!(framed(1), "a field in a plain surface keeps its frame");
     assert!(!framed(2), "a field in themed chrome draws none");
 }
