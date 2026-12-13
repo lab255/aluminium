@@ -224,6 +224,9 @@ enum SourceKind {
     Signal(Signal<Theme>),
     Memo(Memo<Theme>),
     Computed(Rc<dyn Fn() -> Theme>),
+    /// `App::map_theme`: the app's own source (or, with none, the theme
+    /// around it) passed through a function.
+    Mapped(Option<Rc<ThemeSource>>, Rc<dyn Fn(Theme) -> Theme>),
 }
 
 impl ThemeSource {
@@ -252,6 +255,24 @@ impl ThemeSource {
                 around: Rc::new(around()),
                 env: ThemeEnv::current(),
             },
+            // The inner reader is made here, where the source is used (a
+            // window being built), so a computed inner source captures
+            // that window's environment, as it would unwrapped.
+            SourceKind::Mapped(inner, f) => {
+                let around = around();
+                let inner = match inner {
+                    // Boxed: one instantiation however deep sources nest.
+                    Some(source) => {
+                        let around: Box<dyn FnOnce() -> ThemeReader> = Box::new(move || around);
+                        source.reader(around)
+                    }
+                    None => around,
+                };
+                ThemeReader::Mapped {
+                    inner: Rc::new(inner),
+                    map: f.clone(),
+                }
+            }
         }
     }
 }
@@ -290,6 +311,12 @@ enum ThemeReader {
     },
     /// A [`ThemeScope`]'s theme.
     Scope(Rc<ScopeState>),
+    /// A theme read from `inner` and passed through `map`
+    /// ([`App::map_theme`]).
+    Mapped {
+        inner: Rc<ThemeReader>,
+        map: Rc<dyn Fn(Theme) -> Theme>,
+    },
 }
 
 impl ThemeReader {
@@ -310,6 +337,10 @@ impl ThemeReader {
                 f(&theme)
             }
             ThemeReader::Scope(state) => state.with(f),
+            ThemeReader::Mapped { inner, map } => {
+                let theme = map(inner.with(Theme::clone));
+                f(&theme)
+            }
         }
     }
 }
@@ -593,6 +624,16 @@ impl App {
     /// more than once, the last call wins.
     pub fn theme(mut self, theme: impl Into<ThemeSource>) -> Self {
         self.theme = Some(theme.into());
+        self
+    }
+
+    /// Pass the app's theme (the one set with [`App::theme`], or the
+    /// default) through `f` on each read. It tracks what the app's theme
+    /// tracks, so a theme switch still reaches `f`. A test harness uses it
+    /// to adjust whatever theme an app chose, without replacing it.
+    pub fn map_theme(mut self, f: impl Fn(Theme) -> Theme + 'static) -> Self {
+        let inner = self.theme.take().map(Rc::new);
+        self.theme = Some(ThemeSource(SourceKind::Mapped(inner, Rc::new(f))));
         self
     }
 }

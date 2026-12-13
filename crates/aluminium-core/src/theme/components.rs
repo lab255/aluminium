@@ -11,9 +11,8 @@
 //! composed pieces of the semantic components.
 
 use super::color::{Color, ColorToken};
-use super::tokens::{Insets, Length, MetricToken, Shadow};
+use super::tokens::{Elevation, Insets, Length, MetricToken, Shadow};
 use super::Theme;
-use crate::protocol::Rgba;
 
 /// The interaction state a themed control is drawn in.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -41,7 +40,15 @@ pub struct StateStyle {
     pub border_width: Option<Length>,
     pub radius: Option<Length>,
     pub padding: Option<Insets>,
+    /// A shadow of the part's own. Most styles name an
+    /// [`elevation`](StateStyle::elevation) instead, so the theme decides
+    /// how raised surfaces are drawn; an explicit shadow wins over it.
     pub shadow: Option<Shadow>,
+    /// How raised the part is: its shadow, and its fill where the style
+    /// sets none, come from the theme's [`Elevations`](super::Elevations)
+    /// for this level ([`StateStyle::resolved_shadow`],
+    /// [`StateStyle::resolved_background`]).
+    pub elevation: Option<Elevation>,
     /// The part's width, for fixed-size parts (a checkbox's box, a
     /// switch's track or thumb). Content-sized parts leave it unset.
     pub width: Option<Length>,
@@ -60,6 +67,7 @@ impl StateStyle {
             radius: self.radius.or(base.radius),
             padding: self.padding.or(base.padding),
             shadow: self.shadow.or(base.shadow),
+            elevation: self.elevation.or(base.elevation),
             width: self.width.or(base.width),
             height: self.height.or(base.height),
         }
@@ -92,6 +100,12 @@ impl StateStyle {
     }
     pub fn shadow(mut self, shadow: Shadow) -> Self {
         self.shadow = Some(shadow);
+        self
+    }
+    /// The elevation level: the theme draws its shadow (and its fill, if
+    /// the style has none).
+    pub fn elevation(mut self, elevation: Elevation) -> Self {
+        self.elevation = Some(elevation);
         self
     }
     /// A fixed height only (a track or rule whose length follows layout).
@@ -217,6 +231,15 @@ pub struct Components {
     pub badge: ComponentStyle,
     /// An in-window dialog's panel.
     pub dialog: ComponentStyle,
+    /// The dimming layer behind an in-window dialog or sheet.
+    pub scrim: ComponentStyle,
+    /// A sidebar's pane drawn by the core (where the platform has no
+    /// native source list or split view).
+    pub sidebar: ComponentStyle,
+    /// An inspector's pane drawn by the core.
+    pub inspector: ComponentStyle,
+    /// A status bar drawn by the core, along a window's bottom edge.
+    pub status_bar: ComponentStyle,
 }
 
 impl Components {
@@ -224,282 +247,50 @@ impl Components {
     /// tokens only, so every theme and design kit restyles it through its
     /// tokens. Used by every built-in theme.
     pub fn standard() -> Components {
-        use ColorToken as T;
-        use MetricToken as M;
-        let radius = M::RadiusMedium;
-        let border = M::BorderWidth;
-        let padding = (M::SpacingMd, M::SpacingXs);
-        // The indicator of a checkbox or radio button, and a switch's
-        // thumb, are as tall as small-control text: the small control
-        // height less a quarter of its chrome. Expressed as a factor of
-        // `ControlHeightSmall` so it follows the theme (16 of 19 under
-        // `Theme::system`, as AppKit draws them).
-        let indicator = M::ControlHeightSmall.times(INDICATOR);
-        let disabled = StateStyle::default()
-            .background(T::FillDisabled)
-            .foreground(T::TertiaryLabel);
-        let field = ComponentStyle {
-            rest: StateStyle::default()
-                .background(T::ControlBackground)
-                .foreground(T::Label)
-                .border(T::Separator, border)
-                .radius(radius)
-                .padding((M::SpacingSm, M::SpacingXs)),
-            hover: StateStyle::default().border(T::SecondaryLabel, border),
-            focused: StateStyle::default().border(T::Accent, border),
-            disabled,
-            ..ComponentStyle::default()
-        };
-        let toggle = ComponentStyle {
-            rest: StateStyle::default()
-                .background(T::ControlBackground)
-                .foreground(T::OnAccent)
-                .border(T::Separator, border)
-                .radius(M::RadiusSmall)
-                .size(indicator, indicator),
-            hover: StateStyle::default().background(T::FillHover),
-            pressed: StateStyle::default().background(T::FillPressed),
-            selected: StateStyle::default()
-                .background(T::Accent)
-                .border(T::Accent, border),
-            disabled,
-            ..ComponentStyle::default()
-        };
-        let pill = M::ControlHeightSmall.times(0.5);
-        let row = ComponentStyle {
-            rest: StateStyle::default()
-                .foreground(T::Label)
-                .radius(M::RadiusSmall)
-                .padding(Insets::ROW),
-            hover: StateStyle::default().background(T::FillHover),
-            pressed: StateStyle::default().background(T::FillPressed),
-            selected: StateStyle::default()
-                .background(T::Accent)
-                .foreground(T::OnAccent),
-            disabled: StateStyle::default().foreground(T::TertiaryLabel),
-            ..ComponentStyle::default()
-        };
-        let raised = Shadow::new(SHADOW_RAISED, 0.0, 1.0, 2.0);
-        let overlay = Shadow::new(SHADOW_OVERLAY, 0.0, 8.0, 24.0);
+        // Each style is built in a function of its own: one struct literal
+        // of every style needs about 180 KB of stack in a debug build.
+        use standard as s;
         Components {
-            button: ButtonStyles {
-                bordered: ComponentStyle {
-                    rest: StateStyle::default()
-                        .background(T::ControlBackground)
-                        .foreground(T::Label)
-                        .border(T::Separator, border)
-                        .radius(radius)
-                        .padding(padding)
-                        .shadow(Shadow::new(SHADOW_HAIRLINE, 0.0, 1.0, 1.0)),
-                    hover: StateStyle::default().background(T::FillHover),
-                    pressed: StateStyle::default().background(T::FillPressed),
-                    disabled,
-                    ..ComponentStyle::default()
-                },
-                prominent: ComponentStyle {
-                    rest: StateStyle::default()
-                        .background(T::Accent)
-                        .foreground(T::OnAccent)
-                        .radius(radius)
-                        .padding(padding),
-                    disabled,
-                    ..ComponentStyle::default()
-                },
-                plain: ComponentStyle {
-                    rest: StateStyle::default()
-                        .foreground(T::Label)
-                        .radius(radius)
-                        .padding(padding),
-                    hover: StateStyle::default().background(T::FillHover),
-                    pressed: StateStyle::default().background(T::FillPressed),
-                    disabled: StateStyle::default().foreground(T::TertiaryLabel),
-                    ..ComponentStyle::default()
-                },
-                link: ComponentStyle {
-                    // Text, so the accent's text variant (WS-9 Phase D): the
-                    // Accent fill only reaches 3:1 against the window.
-                    rest: StateStyle::default().foreground(T::AccentText),
-                    pressed: StateStyle::default().foreground(T::SecondaryLabel),
-                    disabled: StateStyle::default().foreground(T::TertiaryLabel),
-                    ..ComponentStyle::default()
-                },
-            },
-            checkbox: toggle,
-            switch: ComponentStyle {
-                rest: toggle.rest.background(T::FillPressed).radius(pill).size(
-                    M::ControlHeightSmall.times(SWITCH_ASPECT),
-                    M::ControlHeightSmall,
-                ),
-                ..toggle
-            },
-            switch_thumb: ComponentStyle {
-                rest: StateStyle::default()
-                    .background(T::ControlBackground)
-                    .border(T::Separator, border)
-                    .radius(M::ControlHeightSmall.times(INDICATOR / 2.0))
-                    .size(indicator, indicator)
-                    .shadow(raised),
-                disabled: StateStyle::default().background(T::FillDisabled),
-                ..ComponentStyle::default()
-            },
-            radio: ComponentStyle {
-                rest: toggle
-                    .rest
-                    .radius(M::ControlHeightSmall.times(INDICATOR / 2.0)),
-                ..toggle
-            },
-            slider: ComponentStyle {
-                rest: StateStyle::default()
-                    .background(T::FillPressed)
-                    .foreground(T::Accent)
-                    .radius(M::RadiusSmall)
-                    .height(M::SpacingXs),
-                disabled: StateStyle::default().foreground(T::TertiaryLabel),
-                ..ComponentStyle::default()
-            },
-            slider_thumb: ComponentStyle {
-                rest: StateStyle::default()
-                    .background(T::ControlBackground)
-                    .border(T::Separator, border)
-                    .radius(M::ControlHeightSmall.times(INDICATOR / 2.0))
-                    .size(indicator, indicator)
-                    .shadow(raised),
-                hover: StateStyle::default().border(T::SecondaryLabel, border),
-                pressed: StateStyle::default().background(T::FillPressed),
-                focused: StateStyle::default().border(T::FocusRing, M::FocusRingWidth),
-                disabled: StateStyle::default().background(T::FillDisabled),
-                ..ComponentStyle::default()
-            },
-            progress: ComponentStyle {
-                rest: StateStyle::default()
-                    .background(T::FillPressed)
-                    .foreground(T::Accent)
-                    .radius(M::RadiusSmall)
-                    .height(M::SpacingXs),
-                ..ComponentStyle::default()
-            },
-            select: ComponentStyle {
-                rest: StateStyle {
-                    padding: Some(padding.into()),
-                    ..field.rest
-                },
-                hover: StateStyle::default().background(T::FillHover),
-                pressed: StateStyle::default().background(T::FillPressed),
-                ..field
-            },
-            text_field: field,
-            divider: ComponentStyle::new(
-                StateStyle::default()
-                    .background(T::Separator)
-                    .height(M::BorderWidth),
-            ),
-            group: ComponentStyle::new(
-                StateStyle::default()
-                    .background(T::ElevatedBackground)
-                    .border(T::Separator, border)
-                    .radius(M::RadiusLarge),
-            ),
-            list: ComponentStyle::new(
-                StateStyle::default()
-                    .background(T::ControlBackground)
-                    .border(T::Separator, border)
-                    .radius(M::RadiusMedium),
-            ),
-            list_row: row,
-            sidebar_row: ComponentStyle {
-                rest: row.rest.padding((M::SpacingSm, M::SpacingXs)),
-                selected: StateStyle::default().background(T::FillPressed),
-                ..row
-            },
-            toolbar: ComponentStyle::new(
-                StateStyle::default()
-                    .background(T::WindowBackground)
-                    .border(T::Separator, border)
-                    .padding((M::SpacingSm, M::SpacingXs)),
-            ),
-            toolbar_item: ComponentStyle {
-                rest: StateStyle::default()
-                    .foreground(T::Label)
-                    .radius(M::RadiusSmall)
-                    .padding((M::SpacingSm, M::SpacingXs)),
-                hover: StateStyle::default().background(T::FillHover),
-                pressed: StateStyle::default().background(T::FillPressed),
-                selected: StateStyle::default().background(T::FillPressed),
-                disabled: StateStyle::default().foreground(T::TertiaryLabel),
-                ..ComponentStyle::default()
-            },
-            tab: ComponentStyle {
-                rest: StateStyle::default()
-                    .foreground(T::SecondaryLabel)
-                    .radius(M::RadiusSmall)
-                    .padding((M::SpacingMd, M::SpacingXs)),
-                hover: StateStyle::default().background(T::FillHover),
-                selected: StateStyle::default()
-                    .foreground(T::Label)
-                    .background(T::ControlBackground),
-                disabled: StateStyle::default().foreground(T::TertiaryLabel),
-                ..ComponentStyle::default()
-            },
-            segmented: ComponentStyle::new(
-                StateStyle::default()
-                    .background(T::FillHover)
-                    .radius(radius)
-                    .padding(M::SpacingXxs),
-            ),
-            segment: ComponentStyle {
-                rest: StateStyle::default()
-                    .foreground(T::Label)
-                    .radius(M::RadiusSmall)
-                    .padding((M::SpacingMd, M::SpacingXxs)),
-                hover: StateStyle::default().background(T::FillHover),
-                pressed: StateStyle::default().background(T::FillPressed),
-                selected: StateStyle::default()
-                    .background(T::ControlBackground)
-                    .shadow(raised),
-                disabled: StateStyle::default().foreground(T::TertiaryLabel),
-                ..ComponentStyle::default()
-            },
-            search_field: ComponentStyle {
-                rest: StateStyle {
-                    radius: Some(M::ControlHeightRegular.times(0.5)),
-                    background: Some(T::FillHover.into()),
-                    ..field.rest
-                },
-                ..field
-            },
-            banner: ComponentStyle::new(
-                StateStyle::default()
-                    .background(T::ElevatedBackground)
-                    .foreground(T::Label)
-                    .border(T::Separator, border)
-                    .radius(radius)
-                    .padding((M::SpacingMd, M::SpacingSm)),
-            ),
-            toast: ComponentStyle::new(
-                StateStyle::default()
-                    .background(T::ElevatedBackground)
-                    .foreground(T::Label)
-                    .radius(M::RadiusLarge)
-                    .padding((M::SpacingLg, M::SpacingSm))
-                    .shadow(overlay),
-            ),
-            badge: ComponentStyle::new(
-                StateStyle::default()
-                    .background(T::Accent)
-                    .foreground(T::OnAccent)
-                    .radius(M::ControlHeightSmall.times(0.5))
-                    .padding((M::SpacingXs, Length::Points(0.0))),
-            ),
-            dialog: ComponentStyle::new(
-                StateStyle::default()
-                    .background(T::ElevatedBackground)
-                    .foreground(T::Label)
-                    .border(T::Separator, border)
-                    .radius(M::RadiusLarge)
-                    .padding(M::SpacingXl)
-                    .shadow(overlay),
-            ),
+            button: s::button(),
+            checkbox: s::checkbox(),
+            switch: s::switch(),
+            switch_thumb: s::switch_thumb(),
+            radio: s::radio(),
+            slider: s::slider(),
+            slider_thumb: s::slider_thumb(),
+            progress: s::progress(),
+            select: s::select(),
+            text_field: s::text_field(),
+            divider: s::divider(),
+            group: s::group(),
+            list: s::list(),
+            list_row: s::list_row(),
+            sidebar_row: s::sidebar_row(),
+            toolbar: s::toolbar(),
+            toolbar_item: s::toolbar_item(),
+            tab: s::tab(),
+            segmented: s::segmented(),
+            segment: s::segment(),
+            search_field: s::search_field(),
+            banner: s::banner(),
+            toast: s::toast(),
+            badge: s::badge(),
+            dialog: s::dialog(),
+            scrim: s::scrim(),
+            sidebar: s::sidebar(),
+            inspector: s::inspector(),
+            status_bar: s::status_bar(),
         }
+    }
+
+    /// [`Components::standard`] as Windows 11 draws it: a group (a
+    /// settings card) has the control corner radius, `RadiusMedium` (4pt
+    /// under `Theme::fluent`), as WinUI's `SettingsCard` does, not the
+    /// overlay radius.
+    pub fn fluent() -> Components {
+        let mut components = Components::standard();
+        components.group.rest.radius = Some(MetricToken::RadiusMedium.into());
+        components
     }
 
     /// The style of `variant` among the button styles.
@@ -523,19 +314,484 @@ pub const INDICATOR: f32 = 16.0 / 19.0;
 /// both draw about 2:1; 40 × 20 in WinUI 3).
 pub const SWITCH_ASPECT: f32 = 2.0;
 
-// Shadow colours. The palette has no shadow token yet (WS-9 Phase C adds
-// `Elevation`); these are translucent black at the platform-typical
-// strengths, the same in light and dark.
-const SHADOW_HAIRLINE: Color = Color::Rgba(Rgba::new(0, 0, 0, 20));
-const SHADOW_RAISED: Color = Color::Rgba(Rgba::new(0, 0, 0, 51));
-const SHADOW_OVERLAY: Color = Color::Rgba(Rgba::new(0, 0, 0, 56));
-
 impl StateStyle {
+    /// The part's shadow under `theme`: its own, else its elevation's.
+    pub fn resolved_shadow(&self, theme: &Theme) -> Option<Shadow> {
+        self.shadow
+            .or_else(|| theme.elevation.get(self.elevation?).shadow)
+    }
+
+    /// The part's fill under `theme`: its own, else its elevation's (a
+    /// tinted design kit fills raised surfaces instead of shadowing them).
+    pub fn resolved_background(&self, theme: &Theme) -> Option<Color> {
+        self.background
+            .or_else(|| theme.elevation.get(self.elevation?).background)
+    }
+
     /// The part's size in points under `theme`, for the axes it fixes.
     pub fn resolved_size(&self, theme: &Theme) -> (Option<f32>, Option<f32>) {
         (
             self.width.map(|w| w.resolve(theme)),
             self.height.map(|h| h.resolve(theme)),
+        )
+    }
+}
+
+/// The parts of [`Components::standard`], one function per style.
+mod standard {
+    use super::*;
+    use ColorToken as T;
+    use MetricToken as M;
+
+    const RADIUS: MetricToken = M::RadiusMedium;
+    // Strokes (DESIGN_SYSTEM.md §4.1): a hairline in the separator colour
+    // around containers, the regular stroke in the border colour around
+    // controls, and the strong border where a part must stand out at 3:1
+    // (WCAG 1.4.11): an unchecked checkbox or radio ring.
+    const HAIRLINE: MetricToken = M::StrokeHairline;
+    const BORDER: MetricToken = M::StrokeRegular;
+    const PADDING: (MetricToken, MetricToken) = (M::SpacingMd, M::SpacingXs);
+    const RAISED: Elevation = Elevation::Raised;
+
+    /// The indicator of a checkbox or radio button, and a switch's thumb,
+    /// are as tall as small-control text: the small control height less a
+    /// quarter of its chrome. Expressed as a factor of `ControlHeightSmall`
+    /// so it follows the theme (16 of 19 under `Theme::system`, as AppKit
+    /// draws them).
+    fn indicator() -> Length {
+        M::ControlHeightSmall.times(INDICATOR)
+    }
+
+    fn disabled() -> StateStyle {
+        StateStyle::default()
+            .background(T::FillDisabled)
+            .foreground(T::TertiaryLabel)
+    }
+
+    #[inline(never)]
+    fn field() -> ComponentStyle {
+        ComponentStyle {
+            rest: StateStyle::default()
+                .background(T::ControlBackground)
+                .foreground(T::Label)
+                .border(T::Border, BORDER)
+                .radius(RADIUS)
+                .padding((M::SpacingSm, M::SpacingXs)),
+            hover: StateStyle::default().border(T::SecondaryLabel, BORDER),
+            focused: StateStyle::default().border(T::Accent, BORDER),
+            disabled: disabled(),
+            ..ComponentStyle::default()
+        }
+    }
+
+    #[inline(never)]
+    fn toggle() -> ComponentStyle {
+        let indicator = indicator();
+        ComponentStyle {
+            rest: StateStyle::default()
+                .background(T::ControlBackground)
+                .foreground(T::OnAccent)
+                .border(T::StrongBorder, BORDER)
+                .radius(M::RadiusSmall)
+                .size(indicator, indicator),
+            hover: StateStyle::default().background(T::FillHover),
+            pressed: StateStyle::default().background(T::FillPressed),
+            selected: StateStyle::default()
+                .background(T::Accent)
+                .border(T::Accent, BORDER),
+            disabled: disabled(),
+            ..ComponentStyle::default()
+        }
+    }
+
+    #[inline(never)]
+    fn row() -> ComponentStyle {
+        ComponentStyle {
+            rest: StateStyle::default()
+                .foreground(T::Label)
+                .radius(M::RadiusSmall)
+                .padding(Insets::ROW),
+            hover: StateStyle::default().background(T::FillHover),
+            pressed: StateStyle::default().background(T::FillPressed),
+            selected: StateStyle::default()
+                .background(T::SelectedBackground)
+                .foreground(T::SelectedLabel),
+            disabled: StateStyle::default().foreground(T::TertiaryLabel),
+            ..ComponentStyle::default()
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn button() -> ButtonStyles {
+        ButtonStyles {
+            bordered: ComponentStyle {
+                rest: StateStyle::default()
+                    .background(T::ControlBackground)
+                    .foreground(T::Label)
+                    .border(T::Border, BORDER)
+                    .radius(RADIUS)
+                    .padding(PADDING)
+                    .elevation(RAISED),
+                hover: StateStyle::default().background(T::FillHover),
+                pressed: StateStyle::default().background(T::FillPressed),
+                disabled: disabled(),
+                ..ComponentStyle::default()
+            },
+            prominent: ComponentStyle {
+                rest: StateStyle::default()
+                    .background(T::Accent)
+                    .foreground(T::OnAccent)
+                    .radius(RADIUS)
+                    .padding(PADDING),
+                disabled: disabled(),
+                ..ComponentStyle::default()
+            },
+            plain: ComponentStyle {
+                rest: StateStyle::default()
+                    .foreground(T::Label)
+                    .radius(RADIUS)
+                    .padding(PADDING),
+                hover: StateStyle::default().background(T::FillHover),
+                pressed: StateStyle::default().background(T::FillPressed),
+                disabled: StateStyle::default().foreground(T::TertiaryLabel),
+                ..ComponentStyle::default()
+            },
+            link: ComponentStyle {
+                rest: StateStyle::default().foreground(T::Link),
+                pressed: StateStyle::default().foreground(T::SecondaryLabel),
+                disabled: StateStyle::default().foreground(T::TertiaryLabel),
+                ..ComponentStyle::default()
+            },
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn checkbox() -> ComponentStyle {
+        toggle()
+    }
+
+    #[inline(never)]
+    pub(super) fn switch() -> ComponentStyle {
+        ComponentStyle {
+            rest: toggle()
+                .rest
+                .background(T::FillPressed)
+                .radius(M::ControlHeightSmall.times(0.5))
+                .size(
+                    M::ControlHeightSmall.times(SWITCH_ASPECT),
+                    M::ControlHeightSmall,
+                ),
+            ..toggle()
+        }
+    }
+
+    /// A switch's thumb and a radio button's dot on the accent fill: white
+    /// in both appearances, as AppKit and WinUI draw them, whatever the
+    /// accent. The text-on-accent colour is picked for contrast with text
+    /// and turns near-black on a light accent (a kit's orange), which a
+    /// knob must not.
+    const KNOB: crate::protocol::Rgba = crate::protocol::Rgba::rgb(255, 255, 255);
+
+    #[inline(never)]
+    pub(super) fn switch_thumb() -> ComponentStyle {
+        ComponentStyle {
+            rest: StateStyle::default()
+                .background(T::ControlBackground)
+                .border(T::Border, BORDER)
+                .radius(M::ControlHeightSmall.times(INDICATOR / 2.0))
+                .size(indicator(), indicator())
+                .elevation(RAISED),
+            // On: a white knob with its own stroke, so it stands out on a
+            // light accent too.
+            selected: StateStyle::default()
+                .background(KNOB)
+                .border(T::Border, BORDER),
+            disabled: StateStyle::default().background(T::FillDisabled),
+            ..ComponentStyle::default()
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn radio() -> ComponentStyle {
+        ComponentStyle {
+            rest: toggle()
+                .rest
+                .foreground(KNOB)
+                .radius(M::ControlHeightSmall.times(INDICATOR / 2.0)),
+            ..toggle()
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn slider() -> ComponentStyle {
+        ComponentStyle {
+            rest: StateStyle::default()
+                .background(T::FillPressed)
+                .foreground(T::Accent)
+                .radius(M::RadiusSmall)
+                .height(M::SpacingXs),
+            disabled: StateStyle::default().foreground(T::TertiaryLabel),
+            ..ComponentStyle::default()
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn slider_thumb() -> ComponentStyle {
+        ComponentStyle {
+            rest: StateStyle::default()
+                .background(T::ControlBackground)
+                .border(T::Border, BORDER)
+                .radius(M::ControlHeightSmall.times(INDICATOR / 2.0))
+                .size(indicator(), indicator())
+                .elevation(RAISED),
+            hover: StateStyle::default().border(T::SecondaryLabel, BORDER),
+            pressed: StateStyle::default().background(T::FillPressed),
+            focused: StateStyle::default().border(T::FocusRing, M::FocusRingWidth),
+            disabled: StateStyle::default().background(T::FillDisabled),
+            ..ComponentStyle::default()
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn progress() -> ComponentStyle {
+        ComponentStyle {
+            rest: StateStyle::default()
+                .background(T::FillPressed)
+                .foreground(T::Accent)
+                .radius(M::RadiusSmall)
+                .height(M::SpacingXs),
+            ..ComponentStyle::default()
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn select() -> ComponentStyle {
+        ComponentStyle {
+            rest: StateStyle {
+                padding: Some(PADDING.into()),
+                ..field().rest
+            },
+            hover: StateStyle::default().background(T::FillHover),
+            pressed: StateStyle::default().background(T::FillPressed),
+            ..field()
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn text_field() -> ComponentStyle {
+        field()
+    }
+
+    #[inline(never)]
+    pub(super) fn divider() -> ComponentStyle {
+        ComponentStyle::new(
+            StateStyle::default()
+                .background(T::Separator)
+                .height(HAIRLINE),
+        )
+    }
+
+    #[inline(never)]
+    pub(super) fn group() -> ComponentStyle {
+        ComponentStyle::new(
+            StateStyle::default()
+                .background(T::GroupBackground)
+                .border(T::Separator, HAIRLINE)
+                .radius(M::RadiusLarge),
+        )
+    }
+
+    #[inline(never)]
+    pub(super) fn list() -> ComponentStyle {
+        ComponentStyle::new(
+            StateStyle::default()
+                .background(T::ControlBackground)
+                .border(T::Separator, HAIRLINE)
+                .radius(M::RadiusMedium),
+        )
+    }
+
+    #[inline(never)]
+    pub(super) fn list_row() -> ComponentStyle {
+        row()
+    }
+
+    #[inline(never)]
+    pub(super) fn sidebar_row() -> ComponentStyle {
+        ComponentStyle {
+            rest: row().rest.padding((M::SpacingSm, M::SpacingXs)),
+            selected: StateStyle::default().background(T::FillPressed),
+            ..row()
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn toolbar() -> ComponentStyle {
+        ComponentStyle::new(
+            StateStyle::default()
+                .background(T::WindowBackground)
+                .border(T::Separator, HAIRLINE)
+                .padding((M::SpacingSm, M::SpacingXs)),
+        )
+    }
+
+    #[inline(never)]
+    pub(super) fn toolbar_item() -> ComponentStyle {
+        ComponentStyle {
+            rest: StateStyle::default()
+                .foreground(T::Label)
+                .radius(M::RadiusSmall)
+                .padding((M::SpacingSm, M::SpacingXs)),
+            hover: StateStyle::default().background(T::FillHover),
+            pressed: StateStyle::default().background(T::FillPressed),
+            selected: StateStyle::default().background(T::FillPressed),
+            disabled: StateStyle::default().foreground(T::TertiaryLabel),
+            ..ComponentStyle::default()
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn tab() -> ComponentStyle {
+        ComponentStyle {
+            rest: StateStyle::default()
+                .foreground(T::SecondaryLabel)
+                .radius(M::RadiusSmall)
+                .padding((M::SpacingMd, M::SpacingXs)),
+            hover: StateStyle::default().background(T::FillHover),
+            selected: StateStyle::default()
+                .foreground(T::Label)
+                .background(T::ControlBackground),
+            disabled: StateStyle::default().foreground(T::TertiaryLabel),
+            ..ComponentStyle::default()
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn segmented() -> ComponentStyle {
+        ComponentStyle::new(
+            StateStyle::default()
+                .background(T::FillHover)
+                .radius(RADIUS)
+                .padding(M::SpacingXxs),
+        )
+    }
+
+    #[inline(never)]
+    pub(super) fn segment() -> ComponentStyle {
+        ComponentStyle {
+            rest: StateStyle::default()
+                .foreground(T::Label)
+                .radius(M::RadiusSmall)
+                .padding((M::SpacingMd, M::SpacingXxs)),
+            hover: StateStyle::default().background(T::FillHover),
+            pressed: StateStyle::default().background(T::FillPressed),
+            selected: StateStyle::default()
+                .background(T::ControlBackground)
+                .elevation(RAISED),
+            disabled: StateStyle::default().foreground(T::TertiaryLabel),
+            ..ComponentStyle::default()
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn search_field() -> ComponentStyle {
+        ComponentStyle {
+            rest: StateStyle {
+                radius: Some(M::ControlHeightRegular.times(0.5)),
+                background: Some(T::FillHover.into()),
+                ..field().rest
+            },
+            ..field()
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn banner() -> ComponentStyle {
+        ComponentStyle::new(
+            StateStyle::default()
+                .background(T::InfoBackground)
+                .foreground(T::Label)
+                .border(T::Separator, HAIRLINE)
+                .radius(RADIUS)
+                .padding((M::SpacingMd, M::SpacingSm)),
+        )
+    }
+
+    // Floating surfaces take their fill from their elevation, so a
+    // tinted kit lightens them instead of shadowing them.
+    #[inline(never)]
+    pub(super) fn toast() -> ComponentStyle {
+        ComponentStyle::new(
+            StateStyle::default()
+                .foreground(T::Label)
+                .border(T::Separator, HAIRLINE)
+                .radius(M::RadiusLarge)
+                .padding((M::SpacingLg, M::SpacingSm))
+                .elevation(Elevation::Overlay),
+        )
+    }
+
+    #[inline(never)]
+    pub(super) fn badge() -> ComponentStyle {
+        ComponentStyle::new(
+            StateStyle::default()
+                .background(T::Accent)
+                .foreground(T::OnAccent)
+                .radius(M::ControlHeightSmall.times(0.5))
+                .padding((M::SpacingXs, Length::Points(0.0))),
+        )
+    }
+
+    #[inline(never)]
+    pub(super) fn dialog() -> ComponentStyle {
+        ComponentStyle::new(
+            StateStyle::default()
+                .foreground(T::Label)
+                .border(T::Separator, HAIRLINE)
+                .radius(M::RadiusXl)
+                .padding(M::SpacingXl)
+                .elevation(Elevation::Dialog),
+        )
+    }
+
+    #[inline(never)]
+    pub(super) fn scrim() -> ComponentStyle {
+        ComponentStyle::new(StateStyle::default().background(T::Scrim))
+    }
+
+    // Panes and bars sit on the window: a fill and a hairline on
+    // the edge they share with the content (the presenter picks
+    // the edge; the style gives the colour and width).
+    #[inline(never)]
+    pub(super) fn sidebar() -> ComponentStyle {
+        ComponentStyle::new(
+            StateStyle::default()
+                .background(T::SidebarBackground)
+                .foreground(T::Label)
+                .border(T::Separator, HAIRLINE)
+                .padding((M::SpacingSm, M::SpacingSm)),
+        )
+    }
+
+    #[inline(never)]
+    pub(super) fn inspector() -> ComponentStyle {
+        ComponentStyle::new(
+            StateStyle::default()
+                .background(T::WindowBackground)
+                .foreground(T::Label)
+                .border(T::Separator, HAIRLINE)
+                .padding((M::SpacingMd, M::SpacingMd)),
+        )
+    }
+
+    #[inline(never)]
+    pub(super) fn status_bar() -> ComponentStyle {
+        ComponentStyle::new(
+            StateStyle::default()
+                .background(T::WindowBackground)
+                .foreground(T::SecondaryLabel)
+                .border(T::Separator, HAIRLINE)
+                .padding((M::SpacingMd, M::SpacingXxs)),
         )
     }
 }

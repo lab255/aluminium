@@ -50,6 +50,7 @@ fn build(props: SelectProps, events: ChoiceEvents, mut common: Common) -> View {
         theme: theme.clone(),
         pick: Rc::new(|t: &Theme| t.components.select),
         flags: Rc::new(move || m.flags(false)),
+        cap: super::state::control_cap(props.size),
     };
     let title = {
         let choice = choice.clone();

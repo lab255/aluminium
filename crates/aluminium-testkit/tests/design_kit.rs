@@ -2,7 +2,9 @@
 //! between its themes (the system preset, and the Aluminium kit with and
 //! without a rose accent) patches widgets with `SetProp`, plus `SetFrame`
 //! (and the scroll content size that follows frames) where metrics differ,
-//! and never creates or destroys one.
+//! and never creates or destroys one. Switching to the system preset
+//! changes the control style (themed to native), so there the controls
+//! swap tier (WS-2C), keeping their selection and focus.
 
 use aluminium_core::{
     AccessibilityRole, Event, HeuristicMeasurer, Key, Modifiers, Mutation, Prop, UiCore, WidgetKind,
@@ -34,12 +36,11 @@ fn switching_kits_in_theme_rs_patches_props_and_frames_only() {
         })
         .expect("the theme picker");
     let (mut props, mut frames, mut scroll_sizes) = (0, 0, 0);
-    // From Aluminium (1): System, rose, System, Aluminium, rose, Aluminium.
+    // From Aluminium (1), within the kit's themed tier: rose, Aluminium,
+    // rose, Aluminium.
     for (index, key) in [
-        (0, Key::Home),
-        (2, Key::End),
-        (0, Key::Home),
-        (1, Key::ArrowDown),
+        (2, Key::ArrowDown),
+        (1, Key::ArrowUp),
         (2, Key::ArrowDown),
         (1, Key::ArrowUp),
     ] {
@@ -60,9 +61,36 @@ fn switching_kits_in_theme_rs_patches_props_and_frames_only() {
             }
         }
     }
+    assert!(props > 0, "no SetProp");
+    // To the system preset (0), whose controls are native: the controls
+    // swap tier, and the picker comes back as a native pop-up button that
+    // keeps the choice. Nothing but controls is created.
+    let batch = core.handle_event(Event::KeyDown {
+        id: picker,
+        key: Key::Home,
+        modifiers: Modifiers::NONE,
+    });
+    assert!(
+        batch
+            .iter()
+            .any(|m| matches!(m, Mutation::Destroy { id } if *id == picker)),
+        "the themed picker was not swapped"
+    );
+    assert!(
+        batch.iter().any(|m| matches!(
+            m,
+            Mutation::Create { kind: WidgetKind::Select, props, .. }
+                if props.contains(&Prop::AccessibilityIdentifier("theme-picker".into()))
+                    && props.contains(&Prop::Selected(0))
+        )),
+        "no native theme picker on System"
+    );
+    frames += batch
+        .iter()
+        .filter(|m| matches!(m, Mutation::SetFrame { .. }))
+        .count();
     // The system preset and the kit have different type scales, so frames
     // move as well as colours.
-    assert!(props > 0, "no SetProp");
     assert!(
         frames > 0,
         "no SetFrame ({scroll_sizes} scroll content sizes)"
