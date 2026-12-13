@@ -684,11 +684,11 @@ impl AluDelegate {
             let Some(&id) = st.window_by_ptr.get(&ptr) else {
                 return;
             };
-            let content = window.contentRectForFrameRect(window.frame());
+            let content = super::window::content_size(&window);
             Event::WindowResized {
                 window: id,
-                width: content.size.width as f32,
-                height: content.size.height as f32,
+                width: content.width as f32,
+                height: content.height as f32,
             }
         };
         shared.dispatch(event);

@@ -1824,15 +1824,16 @@ nothing; the headless reference records each message in
 
 The headless reference claims all of these except `surface_roles` and
 `icons`. It validates both, but does not claim them, because it draws
-nothing. The wire format is `PROTOCOL_VERSION` 6: version 2 added
+nothing. The wire format is `PROTOCOL_VERSION` 7: version 2 added
 `style` and `subtitle` to `CreateWindow` and `WindowOptions`,
 version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
 colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
 `Mutation::Announce`, version 4 (WS-3 Phase B) added composites below
 the tree-ops seam, version 5 (WS-2 Phase C) added the
 `surface_key_equivalents` and `surface_accessibility_state`
-capabilities, and version 6 (WS-9 Phase D) added
-`Mutation::SetWindowBackground` (see [Window backgrounds](#window-backgrounds)),
+capabilities, version 6 (WS-4D2) added `SplitPane.role` and its
+`PaneRole` (content, sidebar or inspector), and version 7 (WS-9 Phase D)
+added `Mutation::SetWindowBackground` (see [Window backgrounds](#window-backgrounds)),
 the grid's collapse and behind cells, and `MetricToken::RadiusGroup`.
 A message with any other version is refused with
 a version error.
@@ -1864,4 +1865,4 @@ The headless reference claims it and records the result in
 `FakeWindow::background` (counted in `FakeWindow::background_updates`).
 Native backends leave it off until they implement it (WS-4D, WS-5D, WS-6D);
 without it, a kit's window keeps the platform background and only the
-widgets take the theme's colours. Wire: `PROTOCOL_VERSION` 6.
+widgets take the theme's colours. Wire: `PROTOCOL_VERSION` 7.
