@@ -377,13 +377,26 @@ impl Shared {
         if self.perform_menu_shortcut(key, modifiers) {
             return true;
         }
-        if let Some(button) = by_role.filter(|button| {
-            // The menu step ran app code: the button may be gone.
-            button.window().is_some() && button.isEnabled() && !button.isHiddenOrHasHiddenAncestor()
-        }) {
-            // SAFETY: as above.
-            unsafe { button.performClick(None) };
-            return true;
+        match by_role {
+            // The menu step ran app code: the target may be gone.
+            Some(RoleTarget::Button(button))
+                if button.window().is_some()
+                    && button.isEnabled()
+                    && !button.isHiddenOrHasHiddenAncestor() =>
+            {
+                // SAFETY: as above.
+                unsafe { button.performClick(None) };
+                return true;
+            }
+            Some(RoleTarget::Surface(surface))
+                if surface.window().is_some()
+                    && surface.is_clickable()
+                    && !surface.isHiddenOrHasHiddenAncestor() =>
+            {
+                surface.perform_press();
+                return true;
+            }
+            _ => {}
         }
         handled || native()
     }
@@ -481,22 +494,37 @@ impl Shared {
     }
 
     /// Steps 3 and 4: the button a key equivalent picks in `window`, and
-    /// the one a role picks, if any.
+    /// what a role picks, if anything: a visible clickable surface with
+    /// the role (`surface_button_roles`; the topmost, last in document
+    /// order, first: a popover's scrim), else the first visible, enabled
+    /// button with it.
     fn buttons_for(
         &self,
         window: &NSWindow,
         key: Key,
         modifiers: Modifiers,
-    ) -> (Option<Retained<NSButton>>, Option<Retained<NSButton>>) {
+    ) -> (Option<Retained<NSButton>>, Option<RoleTarget>) {
         let role = match (key, modifiers.is_empty()) {
             (Key::Enter, true) => Some(ButtonRole::Default),
             (Key::Escape, true) => Some(ButtonRole::Cancel),
             _ => None,
         };
         let shortcut = Shortcut::new(key, modifiers);
+        let in_order = self.widgets_in_order(window);
         let st = self.state.borrow();
-        let buttons: Vec<(Retained<NSButton>, Option<Shortcut>, ButtonRole)> = self
-            .widgets_in_order(window)
+        let surface = role.and_then(|role| {
+            in_order.iter().rev().find_map(|id| {
+                let entry = st.widgets.get(id)?;
+                let NativeWidget::Surface(surface) = &entry.widget else {
+                    return None;
+                };
+                (entry.button_role == role
+                    && surface.is_clickable()
+                    && !surface.isHiddenOrHasHiddenAncestor())
+                .then(|| surface.clone())
+            })
+        });
+        let buttons: Vec<(Retained<NSButton>, Option<Shortcut>, ButtonRole)> = in_order
             .into_iter()
             .filter_map(|id| {
                 let entry = st.widgets.get(&id)?;
@@ -512,12 +540,20 @@ impl Shared {
             .iter()
             .find(|(_, equivalent, _)| *equivalent == Some(shortcut))
             .map(|(button, _, _)| button.clone());
-        let by_role = buttons
-            .iter()
-            .find(|(_, _, r)| Some(*r) == role)
-            .map(|(button, _, _)| button.clone());
+        let by_role = surface.map(RoleTarget::Surface).or_else(|| {
+            buttons
+                .iter()
+                .find(|(_, _, r)| Some(*r) == role)
+                .map(|(button, _, _)| RoleTarget::Button(button.clone()))
+        });
         (by_equivalent, by_role)
     }
+}
+
+/// What a plain Return or Escape clicks in keyboard dispatch step 4.
+enum RoleTarget {
+    Button(Retained<NSButton>),
+    Surface(Retained<super::surface::SurfaceView>),
 }
 
 /// Whether AppKit would deliver this key-down to `performKeyEquivalent:`

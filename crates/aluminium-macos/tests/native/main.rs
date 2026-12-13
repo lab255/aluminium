@@ -31,6 +31,7 @@ mod macos {
     mod metrics;
     mod order;
     mod pointer;
+    mod popover;
     mod primitives;
     mod props;
     mod status_item;
@@ -64,6 +65,7 @@ mod macos {
         tests.extend_from_slice(metrics::TESTS);
         tests.extend_from_slice(order::TESTS);
         tests.extend_from_slice(pointer::TESTS);
+        tests.extend_from_slice(popover::TESTS);
         tests.extend_from_slice(primitives::TESTS);
         tests.extend_from_slice(props::TESTS);
         tests.extend_from_slice(status_item::TESTS);

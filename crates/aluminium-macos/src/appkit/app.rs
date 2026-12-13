@@ -180,6 +180,7 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.key_events = true;
     capabilities.key_equivalents = true;
     capabilities.button_roles = true;
+    capabilities.surface_button_roles = true;
     capabilities.button_styles = true;
     capabilities.control_sizes = true;
     capabilities.tooltips = true;
