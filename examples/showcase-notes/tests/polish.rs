@@ -169,16 +169,6 @@ const KNOWN: &[Known] = &[
         contains: &["Checkbox #", "Don’t ask again"],
         why: "WS-10B: Alert's suppression checkbox is 19pt tall",
     },
-    Known {
-        preset: None,
-        assertion: "spacing_on_scale",
-        contains: &[
-            "between Label #",
-            "\"Delete “Design review”?\"",
-            "\"Cancel\"",
-        ],
-        why: "WS-10B: the gap from Alert's title to its buttons",
-    },
     // A centred empty state's insets are whatever centring leaves.
     Known {
         preset: None,
