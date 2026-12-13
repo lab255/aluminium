@@ -436,7 +436,7 @@ fn answer_context_menu(menu: Retained<NSMenu>, path: Option<Vec<String>>) -> Ret
 
 /// The menu holding the enabled item `path` names (submenu titles, then
 /// the item's title), and its index there.
-fn find_item(menu: &NSMenu, path: &[String]) -> Option<(Retained<NSMenu>, isize)> {
+pub(super) fn find_item(menu: &NSMenu, path: &[String]) -> Option<(Retained<NSMenu>, isize)> {
     let (title, rest) = path.split_first()?;
     // Validate first, so `isEnabled` is what the user sees.
     menu.update();

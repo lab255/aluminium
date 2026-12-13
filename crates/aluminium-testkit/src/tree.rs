@@ -82,10 +82,7 @@ impl Tree {
             if node.state.as_ref().is_some_and(|s| s.hidden) {
                 return true;
             }
-            current = match node.parent {
-                NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) => Some(p),
-                _ => None,
-            };
+            current = container_of(node.parent);
         }
         false
     }
@@ -223,10 +220,7 @@ impl Tree {
     ) {
         for n in nodes.iter().filter(|n| n.parent == parent) {
             let _ = writeln!(out, "{}{}", "  ".repeat(depth), line(n));
-            for child_parent in [
-                NativeParent::ScrollContent(n.id),
-                NativeParent::SurfaceContent(n.id),
-            ] {
+            for child_parent in content_parents(n.id) {
                 self.render_children(out, nodes, child_parent, depth + 1);
             }
         }
@@ -245,8 +239,7 @@ impl Tree {
         while let Some(parent) = frontier.pop() {
             for n in self.nodes.iter().filter(|n| n.parent == parent) {
                 found.push(n.id);
-                frontier.push(NativeParent::ScrollContent(n.id));
-                frontier.push(NativeParent::SurfaceContent(n.id));
+                frontier.extend(content_parents(n.id));
             }
         }
         found
@@ -334,7 +327,8 @@ pub(crate) fn state_snapshot(
         | WidgetKind::Checkbox
         | WidgetKind::TextInput
         | WidgetKind::SecureInput
-        | WidgetKind::TextArea => s.text = Some(text.to_string()),
+        | WidgetKind::TextArea
+        | WidgetKind::LogView => s.text = Some(text.to_string()),
         _ => {}
     }
     if matches!(kind, WidgetKind::Checkbox | WidgetKind::Switch) {
@@ -369,8 +363,9 @@ pub fn document_positions(
         for id in children(parent) {
             let next = out.len() as u64;
             out.insert(id, next);
-            walk(NativeParent::ScrollContent(id), children, out);
-            walk(NativeParent::SurfaceContent(id), children, out);
+            for parent in content_parents(id) {
+                walk(parent, children, out);
+            }
         }
     }
     let mut windows: Vec<WindowId> = windows.into_iter().collect();
@@ -380,4 +375,27 @@ pub fn document_positions(
         walk(NativeParent::Window(window), &children, &mut out);
     }
     out
+}
+
+/// The most panes a split view's content is looked for in.
+pub(crate) const MAX_SPLIT_PANES: u32 = 16;
+
+/// The native parents a widget's content can live in, in document order: a
+/// scroll view's or surface's content, then each pane of a split view.
+pub(crate) fn content_parents(id: WidgetId) -> impl Iterator<Item = NativeParent> {
+    [
+        NativeParent::ScrollContent(id),
+        NativeParent::SurfaceContent(id),
+    ]
+    .into_iter()
+    .chain((0..MAX_SPLIT_PANES).map(move |pane| NativeParent::SplitPane { split: id, pane }))
+}
+
+/// The widget whose content `parent` is (`None` for a window).
+pub(crate) fn container_of(parent: NativeParent) -> Option<WidgetId> {
+    match parent {
+        NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) => Some(p),
+        NativeParent::SplitPane { split, .. } => Some(split),
+        _ => None,
+    }
 }
