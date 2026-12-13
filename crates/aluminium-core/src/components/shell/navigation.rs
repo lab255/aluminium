@@ -385,9 +385,8 @@ impl Default for NavigationSplitProps {
 /// let current = signal(Some(1u32));
 /// let view: View = NavigationSplit::new(
 ///     move || Sidebar::new(current)
-///         .section(SidebarSection::untitled().item(SidebarItem::new(1, "One")))
-///         .into(),
-///     move || Dyn::new(move || Text::new(format!("{:?}", current.get())).into()).into(),
+///         .section(SidebarSection::untitled().item(SidebarItem::new(1, "One"))),
+///     move || Dyn::new(move || Text::new(format!("{:?}", current.get())).into()),
 /// )
 /// .into();
 /// ```
