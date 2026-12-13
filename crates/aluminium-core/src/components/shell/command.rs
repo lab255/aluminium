@@ -540,7 +540,7 @@ fn build_menu_bar(shell: &Rc<ShellShared>, idiom: &Idiom) -> MenuBar {
         // go in the same first menu.
         let mut menu = Menu::new(name.clone());
         for entry in app_items.into_iter().flatten() {
-            menu = menu.item(entry);
+            menu = entry.add_to(menu);
         }
         bar = bar.menu(menu);
     }
@@ -553,8 +553,8 @@ fn build_menu_bar(shell: &Rc<ShellShared>, idiom: &Idiom) -> MenuBar {
     if !mac {
         for section in app_items_for(idiom, AppSlot::File, shell) {
             file = file.separator();
-            for item in section {
-                file = file.item(item);
+            for entry in section {
+                file = entry.add_to(file);
             }
         }
     }
@@ -625,8 +625,8 @@ fn build_menu_bar(shell: &Rc<ShellShared>, idiom: &Idiom) -> MenuBar {
     if !mac {
         for section in app_items_for(idiom, AppSlot::Help, shell) {
             help = help.separator();
-            for item in section {
-                help = help.item(item);
+            for entry in section {
+                help = entry.add_to(help);
             }
         }
     }
@@ -643,7 +643,7 @@ enum AppSlot {
 /// The App group's sections for `slot`: on Windows and GNOME, Settings
 /// (or Preferences) and the app's own App commands at the end of File,
 /// then Quit (or Exit); About in Help.
-fn app_items_for(idiom: &Idiom, slot: AppSlot, shell: &Rc<ShellShared>) -> Vec<Vec<MenuItem>> {
+fn app_items_for(idiom: &Idiom, slot: AppSlot, shell: &Rc<ShellShared>) -> Vec<Vec<AppEntry>> {
     let set = shell.commands();
     let own: Vec<Command> = set
         .as_ref()
@@ -670,7 +670,7 @@ fn app_items_for(idiom: &Idiom, slot: AppSlot, shell: &Rc<ShellShared>) -> Vec<V
 /// commands, Quit. Role commands the app declared take their role item's
 /// place.
 // Four slots: About, Settings, the app's own items, Quit.
-fn app_menu_items(shell: &Rc<ShellShared>, idiom: &Idiom, own: &[Command]) -> [Vec<MenuItem>; 4] {
+fn app_menu_items(shell: &Rc<ShellShared>, idiom: &Idiom, own: &[Command]) -> [Vec<AppEntry>; 4] {
     let name = shell.name();
     let set = shell.commands();
     let standard = set
@@ -680,35 +680,63 @@ fn app_menu_items(shell: &Rc<ShellShared>, idiom: &Idiom, own: &[Command]) -> [V
 
     let mut about = Vec::new();
     if let Some(command) = declared(CommandRole::About) {
-        about.push(role_item(MenuRole::About, &command, shell));
+        about.push(AppEntry::Item(role_item(MenuRole::About, &command, shell)));
     } else if idiom.platform == Platform::MacOS {
-        about.push(MenuItem::role(MenuRole::About).title(format!("About {name}")));
+        about.push(AppEntry::Item(
+            MenuItem::role(MenuRole::About).title(format!("About {name}")),
+        ));
     }
 
     let mut settings = Vec::new();
     if let Some(command) = shell.settings_command(idiom) {
-        settings.push(role_item(MenuRole::Settings, &command, shell));
+        settings.push(AppEntry::Item(role_item(
+            MenuRole::Settings,
+            &command,
+            shell,
+        )));
     }
 
-    // (The app menu's own items are listed, a submenu's included.)
-    let middle: Vec<MenuItem> = leaves(own)
-        .into_iter()
+    // The app's own App commands, its submenus kept (only a primary menu
+    // or an overflow lists a submenu's commands in its place).
+    let middle: Vec<AppEntry> = own
+        .iter()
         .filter(|c| {
             !matches!(
                 c.props.role,
                 CommandRole::About | CommandRole::Settings | CommandRole::Quit
             )
         })
-        .map(|c| item(c, shell))
+        .map(|c| match &c.submenu {
+            Some(children) => AppEntry::Submenu(items_menu(&c.props.title, children, shell)),
+            None => AppEntry::Item(item(c, shell)),
+        })
         .collect();
 
     let mut quit = Vec::new();
     if let Some(command) = declared(CommandRole::Quit) {
-        quit.push(role_item(MenuRole::Quit, &command, shell));
+        quit.push(AppEntry::Item(role_item(MenuRole::Quit, &command, shell)));
     } else if standard.quit {
-        quit.push(MenuItem::role(MenuRole::Quit).title(quit_title(idiom, &name)));
+        quit.push(AppEntry::Item(
+            MenuItem::role(MenuRole::Quit).title(quit_title(idiom, &name)),
+        ));
     }
     [about, settings, middle, quit]
+}
+
+/// An entry of the App group's sections: an item, or a submenu of the
+/// app's own.
+enum AppEntry {
+    Item(MenuItem),
+    Submenu(Menu),
+}
+
+impl AppEntry {
+    fn add_to(self, menu: Menu) -> Menu {
+        match self {
+            AppEntry::Item(item) => menu.item(item),
+            AppEntry::Submenu(sub) => menu.submenu(sub),
+        }
+    }
 }
 
 /// The platform's title for Quit.

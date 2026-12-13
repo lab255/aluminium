@@ -1111,3 +1111,37 @@ fn a_command_menu_submenu_holds_its_commands() {
         .unwrap();
     assert_eq!(log.get(), vec!["inbox"]);
 }
+
+/// Review of #57 batch 2: a submenu in the App group stays a submenu in
+/// the menu bar, wherever the idiom puts the App group (the app menu on
+/// macOS, File elsewhere); only a primary menu or an overflow lists its
+/// commands in its place.
+#[test]
+fn an_app_group_submenu_stays_a_submenu_in_the_menu_bar() {
+    for (name, platform) in PLATFORMS {
+        let chosen = signal(Vec::<&'static str>::new());
+        let app = App::new()
+            .name("Notes")
+            .commands(move || {
+                Commands::new().submenu(
+                    CommandGroup::App,
+                    "Accounts",
+                    [Command::new("account.personal", "Personal")
+                        .on_invoke(move || chosen.update(|c| c.push("personal")))],
+                )
+            })
+            .window(Window::new("Notes", || Text::new("body").into()));
+        let mut ui = mount(app, platform, Caps::Full);
+        let menu = match platform {
+            Platform::MacOS => "Notes",
+            _ => "File",
+        };
+        assert!(
+            ui.menu_item(&[menu, "Personal"]).is_none(),
+            "{name}: not flattened into {menu}"
+        );
+        ui.choose_menu_item(&[menu, "Accounts", "Personal"])
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(chosen.get(), vec!["personal"], "{name}");
+    }
+}

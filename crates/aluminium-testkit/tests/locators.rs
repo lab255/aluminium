@@ -19,12 +19,11 @@ fn a_test_id_locates_the_shown_copy() {
         Window::new("Mail", move || {
             NavigationSplit::new(
                 move || {
-                    Sidebar::new(current)
-                        .section(
-                            SidebarSection::untitled()
-                                .item(SidebarItem::new("inbox", "Inbox"))
-                                .item(SidebarItem::new("sent", "Sent")),
-                        )
+                    Sidebar::new(current).section(
+                        SidebarSection::untitled()
+                            .item(SidebarItem::new("inbox", "Inbox"))
+                            .item(SidebarItem::new("sent", "Sent")),
+                    )
                 },
                 || Text::new("content"),
             )
