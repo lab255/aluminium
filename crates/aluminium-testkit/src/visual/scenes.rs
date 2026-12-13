@@ -851,6 +851,20 @@ mod tests {
             "{}",
             report.captures[0].layout
         );
+        // The visual harness runs headless through a driver: the menu
+        // reaches its capture too.
+        let report = run(
+            &scene("context-menu \"Recipes\" hold"),
+            &mut crate::DriverTarget::new(crate::HeadlessDriver::new(app()), app()),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(
+            report.captures[0]
+                .layout
+                .contains("context menu [\"Rename\", \"Delete\"]"),
+            "{}",
+            report.captures[0].layout
+        );
         let report = run(
             &scene("context-menu \"Recipes\""),
             &mut HeadlessTarget::new(app()),
