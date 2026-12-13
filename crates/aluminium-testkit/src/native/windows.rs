@@ -242,10 +242,12 @@ impl TestDriverExt for NativeDriver {
         }
     }
 
-    /// Render the client area with `PrintWindow(PW_CLIENTONLY |
-    /// PW_RENDERFULLCONTENT)` into a 32-bit DIB section: the window draws
-    /// itself into memory (DWM-composed content included), so nothing is
-    /// read back from the screen and an occluded window still captures.
+    /// The backend driver's capture (`BackendTestDriver::capture`), or,
+    /// while it has none, the client area rendered with
+    /// `PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT)` into a 32-bit
+    /// DIB section: the window draws itself into memory (DWM-composed
+    /// content included), so nothing is read back from the screen and an
+    /// occluded window still captures.
     /// The capture changes no state: focus stays where it is, and the
     /// caret, which blinks, is hidden for the capture only.
     fn capture(&mut self, window: WindowId) -> Result<crate::visual::Image, String> {
@@ -258,7 +260,15 @@ impl TestDriverExt for NativeDriver {
         // nest, so the pair leaves it as it was.
         // SAFETY: hiding this thread's caret; an error if it has none.
         let hidden = unsafe { HideCaret(None) }.is_ok();
-        let image = print(hwnd, scale);
+        // The backend's own capture first; PrintWindow only when it has
+        // none (`visual::capture`).
+        let image = crate::visual::capture::driver_first(
+            &self.driver,
+            window,
+            scale,
+            "PrintWindow",
+            || print(hwnd, scale),
+        );
         if hidden {
             // SAFETY: undoes the HideCaret above.
             let _ = unsafe { ShowCaret(None) };
@@ -335,6 +345,7 @@ fn print(
             height: h as u32,
             scale,
             pixels,
+            source: None,
         })
     }
 }

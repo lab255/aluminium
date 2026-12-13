@@ -21,6 +21,7 @@
 //! harness exits 0 whatever the comparison says unless
 //! `ALUMINIUM_VISUAL_GATE=1`.
 
+pub mod capture;
 mod diff;
 mod image;
 pub mod report;

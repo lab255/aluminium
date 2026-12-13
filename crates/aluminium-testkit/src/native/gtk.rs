@@ -398,9 +398,10 @@ impl TestDriverExt for NativeDriver {
         }
     }
 
-    /// Render the window through a `GtkWidgetPaintable` with its own GSK
-    /// renderer (in process, nothing read back from the screen), at the
-    /// surface's scale, cropped to the root canvas: the window paints its
+    /// The backend driver's capture, or, while it has none, the window
+    /// rendered through a `GtkWidgetPaintable` with its own GSK renderer
+    /// (in process, nothing read back from the screen), at the surface's
+    /// scale, cropped to the root canvas: the window paints its
     /// own background, so dark windows come out as they appear. The
     /// capture changes no state: focus stays where it is, and the caret,
     /// which blinks, is made transparent by a style provider installed for
@@ -419,7 +420,17 @@ impl TestDriverExt for NativeDriver {
             gtk4::STYLE_PROVIDER_PRIORITY_USER + 1,
         );
         self.driver.pump(Duration::from_millis(20));
-        let image = render(&native);
+        // The backend's own capture first (`BackendTestDriver::capture`,
+        // not the driver's inherent `capture`, which returns its own
+        // type); the test kit's paintable only when it has none.
+        let scale = native.scale_factor().max(1) as f32;
+        let image = crate::visual::capture::driver_first(
+            &self.driver,
+            window,
+            scale,
+            "GtkWidgetPaintable",
+            || render(&native),
+        );
         gtk4::style_context_remove_provider_for_display(&display, &caret);
         image
     }
@@ -470,6 +481,7 @@ fn render(native: &gtk4::ApplicationWindow) -> Result<crate::visual::Image, Stri
         height: h as u32,
         scale,
         pixels,
+        source: None,
     })
 }
 
