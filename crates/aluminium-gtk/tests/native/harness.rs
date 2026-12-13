@@ -9,6 +9,16 @@ use std::time::Instant;
 /// GLib warnings and criticals logged during the current case.
 static WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// Whether the suite runs on an Xvfb it started itself, where touching the
+/// display's clipboard disturbs nobody.
+static PRIVATE_DISPLAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the display is the harness's own Xvfb.
+#[allow(dead_code)]
+pub fn private_display() -> bool {
+    PRIVATE_DISPLAY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Take the warnings logged since the last call.
 pub fn take_warnings() -> Vec<String> {
     std::mem::take(&mut *WARNINGS.lock().unwrap_or_else(|e| e.into_inner()))
@@ -110,6 +120,13 @@ pub fn run(cases: &[Case]) -> i32 {
                 failed.push(*name);
             }
         }
+    }
+    // Disconnect from the display before the private Xvfb is stopped:
+    // otherwise Xlib's I/O error handler can end the process with status 1
+    // when the server goes away under a connection still in use (WebKit's,
+    // after a web view case).
+    if let Some(display) = gtk4::gdk::Display::default() {
+        gtk4::prelude::DisplayExt::close(&display);
     }
     println!(
         "\ntest result: {}. {} passed; {} failed; finished in {:.2}s\n",
@@ -284,6 +301,7 @@ fn ensure_display() -> Result<Option<Xvfb>, String> {
     }
     std::env::set_var("DISPLAY", format!(":{display}"));
     println!("native GTK tests: started Xvfb on :{display}");
+    PRIVATE_DISPLAY.store(true, std::sync::atomic::Ordering::Relaxed);
     Ok(Some(Xvfb(child)))
 }
 
