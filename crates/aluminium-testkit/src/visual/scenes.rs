@@ -40,10 +40,11 @@
 //! | `toolbar-search "text"` | type into the window's toolbar search field; `toolbar-search "Placeholder" "text"` picks the field by its placeholder |
 //! | `context-menu L "Item" …` | open L's context menu (a secondary click 4pt inside its top-left corner) and choose the item by its path; with no path, dismiss it |
 //! | `click-row L` | press and release the pointer at L's centre: a list row, by its title (rows take pointer events, not clicks) |
-//! | `alert N` / `alert dismiss` | answer the next alert with its button N (from 0, as the app lists them) or close it; give it before the step that opens the alert |
+//! | `alert N` / `alert dismiss` / `alert hold` | answer the next alert with its button N (from 0, as the app lists them), close it, or leave it up unanswered (so a later `expect-alert` and the capture see it); give it before the step that opens the alert |
 //! | `resize W H` | resize the window's content to W×H points |
 //! | `wait MS` | let MS milliseconds pass |
 //! | `expect-shown "text"` | fail unless some widget shows exactly this text |
+//! | `expect-alert "Title"` | fail unless the window shows an alert with this title (an alert is no widget: hold it with `alert hold`) |
 //! | `expect-absent L` | fail if L matches anything |
 //!
 //! A locator `L` is `"text"` (the widget showing this text: a label, a
@@ -95,6 +96,7 @@ pub enum SceneStep {
     Press(f32, f32),
     Wait(u64),
     ExpectShown(String),
+    ExpectAlert(String),
     ExpectAbsent(Locator),
 }
 
@@ -331,6 +333,7 @@ pub fn apply(mut s: Scenario, steps: &[SceneStep]) -> Scenario {
             ),
             SceneStep::Wait(ms) => s.wait(ms),
             SceneStep::ExpectShown(text) => s.expect_shown(&text),
+            SceneStep::ExpectAlert(title) => s.expect_alert(&title),
             SceneStep::ExpectAbsent(l) => s.expect_absent(l),
         };
     }
@@ -564,10 +567,14 @@ fn step(verb: &str, args: &[Word]) -> Result<SceneStep, String> {
         }
         "alert" => match args {
             [w] if w.text == "dismiss" && !w.quoted => SceneStep::Alert(AlertResponse::Dismiss),
+            [w] if w.text == "hold" && !w.quoted => SceneStep::Alert(AlertResponse::Hold),
             [w] => SceneStep::Alert(AlertResponse::Button(w.text.parse().map_err(|_| {
-                format!("`alert`: {:?} is not a button index or dismiss", w.text)
+                format!(
+                    "`alert`: {:?} is not a button index, dismiss or hold",
+                    w.text
+                )
             })?)),
-            _ => return Err("`alert` takes a button index or dismiss".into()),
+            _ => return Err("`alert` takes a button index, dismiss or hold".into()),
         },
         "resize" => match args {
             [w, h] => SceneStep::Resize(number(&w.text)? as f32, number(&h.text)? as f32),
@@ -589,6 +596,10 @@ fn step(verb: &str, args: &[Word]) -> Result<SceneStep, String> {
             [w] if w.quoted => SceneStep::ExpectShown(w.text.clone()),
             _ => return Err("`expect-shown` takes a quoted string".into()),
         },
+        "expect-alert" => match args {
+            [w] if w.quoted => SceneStep::ExpectAlert(w.text.clone()),
+            _ => return Err("`expect-alert` takes a quoted title".into()),
+        },
         other => return Err(format!("unknown step `{other}`")),
     })
 }
@@ -596,6 +607,49 @@ fn step(verb: &str, args: &[Word]) -> Result<SceneStep, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The registry scene for a capture scene the examples supply
+    /// (`examples::capture_scenes`, WS-11B): `<example>` is its
+    /// `in-use` scene, `<example>-<state>` its `<state>` scene, and a scene
+    /// with no steps is the example's initial window.
+    fn registry_name(supplied: &crate::examples::CaptureScene) -> String {
+        let (example, state) = supplied
+            .name
+            .split_once('-')
+            .unwrap_or((supplied.name, "in-use"));
+        if (supplied.scenario)().steps.is_empty() {
+            example.to_string()
+        } else {
+            format!("{example}.{state}")
+        }
+    }
+
+    /// Every capture scene WS-11B supplies for the rebuilt examples is in
+    /// the registry, and reaches the same window: run headless, both end
+    /// with the same tree.
+    #[test]
+    fn every_supplied_capture_scene_is_in_the_registry() {
+        let registry = all().expect("the registry parses");
+        for supplied in crate::examples::capture_scenes() {
+            let want = registry_name(&supplied);
+            let scene = registry
+                .iter()
+                .find(|s| s.name() == want)
+                .unwrap_or_else(|| panic!("{}: no registry scene {want}", supplied.name));
+            let end = |scenario: Scenario| {
+                let mut target = crate::HeadlessTarget::new(scenario.app());
+                crate::run(&scenario, &mut target)
+                    .unwrap_or_else(|e| panic!("{}: {e}", scenario.name));
+                crate::headless::tree_of(&target.ui).render()
+            };
+            assert_eq!(
+                end(scene.scenario()),
+                end((supplied.scenario)()),
+                "{want} does not reach {}'s state",
+                supplied.name
+            );
+        }
+    }
 
     #[test]
     fn a_scene_file_parses_into_named_states() {
@@ -748,6 +802,61 @@ mod tests {
         ] {
             assert!(parse(&format!("scene x\n  {bad}\n")).is_err(), "{bad}");
         }
+    }
+
+    /// `alert hold` leaves the next alert up for `expect-alert` and the
+    /// capture, which lists it; a later `alert N` answers it. Without the
+    /// hold the alert is answered at once, so `expect-alert` fails.
+    #[test]
+    fn a_held_alert_is_expected_and_captured() {
+        use crate::{run, HeadlessTarget, RecordingTarget};
+        use aluminium_core::prelude::*;
+        use aluminium_core::{show_alert, AlertButton, AlertOptions, Column, Text};
+        fn app() -> App {
+            let answer = signal(String::from("none"));
+            App::new().window(Window::new("Settings", move || {
+                Column::new()
+                    .child(Button::new("Reset All Settings…").on_click(move || {
+                        show_alert(
+                            AlertOptions::new("Reset all settings?")
+                                .button(AlertButton::new("Reset").role(ButtonRole::Destructive))
+                                .button(AlertButton::new("Cancel").role(ButtonRole::Cancel)),
+                            move |button| answer.set(format!("{button:?}")),
+                        );
+                    }))
+                    .child(Text::dynamic(move || format!("answer {}", answer.get())))
+                    .into()
+            }))
+        }
+        let held = parse(
+            "scene reset\n  alert hold\n  click \"Reset All Settings…\"\n  expect-alert \"Reset all settings?\"\n",
+        )
+        .unwrap();
+        let scenario = apply(Scenario::new("reset", app), &held[0].1).capture("reset");
+        let mut target = HeadlessTarget::new(app());
+        let report = run(&scenario, &mut target).unwrap_or_else(|e| panic!("{e}"));
+        assert!(
+            report.captures[0]
+                .layout
+                .contains("alert \"Reset all settings?\""),
+            "{}",
+            report.captures[0].layout
+        );
+        let mut recorder = RecordingTarget::new(app());
+        run(&scenario, &mut recorder).unwrap_or_else(|e| panic!("{e}"));
+        // Answered later: the held alert completes with the armed button.
+        let answered = apply(Scenario::new("reset", app), &held[0].1)
+            .respond_to_next_alert(AlertResponse::Button(1))
+            .key(aluminium_core::Key::Tab)
+            .expect_shown("answer Some(1)");
+        run(&answered, &mut HeadlessTarget::new(app())).unwrap_or_else(|e| panic!("{e}"));
+        let unheld = parse(
+            "scene reset\n  click \"Reset All Settings…\"\n  expect-alert \"Reset all settings?\"\n",
+        )
+        .unwrap();
+        let scenario = apply(Scenario::new("reset", app), &unheld[0].1);
+        let error = run(&scenario, &mut HeadlessTarget::new(app())).unwrap_err();
+        assert!(error.message.contains("expected an alert"), "{error}");
     }
 
     /// The verbs do what they say on the headless reference: a shortcut

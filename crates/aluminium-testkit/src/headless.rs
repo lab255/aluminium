@@ -33,6 +33,9 @@ pub(crate) struct Armed {
     pub files: VecDeque<FileAnswer>,
     pub context_menus: VecDeque<Option<Vec<String>>>,
     pub alerts: VecDeque<AlertResponse>,
+    /// Alerts an answer left up (Return with no default button). Each
+    /// waits for the next armed answer rather than being dismissed.
+    pub held_alerts: std::collections::BTreeSet<u64>,
 }
 
 impl Armed {
@@ -54,6 +57,27 @@ impl Armed {
         true
     }
 
+    /// Answer alert `id` (buttons with these roles), the front alert of
+    /// its window, with the next armed answer ([`alert_outcome`]):
+    /// `Some(button)` to complete it, `None` to leave it up. An alert
+    /// already left up takes only an armed answer.
+    pub fn answer_alert(
+        &mut self,
+        id: u64,
+        roles: &[ButtonRole],
+    ) -> Result<Option<Option<usize>>, String> {
+        if self.held_alerts.contains(&id) && self.alerts.is_empty() {
+            return Ok(None);
+        }
+        let outcome = alert_outcome(id, self.alerts.pop_front(), roles)?;
+        if outcome.is_some() {
+            self.held_alerts.remove(&id);
+        } else {
+            self.held_alerts.insert(id);
+        }
+        Ok(outcome)
+    }
+
     /// The next file panel's answer (cancel if none is armed).
     pub fn file(&mut self) -> FileAnswer {
         self.files.pop_front().unwrap_or(FileAnswer {
@@ -63,23 +87,31 @@ impl Armed {
     }
 }
 
-/// The alert button an answer chooses, checked against the alert's
-/// buttons (their roles, in order). Dismissing an alert is pressing
-/// Escape in it: its Cancel-role button, if it has one, on every backend.
-pub(crate) fn alert_button(
+/// What an answer does to an alert, given the roles of its buttons, as
+/// the core's headless reference answers ([`HeadlessUi::press_alert_key`]):
+/// `Some(button)` completes it with that button (`None`: no button);
+/// `None` leaves it up. An index is checked against the button count.
+/// Return chooses the `Default`-role button and, with none, leaves the
+/// alert up; Escape (and `Dismiss`, which is pressing Escape) chooses the
+/// `Cancel`-role button, or closes the alert without a button; any other
+/// key leaves it up.
+pub(crate) fn alert_outcome(
     id: u64,
     response: Option<AlertResponse>,
     roles: &[ButtonRole],
-) -> Result<Option<usize>, String> {
-    let buttons = roles.len();
+) -> Result<Option<Option<usize>>, String> {
+    let with_role = |role| roles.iter().position(|r| *r == role);
     match response {
-        Some(AlertResponse::Button(index)) if index < buttons => Ok(Some(index)),
+        Some(AlertResponse::Button(index)) if index < roles.len() => Ok(Some(Some(index))),
         Some(AlertResponse::Button(index)) => Err(format!(
-            "alert {id} has {buttons} buttons, so button {index} cannot be chosen"
+            "alert {id} has {} buttons, so button {index} cannot be chosen",
+            roles.len()
         )),
-        Some(AlertResponse::Dismiss) | None => {
-            Ok(roles.iter().position(|r| *r == ButtonRole::Cancel))
+        Some(AlertResponse::Key(Key::Enter)) => Ok(with_role(ButtonRole::Default).map(Some)),
+        Some(AlertResponse::Key(Key::Escape) | AlertResponse::Dismiss) | None => {
+            Ok(Some(with_role(ButtonRole::Cancel)))
         }
+        Some(AlertResponse::Key(_) | AlertResponse::Hold) => Ok(None),
     }
 }
 
@@ -149,8 +181,11 @@ impl HeadlessTarget {
                 // The lowest id is the front alert of its window.
                 let roles: Vec<ButtonRole> =
                     self.ui.alerts[&id].buttons.iter().map(|b| b.role).collect();
-                let button = alert_button(id, self.armed.alerts.pop_front(), &roles)?;
-                self.ui.complete_alert(id, button);
+                match self.armed.answer_alert(id, &roles)? {
+                    Some(button) => self.ui.complete_alert(id, button),
+                    // Left up: it waits for the next armed answer.
+                    None => return Ok(()),
+                }
             } else {
                 return Ok(());
             }
@@ -556,16 +591,43 @@ impl ScenarioTarget for HeadlessTarget {
         Ok(self.ui.chrome.clipboard.clone())
     }
 
-    fn window_point(&self, id: WidgetId) -> Result<(WindowId, f32, f32), String> {
+    fn window_frame(&self, id: WidgetId) -> Result<(WindowId, aluminium_core::Rect), String> {
         if !self.ui.widgets.contains_key(&id) {
             return Err(format!("{id} is not mounted"));
         }
-        let frame = self.ui.absolute_frame(id);
-        Ok((
-            self.ui.window_of(id),
-            frame.x + frame.width / 2.0,
-            frame.y + frame.height / 2.0,
-        ))
+        Ok((self.ui.window_of(id), self.ui.absolute_frame(id)))
+    }
+
+    fn scrolled_into_view(&self, id: WidgetId) -> Result<bool, String> {
+        self.widget(id)?;
+        Ok(self.ui.chrome.scrolled_into_view.contains(&id))
+    }
+
+    fn web_messages(&self, id: WidgetId) -> Result<Vec<String>, String> {
+        Ok(self.widget(id)?.chrome.posted_messages.clone())
+    }
+
+    fn alert_titles(&self, window: WindowId) -> Result<Vec<String>, String> {
+        let mut ids: Vec<u64> = self
+            .ui
+            .alerts
+            .iter()
+            .filter(|(_, a)| a.window == window)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        Ok(ids
+            .iter()
+            .map(|id| self.ui.alerts[id].title.clone())
+            .collect())
+    }
+
+    fn window_insets(&self, window: WindowId) -> Result<aluminium_core::WindowInsets, String> {
+        self.ui
+            .windows
+            .get(&window)
+            .map(|w| w.insets)
+            .ok_or_else(|| format!("{window:?} is not open"))
     }
 
     fn opened_urls(&self) -> Result<Vec<String>, String> {
@@ -668,5 +730,73 @@ pub(crate) fn tab_direction(key: Key, modifiers: Modifiers) -> Option<bool> {
         Key::Tab if modifiers.is_empty() => Some(true),
         Key::Tab if modifiers == Modifiers::SHIFT => Some(false),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod alert_tests {
+    use super::*;
+    use aluminium_core::{show_alert, AlertButton, AlertOptions, Button, Window};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// An app whose one button shows an alert with buttons of these roles,
+    /// and the answers its callback got.
+    fn alert_app(roles: &'static [ButtonRole]) -> (HeadlessUi, Rc<RefCell<Vec<Option<usize>>>>) {
+        let answers: Rc<RefCell<Vec<Option<usize>>>> = Rc::default();
+        let a = answers.clone();
+        let app = App::new().window(Window::new("Alerts", move || {
+            let a = a.clone();
+            Button::new("Ask")
+                .on_click(move || {
+                    let mut options = AlertOptions::new("Sure?");
+                    for (i, role) in roles.iter().enumerate() {
+                        options = options.button(AlertButton::new(format!("B{i}")).role(*role));
+                    }
+                    let a = a.clone();
+                    show_alert(options, move |b| a.borrow_mut().push(b));
+                })
+                .into()
+        }));
+        (HeadlessUi::new(app), answers)
+    }
+
+    /// The testkit answers an alert as the core's reference does: for each
+    /// set of roles and key, the same alert state and callback result.
+    #[test]
+    fn alert_answers_agree_with_the_core() {
+        use ButtonRole::*;
+        let role_sets: [&'static [ButtonRole]; 4] = [
+            &[Destructive, Cancel],
+            &[Default, Cancel],
+            &[Destructive, Normal],
+            &[Default],
+        ];
+        for roles in role_sets {
+            for key in [Key::Enter, Key::Escape, Key::Tab] {
+                let (mut core, core_answers) = alert_app(roles);
+                core.click("Ask");
+                let id = *core.alerts.keys().next().expect("an alert");
+                core.press_alert_key(id, key);
+
+                let (mut kit, kit_answers) = alert_app(roles);
+                kit.click("Ask");
+                let id = *kit.alerts.keys().next().expect("an alert");
+                let mut armed = Armed::default();
+                armed.alerts.push_back(AlertResponse::Key(key));
+                if let Some(button) = armed.answer_alert(id, roles).unwrap() {
+                    kit.complete_alert(id, button);
+                }
+                assert_eq!(
+                    (kit.alerts.len(), kit_answers.borrow().clone()),
+                    (core.alerts.len(), core_answers.borrow().clone()),
+                    "{roles:?} {key:?}"
+                );
+                // Left up, it is not dismissed until an answer is armed.
+                if !kit.alerts.is_empty() {
+                    assert_eq!(armed.answer_alert(id, roles).unwrap(), None);
+                }
+            }
+        }
     }
 }

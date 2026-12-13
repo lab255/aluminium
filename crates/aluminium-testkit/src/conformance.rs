@@ -1931,7 +1931,10 @@ fn web_view() -> Scenario {
     .expect_shown("web title Page")
     .web_post_from_page(Locator::nth(WidgetKind::WebView, 0), "ping")
     .expect_shown("web message ping")
+    .expect_web_messages(Locator::nth(WidgetKind::WebView, 0), &[])
     .click("Post")
+    // The page received the app's message.
+    .expect_web_messages(Locator::nth(WidgetKind::WebView, 0), &["hello page"])
 }
 
 /// `MaxLines`, `FollowTail` and `AppendText`: appended lines, capped.
@@ -1977,7 +1980,10 @@ fn window_insets() -> Scenario {
             Window::new("Insets", || {
                 SafeArea::new(
                     Text::dynamic(|| {
-                        format!("clears the title bar {}", use_window_insets().top >= 28.0)
+                        format!(
+                            "clears the title bar {}",
+                            use_window_insets().top >= TITLE_BAR
+                        )
                     })
                     .test_id("label"),
                 )
@@ -1987,8 +1993,18 @@ fn window_insets() -> Scenario {
             .size(420.0, 300.0),
         )
     })
+    // The app sees the reported inset as a title bar of at least 28pt…
+    .expect_text(Locator::test_id("label"), "clears the title bar true")
+    // …the window reports it, and the safe area puts the label below it.
+    .expect_clears_title_bar(Locator::test_id("label"), TITLE_BAR)
     .snapshot("insets")
 }
+
+/// The shortest title bar a full-size-content window may report: a
+/// minimum, not the platforms' values (AppKit reports 32pt, GTK 46pt
+/// with libadwaita and 45pt without). The label must clear whatever the
+/// platform reports, which the shadow lays out with too.
+const TITLE_BAR: f32 = 28.0;
 
 /// `SetToolbar`, `SetToolbarItemState`, `ToolbarAction` and
 /// `ToolbarSearchChanged`.
@@ -2152,7 +2168,10 @@ fn scroll_to_visible() -> Scenario {
             .into()
         })
     })
+    .expect_scrolled_into_view("far", false)
     .click("Jump")
+    // The far button is revealed, not just asked about.
+    .expect_scrolled_into_view("far", true)
 }
 
 /// `AccessibilitySelected` and `AccessibilityRequired`, in the platform
@@ -2175,7 +2194,6 @@ fn accessibility_states() -> Scenario {
 /// it) stays below the card laid over it, which takes the pointer press
 /// (the card reports presses; the backdrop does not).
 fn backdrop() -> Scenario {
-    let primary = PointerPress::new(PointerButton::Primary);
     Scenario::new("backdrop", || {
         window("Backdrop", || {
             let clicks = signal(0u32);
@@ -2213,10 +2231,10 @@ fn backdrop() -> Scenario {
         })
     })
     .snapshot("backdrop below the card")
-    // The card's centre, over the section: the card sits at the top of
-    // its cell (a backdrop takes no part in the row's baseline).
-    .pointer_down(76.0, 36.0, primary)
-    .pointer_up(76.0, 36.0, primary)
+    // The card's centre, over the section, read from the card's frame
+    // (where the row puts the card is the layout's business, not this
+    // scenario's: #45 moves it to the top of its cell).
+    .pointer_click(Locator::test_id("card"))
     .expect_shown("card presses 1")
 }
 

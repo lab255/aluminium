@@ -32,11 +32,21 @@ impl DriverHooks for Win32TestDriver {
                 Ok(())
             }
             Input::RespondToNextAlert(response) => {
-                self.respond_to_next_alert(match response {
-                    AlertResponse::Button(index) => Some(*index),
-                    AlertResponse::Dismiss => None,
-                });
-                Ok(())
+                // Win32TestDriver answers Return and Escape typed into the
+                // task dialog (WS-5D).
+                use aluminium_core::inspect::AlertResponse as Core;
+                if *response == AlertResponse::Hold {
+                    // The driver answers every alert; it cannot leave one up.
+                    return Err(aluminium_core::inspect::missing_hook("hold_next_alert"));
+                }
+                BackendTestDriver::respond_to_next_alert(
+                    self,
+                    match response {
+                        AlertResponse::Button(index) => Core::Button(*index),
+                        AlertResponse::Key(key) => Core::Key(*key),
+                        AlertResponse::Dismiss | AlertResponse::Hold => Core::Dismiss,
+                    },
+                )
             }
             Input::PointerDown {
                 window,
@@ -72,9 +82,9 @@ impl DriverHooks for Win32TestDriver {
             Input::SecondaryClick { id, x, y } => {
                 BackendTestDriver::secondary_click(self, *id, *x, *y)
             }
-            other => {
-                super::hooks::forward_phase_d(self, other).unwrap_or_else(|| refuse_unified(other))
-            }
+            other => super::hooks::by_name!(self, other)
+                .or_else(|| super::hooks::forward_phase_d(self, other))
+                .unwrap_or_else(|| refuse_unified(other)),
         }
     }
 }
@@ -148,6 +158,28 @@ impl BackendTestDriver for NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
+    /// The messages the page received, from the driver's
+    /// `page_messages(&self, WidgetId) -> Option<Vec<String>>` by name: not
+    /// read back until the backend's bridge logs them.
+    fn web_messages(&self, id: WidgetId) -> Option<Vec<String>> {
+        #[allow(unused_imports)]
+        use super::hooks::DriverHooks as _;
+        self.driver.page_messages(id)
+    }
+
+    /// The insets Win32 reported to its core (its Fluent caption's), from
+    /// the driver's `reported_window_insets(&self, WindowId) ->
+    /// Option<WindowInsets>` by name: none until WS-5 adds it.
+    fn window_insets(&self, window: WindowId) -> Option<aluminium_core::WindowInsets> {
+        self.driver.reported_window_insets(window)
+    }
+
+    /// The URLs `OpenUrl` asked to open, from the driver's `opened_urls`
+    /// by name (a missing hook until it has one).
+    fn opened_urls(&self) -> Result<Vec<String>, String> {
+        super::hooks::opened_urls_by_name!(self.driver)
+    }
+
     /// What the backend declared to its core, for the shadow.
     fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
         Some(self.driver.core().capabilities())

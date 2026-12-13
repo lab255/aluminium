@@ -37,10 +37,15 @@ impl DriverHooks for MacosTestDriver {
             Input::RespondToNextAlert(response) => {
                 match response {
                     AlertResponse::Button(index) => self.respond_to_next_alert(Some(*index)),
+                    AlertResponse::Key(key) => self.respond_to_next_alert_with_key(*key),
                     // Dismissing is Escape: NSAlert answers it with the
                     // Cancel-role button (contract "Alerts").
                     AlertResponse::Dismiss => {
                         self.respond_to_next_alert_with_key(aluminium_core::Key::Escape)
+                    }
+                    // The driver answers every alert; it cannot leave one up.
+                    AlertResponse::Hold => {
+                        return Err(aluminium_core::inspect::missing_hook("hold_next_alert"))
                     }
                 }
                 Ok(())
@@ -114,9 +119,11 @@ impl DriverHooks for MacosTestDriver {
             // it (`MacosTestDriver::opened_urls`), so interception is on
             // from the start.
             Input::InterceptOpenUrl => Ok(()),
-            other => {
-                super::hooks::forward_phase_d(self, other).unwrap_or_else(|| refuse_unified(other))
-            }
+            // WS-4D's native toolbar and split view (#40): the core's
+            // BackendTestDriver methods; toolbar search by name.
+            other => super::hooks::by_name!(self, other)
+                .or_else(|| super::hooks::forward_phase_d(self, other))
+                .unwrap_or_else(|| refuse_unified(other)),
         }
     }
 }
@@ -234,6 +241,21 @@ impl BackendTestDriver for NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
+    /// The messages the page received, from the driver's
+    /// `page_messages(&self, WidgetId) -> Option<Vec<String>>` by name: not
+    /// read back until the backend's bridge logs them.
+    fn web_messages(&self, id: WidgetId) -> Option<Vec<String>> {
+        #[allow(unused_imports)]
+        use super::hooks::DriverHooks as _;
+        self.driver.page_messages(id)
+    }
+
+    /// The URLs `OpenUrl` asked to open, as the driver recorded them
+    /// (never opened).
+    fn opened_urls(&self) -> Result<Vec<String>, String> {
+        super::hooks::opened_urls_by_name!(self.driver)
+    }
+
     /// The content view's bounds less `contentLayoutRect` (what AppKit
     /// says content can use unobscured), in whole half-points: the insets
     /// the backend reports for a full-size-content window.
@@ -253,10 +275,31 @@ impl TestDriverExt for NativeDriver {
         ))
     }
 
-    /// The URLs `OpenUrl` asked to open, as the driver recorded them
-    /// (never opened).
-    fn opened_urls(&self) -> Result<Vec<String>, String> {
-        Ok(self.driver.opened_urls())
+    /// Whether AppKit shows the widget's view within its clip views:
+    /// its `visibleRect` is not empty.
+    fn scrolled_into_view(&self, id: WidgetId) -> Option<bool> {
+        let view = self.driver.view(id)?;
+        let Some(scroll) = view.enclosingScrollView() else {
+            // Not in a scroll view: nothing scrolls it out of view.
+            return Some(true);
+        };
+        let document = scroll.documentView()?;
+        let shown = scroll.documentVisibleRect();
+        let frame = view.convertRect_toView(view.bounds(), Some(&document));
+        let overlap = |a0: f64, a1: f64, b0: f64, b1: f64| a0 < b1 && b0 < a1;
+        Some(
+            overlap(
+                frame.origin.x,
+                frame.origin.x + frame.size.width,
+                shown.origin.x,
+                shown.origin.x + shown.size.width,
+            ) && overlap(
+                frame.origin.y,
+                frame.origin.y + frame.size.height,
+                shown.origin.y,
+                shown.origin.y + shown.size.height,
+            ),
+        )
     }
 
     /// What the backend declared to its core, for the shadow.

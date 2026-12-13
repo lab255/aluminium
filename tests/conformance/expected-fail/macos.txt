@@ -12,6 +12,10 @@
 # Alerts: the contract (Escape answers with the Cancel-role button), which
 # the reference does not follow yet.
 
-# The WS-1 Phase D scenarios (WS-7 Phase D) on AppKit's native chrome (#40).
-window-insets: step 0 mismatch #1.frame,#1.text — AppKit reports a full-size-content window's top safe-area inset as 32 (the label at [0,32 420x19]); the headless reference uses HEADLESS_TITLEBAR_INSETS, top 28 ([0,28 420x19]). Either the backend reports the title bar's height as 28 or the reference follows the backend's insets (owner WS-4D with WS-7, wave 4)
-toolbar: step 6 missing-hook type_in_toolbar_search — MacosTestDriver has no way to type into a native NSToolbar search field (the name is not in the core trait yet: WS-1 request; owner WS-4D, wave 4)
+# The rebuilt examples (WS-11 Phase B).
+crud-rs: step 36 mismatch #95.enabled — the core leaves an alert with no Default-role button up on Return (HeadlessUi::press_alert_key), but AppKit answers Return (no button has it as key equivalent; the alert's first native button is Cancel; round 1's CI run passed a Return-means-Cancel step) on crud's [Delete (Destructive), Cancel] alert with Cancel, so the alert is gone and Delete… (#95) is enabled again where the reference keeps it disabled; BACKEND_CONTRACT.md "Alerts" does not say what Return does without a Default button (contract gap, owners WS-1 and WS-4, wave 4)
+
+# The WS-1 Phase D scenarios (WS-7 Phase D) on AppKit's native chrome
+# (WS-4D, #40) and Appliance kinds (WS-4E, #48).
+web-view: step 8 missing-readback web_messages — AppKit (WS-4E, #48) delivers `PostWebMessage` to the page's `window.aluminium.onmessage`, but nothing logs what the page received, so the test kit cannot read it back (the adapter calls `MacosTestDriver::page_messages(&self, WidgetId) -> Option<Vec<String>>` by name, which it lacks; owner WS-4D, wave 4)
+toolbar: step 6 missing-hook type_in_toolbar_search — the native NSToolbar (WS-4D, #40) takes clicks through BackendTestDriver::click_toolbar_item, and the test kit's adapter (native::hooks::by_name!) calls `MacosTestDriver::type_in_toolbar_search(&mut self, WindowId, ToolbarItemId, &str) -> Result<(), String>` by name, but MacosTestDriver has no such method yet (owner WS-4D, wave 4)

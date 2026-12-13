@@ -80,6 +80,88 @@ fn example_scenarios_pass_and_match_snapshots() {
     });
 }
 
+/// `log` spelt the same on every host. A role item's shortcut (Quit,
+/// Undo, …) is the platform's default and differs by design, so it is
+/// written `<role default>`; the app's own shortcuts are kept, with the
+/// primary modifier spelt as on macOS.
+fn host_independent(log: &str) -> String {
+    primary_as_on_macos(&role_shortcuts_elided(log))
+}
+
+/// `log` with the shortcut of every menu item that has a role replaced by
+/// `<role default>`.
+fn role_shortcuts_elided(log: &str) -> String {
+    const SHORTCUT: &str = "shortcut: ";
+    const ENABLED: &str = ", enabled: ";
+    let mut out = String::with_capacity(log.len());
+    let mut rest = log;
+    while let Some(at) = rest.find(SHORTCUT) {
+        let (head, tail) = rest.split_at(at + SHORTCUT.len());
+        out.push_str(head);
+        let value_end = tail.find(ENABLED).unwrap_or(tail.len());
+        let item_end = tail.find("action: ").unwrap_or(tail.len());
+        if tail[..item_end].contains("role: Some(") {
+            out.push_str("<role default>");
+        } else {
+            out.push_str(&tail[..value_end]);
+        }
+        rest = &tail[value_end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[test]
+fn role_shortcuts_are_elided() {
+    let log = "Item { title: \"Quit\", shortcut: Some(Shortcut { key: Character('q'), modifiers: Modifiers(8) }), enabled: true, role: Some(Quit), action: false }, \
+               Item { title: \"New\", shortcut: Some(Shortcut { key: Character('n'), modifiers: Modifiers(8) }), enabled: true, role: None, action: true }";
+    let expected = "Item { title: \"Quit\", shortcut: <role default>, enabled: true, role: Some(Quit), action: false }, \
+               Item { title: \"New\", shortcut: Some(Shortcut { key: Character('n'), modifiers: Modifiers(8) }), enabled: true, role: None, action: true }";
+    assert_eq!(role_shortcuts_elided(log), expected);
+}
+
+/// `log` with every `Modifiers(n)` spelt as on macOS, so one golden
+/// serves every host: `Modifiers::PRIMARY` resolves at compile time to
+/// Command (`META`) on macOS and to `CONTROL` elsewhere, so off macOS the
+/// two flags are swapped back.
+fn primary_as_on_macos(log: &str) -> String {
+    if cfg!(target_os = "macos") {
+        return log.to_owned();
+    }
+    const CONTROL: u8 = 1 << 1;
+    const META: u8 = 1 << 3;
+    let mut out = String::with_capacity(log.len());
+    let mut rest = log;
+    while let Some(at) = rest.find("Modifiers(") {
+        let (head, tail) = rest.split_at(at + "Modifiers(".len());
+        out.push_str(head);
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+        match tail[..digits].parse::<u8>() {
+            Ok(bits) => {
+                let swapped = (bits & !(CONTROL | META))
+                    | if bits & CONTROL != 0 { META } else { 0 }
+                    | if bits & META != 0 { CONTROL } else { 0 };
+                out.push_str(&swapped.to_string());
+            }
+            Err(_) => out.push_str(&tail[..digits]),
+        }
+        rest = &tail[digits..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[test]
+fn primary_is_spelt_as_on_macos() {
+    let log = "a Modifiers(2) b Modifiers(3) c Modifiers(8) d Modifiers(0)";
+    let expected = if cfg!(target_os = "macos") {
+        log
+    } else {
+        "a Modifiers(8) b Modifiers(9) c Modifiers(2) d Modifiers(0)"
+    };
+    assert_eq!(primary_as_on_macos(log), expected);
+}
+
 #[test]
 fn mutation_streams_match_goldens() {
     for_each_example(|example| {
@@ -89,55 +171,10 @@ fn mutation_streams_match_goldens() {
         let log = format!(
             "# Mutation stream of {}: init, then its scenario.\n{}",
             example.name,
-            recorder.log()
+            host_independent(recorder.log())
         );
-        check_golden(&mutations_golden(example, HOST), &log)
+        check_golden(&format!("{}.mutations.txt", example.short_name()), &log)
     });
-}
-
-/// Examples whose mutation stream depends on the host: a standard menu
-/// bar's shortcuts come from `MenuRole::shortcut` and `Modifiers::PRIMARY`,
-/// which differ on Apple platforms (Command and Command-Q there, Control
-/// and no Quit shortcut elsewhere). Each has a golden per host family.
-/// Temporary (WS-11 C4, as WS-11 C1 does for the gallery): WS-10B2 (#57)
-/// makes shell shortcuts follow the backend platform, not the host.
-const HOST_DEPENDENT_STREAMS: [&str; 1] = ["theme-rs"];
-
-/// The host family, as `MenuRole::shortcut` decides it.
-const HOST: &str = if cfg!(any(target_os = "macos", target_os = "ios")) {
-    "apple"
-} else {
-    "other"
-};
-
-fn mutations_golden(example: &Example, host: &str) -> String {
-    if HOST_DEPENDENT_STREAMS.contains(&example.name) {
-        format!("{}.mutations.{host}.txt", example.short_name())
-    } else {
-        format!("{}.mutations.txt", example.short_name())
-    }
-}
-
-/// A host-dependent stream's goldens differ only in the menu bar, so a
-/// change blessed on one host and not the other fails on every host.
-#[test]
-fn host_dependent_goldens_differ_only_in_the_menu_bar() {
-    let snapshots = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots");
-    for example in ALL
-        .iter()
-        .filter(|e| HOST_DEPENDENT_STREAMS.contains(&e.name))
-    {
-        let read = |host| {
-            let path = snapshots.join(mutations_golden(example, host));
-            std::fs::read_to_string(&path)
-                .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-                .lines()
-                .filter(|line| !line.starts_with("SetMenuBar "))
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(read("apple"), read("other"), "{}", example.name);
-    }
 }
 
 /// Layout at the window's minimum size, its default size, and a large

@@ -11,7 +11,7 @@
 //! requires identical trees after every step, so the mirror cannot drift
 //! from the reference.
 
-use crate::headless::{alert_button, field_of, tab_direction, Armed, FieldValues};
+use crate::headless::{field_of, tab_direction, Armed, FieldValues};
 use crate::scenario::{refuse_if_disabled, Field, Input, ScenarioTarget, WindowAction};
 use crate::tree::{document_positions, state_snapshot, NodeInfo, Tree, WindowInfo};
 use aluminium_core::headless::headless_capabilities;
@@ -60,6 +60,8 @@ pub struct MirrorWidget {
     pub test_id: Option<String>,
     /// `Prop::AccessibilityLabel`, to locate a widget by it.
     pub a11y_label: Option<String>,
+    /// The messages the core posted to a web view's page.
+    pub posted_messages: Vec<String>,
     pub key_equivalent: Option<Shortcut>,
     pub button_role: ButtonRole,
     /// An input method has marked text in this input.
@@ -115,6 +117,10 @@ pub struct MirrorWindow {
     pub open: bool,
     pub appearance: WindowAppearance,
     pub effective: Appearance,
+    /// The insets the window reports (the recorder reports the headless
+    /// title bar for a full-size-content window, when the core was told
+    /// the backend reports insets).
+    pub insets: WindowInsets,
 }
 
 /// A validating model of the native tree, built only from mutations.
@@ -146,6 +152,8 @@ pub struct Mirror {
     closed_menus: Vec<(WidgetId, u64)>,
     /// Alerts on screen or queued: id → (window, each button's role).
     pub alerts: BTreeMap<u64, (WindowId, Vec<ButtonRole>)>,
+    /// Each alert's title, by id, while it is in [`Mirror::alerts`].
+    pub alert_titles: BTreeMap<u64, String>,
     /// The widget holding the pointer capture.
     pub capture: Option<PointerCapture>,
     /// The widget a primary press started on, for a clickable surface's
@@ -223,11 +231,13 @@ impl Mirror {
                             open: true,
                             appearance: *appearance,
                             effective,
+                            insets: WindowInsets::ZERO,
                         },
                     );
                     reports.push((*window, effective));
                     if *style == WindowStyle::FullSizeContent && self.window_insets {
                         self.inset_reports.push((*window, HEADLESS_TITLEBAR_INSETS));
+                        self.window_mut(*window).insets = HEADLESS_TITLEBAR_INSETS;
                     }
                 }
                 Mutation::SetWindowTitle { window, title } => {
@@ -273,6 +283,7 @@ impl Mirror {
                         clickable: false,
                         test_id: None,
                         a11y_label: None,
+                        posted_messages: Vec::new(),
                         key_equivalent: None,
                         button_role: ButtonRole::Normal,
                         composing: false,
@@ -442,8 +453,10 @@ impl Mirror {
                     id,
                     window,
                     buttons,
+                    title,
                     ..
                 } => {
+                    self.alert_titles.insert(*id, title.clone());
                     assert!(
                         self.windows.get(window).is_some_and(|w| w.open),
                         "contract: ShowAlert {id} for a window that is not open: {window:?}"
@@ -504,13 +517,14 @@ impl Mirror {
                         "contract: navigation {navigation} decided twice"
                     );
                 }
-                Mutation::PostWebMessage { id, .. } => {
+                Mutation::PostWebMessage { id, message } => {
                     let w = self.widget_mut(*id, "PostWebMessage");
                     assert_eq!(
                         w.kind,
                         WidgetKind::WebView,
                         "contract: PostWebMessage to {id}"
                     );
+                    w.posted_messages.push(message.clone());
                 }
                 Mutation::AppendText { id, text } => {
                     let w = self.widget_mut(*id, "AppendText");
@@ -535,6 +549,17 @@ impl Mirror {
                 Mutation::ScrollToVisible { id } => {
                     self.widget_mut(*id, "ScrollToVisible");
                     self.scrolled_into_view.push(*id);
+                }
+                // An announcement is spoken, not shown: the mirror checks
+                // the window it names is open. (A toast sends one.)
+                Mutation::Announce { window, .. } => {
+                    if let Some(window) = window {
+                        assert!(
+                            self.windows.get(window).is_some_and(|w| w.open),
+                            "contract: Announce in window {} which is not open",
+                            window.0
+                        );
+                    }
                 }
                 other => panic!("mirror: no model for {other:?}; add it to recorder.rs"),
             }
@@ -1056,9 +1081,15 @@ impl RecordingTarget {
                 }
             } else if let Some((&id, (_, roles))) = self.mirror.alerts.iter().next() {
                 // The lowest id is the front alert of its window.
-                let button = alert_button(id, self.armed.alerts.pop_front(), roles)?;
-                self.mirror.alerts.remove(&id);
-                self.event(Event::AlertCompleted { id, button });
+                let roles = roles.clone();
+                match self.armed.answer_alert(id, &roles)? {
+                    Some(button) => {
+                        self.mirror.alerts.remove(&id);
+                        self.event(Event::AlertCompleted { id, button });
+                    }
+                    // Left up: it waits for the next armed answer.
+                    None => return Ok(()),
+                }
             } else {
                 return Ok(());
             }
@@ -2043,16 +2074,44 @@ impl ScenarioTarget for RecordingTarget {
         Ok(self.mirror.clipboard.clone())
     }
 
-    fn window_point(&self, id: WidgetId) -> Result<(WindowId, f32, f32), String> {
+    fn window_frame(&self, id: WidgetId) -> Result<(WindowId, Rect), String> {
         let window = self
             .window_of(id)
             .ok_or_else(|| format!("{id} is in no window"))?;
-        let frame = self.mirror.absolute_frame(id);
-        Ok((
-            window,
-            frame.x + frame.width / 2.0,
-            frame.y + frame.height / 2.0,
-        ))
+        Ok((window, self.mirror.absolute_frame(id)))
+    }
+
+    fn scrolled_into_view(&self, id: WidgetId) -> Result<bool, String> {
+        if !self.mirror.widgets.contains_key(&id) {
+            return Err(format!("{id} is not mounted"));
+        }
+        Ok(self.mirror.scrolled_into_view.contains(&id))
+    }
+
+    fn web_messages(&self, id: WidgetId) -> Result<Vec<String>, String> {
+        self.mirror
+            .widgets
+            .get(&id)
+            .map(|w| w.posted_messages.clone())
+            .ok_or_else(|| format!("{id} is not mounted"))
+    }
+
+    fn alert_titles(&self, window: WindowId) -> Result<Vec<String>, String> {
+        Ok(self
+            .mirror
+            .alerts
+            .iter()
+            .filter(|(_, (w, _))| *w == window)
+            .filter_map(|(id, _)| self.mirror.alert_titles.get(id).cloned())
+            .collect())
+    }
+
+    fn window_insets(&self, window: WindowId) -> Result<WindowInsets, String> {
+        self.mirror
+            .windows
+            .get(&window)
+            .map(|w| w.insets)
+            .ok_or_else(|| format!("{window:?} is not open"))
     }
 
     fn opened_urls(&self) -> Result<Vec<String>, String> {

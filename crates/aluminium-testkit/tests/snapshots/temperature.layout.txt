@@ -1,36 +1,72 @@
-## minimum 320x140
-window 1 "Temperature" 320x140
-  Scroll #1 [0,0 320x140]
-    TextInput #2 "" [20,20 52x24]
-    Label #3 "Celsius =" [80,24 72x19]
-    TextInput #4 "" [160,20 52x24]
-    Label #5 "Fahrenheit" [220,24 80x19]
-    Button #6 "0 °C" [20,52 55x27]
-    Button #7 "100 °C" [87,52 70x27]
-    Button #8 "98.6 °F" [169,52 77x27]
-    Button #9 "-40°" [258,52 55x27]
+## minimum 380x200
+window 1 "Temperature" 380x200
+  Scroll #1 [0,0 380x200]
+    Surface #2 [20,20 340x106]
+    Surface #3 [20,20 0x0] hidden
+    Label #4 "Celsius" [43,24 57x19] hidden
+    Label #5 "Celsius" [20,20 340x19]
+    Label #6 "Celsius" [108,20 0x0] hidden
+    TextInput #7 "" [20,45 340x24]
+    Label #8 "" [108,20 0x0] hidden
+    Label #9 "" [20,20 0x0] hidden
+    Divider #10 [20,44 0x0] hidden
+    Surface #11 [20,20 0x0] hidden
+    Label #12 "Fahrenheit" [20,56 80x19] hidden
+    Label #13 "Fahrenheit" [20,77 340x19]
+    Label #14 "Fahrenheit" [108,52 0x0] hidden
+    TextInput #15 "" [20,102 340x24]
+    Label #16 "" [108,52 0x0] hidden
+    Label #17 "" [20,20 0x0] hidden
+    Button #18 "0 °C" [67,146 55x27]
+    Button #19 "100 °C" [134,146 70x27]
+    Button #20 "98.6 °F" [216,146 77x27]
+    Button #21 "−40°" [305,146 55x27]
 
-## default 440x180
-window 1 "Temperature" 440x180
-  Scroll #1 [0,0 440x180]
-    TextInput #2 "" [20,20 112x24]
-    Label #3 "Celsius =" [140,24 72x19]
-    TextInput #4 "" [220,20 112x24]
-    Label #5 "Fahrenheit" [340,24 80x19]
-    Button #6 "0 °C" [20,52 55x27]
-    Button #7 "100 °C" [87,52 70x27]
-    Button #8 "98.6 °F" [169,52 77x27]
-    Button #9 "-40°" [258,52 55x27]
+## default 440x220
+window 1 "Temperature" 440x220
+  Scroll #1 [0,0 440x220]
+    Surface #2 [20,20 400x56]
+    Surface #3 [20,20 0x0] hidden
+    Label #4 "Celsius" [43,24 57x19]
+    Label #5 "Celsius" [108,20 0x0] hidden
+    Label #6 "Celsius" [108,20 0x0] hidden
+    TextInput #7 "" [108,20 312x24]
+    Label #8 "" [108,20 0x0] hidden
+    Label #9 "" [20,20 0x0] hidden
+    Divider #10 [20,44 0x0] hidden
+    Surface #11 [20,20 0x0] hidden
+    Label #12 "Fahrenheit" [20,56 80x19]
+    Label #13 "Fahrenheit" [108,52 0x0] hidden
+    Label #14 "Fahrenheit" [108,52 0x0] hidden
+    TextInput #15 "" [108,52 312x24]
+    Label #16 "" [108,52 0x0] hidden
+    Label #17 "" [20,20 0x0] hidden
+    Button #18 "0 °C" [127,96 55x27]
+    Button #19 "100 °C" [194,96 70x27]
+    Button #20 "98.6 °F" [276,96 77x27]
+    Button #21 "−40°" [365,96 55x27]
 
 ## large 1280x900
 window 1 "Temperature" 1280x900
   Scroll #1 [0,0 1280x900]
-    TextInput #2 "" [20,20 532x24]
-    Label #3 "Celsius =" [560,24 72x19]
-    TextInput #4 "" [640,20 532x24]
-    Label #5 "Fahrenheit" [1180,24 80x19]
-    Button #6 "0 °C" [20,52 55x27]
-    Button #7 "100 °C" [87,52 70x27]
-    Button #8 "98.6 °F" [169,52 77x27]
-    Button #9 "-40°" [258,52 55x27]
+    Surface #2 [20,20 1240x56]
+    Surface #3 [20,20 0x0] hidden
+    Label #4 "Celsius" [43,24 57x19]
+    Label #5 "Celsius" [108,20 0x0] hidden
+    Label #6 "Celsius" [108,20 0x0] hidden
+    TextInput #7 "" [108,20 1152x24]
+    Label #8 "" [108,20 0x0] hidden
+    Label #9 "" [20,20 0x0] hidden
+    Divider #10 [20,44 0x0] hidden
+    Surface #11 [20,20 0x0] hidden
+    Label #12 "Fahrenheit" [20,56 80x19]
+    Label #13 "Fahrenheit" [108,52 0x0] hidden
+    Label #14 "Fahrenheit" [108,52 0x0] hidden
+    TextInput #15 "" [108,52 1152x24]
+    Label #16 "" [108,52 0x0] hidden
+    Label #17 "" [20,20 0x0] hidden
+    Button #18 "0 °C" [967,96 55x27]
+    Button #19 "100 °C" [1034,96 70x27]
+    Button #20 "98.6 °F" [1116,96 77x27]
+    Button #21 "−40°" [1205,96 55x27]
 

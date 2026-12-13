@@ -717,6 +717,83 @@ fn metric_matches_platform_compares_the_reported_table() {
     );
 }
 
+/// A control's key equivalent binds the command whose title it shows, not
+/// any command declaring that shortcut: a toolbar Share declaring ⌘J is
+/// unbound when a Delete button holds the only ⌘J, and bound by a Share
+/// button holding it.
+#[test]
+fn a_shortcut_binds_only_its_own_command() {
+    use aluminium_core::{Button, Shortcut, VStack};
+    use polish::Command;
+    let j = Shortcut::primary('j');
+    for (holder, bound) in [("Delete", false), ("Share", true)] {
+        let options = polish::MountOptions::new(Preset::MacOS, scenes::SIZE)
+            .toolbar(|| {
+                aluminium_core::Toolbar::new().item(aluminium_core::ToolbarItem::button("Share"))
+            })
+            .commands([Command::new("Share").shortcut(j)]);
+        let layout = polish::mount_with(options, move || {
+            VStack::new().child(Button::new(holder).shortcut(j)).into()
+        });
+        assert!(
+            layout
+                .nodes
+                .iter()
+                .any(|n| n.text == holder && n.key_equivalent == Some(j)),
+            "the button holds ⌘J"
+        );
+        let v = polish::command_reachability(&layout);
+        if bound {
+            assert_eq!(v, [], "{holder}");
+        } else {
+            assert!(
+                v.len() == 1
+                    && v[0].message.contains("no control binds it")
+                    && v[0].message.contains("holds it"),
+                "{holder}: {v:#?}"
+            );
+        }
+    }
+}
+
+/// Without a `PlatformMetrics` getter (a native driver in heuristic mode
+/// lays out with the core's defaults), the reported-table comparison is
+/// not run, and that is reported as a pending criterion, not passed
+/// silently: the mismatched table that fails above passes
+/// `metric_matches_platform` here only with the pending line beside it.
+#[test]
+fn a_missing_metrics_getter_is_a_pending_criterion() {
+    use aluminium_testkit::polish::Controls;
+    let reported = polish::MountOptions::new(Preset::Windows, scenes::SIZE)
+        .reference(polish::PlatformReference::of(Preset::MacOS));
+    let layout = polish::mount_with(reported.clone(), scenes::stack(Fault::None));
+    assert_eq!(
+        polish::pending_criteria(&layout),
+        vec![],
+        "a read table is judged"
+    );
+    let unread = reported.controls(Controls::CoreDefault);
+    let layout = polish::mount_with(unread, scenes::stack(Fault::None));
+    assert!(
+        !polish::metric_matches_platform(&layout)
+            .iter()
+            .any(|v| v.message.contains("the backend reports")),
+        "the core's defaults are not the backend's table"
+    );
+    let pending = polish::pending_criteria(&layout);
+    assert_eq!(pending.len(), 1, "{pending:#?}");
+    assert_eq!(pending[0].criterion, polish::REPORTED_TABLE);
+    assert!(
+        pending[0].reason.contains("PlatformMetrics"),
+        "{pending:#?}"
+    );
+    assert!(
+        pending[0].to_string().starts_with("pending "),
+        "{}",
+        pending[0]
+    );
+}
+
 /// `polish::mount_native` reads a layout back from a driver the caller
 /// started, as `mount_on` does from one it launches: the same readback
 /// finds the 2pt label misalignment on either path.
@@ -945,6 +1022,278 @@ fn separate_forms_on_one_page_are_not_compared() {
         assert!(
             v.iter()
                 .any(|v| v.message.contains("\"Shipping address\"") && v.message.contains("#2")),
+            "{preset}: {v:#?}"
+        );
+    }
+}
+
+/// Grouped rows apart as cards (Windows' settings cards, #46) align like
+/// joined rows: each label at its card's leading inset, each control at
+/// its trailing inset, whatever the controls' widths, and a control moved
+/// off that inset fails. The cards, not the hidden group surface, are the
+/// rows.
+#[test]
+fn grouped_rows_as_cards_align_on_each_card() {
+    use aluminium_core::components::{Field, Form, Page};
+    use aluminium_core::theme::FormStyle;
+    use aluminium_core::{Slider, Switch};
+    let page = || -> View {
+        Page::new()
+            .child(
+                Form::new()
+                    .style(FormStyle::Grouped)
+                    .field(Field::new("Volume", || Slider::new(0.0, 1.0)))
+                    .field(Field::new("Muted", Switch::new)),
+            )
+            .into()
+    };
+    // Where the cards are hidden (one joined group: macOS, GNOME), the
+    // group's rows are compared instead, and a moved control still fails.
+    for preset in [Preset::MacOS, Preset::Gnome] {
+        let mut layout = mount(preset, (560.0, 400.0), page);
+        assert_eq!(polish::form_columns_align(&layout), [], "{preset}");
+        let switch = layout
+            .nodes
+            .iter_mut()
+            .find(|n| n.kind == aluminium_core::WidgetKind::Switch)
+            .expect("the switch");
+        switch.frame.x -= 6.0;
+        let v = polish::form_columns_align(&layout);
+        assert!(
+            v.iter().any(|v| v.message.contains("trailing edge")),
+            "{preset}: {v:#?}"
+        );
+    }
+    let mut layout = mount(Preset::Windows, (560.0, 400.0), page);
+    let cards = layout
+        .nodes
+        .iter()
+        .filter(|n| n.visible && n.tags.iter().any(|t| t.name == "form.card"))
+        .count();
+    assert_eq!(cards, 2, "Windows shows each grouped row as a card");
+    assert_eq!(polish::form_columns_align(&layout), []);
+    let switch = layout
+        .nodes
+        .iter_mut()
+        .find(|n| n.kind == aluminium_core::WidgetKind::Switch)
+        .expect("the switch");
+    switch.frame.x -= 6.0;
+    let v = polish::form_columns_align(&layout);
+    assert!(
+        v.iter().any(|v| v.message.contains("trailing edge")),
+        "{v:#?}"
+    );
+}
+
+/// A dark mount resolves the view's own colours dark: the model reports the
+/// window's appearance to the core, as a backend does.
+#[test]
+fn a_dark_mount_resolves_the_views_colours_dark() {
+    use aluminium_core::components::Page;
+    use aluminium_core::Text;
+    for preset in Preset::ALL {
+        let layout = polish::mount_with(
+            polish::MountOptions::new(preset, (320.0, 200.0)).appearance(Appearance::Dark),
+            || {
+                Page::new()
+                    .child(Text::new("Secondary").color(ColorToken::SecondaryLabel))
+                    .into()
+            },
+        );
+        let node = layout
+            .nodes
+            .iter()
+            .find(|n| n.text == "Secondary")
+            .expect("the label");
+        let want = layout.token(ColorToken::SecondaryLabel);
+        assert_eq!(layout.text_color(node), want, "{preset}");
+    }
+}
+
+/// A loopback driver that leaves one widget out of the native tree, as a
+/// backend that dropped it.
+struct Dropping {
+    inner: aluminium_testkit::HeadlessDriver,
+    dropped: Option<aluminium_core::WidgetId>,
+}
+
+impl aluminium_core::inspect::BackendTestDriver for Dropping {
+    fn pump(&mut self, max: std::time::Duration) {
+        self.inner.pump(max);
+    }
+    fn snapshot(
+        &self,
+        id: aluminium_core::WidgetId,
+    ) -> Option<aluminium_core::inspect::WidgetSnapshot> {
+        self.inner.snapshot(id)
+    }
+    fn perform(
+        &mut self,
+        id: aluminium_core::WidgetId,
+        action: aluminium_core::inspect::NativeAction,
+    ) {
+        self.inner.perform(id, action);
+    }
+}
+
+impl aluminium_testkit::TestDriverExt for Dropping {
+    fn perform_window(
+        &mut self,
+        window: aluminium_core::WindowId,
+        action: &aluminium_testkit::WindowAction,
+    ) {
+        self.inner.perform_window(window, action);
+    }
+    fn window(&self, window: aluminium_core::WindowId) -> aluminium_testkit::WindowReadback {
+        self.inner.window(window)
+    }
+    fn advance(&mut self, ms: u64) {
+        self.inner.advance(ms);
+    }
+    fn input(&mut self, input: &aluminium_testkit::Input) -> Result<(), String> {
+        self.inner.input(input)
+    }
+    fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
+        self.inner.capabilities()
+    }
+    fn native_tree(
+        &self,
+        windows: &[aluminium_core::WindowId],
+    ) -> Option<
+        Vec<(
+            aluminium_core::WidgetId,
+            Option<aluminium_core::NativeParent>,
+        )>,
+    > {
+        let mut tree = self.inner.native_tree(windows)?;
+        tree.retain(|(id, _)| Some(*id) != self.dropped);
+        Some(tree)
+    }
+}
+
+/// Native polish mounts its shadow with the driver's capabilities: a
+/// backend without native split views composes the split view from
+/// widgets, and the shadow composes it the same way, with the same ids.
+#[test]
+fn native_polish_shadows_the_drivers_capabilities() {
+    use aluminium_core::headless::headless_capabilities;
+    use aluminium_core::prelude::*;
+    use aluminium_testkit::polish::Controls;
+    let content = || -> View {
+        SplitView::new()
+            .pane(Pane::new(Text::new("sidebar")).size(200.0))
+            .pane(Pane::new(Text::new("detail")))
+            .into()
+    };
+    let options =
+        polish::MountOptions::new(Preset::MacOS, (800.0, 400.0)).controls(Controls::CoreDefault);
+    let mut capabilities = headless_capabilities();
+    capabilities.split_views = false;
+    let mut driver =
+        aluminium_testkit::HeadlessDriver::with_capabilities(options.app(content), capabilities);
+    let layout = polish::mount_native(&mut driver, options, content).expect("mounts");
+    assert!(
+        !layout.nodes.iter().any(|n| n.kind == WidgetKind::SplitView),
+        "composed from widgets, as the driver does"
+    );
+    for text in ["sidebar", "detail"] {
+        assert!(
+            layout.nodes.iter().any(|n| n.visible && n.text == text),
+            "{text}"
+        );
+    }
+}
+
+/// Native polish compares the backend with the shadow's tree at each
+/// resize: a label the app shows only below 420pt is gone after the
+/// harness widens the 400pt window, natively and in the shadow alike, and
+/// that is no backend defect. A widget the backend drops at every size
+/// still fails.
+#[test]
+fn native_polish_expects_the_tree_at_each_size() {
+    use aluminium_core::prelude::*;
+    use aluminium_core::use_window_size;
+    use aluminium_testkit::polish::Controls;
+    let content = || -> View {
+        let size = use_window_size();
+        Column::new()
+            .child(Text::new("always"))
+            .child(Dyn::new(move || {
+                if size.get().width < 420.0 {
+                    Text::new("narrow only").into()
+                } else {
+                    Column::new().into()
+                }
+            }))
+            .into()
+    };
+    let options =
+        polish::MountOptions::new(Preset::MacOS, (400.0, 300.0)).controls(Controls::CoreDefault);
+    let mut driver = aluminium_testkit::HeadlessDriver::new(options.app(content));
+    let layout = polish::mount_native(&mut driver, options.clone(), content).expect("mounts");
+    assert!(layout.nodes.iter().any(|n| n.text == "narrow only"));
+
+    let inner = aluminium_testkit::HeadlessDriver::new(options.app(content));
+    let probe = polish::mount_with(options.clone(), content);
+    let always = probe
+        .nodes
+        .iter()
+        .find(|n| n.text == "always")
+        .expect("the label")
+        .id;
+    let mut dropping = Dropping {
+        inner,
+        dropped: Some(always),
+    };
+    let error = polish::mount_native(&mut dropping, options, content).expect_err("dropped");
+    assert!(error.contains("is not in the native tree"), "{error}");
+}
+
+/// Forms side by side (the gallery's Forms page: specimens in a row) are
+/// separate forms: their sections share rows but not columns, so neither
+/// assertion compares the two label columns, which differ. A label moved
+/// off its column in the second still fails. (Two Columns forms: a stacked
+/// specimen has its own core finding, a label's alignment inset off the
+/// control's edge, which example_polish lists for WS-10.)
+#[test]
+fn side_by_side_forms_are_not_compared() {
+    use aluminium_core::components::{Field, Form, Page};
+    use aluminium_core::theme::FormStyle;
+    use aluminium_core::{Column, HStack, TextInput};
+    let page = || -> View {
+        let columns = Form::new()
+            .style(FormStyle::Columns)
+            .field(Field::new("Name", TextInput::new))
+            .field(Field::new("Email", TextInput::new));
+        let wide = Form::new()
+            .style(FormStyle::Columns)
+            .field(Field::new("Shipping address", TextInput::new))
+            .field(Field::new("Delivery instructions", TextInput::new));
+        Page::new()
+            .child(
+                HStack::new()
+                    .spacing(Space::Group)
+                    .child(Column::new().grow().child(columns))
+                    .child(Column::new().grow().child(wide)),
+            )
+            .into()
+    };
+    for preset in Preset::ALL {
+        let mut layout = mount(preset, (900.0, 400.0), page);
+        let forms = polish::forms(&layout);
+        assert_eq!(forms.len(), 2, "{preset}: {forms:#?}");
+        assert_eq!(polish::form_columns_align(&layout), [], "{preset}");
+        assert_eq!(polish::baselines_align(&layout), [], "{preset}");
+        let label = layout
+            .nodes
+            .iter_mut()
+            .find(|n| n.visible && n.text == "Delivery instructions")
+            .expect("the label");
+        label.frame.x -= 2.0;
+        let v = polish::form_columns_align(&layout);
+        assert!(
+            v.iter()
+                .any(|v| v.message.contains("\"Delivery instructions\"")),
             "{preset}: {v:#?}"
         );
     }

@@ -656,7 +656,10 @@ pub fn form_columns_align(layout: &Layout) -> Vec<Violation> {
     for (form, members) in forms(layout) {
         let tagged = |name: &str| members_tagged(&members, name);
         let (labels, controls) = (tagged("form.label"), tagged("form.control"));
+        // Row containers: `form.row`, or `form.card` (a grouped row that is
+        // a card of its own, as Windows settings rows are).
         let mut rows = tagged("form.row");
+        rows.extend(tagged("form.card"));
         if rows.is_empty() {
             // The content components' grouped style: rows sit directly on
             // a painted `form.group` surface (it is there, unpainted, in
@@ -763,7 +766,9 @@ pub fn form_columns_align(layout: &Layout) -> Vec<Violation> {
 /// `form.section.*` headers and footers) are siblings in one grid, so the
 /// sections of one native parent belong to one form until a sibling with
 /// no `form.*` tag of the group comes between them (a heading, another
-/// component). Each of the group's tagged nodes then belongs to the form
+/// component), and sections side by side that do not overlap across are
+/// separate forms (two specimens in a row). Each of the group's tagged
+/// nodes then belongs to the form
 /// whose span holds its centre; nodes outside every form's span (forms
 /// tagged by hand, with no `form.group`) make one form of their own. The
 /// name is the group, with `#2`, `#3`… after the first form.
@@ -791,21 +796,29 @@ pub fn forms(layout: &Layout) -> Vec<(String, Vec<&Node>)> {
             if !siblings.iter().any(|n| section(n)) {
                 continue;
             }
-            let mut current: Option<(WindowId, Rect)> = None;
+            // The forms of the current run, side by side: a section joins
+            // every form whose span it overlaps across (merging them), or
+            // starts one beside them.
+            let mut current: Vec<(WindowId, Rect)> = Vec::new();
+            let across =
+                |a: &Rect, b: &Rect| a.x < b.x + b.width - EPSILON && b.x < a.x + a.width - EPSILON;
             for band in bands(&siblings, vertical) {
                 let nodes: Vec<&Node> = band.nodes.iter().map(|i| layout.node(*i)).collect();
                 if !nodes.iter().any(|n| in_group(n)) {
-                    spans.extend(current.take());
+                    spans.append(&mut current);
                     continue;
                 }
                 for n in nodes.into_iter().filter(|n| section(n)) {
-                    current = Some(match current {
-                        Some((w, r)) => (w, union([r, n.frame].into_iter()).unwrap_or(r)),
-                        None => (n.window, n.frame),
-                    });
+                    let (joined, apart): (Vec<_>, Vec<_>) = current
+                        .drain(..)
+                        .partition(|(w, r)| *w == n.window && across(r, &n.frame));
+                    let frame =
+                        union(joined.iter().map(|(_, r)| *r).chain([n.frame])).unwrap_or(n.frame);
+                    current = apart;
+                    current.push((n.window, frame));
                 }
             }
-            spans.extend(current);
+            spans.append(&mut current);
         }
         let mut split: Vec<Vec<&Node>> = vec![Vec::new(); spans.len() + 1];
         for node in layout.nodes.iter().filter(|n| n.visible && in_group(n)) {
@@ -1242,6 +1255,48 @@ const LAYOUT_FIELDS: [&str; 8] = [
     "row_inset_vertical",
 ];
 
+/// A criterion an assertion could not judge on this layout: reported, never
+/// passed silently (see [`pending_criteria`]).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Pending {
+    /// The assertion and the part of it left unjudged.
+    pub criterion: &'static str,
+    /// Why, and who owns what would close it.
+    pub reason: String,
+}
+
+impl std::fmt::Display for Pending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "pending {}: {}", self.criterion, self.reason)
+    }
+}
+
+/// The criterion name of [`metric_matches_platform`]'s reported-table
+/// comparison when it is [`Pending`].
+pub const REPORTED_TABLE: &str = "metric_matches_platform (reported table)";
+
+/// What [`check_layout`] could not judge on `layout`. Today: the reported
+/// half of [`metric_matches_platform`] when the metrics laid out with are
+/// the core's defaults ([`Controls::CoreDefault`], a native driver in
+/// heuristic mode): the backend has no `PlatformMetrics` getter the
+/// testkit can read, so its reported table is not compared. A suite prints
+/// these beside its pass/fail count, so the gap stays visible until the
+/// getter lands.
+pub fn pending_criteria(layout: &Layout) -> Vec<Pending> {
+    let mut out = Vec::new();
+    if layout.metrics.controls != Controls::Preset {
+        out.push(Pending {
+            criterion: REPORTED_TABLE,
+            reason: format!(
+                "the backend's PlatformMetrics table is not read back (no getter on the native \
+                 test driver; WS-1 request), so it is not compared with {}",
+                layout.reference.source
+            ),
+        });
+    }
+    out
+}
+
 /// **`metric_matches_platform`**: the layout metrics in use are the
 /// platform's.
 ///
@@ -1250,7 +1305,8 @@ const LAYOUT_FIELDS: [&str; 8] = [
 ///   equals the [`PlatformReference`]'s, field by field, unless the
 ///   metrics are the core's defaults ([`Controls::CoreDefault`]: a test
 ///   driver in heuristic mode reports macOS's table whatever the host,
-///   which says nothing about the platform).
+///   which says nothing about the platform). That case is not a pass:
+///   [`pending_criteria`] reports it as [`REPORTED_TABLE`].
 /// * **Produced.** Each metric probe produces the reference value: the
 ///   gaps between consecutive `metric.<space>:g` siblings (along the axis
 ///   they are stacked on) equal that space, and each `metric.control_height`
@@ -1468,17 +1524,25 @@ pub fn command_reachability(layout: &Layout) -> Vec<Violation> {
                 .iter()
                 .chain(&context_items)
                 .any(|i| command.matches_item(i) && i.shortcut == Some(shortcut))
-                || layout
+                || layout.nodes.iter().any(|n| {
+                    n.visible && n.key_equivalent == Some(shortcut) && n.text == command.title
+                });
+            if !bound {
+                // Another control holding the shortcut does not bind it to
+                // this command: name it, since that is the likelier slip.
+                let holder = layout
                     .nodes
                     .iter()
-                    .any(|n| n.visible && n.key_equivalent == Some(shortcut));
-            if !bound {
+                    .find(|n| n.visible && n.key_equivalent == Some(shortcut));
                 out.push(violation(
                     "command_reachability",
                     format!(
                         "the command {:?} declares the shortcut {shortcut:?}, but no menu item \
-                         for it shows it and no control binds it",
-                        command.title
+                         for it shows it and no control binds it{}",
+                        command.title,
+                        holder
+                            .map(|n| format!(" ({} holds it)", layout.describe(n)))
+                            .unwrap_or_default()
                     ),
                 ));
             }
