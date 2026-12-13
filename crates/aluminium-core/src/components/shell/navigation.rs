@@ -226,7 +226,8 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
                 .selection(selection)
                 .style(ListStyle::Sidebar)
                 .sizing(ListSizing::FitContent);
-            if let Some(title) = section.title {
+            // An untitled section's list is named by the sidebar.
+            if let Some(title) = section.title.or_else(|| label.clone()) {
                 list = list.label(title);
             }
             if !badges.is_empty() {
@@ -722,6 +723,8 @@ pub struct Tabs<K: 'static> {
     pub selection: Signal<K>,
     pub tabs: Vec<Tab<K>>,
     pub style: TabsStyle,
+    /// The tab strip's accessible name ("Tabs" by default).
+    pub label: String,
 }
 
 impl<K: PartialEq + Clone + 'static> Tabs<K> {
@@ -730,6 +733,7 @@ impl<K: PartialEq + Clone + 'static> Tabs<K> {
             selection,
             tabs: Vec::new(),
             style: TabsStyle::Automatic,
+            label: "Tabs".to_string(),
         }
     }
 
@@ -740,6 +744,12 @@ impl<K: PartialEq + Clone + 'static> Tabs<K> {
 
     pub fn style(mut self, style: TabsStyle) -> Self {
         self.style = style;
+        self
+    }
+
+    /// The tab strip's accessible name.
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.label = label.into();
         self
     }
 }
@@ -755,6 +765,7 @@ fn build_tabs<K: PartialEq + Clone + 'static>(tabs: Tabs<K>) -> View {
         selection,
         tabs,
         style,
+        label,
     } = tabs;
     let idiom = use_theme().with(|t| t.idiom);
     let style = match style {
@@ -771,6 +782,7 @@ fn build_tabs<K: PartialEq + Clone + 'static>(tabs: Tabs<K>) -> View {
                 .justify(Justify::Center)
                 .child(
                     Segmented::new(tabs.iter().map(|t| t.props.title.clone()))
+                        .a11y_label(label.clone())
                         .selected(move || {
                             let k = selection.get();
                             keys_sel.iter().position(|x| *x == k).unwrap_or(0)
