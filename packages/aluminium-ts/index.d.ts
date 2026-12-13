@@ -465,6 +465,11 @@ export interface ButtonBuilder extends LayoutMethods, ViewMethods, FontSizeMetho
 export interface TextInputBuilder extends LayoutMethods, ViewMethods, FontSizeMethod, EnabledMethod {
   /** Placeholder text shown while the field is empty. */
   placeholder(s: string): this;
+  /**
+   * A plain field with no field box (no bezel, border or background): the
+   * text sits on the content behind it, as a note's title does.
+   */
+  borderless(b?: boolean): this;
   /** Reactive value (one-way — pair with `onInput`, or use `bind`). */
   value(f: () => string): this;
   /**
@@ -487,6 +492,8 @@ export interface TextAreaBuilder extends LayoutMethods, ViewMethods, FontSizeMet
   bind(sig: Signal<string>): this;
   /** After every user edit, with the full new text. */
   onInput(f: (text: string) => void): this;
+  /** A plain editor with no frame or background, as a note's body. */
+  borderless(b?: boolean): this;
 }
 
 /** A `Checkbox`. */

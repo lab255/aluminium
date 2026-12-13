@@ -2350,9 +2350,11 @@ export const schema = {
     "AccessibilitySelected",
     "AccessibilityRequired",
     "Backdrop",
-    "Modal"
+    "Modal",
+    "FieldChrome",
+    "Borderless"
   ],
-  "protocolVersion": 7,
+  "protocolVersion": 8,
   "registry": {
     "AccessibilityRole": {
       "ENUM": {
@@ -4373,6 +4375,16 @@ export const schema = {
         },
         "63": {
           "Modal": {
+            "NEWTYPE": "BOOL"
+          }
+        },
+        "64": {
+          "FieldChrome": {
+            "NEWTYPE": "BOOL"
+          }
+        },
+        "65": {
+          "Borderless": {
             "NEWTYPE": "BOOL"
           }
         },

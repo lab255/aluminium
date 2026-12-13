@@ -46,6 +46,10 @@ pub struct WidgetChrome {
     pub backdrop: bool,
     /// A modal surface (`Prop::Modal`).
     pub modal: bool,
+    /// A themed text field's chrome (`Prop::FieldChrome`).
+    pub field_chrome: bool,
+    /// A plain editor with no field box (`Prop::Borderless`).
+    pub borderless: bool,
 }
 
 /// Phase D state of the fake app.
@@ -150,6 +154,22 @@ pub(super) fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         Prop::Modal(modal) => {
             expect_kind(w, "Modal", &[WidgetKind::Surface]);
             w.chrome.modal = modal;
+        }
+        Prop::FieldChrome(chrome) => {
+            expect_kind(w, "FieldChrome", &[WidgetKind::Surface]);
+            w.chrome.field_chrome = chrome;
+        }
+        Prop::Borderless(borderless) => {
+            expect_kind(
+                w,
+                "Borderless",
+                &[
+                    WidgetKind::TextInput,
+                    WidgetKind::SecureInput,
+                    WidgetKind::TextArea,
+                ],
+            );
+            w.chrome.borderless = borderless;
         }
         Prop::FollowTail(follow) => {
             expect_kind(w, "FollowTail", &[WidgetKind::LogView]);
