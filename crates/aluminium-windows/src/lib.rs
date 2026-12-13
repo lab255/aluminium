@@ -151,6 +151,17 @@ mod capability_tests {
     fn the_declared_capabilities_include_phase_d() {
         let c = super::WindowsBackend::capabilities();
         assert!(c.window_insets && c.font_weights && c.line_height && c.surface_button_roles);
-        assert!(!c.toolbars && !c.web_view);
+        assert!(!c.toolbars);
+    }
+
+    /// WS-5E: the Appliance kinds. Web views are declared for a system
+    /// with the WebView2 runtime (a running backend probes it); reopen
+    /// stays off, as Windows has no Dock.
+    #[test]
+    fn the_declared_capabilities_include_the_appliance_kinds() {
+        let c = super::WindowsBackend::capabilities();
+        assert!(c.web_view && c.log_view && c.status_items && c.activation_policy);
+        assert!(c.clipboard_write && c.open_url && c.quit_requests);
+        assert!(!c.reopen);
     }
 }
