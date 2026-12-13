@@ -1,0 +1,17 @@
+{
+  "name": "@aluminium/node-darwin-arm64",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The Node-API addon of @aluminium/node for darwin-arm64 (aarch64-apple-darwin)",
+  "license": "MIT",
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "main": "aluminium.node",
+  "files": [
+    "aluminium.node"
+  ]
+}

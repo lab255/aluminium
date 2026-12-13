@@ -395,6 +395,18 @@ impl UiCore {
             let _current = CurrentWindowGuard::enter(Some(window));
             self.close_window(window);
         }
+        // Windows an ops client opened (a JavaScript app's) are not in
+        // `inner.windows`: close them as the client's `CloseWindow` would.
+        // The client hears nothing more of them, since the app now quits.
+        let mut inner = self.inner.borrow_mut();
+        let client: Vec<WindowId> = inner.tree.windows.iter().map(|w| w.id).collect();
+        for window in client {
+            let removed = inner.tree.close_window(window);
+            inner.forget(removed);
+        }
+        if inner.tree.windows.is_empty() && inner.quit_on_last_window_closed {
+            inner.request_quit();
+        }
     }
 }
 
