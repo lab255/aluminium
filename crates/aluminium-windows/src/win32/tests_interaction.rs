@@ -555,6 +555,45 @@ fn return_on_a_focused_clickable_surface_clicks_it_not_the_default_button() {
     assert_eq!(log_text(&driver), "surface");
 }
 
+/// A surface disabled through the core (`Prop::Enabled(false)`, which on a
+/// surface reaches only its themed state) does not press on Return while
+/// it keeps focus.
+#[test]
+fn a_disabled_focused_surface_does_not_press_on_return() {
+    use aluminium_core::protocol::{Mutation, Prop};
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let log = signal(Vec::<String>::new());
+        Column::new()
+            .child(
+                Surface::new()
+                    .width(80.0)
+                    .height(30.0)
+                    .focusable(true)
+                    .a11y_role(AccessibilityRole::Button)
+                    .on_click(move || log.update(|l| l.push("surface".to_string()))),
+            )
+            .child(Text::dynamic(move || log.get().join(",")))
+            .into()
+    }));
+    let surface = nth(&driver, WidgetKind::Surface, 0);
+    driver.perform(surface, NativeAction::Focus);
+    driver.pump(SETTLE);
+    super::dispatch::apply_batch(
+        &driver.session().shared,
+        vec![Mutation::SetProp {
+            id: surface,
+            prop: Prop::Enabled(false),
+        }],
+    )
+    .expect("apply");
+    driver.press_key(surface, VK_RETURN.0);
+    driver.pump(SETTLE);
+    driver.press_key(surface, VK_SPACE.0);
+    driver.pump(SETTLE);
+    assert_eq!(log_text(&driver), "");
+}
+
 #[test]
 fn a_key_equivalent_clicks_its_button() {
     let _serial = serial();

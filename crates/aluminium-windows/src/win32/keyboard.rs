@@ -152,10 +152,12 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
             // The KeyDown handler ran app code: activate only if the surface
             // still has focus and can take it.
             let still = shared.reported_focus.get() == Some(id)
-                && shared
-                    .state
-                    .try_borrow()
-                    .is_ok_and(|st| can_take_focus(&st, id));
+                && shared.state.try_borrow().is_ok_and(|st| {
+                    // A disabled role surface (`Prop::Enabled(false)`
+                    // reaches only its themed state) does not press.
+                    can_take_focus(&st, id)
+                        && st.widgets.get(&id.0).is_some_and(|w| w.a11y.themed.enabled)
+                });
             // Space presses it everywhere; plain Return too where the
             // focused control owns Return (Windows: "Who owns Return").
             let presses = key == Key::Space
