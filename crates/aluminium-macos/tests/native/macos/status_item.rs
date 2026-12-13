@@ -10,9 +10,10 @@ use aluminium_core::protocol::StatusItemId;
 use aluminium_core::{Icon, WindowId};
 use aluminium_macos::MacosTestDriver;
 
-use objc2::rc::Retained;
+use objc2::rc::{Retained, Weak};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSPasteboard, NSStatusItem};
+use objc2_foundation::{NSDate, NSRunLoop};
 
 use super::common::{driver, find_text, SETTLE};
 
@@ -224,14 +225,12 @@ fn a_status_item_menu_opens_on_click_and_reports_its_choice() {
 fn a_disabled_status_menu_item_cannot_be_chosen() {
     let pinged = Rc::new(Cell::new(0));
     let p = pinged.clone();
-    let enabled = Rc::new(RefCell::new(None::<Signal<bool>>));
-    let slot = enabled.clone();
+    let on = signal(false);
     let app = App::new()
-        .status_item(move || {
-            let on = *slot.borrow_mut().get_or_insert_with(|| signal(false));
-            StatusItem::new("Menu").menu(status_menu(p.clone(), on))
-        })
-        .window(Window::new("Host", || Text::new("host").into()));
+        .status_item(move || StatusItem::new("Menu").menu(status_menu(p.clone(), on)))
+        .window(Window::new("Host", move || {
+            Button::new("Enable").on_click(move || on.set(true)).into()
+        }));
     let mut driver = driver(app);
     let (id, item) = only_item(&driver);
     let menu = item.menu(mtm()).expect("menu");
@@ -245,8 +244,8 @@ fn a_disabled_status_menu_item_cannot_be_chosen() {
     assert_eq!(pinged.get(), 0, "a disabled item is not chosen");
 
     // `SetMenuItemState` reaches the status menu's item.
-    let on = enabled.borrow().expect("signal");
-    on.set(true);
+    let enable = find_text(&driver, "Enable");
+    driver.perform(enable, NativeAction::Click);
     driver.pump(SETTLE);
     driver.respond_to_next_status_menu(Some(vec!["Ping".into()]));
     driver
@@ -257,19 +256,17 @@ fn a_disabled_status_menu_item_cannot_be_chosen() {
 }
 
 fn a_rebuilt_status_item_updates_the_same_native_item() {
-    let count = Rc::new(RefCell::new(None::<Signal<u32>>));
-    let slot = count.clone();
+    let n = signal(0u32);
     let app = App::new()
-        .status_item(move || {
-            let n = *slot.borrow_mut().get_or_insert_with(|| signal(0u32));
-            StatusItem::new(format!("{} running", n.get())).icon(Icon::Play)
-        })
-        .window(Window::new("Host", || Text::new("host").into()));
+        .status_item(move || StatusItem::new(format!("{} running", n.get())).icon(Icon::Play))
+        .window(Window::new("Host", move || {
+            Button::new("Start three").on_click(move || n.set(3)).into()
+        }));
     let mut driver = driver(app);
     let (id, before) = only_item(&driver);
     assert_eq!(button_title(&before), "0 running");
-    let n = count.borrow().expect("signal");
-    n.set(3);
+    let start = find_text(&driver, "Start three");
+    driver.perform(start, NativeAction::Click);
     driver.pump(SETTLE);
     let (id_after, after) = only_item(&driver);
     assert_eq!(id, id_after);
@@ -319,14 +316,23 @@ fn status_menus_survive_a_new_menu_bar() {
 }
 
 fn dropping_the_driver_removes_its_status_items() {
-    let item = {
+    // AppKit keeps a status item in the bar only while someone retains it,
+    // so the item being deallocated is the item leaving the bar: nothing
+    // (no cycle through the controller) outlives the driver.
+    let item = objc2::rc::autoreleasepool(|_| {
         let driver = driver(app_with(|| StatusItem::new("Gone soon")));
-        only_item(&driver).1
-    };
-    // SAFETY: a plain property read on the main thread.
+        Weak::from_retained(&only_item(&driver).1)
+    });
+    // The status bar's own bookkeeping lets go on a later run-loop turn.
+    for _ in 0..40 {
+        if item.load().is_none() {
+            break;
+        }
+        NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.05));
+    }
     assert!(
-        item.statusBar().is_none(),
-        "the item left the status bar with its driver"
+        item.load().is_none(),
+        "the item outlived its driver, so it is still in the menu bar"
     );
 }
 
