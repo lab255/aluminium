@@ -1647,6 +1647,7 @@ fn a_backdrop_stays_below_the_rows_it_lies_behind() {
         3,
         "one section background and a card for each of the two rows"
     );
+    // Not their order among themselves: the background and cards never show together.
     let rows = children.len() - backdrops.len();
     assert!(
         children[rows..].iter().all(|id| backdrops.contains(id)),
