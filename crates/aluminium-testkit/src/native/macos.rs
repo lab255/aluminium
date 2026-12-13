@@ -76,8 +76,9 @@ impl DriverHooks for MacosTestDriver {
                 self.simulate_environment(Some(*environment));
                 Ok(())
             }
-            // `PointerCancel`: AppKit's driver has no way to take the
-            // pointer away.
+            // Another window takes key for a moment: AppKit cancels the
+            // capture on resigning key (WS-4D).
+            Input::PointerCancel { window } => self.take_pointer(*window),
             other => refuse_unified(other),
         }
     }
