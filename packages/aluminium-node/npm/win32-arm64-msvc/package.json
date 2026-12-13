@@ -1,0 +1,17 @@
+{
+  "name": "@aluminium/node-win32-arm64-msvc",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The Node-API addon of @aluminium/node for win32-arm64-msvc (aarch64-pc-windows-msvc)",
+  "license": "MIT",
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "main": "aluminium.node",
+  "files": [
+    "aluminium.node"
+  ]
+}

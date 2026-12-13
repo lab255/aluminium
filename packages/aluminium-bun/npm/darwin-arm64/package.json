@@ -1,0 +1,17 @@
+{
+  "name": "@aluminium/bun-darwin-arm64",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The C ABI library for bun:ffi of @aluminium/bun for darwin-arm64 (aarch64-apple-darwin)",
+  "license": "MIT",
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "main": "libaluminium_capi.dylib",
+  "files": [
+    "libaluminium_capi.dylib"
+  ]
+}

@@ -1,4 +1,4 @@
-//! The seven TypeScript examples in `examples/`, loaded as `alu run` loads
+//! The TypeScript examples in `examples/`, loaded as `alu run` loads
 //! them and driven through the headless backend: each test plays a short
 //! session and checks what the user would see. CI also starts each one
 //! with `alu run --headless`; this goes past the first frame.
@@ -105,14 +105,10 @@ fn colors() {
     ui.click("Sky");
     assert!(ui.has_text("#87CEEB"), "{:?}", ui.texts());
     assert!(ui.has_text("rgb(135, 206, 235)"));
-    // The swatch is rebuilt in a Dyn with the new colour.
-    let swatch = ui
-        .widgets
-        .values()
-        .find(|w| w.text.starts_with('█'))
-        .expect("swatch");
-    let tint = swatch.text_color.expect("swatch colour");
-    assert_eq!((tint.r, tint.g, tint.b), (135, 206, 235));
+    // The swatch surface's background follows the mix.
+    let swatch = all(&ui, WidgetKind::Surface)[0].1;
+    let fill = swatch.background.expect("swatch colour");
+    assert_eq!((fill.r, fill.g, fill.b), (135, 206, 235));
     ui.toggle("Web safe");
     assert!(ui.has_text("#99CCFF"), "{:?}", ui.texts());
     let red = all(&ui, WidgetKind::Slider)[0].0;
@@ -205,5 +201,58 @@ fn todo() {
         .collect();
     assert_eq!(titles, ["milk", "bread"]);
     assert!(ui.has_text("2 left · 0 done"));
+    no_errors(&errors);
+}
+
+#[test]
+fn gallery() {
+    let (mut ui, errors) = example("gallery.ts");
+    for kind in [
+        WidgetKind::Label,
+        WidgetKind::Button,
+        WidgetKind::TextInput,
+        WidgetKind::SecureInput,
+        WidgetKind::TextArea,
+        WidgetKind::Checkbox,
+        WidgetKind::Slider,
+        WidgetKind::ProgressBar,
+        WidgetKind::Select,
+        WidgetKind::Switch,
+        WidgetKind::RadioGroup,
+        WidgetKind::NumberInput,
+        WidgetKind::Divider,
+        WidgetKind::Image,
+        WidgetKind::Surface,
+        WidgetKind::Scroll,
+    ] {
+        assert!(!all(&ui, kind).is_empty(), "the gallery shows a {kind:?}");
+    }
+    assert!(ui.has_text("760 × 560 pt · Medium"), "{:?}", ui.texts());
+    ui.click("Click me");
+    assert!(ui.has_text("1 clicks"));
+    let next = ui.find_by_text("Continue").expect("Continue");
+    assert!(!ui.widget(next).enabled);
+    ui.toggle("I have read the fine print");
+    assert!(ui.widget(next).enabled);
+    let fruit = all(&ui, WidgetKind::Select)[0].0;
+    ui.select(fruit, 2);
+    assert!(ui.has_text("Picked: Cherry"));
+    // Below 600 pt the sections stack; the state survives the rebuild.
+    ui.resize(WindowId(1), 400.0, 560.0);
+    assert!(ui.has_text("400 × 560 pt · Compact"), "{:?}", ui.texts());
+    assert!(ui.has_text("1 clicks") && ui.has_text("Picked: Cherry"));
+    // The image strip fits the scroll viewport at every supported width.
+    for width in [320.0, 400.0, 599.0, 600.0, 760.0, 999.0, 1000.0, 1400.0] {
+        ui.resize(WindowId(1), width, 560.0);
+        let viewport = all(&ui, WidgetKind::Scroll)[0].1.frame.width;
+        for (_, image) in all(&ui, WidgetKind::Image) {
+            let (x, w) = (image.frame.x, image.frame.width);
+            assert!(
+                x >= 0.0 && x + w <= viewport + 0.5,
+                "at {width} pt, an image spans {x}…{} in a {viewport} pt viewport",
+                x + w
+            );
+        }
+    }
     no_errors(&errors);
 }

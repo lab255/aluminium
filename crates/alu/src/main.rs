@@ -43,6 +43,11 @@ enum Command {
         /// useful as a CI smoke test on any platform.
         #[arg(long)]
         headless: bool,
+        /// With --headless: print the first frame's windows and widgets as
+        /// JSON on stdout (the headless driver's dump, which the Node and
+        /// Bun test suites compare their own first frame with).
+        #[arg(long, requires = "headless")]
+        dump: bool,
     },
     /// Type-strip a TypeScript file to plain JavaScript (debugging aid).
     Build {
@@ -68,10 +73,17 @@ fn main() -> ExitCode {
 
 fn execute(cli: Cli) -> Result<(), aluminium::AluError> {
     match cli.command {
-        Command::Run { file, headless } => {
+        Command::Run {
+            file,
+            headless,
+            dump,
+        } => {
             let script = aluminium_js::load_app(&file)?;
             let errors = script.errors.clone();
-            if headless {
+            if dump {
+                let ui = script.app.headless();
+                println!("{}", aluminium_capi::driver::dump(&ui));
+            } else if headless {
                 script.app.run_with(aluminium::headless::HeadlessBackend)?;
             } else {
                 script.app.run()?;
