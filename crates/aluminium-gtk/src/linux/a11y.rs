@@ -635,6 +635,10 @@ pub(crate) mod atspi {
     /// Windows are matched by identity, not by title (two windows may share
     /// one): each root canvas carries a unique accessible description while
     /// the top levels are read, removed again afterwards.
+    /// How deep below its window a root canvas may be (libadwaita: dialog
+    /// host, bin, breakpoint bin, toolbar view, layout box, canvas).
+    const MAX_CHROME_DEPTH: usize = 8;
+
     fn window_nodes(
         bus: &Bus,
         top_levels: &[Node],
@@ -648,20 +652,25 @@ pub(crate) mod atspi {
         let found = (|| {
             let mut found: Vec<Option<(Node, Node)>> = vec![None; canvases.len()];
             for top in top_levels {
-                // The root canvas is the window's content: its first child,
-                // or one level further down, below the window's layout box
-                // (which also holds the menu bar).
-                let mut candidates = Vec::new();
-                for child in bus.children(top)? {
-                    candidates.extend(bus.children(&child)?);
-                    candidates.insert(0, child);
-                }
-                for content in candidates {
-                    let description = bus.string_property(&content, "Description");
-                    if let Some(i) = (0..canvases.len()).find(|&i| description == marker(i)) {
-                        found[i] = Some((top.clone(), content));
-                        break;
+                // The root canvas is within the window's chrome: below the
+                // layout box (which also holds the menu bar), the header
+                // bar's toolbar view or overlay. Breadth first, a few
+                // levels deep.
+                let mut level = vec![top.clone()];
+                'search: for _ in 0..MAX_CHROME_DEPTH {
+                    let mut next = Vec::new();
+                    for node in &level {
+                        for child in bus.children(node)? {
+                            let description = bus.string_property(&child, "Description");
+                            if let Some(i) = (0..canvases.len()).find(|&i| description == marker(i))
+                            {
+                                found[i] = Some((top.clone(), child));
+                                break 'search;
+                            }
+                            next.push(child);
+                        }
                     }
+                    level = next;
                 }
             }
             Ok(found)

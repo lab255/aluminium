@@ -143,8 +143,11 @@ impl GtkTestDriver {
     /// model (see `model_lines`); `None` when it shows none.
     pub fn menu_bar_lines(&self, window: WindowId) -> Option<Vec<String>> {
         let state = self.shared.state.borrow();
-        let bar = state.windows.get(&window)?.menu.bar.clone()?;
-        let model = bar.menu_model()?;
+        let entry = state.windows.get(&window)?;
+        let model = match entry.chrome.app_menus() {
+            Some(model) => model,
+            None => entry.menu.bar.clone()?.menu_model()?,
+        };
         let mut out = Vec::new();
         model_lines(&model, 0, &mut out);
         Some(out)
@@ -219,7 +222,10 @@ impl GtkTestDriver {
     pub fn menu_item_state(&self, window: WindowId, path: &[&str]) -> Option<(bool, Option<bool>)> {
         let state = self.shared.state.borrow();
         let entry = state.windows.get(&window)?;
-        let model = entry.menu.bar.as_ref()?.menu_model()?;
+        let model = match entry.chrome.app_menus() {
+            Some(model) => model,
+            None => entry.menu.bar.as_ref()?.menu_model()?,
+        };
         let action = find_action(&model, path)?;
         let name = action.strip_prefix("alu.")?;
         let action = entry.menu.actions.lookup_action(name)?;
@@ -231,13 +237,33 @@ impl GtkTestDriver {
 
     /// Choose a menu bar item in `window` with real clicks: the top-level
     /// title, then each submenu title, then the item, by their labels.
+    /// With libadwaita the menus are the primary menu's submenus: its
+    /// button is clicked first, then every title in `path`.
     pub fn choose_menu_item(&mut self, window: WindowId, path: &[&str]) -> Result<(), String> {
-        let (top, gtk_window) = {
+        let (bar, primary, gtk_window) = {
             let state = self.shared.state.borrow();
             let entry = state.windows.get(&window).ok_or("no such window")?;
-            let bar = entry.menu.bar.clone().ok_or("the window has no menu bar")?;
-            (bar, entry.window.clone())
+            (
+                entry.menu.bar.clone(),
+                entry
+                    .chrome
+                    .app_menus()
+                    .and_then(|_| entry.chrome.primary_menu()),
+                entry.window.clone(),
+            )
         };
+        if let Some(button) = primary {
+            real_click(button.upcast_ref(), 1)?;
+            self.pump(Duration::from_millis(150));
+            for segment in path {
+                let label = mapped_label(gtk_window.upcast_ref(), segment, true)
+                    .ok_or_else(|| format!("no item {segment:?} in the primary menu"))?;
+                real_click(&label, 1)?;
+                self.pump(Duration::from_millis(150));
+            }
+            return Ok(());
+        }
+        let top = bar.ok_or("the window has no menu bar")?;
         let (first, rest) = path.split_first().ok_or("empty path")?;
         let title = mapped_label(top.upcast_ref(), first, false)
             .ok_or_else(|| format!("no menu {first:?} in the bar"))?;

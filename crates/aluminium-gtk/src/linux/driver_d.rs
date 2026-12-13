@@ -6,10 +6,14 @@
 //! content area (its root canvas), which the real pointer is moved to.
 //! Modifiers are held with real key presses around the button.
 
+use super::chrome::ItemWidget;
 use super::driver::{deliver, move_pointer_to_point, real_pointer};
 use super::{xtest, GtkTestDriver};
-use aluminium_core::inspect::{DriverResult, PointerPress, WindowCapture};
-use aluminium_core::protocol::{Environment, Modifiers, PointerButton, WidgetId, WindowId};
+use aluminium_core::inspect::{BackendTestDriver, DriverResult, PointerPress, WindowCapture};
+use aluminium_core::protocol::{
+    Environment, Icon, Modifiers, NativeToolbarItem, PointerButton, ToolbarItemId, WidgetId,
+    WindowId, WindowStyle,
+};
 use gtk4::prelude::*;
 
 /// X keysyms of the modifier keys, in the order they are pressed.
@@ -156,5 +160,170 @@ impl GtkTestDriver {
             capture.height as u32,
             capture.pixels,
         ))
+    }
+
+    // ---- chrome -----------------------------------------------------------
+
+    /// Click toolbar item `item` of `window` as the user would: a button
+    /// is clicked, a toggle flipped, a primary-menu entry activated, a
+    /// search field's Return pressed. A disabled item does nothing.
+    pub(super) fn click_toolbar(&mut self, window: WindowId, item: ToolbarItemId) -> DriverResult {
+        let (data, widget) = self
+            .shared
+            .state
+            .borrow()
+            .windows
+            .get(&window)
+            .ok_or_else(|| format!("no window {window:?}"))?
+            .chrome
+            .item(item)
+            .ok_or_else(|| format!("{window:?} has no toolbar item {item:?}"))?;
+        if !data.enabled {
+            return Ok(());
+        }
+        match widget {
+            ItemWidget::Button(b) => b.emit_clicked(),
+            ItemWidget::Toggle(t) => t.set_active(!t.is_active()),
+            ItemWidget::MenuEntry(a) => a.activate(None),
+            ItemWidget::Search(s) => s.emit_activate(),
+            ItemWidget::Decoration(_) => return Err(format!("{item:?} is not clickable")),
+        }
+        self.pump(std::time::Duration::from_millis(50));
+        Ok(())
+    }
+
+    /// Replace the text of search item `item` of `window`, as typing would
+    /// (one `ToolbarSearchChanged`).
+    pub fn type_toolbar_search(
+        &mut self,
+        window: WindowId,
+        item: ToolbarItemId,
+        text: &str,
+    ) -> DriverResult {
+        let widget = self
+            .shared
+            .state
+            .borrow()
+            .windows
+            .get(&window)
+            .and_then(|w| w.chrome.item(item))
+            .map(|(_, w)| w);
+        match widget {
+            Some(ItemWidget::Search(entry)) => {
+                entry.set_text(text);
+                self.pump(std::time::Duration::from_millis(50));
+                Ok(())
+            }
+            _ => Err(format!("{item:?} is not a search item of {window:?}")),
+        }
+    }
+
+    /// `window`'s content: the root canvas its widgets are placed in, and
+    /// what [`capture`](Self::capture) paints (the header bar and menu bar
+    /// are outside it).
+    pub fn content_root(&self, window: WindowId) -> Option<gtk4::Widget> {
+        Some(
+            self.shared
+                .state
+                .borrow()
+                .windows
+                .get(&window)?
+                .root
+                .clone()
+                .upcast(),
+        )
+    }
+
+    /// The title and subtitle `window`'s header bar shows.
+    pub fn window_titles(&self, window: WindowId) -> Option<(String, String)> {
+        Some(
+            self.shared
+                .state
+                .borrow()
+                .windows
+                .get(&window)?
+                .chrome
+                .titles(),
+        )
+    }
+
+    /// The style `window` was created with.
+    pub fn window_style(&self, window: WindowId) -> Option<WindowStyle> {
+        Some(
+            self.shared
+                .state
+                .borrow()
+                .windows
+                .get(&window)?
+                .chrome
+                .style(),
+        )
+    }
+
+    /// `window`'s header bar (`AdwHeaderBar` or `GtkHeaderBar`).
+    pub fn header_bar(&self, window: WindowId) -> Option<gtk4::Widget> {
+        Some(
+            self.shared
+                .state
+                .borrow()
+                .windows
+                .get(&window)?
+                .chrome
+                .header(),
+        )
+    }
+
+    /// `window`'s primary menu button, when it shows one (libadwaita).
+    pub fn primary_menu(&self, window: WindowId) -> Option<gtk4::MenuButton> {
+        self.shared
+            .state
+            .borrow()
+            .windows
+            .get(&window)?
+            .chrome
+            .primary_menu()
+    }
+
+    /// `window`'s toolbar items, in order, with the widget each is shown
+    /// as (`None` for a primary-menu entry).
+    pub fn toolbar_widgets(
+        &self,
+        window: WindowId,
+    ) -> Vec<(NativeToolbarItem, Option<gtk4::Widget>)> {
+        let state = self.shared.state.borrow();
+        let Some(entry) = state.windows.get(&window) else {
+            return Vec::new();
+        };
+        entry
+            .chrome
+            .items()
+            .into_iter()
+            .filter(|(item, _)| item.id != ToolbarItemId(u64::MAX))
+            .map(|(item, widget)| {
+                let shown = match widget {
+                    ItemWidget::Button(b) => Some(b.upcast()),
+                    ItemWidget::Toggle(t) => Some(t.upcast()),
+                    ItemWidget::Search(s) => Some(s.upcast()),
+                    ItemWidget::Decoration(w) => Some(w),
+                    ItemWidget::MenuEntry(_) => None,
+                };
+                (item, shown)
+            })
+            .collect()
+    }
+
+    /// The symbolic icon name `icon` is shown with, and every icon the
+    /// backend maps (for tests that load each).
+    pub fn symbolic_icon_names() -> Vec<(Icon, &'static str)> {
+        super::icons::ALL
+            .iter()
+            .filter_map(|icon| Some((*icon, super::icons::name(*icon)?)))
+            .collect()
+    }
+
+    /// Whether this driver runs with libadwaita (the feature and
+    /// `ALUMINIUM_GTK_ADWAITA`).
+    pub fn uses_libadwaita() -> bool {
+        super::adw::enabled()
     }
 }

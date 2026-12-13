@@ -510,6 +510,14 @@ fn theme_label_color() -> Rgba {
 /// Switching the GTK theme while running (Adwaita to HighContrast, both
 /// light) repaints system colours with the new theme's.
 fn system_colors_follow_a_live_theme_change() {
+    if GtkTestDriver::uses_libadwaita() {
+        // libadwaita draws its own stylesheet whatever `gtk-theme-name`
+        // says (its high contrast follows the portal): this is the plain
+        // GTK configuration's behaviour, which the suite also runs
+        // (ALUMINIUM_GTK_ADWAITA=0, and --no-default-features).
+        eprintln!("plain GTK only: libadwaita ignores gtk-theme-name");
+        return;
+    }
     let settings = gtk4::Settings::default().unwrap();
     let was = settings.gtk_theme_name();
     let app = || {

@@ -64,6 +64,7 @@ impl GtkTestDriver {
 
     fn build(app: App, measurer: Option<Rc<dyn TextMeasurer>>) -> Result<Self, AluError> {
         gtk4::init().map_err(|e| AluError::Backend(format!("GTK could not start: {e}")))?;
+        super::adw::init().map_err(AluError::Backend)?;
         test_im::install();
         let shared = Shared::new(
             UiCore::new(app),
@@ -854,6 +855,14 @@ impl BackendTestDriver for GtkTestDriver {
 
     fn capture(&self, window: WindowId) -> Option<aluminium_core::inspect::WindowCapture> {
         self.window_capture(window)
+    }
+
+    fn click_toolbar_item(
+        &mut self,
+        window: WindowId,
+        item: aluminium_core::protocol::ToolbarItemId,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.click_toolbar(window, item)
     }
 }
 

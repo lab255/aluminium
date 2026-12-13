@@ -1025,7 +1025,8 @@ fn content_point(
     y: f32,
 ) -> (usize, usize) {
     let widget = driver.native_widget(id).unwrap();
-    let content = driver.window(window).unwrap().child().unwrap();
+    // The capture's origin: the content, below the header bar.
+    let content = driver.content_root(window).unwrap();
     let p = widget
         .compute_point(&content, &gtk4::graphene::Point::new(x, y))
         .unwrap();
@@ -1311,18 +1312,24 @@ fn the_environment_follows_gtk_settings() {
 
 // ---- system colours --------------------------------------------------------
 
-/// The first of `names` the GTK theme defines, in its light or dark variant.
-fn theme_color(names: &[&str], dark: bool) -> Rgba {
-    let settings = gtk4::Settings::default().unwrap();
-    let was = settings.is_gtk_application_prefer_dark_theme();
-    settings.set_gtk_application_prefer_dark_theme(dark);
+/// The first of `names` the theme defines, in its light or dark variant
+/// as GTK renders it: the driver renders that appearance first (through
+/// `GtkSettings`, or libadwaita's style manager, which warns if the
+/// setting is touched).
+fn theme_color(driver: &mut GtkTestDriver, names: &[&str], dark: bool) -> Rgba {
+    let appearance = if dark {
+        Appearance::Dark
+    } else {
+        Appearance::Light
+    };
+    driver.simulate_system_appearance(Some(appearance));
+    driver.pump(SETTLE);
     let probe = gtk4::Label::new(None);
     #[allow(deprecated)]
     let found = names
         .iter()
         .find_map(|n| probe.style_context().lookup_color(n))
         .expect("the theme names the colour");
-    settings.set_gtk_application_prefer_dark_theme(was);
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     Rgba::new(
         byte(found.red()),
@@ -1354,7 +1361,8 @@ fn system_colors_come_from_the_theme_and_follow_the_appearance() {
     assert!(driver.capabilities().system_colors);
     let swatch = by_test_id(app(), "swatch");
     let names = ["window_bg_color", "theme_bg_color"];
-    let (light, dark) = (theme_color(&names, false), theme_color(&names, true));
+    let light = theme_color(&mut driver, &names, false);
+    let dark = theme_color(&mut driver, &names, true);
     assert_ne!(light, dark, "the theme has two variants");
 
     driver.simulate_system_appearance(Some(Appearance::Light));

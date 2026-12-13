@@ -226,6 +226,9 @@ impl SystemAppearance {
 
     /// Render `appearance`: ask the theme for its dark or light variant.
     pub(crate) fn render(&self, appearance: Appearance) {
+        if super::adw::render(Some(appearance)) {
+            return;
+        }
         if let Some(settings) = &self.settings {
             let dark = appearance == Appearance::Dark;
             if settings.is_gtk_application_prefer_dark_theme() != dark {
@@ -237,6 +240,9 @@ impl SystemAppearance {
     /// Put back the user's own dark-theme preference (for a test driver
     /// that is done with the process-wide setting).
     pub(crate) fn restore(&self) {
+        if super::adw::render(None) {
+            return;
+        }
         if let Some(settings) = &self.settings {
             settings.set_gtk_application_prefer_dark_theme(self.initial_prefer_dark);
         }
@@ -285,6 +291,18 @@ impl SystemAppearance {
     /// `None` (the test driver's `simulate_environment`).
     pub(crate) fn simulate_environment(&self, environment: Option<Environment>) {
         self.simulated.set(environment);
+    }
+
+    /// The accent the backend must define over the theme's: the
+    /// environment's, unless libadwaita applies the desktop's itself (a
+    /// simulated accent is always defined: libadwaita cannot see it).
+    pub(crate) fn accent_to_define(&self) -> Option<Rgba> {
+        let accent = self.environment().accent;
+        if self.simulated.get().is_none() && super::adw::follows_portal_accent() {
+            None
+        } else {
+            accent
+        }
     }
 
     /// Act as if the portal had reported `scheme` (the test driver's way to

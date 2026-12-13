@@ -76,10 +76,16 @@ pub(crate) fn reads() -> usize {
 
 /// The theme GTK has loaded now.
 fn theme_name() -> String {
-    gtk4::Settings::default()
+    let name = gtk4::Settings::default()
         .and_then(|s| s.gtk_theme_name())
         .map(|n| n.to_string())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // libadwaita switches to its high-contrast sheet under the same name.
+    if super::adw::high_contrast() {
+        name + "+high-contrast"
+    } else {
+        name
+    }
 }
 
 impl Palette {
@@ -94,6 +100,18 @@ impl Palette {
 
     /// Read both variants of the current theme. GTK must be initialized.
     pub(crate) fn read() -> Self {
+        if let Some(was_dark) = super::adw::is_dark() {
+            // libadwaita: flip through the style manager, which reloads
+            // its sheet at once (it warns about the GTK setting).
+            super::adw::render(Some(Appearance::Light));
+            let light = read_table(false);
+            super::adw::render(Some(Appearance::Dark));
+            let dark = read_table(true);
+            let _ = was_dark;
+            super::adw::render(None);
+            PROBE.with(|p| p.borrow_mut().take());
+            return Palette { light, dark };
+        }
         let Some(settings) = gtk4::Settings::default() else {
             return Self::placeholders();
         };
@@ -194,6 +212,12 @@ fn rgba(color: gtk4::gdk::RGBA) -> Rgba {
         byte(color.blue()),
         byte(color.alpha()),
     )
+}
+
+/// Forget which table is painted, so the next [`refresh`] re-reads it
+/// (libadwaita changed its sheet: accent or contrast).
+pub(crate) fn invalidate() {
+    READ_FOR.with(|r| r.borrow_mut().take());
 }
 
 /// Make `palette` the one widgets paint with.

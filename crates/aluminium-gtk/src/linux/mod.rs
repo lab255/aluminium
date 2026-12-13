@@ -52,11 +52,13 @@
 
 mod a11y;
 mod accent;
+mod adw;
 mod alerts;
 mod animate;
 mod appearance;
 mod canvas;
 mod check;
+mod chrome;
 mod css;
 mod dialogs;
 mod driver;
@@ -64,6 +66,7 @@ mod driver_c;
 mod driver_d;
 mod focus;
 mod font;
+mod icons;
 mod ime;
 mod keys;
 mod measure;
@@ -89,6 +92,7 @@ use aluminium_core::protocol::{
     AccessibilityRole, Appearance, ButtonRole, ButtonStyle, Capabilities, ControlSize,
     DialogPresentation, Event, FileDialogResult, FontFamily, Mutation, Prop, Rect, Shortcut, Size,
     TextMeasurer, TextStyle, Truncation, WidgetId, WidgetKind, WindowAppearance, WindowId,
+    WindowStyle,
 };
 use aluminium_core::{AluError, UiCore};
 use canvas::Canvas;
@@ -207,6 +211,8 @@ pub(crate) struct WindowEntry {
     root: Canvas,
     /// The window's menu bar and its actions.
     menu: menu::WindowMenu,
+    /// The header bar, title, toolbar and insets.
+    chrome: chrome::Chrome,
     /// The window's requested appearance.
     appearance: WindowAppearance,
     /// When `appearance` was last set to an override.
@@ -331,6 +337,12 @@ fn capabilities() -> Capabilities {
     caps.transactions = true;
     caps.system_colors = true;
     caps.environment = true;
+    // Phase D: see `chrome`, `split`, `icons`, `font`, `adw`.
+    caps.window_styles = true;
+    caps.window_insets = true;
+    // Without libadwaita the core composes toolbars (D1).
+    caps.toolbars = adw::enabled();
+    caps.icons = true;
     caps
 }
 
@@ -381,7 +393,7 @@ impl Shared {
         let css = css::AppCss::new();
         let system_appearance = appearance::SystemAppearance::new();
         let accent = accent::AccentCss::new();
-        let accent_color = system_appearance.environment().accent;
+        let accent_color = system_appearance.accent_to_define();
         palette::set_accent(accent_color);
         accent.apply(accent_color, system_appearance.system() == Appearance::Dark);
         // Before any window: the read flips the theme's variant.
@@ -472,6 +484,14 @@ impl Shared {
                 sync_environment(&shared);
             }
         }));
+        let weak = Rc::downgrade(self);
+        adw::connect_style_changed(move || {
+            if let Some(shared) = weak.upgrade() {
+                palette::invalidate();
+                sync_appearance(&shared);
+                sync_environment(&shared);
+            }
+        });
         self.settings_handlers.replace(handlers);
         let batch = self.core.init();
         apply(self, batch);
@@ -498,11 +518,8 @@ pub(crate) fn run(core: UiCore, application_id: Option<&str>) -> Result<(), AluE
     // window, and the core has no way to handle a remote activation. The id
     // still gives the desktop file match, the window icon and grouping, and
     // the portal app identity.
-    let mut builder = gtk4::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE);
-    if let Some(id) = application_id {
-        builder = builder.application_id(id);
-    }
-    let app = builder.build();
+    adw::init().map_err(AluError::Backend)?;
+    let app = adw::application(gio::ApplicationFlags::NON_UNIQUE, application_id);
 
     // `activate` is a `Fn` closure and GLib may emit it more than once; the
     // core is consumed on the first shot.
@@ -670,12 +687,14 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             min_width,
             min_height,
             appearance,
+            style,
+            subtitle,
             ..
         } => {
             let gtk_window = create_window(
                 shared,
                 window,
-                &title,
+                (&title, &subtitle, style),
                 (width, height),
                 (min_width, min_height),
                 appearance,
@@ -684,10 +703,25 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
         }
         Mutation::SetWindowTitle { window, title } => {
             match shared.state.borrow().windows.get(&window) {
-                Some(entry) => entry.window.set_title(Some(&title)),
+                Some(entry) => {
+                    entry.window.set_title(Some(&title));
+                    entry.chrome.set_title(&title);
+                }
                 None => debug_assert!(false, "SetWindowTitle for unknown {window:?}"),
             }
         }
+        Mutation::SetWindowSubtitle { window, subtitle } => {
+            if let Some(entry) = shared.state.borrow().windows.get(&window) {
+                entry.chrome.set_subtitle(&subtitle);
+            }
+        }
+        Mutation::SetToolbar { window, toolbar } => chrome::set_toolbar(shared, window, toolbar),
+        Mutation::SetToolbarItemState {
+            window,
+            item,
+            enabled,
+            checked,
+        } => chrome::set_item_state(shared, window, item, enabled, checked),
         Mutation::Create {
             id,
             kind,
@@ -983,11 +1017,16 @@ pub(crate) fn widget_hidden(shared: &Shared, id: WidgetId) -> bool {
     true
 }
 
+/// The largest difference between the asked and the first allocated
+/// content size taken for the decorations' frame (a larger one is a
+/// minimum size, such as the header bar's, which nothing can undo).
+const MAX_DECORATION: i32 = 32;
+
 /// Build a window: `ApplicationWindow` → root [`Canvas`].
 fn create_window(
     shared: &Rc<Shared>,
     id: WindowId,
-    title: &str,
+    (title, subtitle, style): (&str, &str, WindowStyle),
     (width, height): (f32, f32),
     (min_width, min_height): (f32, f32),
     appearance: WindowAppearance,
@@ -996,10 +1035,7 @@ fn create_window(
         !shared.state.borrow().windows.contains_key(&id),
         "window {id:?} created twice"
     );
-    let window = match &shared.app {
-        Some(app) => gtk4::ApplicationWindow::new(app),
-        None => gtk4::ApplicationWindow::builder().build(),
-    };
+    let window = adw::window(shared.app.as_ref());
     window.set_title(Some(title));
     keys::attach(shared, id, &window);
     pointer::watch_grab(shared, &window);
@@ -1017,10 +1053,24 @@ fn create_window(
     root.set_vexpand(true);
     let layout = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     layout.append(&root);
-    window.set_child(Some(&layout));
+    let window_chrome = chrome::build(&window, &layout, title, subtitle, style);
     let window_menu = menu::WindowMenu::new(&window);
     let weak = Rc::downgrade(shared);
+    // The content size asked for, until the first allocation: client-side
+    // decorations (always, with libadwaita) take their frame out of the
+    // default size, so the first allocation is short by it. That is
+    // corrected once by growing the default size by the difference.
+    let requested = Cell::new(Some((width.round() as i32, height.round() as i32)));
+    let gtk_window = window.downgrade();
     root.connect_resized(move |w, h| {
+        if let (Some((want_w, want_h)), Some(window)) = (requested.take(), gtk_window.upgrade()) {
+            let (dw, dh) = (want_w - w, want_h - h);
+            let frame = |d: i32| (0..=MAX_DECORATION).contains(&d);
+            if (dw, dh) != (0, 0) && frame(dw) && frame(dh) {
+                let (default_w, default_h) = window.default_size();
+                window.set_default_size(default_w + dw, default_h + dh);
+            }
+        }
         if let Some(shared) = weak.upgrade() {
             dispatch(
                 &shared,
@@ -1030,6 +1080,8 @@ fn create_window(
                     height: h as f32,
                 },
             );
+            // A resize can move the title band (full screen, a scale).
+            chrome::sync_window_insets(&shared, id);
         }
     });
 
@@ -1061,6 +1113,7 @@ fn create_window(
             layout,
             root,
             menu: window_menu,
+            chrome: window_chrome,
             appearance,
             override_seq,
             reported: None,
@@ -1070,6 +1123,8 @@ fn create_window(
     );
     // The app's menu bar is in every window, dynamic ones included.
     menu::install_bar(shared, id);
+    // A full-size window reports its insets once it is laid out.
+    chrome::after_layout(shared, id);
     window
 }
 
@@ -1217,7 +1272,7 @@ fn refresh_palette(shared: &Rc<Shared>) {
         return;
     };
     let dark = effective == Appearance::Dark;
-    let accent = shared.system_appearance.environment().accent;
+    let accent = shared.system_appearance.accent_to_define();
     palette::set_accent(accent);
     shared.accent.apply(accent, dark);
     if palette::refresh(dark) {

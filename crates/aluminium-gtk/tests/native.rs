@@ -20,6 +20,8 @@ mod apps;
 #[cfg(target_os = "linux")]
 #[path = "native/cases.rs"]
 mod cases;
+#[path = "native/chrome_d.rs"]
+mod chrome_d;
 #[cfg(target_os = "linux")]
 #[path = "native/composition.rs"]
 mod composition;
@@ -57,6 +59,7 @@ fn main() {
             primitives::CASES,
             review_c::CASES,
             phase_d::CASES,
+            chrome_d::CASES,
         ]
         .concat(),
     ));
