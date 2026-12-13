@@ -15,13 +15,7 @@
 # The rebuilt examples (WS-11 Phase B).
 crud-rs: step 36 mismatch #95.enabled — the core leaves an alert with no Default-role button up on Return (HeadlessUi::press_alert_key), but AppKit answers Return (no button has it as key equivalent; the alert's first native button is Cancel; round 1's CI run passed a Return-means-Cancel step) on crud's [Delete (Destructive), Cancel] alert with Cancel, so the alert is gone and Delete… (#95) is enabled again where the reference keeps it disabled; BACKEND_CONTRACT.md "Alerts" does not say what Return does without a Default button (contract gap, owners WS-1 and WS-4, wave 4)
 
-# The WS-1 Phase D scenarios (WS-7 Phase D). No backend declares the Phase D
-# capabilities or implements the Phase D BackendTestDriver methods yet,
-# beyond the native toolbar and split view of WS-4D (#40).
-web-view: step 0 missing-hook web_navigate — AppKit does not declare `web_view` (the core shows the URL as a label), and MacosTestDriver has no `web_navigate(&mut self, WidgetId, &str)`, which the test kit's by_name! adapter calls by name, nor web_set_page_title / web_post_from_page (owner WS-4, wave 4)
+# The WS-1 Phase D scenarios (WS-7 Phase D) on AppKit's native chrome
+# (WS-4D, #40) and Appliance kinds (WS-4E, #48).
+web-view: step 8 missing-readback web_messages — AppKit (WS-4E, #48) delivers `PostWebMessage` to the page's `window.aluminium.onmessage`, but nothing logs what the page received, so the test kit cannot read it back (the adapter calls `MacosTestDriver::page_messages(&self, WidgetId) -> Option<Vec<String>>` by name, which it lacks; owner WS-4E, wave 4)
 toolbar: step 6 missing-hook type_in_toolbar_search — the native NSToolbar (WS-4D, #40) takes clicks through BackendTestDriver::click_toolbar_item, and the test kit's adapter (native::hooks::by_name!) calls `MacosTestDriver::type_in_toolbar_search(&mut self, WindowId, ToolbarItemId, &str) -> Result<(), String>` by name, but MacosTestDriver has no such method yet (owner WS-4D, wave 4)
-status-item: step 0 missing-hook click_status_item — AppKit does not declare `status_items`, so no status item is shown and MacosTestDriver has no `click_status_item` (owner WS-4, wave 4)
-reopen: step 0 missing-hook simulate_reopen — MacosTestDriver has no `simulate_reopen` (WS-1D's BackendTestDriver method; owner WS-4, wave 4)
-quit-request: step 0 missing-hook simulate_quit_request — MacosTestDriver has no `simulate_quit_request` (WS-1D's BackendTestDriver method; owner WS-4, wave 4)
-clipboard: step 1 missing-hook clipboard_text — AppKit does not declare `clipboard_write` and MacosTestDriver cannot read the clipboard back (WS-1D's `clipboard_text`; owner WS-4, wave 4)
-open-url: step 0 missing-hook intercept_open_url — MacosTestDriver has no `intercept_open_url(&mut self)` (nor `opened_urls`), which the test kit's by_name! adapter calls by name, so the scenario stops before anything could launch a browser (owner WS-4, wave 4)

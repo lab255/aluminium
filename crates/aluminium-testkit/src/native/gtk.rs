@@ -338,6 +338,15 @@ impl NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
+    /// The messages the page received, from the driver's
+    /// `page_messages(&self, WidgetId) -> Option<Vec<String>>` by name: not
+    /// read back until the backend's bridge logs them.
+    fn web_messages(&self, id: WidgetId) -> Option<Vec<String>> {
+        #[allow(unused_imports)]
+        use super::hooks::DriverHooks as _;
+        self.driver.page_messages(id)
+    }
+
     /// The URLs `OpenUrl` asked to open, from the driver's `opened_urls`
     /// by name (a missing hook until it has one).
     fn opened_urls(&self) -> Result<Vec<String>, String> {

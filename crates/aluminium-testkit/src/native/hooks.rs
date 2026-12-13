@@ -198,6 +198,20 @@ pub trait DriverHooks {
     fn opened_urls(&self) -> Result<Vec<String>, String> {
         Err(aluminium_core::inspect::missing_hook("opened_urls"))
     }
+    /// The messages web view `id`'s page received from the app
+    /// (`PostWebMessage`), in order, as the driver's bridge logged them.
+    /// `None` (the fallback): not read back.
+    fn page_messages(&self, id: WidgetId) -> Option<Vec<String>> {
+        let _ = id;
+        None
+    }
+    /// The insets `window` reported to its core with
+    /// `WindowInsetsChanged`, for a driver that keeps them (Win32 reports
+    /// its Fluent caption's, #36). `None` (the fallback): not read back.
+    fn reported_window_insets(&self, window: WindowId) -> Option<aluminium_core::WindowInsets> {
+        let _ = window;
+        None
+    }
     /// The WS-1D inputs ([`unified_signature`]): a backend's module
     /// overrides this for its driver, forwarding each input to the method
     /// the backend has, and refusing the rest with [`refuse_unified`].

@@ -53,6 +53,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_windowless_app_runs_until_it_opens_a_window_and_quits,
     ),
     (
+        "lifecycle::a_status_item_app_stays_running_opens_its_menu_and_quits_from_it",
+        a_status_item_app_stays_running_opens_its_menu_and_quits_from_it,
+    ),
+    (
         "lifecycle::backend_run_returns_after_the_smoke_hook_quits",
         backend_run_returns_after_the_smoke_hook_quits,
     ),
@@ -216,6 +220,18 @@ fn a_windowless_app_runs_until_it_opens_a_window_and_quits() {
     assert!(status.success(), "the scenario exited with {status}");
 }
 
+/// A menu-bar app (accessory policy, no windows, one status item with a
+/// menu), started as a child process under the real `-[NSApplication
+/// run]`: it does not quit at startup, its status item's menu opens from
+/// a click on the item, and choosing "Quit Appliance" there, whose handler
+/// calls `request_quit()`, quits it through `QuitRequested`, so `run`
+/// returns `Ok`.
+fn a_status_item_app_stays_running_opens_its_menu_and_quits_from_it() {
+    let status = run_scenario_process("status-item-only", &[], Duration::from_secs(30));
+    let status = status.expect("the status item app was still running 30 s after it started");
+    assert!(status.success(), "the scenario exited with {status}");
+}
+
 /// Run the scenario `name` in this process; the exit status is the result.
 pub fn run_scenario(name: &str) -> i32 {
     match name {
@@ -224,6 +240,8 @@ pub fn run_scenario(name: &str) -> i32 {
         "activate-on-launch" => activate_on_launch(),
         "windowless-start" => windowless_start(),
         "windowless-run-with" => windowless_run_with(),
+        "status-item-only" => status_item_only(),
+        "screenshots" => super::screenshots::run(),
         other => {
             eprintln!("unknown scenario {other:?}");
             2
@@ -443,6 +461,142 @@ fn windowless_start() -> i32 {
     }
 }
 
+/// See [`a_status_item_app_stays_running_opens_its_menu_and_quits_from_it`].
+/// A native timer, a second after `run` starts, checks the app is still
+/// running with no windows and the accessory policy, then clicks the
+/// status item's button (`performClick:`, as a click on the menu bar does).
+/// A timer inside the menu's tracking loop records that the menu opened
+/// and chooses "Quit Appliance". Exits 0 when the menu opened, the
+/// handler ran, and `run` returned `Ok`.
+fn status_item_only() -> i32 {
+    use objc2_app_kit::{NSApplicationActivationPolicy, NSMenu, NSStatusBarButton};
+    use objc2_foundation::{NSNotification, NSNotificationCenter, NSRunLoop, NSRunLoopCommonModes};
+
+    let app = App::new()
+        .activation_policy(aluminium_core::protocol::ActivationPolicy::Accessory)
+        .status_item(|| {
+            StatusItem::new("Appliance")
+                .icon(aluminium_core::Icon::Cloud)
+                .menu(
+                    Menu::new("")
+                        .item(MenuItem::new("Status", || {}))
+                        .separator()
+                        .item(MenuItem::new("Quit Appliance", || {
+                            STEP.set(3);
+                            aluminium_core::request_quit();
+                        })),
+                )
+        });
+    let center = NSNotificationCenter::defaultCenter();
+    let began = StackBlock::new(|note: std::ptr::NonNull<NSNotification>| {
+        // SAFETY: the notification is alive while the block runs.
+        let note = unsafe { note.as_ref() };
+        if let Some(menu) = note.object().and_then(|o| o.downcast::<NSMenu>().ok()) {
+            if menu.indexOfItemWithTitle(&objc2_foundation::NSString::from_str("Quit Appliance"))
+                >= 0
+            {
+                MENU.with(|slot| *slot.borrow_mut() = Some(menu));
+            }
+        }
+    })
+    .copy();
+    // SAFETY: the name is an immutable AppKit constant; the block takes
+    // the notification, as the API requires.
+    let _observer = unsafe {
+        center.addObserverForName_object_queue_usingBlock(
+            Some(objc2_app_kit::NSMenuDidBeginTrackingNotification),
+            None,
+            None,
+            &began,
+        )
+    };
+    let click = StackBlock::new(move |_timer: std::ptr::NonNull<NSTimer>| {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        // App windows, not the status bar's own (which can't be main).
+        let shown: Vec<String> = NSApplication::sharedApplication(mtm)
+            .windows()
+            .iter()
+            .filter(|w| w.isVisible() && w.canBecomeMainWindow())
+            .map(|w| w.title().to_string())
+            .collect();
+        if !shown.is_empty() {
+            eprintln!("a status item app shows windows {shown:?}");
+            return;
+        }
+        let ns_app = NSApplication::sharedApplication(mtm);
+        if ns_app.activationPolicy() != NSApplicationActivationPolicy::Accessory {
+            eprintln!("the app is not an accessory app");
+            return;
+        }
+        // The status item's button lives in a status bar window of ours.
+        let button = ns_app.windows().iter().find_map(|w| {
+            let content = w.contentView()?;
+            content
+                .clone()
+                .downcast::<NSStatusBarButton>()
+                .ok()
+                .or_else(|| find_status_button(&content))
+        });
+        let Some(button) = button else {
+            eprintln!("no status bar button");
+            return;
+        };
+        STEP.set(1);
+        // Inside the menu's tracking loop: note the menu is open, then
+        // choose the item.
+        let answer = StackBlock::new(|timer: std::ptr::NonNull<NSTimer>| {
+            let Some(menu) = MENU.with(|slot| slot.borrow().clone()) else {
+                return; // not open yet; the timer repeats
+            };
+            // SAFETY: the timer is alive while its block runs.
+            unsafe { timer.as_ref() }.invalidate();
+            STEP.set(2);
+            let index =
+                menu.indexOfItemWithTitle(&objc2_foundation::NSString::from_str("Quit Appliance"));
+            menu.cancelTrackingWithoutAnimation();
+            menu.performActionForItemAtIndex(index);
+        })
+        .copy();
+        // SAFETY: the block takes the timer; the mode is an immutable
+        // Foundation constant.
+        unsafe {
+            let timer = NSTimer::timerWithTimeInterval_repeats_block(0.1, true, &answer);
+            NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
+            button.performClick(None);
+        }
+        let _: &Retained<NSStatusBarButton> = &button;
+    })
+    .copy();
+    // SAFETY: the block takes the timer, as the API requires.
+    let _timer =
+        unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(1.0, false, &click) };
+    match MacosBackend::new().run(UiCore::new(app)) {
+        Ok(()) => match STEP.get() {
+            3 => 0,
+            step => {
+                eprintln!(
+                    "run returned at step {step} of 3 (1 clicked, 2 menu open, 3 chose Quit)"
+                );
+                3
+            }
+        },
+        Err(error) => {
+            eprintln!("run failed: {error}");
+            1
+        }
+    }
+}
+
+fn find_status_button(view: &NSView) -> Option<Retained<objc2_app_kit::NSStatusBarButton>> {
+    view.subviews().iter().find_map(|child| {
+        child
+            .clone()
+            .downcast::<objc2_app_kit::NSStatusBarButton>()
+            .ok()
+            .or_else(|| find_status_button(&child))
+    })
+}
+
 /// Titles of this process's visible windows.
 fn visible_titles() -> Vec<String> {
     let mtm = MainThreadMarker::new().expect("main thread");
@@ -460,6 +614,8 @@ thread_local! {
     static HANDLE: std::cell::RefCell<Option<aluminium_core::UiHandle>> =
         const { std::cell::RefCell::new(None) };
     static STEP: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    static MENU: std::cell::RefCell<Option<Retained<objc2_app_kit::NSMenu>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 fn find_button(view: &NSView) -> Option<Retained<NSButton>> {

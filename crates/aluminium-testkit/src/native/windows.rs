@@ -154,6 +154,22 @@ impl BackendTestDriver for NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
+    /// The messages the page received, from the driver's
+    /// `page_messages(&self, WidgetId) -> Option<Vec<String>>` by name: not
+    /// read back until the backend's bridge logs them.
+    fn web_messages(&self, id: WidgetId) -> Option<Vec<String>> {
+        #[allow(unused_imports)]
+        use super::hooks::DriverHooks as _;
+        self.driver.page_messages(id)
+    }
+
+    /// The insets Win32 reported to its core (its Fluent caption's), from
+    /// the driver's `reported_window_insets(&self, WindowId) ->
+    /// Option<WindowInsets>` by name: none until WS-5 adds it.
+    fn window_insets(&self, window: WindowId) -> Option<aluminium_core::WindowInsets> {
+        self.driver.reported_window_insets(window)
+    }
+
     /// The URLs `OpenUrl` asked to open, from the driver's `opened_urls`
     /// by name (a missing hook until it has one).
     fn opened_urls(&self) -> Result<Vec<String>, String> {

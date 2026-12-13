@@ -1,0 +1,519 @@
+//! Status items, the activation policy, reopening and quitting, the
+//! clipboard and opening URLs (WS-4 Phase E).
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::StatusItemId;
+use aluminium_core::{Icon, WindowId};
+use aluminium_macos::MacosTestDriver;
+
+use objc2::rc::{Retained, Weak};
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSPasteboard, NSStatusItem};
+use objc2_foundation::{NSDate, NSRunLoop};
+
+use super::common::{driver, find_text, SETTLE};
+
+pub const TESTS: &[(&str, fn())] = &[
+    (
+        "status_item::a_status_item_shows_its_title_tooltip_and_template_symbol",
+        a_status_item_shows_its_title_tooltip_and_template_symbol,
+    ),
+    (
+        "status_item::an_icon_only_status_item_is_named_by_its_tooltip",
+        an_icon_only_status_item_is_named_by_its_tooltip,
+    ),
+    (
+        "status_item::a_status_item_without_a_menu_reports_each_button",
+        a_status_item_without_a_menu_reports_each_button,
+    ),
+    (
+        "status_item::a_status_item_menu_opens_on_click_and_reports_its_choice",
+        a_status_item_menu_opens_on_click_and_reports_its_choice,
+    ),
+    (
+        "status_item::a_disabled_status_menu_item_cannot_be_chosen",
+        a_disabled_status_menu_item_cannot_be_chosen,
+    ),
+    (
+        "status_item::a_rebuilt_status_item_updates_the_same_native_item",
+        a_rebuilt_status_item_updates_the_same_native_item,
+    ),
+    (
+        "status_item::status_menus_survive_a_new_menu_bar",
+        status_menus_survive_a_new_menu_bar,
+    ),
+    (
+        "status_item::dropping_the_driver_removes_its_status_items",
+        dropping_the_driver_removes_its_status_items,
+    ),
+    (
+        "status_item::every_icon_has_an_sf_symbol",
+        every_icon_has_an_sf_symbol,
+    ),
+    (
+        "status_item::an_accessory_app_has_no_dock_icon_until_the_driver_drops",
+        an_accessory_app_has_no_dock_icon_until_the_driver_drops,
+    ),
+    (
+        "status_item::a_dock_click_reports_reopen_with_window_visibility",
+        a_dock_click_reports_reopen_with_window_visibility,
+    ),
+    (
+        "status_item::a_quit_request_honours_a_window_veto",
+        a_quit_request_honours_a_window_veto,
+    ),
+    (
+        "status_item::a_quit_request_quits_an_app_that_runs_without_windows",
+        a_quit_request_quits_an_app_that_runs_without_windows,
+    ),
+    (
+        "status_item::the_status_menu_quit_item_quits_through_the_core",
+        the_status_menu_quit_item_quits_through_the_core,
+    ),
+    (
+        "status_item::clipboard_text_goes_to_the_drivers_own_pasteboard",
+        clipboard_text_goes_to_the_drivers_own_pasteboard,
+    ),
+    (
+        "status_item::open_url_is_recorded_not_opened_and_resolves_a_handler",
+        open_url_is_recorded_not_opened_and_resolves_a_handler,
+    ),
+];
+
+fn mtm() -> MainThreadMarker {
+    MainThreadMarker::new().expect("main thread")
+}
+
+/// The only status item on screen.
+fn only_item(driver: &MacosTestDriver) -> (StatusItemId, Retained<NSStatusItem>) {
+    let ids = driver.status_item_ids();
+    assert_eq!(ids.len(), 1, "expected one status item, got {ids:?}");
+    (ids[0], driver.status_item(ids[0]).expect("native item"))
+}
+
+fn button_title(item: &NSStatusItem) -> String {
+    item.button(mtm()).expect("button").title().to_string()
+}
+
+/// An app with one window, so the driver has something to key, and a
+/// status item built by `item`.
+fn app_with(item: impl Fn() -> StatusItem + 'static) -> App {
+    App::new()
+        .status_item(item)
+        .window(Window::new("Host", || Text::new("host").into()).size(240.0, 80.0))
+}
+
+fn a_status_item_shows_its_title_tooltip_and_template_symbol() {
+    let driver = driver(app_with(|| {
+        StatusItem::new("Appliance")
+            .icon(Icon::Cloud)
+            .tooltip("Local VMs")
+    }));
+    let (_, item) = only_item(&driver);
+    let button = item.button(mtm()).expect("button");
+    assert_eq!(button.title().to_string(), "Appliance");
+    assert_eq!(
+        button.toolTip().map(|t| t.to_string()).as_deref(),
+        Some("Local VMs")
+    );
+    let image = button.image().expect("the icon as an image");
+    assert!(image.isTemplate(), "a menu bar icon is a template image");
+    assert_eq!(
+        image
+            .accessibilityDescription()
+            .map(|d| d.to_string())
+            .as_deref(),
+        Some("Appliance"),
+        "the symbol is described by the item's title"
+    );
+    assert!(item.isVisible());
+}
+
+fn an_icon_only_status_item_is_named_by_its_tooltip() {
+    let driver = driver(app_with(|| {
+        StatusItem::new("").icon(Icon::Power).tooltip("Power")
+    }));
+    let (_, item) = only_item(&driver);
+    let button = item.button(mtm()).expect("button");
+    assert_eq!(button.title().to_string(), "");
+    let image = button.image().expect("icon");
+    assert_eq!(
+        image
+            .accessibilityDescription()
+            .map(|d| d.to_string())
+            .as_deref(),
+        Some("Power")
+    );
+}
+
+fn a_status_item_without_a_menu_reports_each_button() {
+    let clicks: Rc<RefCell<Vec<PointerButton>>> = Rc::default();
+    let seen = clicks.clone();
+    let mut driver = driver(app_with(move || {
+        let seen = seen.clone();
+        StatusItem::new("Click me").on_click(move |b| seen.borrow_mut().push(b))
+    }));
+    let (id, _) = only_item(&driver);
+    driver
+        .click_status_item(id, PointerButton::Primary)
+        .expect("primary click");
+    driver.pump(SETTLE);
+    driver
+        .click_status_item(id, PointerButton::Secondary)
+        .expect("secondary click");
+    driver.pump(SETTLE);
+    assert_eq!(
+        *clicks.borrow(),
+        [PointerButton::Primary, PointerButton::Secondary]
+    );
+}
+
+fn status_menu(pinged: Rc<Cell<u32>>, enabled: Signal<bool>) -> Menu {
+    Menu::new("")
+        .item(MenuItem::new("Ping", move || pinged.set(pinged.get() + 1)).enabled(enabled))
+        .separator()
+        .item(MenuItem::role(MenuRole::Quit))
+}
+
+fn a_status_item_menu_opens_on_click_and_reports_its_choice() {
+    let pinged = Rc::new(Cell::new(0));
+    let clicked = Rc::new(Cell::new(false));
+    let (p, c) = (pinged.clone(), clicked.clone());
+    let mut driver = driver(app_with(move || {
+        let c = c.clone();
+        StatusItem::new("Menu")
+            .menu(status_menu(p.clone(), signal(true)))
+            .on_click(move |_| c.set(true))
+    }));
+    let (id, item) = only_item(&driver);
+    let menu = item
+        .menu(mtm())
+        .expect("the model's menu is the item's menu");
+    let titles: Vec<String> = menu
+        .itemArray()
+        .iter()
+        .map(|i| i.title().to_string())
+        .collect();
+    assert_eq!(titles[0], "Ping");
+    assert!(
+        titles.last().is_some_and(|t| t.starts_with("Quit")),
+        "{titles:?}"
+    );
+
+    driver.respond_to_next_status_menu(Some(vec!["Ping".into()]));
+    driver
+        .click_status_item(id, PointerButton::Primary)
+        .expect("the menu opens");
+    driver.pump(SETTLE);
+    assert_eq!(pinged.get(), 1, "the chosen item ran its handler");
+    assert!(!clicked.get(), "an item with a menu reports no click");
+
+    // Dismissed: nothing runs.
+    driver.respond_to_next_status_menu(None);
+    driver
+        .click_status_item(id, PointerButton::Primary)
+        .expect("the menu opens");
+    driver.pump(SETTLE);
+    assert_eq!(pinged.get(), 1);
+    assert!(!driver.is_quit());
+}
+
+fn a_disabled_status_menu_item_cannot_be_chosen() {
+    let pinged = Rc::new(Cell::new(0));
+    let p = pinged.clone();
+    let on = signal(false);
+    let app = App::new()
+        .status_item(move || StatusItem::new("Menu").menu(status_menu(p.clone(), on)))
+        .window(Window::new("Host", move || {
+            Button::new("Enable").on_click(move || on.set(true)).into()
+        }));
+    let mut driver = driver(app);
+    let (id, item) = only_item(&driver);
+    let menu = item.menu(mtm()).expect("menu");
+    menu.update();
+    assert!(!menu.itemArray().objectAtIndex(0).isEnabled());
+    driver.respond_to_next_status_menu(Some(vec!["Ping".into()]));
+    driver
+        .click_status_item(id, PointerButton::Primary)
+        .expect("the menu opens");
+    driver.pump(SETTLE);
+    assert_eq!(pinged.get(), 0, "a disabled item is not chosen");
+
+    // `SetMenuItemState` reaches the status menu's item.
+    let enable = find_text(&driver, "Enable");
+    driver.perform(enable, NativeAction::Click);
+    driver.pump(SETTLE);
+    driver.respond_to_next_status_menu(Some(vec!["Ping".into()]));
+    driver
+        .click_status_item(id, PointerButton::Primary)
+        .expect("the menu opens");
+    driver.pump(SETTLE);
+    assert_eq!(pinged.get(), 1, "enabled through SetMenuItemState");
+}
+
+fn a_rebuilt_status_item_updates_the_same_native_item() {
+    let n = signal(0u32);
+    let app = App::new()
+        .status_item(move || StatusItem::new(format!("{} running", n.get())).icon(Icon::Play))
+        .window(Window::new("Host", move || {
+            Button::new("Start three").on_click(move || n.set(3)).into()
+        }));
+    let mut driver = driver(app);
+    let (id, before) = only_item(&driver);
+    assert_eq!(button_title(&before), "0 running");
+    let start = find_text(&driver, "Start three");
+    driver.perform(start, NativeAction::Click);
+    driver.pump(SETTLE);
+    let (id_after, after) = only_item(&driver);
+    assert_eq!(id, id_after);
+    assert!(
+        std::ptr::eq(&*before, &*after),
+        "an update keeps the native item (its place in the menu bar)"
+    );
+    assert_eq!(button_title(&after), "3 running");
+}
+
+/// Replacing the app's menu bar forgets the bar's items, not the status
+/// item's: its menu still reports choices.
+fn status_menus_survive_a_new_menu_bar() {
+    let pinged = Rc::new(Cell::new(0));
+    let p = pinged.clone();
+    let bar_title = signal("File".to_string());
+    let app = App::new()
+        .status_item(move || StatusItem::new("Menu").menu(status_menu(p.clone(), signal(true))))
+        .menu_bar(move || {
+            MenuBar::new().menu(Menu::new(bar_title.get()).item(MenuItem::new("New", || {})))
+        })
+        .window(Window::new("Host", move || {
+            Button::new("Rename")
+                .on_click(move || bar_title.set("Archive".into()))
+                .into()
+        }));
+    let mut driver = driver(app);
+    let rename = find_text(&driver, "Rename");
+    driver.perform(rename, NativeAction::Click);
+    driver.pump(SETTLE);
+    let main = NSApplication::sharedApplication(mtm())
+        .mainMenu()
+        .expect("menu bar");
+    assert!(
+        main.itemArray()
+            .iter()
+            .any(|i| i.title().to_string() == "Archive"),
+        "the bar was rebuilt"
+    );
+    let (id, _) = only_item(&driver);
+    driver.respond_to_next_status_menu(Some(vec!["Ping".into()]));
+    driver
+        .click_status_item(id, PointerButton::Primary)
+        .expect("the menu opens");
+    driver.pump(SETTLE);
+    assert_eq!(pinged.get(), 1);
+}
+
+fn dropping_the_driver_removes_its_status_items() {
+    // AppKit keeps a status item in the bar only while someone retains it,
+    // so the item being deallocated is the item leaving the bar: nothing
+    // (no cycle through the controller) outlives the driver.
+    let item = objc2::rc::autoreleasepool(|_| {
+        let driver = driver(app_with(|| StatusItem::new("Gone soon")));
+        Weak::from_retained(&only_item(&driver).1)
+    });
+    // The status bar's own bookkeeping lets go on a later run-loop turn.
+    for _ in 0..40 {
+        if item.load().is_none() {
+            break;
+        }
+        NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.05));
+    }
+    assert!(
+        item.load().is_none(),
+        "the item outlived its driver, so it is still in the menu bar"
+    );
+}
+
+fn every_icon_has_an_sf_symbol() {
+    let missing: Vec<String> = Icon::ALL
+        .iter()
+        .filter(|&&icon| !MacosTestDriver::has_sf_symbol(icon))
+        .map(|&icon| {
+            format!(
+                "{} -> {:?}",
+                icon.name(),
+                MacosTestDriver::sf_symbol_name(icon)
+            )
+        })
+        .collect();
+    assert!(missing.is_empty(), "no SF Symbol for {missing:?}");
+}
+
+fn an_accessory_app_has_no_dock_icon_until_the_driver_drops() {
+    let app = NSApplication::sharedApplication(mtm());
+    {
+        let _driver = driver(
+            App::new()
+                .activation_policy(ActivationPolicy::Accessory)
+                .status_item(|| StatusItem::new("Menu-bar only")),
+        );
+        assert_eq!(
+            app.activationPolicy(),
+            NSApplicationActivationPolicy::Accessory
+        );
+    }
+    assert_eq!(
+        app.activationPolicy(),
+        NSApplicationActivationPolicy::Regular,
+        "the next test's driver starts as a regular app"
+    );
+}
+
+fn a_dock_click_reports_reopen_with_window_visibility() {
+    let seen: Rc<RefCell<Vec<bool>>> = Rc::default();
+    let s = seen.clone();
+    let mut driver = driver(
+        App::new()
+            .on_reopen(move |visible| s.borrow_mut().push(visible))
+            .window(Window::new("Reopen", || Text::new("here").into())),
+    );
+    driver.simulate_reopen().expect("reopen");
+    driver.pump(SETTLE);
+    driver.window(WindowId(1)).expect("window").orderOut(None);
+    driver.simulate_reopen().expect("reopen");
+    driver.pump(SETTLE);
+    assert_eq!(*seen.borrow(), [true, false]);
+}
+
+fn a_quit_request_honours_a_window_veto() {
+    let allow = Rc::new(Cell::new(false));
+    let a = allow.clone();
+    let mut driver = driver(App::new().window(Window::new("Unsaved", move || {
+        let a = a.clone();
+        on_close_requested(move || {
+            if a.get() {
+                CloseDecision::Close
+            } else {
+                CloseDecision::Cancel
+            }
+        });
+        Text::new("draft").into()
+    })));
+    assert!(!driver.simulate_quit_request().expect("quit request"));
+    assert!(!driver.is_quit());
+    assert!(
+        driver.window(WindowId(1)).is_some(),
+        "the vetoing window stays"
+    );
+    allow.set(true);
+    assert!(driver.simulate_quit_request().expect("quit request"));
+    assert!(driver.is_quit());
+    assert!(driver.window(WindowId(1)).is_none());
+}
+
+/// With `quit_on_last_window_closed(false)` and no windows, a platform quit
+/// still quits: the core ends `QuitRequested`'s batch with `Quit` (it used
+/// to take a posted `quit` and a wake).
+fn a_quit_request_quits_an_app_that_runs_without_windows() {
+    let mut driver = driver(
+        App::new()
+            .status_item(|| StatusItem::new("Windowless"))
+            .window(Window::new("Last", || {
+                quit_on_last_window_closed(false);
+                Text::new("closing").into()
+            })),
+    );
+    // The window's close button, as the user would click it.
+    driver
+        .window(WindowId(1))
+        .expect("window")
+        .performClose(None);
+    driver.pump(SETTLE);
+    assert!(driver.window(WindowId(1)).is_none());
+    assert!(!driver.is_quit(), "the app runs on without windows");
+    assert!(driver.simulate_quit_request().expect("quit request"));
+    assert!(driver.is_quit());
+}
+
+fn the_status_menu_quit_item_quits_through_the_core() {
+    let closed = Rc::new(Cell::new(false));
+    let c = closed.clone();
+    let mut driver = driver(
+        App::new()
+            .status_item(|| {
+                StatusItem::new("Menu").menu(Menu::new("").item(MenuItem::role(MenuRole::Quit)))
+            })
+            .window(Window::new("Doc", move || {
+                let c = c.clone();
+                on_close_requested(move || {
+                    c.set(true);
+                    CloseDecision::Close
+                });
+                Text::new("doc").into()
+            })),
+    );
+    let (id, item) = only_item(&driver);
+    let quit_title = item
+        .menu(mtm())
+        .expect("menu")
+        .itemArray()
+        .objectAtIndex(0)
+        .title()
+        .to_string();
+    driver.respond_to_next_status_menu(Some(vec![quit_title]));
+    driver
+        .click_status_item(id, PointerButton::Primary)
+        .expect("the menu opens");
+    driver.pump(SETTLE);
+    assert!(closed.get(), "the window was asked to close");
+    assert!(driver.is_quit(), "the core quit");
+}
+
+fn clipboard_text_goes_to_the_drivers_own_pasteboard() {
+    let general = NSPasteboard::generalPasteboard();
+    let before = general.changeCount();
+    let mut driver = driver(App::new().window(Window::new("Copy", || {
+        Button::new("Copy")
+            .on_click(|| {
+                assert!(set_clipboard_text("vm-42 ✓"));
+            })
+            .into()
+    })));
+    assert_eq!(driver.clipboard_text().expect("readback"), None);
+    let copy = find_text(&driver, "Copy");
+    driver.perform(copy, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(
+        driver.clipboard_text().expect("readback").as_deref(),
+        Some("vm-42 ✓")
+    );
+    assert_eq!(
+        general.changeCount(),
+        before,
+        "the user's clipboard was not touched"
+    );
+}
+
+fn open_url_is_recorded_not_opened_and_resolves_a_handler() {
+    let mut driver = driver(App::new().window(Window::new("Open", || {
+        Button::new("Docs")
+            .on_click(|| {
+                assert!(open_url("https://example.com/docs?q=a%20b"));
+            })
+            .into()
+    })));
+    let docs = find_text(&driver, "Docs");
+    driver.perform(docs, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(driver.opened_urls(), ["https://example.com/docs?q=a%20b"]);
+    // The real path passes the same NSURL to `-[NSWorkspace openURL:]`;
+    // LaunchServices resolves an app for it without opening anything.
+    assert!(MacosTestDriver::url_has_handler(
+        "https://example.com/docs?q=a%20b"
+    ));
+    assert!(!MacosTestDriver::url_has_handler(
+        "aluminium-no-such-scheme-4e://x"
+    ));
+}
