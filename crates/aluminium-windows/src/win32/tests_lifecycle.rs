@@ -721,3 +721,134 @@ fn a_breakpoint_rebuild_on_resize_leaves_no_destroyed_widget() {
         check(&driver, &shadow, &format!("at {width}"));
     }
 }
+
+/// WS-11C2's notes no-selection scene (#51): with `Auto` drawing themed
+/// controls, as a user's app does (no native pin), choosing another folder
+/// replaces the list's rows and swaps the focused editor (a themed title
+/// field and a text area) for an empty state. After every step the backend
+/// has exactly the widgets its own core has: none the core destroyed, none
+/// it lacks.
+#[test]
+fn a_list_and_editor_rebuild_leaves_the_backend_with_the_cores_widgets() {
+    use aluminium_core::inspect::NativeAction;
+    use aluminium_core::protocol::WidgetId;
+    use std::collections::BTreeSet;
+    let _serial = serial();
+    let folder = signal("Work");
+    let selected = signal(Some(0usize));
+    let app = App::new().window(
+        Window::new("Notes", move || {
+            let rows = move || -> Vec<&'static str> {
+                match folder.get() {
+                    "Work" => vec!["Design review", "Release notes", "Hiring loop"],
+                    _ => vec!["Sourdough", "Weeknight dal"],
+                }
+            };
+            Row::new()
+                .gap(8.0)
+                .child(
+                    Column::new()
+                        .gap(4.0)
+                        .child(
+                            Button::new("Recipes")
+                                .a11y_label("Recipes")
+                                .on_click(move || {
+                                    batch(|| {
+                                        folder.set("Recipes");
+                                        selected.set(None);
+                                    })
+                                }),
+                        )
+                        .child(
+                            Surface::new()
+                                .a11y_label("Notes")
+                                .child(
+                                    Scroll::new(Dyn::new(move || {
+                                        let mut list = Column::new();
+                                        for title in rows() {
+                                            list = list.child(
+                                                Surface::new()
+                                                    .padding(4.0)
+                                                    .child(Text::new(title))
+                                                    .child(Text::new(format!("{title}, a line"))),
+                                            );
+                                        }
+                                        list.into()
+                                    }))
+                                    .height(200.0),
+                                )
+                                .child(Button::new("New Note")),
+                        ),
+                )
+                .child(Dyn::new(move || match selected.get() {
+                    Some(_) => Column::new()
+                        .gap(4.0)
+                        .child(Text::new("12 December 2026"))
+                        .child(
+                            TextInput::new()
+                                .text(|| "Design review".to_string())
+                                .a11y_label("Title"),
+                        )
+                        .child(
+                            TextArea::new()
+                                .text(|| "Agenda".to_string())
+                                .a11y_label("Note")
+                                .grow(),
+                        )
+                        .grow()
+                        .into(),
+                    None => Column::new()
+                        .child(Text::new("No Note Selected"))
+                        .child(Button::new("New Note"))
+                        .into(),
+                }))
+                .into()
+        })
+        .size(800.0, 480.0),
+    );
+    // No `native` pin: the themed tier, as the visual captures run it.
+    let mut driver = super::driver::Win32TestDriver::new(app).expect("start the Win32 backend");
+    driver.pump(SETTLE);
+    let check = |driver: &super::driver::Win32TestDriver, at: &str| {
+        let backend: BTreeSet<u64> = driver.widgets().into_iter().map(|id| id.0).collect();
+        let core: BTreeSet<u64> = driver
+            .core()
+            .document_order()
+            .into_iter()
+            .flat_map(|(_, ids)| ids)
+            .map(|id| id.0)
+            .collect();
+        let extra: Vec<_> = backend.difference(&core).collect();
+        let missing: Vec<_> = core.difference(&backend).collect();
+        assert!(
+            extra.is_empty() && missing.is_empty(),
+            "{at}: the backend also has {extra:?} and lacks {missing:?}"
+        );
+    };
+    check(&driver, "at start");
+    let find = |driver: &super::driver::Win32TestDriver, label: &str| -> WidgetId {
+        let st = driver.session().shared.state.borrow();
+        let found = st
+            .widgets
+            .iter()
+            .filter(|(_, w)| w.a11y.label == label)
+            .map(|(id, _)| WidgetId(*id))
+            .min();
+        found.unwrap_or_else(|| panic!("no widget labelled {label:?}"))
+    };
+    // Focus in the title field, as a user editing the note has it.
+    let title = find(&driver, "Title");
+    driver.perform(title, NativeAction::Focus);
+    driver.pump(SETTLE);
+    check(&driver, "with the title focused");
+    let recipes = find(&driver, "Recipes");
+    driver.perform(recipes, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert!(
+        driver.widgets().into_iter().any(|id| driver
+            .snapshot(id)
+            .is_some_and(|s| s.text.as_deref() == Some("No Note Selected"))),
+        "the click reached the app"
+    );
+    check(&driver, "after choosing Recipes");
+}
