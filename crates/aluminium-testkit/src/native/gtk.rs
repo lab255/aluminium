@@ -24,9 +24,11 @@ impl DriverHooks for GtkTestDriver {
                 let path: Vec<&str> = path.iter().map(String::as_str).collect();
                 self.choose_menu_item(*window, &path)
             }
-            // `PointerCancel` and `SimulateEnvironment`: GTK's driver has
-            // no way to take the pointer away or to report another
-            // environment.
+            // WS-6D: the unified `BackendTestDriver` methods.
+            Input::PointerCancel { window } => BackendTestDriver::pointer_cancel(self, *window),
+            Input::SimulateEnvironment(environment) => {
+                BackendTestDriver::simulate_environment(self, Some(*environment))
+            }
             other => refuse_unified(other),
         }
     }

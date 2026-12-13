@@ -60,6 +60,7 @@ mod css;
 mod dialogs;
 mod driver;
 mod driver_c;
+mod driver_d;
 mod focus;
 mod font;
 mod ime;
@@ -973,6 +974,7 @@ fn create_window(
     };
     window.set_title(Some(title));
     keys::attach(shared, id, &window);
+    pointer::watch_grab(shared, &window);
     focus::watch(shared, &window);
     connect_scale(shared, &window);
     // GTK's default size is for the whole window (a client-side headerbar

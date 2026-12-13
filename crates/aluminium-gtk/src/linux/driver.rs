@@ -799,6 +799,62 @@ impl BackendTestDriver for GtkTestDriver {
             (action, _) => panic!("{action:?} is not supported on widget {id}"),
         }
     }
+
+    // WS-1D's unified inputs, in window coordinates (see `driver_d`).
+
+    fn pointer_down(
+        &mut self,
+        window: WindowId,
+        x: f32,
+        y: f32,
+        press: aluminium_core::inspect::PointerPress,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.button_in_window(window, x, y, press, true)
+    }
+
+    fn pointer_move(
+        &mut self,
+        window: WindowId,
+        x: f32,
+        y: f32,
+        modifiers: Modifiers,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.move_with(window, x, y, modifiers)
+    }
+
+    fn pointer_up(
+        &mut self,
+        window: WindowId,
+        x: f32,
+        y: f32,
+        press: aluminium_core::inspect::PointerPress,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.button_in_window(window, x, y, press, false)
+    }
+
+    fn pointer_cancel(&mut self, window: WindowId) -> aluminium_core::inspect::DriverResult {
+        self.take_pointer(window)
+    }
+
+    fn secondary_click(
+        &mut self,
+        id: WidgetId,
+        x: f32,
+        y: f32,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.secondary_click_at(id, x, y)
+    }
+
+    fn simulate_environment(
+        &mut self,
+        environment: Option<aluminium_core::protocol::Environment>,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.hold_environment(environment)
+    }
+
+    fn capture(&self, window: WindowId) -> Option<aluminium_core::inspect::WindowCapture> {
+        self.window_capture(window)
+    }
 }
 
 /// The XTEST pointer of `widget`'s display; `None` when the display is not

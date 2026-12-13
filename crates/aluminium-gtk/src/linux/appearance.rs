@@ -60,6 +60,8 @@ pub(crate) struct SystemAppearance {
     portal_contrast: Rc<Cell<Option<u32>>>,
     /// The portal's last `accent-color`, when set.
     portal_accent: Rc<Cell<Option<(f64, f64, f64)>>>,
+    /// An environment the test driver holds in place of the platform's.
+    simulated: Cell<Option<Environment>>,
 }
 
 impl SystemAppearance {
@@ -86,6 +88,7 @@ impl SystemAppearance {
             initial_prefer_dark,
             portal_contrast: Rc::new(Cell::new(portal_contrast)),
             portal_accent: Rc::new(Cell::new(portal_accent)),
+            simulated: Cell::new(None),
         }
     }
 
@@ -100,6 +103,9 @@ impl SystemAppearance {
     /// * `text_scale`: `gtk-xft-dpi` over 96 dpi (the desktop's text scaling
     ///   factor ends up there).
     pub(crate) fn environment(&self) -> Environment {
+        if let Some(simulated) = self.simulated.get() {
+            return simulated;
+        }
         let mut environment = Environment::default();
         if let Some(settings) = &self.settings {
             environment.reduce_motion = !settings.is_gtk_enable_animations();
@@ -273,6 +279,12 @@ impl SystemAppearance {
             });
         }
         handlers
+    }
+
+    /// Report `environment` in place of the platform's until called with
+    /// `None` (the test driver's `simulate_environment`).
+    pub(crate) fn simulate_environment(&self, environment: Option<Environment>) {
+        self.simulated.set(environment);
     }
 
     /// Act as if the portal had reported `scheme` (the test driver's way to

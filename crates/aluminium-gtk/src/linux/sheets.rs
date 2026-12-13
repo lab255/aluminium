@@ -12,6 +12,9 @@
 //!   app-modal dialog's grab. While any app-modal dialog is up, every
 //!   sheet group's windows (owners and sheets) are made insensitive, so an
 //!   app-modal dialog blocks the whole application, sheets included.
+//!   Each window's sensitivity before it was blocked is kept and given
+//!   back when the block ends: a window the app (or another block) had
+//!   already made insensitive stays insensitive.
 
 use super::Shared;
 use gtk4::prelude::*;
@@ -22,8 +25,9 @@ pub(crate) struct Sheets {
     groups: Vec<SheetGroup>,
     /// App-modal dialogs up.
     app_modal: usize,
-    /// The windows made insensitive for them.
-    blocked: Vec<gtk4::Window>,
+    /// The windows blocked for them, each with its sensitivity before the
+    /// block, which is what unblocking gives back.
+    blocked: Vec<(gtk4::Window, bool)>,
 }
 
 /// A window with sheets up, its group and the sheets' dialog windows.
@@ -133,22 +137,23 @@ fn sync(shared: &Shared) {
         } else {
             Vec::new()
         };
-        let unblock: Vec<gtk4::Window> = sheets
-            .blocked
-            .iter()
-            .filter(|w| !wanted.contains(w))
-            .cloned()
-            .collect();
+        let (kept, unblock): (Vec<_>, Vec<_>) = std::mem::take(&mut sheets.blocked)
+            .into_iter()
+            .partition(|(w, _)| wanted.contains(w));
         let block: Vec<gtk4::Window> = wanted
-            .iter()
-            .filter(|w| !sheets.blocked.contains(w))
-            .cloned()
+            .into_iter()
+            .filter(|w| !kept.iter().any(|(k, _)| k == w))
             .collect();
-        sheets.blocked = wanted;
+        sheets.blocked = kept;
+        // The sensitivity each newly blocked window had, read before any is
+        // changed.
+        sheets
+            .blocked
+            .extend(block.iter().map(|w| (w.clone(), w.is_sensitive())));
         (unblock, block)
     };
-    for window in unblock {
-        window.set_sensitive(true);
+    for (window, was_sensitive) in unblock {
+        window.set_sensitive(was_sensitive);
     }
     for window in block {
         window.set_sensitive(false);

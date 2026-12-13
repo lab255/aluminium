@@ -30,6 +30,9 @@ mod conformance;
 #[path = "native/harness.rs"]
 mod harness;
 #[cfg(target_os = "linux")]
+#[path = "native/phase_d.rs"]
+mod phase_d;
+#[cfg(target_os = "linux")]
 #[path = "native/primitives.rs"]
 mod primitives;
 #[cfg(target_os = "linux")]
@@ -53,6 +56,7 @@ fn main() {
             conformance::CASES,
             primitives::CASES,
             review_c::CASES,
+            phase_d::CASES,
         ]
         .concat(),
     ));
