@@ -339,6 +339,7 @@ pub fn resize_probe_result(handle: u32) -> Result<Option<String>> {
 }
 
 /// Store a probe's record for [`resize_probe_result`].
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn store_probe(handle: u32, record: String) {
     if let Some(entry) = registry().get_mut(&handle) {
         entry.probe = Some(record);
