@@ -77,6 +77,14 @@ pub const CASES: &[Case] = &[
         escape_on_an_alert_chooses_its_cancel_button,
     ),
     (
+        "an_alert_too_big_for_its_window_is_gtks_own",
+        an_alert_too_big_for_its_window_is_gtks_own,
+    ),
+    (
+        "return_answers_an_in_window_alert_with_its_default",
+        return_answers_an_in_window_alert_with_its_default,
+    ),
+    (
         "alerts_in_one_window_are_shown_one_at_a_time",
         alerts_in_one_window_are_shown_one_at_a_time,
     ),
@@ -112,6 +120,10 @@ pub const CASES: &[Case] = &[
     (
         "a_surface_shadow_is_drawn_outside_its_frame",
         a_surface_shadow_is_drawn_outside_its_frame,
+    ),
+    (
+        "a_pill_radius_draws_a_pill_wide_or_tall",
+        a_pill_radius_draws_a_pill_wide_or_tall,
     ),
     (
         "corner_radii_and_opacity_are_drawn",
@@ -739,8 +751,30 @@ fn alert_app(answers: &Answers, times: usize) -> App {
                 })
                 .into()
         })
-        .size(400.0, 200.0),
+        // Above libadwaita 1.6+'s compact dialog height (a 360 px host),
+        // where alerts get a window of their own: this fixture is the
+        // in-window dialog's.
+        .size(400.0, 320.0),
     )
+}
+
+fn type_name(widget: &gtk4::Widget) -> String {
+    widget.type_().name().to_string()
+}
+
+/// `root` and every widget under it.
+fn descendants(root: &gtk4::Widget) -> Vec<gtk4::Widget> {
+    let mut all = vec![root.clone()];
+    let mut next = 0;
+    while next < all.len() {
+        let mut child = all[next].first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            all.push(widget);
+        }
+        next += 1;
+    }
+    all
 }
 
 fn an_alert_shows_its_buttons_and_reports_the_choice_once() {
@@ -752,13 +786,67 @@ fn an_alert_shows_its_buttons_and_reports_the_choice_once() {
     let (id, window, titles) = alerts[0].clone();
     assert_eq!(window, MAIN);
     assert_eq!(titles, ["Cancel", "Delete", "Keep"], "GNOME's order");
-    let dialog = driver.alert_window(id).expect("GTK's dialog");
-    assert!(dialog.is_visible());
-    assert_eq!(
-        dialog.transient_for().map(|w| w.upcast::<gtk4::Widget>()),
-        driver.window(MAIN).map(|w| w.upcast::<gtk4::Widget>()),
-        "transient for its window"
-    );
+    let main = driver.window(MAIN).map(|w| w.upcast::<gtk4::Widget>());
+    if GtkTestDriver::uses_libadwaita() {
+        // libadwaita's dialog, drawn inside its window, with the roles'
+        // appearances.
+        let dialog = driver.alert_widget(id).expect("libadwaita's dialog");
+        assert!(dialog.is_mapped());
+        assert_eq!(type_name(&dialog), "AdwAlertDialog");
+        assert!(driver.alert_window(id).is_none(), "no window of its own");
+        assert_eq!(
+            dialog.root().map(|r| r.upcast::<gtk4::Widget>()),
+            main,
+            "inside its window"
+        );
+        let class_of = |title: &str| {
+            let button = descendants(&dialog)
+                .into_iter()
+                .find(|w| {
+                    w.downcast_ref::<gtk4::Button>()
+                        .is_some_and(|b| b.label().as_deref() == Some(title))
+                })
+                .unwrap_or_else(|| panic!("no button {title:?}"));
+            (
+                // libadwaita 1.5 names them without `-action`.
+                button.has_css_class("destructive-action") || button.has_css_class("destructive"),
+                button.has_css_class("suggested-action") || button.has_css_class("suggested"),
+            )
+        };
+        assert_eq!(class_of("Delete"), (true, false), "Destructive");
+        assert_eq!(class_of("Keep"), (false, true), "Default is suggested");
+        assert_eq!(class_of("Cancel"), (false, false));
+        // The response appearances themselves, as libadwaita reads them
+        // (responses in screen order: Cancel, Delete, Keep).
+        #[cfg(feature = "libadwaita")]
+        {
+            use libadwaita::prelude::*;
+            use libadwaita::ResponseAppearance;
+            let alert = dialog
+                .clone()
+                .downcast::<libadwaita::AlertDialog>()
+                .expect("an AdwAlertDialog");
+            let appearances: Vec<_> = (0..3)
+                .map(|i| alert.response_appearance(&format!("b{i}")))
+                .collect();
+            assert_eq!(
+                appearances,
+                [
+                    ResponseAppearance::Default,
+                    ResponseAppearance::Destructive,
+                    ResponseAppearance::Suggested
+                ]
+            );
+        }
+    } else {
+        let dialog = driver.alert_window(id).expect("GTK's dialog");
+        assert!(dialog.is_visible());
+        assert_eq!(
+            dialog.transient_for().map(|w| w.upcast::<gtk4::Widget>()),
+            main,
+            "transient for its window"
+        );
+    }
     driver.clear_events();
     driver.respond_to_alert(id, Some(0)).unwrap();
     driver.pump(SETTLE);
@@ -774,6 +862,134 @@ fn an_alert_shows_its_buttons_and_reports_the_choice_once() {
         .filter(|e| matches!(e, Event::AlertCompleted { .. }))
         .count();
     assert_eq!(completions, 1);
+}
+
+/// A real Return press answers libadwaita's in-window alert with its
+/// default button: the window's key dispatch leaves the dialog its keys
+/// (it used to consume plain Return, so the alert stayed open).
+fn return_answers_an_in_window_alert_with_its_default() {
+    if !GtkTestDriver::uses_libadwaita() {
+        return;
+    }
+    // Behind the alert, a Cancel-role button with a shortcut: the core
+    // would give it Escape, Tab would move to it and its shortcut would
+    // click it if those keys reached the content, so only the in-window
+    // alert's own guard keeps them for the alert.
+    let answers: Answers = Rc::default();
+    let behind: Rc<RefCell<u32>> = Rc::default();
+    let app = |answers: &Answers, behind: &Rc<RefCell<u32>>| {
+        let a = answers.clone();
+        let b = behind.clone();
+        App::new().window(
+            Window::new("Alerts", move || {
+                let a = a.clone();
+                let b = b.clone();
+                Row::new()
+                    .child(Button::new("Ask").on_click(move || {
+                        let a = a.clone();
+                        show_alert(
+                            AlertOptions::new("Delete?")
+                                .message("This cannot be undone.")
+                                .button(AlertButton::new("Delete").role(ButtonRole::Destructive))
+                                .button(AlertButton::new("Keep").role(ButtonRole::Default))
+                                .button(AlertButton::new("Cancel").role(ButtonRole::Cancel)),
+                            move |button| a.borrow_mut().push(button),
+                        );
+                    }))
+                    .child(
+                        Button::new("Back")
+                            .role(ButtonRole::Cancel)
+                            .shortcut(Shortcut::primary('d'))
+                            .on_click(move || *b.borrow_mut() += 1),
+                    )
+                    .into()
+            })
+            .size(400.0, 320.0),
+        )
+    };
+    let mut driver = boot(app(&answers, &behind));
+    click_text(&mut driver, "Ask");
+    assert_eq!(driver.alerts().len(), 1);
+    driver.key_press(MAIN, Key::Enter, Modifiers::NONE);
+    driver.pump(SETTLE);
+    assert_eq!(*answers.borrow(), [Some(1)], "Keep, the default");
+    assert!(driver.alerts().is_empty());
+    click_text(&mut driver, "Ask");
+    let alerts = driver.alerts();
+    assert_eq!(alerts.len(), 1);
+    // Tab moves within the alert, not to the content behind.
+    let dialog = driver
+        .alert_widget(alerts[0].0)
+        .expect("libadwaita's dialog");
+    let main = driver.window(MAIN).expect("the window");
+    for _ in 0..3 {
+        driver.key_press(MAIN, Key::Tab, Modifiers::NONE);
+        driver.pump(SETTLE);
+        let focus = gtk4::prelude::RootExt::focus(&main);
+        assert!(
+            focus.as_ref().is_some_and(|f| f.is_ancestor(&dialog)),
+            "Tab stays in the alert: {focus:?}"
+        );
+    }
+    // The shortcut of the button behind does nothing while the alert is up.
+    driver.key_press(MAIN, Key::Character('d'), Modifiers::CONTROL);
+    driver.pump(SETTLE);
+    assert_eq!(*behind.borrow(), 0, "no shortcut behind the alert");
+    assert_eq!(driver.alerts().len(), 1, "the alert is still up");
+    driver.key_press(MAIN, Key::Escape, Modifiers::NONE);
+    driver.pump(SETTLE);
+    assert_eq!(*answers.borrow(), [Some(1), Some(2)], "Cancel, the alert's");
+    assert!(driver.alerts().is_empty());
+    assert_eq!(*behind.borrow(), 0, "nothing behind the alert");
+}
+
+/// With libadwaita, an alert too big for its window is GTK's alert dialog
+/// in a window of its own, transient for and modal to the alert's
+/// (libadwaita would squeeze its own inside, and warn), and answers as one
+/// inside does.
+fn an_alert_too_big_for_its_window_is_gtks_own() {
+    if !GtkTestDriver::uses_libadwaita() {
+        return;
+    }
+    let answers: Answers = Rc::default();
+    let a = answers.clone();
+    let app = App::new().window(
+        Window::new("Tiny", move || {
+            let a = a.clone();
+            Button::new("Ask")
+                .on_click(move || {
+                    let a = a.clone();
+                    show_alert(
+                        AlertOptions::new("Delete?")
+                            .message("This cannot be undone.")
+                            .button(AlertButton::new("Delete").role(ButtonRole::Destructive))
+                            .button(AlertButton::new("Cancel").role(ButtonRole::Cancel)),
+                        move |button| a.borrow_mut().push(button),
+                    );
+                })
+                .into()
+        })
+        .size(200.0, 80.0),
+    );
+    let mut driver = boot(app);
+    click_text(&mut driver, "Ask");
+    let id = driver.alerts()[0].0;
+    let own = driver.alert_window(id).expect("a window of its own");
+    assert!(own.is_visible() && own.is_modal());
+    assert_eq!(
+        own.transient_for().map(|w| w.upcast::<gtk4::Widget>()),
+        driver.window(MAIN).map(|w| w.upcast::<gtk4::Widget>()),
+        "transient for the alert's window"
+    );
+    assert_eq!(
+        driver.alert_widget(id),
+        Some(own.clone().upcast()),
+        "GTK's dialog, not libadwaita's"
+    );
+    driver.respond_to_alert(id, None).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(*answers.borrow(), [Some(1)], "Escape chose Cancel");
+    assert!(driver.alerts().is_empty());
 }
 
 fn escape_on_an_alert_chooses_its_cancel_button() {
@@ -1025,7 +1241,8 @@ fn content_point(
     y: f32,
 ) -> (usize, usize) {
     let widget = driver.native_widget(id).unwrap();
-    let content = driver.window(window).unwrap().child().unwrap();
+    // The capture's origin: the content, below the header bar.
+    let content = driver.content_root(window).unwrap();
     let p = widget
         .compute_point(&content, &gtk4::graphene::Point::new(x, y))
         .unwrap();
@@ -1129,6 +1346,69 @@ fn a_surface_shadow_is_drawn_outside_its_frame() {
     let (x, y) = content_point(&driver, MAIN, card, 50.0, 56.0);
     let clear = capture.pixel(x, y).unwrap();
     assert!(!close(clear, BLACK), "past the shadow's offset: {clear:?}");
+}
+
+/// A pill radius (`RadiusStyle::Pill` sets 999) is drawn as a pill, wide
+/// or tall. The core clamps it to half the box before sending it (#47);
+/// the backend would also scale a larger radius to the frame the CSS way
+/// when it is drawn (AppKit drew nothing for an unclamped layer radius,
+/// WS-11C4).
+fn a_pill_radius_draws_a_pill_wide_or_tall() {
+    let app = || {
+        App::new().window(
+            Window::new("Pill", || {
+                Row::new()
+                    .padding(20.0)
+                    .gap(20.0)
+                    .child(
+                        Surface::new()
+                            .width(120.0)
+                            .height(40.0)
+                            .background(BLACK)
+                            .corner_radius(999.0)
+                            .test_id("wide"),
+                    )
+                    .child(
+                        Surface::new()
+                            .width(40.0)
+                            .height(100.0)
+                            .background(BLACK)
+                            .corner_radius(999.0)
+                            .test_id("tall"),
+                    )
+                    .into()
+            })
+            .size(260.0, 160.0),
+        )
+    };
+    let driver = boot(app());
+    let capture = driver.capture(MAIN).unwrap();
+    for (name, w, h) in [("wide", 120.0, 40.0), ("tall", 40.0, 100.0)] {
+        let id = by_test_id(app(), name);
+        // The core sends the radius at most half the box (#47's
+        // `clamp_radius`), so the backend gets the pill's own radius.
+        let r = f32::min(w, h) / 2.0;
+        assert_eq!(driver.surface_paint(id).unwrap().radii, [r; 4]);
+        let at = |x, y| {
+            let (px, py) = content_point(&driver, MAIN, id, x, y);
+            capture.pixel(px, py).unwrap()
+        };
+        assert!(close(at(w / 2.0, h / 2.0), BLACK), "{name}: drawn");
+        assert!(close(at(r, r), BLACK), "{name}: a cap's centre");
+        assert!(
+            close(at(w / 2.0, 2.0), BLACK) || h > w,
+            "{name}: the straight top edge"
+        );
+        assert!(
+            close(at(2.0, h / 2.0), BLACK) || w > h,
+            "{name}: the straight side"
+        );
+        assert!(!close(at(2.0, 2.0), BLACK), "{name}: the corner is cut");
+        assert!(
+            !close(at(w - 2.0, h - 2.0), BLACK),
+            "{name}: so is the opposite"
+        );
+    }
 }
 
 fn corner_radii_and_opacity_are_drawn() {
@@ -1311,18 +1591,24 @@ fn the_environment_follows_gtk_settings() {
 
 // ---- system colours --------------------------------------------------------
 
-/// The first of `names` the GTK theme defines, in its light or dark variant.
-fn theme_color(names: &[&str], dark: bool) -> Rgba {
-    let settings = gtk4::Settings::default().unwrap();
-    let was = settings.is_gtk_application_prefer_dark_theme();
-    settings.set_gtk_application_prefer_dark_theme(dark);
+/// The first of `names` the theme defines, in its light or dark variant
+/// as GTK renders it: the driver renders that appearance first (through
+/// `GtkSettings`, or libadwaita's style manager, which warns if the
+/// setting is touched).
+fn theme_color(driver: &mut GtkTestDriver, names: &[&str], dark: bool) -> Rgba {
+    let appearance = if dark {
+        Appearance::Dark
+    } else {
+        Appearance::Light
+    };
+    driver.simulate_system_appearance(Some(appearance));
+    driver.pump(SETTLE);
     let probe = gtk4::Label::new(None);
     #[allow(deprecated)]
     let found = names
         .iter()
         .find_map(|n| probe.style_context().lookup_color(n))
         .expect("the theme names the colour");
-    settings.set_gtk_application_prefer_dark_theme(was);
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     Rgba::new(
         byte(found.red()),
@@ -1354,7 +1640,8 @@ fn system_colors_come_from_the_theme_and_follow_the_appearance() {
     assert!(driver.capabilities().system_colors);
     let swatch = by_test_id(app(), "swatch");
     let names = ["window_bg_color", "theme_bg_color"];
-    let (light, dark) = (theme_color(&names, false), theme_color(&names, true));
+    let light = theme_color(&mut driver, &names, false);
+    let dark = theme_color(&mut driver, &names, true);
     assert_ne!(light, dark, "the theme has two variants");
 
     driver.simulate_system_appearance(Some(Appearance::Light));

@@ -8,11 +8,17 @@
 //! uses GTK 4.20's own `gtk-interface-color-scheme` setting when GTK has
 //! it and it says dark or light, then falls back to the GTK theme name (a
 //! `-dark` theme) and to the `gtk-application-prefer-dark-theme` value from
-//! the user's `settings.ini`. Changes to any of these are followed.
+//! the user's `settings.ini`. Changes to any of these are followed. With
+//! libadwaita neither of the last two applies: its style manager loads its
+//! own stylesheet whatever the theme name, and follows only the colour
+//! scheme, so with no portal preference the appearance is the style
+//! manager's own (light, or dark under `ADW_DEBUG_COLOR_SCHEME`).
 //!
 //! **Rendering it.** The effective appearance is written to
 //! `gtk-application-prefer-dark-theme`, so the theme's dark variant follows
-//! the system the way a libadwaita app would.
+//! the system the way a libadwaita app would. With libadwaita it is the
+//! style manager's colour scheme: forced only when it differs from what
+//! the manager would choose itself, and left to the manager otherwise.
 //!
 //! **Overrides.** GTK has one appearance per process, not per window, so a
 //! window's `SetWindowAppearance` override is applied to the whole
@@ -60,6 +66,8 @@ pub(crate) struct SystemAppearance {
     portal_contrast: Rc<Cell<Option<u32>>>,
     /// The portal's last `accent-color`, when set.
     portal_accent: Rc<Cell<Option<(f64, f64, f64)>>>,
+    /// An environment the test driver holds in place of the platform's.
+    simulated: Cell<Option<Environment>>,
 }
 
 impl SystemAppearance {
@@ -86,6 +94,7 @@ impl SystemAppearance {
             initial_prefer_dark,
             portal_contrast: Rc::new(Cell::new(portal_contrast)),
             portal_accent: Rc::new(Cell::new(portal_accent)),
+            simulated: Cell::new(None),
         }
     }
 
@@ -95,11 +104,15 @@ impl SystemAppearance {
     /// * `reduce_motion`: `gtk-enable-animations` off (GTK reads the
     ///   desktop's animation setting into it);
     /// * `increase_contrast`: the portal's `contrast`, GTK 4.20's
-    ///   `gtk-interface-contrast`, or a high-contrast theme;
+    ///   `gtk-interface-contrast`, a high-contrast theme, or libadwaita's
+    ///   style manager's high contrast;
     /// * `accent`: the portal's `accent-color`, when the desktop sets one;
     /// * `text_scale`: `gtk-xft-dpi` over 96 dpi (the desktop's text scaling
     ///   factor ends up there).
     pub(crate) fn environment(&self) -> Environment {
+        if let Some(simulated) = self.simulated.get() {
+            return simulated;
+        }
         let mut environment = Environment::default();
         if let Some(settings) = &self.settings {
             environment.reduce_motion = !settings.is_gtk_enable_animations();
@@ -120,8 +133,11 @@ impl SystemAppearance {
             .as_ref()
             .and_then(|s| s.gtk_theme_name())
             .is_some_and(|name| name.to_ascii_lowercase().contains("highcontrast"));
-        environment.increase_contrast =
-            self.portal_contrast.get() == Some(1) || interface_more || theme_high;
+        // libadwaita's style manager also reads `ADW_DEBUG_HIGH_CONTRAST`.
+        environment.increase_contrast = self.portal_contrast.get() == Some(1)
+            || interface_more
+            || theme_high
+            || super::adw::high_contrast();
         environment.accent = self.portal_accent.get().map(|(r, g, b)| {
             let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
             Rgba::rgb(byte(r), byte(g), byte(b))
@@ -186,6 +202,18 @@ impl SystemAppearance {
             Some(2) => return Appearance::Light,
             _ => {}
         }
+        // libadwaita's style manager reads the portal itself and writes
+        // the scheme it renders into `gtk-interface-color-scheme`, so with
+        // it that setting says what the app forced, not what the system
+        // prefers: the manager's own preference stands (it also ignores
+        // the theme name).
+        if let Some(dark) = super::adw::system_dark() {
+            return if dark {
+                Appearance::Dark
+            } else {
+                Appearance::Light
+            };
+        }
         if let Some(appearance) = self.interface_color_scheme() {
             return appearance;
         }
@@ -210,16 +238,22 @@ impl SystemAppearance {
         }
     }
 
-    /// The theme has no light variant to switch to.
+    /// The theme has no light variant to switch to (never with
+    /// libadwaita, which ignores the theme name).
     pub(crate) fn theme_is_dark_only(&self) -> bool {
-        self.settings
-            .as_ref()
-            .and_then(|s| s.gtk_theme_name())
-            .is_some_and(|name| name.to_ascii_lowercase().ends_with("-dark"))
+        !super::adw::enabled()
+            && self
+                .settings
+                .as_ref()
+                .and_then(|s| s.gtk_theme_name())
+                .is_some_and(|name| name.to_ascii_lowercase().ends_with("-dark"))
     }
 
     /// Render `appearance`: ask the theme for its dark or light variant.
     pub(crate) fn render(&self, appearance: Appearance) {
+        if super::adw::render(Some(appearance)) {
+            return;
+        }
         if let Some(settings) = &self.settings {
             let dark = appearance == Appearance::Dark;
             if settings.is_gtk_application_prefer_dark_theme() != dark {
@@ -231,6 +265,9 @@ impl SystemAppearance {
     /// Put back the user's own dark-theme preference (for a test driver
     /// that is done with the process-wide setting).
     pub(crate) fn restore(&self) {
+        if super::adw::render(None) {
+            return;
+        }
         if let Some(settings) = &self.settings {
             settings.set_gtk_application_prefer_dark_theme(self.initial_prefer_dark);
         }
@@ -273,6 +310,24 @@ impl SystemAppearance {
             });
         }
         handlers
+    }
+
+    /// Report `environment` in place of the platform's until called with
+    /// `None` (the test driver's `simulate_environment`).
+    pub(crate) fn simulate_environment(&self, environment: Option<Environment>) {
+        self.simulated.set(environment);
+    }
+
+    /// The accent the backend must define over the theme's: the
+    /// environment's, unless libadwaita applies the desktop's itself (a
+    /// simulated accent is always defined: libadwaita cannot see it).
+    pub(crate) fn accent_to_define(&self) -> Option<Rgba> {
+        let accent = self.environment().accent;
+        if self.simulated.get().is_none() && super::adw::follows_portal_accent() {
+            None
+        } else {
+            accent
+        }
     }
 
     /// Act as if the portal had reported `scheme` (the test driver's way to

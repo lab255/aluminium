@@ -80,13 +80,40 @@ pub fn current_platform() -> Option<&'static str> {
     }
 }
 
-/// The parsed expected-failure list of `platform`.
+/// The Linux entries that hold only for plain GTK, the GTK backend run with
+/// libadwaita off (`ALUMINIUM_GTK_ADWAITA=0`; decision D1): what the core
+/// composes from widgets there instead of libadwaita's chrome.
+pub const PLAIN_GTK_EXPECTED_FAILURES: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/conformance/expected-fail/linux-plain-gtk.txt"
+));
+
+/// Whether this run is the GTK backend with libadwaita turned off.
+fn plain_gtk() -> bool {
+    std::env::var("ALUMINIUM_GTK_ADWAITA").as_deref() == Ok("0")
+}
+
+/// The parsed expected-failure list of `platform` (on Linux with
+/// libadwaita off, with [`PLAIN_GTK_EXPECTED_FAILURES`] added).
 pub fn expected_failures(platform: &str) -> Result<ExpectedFailures, String> {
     let (_, text) = EXPECTED_FAILURES
         .iter()
         .find(|(name, _)| *name == platform)
         .ok_or_else(|| format!("no expected-failure list for {platform:?}"))?;
-    ExpectedFailures::parse(text).map_err(|e| format!("expected-fail/{platform}.txt: {e}"))
+    let mut list =
+        ExpectedFailures::parse(text).map_err(|e| format!("expected-fail/{platform}.txt: {e}"))?;
+    if platform == "linux" && plain_gtk() {
+        let plain = ExpectedFailures::parse(PLAIN_GTK_EXPECTED_FAILURES)
+            .map_err(|e| format!("expected-fail/linux-plain-gtk.txt: {e}"))?;
+        for (name, entry) in plain.entries {
+            if list.entries.insert(name.clone(), entry).is_some() {
+                return Err(format!(
+                    "expected-fail/linux-plain-gtk.txt: {name} is also in linux.txt"
+                ));
+            }
+        }
+    }
+    Ok(list)
 }
 
 /// Scenarios a platform is known to fail, each with the exact failure and

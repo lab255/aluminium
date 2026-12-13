@@ -622,16 +622,27 @@ fn window_appearance_follows_the_system() {
 
 fn window_appearance_follows_a_dark_theme() {
     let settings = gtk4::Settings::default().expect("settings");
-    let original = settings.gtk_theme_name();
     let mut driver = boot(apps::plain());
+    // Read after booting: libadwaita sets its own theme name when it
+    // starts, and putting back the one from before breaks its stylesheet
+    // for the tests that follow.
+    let original = settings.gtk_theme_name();
     // No portal preference, so the theme decides.
     driver.simulate_system_appearance(None);
     driver.clear_events();
     settings.set_gtk_theme_name(Some("Adwaita-dark"));
     driver.pump(SETTLE);
     let reports = appearance_reports(&driver);
+    let rendered_dark = driver.renders_dark();
     settings.set_gtk_theme_name(original.as_deref());
     driver.pump(SETTLE);
+    if GtkTestDriver::uses_libadwaita() {
+        // libadwaita loads its own stylesheet whatever the theme name: the
+        // window stays light, and says so.
+        assert_eq!(reports, vec![], "libadwaita ignores the theme name");
+        assert!(!rendered_dark);
+        return;
+    }
     assert_eq!(reports, vec![(WindowId(1), Appearance::Dark)]);
     assert_eq!(
         appearance_reports(&driver).last(),
@@ -651,7 +662,8 @@ fn set_color_scheme(settings: &gtk4::Settings, nick: &str) {
 }
 
 /// Without a portal, GTK 4.20+ carries the desktop's colour scheme in
-/// `gtk-interface-color-scheme`; a change there is a system change.
+/// `gtk-interface-color-scheme`; a change there is a system change
+/// (without libadwaita, whose style manager owns the setting).
 fn window_appearance_follows_the_gtk_color_scheme() {
     let settings = gtk4::Settings::default().expect("settings");
     if settings.find_property(COLOR_SCHEME).is_none() {
@@ -676,6 +688,21 @@ fn window_appearance_follows_the_gtk_color_scheme() {
     let light = appearance_reports(&driver);
     drop(driver);
     settings.set_property_from_value(COLOR_SCHEME, &original);
+    if GtkTestDriver::uses_libadwaita() {
+        // libadwaita's style manager owns the setting: it writes the scheme
+        // it renders there, overwriting any other write on its next style
+        // change, so a write there is no system change (the manager reads
+        // the system's preference from the portal itself; `native_adw_env`
+        // checks that its preference stands).
+        assert_eq!(
+            dark,
+            vec![],
+            "the style manager's setting, not the system's"
+        );
+        assert!(!rendered_dark, "the style manager's light stands");
+        assert_eq!(light, vec![]);
+        return;
+    }
     assert_eq!(dark, vec![(WindowId(1), Appearance::Dark)]);
     assert!(rendered_dark, "renders dark");
     assert_eq!(light.last(), Some(&(WindowId(1), Appearance::Light)));

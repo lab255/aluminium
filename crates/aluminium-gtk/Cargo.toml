@@ -14,11 +14,23 @@ aluminium-core = { workspace = true }
 # re-exports rather than as direct dependencies: gtk4 0.11 pins gtk-rs-core
 # 0.22, while the workspace's direct `glib` dependency is 0.21 — depending on
 # both would pull two incompatible copies of the glib stack into the build.
+[features]
+default = ["libadwaita"]
+libadwaita = ["dep:libadwaita"]
+
 [target.'cfg(target_os = "linux")'.dependencies]
-# `v4_10` (GTK >= 4.10, released 2023): `GtkFileDialog` for native file
-# panels. It implies `v4_8`, for `GtkPicture`'s content-fit API (the only
-# way to express `ImageFit::Cover`) and `GtkCheckButton::set_child`.
-gtk4 = { workspace = true, features = ["v4_10"] }
+# `v4_14` (GTK >= 4.14, released 2024, which libadwaita 1.5 needs anyway):
+# `gtk_accessible_announce` for `Mutation::Announce`. It implies `v4_10`,
+# for `GtkFileDialog` (native file panels), and `v4_8`, for `GtkPicture`'s
+# content-fit API (the only way to express `ImageFit::Cover`) and
+# `GtkCheckButton::set_child`.
+gtk4 = { workspace = true, features = ["v4_14"] }
+# libadwaita 1.5+ (D1): AdwApplication, AdwStyleManager, the header bar
+# and toolbar view, AdwAlertDialog, and the Adwaita stylesheet. Behind the
+# default `libadwaita` feature; without it the backend uses plain GTK
+# (GtkHeaderBar, the portal for settings) and declares the rest
+# unsupported. 0.9 is the release built on gtk4 0.11.
+libadwaita = { version = "0.9", features = ["v1_5"], optional = true }
 
 # Native tests run on the process main thread (GTK is single-threaded), so
 # they use their own harness. Without a display they start a private Xvfb
@@ -32,6 +44,16 @@ harness = false
 # so it needs a process of its own.
 [[test]]
 name = "native_hidpi"
+harness = false
+
+# libadwaita's style manager reads its debug preferences once, when it
+# starts, so these cases need a process of their own too.
+[[test]]
+name = "native_adw_env"
+harness = false
+
+[[test]]
+name = "native_a11y_fallback"
 harness = false
 
 [[test]]
