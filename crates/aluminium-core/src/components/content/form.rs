@@ -914,26 +914,19 @@ fn group_surface(shown: Memo<bool>) -> Surface {
     }
 }
 
-// TODO(WS-9D): `LayoutMetrics::form_row_min_height` and `row_gap`
-// (docs/design/WAVE4B.md §3); these are its proposed values until then.
-
-/// The minimum height of a grouped form's row: System Settings rows (36),
-/// a WinUI `SettingsCard` (68), an `AdwActionRow` (50).
+/// The minimum height of a grouped form's row
+/// ([`LayoutMetrics::form_row_min_height`](crate::theme::LayoutMetrics):
+/// a System Settings row, a WinUI `SettingsCard`, an `AdwActionRow`).
 fn form_row_min_height(theme: &crate::theme::Theme) -> f32 {
-    match theme.idiom.platform {
-        crate::theme::Platform::MacOS => 36.0,   // System Settings row
-        crate::theme::Platform::Windows => 68.0, // SettingsCard MinHeight
-        _ => 50.0,                               // AdwActionRow min-height
-    }
+    theme.layout.form_row_min_height
 }
 
-/// The gap between a grouped form's rows: zero joins them in one group
-/// with separators (macOS, GNOME); WinUI settings cards are 4 apart.
+/// The gap between a grouped form's rows
+/// ([`LayoutMetrics::row_gap`](crate::theme::LayoutMetrics)): zero joins
+/// them in one group with separators (macOS, GNOME); WinUI settings cards
+/// stand apart.
 fn row_gap(theme: &crate::theme::Theme) -> f32 {
-    match theme.idiom.platform {
-        crate::theme::Platform::Windows => 4.0, // SettingsCard spacing
-        _ => 0.0,
-    }
+    theme.layout.row_gap
 }
 
 /// Whether a grouped section shows the platform's group surface

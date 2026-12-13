@@ -40,9 +40,11 @@ pub use form::{
 pub use group::{Group, GroupProps};
 #[cfg(test)]
 pub(crate) use list::sidebar_row_height;
+#[allow(deprecated)]
+pub use list::ROW_ICON_SCALE;
 pub use list::{
     Accessory, List, ListItem, ListProps, ListRow, ListRowProps, ListSizing, ListStyle, RowIcon,
-    Selection, SelectionMode, FALLBACK_ICON, ROW_ICON_SCALE, TYPEAHEAD_TIMEOUT_MS,
+    Selection, SelectionMode, FALLBACK_ICON, TYPEAHEAD_TIMEOUT_MS,
 };
 pub(crate) use slot::{build as build_slot, tag as slot_tag, tagged as slot_tagged};
 pub use slot::{slot, tags, Bound, Slot};

@@ -26,14 +26,14 @@ use std::rc::Rc;
 
 /// The window width below which a [`NavigationSplit`] collapses its
 /// sidebar: the end of [`Breakpoint::Compact`](crate::Breakpoint::Compact)
-/// (600 points), which `responsive.rs` does not export as a constant.
-// TODO(WS-9D): `Breakpoint::COMPACT_MAX`.
-pub const COMPACT_WIDTH: f32 = 600.0;
+/// ([`Breakpoint::COMPACT_MAX`](crate::Breakpoint::COMPACT_MAX)).
+pub const COMPACT_WIDTH: f32 = crate::Breakpoint::COMPACT_MAX;
 
 /// The window width below which an [`Inspector`] hides: the start of
-/// [`Breakpoint::Expanded`](crate::Breakpoint::Expanded) (1000 points). A
-/// sidebar, content and an inspector need an expanded window.
-pub const INSPECTOR_WIDTH: f32 = 1000.0;
+/// [`Breakpoint::Expanded`](crate::Breakpoint::Expanded)
+/// ([`Breakpoint::MEDIUM_MAX`](crate::Breakpoint::MEDIUM_MAX)). A sidebar,
+/// content and an inspector need an expanded window.
+pub const INSPECTOR_WIDTH: f32 = crate::Breakpoint::MEDIUM_MAX;
 
 // ---------------------------------------------------------------------------
 // Sidebar

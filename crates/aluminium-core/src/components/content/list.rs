@@ -407,8 +407,9 @@ impl ListRowProps {
     }
 }
 
-/// A list row's icon. Every kind is drawn at the row icon size (the body
-/// text size scaled by [`ROW_ICON_SCALE`]), whatever the image's own size.
+/// A list row's icon. Every kind is drawn at the row icon size
+/// ([`LayoutMetrics::row_icon_size`](crate::theme::LayoutMetrics)),
+/// whatever the image's own size.
 #[derive(Clone, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum RowIcon {
@@ -457,16 +458,11 @@ impl From<String> for RowIcon {
 /// The icon a row draws for a name it cannot show.
 pub const FALLBACK_ICON: Icon = Icon::File;
 
-/// A row icon's side as a multiple of the body text size: 16 points at
-/// AppKit's 13-point body, the size of a list or sidebar row's SF Symbol.
-/// No layout metric names a row icon yet (requested from WS-9).
-// TODO(WS-9D): the row-icon layout metric.
-pub const ROW_ICON_SCALE: f32 = 16.0 / 13.0;
-
-/// The row icon size for a body text of `body` points, on the pixel grid.
-fn row_icon_size(body: f32) -> f32 {
-    (body * ROW_ICON_SCALE).round()
-}
+/// A row icon's side as a multiple of the body text size, which rows used
+/// before [`LayoutMetrics::row_icon_size`](crate::theme::LayoutMetrics)
+/// named it.
+#[deprecated(note = "rows draw icons at `LayoutMetrics::row_icon_size`")]
+pub const ROW_ICON_SCALE: f32 = 16.0 / 13.0; // kept for compatibility: no token, deprecated
 
 /// A row's icon at `size`, tinted with the row's title colour.
 fn row_icon(
@@ -1404,13 +1400,11 @@ struct RowPaint {
     radius: f32,
 }
 
-// TODO(WS-9D): `LayoutMetrics::sidebar_row_height` (docs/design/WAVE4B.md
-// §4 item 2; macOS reports it from the sidebar icon size, item 9). Until
-// it lands, today's value: the regular row height.
-
-/// The height of a sidebar row.
+/// The height of a sidebar row
+/// ([`LayoutMetrics::sidebar_row_height`](crate::theme::LayoutMetrics);
+/// AppKit reports it from the sidebar icon size).
 pub(crate) fn sidebar_row_height(theme: &crate::theme::Theme) -> f32 {
-    theme.layout.row_height(ControlSize::Regular)
+    theme.layout.sidebar_row_height
 }
 
 impl RowLook {
@@ -1434,7 +1428,7 @@ impl RowLook {
                 spaces,
             )
         });
-        let icon = row_icon_size(theme.type_style(TextRole::Body).size);
+        let icon = theme.with(|t| t.layout.row_icon_size);
         let paint = |state: ControlState, subtitle: ColorToken| {
             let s = style.resolve(state);
             let (border_width, radius) = theme.with(|t| {

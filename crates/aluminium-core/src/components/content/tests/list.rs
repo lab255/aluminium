@@ -1267,20 +1267,11 @@ fn typing_selects_the_row_whose_title_starts_with_it() {
 
 #[test]
 fn a_row_icon_is_sized_to_the_row_icon_size_and_an_unknown_name_falls_back() {
-    use crate::components::content::{RowIcon, FALLBACK_ICON, ROW_ICON_SCALE};
-    use crate::metrics::PlatformMetrics as _;
+    use crate::components::content::{RowIcon, FALLBACK_ICON};
     use crate::protocol::Icon;
     for (name, theme) in IDIOMS {
         let theme = theme();
-        let size = (theme
-            .type_scale
-            .resolve(
-                crate::theme::TextRole::Body,
-                &crate::metrics::DefaultMetrics.body_font(),
-            )
-            .size
-            * ROW_ICON_SCALE)
-            .round();
+        let size = theme.layout.row_icon_size;
         let ui = ui_for(theme, || {
             List::new(
                 || vec![1u32],
