@@ -3,7 +3,9 @@
 `examples/theme-rs` on macOS 27 (AppKit backend, debug build, 1×), one capture per scene of `tests/visual/scenes/theme.scenes`, each in
 light and dark: the five built-in kits, `custom` (rose accent, pill corners,
 compact density), the Tokens and Type tabs under Aluminium, and
-`contrast-warning` (the system accent, with the Contrast tab open).
+`contrast-warning` (the system accent, with the Contrast tab open), and
+`compact` and `compact-tokens` at the 720×520 minimum (#53 round 1: the
+kit column stacks, the swatches take two columns).
 
 Windows and Linux captures come from the CI artefacts of the PR.
 

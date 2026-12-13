@@ -25,8 +25,7 @@ scene custom
   type id kit.accent "#D6336C"
   focus id kit.radius.style
   key End
-  focus id kit.density
-  key Home
+  select id kit.density 0
 
 # The built theme's tokens and type ramp, under Aluminium. The tabs are
 # opened from the View menu: the strip is a segmented control on macOS and
@@ -44,3 +43,12 @@ scene type
 scene contrast-warning
   type id kit.accent "system"
   menu "View" "Contrast"
+
+# The 720x520 minimum: the kit column stacks under the platform's, the
+# swatches take two columns, and nothing is cut off (#53 round 1).
+scene compact
+  resize 720 520
+
+scene compact-tokens
+  resize 720 520
+  menu "View" "Tokens"

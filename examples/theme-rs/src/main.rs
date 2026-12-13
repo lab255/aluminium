@@ -26,7 +26,7 @@
 //! Run natively:            cargo run -p theme-rs
 //! Validate without a GUI:  ALUMINIUM_HEADLESS=1 cargo run -p theme-rs
 
-use aluminium::components::layout::{Grid, GridColumn};
+use aluminium::components::layout::{Grid, GridColumn, GridItem};
 use aluminium::components::shell::{
     AlertAction, Command, CommandGroup, Commands, Dialog, NavigationSplit, StatusBar, Tab, Tabs,
     Toast, Toolbar, ToolbarItem,
@@ -92,6 +92,9 @@ pub struct State {
     pub copy_requests: Signal<u32>,
     /// The preview's open tab: its tab strip and the View menu set it.
     pub tab: Signal<PreviewTab>,
+    /// Bumped whenever a built-in preset loads (a preset choice or Reset):
+    /// the colour fields drop the text they could not parse.
+    pub loads: Signal<u32>,
 }
 
 impl State {
@@ -103,6 +106,7 @@ impl State {
             appearance: signal(0),
             copy_requests: signal(0),
             tab: signal(PreviewTab::Preview),
+            loads: signal(0),
         }
     }
 
@@ -117,15 +121,20 @@ impl State {
             self.kit.set(preset_kit(index));
             self.preset.set(index);
             self.base.set(index);
+            self.loads.update(|n| *n += 1);
         });
     }
 
-    /// Change one parameter: the kit becomes Custom.
+    /// Change one parameter: the kit becomes Custom. An edited built-in
+    /// kit is no longer that kit, so a built-in name becomes "Custom"; a
+    /// name the user gave it stays.
     pub fn edit(self, f: impl FnOnce(&mut DesignKit)) {
         batch(|| {
             self.kit.update(|kit| {
                 f(kit);
-                kit.name = PRESETS[CUSTOM].to_string();
+                if PRESETS[..CUSTOM].contains(&kit.name.as_str()) {
+                    kit.name = PRESETS[CUSTOM].to_string();
+                }
             });
             self.preset.set(CUSTOM);
         });
@@ -223,6 +232,14 @@ fn toolbar() -> aluminium::Toolbar {
         .into()
 }
 
+/// The window's content with `tab` open, for the minimum-size polish
+/// test (`tests/playground.rs`), which mounts views, not apps.
+pub fn window_view(tab: PreviewTab) -> View {
+    let state = State::new();
+    state.tab.set(tab);
+    ui(state)
+}
+
 fn ui(state: State) -> View {
     // The window's appearance follows the appearance control.
     let set_appearance = use_appearance_setter();
@@ -243,7 +260,7 @@ fn ui(state: State) -> View {
                 // and its value, from the narrowest that fits a slider row
                 // to a width past which the sliders gain nothing. No token
                 // describes an inspector-like pane this wide.
-                .sidebar_width(WidthRange::new(280.0, 320.0, 420.0))
+                .sidebar_width(WidthRange::new(280.0, PARAMETER_PANE, 420.0))
                 .autosave("kit-playground"),
         )
         .child(status_bar(state))
@@ -300,9 +317,11 @@ pub struct SliderParam {
 /// How a one-of-N parameter is shown.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ChoiceStyle {
-    /// A segmented control: two to four short options.
+    /// A segmented control: a few options short enough to fit the
+    /// parameter pane at its narrowest.
     Segmented,
-    /// A pop-up: longer lists.
+    /// A pop-up: longer lists, and options too wide to sit side by side in
+    /// the pane (Density's "Comfortable" overflows a 320 pt pane).
     Select,
 }
 
@@ -585,7 +604,7 @@ pub const SECTIONS: [(&str, &[Param]); 4] = [
                 key: "elevation",
                 label: "Elevation",
                 items: &["Flat", "Shadow", "Tinted"],
-                style: ChoiceStyle::Segmented,
+                style: ChoiceStyle::Select,
                 get: |k| match k.elevation {
                     ElevationStyle::Flat => 0,
                     ElevationStyle::Tinted => 2,
@@ -608,7 +627,7 @@ pub const SECTIONS: [(&str, &[Param]); 4] = [
                 key: "density",
                 label: "Density",
                 items: &["Compact", "Regular", "Comfortable"],
-                style: ChoiceStyle::Segmented,
+                style: ChoiceStyle::Select,
                 get: |k| match k.density {
                     Density::Compact => 0,
                     Density::Comfortable => 2,
@@ -729,7 +748,7 @@ pub const SECTIONS: [(&str, &[Param]); 4] = [
                 key: "focus_ring.style",
                 label: "Ring style",
                 items: &["Outline", "Two-tone", "Inset"],
-                style: ChoiceStyle::Segmented,
+                style: ChoiceStyle::Select,
                 get: |k| match k.focus_ring.style {
                     FocusRingStyle::TwoTone => 1,
                     FocusRingStyle::Inset => 2,
@@ -781,7 +800,7 @@ pub const SECTIONS: [(&str, &[Param]); 4] = [
                 key: "contrast",
                 label: "Contrast mode",
                 items: &["System", "Standard", "High"],
-                style: ChoiceStyle::Segmented,
+                style: ChoiceStyle::Select,
                 get: |k| match k.contrast {
                     Contrast::Standard => 1,
                     Contrast::High => 2,
@@ -886,25 +905,31 @@ fn field(state: State, param: &'static Param) -> Field {
                 set,
             } = p;
             let draft = signal(None::<String>);
+            // A loaded preset replaces whatever the field could not parse.
+            effect(move || {
+                let _ = state.loads.get();
+                draft.set(None);
+            });
             Field::new(label, move || {
                 TextInput::new()
                     .text(move || kit.with(get))
                     .placeholder(placeholder)
                     .on_input(move |text| {
-                        // A blank field is mid-edit, not a mistake: it
-                        // keeps the kit and shows no error. (GTK's
-                        // set_text passes through "" on its way to the
-                        // new text.)
-                        if text.trim().is_empty() {
-                            draft.set(None);
-                            return;
-                        }
+                        let text_trimmed = text.trim();
                         let mut probe = kit.get_untracked();
-                        if set(&mut probe, text.trim()) {
+                        if set(&mut probe, text_trimmed) {
+                            // Blank clears an optional colour (its setter
+                            // takes ""); anything else it parsed.
                             draft.set(None);
                             if probe != kit.get_untracked() {
                                 state.edit(|k| *k = probe.clone());
                             }
+                        } else if text_trimmed.is_empty() {
+                            // A blank required colour is mid-edit, not a
+                            // mistake: it keeps the kit and shows no error.
+                            // (GTK's set_text passes through "" on its way
+                            // to the new text.)
+                            draft.set(None);
                         } else {
                             draft.set(Some(text));
                         }
@@ -1053,7 +1078,7 @@ const SAMPLE_PARTS: usize = 6;
 
 /// The platform default beside the kit: one grid, a row per part of the
 /// sample, so each part lines up with its twin.
-fn side_by_side(with_kit: impl Fn(Box<dyn FnOnce() -> View>) -> View) -> View {
+fn side_by_side(with_kit: impl Fn(Box<dyn FnOnce() -> View>) -> View + Copy + 'static) -> View {
     // TODO(WS-2C): the columns are mounted with fixed tiers (native and
     // themed); once a theme change can swap how `Auto` resolves, the
     // leading column can be `Auto`.
@@ -1073,34 +1098,62 @@ fn side_by_side(with_kit: impl Fn(Box<dyn FnOnce() -> View>) -> View) -> View {
     // The two columns share the width (they grow along the row) and keep
     // their natural height: no cross-axis stretch, which taffy pays for
     // twice per level.
-    let column = |title: &str, subtitle: &str, parts: Vec<View>| {
-        Column::new()
-            .grow()
+    // Side by side, the columns share the row's width (they grow along
+    // it); stacked, each keeps its natural height and never shrinks to the
+    // pane's (they would be drawn over each other).
+    let column = move |title: &str, subtitle: &str, parts: Vec<View>, wide: bool| {
+        let column = Column::new()
             .gap(Space::Group)
             .child(heading(title, subtitle))
-            .children(parts)
+            .children(parts);
+        if wide {
+            column.grow()
+        } else {
+            column.flex_shrink(0.0)
+        }
     };
-    Scroll::new(
-        Row::new()
-            .gap(Space::Group)
-            .align(Align::Start)
-            .child(column(
-                "Platform default",
-                "Theme::system()",
-                (0..SAMPLE_PARTS)
-                    .map(|p| {
-                        ThemeScope::control_style(ControlStyle::Native, native.part(p)).into_view()
-                    })
-                    .collect(),
-            ))
-            .child(column(
-                "This kit",
-                "ThemeScope",
-                (0..SAMPLE_PARTS)
-                    .map(|p| with_kit(Box::new(move || themed.part(p))))
-                    .collect(),
-            )),
-    )
+    // Side by side in a wide window; below the expanded breakpoint the
+    // preview pane is too narrow for two columns of controls (the kit's
+    // Save button and segmented control clip at the 720 pt minimum), so
+    // the kit column moves under the platform's. The samples keep their
+    // state across the switch: it lives in `native` and `themed`.
+    let breakpoint = use_breakpoint();
+    let wide = memo(move || breakpoint.get() == Breakpoint::Expanded);
+    Scroll::new(Dyn::new(move || {
+        let wide = wide.get();
+        let platform = column(
+            "Platform default",
+            "Theme::system()",
+            (0..SAMPLE_PARTS)
+                .map(|p| {
+                    ThemeScope::control_style(ControlStyle::Native, native.part(p)).into_view()
+                })
+                .collect(),
+            wide,
+        );
+        let kit = column(
+            "This kit",
+            "ThemeScope",
+            (0..SAMPLE_PARTS)
+                .map(|p| with_kit(Box::new(move || themed.part(p))))
+                .collect(),
+            wide,
+        );
+        if wide {
+            Row::new()
+                .gap(Space::Group)
+                .align(Align::Start)
+                .child(platform)
+                .child(kit)
+                .into()
+        } else {
+            Column::new()
+                .gap(Space::Xl)
+                .child(platform)
+                .child(kit)
+                .into()
+        }
+    }))
     .grow()
     .into()
 }
@@ -1207,11 +1260,13 @@ impl Sample {
                 .child(
                     RadioGroup::new(["Radio", "Other"])
                         .bind(radio)
+                        .a11y_label("Choice")
                         .test_id(format!("{side}.radio")),
                 )
                 .child(
                     Slider::new(0.0, 1.0)
                         .bind(level)
+                        .a11y_label("Level")
                         .test_id(format!("{side}.level"))
                         .grow(),
                 )
@@ -1223,6 +1278,7 @@ impl Sample {
                 .child(
                     Segmented::new(["A", "B", "C"])
                         .bind(segment)
+                        .a11y_label("Option")
                         .test_id(format!("{side}.segment")),
                 )
                 .into(),
@@ -1253,18 +1309,40 @@ impl Sample {
 }
 
 /// Every colour token as a swatch, then the metrics.
+/// How many swatch columns fit the preview pane of a window `width` wide:
+/// as many cards of [`SWATCH_WIDTH`] as fit beside the parameter pane, two
+/// to four. The longest token name (`ElevatedBackground`) fits a card that
+/// wide, so no name is cut off at the 720 pt minimum.
+pub fn swatch_columns(width: f32) -> usize {
+    let pane = width - PARAMETER_PANE - PREVIEW_INSETS;
+    ((pane / SWATCH_WIDTH) as usize).clamp(2, 4)
+}
+
+/// The narrowest swatch card that shows every token name whole (a card's
+/// own padding included). No token describes a sample card's width.
+const SWATCH_WIDTH: f32 = 165.0;
+/// The parameter pane's default width (see `sidebar_width`).
+const PARAMETER_PANE: f32 = 320.0;
+/// The preview's window margins and the swatch grid's gaps, together.
+const PREVIEW_INSETS: f32 = 64.0;
+
 fn tokens() -> View {
     let theme = use_theme();
-    let columns = 4;
-    let mut grid = Grid::new()
-        .columns(std::iter::repeat_n(GridColumn::fill(), columns))
-        .spacing(Space::Control);
-    for chunk in ColorToken::ALL.chunks(columns) {
-        let mut cells: Vec<View> = chunk.iter().map(|&t| swatch(t)).collect();
-        // Pad the last row so every column keeps its share.
-        cells.resize_with(columns, || Spacer::new().into());
-        grid = grid.row(cells);
-    }
+    let size = use_window_size();
+    let columns = memo(move || swatch_columns(size.get().width));
+    let grid = Dyn::new(move || {
+        let columns = columns.get();
+        let mut grid = Grid::new()
+            .columns(std::iter::repeat_n(GridColumn::fill(), columns))
+            .spacing(Space::Control);
+        for chunk in ColorToken::ALL.chunks(columns) {
+            let mut cells: Vec<View> = chunk.iter().map(|&t| swatch(t)).collect();
+            // Pad the last row so every column keeps its share.
+            cells.resize_with(columns, || Spacer::new().into());
+            grid = grid.row(cells);
+        }
+        grid.into()
+    });
     let spacing = [
         ("xxs", MetricToken::SpacingXxs),
         ("xs", MetricToken::SpacingXs),
@@ -1527,40 +1605,63 @@ fn contrast(state: State) -> View {
             .color(ColorToken::SecondaryLabel)
             .into_view()
     };
-    let mut grid = Grid::new()
-        .columns(
-            [GridColumn::fill()]
-                .into_iter()
-                .chain(std::iter::repeat_n(GridColumn::fit(), 5)),
-        )
-        .row_spacing(Space::Related)
-        .column_spacing(Space::Group)
-        .row(["Pair", "Light", "Dark", "Light, high", "Dark, high", "Min"].map(header));
-    for (row, &(fg, bg, class)) in CONTRAST_PAIRS.iter().enumerate() {
-        let mut cells = vec![Text::new(format!("{fg:?} / {bg:?}")).into_view()];
-        for column in 0..CONDITIONS.len() {
-            cells.push(
-                Text::dynamic(move || {
-                    table.with(|t| t.get(row).map(|r| cell_text(r[column])).unwrap_or_default())
-                })
-                .font_family(FontFamily::MonoDigits)
-                .test_id(format!("contrast.{row}.{column}"))
-                .into_view(),
-            );
+    let cell = move |row: usize, column: usize| {
+        Text::dynamic(move || {
+            table.with(|t| t.get(row).map(|r| cell_text(r[column])).unwrap_or_default())
+        })
+        .font_family(FontFamily::MonoDigits)
+        .test_id(format!("contrast.{row}.{column}"))
+        .into_view()
+    };
+    let minimum = |class: aluminium::theme::kit::ContrastClass| {
+        Text::new(format!(
+            "{:.1} / {:.1}",
+            class.minimum(false),
+            class.minimum(true)
+        ))
+        .font_family(FontFamily::MonoDigits)
+        .color(ColorToken::SecondaryLabel)
+        .into_view()
+    };
+    let pair = |fg: ColorToken, bg: ColorToken| Text::new(format!("{fg:?} / {bg:?}")).into_view();
+    let conditions = ["Light", "Dark", "Light, high", "Dark, high", "Min"];
+    // A row per pair beside its name in a wide window. Below the expanded
+    // breakpoint the names (up to "Label / ElevatedBackground") leave the
+    // ratios no room, so each name heads its own row, across the table.
+    let breakpoint = use_breakpoint();
+    let wide = memo(move || breakpoint.get() == Breakpoint::Expanded);
+    Scroll::new(Dyn::new(move || {
+        let wide = wide.get();
+        let columns = (if wide { 1 } else { 0 }) + conditions.len();
+        let mut grid = Grid::new()
+            .columns(
+                (wide.then(GridColumn::fill))
+                    .into_iter()
+                    .chain(std::iter::repeat_n(GridColumn::fit(), conditions.len())),
+            )
+            .row_spacing(Space::Related)
+            .column_spacing(if wide { Space::Group } else { Space::Control });
+        let headers = wide
+            .then_some("Pair")
+            .into_iter()
+            .chain(conditions)
+            .map(header);
+        grid = grid.row(headers);
+        for (row, &(fg, bg, class)) in CONTRAST_PAIRS.iter().enumerate() {
+            let mut cells: Vec<GridItem> = Vec::new();
+            if wide {
+                cells.push(pair(fg, bg).into());
+            } else {
+                grid = grid.row([GridItem::new(pair(fg, bg)).span(columns as u16)]);
+            }
+            cells.extend((0..CONDITIONS.len()).map(|column| GridItem::from(cell(row, column))));
+            cells.push(minimum(class).into());
+            grid = grid.row(cells);
         }
-        cells.push(
-            Text::new(format!(
-                "{:.1} / {:.1}",
-                class.minimum(false),
-                class.minimum(true)
-            ))
-            .font_family(FontFamily::MonoDigits)
-            .color(ColorToken::SecondaryLabel)
-            .into_view(),
-        );
-        grid = grid.row(cells);
-    }
-    Scroll::new(grid).grow().into()
+        grid.into()
+    }))
+    .grow()
+    .into()
 }
 
 // ---------------------------------------------------------------------------

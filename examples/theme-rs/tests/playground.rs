@@ -122,6 +122,12 @@ fn nudge(ui: &HeadlessUi, control: WidgetId, key: &str) -> Event {
             };
             Event::ValueChanged { id: control, value }
         }
+        // Contrast mode to High: System and Standard look the same while
+        // the platform asks for standard contrast.
+        WidgetKind::Select if key == "kit.contrast" => Event::SelectionChanged {
+            id: control,
+            index: 2,
+        },
         WidgetKind::Select => Event::SelectionChanged {
             id: control,
             index: (w.selected + 1) % w.items.len().saturating_sub(1).max(1),
@@ -170,9 +176,18 @@ fn moving_any_control_patches_and_never_rebuilds() {
         }
         // Parameters nothing in the window shows: the name (only its own
         // field, which already has the text), the easing (no animation is
-        // running), and fitting the hit target (Aluminium's controls are
-        // already above this platform's minimum).
-        let invisible = ["kit.name", "kit.motion.easing", "kit.fit_hit_target"];
+        // running), fitting the hit target (Aluminium's controls are
+        // already above this platform's minimum), the focus ring's style
+        // (no control in the kit column has focus) and the elevation (no
+        // core component draws the theme's `Elevations` yet; reported to
+        // the coordinator from #53 round 1).
+        let invisible = [
+            "kit.name",
+            "kit.motion.easing",
+            "kit.fit_hit_target",
+            "kit.focus_ring.style",
+            "kit.elevation",
+        ];
         if !invisible.contains(&key.as_str())
             && !batch.iter().any(|m| matches!(m, Mutation::SetProp { .. }))
         {
@@ -648,11 +663,13 @@ fn the_swatch_grid_has_equal_columns_and_no_clipped_card_at_minimum_size() {
             f.width
         );
     }
-    // Four columns, left to right, the same in every row.
-    let columns: Vec<f32> = frames.iter().take(4).map(|f| f.x).collect();
+    // As many columns as the pane fits, left to right, the same in every
+    // row.
+    let n = playground::swatch_columns(spec.min_width);
+    let columns: Vec<f32> = frames.iter().take(n).map(|f| f.x).collect();
     for (i, f) in frames.iter().enumerate() {
         assert!(
-            (f.x - columns[i % 4]).abs() <= 1.0,
+            (f.x - columns[i % n]).abs() <= 1.0,
             "{:?} is off its column",
             tokens[i]
         );
@@ -769,4 +786,214 @@ fn the_view_menu_opens_each_tab() {
     open_tab(&mut ui, "Tokens");
     assert_eq!(view_item(&ui, "Tokens").checked, Some(true));
     assert_eq!(view_item(&ui, "Preview").checked, Some(false));
+}
+
+/// The interactive widgets of `ui` that are visible but run past the
+/// visible width of the scroll view they are in (or of the window): a
+/// control cut off at the pane's edge. Each as "<description> at <frame>".
+fn clipped_controls(ui: &HeadlessUi) -> Vec<String> {
+    use aluminium::NativeParent;
+    let window_width = ui.windows[&WINDOW].width;
+    let mut out = Vec::new();
+    for (&id, w) in &ui.widgets {
+        if !w.is_interactive() || ui.is_hidden(id) {
+            continue;
+        }
+        let frame = ui.absolute_frame(id);
+        // The nearest scroll view's visible width, else the window's.
+        let mut bounds = (0.0, window_width);
+        let mut parent = w.parent;
+        loop {
+            match parent {
+                NativeParent::ScrollContent(scroll) => {
+                    let s = ui.absolute_frame(scroll);
+                    bounds = (s.x, s.x + s.width);
+                    break;
+                }
+                p => match p.container() {
+                    Some(c) => parent = ui.widget(c).parent,
+                    None => break,
+                },
+            }
+        }
+        if frame.x < bounds.0 - 0.5 || frame.x + frame.width > bounds.1 + 0.5 {
+            out.push(format!(
+                "{:?} {:?} {:?} at {frame:?}, visible {bounds:?}",
+                w.kind,
+                w.accessible_name(),
+                w.text
+            ));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The part of `id`'s frame its scroll views show (taken as scrolled to
+/// the top), in window coordinates; empty when scrolled out of view.
+fn visible_part(ui: &HeadlessUi, id: WidgetId) -> aluminium::Rect {
+    use aluminium::NativeParent;
+    let mut f = ui.absolute_frame(id);
+    let mut parent = ui.widget(id).parent;
+    while let Some(c) = parent.container() {
+        if matches!(parent, NativeParent::ScrollContent(_)) {
+            let s = ui.absolute_frame(c);
+            let (x0, y0) = (f.x.max(s.x), f.y.max(s.y));
+            let x1 = (f.x + f.width).min(s.x + s.width);
+            let y1 = (f.y + f.height).min(s.y + s.height);
+            f = aluminium::Rect {
+                x: x0,
+                y: y0,
+                width: (x1 - x0).max(0.0),
+                height: (y1 - y0).max(0.0),
+            };
+        }
+        parent = ui.widget(c).parent;
+    }
+    f
+}
+
+/// Visible leaf widgets of `ui` (labels and controls: widgets with no
+/// native children) whose frames overlap: one drawn over another, as the
+/// stacked sample columns were when they shrank to the pane's height.
+fn overlapping_leaves(ui: &HeadlessUi) -> Vec<String> {
+    let containers: std::collections::HashSet<WidgetId> = ui
+        .widgets
+        .values()
+        .filter_map(|w| w.parent.container())
+        .collect();
+    let leaves: Vec<(WidgetId, aluminium::Rect)> = ui
+        .widgets
+        .keys()
+        .copied()
+        .filter(|&id| {
+            !ui.is_hidden(id)
+                && !containers.contains(&id)
+                && !matches!(
+                    ui.widget(id).kind,
+                    WidgetKind::Surface | WidgetKind::Scroll | WidgetKind::SplitView
+                )
+        })
+        .map(|id| (id, visible_part(ui, id)))
+        .filter(|(_, f)| f.width > 0.5 && f.height > 0.5)
+        .collect();
+    let mut out = Vec::new();
+    for (i, (a, fa)) in leaves.iter().enumerate() {
+        for (b, fb) in &leaves[i + 1..] {
+            let x = fa.x.max(fb.x) < (fa.x + fa.width).min(fb.x + fb.width) - 0.5;
+            let y = fa.y.max(fb.y) < (fa.y + fa.height).min(fb.y + fb.height) - 0.5;
+            if x && y {
+                let name = |id: &WidgetId| {
+                    let w = ui.widget(*id);
+                    format!("{:?} {:?}", w.kind, w.text)
+                };
+                out.push(format!("{} {fa:?} over {} {fb:?}", name(a), name(b)));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// At the 720x520 minimum, under every platform preset, no control on any
+/// tab is cut off at the preview pane's edge or drawn over another (the kit column stacks under
+/// the platform's), and no text, the token names included, is clipped.
+#[test]
+fn every_tab_fits_the_minimum_window() {
+    use aluminium_testkit::polish::{mount_with, no_clipped_text, MountOptions};
+    let spec = &playground::app().windows[0];
+    let (w, h) = (spec.min_width, spec.min_height);
+    for preset in Preset::ALL {
+        let mut ui = HeadlessUi::with_metrics(playground::app(), PresetMetrics::new(preset));
+        ui.resize(WINDOW, w, h);
+        for tab in playground::PREVIEW_TABS {
+            ui.choose_menu_item(&["View", tab.title()]).unwrap();
+            assert_eq!(
+                clipped_controls(&ui),
+                Vec::<String>::new(),
+                "{preset} {}: controls cut off at {w}x{h}",
+                tab.title()
+            );
+            assert_eq!(
+                overlapping_leaves(&ui),
+                Vec::<String>::new(),
+                "{preset} {}: widgets drawn over each other at {w}x{h}",
+                tab.title()
+            );
+            let layout = mount_with(MountOptions::new(preset, (w, h)), move || {
+                playground::window_view(tab)
+            });
+            let clipped: Vec<String> = no_clipped_text(&layout)
+                .into_iter()
+                .map(|v| v.message)
+                .collect();
+            assert_eq!(
+                clipped,
+                Vec::<String>::new(),
+                "{preset} {}: clipped text at {w}x{h}",
+                tab.title()
+            );
+        }
+    }
+}
+
+/// Copy TOML, as the kit the clipboard holds.
+fn copied_kit(ui: &mut HeadlessUi) -> DesignKit {
+    ui.choose_menu_item(&["Kit", "Copy TOML"]).unwrap();
+    DesignKit::from_toml(&ui.chrome.clipboard.clone().unwrap()).unwrap()
+}
+
+/// Erasing an optional colour removes its override: the field shows the
+/// default and Copy TOML no longer carries the colour.
+#[test]
+fn erasing_an_optional_colour_clears_it() {
+    let mut ui = HeadlessUi::new(playground::app());
+    let danger = id(&ui, "kit.status.danger");
+    ui.type_text(danger, "#123456");
+    assert_eq!(
+        copied_kit(&mut ui).status.danger,
+        Some(Rgba::rgb(0x12, 0x34, 0x56))
+    );
+    ui.type_text(danger, "");
+    assert_eq!(copied_kit(&mut ui).status.danger, None);
+    assert_eq!(ui.widget(danger).text, "");
+}
+
+/// A name the user gave the kit survives editing its parameters; an edited
+/// built-in kit is renamed Custom.
+#[test]
+fn editing_a_parameter_keeps_the_users_name() {
+    let mut ui = HeadlessUi::new(playground::app());
+    let name = id(&ui, "kit.name");
+    let accent = id(&ui, "kit.accent");
+    ui.type_text(accent, "#D6336C");
+    assert_eq!(copied_kit(&mut ui).name, "Custom", "an edited Aluminium");
+    ui.type_text(name, "Orchid");
+    ui.type_text(accent, "#7048E8");
+    assert_eq!(ui.widget(name).text, "Orchid");
+    assert_eq!(copied_kit(&mut ui).name, "Orchid");
+}
+
+/// Loading a preset clears what a colour field could not parse: the
+/// field shows the preset's colour and no error.
+#[test]
+fn a_preset_clears_a_colour_fields_error() {
+    let mut ui = HeadlessUi::new(playground::app());
+    let accent = id(&ui, "kit.accent");
+    ui.type_text(accent, "oops");
+    let errors = |ui: &HeadlessUi| {
+        ui.widgets
+            .iter()
+            .filter(|(id, w)| w.text.contains("is not a colour") && !ui.is_hidden(**id))
+            .count()
+    };
+    assert_eq!(errors(&ui), 1);
+    ui.select(id(&ui, "kit.preset"), 2);
+    assert_eq!(errors(&ui), 0, "Sorbet loaded, the error is gone");
+    // Reset is there once the kit is edited.
+    ui.type_text(id(&ui, "kit.status.danger"), "#123456");
+    ui.type_text(accent, "oops");
+    assert_eq!(errors(&ui), 1);
+    ui.choose_menu_item(&["Kit", "Reset"]).unwrap();
+    assert_eq!(errors(&ui), 0, "Reset loads the preset too");
 }
