@@ -42,6 +42,7 @@
 //! ```
 
 mod apply;
+pub mod composite;
 mod events;
 pub(crate) mod layout_pass;
 pub(crate) mod order;
@@ -75,9 +76,17 @@ pub(crate) use store::{TextOutcome, Tree};
 /// `Status`; `Mutation::Announce`, `Prop::Modal` and the capabilities
 /// `announcements` and `modal_surfaces` are new.
 ///
-/// Version 4 (WS-4D2): `SplitPane` gained `role`, a new `PaneRole`
+/// Version 4 (WS-3 Phase B): composites below the seam. `NodeKind` gained
+/// `Shape` and `Composite`; `Op` gained `SetCompositeProp`,
+/// `InsertSlotChild` and `SetTheme`; `NodeEventKind` gained the semantic
+/// events (`Invoked`, `Selected`, `Activated`, `Dismissed`) and the split
+/// and web view events; `EventMask` gained their bits; `OpError` gained
+/// the composite errors; and `Style` carries numeric weight, line height,
+/// token lengths and the layout primitives' semantics (alignment rects,
+/// grid tracks and cells).
+/// Version 5 (WS-4D2): `SplitPane` gained `role`, a new `PaneRole`
 /// (content, sidebar or inspector).
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust
@@ -92,7 +101,8 @@ impl NodeId {
 }
 
 /// What a node is. Containers (`Column`, `Row`) and `Spacer` take part in
-/// layout only; every other kind is a native widget.
+/// layout only; a [`NodeKind::Composite`] is expanded by the core into the
+/// subtree its component builds; every other kind is a native widget.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
@@ -116,11 +126,21 @@ pub enum NodeKind {
     Divider,
     Surface,
     SecureInput,
+    /// A vector path (`Prop::Path`, `Fill`, `Stroke`, ...).
+    Shape,
+    /// A component registered with the composite host (themed controls,
+    /// layout primitives, semantic components): see [`composite`]. Its
+    /// props are set with [`Op::SetCompositeProp`], its slots filled with
+    /// [`Op::InsertSlotChild`], and it reports semantic events. It needs
+    /// the runtime: a standalone [`Ui`] refuses it
+    /// ([`OpError::NeedsRuntime`]).
+    Composite(composite::CompositeKind),
 }
 
 impl NodeKind {
-    /// Every kind, in tag order.
-    pub const ALL: [NodeKind; 19] = [
+    /// Every primitive kind, in tag order (composite kinds are listed by
+    /// [`composite::registry`]).
+    pub const ALL: [NodeKind; 20] = [
         NodeKind::Column,
         NodeKind::Row,
         NodeKind::Spacer,
@@ -140,8 +160,11 @@ impl NodeKind {
         NodeKind::Divider,
         NodeKind::Surface,
         NodeKind::SecureInput,
+        NodeKind::Shape,
     ];
 
+    /// The element a node of this kind is in the tree. A composite is a
+    /// virtual column hosting its expansion.
     pub(crate) fn element(self) -> ElementKind {
         match self {
             NodeKind::Column => ElementKind::Column,
@@ -163,6 +186,8 @@ impl NodeKind {
             NodeKind::Divider => ElementKind::Divider,
             NodeKind::Surface => ElementKind::Surface,
             NodeKind::SecureInput => ElementKind::SecureInput,
+            NodeKind::Shape => ElementKind::Shape,
+            NodeKind::Composite(_) => ElementKind::Column,
         }
     }
 }
@@ -195,8 +220,18 @@ impl EventMask {
     /// [`NodeEventKind::KeyDown`]. On a `Surface` this also makes it
     /// focusable, unless `Focusable` was set.
     pub const KEY_DOWN: EventMask = EventMask(1 << 8);
+    /// [`NodeEventKind::Invoked`] (a composite's primary action).
+    pub const INVOKED: EventMask = EventMask(1 << 9);
+    /// [`NodeEventKind::Activated`] (a list's rows opened).
+    pub const ACTIVATED: EventMask = EventMask(1 << 10);
+    /// [`NodeEventKind::Dismissed`].
+    pub const DISMISSED: EventMask = EventMask(1 << 11);
+    /// The split and web view events ([`NodeEventKind::SplitChanged`],
+    /// [`NodeEventKind::Navigated`], [`NodeEventKind::TitleChanged`],
+    /// [`NodeEventKind::Message`]).
+    pub const CONTENT: EventMask = EventMask(1 << 12);
     /// Every event.
-    pub const ALL: EventMask = EventMask((1 << 9) - 1);
+    pub const ALL: EventMask = EventMask((1 << 13) - 1);
 
     /// Whether every event in `other` is in `self`.
     pub const fn contains(self, other: EventMask) -> bool {
@@ -338,7 +373,38 @@ pub enum Op {
     /// the client hears about it in the event it has not processed yet.
     SetText { id: NodeId, text: String, seq: u64 },
     /// Give the node's widget keyboard focus after the batch is applied.
+    /// For a composite, the first focusable widget it built.
     Focus { id: NodeId },
+    /// Set a prop of a composite (see [`composite`]): `name` is one of the
+    /// props its kind declares, `value` of the declared type. Colours and
+    /// lengths may be theme tokens, resolved by the core against the theme
+    /// in scope. A prop the kind binds to a control (a switch's `on`, a
+    /// slider's `value`) updates the control in place; any other prop
+    /// re-renders the composite, patching its native widgets.
+    SetCompositeProp {
+        id: NodeId,
+        name: String,
+        value: composite::Value,
+    },
+    /// Insert `child` into the slot named `slot` of the composite `parent`,
+    /// before its slot sibling `before` (last when `None`). `child` must be
+    /// detached, or already in that slot (it moves). A composite child is
+    /// part of `parent`'s rendering (a `Section` in a `Form`); any other
+    /// node is placed where `parent` puts the slot's content.
+    /// [`Op::InsertChild`] into a composite fills its first slot.
+    InsertSlotChild {
+        parent: NodeId,
+        slot: String,
+        child: NodeId,
+        before: Option<NodeId>,
+    },
+    /// Theme the app, a window or a subtree: composites (and token-valued
+    /// styles) inside resolve through it. Re-theming patches props and
+    /// frames; nothing is created or destroyed.
+    SetTheme {
+        target: composite::ThemeTarget,
+        theme: composite::ThemeSpec,
+    },
 }
 
 /// Something that happened, reported to the client.
@@ -389,6 +455,23 @@ pub enum NodeEventKind {
         key: Key,
         modifiers: Modifiers,
     },
+    /// A composite's primary action: a button pressed, a banner's or empty
+    /// state's action chosen.
+    Invoked,
+    /// A list's selection changed: the selected rows' keys.
+    Selected(Vec<String>),
+    /// A list's rows were opened (double click, Return): their keys.
+    Activated(Vec<String>),
+    /// The user dismissed a composite (a banner's close button).
+    Dismissed,
+    /// The user moved a split view's divider or collapsed a pane.
+    SplitChanged(crate::protocol::SplitChange),
+    /// A web view committed a navigation: it now shows this URL.
+    Navigated(String),
+    /// A web view's page title changed.
+    TitleChanged(String),
+    /// A web view's page posted a message to the host.
+    Message(String),
 }
 
 /// What happened to a window. See the matching [`Event`] variants.
@@ -441,6 +524,20 @@ pub enum OpError {
     WindowNotOwned(WindowId),
     /// The app is quitting or has quit; the batch was not applied.
     Quitting,
+    /// No composite kind is registered with this tag.
+    UnknownComposite(composite::CompositeKind),
+    /// The op needs a composite node and this one is not.
+    NotAComposite(NodeId),
+    /// The composite's kind declares no prop of this name.
+    UnknownProp { id: NodeId, name: String },
+    /// The value does not have the prop's declared type.
+    BadPropValue { id: NodeId, name: String },
+    /// The composite's kind declares no slot of this name (or no slot at
+    /// all, for an [`Op::InsertChild`]).
+    UnknownSlot { id: NodeId, slot: String },
+    /// Composites and themes need the runtime ([`UiCore`](crate::runtime::UiCore));
+    /// a standalone [`Ui`] has no reactive layer to expand them with.
+    NeedsRuntime(NodeId),
 }
 
 impl fmt::Display for OpError {
@@ -463,6 +560,16 @@ impl fmt::Display for OpError {
             OpError::DuplicateTimer(id) => write!(f, "timer {id} is already running"),
             OpError::WindowNotOwned(w) => write!(f, "window {w:?} belongs to the builders"),
             OpError::Quitting => f.write_str("the app is quitting or has quit"),
+            OpError::UnknownComposite(kind) => write!(f, "no composite kind {kind:?}"),
+            OpError::NotAComposite(id) => write!(f, "{id:?} is not a composite"),
+            OpError::UnknownProp { id, name } => write!(f, "{id:?} has no prop {name:?}"),
+            OpError::BadPropValue { id, name } => {
+                write!(f, "wrong type of value for prop {name:?} of {id:?}")
+            }
+            OpError::UnknownSlot { id, slot } => write!(f, "{id:?} has no slot {slot:?}"),
+            OpError::NeedsRuntime(id) => {
+                write!(f, "{id:?}: composites and themes need the runtime")
+            }
         }
     }
 }

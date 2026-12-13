@@ -64,7 +64,7 @@ pub(crate) fn edit_style(view: View, edit: impl FnOnce(&mut Style) + 'static) ->
                 node: ViewNode::Dyn(dv),
             }
         }
-        node @ (ViewNode::Scoped(_) | ViewNode::Keyed(_)) => {
+        node @ (ViewNode::Scoped(_) | ViewNode::Keyed(_) | ViewNode::Adopt(_)) => {
             edit_style(Column::new().child(View { node }).into(), edit)
         }
     }

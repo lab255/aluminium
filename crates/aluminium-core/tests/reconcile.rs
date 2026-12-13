@@ -273,3 +273,54 @@ fn keyed_reorder_emits_no_creates_or_destroys() {
         "reorder must reposition rows: {batch:?}"
     );
 }
+
+/// A Dyn as a split pane's whole content rebuilds in place: its new
+/// widgets are ordered among the pane's own children (WS-11C3's repro).
+#[test]
+fn a_dyn_in_a_split_pane_rebuilds() {
+    use aluminium_core::view::{Pane, SplitView};
+    let n = signal(2usize);
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("t", move || {
+        SplitView::new()
+            .pane(Pane::new(Dyn::new(move || {
+                let mut c = Column::new();
+                for i in 0..n.get() {
+                    c = c.child(Button::new(format!("b{i}")));
+                }
+                c.into()
+            })))
+            .pane(Pane::new(Text::new("x")))
+            .into()
+    })));
+    for count in [1, 3, 0, 2] {
+        n.set(count);
+        ui.flush();
+        for i in 0..count {
+            assert!(ui.has_text(&format!("b{i}")), "{count}: b{i}");
+        }
+        assert!(!ui.has_text(&format!("b{count}")));
+    }
+}
+
+/// The same Dyn in a row, for comparison.
+#[test]
+fn a_dyn_in_a_row_rebuilds() {
+    let n = signal(2usize);
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("t", move || {
+        Row::new()
+            .child(Dyn::new(move || {
+                let mut c = Column::new();
+                for i in 0..n.get() {
+                    c = c.child(Button::new(format!("b{i}")));
+                }
+                c.into()
+            }))
+            .child(Text::new("x"))
+            .into()
+    })));
+    for count in [1, 3, 0, 2] {
+        n.set(count);
+        ui.flush();
+        assert_eq!(ui.has_text(&format!("b{}", count.max(1) - 1)), count > 0);
+    }
+}

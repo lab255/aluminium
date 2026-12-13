@@ -218,10 +218,13 @@ pub(super) fn release_parked(core: &Rc<RefCell<CoreInner>>) {
             Err(_) => return,
         };
         if bin.is_empty() {
-            return;
+            break;
         }
         drop(bin);
     }
+    // Scopes of removed composites, and op-theme changes made while the
+    // core was borrowed.
+    super::tree::composite::host::settle(core);
 }
 
 /// A handle that runs a closure against this core while it is alive and
