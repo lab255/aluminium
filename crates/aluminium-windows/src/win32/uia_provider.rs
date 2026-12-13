@@ -34,8 +34,8 @@ use windows::Win32::UI::Accessibility::{
     UIA_IsControlElementPropertyId, UIA_IsEnabledPropertyId, UIA_LocalizedControlTypePropertyId,
     UIA_NamePropertyId, UIA_ProgressBarControlTypeId, UIA_RangeValuePatternId,
     UIA_SliderControlTypeId, UIA_SpinnerControlTypeId, UIA_TextControlTypeId,
-    UiaHostProviderFromHwnd, UiaReturnRawElementProvider, UiaRootObjectId, UIA_PATTERN_ID,
-    UIA_PROPERTY_ID,
+    UiaHostProviderFromHwnd, UiaReturnRawElementProvider, UiaRootObjectId, UIA_E_ELEMENTNOTENABLED,
+    UIA_PATTERN_ID, UIA_PROPERTY_ID,
 };
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -162,6 +162,7 @@ struct RangeState {
     min: f64,
     max: f64,
     enabled: bool,
+    indeterminate: bool,
     label: String,
     help: String,
     identifier: String,
@@ -185,11 +186,75 @@ impl RangeProvider {
             min,
             max,
             enabled: w.a11y.themed.enabled,
+            indeterminate: w.indeterminate,
             label: w.a11y.label.clone(),
             help: w.a11y.help.clone(),
             identifier: w.a11y.identifier.clone(),
             shown: !effectively_hidden(&st, id),
         })
+    }
+}
+
+/// The message a range provider posts to its slider's window to set its
+/// value (`WPARAM`: the value's `f64` bits).
+pub(super) fn set_value_message() -> u32 {
+    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| {
+        // SAFETY: a static NUL-terminated name.
+        let id = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW(windows::core::w!(
+                "Aluminium.RangeSetValue"
+            ))
+        };
+        if id == 0 {
+            windows::Win32::UI::WindowsAndMessaging::WM_NULL
+        } else {
+            id
+        }
+    })
+}
+
+/// Set themed slider `id` to `value` as a press at that value's position
+/// on its track: the thumb's centre travels from half the thumb's width
+/// to the width minus that (the core's slider), so the press lands where
+/// the core maps it back to `value`. One `ValueChanged`, as a click.
+pub(super) fn press_value(shared: &Rc<Shared>, hwnd: HWND, value: f64) {
+    use aluminium_core::protocol::{
+        Event, NativeParent, PointerButton, PointerEvent, PointerPhase, WidgetKind,
+    };
+    let target = {
+        let st = shared.state.borrow();
+        let Some(id) = st.widget_ids.get(&key(hwnd)).copied() else {
+            return;
+        };
+        let Some(w) = st.widgets.get(&id.0) else {
+            return;
+        };
+        let Some((min, max)) = w.a11y.themed.range else {
+            return;
+        };
+        if !w.a11y.themed.enabled || max <= min {
+            return;
+        }
+        // The rail's parts: filled, thumb, rest.
+        let parts: Vec<f32> =
+            super::order::document_children(&st, NativeParent::SurfaceContent(id))
+                .into_iter()
+                .filter_map(|c| st.widgets.get(&c.0))
+                .filter(|c| c.kind == WidgetKind::Surface)
+                .map(|c| c.frame.width)
+                .collect();
+        let thumb = if parts.len() == 3 { parts[1] } else { 0.0 };
+        let f = ((value - min) / (max - min)).clamp(0.0, 1.0) as f32;
+        let x = thumb / 2.0 + f * (w.frame.width - thumb).max(1.0);
+        (id, x, w.frame.height / 2.0)
+    };
+    let (id, x, y) = target;
+    for phase in [PointerPhase::Down, PointerPhase::Up] {
+        let mut event = PointerEvent::new(id, phase, x, y);
+        event.button = Some(PointerButton::Primary);
+        event.click_count = 1;
+        super::dispatch::dispatch_event(shared, Event::Pointer(event));
     }
 }
 
@@ -225,7 +290,8 @@ impl IRawElementProviderSimple_Impl for RangeProvider_Impl {
     }
 
     fn GetPatternProvider(&self, pattern: UIA_PATTERN_ID) -> Result<IUnknown> {
-        if pattern == UIA_RangeValuePatternId && self.state().is_some() {
+        // An indeterminate progress bar has no value to report.
+        if pattern == UIA_RangeValuePatternId && self.state().is_some_and(|r| !r.indeterminate) {
             let range: IRangeValueProvider = self.to_interface();
             return range.cast();
         }
@@ -262,17 +328,41 @@ impl IRawElementProviderSimple_Impl for RangeProvider_Impl {
     }
 }
 
+impl RangeProvider {
+    /// Whether automation may set the value: an enabled themed slider.
+    fn writable(r: &RangeState) -> bool {
+        r.role == AccessibilityRole::Slider && r.enabled
+    }
+}
+
 impl IRangeValueProvider_Impl for RangeProvider_Impl {
-    fn SetValue(&self, _value: f64) -> Result<()> {
-        // The themed control owns its value; it changes through its own
-        // input handling, not through automation (yet).
-        Err(windows::Win32::Foundation::E_NOTIMPL.into())
+    fn SetValue(&self, value: f64) -> Result<()> {
+        let Some(r) = self.state() else {
+            return Err(windows::Win32::Foundation::E_FAIL.into());
+        };
+        if !RangeProvider::writable(&r) {
+            return Err(windows::core::HRESULT(UIA_E_ELEMENTNOTENABLED as i32).into());
+        }
+        if !value.is_finite() || value < r.min || value > r.max {
+            return Err(windows::Win32::Foundation::E_INVALIDARG.into());
+        }
+        // Set through the core, as a press at the value's position on the
+        // track would (`procs.rs`), from the surface's own message handling.
+        // SAFETY: posting to the slider's window.
+        unsafe {
+            PostMessageW(
+                Some(self.hwnd()),
+                set_value_message(),
+                WPARAM(value.to_bits() as usize),
+                LPARAM(0),
+            )
+        }
     }
     fn Value(&self) -> Result<f64> {
         Ok(self.state().map_or(0.0, |r| r.value))
     }
     fn IsReadOnly(&self) -> Result<windows::core::BOOL> {
-        Ok(true.into())
+        Ok((!self.state().is_some_and(|r| RangeProvider::writable(&r))).into())
     }
     fn Maximum(&self) -> Result<f64> {
         Ok(self.state().map_or(0.0, |r| r.max))

@@ -766,10 +766,14 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             }
         }
         Prop::Indeterminate(on) => {
-            if kind == K::ProgressBar {
+            if matches!(kind, K::ProgressBar | K::Surface) {
+                // A themed progress bar's surface keeps it for its range
+                // provider (`uia_provider.rs`): indeterminate, no value.
                 if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                     w.indeterminate = on;
                 }
+            }
+            if kind == K::ProgressBar {
                 set_progress_marquee(shared, id, on);
             }
         }

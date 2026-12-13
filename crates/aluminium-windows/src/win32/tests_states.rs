@@ -220,3 +220,74 @@ fn a_themed_slider_exposes_its_range_to_ui_automation() {
     let (min, max, value, _) = uia_range(window, "Volume");
     assert_eq!((min, max, value), (5.0, 50.0, 20.0));
 }
+
+/// Review round 2, minor: an enabled themed slider's `RangeValue` is
+/// writable (`SetValue` sets it through the core, once), and an
+/// indeterminate themed progress bar reports no value.
+#[test]
+fn a_themed_sliders_range_value_is_writable_and_indeterminate_progress_has_none() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use windows::core::BSTR;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationRangeValuePattern, TreeScope_Descendants,
+        UIA_NamePropertyId, UIA_RangeValuePatternId,
+    };
+    let _serial = serial();
+    let changes = Rc::new(RefCell::new(Vec::<f64>::new()));
+    let c = changes.clone();
+    let mut driver = start(window(move || {
+        let c = c.clone();
+        ThemeScope::control_style(
+            ControlStyle::Themed,
+            Column::new()
+                .padding(8.0)
+                .gap(4.0)
+                .child(
+                    Slider::new(0.0, 10.0)
+                        .value(|| 2.5)
+                        .on_change(move |v| c.borrow_mut().push(v))
+                        .a11y_label("Volume")
+                        .width(200.0),
+                )
+                .child(ProgressBar::new().indeterminate(|| true).a11y_label("Busy")),
+        )
+        .into()
+    }));
+    let window = driver.window_hwnd(driver.windows()[0]).expect("window");
+    let _com = super::util::ComGuard::init();
+    // SAFETY: COM on this thread; standard in-process activation and
+    // calls on live objects.
+    let (automation, root) = unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).expect("UIA");
+        let root = automation
+            .ElementFromHandle(window)
+            .expect("window element");
+        (automation, root)
+    };
+    let find = |name: &str| unsafe {
+        let condition = automation
+            .CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(BSTR::from(name)))
+            .expect("condition");
+        root.FindFirst(TreeScope_Descendants, &condition)
+            .expect("the element")
+    };
+    // SAFETY: COM calls on live objects.
+    unsafe {
+        let range: IUIAutomationRangeValuePattern = find("Volume")
+            .GetCurrentPatternAs(UIA_RangeValuePatternId)
+            .expect("RangeValue");
+        assert!(!range.CurrentIsReadOnly().expect("IsReadOnly").as_bool());
+        range.SetValue(7.5).expect("SetValue");
+        driver.pump(SETTLE);
+        let got = changes.borrow().clone();
+        assert_eq!(got.len(), 1, "one change: {got:?}");
+        assert!((got[0] - 7.5).abs() < 0.05, "set to {got:?}");
+        let busy = find("Busy")
+            .GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId);
+        assert!(busy.is_err(), "an indeterminate progress bar has a value");
+    }
+}

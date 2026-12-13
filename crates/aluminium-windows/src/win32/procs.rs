@@ -423,6 +423,11 @@ pub(super) fn handle_surface_message(
     if msg == WM_GETOBJECT && clickable() {
         return surface_acc::get_object(hwnd, wparam, lparam);
     }
+    if msg == super::uia_provider::set_value_message() {
+        // A themed slider's UIA SetValue (`uia_provider.rs`).
+        super::uia_provider::press_value(shared, hwnd, f64::from_bits(wparam.0 as u64));
+        return Some(LRESULT(0));
+    }
     if msg == surface_acc::invoke_message() {
         // The default action of a clickable surface's accessible object
         // (UIA Invoke): one Clicked, if it can still be pressed.
