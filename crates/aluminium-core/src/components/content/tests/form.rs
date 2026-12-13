@@ -1278,3 +1278,232 @@ fn a_long_grouped_footer_wraps_inside_the_trailing_inset() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Keyed rows, navigable rows and a section's enabled state (WS-11C3, Appliance)
+
+use crate::components::content::NavigableRow;
+
+fn visible_dividers(ui: &HeadlessUi) -> usize {
+    ui.widgets
+        .iter()
+        .filter(|(id, w)| w.kind == WidgetKind::Divider && !ui.is_hidden(**id))
+        .count()
+}
+
+fn accounts_form(accounts: Signal<Vec<&'static str>>) -> View {
+    Page::new()
+        .child(
+            Form::new()
+                .section(
+                    Section::new("Accounts")
+                        .field(Field::new("Name", TextInput::new))
+                        .rows_keyed(
+                            move || accounts.get(),
+                            |a| *a,
+                            |a| {
+                                Field::new(format!("Account {a}"), {
+                                    let id = format!("account.{a}");
+                                    move || TextInput::new().test_id(id.clone())
+                                })
+                                .into()
+                            },
+                        ),
+                )
+                .section(Section::new("Devices").rows_keyed(
+                    move || accounts.get(),
+                    |a| *a,
+                    |a| LabeledContent::new(format!("Device {a}"), || Text::new("on")).into(),
+                )),
+        )
+        .into()
+}
+
+/// Keyed rows are the section's rows: grouped and separated like its
+/// others, labelled like its fields, and a row whose key stays keeps its
+/// control through additions, removals and reorders. A section of keyed
+/// rows with none draws no group.
+#[test]
+fn keyed_rows_keep_their_controls_and_are_grouped_like_the_sections_rows() {
+    for (name, theme) in IDIOMS {
+        let theme = theme();
+        let cards = theme.idiom.platform == crate::theme::Platform::Windows;
+        let accounts = signal(vec!["a", "b"]);
+        let mut ui = run(theme, 560.0, 700.0, move || accounts_form(accounts));
+        // Name, Account a, Account b; Device a, Device b.
+        let separators = if cards { 0 } else { 3 };
+        assert_eq!(visible_dividers(&ui), separators, "{name}");
+        if cards {
+            assert_eq!(
+                tagged(&ui, tags::FORM_CARD).len(),
+                5,
+                "{name}: a card per row"
+            );
+        } else {
+            assert_eq!(group_surfaces(&ui).len(), 2, "{name}");
+        }
+        let b = ui.find_by_test_id("account.b").unwrap();
+        assert_eq!(
+            ui.widgets[&b].a11y_label.as_deref(),
+            Some("Account b"),
+            "{name}"
+        );
+        // TODO(core): a keyed row typed into loses its identity at the
+        // list's next change, in any `list_keyed` (reported to the
+        // coordinator); its text is checked here once that is fixed.
+        let name_label = frame_of(&ui, "Name");
+        let a_label = frame_of(&ui, "Account a");
+        assert_eq!(a_label.x, name_label.x, "{name}: at the row inset");
+        assert!(a_label.y > name_label.y, "{name}: after the section's row");
+
+        accounts.set(vec!["c", "b"]);
+        ui.flush();
+        assert_eq!(ui.find_by_test_id("account.b"), Some(b), "{name}: kept");
+        assert!(ui.find_by_test_id("account.a").is_none(), "{name}");
+        assert!(ui.has_text("Account c"), "{name}");
+        assert_eq!(visible_dividers(&ui), separators, "{name}");
+        assert!(
+            frame_of(&ui, "Account c").y < frame_of(&ui, "Account b").y,
+            "{name}: in the list's order"
+        );
+
+        accounts.set(Vec::new());
+        ui.flush();
+        assert_eq!(visible_dividers(&ui), 0, "{name}: Name is the last row");
+        assert_eq!(
+            group_surfaces(&ui).len(),
+            1,
+            "{name}: an empty keyed section draws no group"
+        );
+        assert!(ui.has_text("Devices"), "{name}: its header stays");
+
+        accounts.set(vec!["d"]);
+        ui.flush();
+        assert_eq!(visible_dividers(&ui), if cards { 0 } else { 1 }, "{name}");
+    }
+}
+
+/// A navigable row is one button named by its label, with its value and
+/// the disclosure chevron at the trailing edge; a click or Space runs it.
+#[test]
+fn a_navigable_row_is_one_button_with_its_value_and_a_disclosure() {
+    for (name, theme) in IDIOMS {
+        let opened = signal(0u32);
+        let mut ui = run(theme(), 560.0, 400.0, move || {
+            Page::new()
+                .child(
+                    Form::new().section(
+                        Section::new("Sync")
+                            .field(Field::new("Name", TextInput::new))
+                            .row(
+                                NavigableRow::new("Accounts", move || opened.update(|n| *n += 1))
+                                    .value("2")
+                                    .test_id("accounts"),
+                            ),
+                    ),
+                )
+                .into()
+        });
+        let row = ui.find_by_test_id("accounts").expect("the row");
+        let w = &ui.widgets[&row];
+        assert_eq!(
+            w.a11y_role,
+            Some(crate::protocol::AccessibilityRole::Button),
+            "{name}"
+        );
+        assert_eq!(w.a11y_label.as_deref(), Some("Accounts"), "{name}");
+        let row_frame = ui.absolute_frame(row);
+        let label = frame_of(&ui, "Accounts");
+        let value = frame_of(&ui, "2");
+        let chevron = ui.absolute_frame(tagged(&ui, tags::FORM_DISCLOSURE)[0]);
+        assert!(
+            label.x < value.x && value.x < chevron.x,
+            "{name}: label, value, chevron"
+        );
+        assert!(
+            chevron.x + chevron.width > row_frame.x + row_frame.width - 40.0,
+            "{name}: the chevron at the trailing edge: {chevron:?} in {row_frame:?}"
+        );
+        assert!(
+            label.x >= row_frame.x && label.x + label.width <= row_frame.x + row_frame.width,
+            "{name}: the label is in the button"
+        );
+        assert!(
+            ui.widgets[&tagged(&ui, tags::FORM_DISCLOSURE)[0]]
+                .a11y_label
+                .is_none(),
+            "{name}: the chevron is decoration"
+        );
+        ui.click_id(row);
+        assert_eq!(opened.get(), 1, "{name}");
+        ui.focus(row);
+        ui.press_key(
+            crate::protocol::WindowId(1),
+            crate::protocol::Key::Space,
+            crate::protocol::Modifiers::NONE,
+        );
+        assert_eq!(opened.get(), 2, "{name}: Space presses it");
+    }
+}
+
+/// A disabled section disables every control in its rows (its keyed rows
+/// and navigable rows too) and draws its labels disabled; enabling it
+/// again leaves a control the app disabled itself disabled.
+#[test]
+fn a_disabled_section_disables_its_rows() {
+    for (name, theme) in IDIOMS {
+        let on = signal(false);
+        let opened = signal(0u32);
+        let mut ui = run(theme(), 560.0, 600.0, move || {
+            Page::new()
+                .child(
+                    Form::new()
+                        .section(Section::new("Sync").field(Field::toggle("Sync", on)))
+                        .section(
+                            Section::new("Options")
+                                .enabled(on)
+                                .field(Field::new("Server", || TextInput::new().test_id("server")))
+                                .field(Field::new("Port", || {
+                                    TextInput::new().enabled(false).test_id("port")
+                                }))
+                                .rows_keyed(
+                                    || vec![1u8],
+                                    |k| *k,
+                                    |_| {
+                                        Field::new("Folder", || TextInput::new().test_id("folder"))
+                                            .into()
+                                    },
+                                )
+                                .row(
+                                    NavigableRow::new("Advanced", move || {
+                                        opened.update(|n| *n += 1)
+                                    })
+                                    .test_id("advanced"),
+                                ),
+                        ),
+                )
+                .into()
+        });
+        let ids = ["server", "port", "folder", "advanced"]
+            .map(|id| ui.find_by_test_id(id).unwrap_or_else(|| panic!("{id}")));
+        for id in ids {
+            assert!(!ui.widgets[&id].enabled, "{name}: {id:?}");
+        }
+        let disabled_label = ui.widgets[&visible_text(&ui, "Server")].text_color;
+        ui.click_id(ids[3]);
+        assert_eq!(opened.get(), 0, "{name}: a disabled row does nothing");
+
+        on.set(true);
+        ui.flush();
+        for (i, id) in ids.into_iter().enumerate() {
+            assert_eq!(ui.widgets[&id].enabled, i != 1, "{name}: {i}");
+        }
+        let enabled_label = ui.widgets[&visible_text(&ui, "Server")].text_color;
+        assert_ne!(
+            disabled_label, enabled_label,
+            "{name}: drawn disabled until enabled"
+        );
+        ui.click_id(ids[3]);
+        assert_eq!(opened.get(), 1, "{name}");
+    }
+}

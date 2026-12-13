@@ -49,6 +49,17 @@ impl<T: Clone + 'static> Clone for Bound<T> {
     }
 }
 
+/// Values compare by value; signals by identity.
+impl<T: PartialEq + 'static> PartialEq for Bound<T> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Bound::Value(a), Bound::Value(b)) => a == b,
+            (Bound::Signal(a), Bound::Signal(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
 impl<T: Clone + 'static> Bound<T> {
     /// The current value. Tracked when it is a signal.
     pub fn get(&self) -> T {
@@ -172,6 +183,10 @@ pub mod tags {
     pub const FORM_GROUP: &str = "form.group";
     /// A grouped row's own card (painted while rows are cards).
     pub const FORM_CARD: &str = "form.card";
+    /// A navigable form row (the whole row is its button).
+    pub const FORM_NAVIGABLE_ROW: &str = "form.navigable.row";
+    /// A navigable form row's disclosure chevron.
+    pub const FORM_DISCLOSURE: &str = "form.disclosure";
     /// The surface of a [`Group`](crate::components::content::Group).
     pub const GROUP: &str = "group";
     /// A group's title.
@@ -376,6 +391,60 @@ fn is_control(el: &Element) -> bool {
         ElementKind::Surface => el.handlers.on_click.is_some() || el.handlers.on_key_down.is_some(),
         _ => false,
     }
+}
+
+/// Disable every control in `view` while `gate` is false, on top of its
+/// own `enabled` (a section's [`enabled`](super::Section::enabled)). Views
+/// built later (dynamic and scoped) are gated when they are built.
+// TODO(wave 5): an adopted client node and a keyed list inside a row are
+// not gated.
+pub(crate) fn gate_enabled(view: &mut View, gate: &Rc<dyn Fn() -> bool>) {
+    match &mut view.node {
+        ViewNode::Element(el) => {
+            if is_control(el) {
+                gate_element(el, gate.clone());
+            }
+            for child in &mut el.children {
+                gate_enabled(child, gate);
+            }
+        }
+        ViewNode::Dyn(dv) => {
+            let (inner, gate) = (dv.builder.clone(), gate.clone());
+            dv.builder = Rc::new(move || {
+                let mut view = inner();
+                gate_enabled(&mut view, &gate);
+                view
+            });
+        }
+        ViewNode::Scoped(sv) => {
+            let build = std::mem::replace(&mut sv.build, Box::new(unreachable_view));
+            let gate = gate.clone();
+            sv.build = Box::new(move || {
+                let mut view = build();
+                gate_enabled(&mut view, &gate);
+                view
+            });
+        }
+        _ => {}
+    }
+}
+
+/// `el` enabled while its own `enabled` and `gate` both hold.
+pub(crate) fn gate_element(el: &mut Element, gate: Rc<dyn Fn() -> bool>) {
+    let kind = discriminant(&Prop::Enabled(true));
+    let own: Rc<dyn Fn() -> bool> =
+        if let Some(Prop::Enabled(on)) = el.props.iter().find(|p| discriminant(*p) == kind) {
+            let on = *on;
+            Rc::new(move || on)
+        } else if let Some(prop) = el.dyn_props.iter().find(|d| d.kind() == kind).cloned() {
+            Rc::new(move || matches!(prop.eval(), Prop::Enabled(true)))
+        } else {
+            Rc::new(|| true)
+        };
+    el.push_dyn_prop(
+        Prop::Enabled(true),
+        Rc::new(move || Prop::Enabled(own() && gate())),
+    );
 }
 
 /// Whether `el` already has a prop of `sample`'s kind, static or reactive.
