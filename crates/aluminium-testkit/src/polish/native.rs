@@ -50,7 +50,7 @@ pub fn mount_on<D: TestDriverExt>(
 /// `options.app(content)` (a backend's own test, say, that launches its
 /// driver its own way). Mounts the headless shadow, then reads the
 /// geometry back from `driver` as [`mount_on`] does, resizing each window
-/// natively and leaving it at the last of [`RESIZES`]' sizes.
+/// natively and leaving it at the last of the resize sizes.
 ///
 /// `options.controls` names the control metrics the driver lays out with.
 /// A driver laying out with a backend's measured `PlatformMetrics`
