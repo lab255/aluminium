@@ -393,9 +393,14 @@ pub(crate) fn invoke(command: &Command) -> bool {
                 on_choose: None,
                 suppressed,
             };
+            let recheck = command.clone();
             alert.show_then(move |role| {
                 if role.is_some_and(|r| r.confirms()) {
-                    run();
+                    // The command may have been disabled while the user
+                    // was answering.
+                    if crate::reactive::untrack(|| recheck.is_enabled()) {
+                        crate::reactive::batch(|| run());
+                    }
                 } else if let Some(s) = suppressed {
                     // Only a confirmed choice stops the asking.
                     s.set(false);

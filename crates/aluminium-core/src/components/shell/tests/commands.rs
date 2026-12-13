@@ -354,3 +354,36 @@ fn a_confirmation_with_suppression_stops_asking_once_confirmed_with_the_box_chec
     assert_eq!(dialogs(&ui), 0, "no longer asks");
     assert_eq!(ran.get(), 2);
 }
+
+#[test]
+fn a_command_disabled_while_its_confirmation_is_open_does_not_run() {
+    let ran = signal(0u32);
+    let enabled = signal(true);
+    let app = App::new()
+        .commands(move || {
+            Commands::new().command(
+                CommandGroup::Edit,
+                Command::new("note.erase", "Erase Note")
+                    .enabled(enabled)
+                    .confirm(
+                        Alert::new("Erase the note?")
+                            .action(AlertAction::destructive("Erase"))
+                            .action(AlertAction::cancel()),
+                    )
+                    .on_invoke(move || ran.update(|n| *n += 1)),
+            )
+        })
+        .window(Window::new("Notes", || Column::new().into()));
+    let mut ui = mount(app, Platform::MacOS, Caps::Full);
+    ui.choose_menu_item(&["Edit", "Erase Note"]).unwrap();
+    let (id, alert) = ui.only_alert();
+    let erase = alert
+        .buttons
+        .iter()
+        .position(|b| b.title == "Erase")
+        .unwrap();
+    enabled.set(false);
+    ui.flush();
+    ui.complete_alert(id, Some(erase));
+    assert_eq!(ran.get(), 0, "disabled before the user confirmed");
+}
