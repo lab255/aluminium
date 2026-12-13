@@ -761,6 +761,30 @@ fn a_page_title_is_a_title1_heading_above_its_content() {
     assert_eq!(PageProps::default().title, None);
 }
 
+#[test]
+fn a_page_test_id_names_its_scroll_view_and_its_heading() {
+    let ui = run(LayoutMetrics::macos(), 500.0, 400.0, || {
+        Page::new()
+            .title("Appearance")
+            .test_id("settings")
+            .child(Text::new("first"))
+            .into()
+    });
+    let scroll = ui
+        .find_by_test_id("settings")
+        .expect("the page's scroll view");
+    assert_eq!(ui.widget(scroll).kind, WidgetKind::Scroll);
+    assert_eq!(
+        ui.find_by_test_id("settings.title"),
+        ui.find_by_text("Appearance")
+    );
+    // Without a test id, neither is named.
+    let ui = run(LayoutMetrics::macos(), 500.0, 400.0, || {
+        Page::new().title("Appearance").into()
+    });
+    assert_eq!(ui.find_by_test_id("settings.title"), None);
+}
+
 /// Acceptance: a `Page` scrolls when it is shorter than its content, and
 /// a page that fits still fills its window (its content column is at least
 /// the viewport's height).
