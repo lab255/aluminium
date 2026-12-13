@@ -346,15 +346,15 @@ impl MacosTestDriver {
         })
     }
 
-    /// Scroll log view `id` by `lines` wheel lines (negative: up, towards
-    /// the start), through the scroll view's own `scrollWheel:`, as a
-    /// mouse wheel or trackpad does.
+    /// Scroll log view `id` by `pixels` (positive: up, towards the start;
+    /// negative: down) through the scroll view's own `scrollWheel:`, with
+    /// the precise-delta wheel event a trackpad sends.
     pub fn log_scroll_wheel(&mut self, id: WidgetId, pixels: i32) -> Result<(), String> {
         let scroll: Retained<NSView> = self
             .with_log(id, |log| log.scroll.clone().into_super())
             .ok_or_else(|| format!("{id} is not a log view"))?;
         // Positive wheel deltas scroll towards the start.
-        let cg = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, -pixels, 0, 0)
+        let cg = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, pixels, 0, 0)
             .ok_or("no scroll event")?;
         let event = NSEvent::eventWithCGEvent(&cg).ok_or("no NSEvent for the scroll")?;
         scroll.scrollWheel(&event);

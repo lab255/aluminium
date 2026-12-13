@@ -1,0 +1,302 @@
+//! Log views on AppKit: a read-only monospaced `NSTextView` that takes
+//! `AppendText` as an append to its text storage, drops its oldest lines
+//! past the cap, and follows the tail until the user scrolls up.
+//!
+//! Text is appended from a button's click handler, so it travels as the
+//! core sends it in an event batch.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+use aluminium_core::prelude::*;
+use aluminium_core::{WidgetId, WidgetKind};
+use aluminium_macos::{LogStats, MacosTestDriver};
+use objc2_app_kit::NSTextView;
+
+use super::common::{driver, find_text, only, SETTLE};
+
+pub const TESTS: &[(&str, fn())] = &[
+    (
+        "log_view::appended_text_is_inserted_at_the_end_in_a_monospaced_read_only_view",
+        appended_text_is_inserted_at_the_end_in_a_monospaced_read_only_view,
+    ),
+    (
+        "log_view::text_appended_before_the_view_is_built_is_shown",
+        text_appended_before_the_view_is_built_is_shown,
+    ),
+    (
+        "log_view::the_line_cap_drops_the_oldest_lines",
+        the_line_cap_drops_the_oldest_lines,
+    ),
+    (
+        "log_view::a_partial_line_is_completed_by_the_next_append",
+        a_partial_line_is_completed_by_the_next_append,
+    ),
+    (
+        "log_view::following_stops_when_the_user_scrolls_up_and_resumes_at_the_bottom",
+        following_stops_when_the_user_scrolls_up_and_resumes_at_the_bottom,
+    ),
+    (
+        "log_view::without_follow_tail_the_view_stays_at_the_top",
+        without_follow_tail_the_view_stays_at_the_top,
+    ),
+    (
+        "log_view::trimming_keeps_the_line_the_user_is_reading_in_view",
+        trimming_keeps_the_line_the_user_is_reading_in_view,
+    ),
+    (
+        "log_view::ten_thousand_lines_cost_only_what_is_appended",
+        ten_thousand_lines_cost_only_what_is_appended,
+    ),
+    (
+        "log_view::a_log_view_is_an_application_log_to_accessibility",
+        a_log_view_is_an_application_log_to_accessibility,
+    ),
+];
+
+type Action = Rc<RefCell<Option<Box<dyn FnMut()>>>>;
+
+/// A window with a "Run" button, which runs the action the test sets, and
+/// the log view `log` builds.
+fn log_app(action: &Action, log: impl Fn() -> LogView + 'static) -> App {
+    let action = action.clone();
+    App::new().window(
+        Window::new("Log", move || {
+            let action = action.clone();
+            Column::new()
+                .child(Button::new("Run").on_click(move || {
+                    if let Some(f) = action.borrow_mut().as_mut() {
+                        f();
+                    }
+                }))
+                .child(log())
+                .into()
+        })
+        .size(360.0, 220.0),
+    )
+}
+
+/// Run `f` from the button's click handler, in an event batch.
+fn run(driver: &mut MacosTestDriver, action: &Action, f: impl FnMut() + 'static) {
+    *action.borrow_mut() = Some(Box::new(f));
+    let button = find_text(driver, "Run");
+    driver.perform(button, NativeAction::Click);
+    driver.pump(Duration::from_millis(60));
+}
+
+fn append(driver: &mut MacosTestDriver, action: &Action, log: &LogHandle, text: String) {
+    let log = log.clone();
+    let mut text = Some(text);
+    run(driver, action, move || {
+        if let Some(text) = text.take() {
+            log.append(text);
+        }
+    });
+}
+
+fn numbered(from: usize, to: usize) -> String {
+    (from..to).map(|n| format!("line {n}\n")).collect()
+}
+
+fn setup(
+    log: impl Fn(&LogHandle) -> LogView + 'static,
+) -> (MacosTestDriver, Action, LogHandle, WidgetId) {
+    let action: Action = Rc::default();
+    let handle = LogHandle::new();
+    let h = handle.clone();
+    let driver = driver(log_app(&action, move || log(&h)));
+    let id = only(&driver, WidgetKind::LogView);
+    (driver, action, handle, id)
+}
+
+fn appended_text_is_inserted_at_the_end_in_a_monospaced_read_only_view() {
+    let (mut driver, action, log, id) = setup(LogView::new);
+    let before = driver.log_stats(id).expect("log view");
+    append(&mut driver, &action, &log, "first\nsecond\n".into());
+    append(&mut driver, &action, &log, "third\n".into());
+    assert_eq!(
+        driver.log_text(id).as_deref(),
+        Some("first\nsecond\nthird\n")
+    );
+    assert_eq!(driver.log_line_count(id), Some(3));
+    let after = driver.log_stats(id).expect("log view");
+    assert_eq!(
+        after.inserted_units - before.inserted_units,
+        "first\nsecond\nthird\n".len() as u64,
+        "only the appended text crossed into the storage"
+    );
+    assert_eq!(after.deleted_units, before.deleted_units);
+    assert_eq!(after.edits - before.edits, 2, "one storage edit per append");
+
+    let scroll = driver.view(id).expect("view");
+    let text = scroll
+        .subviews()
+        .iter()
+        .find_map(|clip| {
+            clip.subviews()
+                .iter()
+                .find_map(|v| v.downcast::<NSTextView>().ok())
+        })
+        .expect("the scroll view holds a text view");
+    assert!(!text.isEditable(), "a log is read-only");
+    assert!(
+        text.isSelectable(),
+        "a log's text can be selected and copied"
+    );
+    let font = text.font().expect("font");
+    assert!(font.isFixedPitch(), "{font:?} is monospaced");
+    // The appended text has the same font: it is not reset per append.
+    let storage = unsafe { text.textStorage() }.expect("storage");
+    let attrs = unsafe {
+        storage.attributesAtIndex_effectiveRange(storage.length() - 2, std::ptr::null_mut())
+    };
+    let font = attrs
+        .objectForKey(unsafe { objc2_app_kit::NSFontAttributeName })
+        .and_then(|f| f.downcast::<objc2_app_kit::NSFont>().ok())
+        .expect("appended text has a font");
+    assert!(font.isFixedPitch());
+}
+
+fn text_appended_before_the_view_is_built_is_shown() {
+    let action: Action = Rc::default();
+    let handle = LogHandle::new();
+    handle.append("early\n");
+    let h = handle.clone();
+    let driver = driver(log_app(&action, move || LogView::new(&h)));
+    let id = only(&driver, WidgetKind::LogView);
+    assert_eq!(driver.log_text(id).as_deref(), Some("early\n"));
+}
+
+fn the_line_cap_drops_the_oldest_lines() {
+    let (mut driver, action, log, id) = setup(|h| LogView::new(h).max_lines(3));
+    append(&mut driver, &action, &log, "1\n2\n".into());
+    assert_eq!(driver.log_text(id).as_deref(), Some("1\n2\n"));
+    append(&mut driver, &action, &log, "3\n4\n5\n".into());
+    assert_eq!(driver.log_text(id).as_deref(), Some("3\n4\n5\n"));
+    assert_eq!(driver.log_line_count(id), Some(3));
+    let stats = driver.log_stats(id).expect("log view");
+    assert_eq!(stats.deleted_units, 4, "only \"1\\n2\\n\" was deleted");
+}
+
+fn a_partial_line_is_completed_by_the_next_append() {
+    let (mut driver, action, log, id) = setup(|h| LogView::new(h).max_lines(2));
+    append(&mut driver, &action, &log, "a\nhal".into());
+    append(&mut driver, &action, &log, "f\nb\n".into());
+    // "hal" + "f\n" is one line, so the cap of two keeps it.
+    assert_eq!(driver.log_text(id).as_deref(), Some("half\nb\n"));
+    assert_eq!(driver.log_line_count(id), Some(2));
+}
+
+fn following_stops_when_the_user_scrolls_up_and_resumes_at_the_bottom() {
+    let (mut driver, action, log, id) = setup(LogView::new);
+    append(&mut driver, &action, &log, numbered(0, 200));
+    assert_eq!(driver.log_at_end(id), Some(true), "follows the tail");
+    let bottom = driver.log_scroll_offset(id).expect("offset");
+    assert!(bottom > 0.0, "200 lines overflow the view");
+
+    // The user scrolls up: new text no longer moves the view.
+    driver.log_scroll_wheel(id, 400).expect("scroll up");
+    let reading = driver.log_scroll_offset(id).expect("offset");
+    assert!(
+        reading < bottom - 100.0,
+        "scrolled up: {reading} vs {bottom}"
+    );
+    assert_eq!(driver.log_at_end(id), Some(false));
+    let top = driver.log_top_line(id).expect("top line");
+    append(&mut driver, &action, &log, numbered(200, 260));
+    assert_eq!(driver.log_scroll_offset(id), Some(reading), "stays put");
+    assert_eq!(driver.log_top_line(id), Some(top));
+    assert_eq!(driver.log_at_end(id), Some(false));
+
+    // Back at the bottom, following resumes.
+    for _ in 0..20 {
+        if driver.log_at_end(id) == Some(true) {
+            break;
+        }
+        driver.log_scroll_wheel(id, -500).expect("scroll down");
+    }
+    assert_eq!(
+        driver.log_at_end(id),
+        Some(true),
+        "scrolled back to the end"
+    );
+    append(&mut driver, &action, &log, numbered(260, 300));
+    assert_eq!(driver.log_at_end(id), Some(true), "follows again");
+    assert!(driver.log_scroll_offset(id).expect("offset") > bottom);
+}
+
+fn without_follow_tail_the_view_stays_at_the_top() {
+    let (mut driver, action, log, id) = setup(|h| LogView::new(h).follow_tail(false));
+    append(&mut driver, &action, &log, numbered(0, 200));
+    assert_eq!(driver.log_scroll_offset(id), Some(0.0));
+    assert_eq!(driver.log_top_line(id).as_deref(), Some("line 0"));
+    assert_eq!(driver.log_at_end(id), Some(false));
+}
+
+fn trimming_keeps_the_line_the_user_is_reading_in_view() {
+    let (mut driver, action, log, id) = setup(|h| LogView::new(h).max_lines(150));
+    append(&mut driver, &action, &log, numbered(0, 150));
+    // Scroll up to somewhere past the lines the next append drops.
+    driver.log_scroll_wheel(id, 600).expect("scroll up");
+    let top = driver.log_top_line(id).expect("top line");
+    let n: usize = top
+        .trim_start_matches("line ")
+        .parse()
+        .expect("numbered line");
+    assert!(n > 40, "reading line {n}, which the next append keeps");
+    append(&mut driver, &action, &log, numbered(150, 190));
+    assert!(driver.log_text(id).expect("text").starts_with("line 40\n"));
+    assert_eq!(
+        driver.log_top_line(id).as_deref(),
+        Some(top.as_str()),
+        "the text deleted above did not move what the user reads"
+    );
+}
+
+fn ten_thousand_lines_cost_only_what_is_appended() {
+    let (mut driver, action, log, id) = setup(|h| LogView::new(h).max_lines(5_000));
+    let start = Instant::now();
+    let mut appended = 0u64;
+    let mut batches = 0u64;
+    for chunk in 0..100 {
+        let text = numbered(chunk * 100, chunk * 100 + 100);
+        appended += text.len() as u64;
+        batches += 1;
+        append(&mut driver, &action, &log, text);
+    }
+    let elapsed = start.elapsed();
+    assert_eq!(driver.log_line_count(id), Some(5_000));
+    let text = driver.log_text(id).expect("text");
+    assert!(text.starts_with("line 5000\n") && text.ends_with("line 9999\n"));
+    let LogStats {
+        inserted_units,
+        deleted_units,
+        edits,
+    } = driver.log_stats(id).expect("log view");
+    assert_eq!(
+        inserted_units, appended,
+        "each line crossed into the storage exactly once"
+    );
+    assert_eq!(deleted_units, appended - text.len() as u64);
+    // The initial (empty) text, one append per batch, and one trim per
+    // batch once the cap is reached: never a rewrite of the whole text.
+    assert!(edits <= 1 + 2 * batches, "{edits} storage edits");
+    // Generous: each batch also pumps the loop for 60ms.
+    assert!(
+        elapsed < Duration::from_secs(30),
+        "10,000 lines took {elapsed:?}"
+    );
+    driver.pump(SETTLE);
+}
+
+fn a_log_view_is_an_application_log_to_accessibility() {
+    let (mut driver, action, log, _) = setup(LogView::new);
+    append(&mut driver, &action, &log, "hello\n".into());
+    let tree = driver.a11y_tree();
+    assert!(
+        tree.lines().any(|l| l.trim_start().starts_with("log")),
+        "no log role in\n{tree}"
+    );
+}
