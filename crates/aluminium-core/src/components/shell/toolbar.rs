@@ -367,7 +367,8 @@ pub(crate) fn primary_menu_commands(shell: &Rc<ShellShared>, shown: &[String]) -
         .filter(|(g, _)| {
             !menu_bar || (gnome && matches!(g, CommandGroup::App | CommandGroup::Help))
         })
-        .flat_map(|(_, list)| list.iter())
+        // A primary menu lists a submenu's commands in its place.
+        .flat_map(|(_, list)| super::command::leaves(list))
         .filter(|c| !shown.contains(&c.props.id))
         .filter(|c| !(gnome && menu_bar && c.props.role == CommandRole::Quit))
         .cloned()

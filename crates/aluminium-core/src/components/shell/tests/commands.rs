@@ -8,7 +8,9 @@ use crate::components::shell::{
     CommandRole, Commands, Settings, SettingsPane, Toolbar, ToolbarItem,
 };
 use crate::inspect::{AlertResponse, BackendTestDriver};
-use crate::protocol::{Icon, Key, Modifiers, Shortcut, ToolbarPlacement, WindowId};
+use crate::protocol::{
+    Icon, Key, Modifiers, NativeMenuEntry, Shortcut, ToolbarPlacement, WindowId,
+};
 use crate::reactive::{signal, Signal};
 use crate::theme::Platform;
 use crate::view::{Button, Column, Text};
@@ -921,4 +923,138 @@ fn the_shortcuts_sent_follow_the_backend_platform_not_the_host() {
         );
     }
     assert_eq!(mac_log, vec!["new", "save"]);
+}
+
+/// A notes app with a "Move to Folder" submenu in File, as
+/// `Commands::submenu` declares it.
+fn notes(log: Signal<Vec<&'static str>>) -> App {
+    App::new()
+        .name("Notes")
+        .commands(move || {
+            Commands::standard()
+                .group(
+                    CommandGroup::File,
+                    [Command::new("note.new", "New Note")
+                        .on_invoke(move || log.update(|l| l.push("new")))],
+                )
+                .submenu(
+                    CommandGroup::File,
+                    "Move to Folder",
+                    [
+                        Command::new("note.move.inbox", "Inbox")
+                            .on_invoke(move || log.update(|l| l.push("inbox"))),
+                        Command::new("note.move.archive", "Archive")
+                            .shortcut(Shortcut::primary('j'))
+                            .on_invoke(move || log.update(|l| l.push("archive"))),
+                    ],
+                )
+        })
+        .window(Window::new("Notes", || {
+            crate::view::Surface::new()
+                .test_id("note")
+                .context_menu(|| {
+                    CommandMenu::new()
+                        .command("note.new")
+                        .submenu(
+                            "Move to Folder",
+                            CommandMenu::new()
+                                .command("note.move.inbox")
+                                .command("note.move.archive"),
+                        )
+                        .into()
+                })
+                .into()
+        }))
+}
+
+fn notes_declared() -> Vec<(String, String)> {
+    [
+        ("note.new", "New Note"),
+        ("note.move.inbox", "Inbox"),
+        ("note.move.archive", "Archive"),
+    ]
+    .into_iter()
+    .map(|(a, b)| (a.to_string(), b.to_string()))
+    .collect()
+}
+
+#[test]
+fn a_commands_submenu_is_in_its_groups_menu_and_its_commands_work() {
+    for (name, platform) in PLATFORMS {
+        let log = signal(vec![]);
+        let mut ui = mount(notes(log), platform, Caps::Full);
+        let file = ui
+            .menu_bar
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|m| m.title == "File")
+            .unwrap();
+        let entries: Vec<String> = file
+            .entries
+            .iter()
+            .map(|e| match e {
+                NativeMenuEntry::Item(i) => i.title.clone(),
+                NativeMenuEntry::Submenu(m) => format!("{} ▸", m.title),
+                NativeMenuEntry::Separator => "—".into(),
+            })
+            .collect();
+        assert_eq!(
+            entries[..2],
+            ["New Note".to_string(), "Move to Folder ▸".to_string()],
+            "{name}: the submenu, after the group's commands, holds its own"
+        );
+        assert_eq!(
+            ui.menu_item(&["File", "Move to Folder", "Archive"])
+                .unwrap()
+                .shortcut,
+            Some(Shortcut::primary_for('j', platform)),
+            "{name}"
+        );
+        ui.choose_menu_item(&["File", "Move to Folder", "Inbox"])
+            .unwrap();
+        ui.press_key(W, Key::Character('j'), Modifiers::PRIMARY);
+        assert_eq!(log.get(), vec!["inbox", "archive"], "{name}");
+    }
+}
+
+#[test]
+fn a_submenus_commands_are_reachable_and_their_shortcuts_work_without_a_menu_bar() {
+    for (name, platform) in PLATFORMS {
+        for caps in CAPS {
+            let mut ui = mount(notes(signal(vec![])), platform, caps);
+            let missing = command_reachability(&mut ui, W, &notes_declared());
+            assert!(
+                missing.is_empty(),
+                "{name} {caps:?}: unreachable {missing:?}"
+            );
+            let log = signal(vec![]);
+            let mut ui = mount_menu_less(notes(log), platform, caps);
+            let missing = command_reachability(&mut ui, W, &notes_declared());
+            assert!(
+                missing.is_empty(),
+                "{name} {caps:?} menu-less: unreachable {missing:?}"
+            );
+            ui.press_key(W, Key::Character('j'), Modifiers::PRIMARY);
+            assert_eq!(log.get(), vec!["archive"], "{name} {caps:?}");
+        }
+    }
+}
+
+#[test]
+fn a_command_menu_submenu_holds_its_commands() {
+    let log = signal(vec![]);
+    let mut ui = mount(notes(log), Platform::MacOS, Caps::Full);
+    let note = ui.find_by_test_id("note").unwrap();
+    ui.request_context_menu(note, 1.0, 1.0);
+    assert!(
+        ui.context_menu_item(&["Archive"]).is_none(),
+        "only in the submenu"
+    );
+    assert!(ui
+        .context_menu_item(&["Move to Folder", "Archive"])
+        .is_some());
+    ui.choose_context_menu_item(&["Move to Folder", "Inbox"])
+        .unwrap();
+    assert_eq!(log.get(), vec!["inbox"]);
 }

@@ -35,8 +35,8 @@ mod tests;
 
 pub use app::{use_shell, Shell};
 pub use command::{
-    invoke_command, Command, CommandButton, CommandGroup, CommandMenu, CommandProps, CommandRole,
-    Commands, StandardCommands,
+    invoke_command, Command, CommandButton, CommandGroup, CommandMenu, CommandMenuEntry,
+    CommandProps, CommandRole, Commands, StandardCommands,
 };
 pub use dialog::{
     alert_order, ActionRole, Alert, AlertAction, AlertProps, Dialog, DialogHandle, DialogProps,
