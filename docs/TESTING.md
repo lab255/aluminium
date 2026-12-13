@@ -682,7 +682,7 @@ or harness change). Each `scene <name>` block (lower-case letters, digits,
 `-`) drives a fresh copy of the example and is captured as
 `<example>.<name>.light` and `.dark`. Steps, one per line: `click L`,
 `toggle L`, `type L "text"`, `submit L`, `set L 42`, `select L 2`,
-`spin L up|down`, `focus L`, `hover L`, `key Name` (`Enter`, `Tab`,
+`spin L up|down`, `focus L`, `hover L`, `press X Y` (the primary button held down at a window point, for a pressed state), `key Name` (`Enter`, `Tab`,
 `Space`, `Escape`, `Backspace`, `Delete`, arrows, `Home`, `End`, `PageUp`,
 `PageDown`, `F1`…`F24`, or one character), `resize W H`, `wait MS`,
 `expect-shown "text"`, `expect-absent L`. A locator `L` is `"text"`,

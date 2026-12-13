@@ -34,6 +34,7 @@
 //! | `spin L up` / `spin L down` | step a number input |
 //! | `focus L` | focus a widget |
 //! | `hover L` | put the pointer over a widget |
+//! | `press X Y` | press the primary pointer button at X,Y (window points) and hold it, so a themed control there is captured pressed |
 //! | `key Name` | press a key: `Enter`, `Tab`, `Space`, `Escape`, `Backspace`, `Delete`, `ArrowUp` (…`Down`, `Left`, `Right`), `Home`, `End`, `PageUp`, `PageDown`, `F1`…`F24`, or one character |
 //! | `resize W H` | resize the window's content to W×H points |
 //! | `wait MS` | let MS milliseconds pass |
@@ -48,7 +49,7 @@
 //! state, rather than quietly capturing the wrong thing.
 
 use crate::examples::{self, Example};
-use crate::scenario::{Locator, Scenario};
+use crate::scenario::{Locator, PointerPress, Scenario};
 use aluminium_core::{Key, WidgetKind};
 use std::path::{Path, PathBuf};
 
@@ -75,6 +76,8 @@ pub enum SceneStep {
     Hover(Locator),
     Key(Key),
     Resize(f32, f32),
+    /// The primary button pressed at a window point and held.
+    Press(f32, f32),
     Wait(u64),
     ExpectShown(String),
     ExpectAbsent(Locator),
@@ -111,6 +114,11 @@ impl Scene {
                 SceneStep::Hover(l) => s.hover(l, true),
                 SceneStep::Key(k) => s.key(k),
                 SceneStep::Resize(w, h) => s.resize(w, h),
+                SceneStep::Press(x, y) => s.pointer_down(
+                    x,
+                    y,
+                    PointerPress::new(aluminium_core::PointerButton::Primary),
+                ),
                 SceneStep::Wait(ms) => s.wait(ms),
                 SceneStep::ExpectShown(text) => s.expect_shown(&text),
                 SceneStep::ExpectAbsent(l) => s.expect_absent(l),
@@ -453,6 +461,10 @@ fn step(verb: &str, args: &[Word]) -> Result<SceneStep, String> {
             [w, h] => SceneStep::Resize(number(&w.text)? as f32, number(&h.text)? as f32),
             _ => return Err("`resize` takes a width and a height".into()),
         },
+        "press" => match args {
+            [x, y] => SceneStep::Press(number(&x.text)? as f32, number(&y.text)? as f32),
+            _ => return Err("`press` takes an x and a y in window points".into()),
+        },
         "wait" => match args {
             [ms] => SceneStep::Wait(
                 ms.text
@@ -485,7 +497,7 @@ mod tests {
                select id picker 2\n  \
                spin NumberInput#0 down\n  \
                key ArrowDown\n  key F12\n  key a\n  \
-               resize 480 640\n  wait 100\n  \
+               resize 480 640\n  wait 100\n  press 20 30\n  \
                expect-shown \"Count: 2\"\n  expect-absent \"Buy milk\"\n\
              scene empty\n",
         )
@@ -513,7 +525,8 @@ mod tests {
         assert_eq!(steps[7], SceneStep::Key(Key::F(12)));
         assert_eq!(steps[8], SceneStep::Key(Key::Character('a')));
         assert_eq!(steps[9], SceneStep::Resize(480.0, 640.0));
-        assert_eq!(steps.len(), 13);
+        assert_eq!(steps[11], SceneStep::Press(20.0, 30.0));
+        assert_eq!(steps.len(), 14);
         assert!(states[1].1.is_empty());
     }
 
