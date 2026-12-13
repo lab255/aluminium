@@ -258,6 +258,18 @@ impl TestDriverExt for NativeDriver {
         Some(self.driver.core().capabilities())
     }
 
+    /// Every widget the driver's core holds, in its own numbering.
+    fn core_widgets(&self) -> Option<std::collections::BTreeSet<aluminium_core::WidgetId>> {
+        Some(
+            self.driver
+                .core()
+                .document_order()
+                .into_iter()
+                .flat_map(|(_, ids)| ids)
+                .collect(),
+        )
+    }
+
     /// The shadow runs the app as the driver does: with the pin [`launch`]
     /// gave it, and unpinned under [`launch_production`] (whose shadow
     /// still stands in for the widget tree, so a click on a themed
