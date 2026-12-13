@@ -72,6 +72,9 @@ struct WindowState {
     /// Consulted when the user asks to close the window (see
     /// `on_close_requested`), with the registration that installed it.
     close_handler: Option<(u64, Rc<dyn Fn() -> CloseDecision>)>,
+    /// `Theme::system` for the core's metrics, provided as the window's
+    /// theme when the app sets none, and replaced when the metrics change.
+    system_theme: Option<Signal<crate::theme::Theme>>,
 }
 
 struct CoreInner {
@@ -358,10 +361,49 @@ impl UiCore {
     /// already (an ops client's first batch, or a running UI after `init`,
     /// on a theme change) are re-derived: the next flush re-lays out every
     /// window and moves what changed with `SetFrame` only.
+    ///
+    /// Callable at any time, also after `init` (the platform's text size,
+    /// density or contrast changed): every window is measured again and,
+    /// for an app that sets no theme of its own, the system theme the
+    /// windows read ([`Theme::system`](crate::theme::Theme::system)) is
+    /// rebuilt for the new platform and layout metrics, so token spacing
+    /// and themed sizes follow. Effects that read the theme run now; the
+    /// resulting `SetProp` and `SetFrame` mutations are returned by the
+    /// next [`UiCore::flush`] (or the next event's batch). Nothing is
+    /// created or destroyed unless app code rebuilds on the theme.
     pub fn set_metrics(&self, metrics: impl PlatformMetrics + 'static) {
-        let mut inner = self.inner.borrow_mut();
-        inner.tree.metrics = Rc::new(metrics);
-        inner.tree.refresh_metrics();
+        let themes = {
+            let mut inner = self.inner.borrow_mut();
+            inner.tree.metrics = Rc::new(metrics);
+            inner.tree.refresh_metrics();
+            let theme = system_theme(&*inner.tree.metrics);
+            inner
+                .windows
+                .iter()
+                .filter(|w| w.open)
+                .filter_map(|w| w.system_theme)
+                .filter(|signal| signal.with_untracked(|old| *old != theme))
+                .map(|signal| (signal, theme.clone()))
+                .collect::<Vec<_>>()
+        };
+        if themes.is_empty() {
+            return;
+        }
+        // Effects that read the theme run with this core current, as in an
+        // event, and release the core before running.
+        let _current_core = context::CurrentCoreGuard::enter(&self.inner);
+        crate::reactive::batch(|| {
+            for (signal, theme) in themes {
+                signal.set(theme);
+            }
+        });
+    }
+
+    /// The platform metrics the core lays out with: the backend's, from
+    /// [`UiCore::set_metrics`], or
+    /// [`DefaultMetrics`](crate::metrics::DefaultMetrics) until it calls it.
+    pub fn metrics(&self) -> Rc<dyn PlatformMetrics> {
+        self.inner.borrow().tree.metrics.clone()
     }
 
     /// Who handles plain Return while a clickable control has focus, by
@@ -685,6 +727,24 @@ pub(crate) fn current_metrics() -> Option<Rc<dyn PlatformMetrics>> {
     let core = CURRENT_CORE.with(|slot| slot.borrow().clone())?.upgrade()?;
     let metrics = core.try_borrow().ok()?.tree.metrics.clone();
     Some(metrics)
+}
+
+/// [`Theme::system`](crate::theme::Theme::system) for `metrics`: the
+/// preset of their platform with their layout table.
+fn system_theme(metrics: &dyn PlatformMetrics) -> crate::theme::Theme {
+    crate::theme::Theme::system_for(Some(crate::theme::PlatformContext {
+        platform: metrics.platform(),
+        layout: metrics.layout_metrics(),
+    }))
+}
+
+/// Provide `theme` as the current scope's theme, as the app's theme is.
+/// The theme module provides themes from an `App` only, so a stand-in app
+/// carries it.
+fn provide_system_theme(theme: Signal<crate::theme::Theme>) {
+    let mut carrier = App::new();
+    carrier.theme = Some(theme.into());
+    crate::theme::provide_app_theme(&carrier);
 }
 
 /// Who handles plain Return while a clickable control has focus, by the

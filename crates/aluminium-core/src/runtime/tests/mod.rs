@@ -5,6 +5,7 @@ mod background;
 mod controlled;
 mod handle;
 mod ime;
+mod metrics;
 mod panic_safety;
 mod quit;
 mod rereview;

@@ -427,15 +427,24 @@ fn build_window_in(rc: &Rc<RefCell<CoreInner>>, spec: &Window, root_scope: bool)
     // UI, including the size signal. Register the window state BEFORE
     // mounting: `Dyn` effects run during the mount and may look the window
     // up (e.g. `use_breakpoint`).
+    // An app without a theme of its own reads `Theme::system` for the
+    // backend's metrics; the window holds it in a signal so that new
+    // metrics (`UiCore::set_metrics`) re-theme what reads it.
+    let system_theme = {
+        let inner = rc.borrow();
+        let themed = inner.app.upgrade().is_some_and(|app| app.theme.is_some());
+        (!themed).then(|| super::system_theme(&*inner.tree.metrics))
+    };
     let make = || {
         create_scope(|| {
             (
                 crate::reactive::signal(Size::new(spec.width, spec.height)),
                 crate::reactive::signal(Appearance::Light),
+                system_theme.map(crate::reactive::signal),
             )
         })
     };
-    let (scope, (size_signal, appearance_signal)) = if root_scope {
+    let (scope, (size_signal, appearance_signal, system_theme)) = if root_scope {
         crate::reactive::without_scope(make)
     } else {
         make()
@@ -450,6 +459,7 @@ fn build_window_in(rc: &Rc<RefCell<CoreInner>>, spec: &Window, root_scope: bool)
             scope,
             open: true,
             close_handler: None,
+            system_theme,
         });
     }
     let builder = spec.builder.clone();
@@ -459,6 +469,9 @@ fn build_window_in(rc: &Rc<RefCell<CoreInner>>, spec: &Window, root_scope: bool)
         let app = rc.borrow().app.upgrade();
         if let Some(app) = app {
             crate::theme::provide_app_theme(&app);
+        }
+        if let Some(theme) = system_theme {
+            super::provide_system_theme(theme);
         }
         // WS-1 Phase D: the overlay layer exists before the builder runs, so
         // the builder can show overlays; it goes when the window does.
