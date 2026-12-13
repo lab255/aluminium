@@ -48,7 +48,7 @@ const KNOWN: &[(&str, &str, &str, &str)] = &[
     (
         "*",
         "spacing_on_scale",
-        "TextInput #9 \"https://sync.example.com\"",
+        "\"https://sync.example.com\" [[",
         "WS-10B2",
     ),
     // Zero-size frames (a form's hidden help and error labels, a list's
