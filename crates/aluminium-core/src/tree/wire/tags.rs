@@ -138,6 +138,7 @@ fn index_mutation(value: &Mutation) -> u8 {
         Mutation::SetClipboardText { .. } => 29,
         Mutation::OpenUrl { .. } => 30,
         Mutation::ScrollToVisible { .. } => 31,
+        Mutation::SetWindowBackground { .. } => 32,
     }
 }
 
@@ -980,8 +981,12 @@ fn every_variant_encodes_as_its_declaration_index() {
         },
         Mutation::OpenUrl { url: String::new() },
         Mutation::ScrollToVisible { id: WidgetId(1) },
+        Mutation::SetWindowBackground {
+            window: WindowId(1),
+            background: WindowBackground::Default,
+        },
     ];
-    assert_eq!(samples.len(), 32, "one sample per variant of Mutation");
+    assert_eq!(samples.len(), 33, "one sample per variant of Mutation");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_mutation(value) as usize,
