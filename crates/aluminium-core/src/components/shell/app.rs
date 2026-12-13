@@ -345,12 +345,41 @@ pub(crate) fn menu_less_window(
     let Some(commands) = commands else {
         return (toolbar, None);
     };
-    let toolbar = toolbar.or_else(|| {
-        let empty: ToolbarBuilder = Rc::new(|| super::Toolbar::new().into());
-        Some(empty)
-    });
     let shell = app.shell.0.clone();
-    (toolbar, shell.map(|s| shortcut_keys(&s, &commands)))
+    let toolbar: ToolbarBuilder = match (toolbar, shell.clone()) {
+        // A low-level `view::Toolbar` gets the primary menu too (a shell
+        // `Toolbar` adds its own).
+        (Some(build), Some(shell)) => Rc::new(move || with_primary_menu(build(), &shell)),
+        (Some(build), None) => build,
+        (None, _) => Rc::new(|| super::Toolbar::new().into()),
+    };
+    (Some(toolbar), shell.map(|s| shortcut_keys(&s, &commands)))
+}
+
+/// `toolbar` with the primary menu holding every command, unless it is a
+/// shell [`Toolbar`](super::Toolbar)'s (which holds the commands it does
+/// not show). For a window without a menu bar.
+fn with_primary_menu(
+    toolbar: crate::view::Toolbar,
+    shell: &Rc<ShellShared>,
+) -> crate::view::Toolbar {
+    let from_shell = shell_context().is_some_and(|c| c.window.shell_toolbar.get_untracked());
+    if from_shell {
+        return toolbar;
+    }
+    let menu = super::toolbar::primary_menu_commands(shell, &[]);
+    let in_menu: Vec<String> = menu.iter().map(|c| c.props.id.clone()).collect();
+    let toolbar = match menu.is_empty() {
+        true => toolbar,
+        false => toolbar.item(super::toolbar::primary_menu_item(shell, menu)),
+    };
+    if let Some(window) = crate::runtime::WindowHandle::current() {
+        shell
+            .reach
+            .borrow_mut()
+            .set_toolbar(window.id(), Vec::new(), in_menu);
+    }
+    toolbar
 }
 
 /// Each command's shortcut as the key equivalent of a button that takes

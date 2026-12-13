@@ -1166,3 +1166,35 @@ fn an_app_group_submenu_stays_a_submenu_in_the_menu_bar() {
         assert_eq!(chosen.get(), vec!["personal"], "{name}");
     }
 }
+
+/// Review of #57 batch 2: without a menu bar, a window whose toolbar is a
+/// low-level `view::Toolbar` (not the shell's) still gets the primary
+/// menu, so a command without a shortcut is reachable; the toolbar's own
+/// item stays.
+#[test]
+fn without_a_menu_bar_a_low_level_toolbar_gets_the_primary_menu() {
+    for (name, platform) in PLATFORMS {
+        for caps in CAPS {
+            let ran = signal(0u32);
+            let app = App::new()
+                .commands(move || {
+                    Commands::new().command(
+                        CommandGroup::File,
+                        Command::new("only", "Run").on_invoke(move || ran.update(|n| *n += 1)),
+                    )
+                })
+                .window(Window::new("Raw", || Text::new("body").into()).toolbar(|| {
+                    crate::view::Toolbar::new().item(crate::view::ToolbarItem::button("Direct"))
+                }));
+            let mut ui = mount_menu_less(app, platform, caps);
+            let missing = command_reachability(&mut ui, W, &[("only".into(), "Run".into())]);
+            assert!(
+                missing.is_empty(),
+                "{name} {caps:?}: unreachable {missing:?}"
+            );
+            if caps.capabilities().toolbars {
+                assert!(ui.toolbar_item(W, "Direct").is_some(), "{name}");
+            }
+        }
+    }
+}

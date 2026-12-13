@@ -377,7 +377,10 @@ pub(crate) fn primary_menu_commands(shell: &Rc<ShellShared>, shown: &[String]) -
 
 /// The primary menu's button: shows `commands` in a popover, each a button
 /// that invokes its command.
-fn primary_menu_item(shell: &Rc<ShellShared>, commands: Vec<Command>) -> view::ToolbarItem {
+pub(crate) fn primary_menu_item(
+    shell: &Rc<ShellShared>,
+    commands: Vec<Command>,
+) -> view::ToolbarItem {
     let weak = Rc::downgrade(shell);
     let open: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
     view::ToolbarItem::button(PRIMARY_MENU_TITLE)
