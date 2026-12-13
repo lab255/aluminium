@@ -344,6 +344,68 @@ Text::dynamic(move || {
 })
 ```
 
+## showcase-notes — a three-column document app (Rust only)
+
+`examples/showcase-notes` is the sample app of `docs/design/WAVE4B.md` §3.3:
+folders in a sidebar, the folder's notes in a list, the selected note in an
+editor. One definition, with no platform test for presentation in app
+code: the idiom, the preset and the backend's capabilities decide how it
+looks.
+
+```sh
+cargo run -p showcase-notes                      # natively
+ALUMINIUM_HEADLESS=1 cargo run -p showcase-notes # without a display
+cargo test -p showcase-notes                     # the headless scenario, polish, reachability, a11y
+NOTES_SCENE=delete-alert NOTES_APPEARANCE=dark cargo run -p showcase-notes  # open in a scene
+```
+
+- **Commands, declared once** (`App::commands`): New Note (primary+N), New
+  Folder (primary+shift+N), Delete (the Delete key; asks with an `Alert`
+  that names the note and deletes that note whatever is selected by then,
+  and whose "Don't ask again" counts only when Delete is confirmed; then
+  offers Undo in a `Toast`, except for a permanent delete from the Trash),
+  Move to Folder…, Share (copies the note to the clipboard; it turns itself
+  off once the system refuses a copy), Find (primary+F),
+  Toggle Sidebar, Settings (from `App::settings`), and the standard Edit,
+  Window and Help commands. The menu bar, the toolbar, the note list's
+  context menu and the buttons are derived from them; `tests/notes.rs`
+  checks with `command_reachability` that every command is reachable under
+  each idiom.
+- **State** is plain signals in one `Notes` value shared by the window, the
+  commands and the settings. Sample data and "today" are fixed, so every
+  scene is deterministic. A dialog's draft state (a folder name, a choice,
+  the "Don't ask again" box) lives in a reactive scope of its own, disposed
+  when the dialog closes.
+- **Compact width** (below `Breakpoint::COMPACT_MAX`): the sidebar
+  collapses, and the list and the editor become a stack; a click on a row
+  opens its note (the selected one too), and Back returns to the list with
+  the selection kept.
+
+Scenes (`tests/visual/scenes/showcase-notes.scenes`, where the scenes
+every native backend can capture run, and the file names the owner each
+of the others waits for; all eleven are also reached through input under the three
+presets in `tests/notes.rs`, and `tests/polish.rs` checks each of them and
+the settings panes) and the
+`DESIGN_SYSTEM.md` §5.2 rows each covers:
+
+| §5.2 row | Scene |
+|---|---|
+| App, Window | `notes.main` (name, commands, settings; the title follows the folder) |
+| NavigationSplit, Sidebar | `notes.main` (badges, footer action), `notes.compact`, `notes.sidebar-collapsed` |
+| Toolbar | `notes.main` (New Note, Delete, Share, search) |
+| Commands and menus | `notes.context-menu` (and the menu bar in every scene) |
+| Form, Section, Field | `notes.settings` |
+| List | `notes.main`, `notes.search` |
+| EmptyState | `notes.no-selection`, `notes.empty-folder`, `notes.search-empty` |
+| Settings | `notes.settings` |
+| Alert | `notes.delete-alert` |
+| Dialog | `notes.delete-alert` (with "Don't ask again" the alert is a `Dialog`); New Folder and Move to Folder |
+| Toast | `notes.delete-toast` |
+| StatusBar | `notes.main` (macOS and Windows; on GNOME the count moves to the list header) |
+
+Not covered here, by design (WAVE4B §3.7): Table, Tabs, Inspector, Banner
+and Progress.
+
 ## Shipping on Windows: the application manifest
 
 A Windows executable without an application manifest is run as if it were

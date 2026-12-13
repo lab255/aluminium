@@ -1,0 +1,14 @@
+window "Notes — Work"
+  split-group
+    button "Show Sidebar"
+    text "Work"
+    list "Notes" focusable
+      scroll-area
+        list-item "Design review" help="Yesterday · Agenda for Thursday"
+        list-item "Release notes" help="Mon · Draft of the 0.4 notes: shell components, platform defaults, the gallery."
+        list-item "Offsite ideas" help="3 Dec · A boat. No laptops. Someone else cooks."
+        list-item "Hiring loop" help="26 Nov · Two design engineers, one Windows specialist."
+        list-item "Quarterly goals" help="2 Nov · Ship wave 4. Bindings for Node and Bun. Fewer flaky tests."
+  group
+    text "5 notes" id="status.count"
+    text "Edited 12 December 2026" id="status.edited"
