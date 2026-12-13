@@ -11,7 +11,7 @@
 //! requires identical trees after every step, so the mirror cannot drift
 //! from the reference.
 
-use crate::headless::{alert_button, field_of, tab_direction, Armed, FieldValues};
+use crate::headless::{field_of, tab_direction, Armed, FieldValues};
 use crate::scenario::{refuse_if_disabled, Field, Input, ScenarioTarget, WindowAction};
 use crate::tree::{document_positions, state_snapshot, NodeInfo, Tree, WindowInfo};
 use aluminium_core::headless::headless_capabilities;
@@ -422,6 +422,17 @@ impl Mirror {
                 // widget is known. (List keyboard selection sends it.)
                 Mutation::ScrollToVisible { id } => {
                     self.widget_mut(*id, "ScrollToVisible");
+                }
+                // An announcement is spoken, not shown: the mirror checks
+                // the window it names is open. (A toast sends one.)
+                Mutation::Announce { window, .. } => {
+                    if let Some(window) = window {
+                        assert!(
+                            self.windows.get(window).is_some_and(|w| w.open),
+                            "contract: Announce in window {} which is not open",
+                            window.0
+                        );
+                    }
                 }
                 other => panic!("mirror: no model for {other:?}; add it to recorder.rs"),
             }
@@ -868,9 +879,15 @@ impl RecordingTarget {
                 }
             } else if let Some((&id, (_, roles))) = self.mirror.alerts.iter().next() {
                 // The lowest id is the front alert of its window.
-                let button = alert_button(id, self.armed.alerts.pop_front(), roles)?;
-                self.mirror.alerts.remove(&id);
-                self.event(Event::AlertCompleted { id, button });
+                let roles = roles.clone();
+                match self.armed.answer_alert(id, &roles)? {
+                    Some(button) => {
+                        self.mirror.alerts.remove(&id);
+                        self.event(Event::AlertCompleted { id, button });
+                    }
+                    // Left up: it waits for the next armed answer.
+                    None => return Ok(()),
+                }
             } else {
                 return Ok(());
             }
