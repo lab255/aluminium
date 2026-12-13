@@ -35,9 +35,9 @@ use crate::logic::{to_pt, to_px};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateSolidBrush, DeleteObject, DrawFocusRect, EndPaint, FillRect, FrameRect,
-    GetSysColorBrush, InvalidateRect, SetBkColor, SetBkMode, SetTextColor, COLOR_BTNFACE, HBRUSH,
-    HDC, PAINTSTRUCT, TRANSPARENT,
+    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, FrameRect, GetSysColorBrush,
+    InvalidateRect, SetBkColor, SetBkMode, SetTextColor, COLOR_BTNFACE, HBRUSH, HDC, PAINTSTRUCT,
+    TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{NMHDR, NMUPDOWN, UDN_DELTAPOS};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -55,7 +55,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_CONTEXTMENU, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
     WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS,
     WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_NULL, WM_PAINT, WM_SETCURSOR,
-    WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WM_VSCROLL,
+    WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WM_UPDATEUISTATE, WM_VSCROLL,
 };
 
 // ---------------------------------------------------------------------------
@@ -397,14 +397,14 @@ fn background_color(st: &State, hwnd: HWND) -> Rgba {
 }
 
 /// The colour behind child window `hwnd`: what its parent paints.
-fn color_behind(st: &State, hwnd: HWND) -> Rgba {
+pub(super) fn color_behind(st: &State, hwnd: HWND) -> Rgba {
     // SAFETY: plain window-manager query.
     let parent = unsafe { GetParent(hwnd) }.unwrap_or_default();
     background_color(st, parent)
 }
 
 /// The palette of the top-level window holding `hwnd` (or being it).
-fn palette_at(st: &State, hwnd: HWND) -> Palette {
+pub(super) fn palette_at(st: &State, hwnd: HWND) -> Palette {
     // SAFETY: plain window-manager query.
     let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
     st.window_ids
@@ -480,8 +480,9 @@ pub(super) fn handle_surface_message(
         return Some(LRESULT(0));
     }
     match msg {
-        // The focus ring of a focusable surface.
-        WM_SETFOCUS | WM_KILLFOCUS => {
+        // The focus visual of a focusable surface (keyboard cues shown or
+        // hidden repaint it too; the default procedure records the state).
+        WM_SETFOCUS | WM_KILLFOCUS | WM_UPDATEUISTATE => {
             // SAFETY: hwnd is live.
             unsafe {
                 let _ = InvalidateRect(Some(hwnd), None, false);
@@ -586,15 +587,32 @@ fn invalidate_border_strips(shared: &Rc<Shared>, hwnd: HWND, width: i32, height:
     }
 }
 
+/// Whether `hwnd`'s window shows keyboard focus cues (`WM_QUERYUISTATE`):
+/// Fluent shows its focus visual for keyboard focus, not after a click.
+pub(super) fn focus_cues_shown(hwnd: HWND) -> bool {
+    const UISF_HIDEFOCUS: isize = 0x1;
+    // SAFETY: a plain query on a live window of this thread.
+    let state = unsafe {
+        SendMessageW(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::WM_QUERYUISTATE,
+            None,
+            None,
+        )
+    };
+    state.0 & UISF_HIDEFOCUS == 0
+}
+
 /// GDI fallback for Surface: a solid fill plus an inset border. Corner
 /// radius and materials are not drawn (`Capabilities` says so).
 fn paint_surface(shared: &Rc<Shared>, hwnd: HWND) {
     if paint_with_d2d(shared, hwnd) {
         return;
     }
-    let (fill, border, width, dpi) = {
+    let (fill, border, width, dpi, palette) = {
         let st = shared.state.borrow();
-        let face = palette_at(&st, hwnd).face();
+        let palette = palette_at(&st, hwnd);
+        let face = palette.face();
         let behind = color_behind(&st, hwnd);
         let (fill, border, width, dpi) = st
             .widget_ids
@@ -613,7 +631,7 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND) {
             border.unwrap_or(aluminium_core::protocol::Rgba::rgb(128, 128, 128)),
             fill,
         );
-        (fill, border, width, dpi)
+        (fill, border, width, dpi, palette)
     };
     let mut paint = PAINTSTRUCT::default();
     // SAFETY: hwnd is live and this is its WM_PAINT; every GDI object
@@ -636,9 +654,17 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND) {
             }
             let _ = DeleteObject(brush.into());
         }
-        if GetFocus() == hwnd {
-            // The platform focus ring, inside the border.
-            let _ = DrawFocusRect(hdc, &rect);
+        if GetFocus() == hwnd && focus_cues_shown(hwnd) {
+            let mut client = RECT::default();
+            let _ = GetClientRect(hwnd, &mut client);
+            super::draw::paint_focus_visual(
+                shared,
+                hdc,
+                &client,
+                palette,
+                aluminium_core::protocol::CornerRadii::default(),
+                dpi,
+            );
         }
         let _ = EndPaint(hwnd, &paint);
     }
@@ -663,7 +689,7 @@ fn paint_with_d2d(shared: &Rc<Shared>, hwnd: HWND) -> bool {
         },
     }
     let has_shadows = !super::draw::child_shadows(shared, hwnd).is_empty();
-    let job = {
+    let (job, palette) = {
         let st = shared.state.borrow();
         let Some(w) = st
             .widget_ids
@@ -678,7 +704,7 @@ fn paint_with_d2d(shared: &Rc<Shared>, hwnd: HWND) -> bool {
         let palette = super::appearance::Palette::of(&st, w.window);
         let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
         let behind = color_behind(&st, hwnd);
-        match w.shape.as_deref() {
+        let job = match w.shape.as_deref() {
             Some(shape) => Job::Shape {
                 behind,
                 path: shape.path.clone(),
@@ -698,7 +724,8 @@ fn paint_with_d2d(shared: &Rc<Shared>, hwnd: HWND) -> bool {
                 radii: w.radii,
                 dpi,
             }),
-        }
+        };
+        (job, palette)
     };
     let mut paint = PAINTSTRUCT::default();
     // SAFETY: hwnd is live and this is its WM_PAINT.
@@ -725,8 +752,10 @@ fn paint_with_d2d(shared: &Rc<Shared>, hwnd: HWND) -> bool {
                 *opacity,
             ),
         };
-        if painted && matches!(job, Job::Surface(_)) && GetFocus() == hwnd {
-            let _ = DrawFocusRect(hdc, &rect);
+        if let (true, Job::Surface(p)) = (painted, &job) {
+            if GetFocus() == hwnd && focus_cues_shown(hwnd) {
+                super::draw::paint_focus_visual(shared, hdc, &rect, palette, p.radii, p.dpi);
+            }
         }
         let _ = EndPaint(hwnd, &paint);
         if !painted {

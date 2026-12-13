@@ -80,7 +80,9 @@ enum Table {
     Measured {
         controls: Vec<(WidgetKind, ControlSize, ControlMetrics)>,
         layout: LayoutMetrics,
-        palette: Palette,
+        // Boxed: the palette is most of the variant (clippy's
+        // large_enum_variant against `CoreDefault`).
+        palette: Box<Palette>,
     },
 }
 
@@ -104,7 +106,7 @@ impl Metrics {
         Metrics(Rc::new(Table::Measured {
             controls: table,
             layout: super::layout::measured(),
-            palette,
+            palette: Box::new(palette),
         }))
     }
 

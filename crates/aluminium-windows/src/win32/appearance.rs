@@ -161,7 +161,7 @@ pub(super) fn registry_dword(subkey: PCWSTR, value: PCWSTR) -> Option<u32> {
     status.is_ok().then_some(data)
 }
 
-fn sys_color(index: SYS_COLOR_INDEX) -> Rgba {
+pub(super) fn sys_color(index: SYS_COLOR_INDEX) -> Rgba {
     // SAFETY: plain query.
     let c = unsafe { GetSysColor(index) };
     Rgba::rgb(
@@ -179,7 +179,7 @@ thread_local! {
 }
 
 /// The user's accent colour.
-fn accent() -> Rgba {
+pub(super) fn accent() -> Rgba {
     #[cfg(test)]
     if let Some(accent) = ACCENT_OVERRIDE.with(|a| a.get()) {
         return accent;
