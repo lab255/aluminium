@@ -2777,7 +2777,9 @@ pub enum WindowStyle {
 /// The part of a window's content area that its title bar, toolbar and
 /// window buttons cover, in logical points from each edge. `leading` and
 /// `trailing` follow the reading direction (leading is left in
-/// left-to-right layouts). Build one with [`WindowInsets::new`].
+/// left-to-right layouts) and cover the content area only: window buttons
+/// inside the title bar band (macOS's traffic lights) are above the
+/// content, so they add nothing to `leading`. Build one with [`WindowInsets::new`].
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 #[non_exhaustive]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]

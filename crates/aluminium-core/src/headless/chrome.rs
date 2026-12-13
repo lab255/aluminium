@@ -13,9 +13,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 /// The insets headless reports for a `FullSizeContent` window until a test
-/// sets others with [`HeadlessUi::set_window_insets`]: a 28-point title bar
-/// with the window buttons on the leading side.
-pub const HEADLESS_TITLEBAR_INSETS: WindowInsets = WindowInsets::new(28.0, 78.0, 0.0);
+/// sets others with [`HeadlessUi::set_window_insets`]: a macOS-style
+/// 28-point title bar. Leading is 0: the window buttons sit in the title
+/// bar, above the content area, so a Mac app's content is not pushed
+/// right of them (insets cover the content area only).
+pub const HEADLESS_TITLEBAR_INSETS: WindowInsets = WindowInsets::new(28.0, 0.0, 0.0);
 
 /// Phase D state of a fake widget.
 #[derive(Clone, Debug, Default)]

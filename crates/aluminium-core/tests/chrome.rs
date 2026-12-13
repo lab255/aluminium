@@ -52,6 +52,17 @@ fn a_full_size_content_window_reports_its_insets() {
     assert_eq!(snapshot.insets, HEADLESS_TITLEBAR_INSETS);
 }
 
+/// The macOS-idiom reference: content in a `SafeArea` starts below the
+/// title bar at the leading edge. The window buttons sit in the title bar,
+/// not beside the content, so they push nothing right.
+#[test]
+fn a_safe_area_clears_the_title_bar_but_not_the_window_buttons() {
+    let ui = full_size_app();
+    let label = ui.find_by_test_id("label").unwrap();
+    let frame = ui.absolute_frame(label);
+    assert_eq!((frame.x, frame.y), (0.0, 28.0), "{frame:?}");
+}
+
 #[test]
 fn a_view_padded_by_the_insets_clears_the_title_bar_at_two_inset_values() {
     let mut ui = full_size_app();

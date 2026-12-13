@@ -1502,7 +1502,15 @@ accessibility states need no capability.
 * `FullSizeContent` extends the content under the title bar (AppKit
   `NSWindowStyleMaskFullSizeContentView` with a transparent title bar).
   The backend must report the area the title bar and window buttons cover
-  as `WindowInsetsChanged { window, insets }`. It sends one report after
+  as `WindowInsetsChanged { window, insets }`. The insets cover the
+  content area only: `top` is the title bar's (and toolbar's) height, and
+  `leading` and `trailing` are what a control beside the content would
+  hide, not the window buttons inside the title bar band. `SafeArea` pads
+  content by all three, so on macOS, where the traffic lights sit in the
+  title bar above the content, `leading` is 0 and content is not pushed
+  right of them. (Custom content placed in the title bar band itself
+  would need a separate title-bar leading inset, which is not in the
+  protocol yet.) It sends one report after
   creating the window, and another whenever the area changes (a toolbar is
   set or removed, full screen, a scale change). It sends nothing while the
   area is unchanged.
