@@ -85,9 +85,13 @@ pub(crate) use store::{TextOutcome, Tree};
 /// token lengths and the layout primitives' semantics (alignment rects,
 /// grid tracks and cells).
 ///
-/// TODO(WS-10B2, at merge): the next free version: `Mutation` gained
-/// `SetToolbarSearchText` and `FocusToolbarItem`, and `Capabilities`
-/// gained `toolbar_search_control`.
+/// TODO(WS-10B2, at merge): not allocated yet. After #45 (which takes
+/// the next version and mutation tag 33) this branch takes the next free
+/// version and tags: `Mutation` gained `SetToolbarSearchText` and
+/// `FocusToolbarItem` (provisionally 33 and 34, renumbered then),
+/// `Capabilities` gained `toolbar_search_control` (its encoding changes,
+/// so a v4 peer cannot decode it: the bump is required). Then regenerate
+/// the schema and bindings.
 pub const PROTOCOL_VERSION: u32 = 4;
 
 /// A node, named by the client. Ids are allocated by the client and never

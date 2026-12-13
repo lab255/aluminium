@@ -1001,6 +1001,9 @@ pub struct Capabilities {
     /// `Mutation::FocusToolbarItem` to a native toolbar's search field.
     /// Without it the core sends neither: a search field's text is only
     /// reported, never written, and focusing it warns once.
+    // TODO(WS-10B2, at merge): appending this field changes the
+    // encoding of `Capabilities`; it ships with the next free
+    // `PROTOCOL_VERSION`, allocated at merge (after #45's).
     pub toolbar_search_control: bool,
 }
 

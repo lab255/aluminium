@@ -159,6 +159,9 @@ fn index_mutation(value: &Mutation) -> u8 {
         Mutation::OpenUrl { .. } => 30,
         Mutation::ScrollToVisible { .. } => 31,
         Mutation::Announce { .. } => 32,
+        // TODO(WS-10B2, at merge): provisional, not allocated. #45 merges
+        // first and takes 33 (`SetWindowBackground`); these move after it
+        // to the next free tags, with the next free `PROTOCOL_VERSION`.
         Mutation::SetToolbarSearchText { .. } => 33,
         Mutation::FocusToolbarItem { .. } => 34,
     }
