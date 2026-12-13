@@ -8,6 +8,8 @@ use crate::reactive::{signal, Signal};
 use crate::view::{Button, Column, TextInput};
 use crate::{App, Window};
 
+const W: crate::protocol::WindowId = crate::protocol::WindowId(1);
+
 /// A window with a text field and buttons that queue toasts.
 fn app(undone: Signal<u32>) -> App {
     App::new().window(Window::new("Mail", move || {
@@ -47,7 +49,18 @@ fn a_toast_is_announced_and_dismissed_after_its_timeout_without_stealing_focus()
         let tree = ui.a11y_tree();
         assert!(
             tree.contains("Message archived"),
-            "{name}: announced\n{tree}"
+            "{name}: in the tree\n{tree}"
+        );
+        let toast = tagged(&ui, tags::TOAST)[0];
+        assert_eq!(
+            ui.widgets[&toast].a11y_role,
+            Some(crate::protocol::AccessibilityRole::Status),
+            "{name}: a status"
+        );
+        assert_eq!(
+            ui.chrome.announcements,
+            vec![(Some(W), "Message archived".to_string())],
+            "{name}: announced once, in its window"
         );
 
         ui.advance_timers(DEFAULT_TOAST_TIMEOUT_MS - 1);
@@ -68,6 +81,13 @@ fn toasts_queue_one_at_a_time() {
     ui.advance_timers(1000);
     assert!(!ui.has_text("First"));
     assert!(ui.has_text("Second"), "the next follows");
+    let announced: Vec<&str> = ui
+        .chrome
+        .announcements
+        .iter()
+        .map(|(_, m)| m.as_str())
+        .collect();
+    assert_eq!(announced, ["First", "Second"], "each as it is shown");
     assert_eq!(tagged(&ui, tags::TOAST).len(), 1);
     ui.advance_timers(1000);
     assert!(tagged(&ui, tags::TOAST).is_empty());

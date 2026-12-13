@@ -110,39 +110,69 @@ fn an_alert_is_ordered_per_idiom_and_return_and_escape_follow_roles() {
     }
 }
 
+/// Return never chooses a destructive action, whatever else the alert
+/// has: no button is the default unless an action is declared so, so
+/// Return leaves the alert up (a backend never makes the first button the
+/// default in its place: WS-5D on Win32), and Escape chooses the cancel
+/// action, which keeps its role (one role a button, so it cannot answer
+/// Return too). Shapes: Delete + Cancel; Keep (alternate) + Delete, with
+/// no cancel; Delete alone.
 #[test]
 fn return_never_chooses_a_destructive_action() {
+    type Make = fn() -> Alert;
+    let shapes: [(&str, Make, Option<usize>); 3] = [
+        (
+            "delete and cancel",
+            || {
+                Alert::new("Delete this contact?")
+                    .action(AlertAction::destructive("Delete"))
+                    .action(AlertAction::cancel())
+            },
+            Some(1),
+        ),
+        (
+            "keep and delete",
+            || {
+                Alert::new("Delete this contact?")
+                    .action(AlertAction::new("Keep", ActionRole::Alternate))
+                    .action(AlertAction::destructive("Delete"))
+            },
+            None,
+        ),
+        (
+            "delete alone",
+            || Alert::new("Delete this contact?").action(AlertAction::destructive("Delete")),
+            None,
+        ),
+    ];
     for (name, platform) in PLATFORMS {
-        let (mut ui, chosen) = shown(platform, || {
-            Alert::new("Delete this contact?")
-                .action(AlertAction::destructive("Delete"))
-                .action(AlertAction::cancel())
-        });
-        ui.click("Ask");
-        let (_, alert) = ui.only_alert();
-        // With no default action, Cancel answers Return: a platform that
-        // makes the first button the default when none is named (Win32's
-        // TaskDialog) cannot make it Delete.
-        for b in &alert.buttons {
-            let want = match b.title.as_str() {
-                "Cancel" => ButtonRole::Default,
-                _ => ButtonRole::Destructive,
-            };
-            assert_eq!(b.role, want, "{name}: {b:?}");
+        for (shape, make, cancel) in shapes {
+            let what = format!("{name} {shape}");
+            let (mut ui, chosen) = shown(platform, make);
+            ui.click("Ask");
+            let (id, alert) = ui.only_alert();
+            assert!(
+                alert.buttons.iter().all(|b| b.role != ButtonRole::Default),
+                "{what}: no default button: {:?}",
+                alert.buttons
+            );
+            for b in &alert.buttons {
+                let want = match b.title.as_str() {
+                    "Delete" => ButtonRole::Destructive,
+                    "Cancel" => ButtonRole::Cancel,
+                    _ => ButtonRole::Normal,
+                };
+                assert_eq!(b.role, want, "{what}: {b:?}");
+            }
+            // Return leaves it up; Escape chooses the cancel action, or
+            // closes without one.
+            ui.press_alert_key(id, Key::Enter);
+            assert!(ui.alerts.contains_key(&id), "{what}: Return leaves it up");
+            assert!(chosen.get().is_empty(), "{what}: Return chose nothing");
+            ui.press_alert_key(id, Key::Escape);
+            assert!(!ui.alerts.contains_key(&id), "{what}: Escape closes it");
+            assert_eq!(chosen.get(), vec![cancel], "{what}: Escape");
         }
-        let id = ui.only_alert().0;
-        ui.complete_alert(id, None);
-        ui.respond_to_next_alert(AlertResponse::Key(Key::Enter))
-            .unwrap();
-        ui.click("Ask");
-        ui.respond_to_next_alert(AlertResponse::Key(Key::Escape))
-            .unwrap();
-        ui.click("Ask");
-        assert_eq!(
-            chosen.get(),
-            vec![Some(1), Some(1), Some(1)],
-            "{name}: closing, Return and Escape all cancel"
-        );
     }
 }
 
@@ -184,7 +214,11 @@ fn an_alert_is_a_sheet_on_macos_only() {
 
 #[test]
 fn a_dialog_orders_its_actions_and_answers_return_and_escape() {
-    for (name, platform) in PLATFORMS {
+    for (platform, caps) in PLATFORMS
+        .into_iter()
+        .flat_map(|(_, p)| [(p, Caps::Full), (p, Caps::NoModalSurfaces)])
+    {
+        let name = format!("{platform:?} {caps:?}");
         let chosen = signal(Vec::<Option<usize>>::new());
         let app = App::new().window(Window::new("t", move || {
             Column::new()
@@ -197,7 +231,7 @@ fn a_dialog_orders_its_actions_and_answers_return_and_escape() {
                 }))
                 .into()
         }));
-        let mut ui = mount(app, platform, Caps::Full);
+        let mut ui = mount(app, platform, caps);
         let _ = theme(platform);
         ui.click("Open");
         let buttons = super::tagged_texts(&ui, crate::components::shell::tags::DIALOG_BUTTON);
@@ -219,7 +253,11 @@ fn a_dialog_orders_its_actions_and_answers_return_and_escape() {
 
 #[test]
 fn an_alert_with_suppression_is_a_dialog_that_records_the_checkbox() {
-    for (name, platform) in PLATFORMS {
+    for (platform, caps) in PLATFORMS
+        .into_iter()
+        .flat_map(|(_, p)| [(p, Caps::Full), (p, Caps::NoModalSurfaces)])
+    {
+        let name = format!("{platform:?} {caps:?}");
         let suppressed = signal(false);
         let chosen = signal(Vec::<Option<usize>>::new());
         let app = App::new().window(Window::new("t", move || {
@@ -235,7 +273,7 @@ fn an_alert_with_suppression_is_a_dialog_that_records_the_checkbox() {
                 }))
                 .into()
         }));
-        let mut ui = mount(app, platform, Caps::Full);
+        let mut ui = mount(app, platform, caps);
         ui.click("Delete");
         assert_eq!(
             super::tagged(&ui, crate::components::shell::tags::DIALOG).len(),
@@ -291,35 +329,133 @@ fn the_suppression_checkbox_state_goes_with_its_dialog() {
     assert_eq!(checkbox.try_get(), None, "disposed with the dialog");
 }
 
+/// Press Return under an open dialog, with focus on the dialog or in a
+/// field in it, on a backend with `caps`; what was chosen.
+fn return_under_a_dialog(in_field: bool, caps: Caps) -> Vec<&'static str> {
+    let log = signal(Vec::<&'static str>::new());
+    let app = App::new().window(Window::new("t", move || {
+        Column::new()
+            .child(
+                Button::new("Document default")
+                    .role(ButtonRole::Default)
+                    .on_click(move || log.update(|l| l.push("document"))),
+            )
+            .child(Button::new("Open").on_click(move || {
+                Dialog::new("Rename", || TextInput::new().test_id("name"))
+                    .action(AlertAction::default("Rename"))
+                    .action(AlertAction::cancel())
+                    .on_action(move |i| {
+                        log.update(|l| l.push(if i == Some(0) { "rename" } else { "other" }))
+                    })
+                    .show();
+            }))
+            .into()
+    }));
+    let mut ui = mount(app, Platform::Windows, caps);
+    ui.click("Open");
+    if in_field {
+        let field = ui.find_by_test_id("name").unwrap();
+        ui.focus(field);
+    }
+    ui.press_key(W, Key::Enter, Modifiers::NONE);
+    log.get()
+}
+
 #[test]
 fn return_under_a_dialog_chooses_the_dialogs_default_not_the_documents() {
-    for in_field in [false, true] {
-        let log = signal(Vec::<&'static str>::new());
+    for (in_field, caps) in [
+        (false, Caps::Full),
+        (true, Caps::Full),
+        (false, Caps::NoModalSurfaces),
+    ] {
+        assert_eq!(
+            return_under_a_dialog(in_field, caps),
+            vec!["rename"],
+            "{caps:?}, focus in a field: {in_field}"
+        );
+    }
+}
+
+/// On a backend with modal surfaces the dialog is one, and its buttons
+/// keep their roles as declared (the cancel button keeps Escape), as they
+/// do without one.
+#[test]
+fn a_dialog_is_a_modal_surface_where_the_backend_has_them() {
+    use crate::protocol::WidgetKind;
+    for caps in [Caps::Full, Caps::NoModalSurfaces] {
         let app = App::new().window(Window::new("t", move || {
             Column::new()
-                .child(
-                    Button::new("Document default")
-                        .role(ButtonRole::Default)
-                        .on_click(move || log.update(|l| l.push("document"))),
-                )
                 .child(Button::new("Open").on_click(move || {
-                    Dialog::new("Rename", || TextInput::new().test_id("name"))
-                        .action(AlertAction::default("Rename"))
+                    Alert::new("Delete the note?")
+                        .action(AlertAction::destructive("Delete"))
                         .action(AlertAction::cancel())
-                        .on_action(move |i| {
-                            log.update(|l| l.push(if i == Some(0) { "rename" } else { "other" }))
-                        })
+                        .suppression("Don't ask again", signal(false))
                         .show();
                 }))
                 .into()
         }));
-        let mut ui = mount(app, Platform::Windows, Caps::Full);
+        let mut ui = mount(app, Platform::MacOS, caps);
         ui.click("Open");
-        if in_field {
-            let field = ui.find_by_test_id("name").unwrap();
-            ui.focus(field);
-        }
-        ui.press_key(W, Key::Enter, Modifiers::NONE);
-        assert_eq!(log.get(), vec!["rename"], "focus in a field: {in_field}");
+        let modal = caps == Caps::Full;
+        let modals = ui.widgets.values().filter(|w| w.chrome.modal).count();
+        assert_eq!(modals, usize::from(modal), "{caps:?}");
+        let role = |title: &str| {
+            ui.widgets
+                .values()
+                .find(|w| w.kind == WidgetKind::Button && w.text == title)
+                .map(|w| w.button_role)
+        };
+        assert_eq!(role("Cancel"), Some(ButtonRole::Cancel), "{caps:?}");
+        assert_eq!(role("Delete"), Some(ButtonRole::Destructive), "{caps:?}");
     }
+}
+
+/// A dialog whose only action is a cancel-role "Close" (GNOME's settings
+/// dialog): Escape closes it from a field inside it, with or without a
+/// modal surface, and Return chooses it too where the backend routes
+/// Return to a role surface. Promoting Close to the default role lost its
+/// Escape (Astra, round 2).
+#[test]
+fn a_cancel_action_keeps_escape_when_it_also_answers_return() {
+    // Return from a field without a modal surface is the native gap
+    // (`return_from_a_field_under_a_dialog_without_modal_surfaces`).
+    for (caps, key) in [
+        (Caps::Full, Key::Escape),
+        (Caps::Full, Key::Enter),
+        (Caps::NoModalSurfaces, Key::Escape),
+    ] {
+        {
+            let chosen = signal(Vec::<Option<usize>>::new());
+            let app = App::new().window(Window::new("t", move || {
+                Column::new()
+                    .child(Button::new("Open").on_click(move || {
+                        Dialog::new("Preferences", || TextInput::new().test_id("field"))
+                            .action(AlertAction::new("Close", ActionRole::Cancel))
+                            .on_action(move |i| chosen.update(|v| v.push(i)))
+                            .show();
+                    }))
+                    .into()
+            }));
+            let mut ui = mount(app, Platform::Linux, caps);
+            ui.click("Open");
+            let field = ui.find_by_test_id("field").unwrap();
+            ui.focus(field);
+            ui.press_key(W, key, Modifiers::NONE);
+            assert_eq!(chosen.get(), vec![Some(0)], "{caps:?} {key:?}: closes");
+        }
+    }
+}
+
+/// Without a modal surface, only the focused widget sees Return before
+/// the window's default button: from a field in the dialog, the
+/// document's default button answers.
+// TODO(WS-5D, WS-6D): Win32 and GTK declare `Capabilities::modal_surfaces`
+// (AppKit does since #40); then no backend takes this path.
+#[test]
+#[ignore = "needs Capabilities::modal_surfaces on the Win32 and GTK backends (WS-5D/6D)"]
+fn return_from_a_field_under_a_dialog_without_modal_surfaces() {
+    assert_eq!(
+        return_under_a_dialog(true, Caps::NoModalSurfaces),
+        vec!["rename"]
+    );
 }
