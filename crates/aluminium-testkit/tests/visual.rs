@@ -339,7 +339,7 @@ fn spawn(name: &str, out: &Path) -> Result<(), String> {
                 return if status.success() {
                     Ok(())
                 } else {
-                    let tail: Vec<&str> = stderr.lines().rev().take(15).collect();
+                    let tail: Vec<&str> = stderr.lines().rev().take(400).collect();
                     let tail: Vec<&str> = tail.into_iter().rev().collect();
                     Err(format!("exited with {status}:\n{}", tail.join("\n")))
                 };
