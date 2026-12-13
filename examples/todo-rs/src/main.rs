@@ -149,7 +149,7 @@ fn main() -> Result<(), aluminium::AluError> {
 fn app() -> (App, Todos) {
     // The state lives in a scope of its own, which goes when the app and
     // its windows do.
-    let (scope, todos) = aluminium::reactive::create_scope(|| Todos::new());
+    let (scope, todos) = aluminium::reactive::create_scope(Todos::new);
     let owner = Owner::new(scope);
     let app = App::new()
         // TODO(WS-10B): declare these as `Commands`, so each idiom places
@@ -195,7 +195,10 @@ fn app() -> (App, Todos) {
 /// holder lets go: the window builder (so the state goes with the app)
 /// and each window built from it (so no window outlives its state).
 #[derive(Clone)]
-struct Owner(std::rc::Rc<OwnedScope>);
+struct Owner {
+    // Held, never read: the last clone dropped disposes the scope.
+    _scope: std::rc::Rc<OwnedScope>,
+}
 
 struct OwnedScope(aluminium::reactive::Scope);
 
@@ -207,7 +210,9 @@ impl Drop for OwnedScope {
 
 impl Owner {
     fn new(scope: aluminium::reactive::Scope) -> Self {
-        Owner(std::rc::Rc::new(OwnedScope(scope)))
+        Owner {
+            _scope: std::rc::Rc::new(OwnedScope(scope)),
+        }
     }
 
     /// Keep the state alive while the window being built is open.
