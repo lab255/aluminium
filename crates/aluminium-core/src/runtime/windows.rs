@@ -460,6 +460,11 @@ fn build_window_in(rc: &Rc<RefCell<CoreInner>>, spec: &Window, root_scope: bool)
         if let Some(app) = app {
             crate::theme::provide_app_theme(&app);
         }
+        // WS-9 Phase D (by exception): a theme that paints its own window
+        // does, unless the app chose the window's background itself.
+        if spec.background == crate::protocol::WindowBackground::Default {
+            follow_theme_window_background(rc, window);
+        }
         // WS-1 Phase D: the overlay layer exists before the builder runs, so
         // the builder can show overlays; it goes when the window does.
         super::overlay::create_layer(rc, window, root_key);
@@ -491,4 +496,41 @@ fn build_window_in(rc: &Rc<RefCell<CoreInner>>, spec: &Window, root_scope: bool)
         mount_view_at(rc, view, root_key, Some(0));
     });
     window
+}
+
+/// Keep `window`'s background the theme's
+/// [`window_background`](crate::theme::Theme::window_background), resolved
+/// in the window's appearance (WS-9 Phase D): `SetWindowBackground` with
+/// the colour when the theme has one, and with `Default` again when it
+/// changes to one that leaves the window to the platform. Nothing is sent
+/// while the background is what `CreateWindow` gave it, nor to a backend
+/// without `window_background_updates`.
+fn follow_theme_window_background(rc: &Rc<RefCell<CoreInner>>, window: WindowId) {
+    use crate::protocol::WindowBackground;
+    let theme = crate::theme::use_theme();
+    let core = Rc::downgrade(rc);
+    let mut sent = WindowBackground::Default;
+    crate::reactive::effect(move || {
+        let wanted = match theme.with(|t| t.window_background) {
+            Some(color) => WindowBackground::Solid(theme.resolve(color)),
+            None => WindowBackground::Default,
+        };
+        let Some(core) = core.upgrade() else { return };
+        let borrowed = core.try_borrow_mut();
+        debug_assert!(
+            borrowed.is_ok(),
+            "window background effect ran with the core borrowed"
+        );
+        let Ok(mut inner) = borrowed else { return };
+        let open = inner.windows.iter().any(|w| w.id == window && w.open);
+        if wanted == sent || !open || !inner.capabilities.window_background_updates {
+            return;
+        }
+        let background = wanted;
+        inner
+            .tree
+            .mutations
+            .push(Mutation::SetWindowBackground { window, background });
+        sent = wanted;
+    });
 }

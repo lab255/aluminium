@@ -1,6 +1,7 @@
 # Mutation stream of theme-rs: init, then its scenario.
 > init
 CreateWindow { window: WindowId(1), title: "Theme", width: 720.0, height: 520.0, min_width: 560.0, min_height: 420.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "" }
+SetWindowBackground { window: WindowId(1), background: Solid(Rgba(Rgba { r: 247, g: 248, b: 248, a: 255 })) }
 Create { id: WidgetId(1), kind: Surface, parent: Window(WindowId(1)), props: [BorderWidth(1.0), Background(Rgba(Rgba { r: 247, g: 248, b: 248, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(2), kind: Label, parent: SurfaceContent(WidgetId(1)), props: [Text("Sidebar"), FontSize(17.0), FontWeight(FontWeight(600)), FontFamily(System)], before: None }
 Create { id: WidgetId(3), kind: Label, parent: SurfaceContent(WidgetId(1)), props: [Text("A ThemeScope with its own accent."), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 82, g: 86, b: 91, a: 255 })))], before: None }
@@ -351,6 +352,7 @@ SetFrame { id: WidgetId(15), frame: Rect { x: 346.0, y: 108.0, width: 79.0, heig
 SetFrame { id: WidgetId(16), frame: Rect { x: 12.0, y: 5.0, width: 37.0, height: 20.0 } }
 SetFrame { id: WidgetId(17), frame: Rect { x: 53.0, y: 8.0, width: 14.0, height: 14.0 } }
 > WindowAppearanceChanged { window: WindowId(1), appearance: Dark }
+SetWindowBackground { window: WindowId(1), background: Solid(Rgba(Rgba { r: 16, g: 17, b: 17, a: 255 })) }
 SetProp { id: WidgetId(1), prop: Background(Rgba(Rgba { r: 16, g: 17, b: 17, a: 255 })) }
 SetProp { id: WidgetId(1), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(3), prop: TextColor(Some(Rgba(Rgba { r: 165, g: 170, b: 176, a: 255 }))) }
@@ -569,6 +571,7 @@ SetProp { id: WidgetId(15), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248
 SetProp { id: WidgetId(11), prop: BorderColor(Rgba(Rgba { r: 255, g: 120, b: 160, a: 255 })) }
 # step 10: key Modifiers(0)+Home in window 1
 > KeyDown { id: WidgetId(11), key: Home, modifiers: Modifiers(0) }
+SetWindowBackground { window: WindowId(1), background: Default }
 SetProp { id: WidgetId(1), prop: Background(System(WindowBackground)) }
 SetProp { id: WidgetId(1), prop: BorderColor(System(Separator)) }
 SetProp { id: WidgetId(2), prop: FontSize(15.0) }
