@@ -1012,3 +1012,48 @@ fn a_grouped_section_uses_the_platforms_group_surface_where_the_backend_paints_i
         .background
         .is_some());
 }
+
+/// A checkbox row sits in the control column, its title its own: aligned
+/// with the controls above it in a label column, at the label's edge when
+/// stacked, leading in a grouped row.
+#[test]
+fn a_checkbox_row_aligns_to_the_control_column() {
+    for (name, theme) in IDIOMS {
+        for style in [FormStyle::Columns, FormStyle::Stacked, FormStyle::Grouped] {
+            let on = signal(false);
+            let ui = run(theme(), 560.0, 400.0, move || {
+                Form::new()
+                    .style(style)
+                    .field(Field::new("Name", TextInput::new))
+                    .field(Field::checkbox("Remember me", on))
+                    .into()
+            });
+            let what = format!("{name} {style:?}");
+            assert_eq!(
+                tagged(&ui, tags::FORM_LABEL).len(),
+                1,
+                "{what}: no label drawn"
+            );
+            let input = ui.absolute_frame(ui.only(WidgetKind::TextInput));
+            let checkbox_id = ui.only(WidgetKind::Checkbox);
+            let checkbox = ui.absolute_frame(checkbox_id);
+            assert_eq!(ui.widgets[&checkbox_id].text, "Remember me", "{what}");
+            assert_eq!(
+                ui.widgets[&checkbox_id]
+                    .a11y_label
+                    .as_deref()
+                    .unwrap_or("Remember me"),
+                "Remember me",
+                "{what}"
+            );
+            match style {
+                FormStyle::Columns => assert_eq!(checkbox.x, input.x, "{what}"),
+                _ => {
+                    let label = frame_of(&ui, "Name");
+                    assert_eq!(checkbox.x, label.x, "{what}: at the leading edge");
+                }
+            }
+            assert!(checkbox.y >= input.y + input.height, "{what}: below");
+        }
+    }
+}

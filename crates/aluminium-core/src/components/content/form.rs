@@ -241,6 +241,10 @@ pub struct FieldProps {
     pub error: Bound<Option<String>>,
     /// Marks the label with an asterisk.
     pub required: bool,
+    /// The control shows the label itself (a checkbox's title): the label
+    /// is its accessible name but is not drawn beside or above it, and the
+    /// control sits in the control column.
+    pub labels_itself: bool,
 }
 
 /// A labelled control: label, control, help, error and a required mark.
@@ -275,6 +279,19 @@ impl Field {
     /// A field whose control is a switch bound to `on`.
     pub fn toggle(label: impl Into<String>, on: Signal<bool>) -> Self {
         Self::new(label, move || Switch::new().bind(on))
+    }
+
+    /// A checkbox titled `title`, bound to `on`, in the control column
+    /// under the controls above it (`DESIGN_SYSTEM.md` §6.4): the title is
+    /// the checkbox's own, with no label beside it.
+    pub fn checkbox(title: impl Into<String>, on: Signal<bool>) -> Self {
+        let title = title.into();
+        let shown = title.clone();
+        let mut field = Self::new(title, move || {
+            crate::view::Checkbox::new(shown.clone()).bind(on)
+        });
+        field.props.labels_itself = true;
+        field
     }
 
     /// Help text under the label or control, and the control's accessible
@@ -718,7 +735,9 @@ fn present_row(row: &FormRow, p: Presentation, last: bool) -> RowCells {
                     required: *required,
                 }),
             );
-            let shown = if *required {
+            let shown = if field.props.labels_itself {
+                String::new()
+            } else if *required {
                 // The asterisk is a visual mark only: the accessible name
                 // stays the label, and the control is marked required for
                 // assistive technology instead.
@@ -882,6 +901,10 @@ fn edge(left: Length, top: Length, right: Length, bottom: Length) -> Insets {
 /// text: it is rebuilt when the cap or the alignment changes.
 fn label_cell(label: &str, p: Presentation) -> View {
     let zero = Length::Points(0.0);
+    if label.is_empty() {
+        // Nothing to show: the control column still starts at the column.
+        return Column::new().into();
+    }
     let (columns, cap, trailing) = (p.columns, p.label_cap, p.trailing);
     let label = label.to_string();
     Column::new()
@@ -934,21 +957,27 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: bool) -> R
     let stacked = move || !grouped.get();
     let zero = Length::Points(0.0);
     let Line { label, help, error } = line;
+    // A control that shows its own label (a checkbox) has none drawn: it
+    // starts the line, in the control column.
+    let unlabelled = label.is_empty();
+    let bare = unlabelled && help.is_none() && error.is_none();
 
     // Children at their own width, so a label's frame is its text.
-    let lead = from_zero(Column::new())
+    let mut lead = from_zero(Column::new())
         .gap(Space::Xxs)
-        .grow()
         .align(Align::Start)
         .margin(edge(zero, zero, Space::Control.into(), zero))
-        .hidden(stacked)
-        .child(label_text(&label))
+        .hidden(move || stacked() || bare)
+        .children((!unlabelled).then(|| label_text(&label)))
         .children(help.map(help_text))
         .children(error.as_ref().map(error_text));
+    if !bare {
+        lead = lead.grow();
+    }
     let above = Column::new()
         .margin(edge(zero, zero, zero, Space::Related.into()))
-        .hidden(move || grouped.get() || columns.get())
-        .child(label_text(&label));
+        .hidden(move || unlabelled || grouped.get() || columns.get())
+        .children((!unlabelled).then(|| label_text(&label)));
     let below = (help.is_some() || error.is_some()).then(|| {
         let has_help = help.is_some();
         let err = error.clone();
@@ -972,7 +1001,7 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: bool) -> R
     };
     let filler = Column::new()
         .grow()
-        .hidden(move || grouped.get() || stretchy);
+        .hidden(move || (grouped.get() && !bare) || stretchy);
     let line = Row::new()
         .align(Align::Center)
         .child(lead)
