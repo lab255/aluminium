@@ -88,18 +88,20 @@ pub struct NativeDriver {
 /// which resolves `ControlStyle::Auto` with the headless backend's
 /// capabilities (native). Win32 resolves `Auto` to the themed tier
 /// (`controls::AUTO_RESOLVES_THEMED`), so the conformance scenarios pin
-/// `Native` to keep testing the native widgets against the reference, as
-/// the Win32 unit tests do. No scenario sets an app theme; the computed
-/// one reads the default around it. [`launch_production`] (visual
-/// captures) keeps `Auto`, so the Windows gallery capture shows the
-/// themed tier a user gets.
+/// `Auto` to `Native` to keep testing the native widgets against the
+/// reference, as the Win32 unit tests do. The pin wraps the app's own
+/// theme (`App::map_theme`), so an app that sets a theme keeps it, and a
+/// theme that names a style (a design kit's `Themed`) is drawn in it on
+/// both sides. [`launch_production`] (visual captures) keeps `Auto`, so
+/// the Windows gallery capture shows the themed tier a user gets.
 pub fn launch(app: App) -> Result<NativeDriver, String> {
-    let app = app.theme(aluminium_core::ThemeSource::computed(|| {
-        aluminium_core::use_theme().with(|t| {
-            t.clone()
-                .with_control_style(aluminium_core::ControlStyle::Native)
-        })
-    }));
+    let app = app.map_theme(|t| {
+        if t.control_style == aluminium_core::ControlStyle::Auto {
+            t.with_control_style(aluminium_core::ControlStyle::Native)
+        } else {
+            t
+        }
+    });
     let mut driver =
         Win32TestDriver::with_measurer(app, HeuristicMeasurer).map_err(|e| e.to_string())?;
     super::start_light!(driver);

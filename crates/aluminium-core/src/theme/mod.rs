@@ -584,6 +584,22 @@ impl App {
         self.theme = Some(theme.into());
         self
     }
+
+    /// Pass the app's theme (the one set with [`App::theme`], or the
+    /// default) through `f` on each read. It tracks what the app's theme
+    /// tracks, so a theme switch still reaches `f`. A test harness uses it
+    /// to adjust whatever theme an app chose, without replacing it.
+    pub fn map_theme(mut self, f: impl Fn(Theme) -> Theme + 'static) -> Self {
+        let inner = self.theme.take();
+        self.theme = Some(ThemeSource::computed(move || {
+            let base = match &inner {
+                Some(source) => source.reader(nearest_reader).with(Theme::clone),
+                None => use_theme().with(Theme::clone),
+            };
+            f(base)
+        }));
+        self
+    }
 }
 
 /// Provide the app's theme, if it has one, in the scope of the window about

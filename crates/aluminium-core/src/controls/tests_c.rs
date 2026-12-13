@@ -782,3 +782,57 @@ fn a_themed_value_carries_its_range() {
         .expect("number input");
     assert_eq!((spin.min, spin.max, spin.value), (0.0, 10.0, 4.0));
 }
+
+/// What the Windows conformance driver does: pin `ControlStyle::Auto` to
+/// `Native` through [`App::map_theme`], over whatever theme the app chose.
+/// A theme that names a style (a kit's `Themed`) keeps it, and a switch of
+/// the app's own theme still reaches the controls. (Replacing the app's
+/// theme instead drew theme-rs in the system preset natively.)
+#[test]
+fn map_theme_adjusts_the_apps_own_theme_and_tracks_it() {
+    use crate::protocol::WidgetKind;
+    use crate::theme::ControlStyle;
+    fn pin_auto(t: Theme) -> Theme {
+        if t.control_style == ControlStyle::Auto {
+            t.with_control_style(ControlStyle::Native)
+        } else {
+            t
+        }
+    }
+    let save = || -> View { Button::new("Save").test_id("save").into() };
+    // Where Auto resolves themed (Win32's capabilities).
+    let caps = super::tests::windows_like;
+    let unpinned = HeadlessUi::with_capabilities(App::new().window(Window::new("t", save)), caps());
+    assert_eq!(
+        tier_of(&unpinned, "save"),
+        WidgetKind::Surface,
+        "Auto is themed here"
+    );
+
+    // No app theme: the default, pinned.
+    let ui = HeadlessUi::with_capabilities(
+        App::new()
+            .window(Window::new("t", save))
+            .map_theme(pin_auto),
+        caps(),
+    );
+    assert_eq!(tier_of(&ui, "save"), WidgetKind::Button);
+
+    // The app's own theme, switched from Auto to an explicit Themed.
+    let theme = signal(Theme::for_platform(Platform::Windows));
+    let mut ui = HeadlessUi::with_capabilities(
+        App::new()
+            .theme(theme)
+            .window(Window::new("t", save))
+            .map_theme(pin_auto),
+        caps(),
+    );
+    assert_eq!(tier_of(&ui, "save"), WidgetKind::Button, "Auto, pinned");
+    theme.set(Theme::aluminium().with_control_style(ControlStyle::Themed));
+    ui.flush();
+    assert_eq!(
+        tier_of(&ui, "save"),
+        WidgetKind::Surface,
+        "the app's switch reaches the controls, and its Themed is kept"
+    );
+}
