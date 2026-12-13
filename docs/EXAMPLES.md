@@ -381,8 +381,9 @@ NOTES_SCENE=delete-alert NOTES_APPEARANCE=dark cargo run -p showcase-notes  # op
   opens its note (the selected one too), and Back returns to the list with
   the selection kept.
 
-Scenes (`tests/visual/scenes/showcase-notes.scenes`, where every scene
-runs but `compact`, which waits for a GTK and Win32 fix; all eleven are also reached through input under the three
+Scenes (`tests/visual/scenes/showcase-notes.scenes`, where the scenes
+every native backend can capture run, and the file names the owner each
+of the others waits for; all eleven are also reached through input under the three
 presets in `tests/notes.rs`, and `tests/polish.rs` checks each of them and
 the settings panes) and the
 `DESIGN_SYSTEM.md` §5.2 rows each covers:

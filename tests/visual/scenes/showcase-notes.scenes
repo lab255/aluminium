@@ -19,13 +19,6 @@ scene delete-alert
   key Delete
   expect-shown "Don’t ask again"
 
-# Delete, confirmed: the note goes to the Trash with an Undo toast.
-scene delete-toast
-  key Delete
-  click role destructive
-  expect-shown "Note moved to Trash"
-  expect-absent "Design review"
-
 # Choosing a folder with notes in it clears the selection.
 scene no-selection
   click-row "Recipes"
@@ -36,26 +29,21 @@ scene empty-folder
   click-row "Trash"
   expect-shown "No Notes"
 
-# The toolbar search filters every folder.
-scene search
-  toolbar-search "release"
-  expect-shown "Search Results"
-
-scene search-empty
-  toolbar-search "zzz"
-  expect-shown "No Results for “zzz”"
-
-# The note list's context menu, made of the note's commands, held open
-# for the capture.
-scene context-menu
-  context-menu label "Release notes" hold
-
-# Settings, from its shortcut (⌘, / Ctrl+,).
-scene settings
-  key primary+,
-  expect-shown "Confirm before deleting"
-
 # View > Toggle Sidebar: the list and the editor keep the window.
 scene sidebar-collapsed
   menu "View" "Toggle Sidebar"
   expect-shown "Design review"
+
+# These pass headless but cannot be captured natively yet (each line:
+# the scene's steps, then why). Restore each when its owner fixes it.
+#
+# TODO(WS-6): delete-toast (`key Delete`, `click role destructive`,
+#   `expect-shown "Note moved to Trash"`): GTK panics "perform Click on
+#   unknown widget" on the composed alert's Delete.
+# TODO(WS-4D, WS-6): search and search-empty (`toolbar-search "release"`
+#   and `"zzz"`): AppKit's driver has no type_in_toolbar_search; GTK's
+#   composed toolbar search has no native widget.
+# TODO(WS-7D): context-menu (`context-menu label "Release notes" hold`):
+#   the native adapters do not hold a context menu.
+# TODO(WS-6): settings (`key primary+,`): GTK reports the Settings window
+#   closed natively while the app keeps it open.
