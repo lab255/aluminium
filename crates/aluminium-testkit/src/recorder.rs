@@ -416,6 +416,11 @@ impl Mirror {
                         "contract: ShowAlert {id} while alert {id} is still shown"
                     );
                 }
+                // Scrolling is a native concern: the mirror only checks the
+                // widget is known. (List keyboard selection sends it.)
+                Mutation::ScrollToVisible { id } => {
+                    self.widget_mut(*id, "ScrollToVisible");
+                }
                 other => panic!("mirror: no model for {other:?}; add it to recorder.rs"),
             }
         }
