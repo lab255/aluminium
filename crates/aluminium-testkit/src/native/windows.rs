@@ -69,8 +69,10 @@ impl DriverHooks for Win32TestDriver {
                 self.simulate_environment(Some(*environment));
                 Ok(())
             }
-            // `SecondaryClick`: Win32's driver has no secondary click on a
-            // widget.
+            // WS-5D: Win32TestDriver implements WS-1D's unified method.
+            Input::SecondaryClick { id, x, y } => {
+                BackendTestDriver::secondary_click(self, *id, *x, *y)
+            }
             other => refuse_unified(other),
         }
     }

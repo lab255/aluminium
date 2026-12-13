@@ -216,6 +216,54 @@ fn hover_reports_moves_only_while_no_button_is_down() {
     );
 }
 
+/// The hosted runner's real cursor moving under the window, or the move
+/// Windows generates itself for `SetCursorPos`, used to add a `Move` the
+/// scripted sequence never made (6 events for 4, Moves at (-6, -6)). The
+/// driver delivers only the moves it posted once it drives the pointer.
+#[test]
+fn a_real_cursor_move_during_a_scripted_press_is_not_reported() {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
+    let _serial = serial();
+    let mut driver = start(pad(PointerMask::PRESS
+        | PointerMask::DRAG
+        | PointerMask::HOVER));
+    driver
+        .pointer_down(W, (40.0, 40.0), PointerButton::Primary, Modifiers::NONE)
+        .unwrap();
+    // The real cursor moves elsewhere over the surface, outside the
+    // driver's sequence, as a person or the runner's desktop would move it.
+    let root = driver.window_hwnd(W).unwrap();
+    let scale = driver.window_scale(W);
+    let mut real = POINT {
+        x: (90.0 * scale) as i32,
+        y: (90.0 * scale) as i32,
+    };
+    // SAFETY: plain coordinate conversion and cursor call.
+    unsafe {
+        let _ = ClientToScreen(root, &mut real);
+        let _ = SetCursorPos(real.x, real.y);
+    }
+    driver.pump(SETTLE);
+    driver
+        .pointer_up(W, (40.0, 40.0), PointerButton::Primary, Modifiers::NONE)
+        .unwrap();
+    // And with no button down (hover), likewise.
+    // SAFETY: as above.
+    unsafe {
+        let _ = SetCursorPos(real.x - 10, real.y - 10);
+    }
+    driver.pump(SETTLE);
+    assert_eq!(
+        summary(&pointer_events(&driver.take_events())),
+        vec![
+            (PointerPhase::Down, P, 20, 20, 1),
+            (PointerPhase::Up, P, 20, 20, 1),
+        ]
+    );
+}
+
 #[test]
 fn losing_the_capture_cancels_at_the_last_position_and_no_up_follows() {
     let _serial = serial();

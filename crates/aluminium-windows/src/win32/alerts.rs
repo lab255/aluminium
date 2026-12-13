@@ -224,6 +224,17 @@ unsafe extern "system" fn callback(
     S_OK
 }
 
+/// A test driver's armed answer to the next alert.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ArmedAlert {
+    /// Click the button at this index into the alert's buttons as sent.
+    Button(usize),
+    /// Press Return: the default button.
+    Return,
+    /// Press Escape: the Cancel-role button, else close with no button.
+    Escape,
+}
+
 /// Show `alert` owned by `owner`; the reported button.
 fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: HWND) -> Option<usize> {
     let window_title = wide(&get_window_text(owner));
@@ -251,8 +262,14 @@ fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: HWND) -> Option<usize>
     };
     // A test driver's armed answer (or a cancel when none is armed).
     let answer = shared.alert_responses.borrow_mut().as_mut().map(|armed| {
-        match armed.pop_front().flatten() {
-            Some(index) if index < alert.buttons.len() => FIRST_BUTTON + index as i32,
+        match armed.pop_front() {
+            Some(ArmedAlert::Button(index)) if index < alert.buttons.len() => {
+                FIRST_BUTTON + index as i32
+            }
+            // Return presses the default button, else the one the dialog
+            // focuses first (the first in display order).
+            Some(ArmedAlert::Return) if default != 0 => default,
+            Some(ArmedAlert::Return) => buttons.first().map_or(IDCANCEL.0, |b| b.nButtonID),
             _ => IDCANCEL.0,
         }
     });

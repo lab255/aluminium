@@ -41,6 +41,8 @@
 mod a11y;
 mod alerts;
 mod appearance;
+mod capture;
+mod chrome;
 mod comctl;
 mod dialogs;
 mod dispatch;
@@ -67,6 +69,8 @@ mod tests;
 mod tests_alerts;
 #[cfg(test)]
 mod tests_appearance;
+#[cfg(test)]
+mod tests_chrome;
 #[cfg(test)]
 mod tests_hooks;
 #[cfg(test)]
@@ -206,6 +210,20 @@ fn capabilities() -> Capabilities {
     c.transactions = true;
     // Layered child windows need the executable to declare Windows 8.
     c.surface_opacity = draw::layered_children_supported();
+    // WS-5 Phase D: a custom title band for `FullSizeContent` windows,
+    // reporting its insets (`chrome.rs`).
+    c.window_styles = true;
+    c.window_insets = true;
+    // Off, so the core composes them: Win32 has no native toolbar or
+    // navigation pane worth using (DESIGN_REVIEW WS-5 Phase D), and the
+    // Appliance kinds (web view, log view, status items, clipboard, URLs)
+    // come in wave 4b (WS-5E).
+    c.toolbars = false;
+    c.web_view = false;
+    c.log_view = false;
+    c.status_items = false;
+    c.clipboard_write = false;
+    c.open_url = false;
     c
 }
 
@@ -278,6 +296,7 @@ impl Session {
                 broadcast_hwnd: HWND::default(),
                 skipped: SkippedWidgets::default(),
                 pending_frames: Vec::new(),
+                backdrops: HashMap::new(),
                 // SAFETY: plain GDI object creation; owned by the state.
                 dark_face_brush: unsafe { CreateSolidBrush(colorref(appearance::DARK_FACE)) },
                 dark_control_brush: unsafe { CreateSolidBrush(colorref(appearance::DARK_CONTROL)) },

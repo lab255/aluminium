@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    Event, Mutation, Size, WindowAppearance, WindowBackground, WindowId,
+    Event, Mutation, Size, WindowAppearance, WindowBackground, WindowId, WindowStyle,
 };
 use aluminium_core::AluError;
 
@@ -26,11 +26,11 @@ use crate::logic::{timer_interval, to_pt, to_px};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::UpdateWindow;
-use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow};
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetClientRect, KillTimer, SetTimer, SetWindowPos, ShowWindow,
-    CW_USEDEFAULT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_SHOW, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW,
+    CW_USEDEFAULT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOW,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW,
 };
 
 // ---------------------------------------------------------------------------
@@ -141,6 +141,8 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 min_height,
                 background,
                 appearance,
+                style,
+                subtitle,
                 ..
             } => create_window(
                 shared,
@@ -148,14 +150,34 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 &title,
                 Size::new(width, height),
                 Size::new(min_width, min_height),
-                background,
-                appearance,
+                WindowLook {
+                    background,
+                    appearance,
+                    style,
+                    subtitle,
+                },
             )?,
             Mutation::SetWindowTitle { window, title } => {
                 let hwnd = shared.state.borrow().windows.get(&window.0).map(|w| w.hwnd);
                 match hwnd {
-                    Some(hwnd) => set_text(shared, hwnd, &title),
+                    Some(hwnd) => {
+                        set_text(shared, hwnd, &title);
+                        super::chrome::title_changed(shared, hwnd);
+                    }
                     None => debug_assert!(false, "SetWindowTitle for unknown {window:?}"),
+                }
+            }
+            Mutation::SetWindowSubtitle { window, subtitle } => {
+                let hwnd = {
+                    let mut st = shared.state.borrow_mut();
+                    st.windows.get_mut(&window.0).map(|w| {
+                        w.subtitle = subtitle;
+                        w.hwnd
+                    })
+                };
+                match hwnd {
+                    Some(hwnd) => super::chrome::title_changed(shared, hwnd),
+                    None => debug_assert!(false, "SetWindowSubtitle for unknown {window:?}"),
                 }
             }
             Mutation::Create {
@@ -288,15 +310,29 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
     Ok(())
 }
 
+/// How a new window looks: `CreateWindow`'s background, appearance and
+/// title bar style.
+pub(super) struct WindowLook {
+    pub(super) background: WindowBackground,
+    pub(super) appearance: WindowAppearance,
+    pub(super) style: WindowStyle,
+    pub(super) subtitle: String,
+}
+
 pub(super) fn create_window(
     shared: &Rc<Shared>,
     id: WindowId,
     title: &str,
     size: Size,
     min_size: Size,
-    background: WindowBackground,
-    appearance: WindowAppearance,
+    look: WindowLook,
 ) -> Result<(), AluError> {
+    let WindowLook {
+        background,
+        appearance,
+        style,
+        subtitle,
+    } = look;
     let (width, height) = (size.width, size.height);
     let (min_width, min_height) = (min_size.width, min_size.height);
     let title_w = wide(title);
@@ -310,16 +346,14 @@ pub(super) fn create_window(
         right: to_px(width, sys_dpi),
         bottom: to_px(height, sys_dpi),
     };
-    // SAFETY: rect is valid for reads/writes.
-    unsafe {
-        let _ = AdjustWindowRectExForDpi(
-            &mut rect,
-            WINDOW_STYLE_TOP_LEVEL,
-            false,
-            WINDOW_EX_STYLE_TOP_LEVEL,
-            sys_dpi,
-        );
-    }
+    super::chrome::adjust_window_rect(
+        &mut rect,
+        style,
+        false,
+        WINDOW_STYLE_TOP_LEVEL,
+        WINDOW_EX_STYLE_TOP_LEVEL,
+        sys_dpi,
+    );
     let raw = Rc::into_raw(shared.clone()) as *const c_void;
     // SAFETY: the class is registered; title_w outlives the call; `raw` is
     // stashed in GWLP_USERDATA during WM_NCCREATE and released in
@@ -358,15 +392,16 @@ pub(super) fn create_window(
             right: to_px(width, dpi),
             bottom: to_px(height, dpi),
         };
-        // SAFETY: r is valid; hwnd is live.
+        super::chrome::adjust_window_rect(
+            &mut r,
+            style,
+            false,
+            WINDOW_STYLE_TOP_LEVEL,
+            WINDOW_EX_STYLE_TOP_LEVEL,
+            dpi,
+        );
+        // SAFETY: hwnd is live.
         unsafe {
-            let _ = AdjustWindowRectExForDpi(
-                &mut r,
-                WINDOW_STYLE_TOP_LEVEL,
-                false,
-                WINDOW_EX_STYLE_TOP_LEVEL,
-                dpi,
-            );
             let _ = SetWindowPos(
                 hwnd,
                 None,
@@ -393,13 +428,35 @@ pub(super) fn create_window(
                 appearance,
                 reported_appearance: None,
                 palette: Palette::Light,
+                style,
+                insets: None,
+                subtitle,
             },
         );
         st.window_ids.insert(key(hwnd), id);
     }
+    // A custom title band takes the caption into the client area: the
+    // frame changes with the style just recorded (`chrome.rs`).
+    if style == WindowStyle::FullSizeContent {
+        // SAFETY: hwnd is live; SWP_FRAMECHANGED re-sends WM_NCCALCSIZE.
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
     // The app's menu bar, if it has one (resizes for the bar).
     menus::window_created(shared, id, hwnd, dpi);
     apply_backdrop(hwnd, background);
+    // The title band's frame extension, and the first insets report
+    // (queued: the batch creating the window is still applying).
+    super::chrome::refresh(shared, hwnd);
     // Style the window for its appearance and report it (queued: the
     // batch creating the window is still applying).
     update_window(shared, id, None);

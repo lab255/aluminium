@@ -2,13 +2,13 @@
 //! `Shared` controller every window procedure reaches.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
     AccessibilityRole, Appearance, ButtonRole, ColorValue, CursorKind, Event, ImageFit,
     NativeParent, PointerButton, PointerMask, Rect, Rgba, Shortcut, Size, TextAlign, Truncation,
-    WidgetId, WidgetKind, WindowAppearance, WindowId,
+    WidgetId, WidgetKind, WindowAppearance, WindowId, WindowInsets, WindowStyle,
 };
 use aluminium_core::{AluError, UiCore};
 
@@ -48,6 +48,14 @@ pub(super) struct WindowData {
     pub(super) reported_appearance: Option<Appearance>,
     /// How the window paints (`appearance.rs`).
     pub(super) palette: Palette,
+    /// The title bar style (`CreateWindow`; `chrome.rs`).
+    pub(super) style: WindowStyle,
+    /// The insets last reported with `WindowInsetsChanged`; `None` before
+    /// the first report (`chrome.rs`).
+    pub(super) insets: Option<WindowInsets>,
+    /// The subtitle (`CreateWindow`, `SetWindowSubtitle`), drawn after the
+    /// title in a custom title band (`chrome.rs`).
+    pub(super) subtitle: String,
 }
 
 /// Extra bookkeeping for `Scroll` widgets.
@@ -244,6 +252,11 @@ pub(super) struct State {
     /// windows move together in one `BeginDeferWindowPos` pass per parent
     /// when the batch ends (`frames::flush_frames`).
     pub(super) pending_frames: Vec<WidgetId>,
+    /// The backdrop widgets (`Prop::Backdrop`) under each native parent,
+    /// so placing a widget looks at its siblings' backdrops only rather
+    /// than at every widget (`order::place`). Kept in step with
+    /// `WidgetData::backdrop` by `set_backdrop` and `destroy_widget`.
+    pub(super) backdrops: HashMap<NativeParent, BTreeSet<u64>>,
     /// Owned brushes of the dark window and control colours
     /// (`appearance.rs`).
     pub(super) dark_face_brush: HBRUSH,
@@ -358,7 +371,7 @@ pub(super) struct Shared {
     /// Test driver sessions only: the buttons armed for the next alerts,
     /// in order (`None` dismisses). An alert that opens with none armed is
     /// dismissed.
-    pub(super) alert_responses: RefCell<Option<VecDeque<Option<usize>>>>,
+    pub(super) alert_responses: RefCell<Option<VecDeque<super::alerts::ArmedAlert>>>,
     /// The environment last reported (`environment.rs`), and a test
     /// driver's stand-in for the system's.
     pub(super) environment: Cell<aluminium_core::protocol::Environment>,

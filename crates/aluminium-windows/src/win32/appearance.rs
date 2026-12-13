@@ -67,9 +67,9 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetSysColor, RedrawWindow, COLOR_BTNFACE, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HOTLIGHT,
-    COLOR_WINDOW, COLOR_WINDOWTEXT, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE,
-    SYS_COLOR_INDEX,
+    GetSysColor, RedrawWindow, COLOR_BTNFACE, COLOR_CAPTIONTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT,
+    COLOR_HOTLIGHT, COLOR_INACTIVECAPTIONTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, RDW_ALLCHILDREN,
+    RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, SYS_COLOR_INDEX,
 };
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
@@ -220,6 +220,22 @@ impl Palette {
 
     pub(super) fn is_dark(self) -> bool {
         self == Palette::Dark
+    }
+}
+
+/// The colour of a window title the backend draws itself (a custom title
+/// band, `chrome.rs`): the caption text colours of the standard title bar,
+/// dimmed while the window is inactive.
+pub(super) fn title_text_color(palette: Palette, active: bool) -> Rgba {
+    match (palette, active) {
+        (Palette::HighContrast, true) => sys_color(COLOR_CAPTIONTEXT),
+        (Palette::HighContrast, false) => sys_color(COLOR_INACTIVECAPTIONTEXT),
+        (Palette::Dark, true) => DARK_TEXT,
+        // Windows 11's inactive caption text: about 40% white on dark,
+        // 40% black on light.
+        (Palette::Dark, false) => Rgba::rgb(153, 153, 153),
+        (Palette::Light, true) => Rgba::rgb(0, 0, 0),
+        (Palette::Light, false) => Rgba::rgb(153, 153, 153),
     }
 }
 

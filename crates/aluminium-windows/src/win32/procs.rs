@@ -40,8 +40,9 @@ use windows::Win32::Graphics::Gdi::{
     HDC, PAINTSTRUCT, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{NMHDR, NMUPDOWN, UDN_DELTAPOS};
-use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetActiveWindow, GetFocus, IsWindowEnabled, SetFocus,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetAncestor, GetClientRect, GetParent, GetScrollInfo, GetWindowLongPtrW,
     GetWindowRect, IsChild, IsWindow, PostMessageW, RegisterWindowMessageW, SendMessageW,
@@ -747,6 +748,10 @@ pub(super) fn handle_top_level(
             return Some(result);
         }
     }
+    // A custom title band's frame, hit tests and caption buttons.
+    if let Some(result) = super::chrome::handle(shared, hwnd, msg, wparam, lparam) {
+        return Some(result);
+    }
     match msg {
         m if m == dialog_message() => {
             show_pending(shared);
@@ -774,7 +779,13 @@ pub(super) fn handle_top_level(
             super::lifecycle::on_posted_work(shared);
             Some(LRESULT(0))
         }
-        WM_ERASEBKGND => erase_with_background(shared, hwnd, wparam),
+        WM_ERASEBKGND => {
+            let erased = erase_with_background(shared, hwnd, wparam);
+            // SAFETY: plain query.
+            let active = unsafe { GetActiveWindow() } == hwnd;
+            super::chrome::paint_band(shared, hwnd, HDC(wparam.0 as *mut c_void), active);
+            erased
+        }
         WM_SETTINGCHANGE => {
             on_setting_change(shared, hwnd, wparam.0 as u32, lparam);
             None
@@ -803,6 +814,8 @@ pub(super) fn handle_top_level(
                     height: to_pt(hiword_l(lparam), dpi),
                 },
             );
+            // Maximising or restoring moves a custom title band's frame.
+            super::chrome::refresh(shared, hwnd);
             Some(LRESULT(0))
         }
         WM_ACTIVATE => on_activate(shared, hwnd, wparam),
@@ -1125,11 +1138,11 @@ pub(super) fn on_minmax(shared: &Rc<Shared>, hwnd: HWND, lparam: LPARAM) -> Opti
     if lparam.0 == 0 {
         return None;
     }
-    let (min_w, min_h, dpi) = {
+    let (min_w, min_h, dpi, style) = {
         let st = shared.state.borrow();
         let id = st.window_ids.get(&key(hwnd)).copied()?;
         let w = st.windows.get(&id.0)?;
-        (w.min_width, w.min_height, w.dpi)
+        (w.min_width, w.min_height, w.dpi, w.style)
     };
     let mut rect = RECT {
         left: 0,
@@ -1137,17 +1150,16 @@ pub(super) fn on_minmax(shared: &Rc<Shared>, hwnd: HWND, lparam: LPARAM) -> Opti
         right: to_px(min_w, dpi),
         bottom: to_px(min_h, dpi),
     };
-    // SAFETY: rect is valid.
-    unsafe {
-        let _ = AdjustWindowRectExForDpi(
-            &mut rect,
-            WINDOW_STYLE_TOP_LEVEL,
-            // A menu bar takes height from the frame, not the content.
-            !windows::Win32::UI::WindowsAndMessaging::GetMenu(hwnd).is_invalid(),
-            WINDOW_EX_STYLE_TOP_LEVEL,
-            dpi,
-        );
-    }
+    super::chrome::adjust_window_rect(
+        &mut rect,
+        style,
+        // A menu bar takes height from the frame, not the content.
+        // SAFETY: plain query on a live window.
+        !unsafe { windows::Win32::UI::WindowsAndMessaging::GetMenu(hwnd) }.is_invalid(),
+        WINDOW_STYLE_TOP_LEVEL,
+        WINDOW_EX_STYLE_TOP_LEVEL,
+        dpi,
+    );
     // SAFETY: for WM_GETMINMAXINFO, lparam points at a mutable MINMAXINFO.
     unsafe {
         let mmi = lparam.0 as *mut MINMAXINFO;
@@ -1217,6 +1229,7 @@ pub(super) fn on_dpi_changed(
         }
     }
     refresh_window_widgets(shared, id);
+    super::chrome::refresh(shared, hwnd);
     Some(LRESULT(0))
 }
 
