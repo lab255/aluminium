@@ -328,7 +328,7 @@ pub enum ElevationStyle {
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[non_exhaustive]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "wire", serde(default))]
+#[cfg_attr(feature = "wire", serde(default, rename = "KitStroke"))]
 pub struct Stroke {
     /// The hairline and regular width in logical points (strong is twice
     /// it), clamped to 0.5–4.

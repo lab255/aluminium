@@ -199,6 +199,12 @@ returns. Explicit `batch` is for handlers that call helper functions doing
 multiple writes (like the preset buttons above), or for effects writing
 several signals.
 
+One exception keeps program order: a handle that sends to its widget
+directly (`WebViewHandle::post_message`, `LogHandle::append`) first runs the
+effects queued by the writes before it. `url.set(next); web.post_message(m)`
+sets the page's address before posting the message, as written; a write
+after the call is still batched.
+
 ## Scopes and ownership
 
 Every signal and effect is owned by the **scope** that was current when it was
@@ -626,10 +632,16 @@ another's.
 
 The reactive runtime restores its own state as the panic leaves app code
 (batch depth, the running observer and scope, the flush flag, the current
-window and core). An embedder or test harness that would rather catch the
+window and core). A cleanup that panics while a scope is disposed does not
+skip the scope's other cleanups or leave the scope half-disposed: the rest
+run, the scope and its signals go, and then the first panic continues. An
+embedder or test harness that would rather catch the
 panic itself opts in with `core.set_panic_policy(PanicPolicy::Unwind)`; the
 panic then unwinds out of the entry point, and later writes update the UI as
-usual. `HeadlessUi` selects `Unwind`, so a test's panic fails the test.
+usual. Effects that were queued behind an effect that panicked run when the
+core is next entered (`handle_event` or `flush`), so a label waiting on the
+same write is not left stale. `HeadlessUi` selects `Unwind`, so a test's
+panic fails the test.
 
 ## Where to next
 
