@@ -48,9 +48,11 @@ use aluminium_core::protocol::{
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::{
+    define_class, msg_send, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message,
+};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSResponder, NSSplitViewController,
+    NSAutoresizingMaskOptions, NSResponder, NSSplitView, NSSplitViewController,
     NSSplitViewDidResizeSubviewsNotification, NSSplitViewItem, NSSplitViewItemUnspecifiedDimension,
     NSView, NSViewController, NSWindow, NSWindowStyleMask,
 };
@@ -220,50 +222,57 @@ impl PaneHost {
         unsafe { msg_send![super(this), initWithFrame: frame] }
     }
 
-    /// The container's top: where the window's content layout area
-    /// starts, in this view (an item laid out full height starts under
-    /// the title bar; one that is not starts below it).
-    fn top_inset(&self) -> f64 {
-        if self.ivars().full_size {
-            return 0.0;
+    /// The item's slot, the arranged view the controller's split view
+    /// sizes, in this view's coordinates, and the slot's leading edge in
+    /// the split view. The slot is this view, or the view AppKit wraps it
+    /// in: macOS 26 floats a sidebar's view inset in its slot. The core's
+    /// pane is the slot, so the container fills it, wherever AppKit puts
+    /// this view inside.
+    fn slot(&self) -> (NSRect, f64) {
+        let mut view: Retained<NSView> = self.retain().into_super();
+        // SAFETY: plain property reads on the main thread.
+        while let Some(parent) = unsafe { view.superview() } {
+            if parent.isKindOfClass(NSSplitView::class()) {
+                break;
+            }
+            view = parent;
         }
-        let Some(window) = self.window() else {
-            return 0.0;
-        };
-        let layout = window.contentLayoutRect();
-        let layout_top = layout.origin.y + layout.size.height;
-        let mine = self.convertRect_toView(self.bounds(), None);
-        let my_top = mine.origin.y + mine.size.height;
-        (my_top - layout_top).max(0.0)
+        (
+            self.convertRect_fromView(view.bounds(), Some(&view)),
+            view.frame().origin.x,
+        )
     }
 
-    /// The controller's split view lays its items edge to edge and draws
-    /// each divider over the start of the item after it; the core leaves
-    /// the divider its own point. A pane after a divider starts past it.
-    fn leading_inset(&self) -> f64 {
-        let at = self.convertRect_toView(self.bounds(), None).origin.x;
-        if at > 0.5 {
+    /// Place the container over the slot (see `slot`): below the window's
+    /// content layout area's top unless the window runs its content under
+    /// the title bar (an item laid out full height starts under it), and
+    /// past the divider the controller's split view draws over the start
+    /// of each item after the first (its arranged views abut; the core
+    /// leaves the divider its own point).
+    fn relayout(&self) {
+        let (slot, slot_x) = self.slot();
+        let mut top = slot.origin.y;
+        if !self.ivars().full_size {
+            if let Some(window) = self.window() {
+                let layout = self.convertRect_fromView(window.contentLayoutRect(), None);
+                top = top.max(layout.origin.y);
+            }
+        }
+        let leading = if slot_x > 0.5 {
             f64::from(SPLIT_DIVIDER_THICKNESS)
         } else {
             0.0
-        }
-    }
-
-    fn relayout(&self) {
-        let bounds = self.bounds();
-        let top = self.top_inset();
-        let leading = self.leading_inset();
+        };
+        let x = slot.origin.x + leading;
+        let frame = NSRect::new(
+            NSPoint::new(x, top),
+            NSSize::new(
+                (slot.origin.x + slot.size.width - x).max(0.0),
+                (slot.origin.y + slot.size.height - top).max(0.0),
+            ),
+        );
         for view in self.subviews().iter() {
-            set_frame(
-                &view,
-                NSRect::new(
-                    NSPoint::new(leading, top),
-                    NSSize::new(
-                        (bounds.size.width - leading).max(0.0),
-                        (bounds.size.height - top).max(0.0),
-                    ),
-                ),
-            );
+            set_frame(&view, frame);
         }
     }
 }
@@ -303,7 +312,7 @@ impl SidebarHost {
 
     /// The panes as AppKit shows them: `model` with each item's width and
     /// collapsed state, less the divider drawn over an item's start (see
-    /// `PaneHost::leading_inset`). A collapsed pane, or one mid-animation,
+    /// `PaneHost::relayout`). A collapsed pane, or one mid-animation,
     /// keeps the model's size.
     fn shown(&self, model: &[SplitPane]) -> Vec<SplitPane> {
         let views = self.controller.splitView().arrangedSubviews();

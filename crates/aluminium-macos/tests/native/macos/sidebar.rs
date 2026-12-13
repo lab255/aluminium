@@ -154,6 +154,23 @@ fn item_view(item: &NSSplitViewItem) -> Retained<NSView> {
     item.viewController(MainThreadMarker::new().unwrap()).view()
 }
 
+/// Item `i`'s slot, the arranged view the controller's split view sizes,
+/// in window coordinates. Its view lies inside: the whole slot, or (a
+/// sidebar on macOS 26) inset in it, floating.
+fn slot(controller: &NSSplitViewController, i: usize) -> NSRect {
+    let slot = in_window(&controller.splitView().arrangedSubviews().objectAtIndex(i));
+    let view = in_window(&item_view(&controller.splitViewItems().objectAtIndex(i)));
+    let inside = view.origin.x >= slot.origin.x
+        && view.origin.y >= slot.origin.y
+        && view.origin.x + view.size.width <= slot.origin.x + slot.size.width
+        && view.origin.y + view.size.height <= slot.origin.y + slot.size.height;
+    assert!(
+        inside,
+        "item {i}'s view {view:?} is outside its slot {slot:?}"
+    );
+    slot
+}
+
 fn a_root_split_with_a_sidebar_gets_the_native_sidebar_layout() {
     let mut driver = driver(sidebar_app(WindowStyle::Unified));
     let window = WindowId(1);
@@ -171,7 +188,7 @@ fn a_root_split_with_a_sidebar_gets_the_native_sidebar_layout() {
         .styleMask()
         .contains(NSWindowStyleMask::FullSizeContentView));
     let content = native.contentView().unwrap().frame();
-    let sidebar = in_window(&item_view(&items[0]));
+    let sidebar = slot(&controller, 0);
     assert_eq!(sidebar.origin.y, 0.0);
     assert_eq!(sidebar.size.height, content.size.height, "full height");
     assert_eq!(sidebar.size.width, 220.0);
@@ -241,7 +258,7 @@ fn the_hosted_sidebar_reports_drags_and_the_toggle_and_follows_the_core() {
     driver.pump(SETTLE);
     let last = take_changes().pop().expect("the drag is reported");
     assert_eq!(last.sizes[0], 300.0);
-    assert_eq!(item_view(&items[0]).frame().size.width, 300.0);
+    assert_eq!(slot(&controller, 0).size.width, 300.0);
     let panes = driver.split_panes(split);
     assert_eq!(panes[0].frame().size.width, 300.0);
     assert_eq!(in_window(&panes[1]).origin.x, 301.0);
@@ -287,7 +304,7 @@ fn the_hosted_sidebar_reports_drags_and_the_toggle_and_follows_the_core() {
     let last = changes.last().expect("the expansion is reported");
     assert!(!last.collapsed[0]);
     assert_eq!(last.sizes[0], 300.0);
-    assert_eq!(item_view(&items[0]).frame().size.width, 300.0);
+    assert_eq!(slot(&controller, 0).size.width, 300.0);
 
     // The core's own collapse (`collapse_below`) reaches the item.
     driver.resize_window(window, 500.0, 500.0).unwrap();
@@ -306,7 +323,7 @@ fn the_hosted_sidebar_reports_drags_and_the_toggle_and_follows_the_core() {
                 == 300.0
     });
     assert!(!items[0].isCollapsed(), "expanded again");
-    assert_eq!(item_view(&items[0]).frame().size.width, 300.0);
+    assert_eq!(slot(&controller, 0).size.width, 300.0);
     let snapshot = driver.window_snapshot(window).unwrap();
     assert_eq!((snapshot.width, snapshot.height), (800.0, 500.0));
 }
@@ -364,8 +381,18 @@ fn a_split_losing_its_roles_goes_back_to_its_own_split_view() {
     let window = WindowId(1);
     let native = make_key(&mut driver, window);
     driver.pump(SETTLE);
-    assert!(driver.sidebar_controller(window).is_some());
+    let controller = driver
+        .sidebar_controller(window)
+        .expect("hosted while the panes have roles");
     let root = driver.root_view(window).unwrap();
+    let split = only(&driver, WidgetKind::SplitView);
+    let hosted = in_window(&driver.split_panes(split)[0]);
+    let sidebar = slot(&controller, 0);
+    assert_eq!(
+        (hosted.origin.x, hosted.size.width, sidebar.size.width),
+        (0.0, 220.0, 220.0),
+        "hosted: the sidebar's container {hosted:?} fills its slot {sidebar:?}"
+    );
 
     ROLES.with(|s| s.borrow().unwrap().set(false));
     let batch = driver.core().flush();
@@ -382,7 +409,6 @@ fn a_split_losing_its_roles_goes_back_to_its_own_split_view() {
         .contains(NSWindowStyleMask::FullSizeContentView));
     let snapshot = driver.window_snapshot(window).unwrap();
     assert_eq!((snapshot.width, snapshot.height), (800.0, 500.0));
-    let split = only(&driver, WidgetKind::SplitView);
     let split_view = driver.view(split).unwrap();
     let panes = driver.split_panes(split);
     assert!(panes.iter().all(|p| {
