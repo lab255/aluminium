@@ -655,6 +655,14 @@ pub fn form_columns_align(layout: &Layout) -> Vec<Violation> {
         let (labels, controls) = (tagged("form.label"), tagged("form.control"));
         let mut rows = tagged("form.row");
         if rows.is_empty() {
+            // Grouped rows apart, each its own card (Windows' settings
+            // cards): the label leads each card and the control trails it.
+            rows = tagged("form.card")
+                .into_iter()
+                .filter(|c| c.visible)
+                .collect();
+        }
+        if rows.is_empty() {
             // The content components' grouped style: rows sit directly on
             // a painted `form.group` surface (it is there, unpainted, in
             // the other styles too: with no background, or a transparent

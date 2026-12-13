@@ -68,6 +68,9 @@ struct Known {
 ///   state's column is not a native view, so the polish model sees one
 ///   off-scale gap. It needs the frames of layout-only containers (found
 ///   once the polish mount read the components' own `.polish_tag`s).
+/// * `no_clipped_text` on colors' "Web safe" help under Windows at the
+///   minimum width (WS-10B, #46's settings cards): the help below the
+///   switch wraps to two lines, but its card row is laid out one line tall.
 /// * `no_clipped_text` on temperature's "Fahrenheit" label at 200% text and
 ///   the minimum width (WS-11B): the word is wider than the label column
 ///   leaves it.
@@ -92,6 +95,11 @@ struct Known {
 ///   its minimum width) keeps its frame, not its text, on the edge:
 ///   `window_margin` and `form_columns_align` measure the text.
 const KNOWN: &[Known] = &[
+    Known {
+        example: "colors-rs",
+        assertion: "no_clipped_text",
+        contains: "\"Snaps each channel to a multiple of 51.\" [[40,286 256x16]]",
+    },
     Known {
         example: "crud-rs",
         assertion: "spacing_on_scale",

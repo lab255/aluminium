@@ -1025,6 +1025,47 @@ fn separate_forms_on_one_page_are_not_compared() {
     }
 }
 
+/// Grouped rows apart as cards (Windows' settings cards, #46) align like
+/// joined rows: each label at its card's leading inset, each control at
+/// its trailing inset, whatever the controls' widths, and a control moved
+/// off that inset fails. The cards, not the hidden group surface, are the
+/// rows.
+#[test]
+fn grouped_rows_as_cards_align_on_each_card() {
+    use aluminium_core::components::{Field, Form, Page};
+    use aluminium_core::theme::FormStyle;
+    use aluminium_core::{Slider, Switch};
+    let page = || -> View {
+        Page::new()
+            .child(
+                Form::new()
+                    .style(FormStyle::Grouped)
+                    .field(Field::new("Volume", || Slider::new(0.0, 1.0)))
+                    .field(Field::new("Muted", Switch::new)),
+            )
+            .into()
+    };
+    let mut layout = mount(Preset::Windows, (560.0, 400.0), page);
+    let cards = layout
+        .nodes
+        .iter()
+        .filter(|n| n.visible && n.tags.iter().any(|t| t.name == "form.card"))
+        .count();
+    assert_eq!(cards, 2, "Windows shows each grouped row as a card");
+    assert_eq!(polish::form_columns_align(&layout), []);
+    let switch = layout
+        .nodes
+        .iter_mut()
+        .find(|n| n.kind == aluminium_core::WidgetKind::Switch)
+        .expect("the switch");
+    switch.frame.x -= 6.0;
+    let v = polish::form_columns_align(&layout);
+    assert!(
+        v.iter().any(|v| v.message.contains("trailing edge")),
+        "{v:#?}"
+    );
+}
+
 /// A dark mount resolves the view's own colours dark: the model reports the
 /// window's appearance to the core, as a backend does.
 #[test]
