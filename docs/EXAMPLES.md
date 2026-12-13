@@ -362,7 +362,7 @@ Headless tests in `examples/showcase-settings/tests/`: `behaviour.rs`
 names and descriptions, validation, search, the window title, every
 interactive widget labelled) and `polish.rs` (every pane under the three
 presets through `polish::check_scene`, and the row metrics above). Capture
-scenes are in `tests/visual/scenes/settings.scenes`; macOS captures are in
+scenes are in `tests/visual/scenes/showcase-settings.scenes`; macOS captures are in
 `docs/design/screens/wave4/settings/`.
 
 `DESIGN_SYSTEM.md` §5.2 rows it covers: App and Window, NavigationSplit and

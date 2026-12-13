@@ -1,52 +1,57 @@
 # Visual scenes for examples/showcase-settings (docs/TESTING.md, "Visual
-# snapshots"; docs/design/WAVE4B.md §3.4). The initial window
-# (settings.light, settings.dark) is the General pane. Scene names use `-`
-# where §3.4 writes a second `.` (settings.accounts.banner-dismissed is
-# `accounts-banner-dismissed`), as the scene syntax allows only lower-case
-# letters, digits and `-`. The sidebar's rows are selected by their text.
+# snapshots"; docs/design/WAVE4B.md §3.4), captured as
+# showcase-settings.<scene>.light/.dark. The initial window is the General
+# pane. Scene names use `-` where §3.4 writes a second `.`
+# (settings.accounts.banner-dismissed is `accounts-banner-dismissed`): the
+# scene syntax allows only lower-case letters, digits and `-`.
+#
+# Panes are chosen with their View menu commands (View ▸ Accounts, ⌘3),
+# not by the sidebar rows' text: a native sidebar row is not a button.
 
 scene general
   expect-shown "Language"
 
 scene appearance
-  click "Appearance"
+  menu "View" "Appearance"
   expect-shown "Accent colour"
 
 scene accounts
-  click "Accounts"
+  menu "View" "Accounts"
   expect-shown "Selected account"
 
 scene accounts-banner-dismissed
-  click "Accounts"
+  menu "View" "Accounts"
   click "Dismiss"
   expect-absent "Sign In"
 
 scene notifications
-  click "Notifications"
+  menu "View" "Notifications"
   expect-shown "Quiet hours"
 
 scene notifications-disabled
-  click "Notifications"
-  toggle "Allow notifications"
+  menu "View" "Notifications"
+  toggle label "Allow notifications"
 
 scene advanced-errors
-  click "Advanced"
+  menu "View" "Advanced"
   type id advanced.server-url "not a url"
   type id advanced.port "99999"
   expect-shown "Enter a URL that starts with https://"
   expect-shown "Enter a port between 1 and 65535."
 
 scene advanced-reset-alert
-  click "Advanced"
+  menu "View" "Advanced"
   type id advanced.server-url "not a url"
   type id advanced.port "99999"
+  alert hold
   click "Reset All Settings…"
-  expect-shown "Reset all settings?"
+  expect-alert "Reset all settings?"
 
 scene compact
   resize 420 480
   expect-shown "Show Sidebar"
 
 scene search
-  type placeholder "Search" "notif"
+  toolbar-search "notif"
   expect-shown "Notifications"
+  expect-absent "Advanced"
