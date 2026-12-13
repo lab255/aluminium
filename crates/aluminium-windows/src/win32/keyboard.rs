@@ -230,12 +230,23 @@ fn click_matching_button(shared: &Rc<Shared>, root: HWND, key: Key, modifiers: M
         else {
             return false;
         };
-        buttons_in_order(&st, NativeParent::Window(window))
+        let mut keyed = KeyTargets::default();
+        collect_key_targets(&st, NativeParent::Window(window), &mut keyed);
+        keyed
     };
-    let hit = match equivalent_button(&buttons, key, modifiers) {
+    // Role surfaces (a popover's scrim) come before any button, the
+    // topmost (last in document order) first.
+    let by_role: Vec<KeyButton> = buttons
+        .surfaces
+        .iter()
+        .rev()
+        .chain(&buttons.buttons)
+        .copied()
+        .collect();
+    let hit = match equivalent_button(&buttons.buttons, key, modifiers) {
         Some(id) => Some(id),
         None if super::menus::perform_shortcut(shared, root, key, modifiers) => return true,
-        None => role_button(&buttons, key, modifiers),
+        None => role_button(&by_role, key, modifiers),
     };
     match hit {
         Some(id) => {
@@ -246,10 +257,21 @@ fn click_matching_button(shared: &Rc<Shared>, root: HWND, key: Key, modifiers: M
     }
 }
 
-/// The visible, enabled push buttons under `parent`, in document order
-/// (the native sibling order, which equals it), depth first.
-fn buttons_in_order(st: &State, parent: NativeParent) -> Vec<KeyButton> {
-    let mut out = Vec::new();
+/// What keyboard dispatch can click in a window, in document order.
+#[derive(Default)]
+struct KeyTargets {
+    /// Visible, enabled push buttons.
+    buttons: Vec<KeyButton>,
+    /// Visible, enabled clickable surfaces with a `Default` or `Cancel`
+    /// role (`surface_button_roles`). A disabled one never takes Return or
+    /// Escape (coordinator ruling, wave 4).
+    surfaces: Vec<KeyButton>,
+}
+
+/// The visible, enabled push buttons and role surfaces under `parent`, in
+/// document order (the native sibling order, which equals it), depth
+/// first.
+fn collect_key_targets(st: &State, parent: NativeParent, out: &mut KeyTargets) {
     for id in native_children(st, parent) {
         let Some(w) = st.widgets.get(&id.0) else {
             continue;
@@ -263,21 +285,27 @@ fn buttons_in_order(st: &State, parent: NativeParent) -> Vec<KeyButton> {
             WidgetKind::Button => {
                 // SAFETY: as above.
                 if unsafe { IsWindowEnabled(w.hwnd) }.as_bool() {
-                    out.push(KeyButton {
+                    out.buttons.push(KeyButton {
                         id,
                         equivalent: w.key_equivalent,
                         role: w.button_role,
                     });
                 }
             }
-            WidgetKind::Scroll => out.extend(buttons_in_order(st, NativeParent::ScrollContent(id))),
+            WidgetKind::Scroll => collect_key_targets(st, NativeParent::ScrollContent(id), out),
             WidgetKind::Surface => {
-                out.extend(buttons_in_order(st, NativeParent::SurfaceContent(id)))
+                if w.clickable && w.button_role != ButtonRole::Normal && w.a11y.themed.enabled {
+                    out.surfaces.push(KeyButton {
+                        id,
+                        equivalent: None,
+                        role: w.button_role,
+                    });
+                }
+                collect_key_targets(st, NativeParent::SurfaceContent(id), out)
             }
             _ => {}
         }
     }
-    out
 }
 
 /// Whether `role` makes a push button the window's default (drawn with

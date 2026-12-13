@@ -379,6 +379,12 @@ fn the_caption_buttons_hover_and_act_on_release() {
     };
 
     send(WM_NCMOUSEMOVE, HTCLOSE, at(2));
+    // Paint now: the capture reads what was last presented, and the leave
+    // notification the hover tracking posts must not run first.
+    // SAFETY: a synchronous paint of a live window of this thread.
+    unsafe {
+        let _ = windows::Win32::Graphics::Gdi::UpdateWindow(hwnd);
+    }
     let capture = driver.capture(W).expect("PrintWindow capture");
     let origin = client_point(hwnd, 0, 0);
     let pixel = |p: POINT, dy: i32| {

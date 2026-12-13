@@ -73,10 +73,11 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
-use windows::Win32::UI::Controls::SetWindowTheme;
+use windows::Win32::UI::Controls::{SetWindowTheme, PBM_SETBARCOLOR, PBM_SETBKCOLOR};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GetClassNameW, SystemParametersInfoW, SPI_GETHIGHCONTRAST,
-    SPI_SETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    EnumChildWindows, GetClassNameW, GetWindowLongW, SendMessageW, SystemParametersInfoW,
+    ES_MULTILINE, GWL_STYLE, SPI_GETHIGHCONTRAST, SPI_SETHIGHCONTRAST,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
 /// The dark window colour (the Windows 11 dark "Mica alt" fallback).
@@ -555,11 +556,40 @@ pub(super) fn theme_subtree(hwnd: HWND, dark: bool) {
 }
 
 /// The dark theme for one window, by class (`None` keeps the default).
-fn dark_theme_for(class: &str) -> Option<PCWSTR> {
+/// A multi-line edit takes Explorer's dark theme, whose scroll bars are
+/// dark (the common-file-dialog theme darkens only the field).
+fn dark_theme_for(class: &str, multiline: bool) -> Option<PCWSTR> {
     match class.to_ascii_lowercase().as_str() {
         "button" | "msctls_updown32" | "aluminiumscroll" => Some(w!("DarkMode_Explorer")),
+        "edit" if multiline => Some(w!("DarkMode_Explorer")),
         "edit" | "combobox" => Some(w!("DarkMode_CFD")),
         _ => None,
+    }
+}
+
+/// A progress bar draws without visual styles in both appearances, so it
+/// takes colours: the accent on a track of the separator colour (the
+/// themed bar is green on a light trough even in a dark window).
+fn style_progress_bar(hwnd: HWND, dark: bool) {
+    let palette = if dark { Palette::Dark } else { Palette::Light };
+    let track =
+        super::widgets::composite(system_rgba(SystemColor::Separator, palette), palette.face());
+    // SAFETY: hwnd is a live progress bar; empty theme names turn visual
+    // styles off for it.
+    unsafe {
+        let _ = SetWindowTheme(hwnd, w!(""), w!(""));
+        SendMessageW(
+            hwnd,
+            PBM_SETBARCOLOR,
+            None,
+            Some(LPARAM(colorref(accent()).0 as isize)),
+        );
+        SendMessageW(
+            hwnd,
+            PBM_SETBKCOLOR,
+            None,
+            Some(LPARAM(colorref(track).0 as isize)),
+        );
     }
 }
 
@@ -568,7 +598,14 @@ fn theme_one(hwnd: HWND, dark: bool) {
     // SAFETY: the buffer is valid for writes.
     let len = unsafe { GetClassNameW(hwnd, &mut buf) }.max(0) as usize;
     let class = String::from_utf16_lossy(&buf[..len]);
-    let Some(theme) = dark_theme_for(&class) else {
+    if class.eq_ignore_ascii_case("msctls_progress32") {
+        style_progress_bar(hwnd, dark);
+        return;
+    }
+    // SAFETY: plain query on a live window.
+    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+    let multiline = style & ES_MULTILINE as u32 != 0;
+    let Some(theme) = dark_theme_for(&class, multiline) else {
         return;
     };
     // SAFETY: hwnd is live; the theme names are static strings. Null

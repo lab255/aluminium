@@ -972,8 +972,9 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             }
         }
         Prop::Tooltip(text) => set_tooltip(shared, id, text),
+        // A clickable surface takes a role too (`surface_button_roles`).
         Prop::ButtonRole(role) => {
-            if kind == K::Button {
+            if matches!(kind, K::Button | K::Surface) {
                 if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                     w.button_role = role;
                 }
@@ -1559,11 +1560,10 @@ fn theme_for_window(shared: &Shared, id: WidgetId) {
             Palette::of(&st, w.window).is_dark(),
         )
     };
-    if dark {
-        theme_subtree(hwnd, true);
-        if let Some(updown) = updown {
-            theme_subtree(updown, true);
-        }
+    // Light too: a progress bar is restyled in both appearances.
+    theme_subtree(hwnd, dark);
+    if let Some(updown) = updown {
+        theme_subtree(updown, dark);
     }
 }
 

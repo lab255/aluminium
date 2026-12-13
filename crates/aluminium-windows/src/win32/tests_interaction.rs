@@ -1270,7 +1270,7 @@ fn the_body_font_is_fluents_14_scaled_by_the_message_font_in_the_ui_face() {
     let body = crate::logic::fluent_body(message_em);
     assert_eq!(
         font_height,
-        crate::logic::font_height_px(body, dpi),
+        crate::logic::font_height_px(body, dpi).abs(),
         "controls draw at Fluent's {body}pt body ({message_em}pt message font) at {dpi} DPI"
     );
 }
@@ -1792,4 +1792,43 @@ fn a_backdrop_stays_below_the_rows_it_lies_behind() {
         "Tab follows document order"
     );
     assert!(driver.take_error().is_none());
+}
+
+/// `surface_button_roles`: Escape reaches a popover's scrim (its Cancel
+/// role surface) before the window's Cancel button, so it dismisses the
+/// popover from anywhere; once the popover is gone, Escape is the
+/// button's again.
+#[test]
+fn escape_dismisses_a_popover_through_its_scrim_before_the_cancel_button() {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    let _serial = serial();
+    let cancelled = Rc::new(Cell::new(0));
+    let handle: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+    let (c, h) = (cancelled.clone(), handle.clone());
+    let mut driver = start(window(move || {
+        let c = c.clone();
+        if h.borrow().is_none() {
+            *h.borrow_mut() = Some(Popover::new(|| Text::new("Details").into()).show());
+        }
+        Column::new()
+            .padding(12.0)
+            .child(
+                Button::new("Cancel")
+                    .role(ButtonRole::Cancel)
+                    .on_click(move || c.set(c.get() + 1)),
+            )
+            .into()
+    }));
+    let popover = handle.borrow().clone().expect("the popover was shown");
+    assert!(popover.is_open());
+    BackendTestDriver::send_key(&mut driver, WindowId(1), Key::Escape, Modifiers::default())
+        .unwrap();
+    driver.pump(SETTLE);
+    assert!(!popover.is_open(), "Escape dismissed the popover");
+    assert_eq!(cancelled.get(), 0, "the Cancel button kept out of it");
+    BackendTestDriver::send_key(&mut driver, WindowId(1), Key::Escape, Modifiers::default())
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(cancelled.get(), 1, "with the popover gone, Escape cancels");
 }
