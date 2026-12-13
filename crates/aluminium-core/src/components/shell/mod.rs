@@ -48,7 +48,7 @@ pub use navigation::{
 pub use reachability::{command_reachability, declared_commands};
 pub use settings::{open_settings, Settings, SettingsPane, SettingsPaneProps};
 pub use status::{StatusBar, StatusBarProps};
-pub use toast::{use_toasts, Toast, ToastProps, Toasts};
+pub use toast::{use_toasts, Toast, ToastProps, Toasts, DEFAULT_TOAST_TIMEOUT_MS};
 pub use toolbar::{Toolbar, ToolbarItem, ToolbarItemProps, ToolbarItemRole};
 
 pub(crate) use app::{provide_window_shell, AppShell};

@@ -65,7 +65,7 @@ impl ShellShared {
                 .iter()
                 .any(|c| c.props.role == CommandRole::Settings)
         {
-            let idiom = platform_idiom();
+            let idiom = self.idiom();
             let weak = Rc::downgrade(self);
             let settings = Command::new(SETTINGS_COMMAND, settings_title(&idiom))
                 .shortcut(settings_shortcut())
@@ -98,6 +98,17 @@ impl ShellShared {
 /// theme (`DESIGN_SYSTEM.md` §2.4).
 pub(crate) fn platform_idiom() -> Idiom {
     Idiom::for_platform(current_platform().unwrap_or_else(Platform::current))
+}
+
+impl ShellShared {
+    /// The behavioural idiom of the platform the app runs on: the current
+    /// core's, else the one its windows were built for, else the host's.
+    fn idiom(&self) -> Idiom {
+        match current_platform().or(self.platform.get()) {
+            Some(p) => Idiom::for_platform(p),
+            None => platform_idiom(),
+        }
+    }
 }
 
 /// The platform of the core building or handling an event here, if any.
@@ -245,12 +256,6 @@ impl App {
                 *shell.name.borrow_mut() = Some(first.title.clone());
             }
         }
-        self.menu_bar = Some(Rc::new(move || {
-            let idiom = match current_platform().or(shell.platform.get()) {
-                Some(p) => Idiom::for_platform(p),
-                None => platform_idiom(),
-            };
-            command::menu_bar(&shell, &idiom)
-        }));
+        self.menu_bar = Some(Rc::new(move || command::menu_bar(&shell, &shell.idiom())));
     }
 }

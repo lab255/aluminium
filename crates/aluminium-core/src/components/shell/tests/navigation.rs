@@ -1,1 +1,188 @@
-//! Tests: navigation.
+//! NavigationSplit, Sidebar, Inspector and Tabs.
+
+use super::{mount, tagged, Caps, CAPS, PLATFORMS};
+use crate::components::shell::{
+    tags, Inspector, NavigationSplit, Sidebar, SidebarItem, SidebarSection, Tab, Tabs,
+};
+use crate::headless::HeadlessUi;
+use crate::protocol::{WidgetKind, WindowId};
+use crate::reactive::{signal, Signal};
+use crate::theme::Platform;
+use crate::view::{Dyn, Text, TextInput};
+use crate::{App, Window};
+
+const W: WindowId = WindowId(1);
+
+fn mail(current: Signal<Option<&'static str>>, inspector: bool) -> App {
+    App::new().window(
+        Window::new("Mail", move || {
+            let mut split = NavigationSplit::new(
+                move || {
+                    Sidebar::new(current)
+                        .label("Mailboxes")
+                        .section(
+                            SidebarSection::new("Mail")
+                                .item(SidebarItem::new("inbox", "Inbox").badge("3"))
+                                .item(SidebarItem::new("sent", "Sent").badge("")),
+                        )
+                        .footer(SidebarItem::new("trash", "Trash"))
+                },
+                move || Dyn::new(move || Text::new(format!("Showing {:?}", current.get())).into()),
+            );
+            if inspector {
+                split = split.inspector(Inspector::new(|| Text::new("Details")));
+            }
+            split.into()
+        })
+        .size(1200.0, 500.0),
+    )
+}
+
+/// The visible widgets showing `text`.
+fn visible(ui: &HeadlessUi, text: &str) -> usize {
+    ui.widgets
+        .iter()
+        .filter(|(id, w)| w.text == text && !ui.is_hidden(**id))
+        .count()
+}
+
+fn content_x(ui: &HeadlessUi) -> f32 {
+    let id = ui
+        .widgets
+        .iter()
+        .find(|(id, w)| w.text.starts_with("Showing") && !ui.is_hidden(**id))
+        .map(|(id, _)| *id)
+        .expect("content");
+    ui.absolute_frame(id).x
+}
+
+#[test]
+fn a_navigation_split_collapses_at_compact_width_keeps_its_selection_and_restores_the_divider() {
+    for (name, platform) in PLATFORMS {
+        for caps in CAPS {
+            let current = signal(Some("sent"));
+            let mut ui = mount(mail(current, false), platform, caps);
+            assert_eq!(visible(&ui, "Inbox"), 1, "{name} {caps:?}");
+            if caps != Caps::NoToolbarsOrSplits {
+                let split = ui.only(WidgetKind::SplitView);
+                ui.drag_divider(split, 0, 300.0).unwrap();
+            }
+            let wide = content_x(&ui);
+            assert!(wide > 150.0, "{name} {caps:?}: content at {wide}");
+
+            ui.resize(W, 500.0, 500.0);
+            assert_eq!(
+                visible(&ui, "Inbox"),
+                0,
+                "{name} {caps:?}: sidebar collapsed"
+            );
+            assert!(content_x(&ui) < 50.0, "{name} {caps:?}");
+            assert_eq!(tagged(&ui, tags::SIDEBAR_SHOW).len(), 1, "{name} {caps:?}");
+            assert_eq!(current.get(), Some("sent"), "{name} {caps:?}");
+            assert!(ui.has_text("Showing Some(\"sent\")"));
+
+            ui.resize(W, 1200.0, 500.0);
+            assert_eq!(visible(&ui, "Inbox"), 1, "{name} {caps:?}");
+            assert!(
+                tagged(&ui, tags::SIDEBAR_SHOW).is_empty(),
+                "{name} {caps:?}"
+            );
+            assert_eq!(content_x(&ui), wide, "{name} {caps:?}: divider restored");
+            assert_eq!(current.get(), Some("sent"));
+        }
+    }
+}
+
+#[test]
+fn a_collapsed_sidebar_shows_over_the_content_until_a_destination_is_chosen() {
+    let current = signal(Some("inbox"));
+    let mut ui = mount(mail(current, false), Platform::Windows, Caps::Full);
+    ui.resize(W, 500.0, 500.0);
+    let show = tagged(&ui, tags::SIDEBAR_SHOW)[0];
+    ui.click_id(show);
+    assert_eq!(visible(&ui, "Inbox"), 1, "shown over the content");
+    current.set(Some("sent"));
+    ui.flush();
+    assert_eq!(visible(&ui, "Inbox"), 0, "choosing a destination hides it");
+    assert!(ui.has_text("Showing Some(\"sent\")"));
+}
+
+#[test]
+fn an_inspector_hides_below_its_width_and_comes_back() {
+    let mut ui = mount(mail(signal(None), true), Platform::MacOS, Caps::Full);
+    assert_eq!(visible(&ui, "Details"), 1);
+    ui.resize(W, 900.0, 500.0);
+    assert_eq!(visible(&ui, "Details"), 0);
+    assert_eq!(visible(&ui, "Inbox"), 1, "the sidebar stays");
+    ui.resize(W, 1200.0, 500.0);
+    assert_eq!(visible(&ui, "Details"), 1);
+}
+
+#[test]
+fn sidebar_badges_show_their_text_and_hide_when_empty() {
+    let ui = mount(mail(signal(None), false), Platform::MacOS, Caps::Full);
+    let badges = tagged(&ui, tags::SIDEBAR_BADGE);
+    assert_eq!(badges.len(), 1, "the empty badge is hidden");
+    assert_eq!(visible(&ui, "3"), 1);
+    assert_eq!(visible(&ui, "Trash"), 1, "the footer item");
+}
+
+#[test]
+fn sidebar_sections_share_one_selection() {
+    let current = signal(Some("inbox"));
+    let ui = mount(mail(current, false), Platform::MacOS, Caps::Full);
+    let selected = |ui: &HeadlessUi| -> Vec<String> {
+        ui.widgets
+            .iter()
+            .filter(|(id, w)| {
+                w.chrome.a11y_selected
+                    && !ui.is_hidden(**id)
+                    && ui.core().polish_tag(**id)
+                        == Some(crate::components::content::tags::LIST_ROW)
+            })
+            .filter_map(|(_, w)| w.a11y_label.clone())
+            .collect()
+    };
+    assert_eq!(selected(&ui), vec!["Inbox".to_string()]);
+    let mut ui = ui;
+    current.set(Some("trash"));
+    ui.flush();
+    assert_eq!(selected(&ui), vec!["Trash".to_string()]);
+}
+
+#[test]
+fn tabs_keep_each_tabs_content_and_present_by_idiom() {
+    for (name, platform) in PLATFORMS {
+        let current = signal(0u8);
+        let app = App::new().window(Window::new("t", move || {
+            Tabs::new(current)
+                .tab(Tab::new(0, "General", || TextInput::new().test_id("draft")))
+                .tab(Tab::new(1, "Advanced", || Text::new("advanced")))
+                .into()
+        }));
+        let mut ui = mount(app, platform, Caps::Full);
+        let draft = ui.find_by_test_id("draft").unwrap();
+        ui.type_text(draft, "unsaved");
+        current.set(1);
+        ui.flush();
+        assert!(ui.is_hidden(draft), "{name}");
+        assert_eq!(visible(&ui, "advanced"), 1);
+        current.set(0);
+        ui.flush();
+        assert_eq!(
+            ui.find_by_test_id("draft"),
+            Some(draft),
+            "{name}: same widget"
+        );
+        assert_eq!(ui.widgets[&draft].text, "unsaved", "{name}");
+        let bar = tagged(&ui, tags::TAB).len();
+        match platform {
+            Platform::MacOS => assert_eq!(bar, 0, "{name}: a segmented control"),
+            _ => {
+                assert_eq!(bar, 2, "{name}: a tab bar");
+                ui.click_id(tagged(&ui, tags::TAB)[1]);
+                assert_eq!(current.get(), 1);
+            }
+        }
+    }
+}
