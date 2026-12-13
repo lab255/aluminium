@@ -111,10 +111,43 @@ impl Surface {
             return self;
         }
         let look = role_look(role);
-        self = self.background(look.background);
         // Metrics are read when the surface mounts, from the theme in scope
         // there (an enclosing `ThemeScope`), and follow theme changes.
         let theme = Rc::new(theme::LazyTheme::default());
+        match look.elevation {
+            None => self = self.background(look.background),
+            // A raised role floats at its elevation: the level's fill (a
+            // tinted kit's) else the role's, and the level's shadow.
+            Some(level) => {
+                let (fill, token) = (theme.clone(), look.background);
+                self.el.push_dyn_prop(
+                    Prop::Background(crate::protocol::ColorValue::Rgba(
+                        crate::protocol::Rgba::new(0, 0, 0, 0),
+                    )),
+                    Rc::new(move || {
+                        let theme = fill.get();
+                        let color = theme.with(|t| t.elevation.get(level).background);
+                        Prop::Background(theme.resolve(color.unwrap_or(token.into())))
+                    }),
+                );
+                let shade = theme.clone();
+                self.el.push_dyn_prop(
+                    Prop::Shadow(None),
+                    Rc::new(move || {
+                        let theme = shade.get();
+                        let shadow = theme.with(|t| t.elevation.get(level).shadow);
+                        Prop::Shadow(shadow.map(|s| {
+                            crate::protocol::Shadow::new(
+                                theme.resolve(s.color),
+                                s.offset_x,
+                                s.offset_y,
+                                s.blur,
+                            )
+                        }))
+                    }),
+                );
+            }
+        }
         if look.border {
             self = self.border_color(ColorToken::Separator);
             let theme = theme.clone();
@@ -158,6 +191,8 @@ struct RoleLook {
     background: ColorToken,
     border: bool,
     radius: RoleRadius,
+    /// The elevation a raised role floats at (`theme.elevation`).
+    elevation: Option<theme::Elevation>,
 }
 
 #[derive(Clone, Copy)]
@@ -168,18 +203,35 @@ enum RoleRadius {
 }
 
 fn role_look(role: SurfaceRole) -> RoleLook {
-    let look = |background, border, radius| RoleLook {
+    use theme::Elevation;
+    let look = |background, border, radius, elevation| RoleLook {
         background,
         border,
         radius,
+        elevation,
     };
     match role {
-        SurfaceRole::Group => look(ColorToken::GroupBackground, true, RoleRadius::Medium),
-        SurfaceRole::Sidebar => look(ColorToken::SidebarBackground, false, RoleRadius::None),
-        SurfaceRole::Toolbar => look(ColorToken::WindowBackground, true, RoleRadius::None),
-        SurfaceRole::Card => look(ColorToken::ElevatedBackground, true, RoleRadius::Large),
-        SurfaceRole::Banner => look(ColorToken::ElevatedBackground, true, RoleRadius::Medium),
-        SurfaceRole::Popover => look(ColorToken::ElevatedBackground, true, RoleRadius::Large),
+        SurfaceRole::Group => look(ColorToken::GroupBackground, true, RoleRadius::Medium, None),
+        SurfaceRole::Sidebar => look(ColorToken::SidebarBackground, false, RoleRadius::None, None),
+        SurfaceRole::Toolbar => look(ColorToken::WindowBackground, true, RoleRadius::None, None),
+        SurfaceRole::Card => look(
+            ColorToken::ElevatedBackground,
+            true,
+            RoleRadius::Large,
+            Some(Elevation::Raised),
+        ),
+        SurfaceRole::Banner => look(
+            ColorToken::ElevatedBackground,
+            true,
+            RoleRadius::Medium,
+            None,
+        ),
+        SurfaceRole::Popover => look(
+            ColorToken::ElevatedBackground,
+            true,
+            RoleRadius::Large,
+            Some(Elevation::Overlay),
+        ),
     }
 }
 
