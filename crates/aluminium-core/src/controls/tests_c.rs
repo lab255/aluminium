@@ -625,9 +625,11 @@ fn a_theme_switch_swaps_the_tier_and_keeps_values_and_focus() {
 }
 
 /// A theme change that does not change the tier rebuilds nothing: no
-/// widget is created or destroyed, whatever else changes.
+/// control is built again and no widget is created or destroyed, whatever
+/// else changes.
 #[test]
 fn a_theme_change_that_keeps_the_tier_rebuilds_nothing() {
+    use super::dispatch::swapping_builds;
     use crate::view::{Checkbox, Slider};
     let theme = signal(Theme::aluminium());
     let mut ui = ui(move || {
@@ -641,6 +643,7 @@ fn a_theme_change_that_keeps_the_tier_rebuilds_nothing() {
         .into()
     });
     let mut before: Vec<_> = ui.widgets.keys().copied().collect();
+    let builds = swapping_builds();
     let mut kit = Theme::aluminium();
     kit.metrics.control_height_regular = 40.0;
     kit.colors.set(
@@ -654,12 +657,23 @@ fn a_theme_change_that_keeps_the_tier_rebuilds_nothing() {
     before.sort_unstable();
     kept.sort_unstable();
     assert_eq!(before, kept, "themed to themed kept every widget");
+    assert_eq!(swapping_builds(), builds, "themed to themed built nothing");
     // And a native-resolving theme to another one.
     theme.set(Theme::macos());
     ui.flush();
+    assert_eq!(
+        swapping_builds(),
+        builds + 3,
+        "themed to native built all three"
+    );
     let mut mid: Vec<_> = ui.widgets.keys().copied().collect();
     theme.set(Theme::fluent());
     ui.flush();
+    assert_eq!(
+        swapping_builds(),
+        builds + 3,
+        "native to native built nothing"
+    );
     let mut after: Vec<_> = ui.widgets.keys().copied().collect();
     mid.sort_unstable();
     after.sort_unstable();

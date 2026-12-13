@@ -103,6 +103,8 @@ fn swapping(kind: ControlKind, mut el: Element) -> View {
             builder: Rc::new(move || {
                 let tier = tier.get();
                 mounted.set(Some(tier));
+                #[cfg(test)]
+                BUILDS.with(|n| n.set(n.get() + 1));
                 crate::reactive::untrack(|| {
                     let mut el = clone_control(&el);
                     if !first.replace(false) {
@@ -122,6 +124,19 @@ fn swapping(kind: ControlKind, mut el: Element) -> View {
             transparent: true,
         }),
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times a tier-swapping control's builder has run on this
+    /// thread (each run builds the control's widget again).
+    static BUILDS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How many times a tier-swapping control has been built on this thread.
+#[cfg(test)]
+pub(super) fn swapping_builds() -> u64 {
+    BUILDS.with(Cell::get)
 }
 
 /// What of the window's keyboard model a control takes part in that a
