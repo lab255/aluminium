@@ -494,3 +494,34 @@ fn the_caption_buttons_hover_and_act_on_release() {
     // SAFETY: plain query.
     assert!(!unsafe { IsZoomed(hwnd) }.as_bool(), "restored");
 }
+
+/// A menu bar takes a `FullSizeContent` window back to the standard title
+/// bar; the backend says so rather than dropping the style silently.
+#[test]
+fn a_menu_bar_on_a_full_size_content_window_is_a_logged_refusal() {
+    let _serial = serial();
+    let (driver, events) = launch(native(
+        App::new()
+            .window(
+                Window::new("Chrome", || Text::new("Body").into())
+                    .style(WindowStyle::FullSizeContent)
+                    .size(480.0, 320.0),
+            )
+            .menu_bar(|| {
+                MenuBar::new().menu(Menu::new("File").item(MenuItem::role(MenuRole::Quit)))
+            }),
+    ));
+    let refusals = driver.refusals();
+    assert!(
+        refusals
+            .iter()
+            .any(|r| r.contains("FullSizeContent") && r.contains("menu bar")),
+        "{refusals:?}"
+    );
+    // The insets it settles on are the standard title bar's: none.
+    assert_eq!(
+        insets_reports(&events).last().copied().unwrap_or_default(),
+        WindowInsets::default(),
+        "{events:?}"
+    );
+}

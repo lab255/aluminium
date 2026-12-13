@@ -1518,6 +1518,11 @@ impl Win32TestDriver {
         self.rendered(id).map(|r| r.tops)
     }
 
+    /// Requests the backend refused, with the reason (each once).
+    pub fn refusals(&self) -> Vec<String> {
+        self.session.shared.state.borrow().notes.clone()
+    }
+
     fn rendered(&self, id: WidgetId) -> Option<super::label_paint::RenderedLabel> {
         if self.kind(id)? != WidgetKind::Label {
             return None;

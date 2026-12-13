@@ -302,6 +302,9 @@ pub(super) struct State {
     /// Top-level widgets lifted above the earlier siblings they overlap
     /// (`order::stack_overlaps`).
     pub(super) lifted: std::collections::HashSet<u64>,
+    /// Requests the backend refused, with the reason, each logged once
+    /// (`chrome::note`).
+    pub(super) notes: Vec<String>,
     /// Owned brushes of the light and dark window colours and the dark
     /// control colour (`appearance.rs`).
     pub(super) light_face_brush: HBRUSH,

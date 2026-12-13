@@ -241,12 +241,29 @@ fn measure(hwnd: HWND, style: WindowStyle, dpi: u32) -> WindowInsets {
 /// Keep the frame unextended (see the module docs on the caption buttons),
 /// and report the window's insets if they changed. Called after creation,
 /// on activation, on a resize and on a DPI change.
+/// Log a refused request once, and keep it for the test driver.
+pub(super) fn note(shared: &Shared, reason: &str) {
+    let mut st = shared.state.borrow_mut();
+    if !st.notes.iter().any(|n| n == reason) {
+        eprintln!("aluminium: {reason}");
+        st.notes.push(reason.to_owned());
+    }
+}
+
 pub(super) fn refresh(shared: &Rc<Shared>, hwnd: HWND) {
     let Some((id, style, dpi)) = style_of(&shared.state.borrow(), hwnd) else {
         return;
     };
     if style != WindowStyle::FullSizeContent {
         return;
+    }
+    // SAFETY: plain query on a live top-level window.
+    if !unsafe { GetMenu(hwnd) }.0.is_null() {
+        note(
+            shared,
+            "win32: FullSizeContent is refused for a window with a menu bar (the bar lives \
+             under the standard caption); it keeps the standard title bar and reports no insets",
+        );
     }
     place_caption(shared, id, hwnd, dpi, custom(style, hwnd));
     let margins = MARGINS::default();
