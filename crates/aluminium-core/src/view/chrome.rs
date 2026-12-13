@@ -566,44 +566,115 @@ pub(crate) fn toolbar_search(handle: &HostHandle, item: ToolbarItemId, text: Str
 
 /// The toolbar composed from ordinary widgets, for a backend without
 /// `Capabilities::toolbars`: a row of buttons and search fields at the top
-/// of the window, rebuilt when the builder's signals change.
+/// of the window, rebuilt when the builder's signals change. Items keep
+/// their placement (navigation at the leading edge, principal items in
+/// the centre, the rest at the trailing edge with search last) and their
+/// enabled and checked state (a checked item is drawn prominent and
+/// marked selected).
 pub(crate) fn fallback_toolbar(builder: Rc<dyn Fn() -> Toolbar>) -> View {
     Dyn::new(move || {
         let toolbar = builder();
-        let mut row = Row::new().gap(8.0).padding(8.0);
+        // The main commands lead the Windows command bar and trail
+        // elsewhere (`ToolbarPlacement::Primary`).
+        let primary_leads =
+            crate::theme::use_theme().with(|t| t.idiom.platform == crate::theme::Platform::Windows);
+        let (mut leading, mut main, mut centre, mut trailing, mut search) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for item in toolbar.items {
-            let enabled = item.enabled;
-            row = row.child(match item.kind {
-                ToolbarItemKind::Button => {
-                    let mut button = Button::new(item.title).enabled(enabled);
-                    if let Some(f) = item.on_action {
-                        button = button.on_click(move || f());
-                    }
-                    if !item.tooltip.is_empty() {
-                        button = button.tooltip(item.tooltip);
-                    }
-                    View::from(button)
-                }
-                ToolbarItemKind::Search {
-                    placeholder,
-                    on_change,
-                } => {
-                    let mut input = TextInput::new()
-                        .placeholder(placeholder)
-                        .enabled(enabled)
-                        .width(180.0);
-                    if let Some(f) = on_change {
-                        input = input.on_input(move |text| f(text));
-                    }
-                    View::from(input)
-                }
-                ToolbarItemKind::FlexibleSpace => View::from(Spacer::new()),
-                ToolbarItemKind::Separator => View::from(Divider::new()),
-            });
+            let placement = item.placement;
+            let view = fallback_item(item);
+            match placement {
+                ToolbarPlacement::Navigation => leading.push(view),
+                ToolbarPlacement::Primary if primary_leads => main.push(view),
+                ToolbarPlacement::Principal => centre.push(view),
+                ToolbarPlacement::Search => search.push(view),
+                _ => trailing.push(view),
+            }
         }
-        row.into()
+        // Two equal halves either side of the centre, so it sits in the
+        // middle of the window whenever it fits.
+        let half = |row: Row| {
+            let mut row = row.gap(8.0).grow().min_width(0.0);
+            row.el_mut().style.flex_basis = crate::style::Dim::Px(0.0);
+            row
+        };
+        let mut start = half(Row::new());
+        for view in leading.into_iter().chain(main) {
+            start = start.child(view);
+        }
+        let mut middle = Row::new().gap(8.0);
+        for view in centre {
+            middle = middle.child(view);
+        }
+        let mut end = half(Row::new()).justify(crate::style::Justify::End);
+        for view in trailing.into_iter().chain(search) {
+            end = end.child(view);
+        }
+        Row::new()
+            .gap(8.0)
+            .padding(8.0)
+            .child(start)
+            .child(middle)
+            .child(end)
+            .into()
     })
     .into()
+}
+
+/// One composed toolbar item.
+/// The polish tag of a button the composed toolbar made from a toolbar
+/// item, so assertions can tell it from a content button.
+pub(crate) const FALLBACK_TOOLBAR_ITEM: &str = "toolbar.fallback.item";
+
+fn fallback_item(item: ToolbarItem) -> View {
+    let enabled = item.enabled;
+    match item.kind {
+        ToolbarItemKind::Button => {
+            let (title, tooltip, on_action) = (item.title, item.tooltip, item.on_action);
+            let enabled: Rc<dyn Fn() -> bool> = match enabled {
+                Reactive::Static(value) => Rc::new(move || value),
+                Reactive::Dynamic(f) => f,
+            };
+            let make = move |checked: bool| {
+                let enabled = enabled.clone();
+                let mut button = Button::new(title.clone()).enabled(move || enabled());
+                if checked {
+                    button = button.button_style(crate::protocol::ButtonStyle::Prominent);
+                }
+                if let Some(f) = on_action.clone() {
+                    button = button.on_click(move || f());
+                }
+                if !tooltip.is_empty() {
+                    button = button.tooltip(tooltip.clone());
+                }
+                button
+                    .a11y_selected(checked)
+                    .polish_tag(FALLBACK_TOOLBAR_ITEM)
+            };
+            match item.checked {
+                None => View::from(make(false)),
+                Some(Reactive::Static(checked)) => View::from(make(checked)),
+                Some(Reactive::Dynamic(checked)) => {
+                    Dyn::new(move || View::from(make(checked()))).into()
+                }
+            }
+        }
+        ToolbarItemKind::Search {
+            placeholder,
+            on_change,
+        } => {
+            let mut input = TextInput::new()
+                .placeholder(placeholder)
+                .enabled(enabled)
+                .width(180.0);
+            if let Some(f) = on_change {
+                input = input.on_input(move |text| f(text));
+            }
+            View::from(input)
+        }
+        ToolbarItemKind::FlexibleSpace => View::from(Spacer::new()),
+        ToolbarItemKind::Separator => View::from(Divider::new()),
+    }
 }
 
 // ---------------------------------------------------------------------------
