@@ -59,6 +59,8 @@ pub(crate) fn fill_window(view: View) -> View {
         }
         // A keyed list at the root is several siblings; they stack.
         node @ ViewNode::Keyed(_) => node,
+        // A client node a composite adopts keeps the style its client set.
+        node @ ViewNode::Adopt(_) => node,
     };
     View { node }
 }
