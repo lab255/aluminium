@@ -827,6 +827,18 @@ user had closed each one, ending in `Quit`. A backend that runs timers and
 handles `Quit` therefore exits cleanly with no further support, for example
 `ALUMINIUM_SMOKE_MS=500 cargo run -p counter-rs`.
 
+**Idle.** The headless reference knows exactly when an app has nothing
+left to do: `HeadlessUi::has_posted_work()` (work posted through a
+`UiHandle` waiting to run) and `has_timers()` (a timer started and not
+stopped). `HeadlessUi::run_until_idle(max)` runs posted work, then jumps
+the headless clock to the next timer (`next_timer_due()`), until neither
+remains, and returns the clock time that took; an app with a timer that
+never stops fails at `max`. Work a thread has not posted yet is invisible
+to it, so a test joins its threads first. For example binaries,
+`ALUMINIUM_HEADLESS_UNTIL_IDLE_MS=<n>` makes the `aluminium` facade run
+this way (`headless::HeadlessUntilIdle`) and print
+`ALUMINIUM_HEADLESS_IDLE_AFTER_MS=<ms>` on stderr.
+
 # Visual layer additions
 
 `Surface` and `SecureInput` are appended widget kinds. SecureInput follows the

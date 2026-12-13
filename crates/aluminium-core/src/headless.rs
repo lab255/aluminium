@@ -28,6 +28,7 @@ use crate::runtime::{PanicPolicy, UiCore};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
+use std::time::Duration;
 
 mod chrome;
 pub use chrome::{AppChrome, WidgetChrome, HEADLESS_TITLEBAR_INSETS};
@@ -1385,6 +1386,75 @@ impl HeadlessUi {
             }
         }
     }
+    /// Whether work posted through a [`UiHandle`](crate::UiHandle) (from
+    /// another thread, or a local task's wake-up) is waiting to run.
+    /// [`HeadlessUi::flush`] runs it.
+    pub fn has_posted_work(&self) -> bool {
+        self.core.has_posted_work()
+    }
+
+    /// Whether any timer is running (started and not stopped): the app
+    /// still has work scheduled on the headless clock.
+    pub fn has_timers(&self) -> bool {
+        !self.timers.is_empty()
+    }
+
+    /// Milliseconds of the headless clock until the next timer fires, or
+    /// `None` with no timer running.
+    pub fn next_timer_due(&self) -> Option<u64> {
+        self.timers
+            .values()
+            .map(|(period, elapsed)| period.saturating_sub(*elapsed).max(1))
+            .min()
+    }
+
+    /// Run the app until it is idle: no posted work waiting and no timer
+    /// running. Posted work runs first; then the headless clock jumps to
+    /// the next timer, fires it, and so on. Returns the clock time that
+    /// passed, which is exact: the time the last scheduled work needed, not
+    /// a guess from the UI looking quiet. Stops early, `Ok`, when the app
+    /// quits.
+    ///
+    /// Work a thread has yet to post is not visible here: join (or
+    /// otherwise wait for) such a thread first. Errors when timers are
+    /// still running after `max` of clock time (an `interval` that never
+    /// stops, say), or when posted work keeps posting more without end.
+    pub fn run_until_idle(&mut self, max: Duration) -> Result<Duration, String> {
+        let max_ms = u64::try_from(max.as_millis()).unwrap_or(u64::MAX);
+        let mut elapsed = 0u64;
+        let mut drains = 0u32;
+        loop {
+            if self.quit {
+                return Ok(Duration::from_millis(elapsed));
+            }
+            if self.has_posted_work() {
+                drains += 1;
+                if drains > IDLE_DRAIN_LIMIT {
+                    return Err(format!(
+                        "posted work kept posting more: not idle after {IDLE_DRAIN_LIMIT} drains \
+                         at {elapsed} ms"
+                    ));
+                }
+                self.flush();
+                continue;
+            }
+            drains = 0;
+            let Some(due) = self.next_timer_due() else {
+                return Ok(Duration::from_millis(elapsed));
+            };
+            if elapsed.saturating_add(due) > max_ms {
+                return Err(format!(
+                    "{} timer(s) still running after {max_ms} ms of headless clock time; \
+                     on screen: {:?}",
+                    self.timers.len(),
+                    self.texts()
+                ));
+            }
+            elapsed += due;
+            self.advance_timers(due);
+        }
+    }
+
     /// Advance the deterministic clock; simultaneous timers fire by ascending id.
     pub fn advance_timers(&mut self, elapsed_ms: u64) {
         let mut due = Vec::new();
@@ -2777,6 +2847,58 @@ fn unreferenced_variant(category: &str, value: &dyn std::fmt::Debug) -> ! {
         "headless backend has no reference behaviour for {category} {value:?}; \
          add it to headless.rs before emitting this variant"
     )
+}
+
+/// How many drains of posted work in a row (with no clock time passing)
+/// [`HeadlessUi::run_until_idle`] allows before it gives up.
+const IDLE_DRAIN_LIMIT: u32 = 10_000;
+
+/// Environment variable for the facade's until-idle headless mode: with
+/// `ALUMINIUM_HEADLESS_UNTIL_IDLE_MS=<n>` an app built with `aluminium`
+/// runs headless ([`HeadlessUntilIdle`]) until it is idle, for at most
+/// `n` ms of headless clock time.
+pub const UNTIL_IDLE_ENV: &str = "ALUMINIUM_HEADLESS_UNTIL_IDLE_MS";
+
+/// The line [`HeadlessUntilIdle`] writes to stderr when the app went
+/// idle: `ALUMINIUM_HEADLESS_IDLE_AFTER_MS=<n>`, the headless clock time
+/// its timers and posted work needed.
+pub const IDLE_AFTER: &str = "ALUMINIUM_HEADLESS_IDLE_AFTER_MS";
+
+/// Backend that builds the UI, runs it until it is idle
+/// ([`HeadlessUi::run_until_idle`]) and returns: for running an example's
+/// timers and posted work in CI, where [`HeadlessBackend`] stops right
+/// after startup. Still busy after `max` of clock time is an error.
+#[derive(Clone, Copy, Debug)]
+pub struct HeadlessUntilIdle {
+    pub max: Duration,
+}
+
+impl HeadlessUntilIdle {
+    /// From [`UNTIL_IDLE_ENV`], if it is set to a whole number of
+    /// milliseconds. `Some(Err)` explains a value that is not one.
+    pub fn from_env() -> Option<Result<Self, AluError>> {
+        let raw = std::env::var(UNTIL_IDLE_ENV).ok()?;
+        Some(match raw.trim().parse::<u64>() {
+            Ok(ms) => Ok(HeadlessUntilIdle {
+                max: Duration::from_millis(ms),
+            }),
+            Err(_) => Err(AluError::Backend(format!(
+                "{UNTIL_IDLE_ENV}={raw:?}: expected whole milliseconds"
+            ))),
+        })
+    }
+}
+
+impl Backend for HeadlessUntilIdle {
+    fn run(self, core: UiCore) -> Result<(), AluError> {
+        core.set_measurer(HeuristicMeasurer);
+        let mut ui = HeadlessUi::from_core(core, headless_capabilities());
+        let batch = ui.core.init();
+        ui.apply(batch);
+        let elapsed = ui.run_until_idle(self.max).map_err(AluError::Backend)?;
+        eprintln!("{IDLE_AFTER}={}", elapsed.as_millis());
+        Ok(())
+    }
 }
 
 /// Backend that builds the UI and immediately quits. For smoke-testing app

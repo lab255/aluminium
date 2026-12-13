@@ -248,3 +248,65 @@ fn a_menu_bar_app_with_a_background_poller_needs_no_handle_slot() {
         "the tray's Quit item quits the windowless app"
     );
 }
+
+// ---- exact idle (WS-1D2 task 4) ---------------------------------------------
+
+use std::time::Duration;
+
+/// A timer that, 250 ms in, posts work through a `UiHandle` and stops:
+/// the app is idle exactly when that work has run, at 250 ms of clock.
+#[test]
+fn run_until_idle_ends_exactly_when_no_post_or_timer_remains() {
+    let shown = signal(String::from("waiting"));
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("Idle", move || {
+        let handle = ui_handle().expect("core current");
+        let timer: Rc<RefCell<Option<aluminium_core::IntervalHandle>>> = Rc::default();
+        let slot = timer.clone();
+        *timer.borrow_mut() = Some(interval(250, move || {
+            // The post is delayed by the timer, and runs after this tick.
+            let setter = handle.setter(&shown);
+            handle
+                .run_on_ui(move || setter.set("posted".into()))
+                .unwrap();
+            if let Some(t) = slot.borrow_mut().take() {
+                t.cancel();
+            }
+        }));
+        Text::dynamic(move || shown.get()).into()
+    })));
+    assert!(ui.has_timers(), "the timer is running");
+    assert!(!ui.has_posted_work());
+    assert_eq!(ui.next_timer_due(), Some(250));
+    let elapsed = ui.run_until_idle(Duration::from_secs(10)).unwrap();
+    assert_eq!(
+        elapsed,
+        Duration::from_millis(250),
+        "exactly the timer's delay"
+    );
+    assert!(ui.has_text("posted"), "the delayed post ran");
+    assert!(!ui.has_timers() && !ui.has_posted_work());
+    // Idle stays idle: no time passes.
+    assert_eq!(ui.run_until_idle(Duration::ZERO).unwrap(), Duration::ZERO);
+}
+
+#[test]
+fn run_until_idle_drains_posted_work_and_fails_on_a_timer_that_never_stops() {
+    let ticks = signal(0u32);
+    let handle: Rc<RefCell<Option<UiHandle>>> = Rc::default();
+    let slot = handle.clone();
+    let mut ui = HeadlessUi::new(
+        App::new()
+            .on_start(move |cx| *slot.borrow_mut() = Some(cx.ui_handle()))
+            .window(Window::new("Clock", move || {
+                interval(1000, move || ticks.update(|t| *t += 1)).detach();
+                Text::dynamic(move || format!("{}", ticks.get())).into()
+            })),
+    );
+    let handle = handle.borrow().clone().unwrap();
+    let setter = handle.setter(&ticks);
+    std::thread::spawn(move || setter.set(100)).join().unwrap();
+    assert!(ui.has_posted_work(), "posted, not yet run");
+    let error = ui.run_until_idle(Duration::from_millis(3500)).unwrap_err();
+    assert!(error.contains("still running"), "{error}");
+    assert_eq!(ticks.get_untracked(), 103, "the post ran, then three ticks");
+}
