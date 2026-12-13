@@ -1691,7 +1691,9 @@ impl HeadlessUi {
     ///
     /// While a modal surface (`Prop::Modal`) is shown in `window`, every
     /// step considers only the widgets inside the topmost one: a focused
-    /// control behind it gets no key, which goes on to step 3.
+    /// control behind it gets no key, which goes on to step 3. A handler
+    /// that shows or closes a modal while the key is dispatched ends the
+    /// dispatch: one key has one owner.
     pub fn press_key(
         &mut self,
         window: WindowId,
@@ -1729,6 +1731,11 @@ impl HeadlessUi {
                 WidgetKind::TextArea if key == Key::Enter => return None,
                 WidgetKind::TextInput | WidgetKind::SecureInput if key == Key::Enter && plain => {
                     self.event(Event::Submitted { id });
+                    // One key, one owner: a submit handler that showed or
+                    // closed a modal took the key with it.
+                    if self.topmost_modal(window) != modal {
+                        return None;
+                    }
                 }
                 WidgetKind::Button
                     if plain
@@ -1750,7 +1757,10 @@ impl HeadlessUi {
                     self.event(Event::KeyDown { id, key, modifiers });
                     // The focused surface has the first claim: a key its
                     // handler consumed goes no further.
-                    if self.core.key_consumed() {
+                    if self.core.key_consumed() || self.topmost_modal(window) != modal {
+                        // Consumed, or the handler showed or closed a
+                        // modal: the key is spent (it must not then click
+                        // this surface behind a new dialog).
                         return None;
                     }
                     // The key handler runs app code: activate only if the
@@ -1795,8 +1805,7 @@ impl HeadlessUi {
             return None;
         }
         let mut in_order = self.widgets_in_order(window);
-        // The focused surface's handler may have opened or closed a modal.
-        if let Some(modal) = self.topmost_modal(window) {
+        if let Some(modal) = modal {
             in_order.retain(|id| self.is_inside(*id, modal));
         }
         // Role surfaces (a popover's scrim, a themed default or cancel

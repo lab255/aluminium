@@ -586,7 +586,11 @@ consumes it ends dispatch. "Plain" means no modifiers.
    inert until it closes. A control behind the dialog that still has
    focus gets no key at all (step 2 is skipped for it, so Return does not
    press a focused button or submit a field beneath the dialog), and the
-   key goes on to the dialog's roles. Menu shortcuts (step 3) still work. Focus is
+   key goes on to the dialog's roles. One key has one owner: if a handler
+   run for the key (a field's `Submitted`, a surface's `KeyDown`) shows or
+   closes a modal surface, dispatch of that key ends there, so it neither
+   clicks the surface behind the new dialog nor presses the dialog's
+   default button. Menu shortcuts (step 3) still work. Focus is
    not trapped by the protocol (the app autofocuses the dialog's first
    control). Without the capability the core sends no `Modal`, and dispatch
    runs over the whole window.

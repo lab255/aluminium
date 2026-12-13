@@ -1936,3 +1936,80 @@ fn a_focused_control_behind_a_modal_gets_no_key() {
         "nothing behind the dialog took Return"
     );
 }
+
+/// Opens a modal with a default "Confirm" and records what ran.
+fn open_confirm(hits: &Rc<RefCell<Vec<&'static str>>>) {
+    use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
+    let h = hits.clone();
+    let _ = show_modal_overlay(OverlayPlacement::Center, move || {
+        let h = h.clone();
+        Button::new("Confirm")
+            .role(ButtonRole::Default)
+            .on_click(move || h.borrow_mut().push("confirm"))
+            .into()
+    });
+}
+
+/// One key, one owner: Return in a field whose submit handler opens a
+/// confirmation dialog submits, and the dialog's default does not also
+/// fire on the same press, under either Return convention.
+#[test]
+fn a_submit_that_opens_a_modal_owns_the_return_that_did_it() {
+    for platform in [Platform::MacOS, Platform::Windows] {
+        let hits = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+        let h = hits.clone();
+        let app = App::new().window(Window::new("Main", move || {
+            let h = h.clone();
+            TextInput::new()
+                .test_id("field")
+                .on_submit(move || {
+                    h.borrow_mut().push("submit");
+                    open_confirm(&h);
+                })
+                .into()
+        }));
+        let mut ui = HeadlessUi::with_metrics(app, On(platform));
+        let field = ui.find_by_test_id("field").unwrap();
+        ui.focus(field);
+        assert_eq!(press(&mut ui, Key::Enter), None, "{platform:?}");
+        assert_eq!(*hits.borrow(), ["submit"], "{platform:?}");
+        // The next Return is the dialog's.
+        press(&mut ui, Key::Enter);
+        assert_eq!(*hits.borrow(), ["submit", "confirm"], "{platform:?}");
+    }
+}
+
+/// A focused clickable surface whose key handler opens a dialog is not
+/// then clicked by the same key behind that dialog (Space everywhere,
+/// Return where the focused control owns it), and the dialog's default
+/// does not fire either.
+#[test]
+fn a_key_handler_that_opens_a_modal_owns_the_key_that_did_it() {
+    for (platform, key) in [
+        (Platform::Windows, Key::Enter),
+        (Platform::Windows, Key::Space),
+        (Platform::MacOS, Key::Space),
+        (Platform::MacOS, Key::Enter),
+    ] {
+        let hits = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+        let h = hits.clone();
+        let app = App::new().window(Window::new("Main", move || {
+            let (h, hc) = (h.clone(), h.clone());
+            Surface::new()
+                .test_id("s")
+                .focusable(true)
+                .on_click(move || hc.borrow_mut().push("click"))
+                .on_key_down(move |_, _| {
+                    h.borrow_mut().push("key");
+                    open_confirm(&h);
+                })
+                .child(Text::new("x"))
+                .into()
+        }));
+        let mut ui = HeadlessUi::with_metrics(app, On(platform));
+        let s = ui.find_by_test_id("s").unwrap();
+        ui.focus(s);
+        assert_eq!(press(&mut ui, key), None, "{platform:?} {key:?}");
+        assert_eq!(*hits.borrow(), ["key"], "{platform:?} {key:?}");
+    }
+}
