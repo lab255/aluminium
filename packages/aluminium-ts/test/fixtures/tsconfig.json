@@ -1,0 +1,11 @@
+{
+  // The lifecycle fixtures import 'aluminium'. Bun resolves bare specifiers
+  // through the nearest tsconfig's paths first, and test/tsconfig.json maps
+  // 'aluminium' to the declarations, so map it to the package here (as
+  // examples/tsconfig.json does).
+  "compilerOptions": {
+    "paths": {
+      "aluminium": ["../.."]
+    }
+  }
+}

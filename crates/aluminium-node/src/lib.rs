@@ -227,6 +227,17 @@ pub fn delivered(handle: u32) -> Result<f64> {
     guard(|| Ok(registry().get(&handle).map_or(0, |e| e.delivered) as f64))
 }
 
+/// End the app from any thread, without asking its windows: the core's
+/// next drain ends with `Quit` and `run` returns. For a worker that is
+/// exiting while the app still runs. Returns `false` once the app is over.
+#[napi]
+pub fn quit(handle: u32) -> Result<bool> {
+    guard(|| {
+        let handle = registry().get(&handle).map(|e| e.handle.clone());
+        Ok(handle.is_some_and(|h| h.run_on_ui(aluminium_core::runtime::quit).is_ok()))
+    })
+}
+
 /// Whether the app still accepts posts.
 #[napi]
 pub fn is_open(handle: u32) -> Result<bool> {

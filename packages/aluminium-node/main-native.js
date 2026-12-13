@@ -23,4 +23,6 @@ export default {
   },
   delivered: (app) => native.delivered(app),
   free: (app) => native.freeApp(app),
+  // The handle is the app's id; the addon forgets it when the app ends.
+  closeHandle() {},
 };

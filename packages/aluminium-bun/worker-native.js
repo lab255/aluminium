@@ -7,4 +7,5 @@ import { capi } from './ffi.js';
 
 export default {
   post: (handle, json) => capi.post(handle, json),
+  quit: (handle) => capi.quit(handle),
 };

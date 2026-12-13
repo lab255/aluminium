@@ -584,3 +584,78 @@ fn driving_headless_needs_an_out_pointer_and_still_consumes_the_app() {
     assert!(!unsafe { alu_handle_is_open(handle) });
     unsafe { alu_handle_free(handle) };
 }
+
+#[test]
+fn a_handle_quits_the_app_from_another_thread_without_asking_its_windows() {
+    let app = new_app(ALU_FORMAT_JSON);
+    let handle = handle_of(app);
+    assert_eq!(apply(app, COUNTER.as_bytes()), AluStatus::Ok);
+    let mut driver = std::ptr::null_mut();
+    // SAFETY: a live app, consumed; a valid out pointer.
+    assert_eq!(
+        unsafe { alu_app_drive_headless(app, &mut driver) },
+        AluStatus::Ok
+    );
+    assert_eq!(drive(driver, r#"{"cmd":"quit?"}"#).unwrap(), false);
+    let sendable = handle as usize;
+    std::thread::spawn(move || {
+        // SAFETY: the handle lives until freed below.
+        let status = unsafe { alu_handle_quit(sendable as *const AluHandle) };
+        assert_eq!(status, AluStatus::Ok);
+    })
+    .join()
+    .unwrap();
+    // The quit lands on the core's next drain.
+    drive(driver, r#"{"cmd":"flush"}"#).unwrap();
+    assert_eq!(drive(driver, r#"{"cmd":"quit?"}"#).unwrap(), true);
+    // SAFETY: a live driver, freed once.
+    assert_eq!(unsafe { alu_driver_free(driver) }, AluStatus::Ok);
+    assert_eq!(unsafe { alu_handle_quit(handle) }, AluStatus::Closed);
+    assert_eq!(
+        unsafe { alu_handle_quit(std::ptr::null()) },
+        AluStatus::NullPointer
+    );
+    unsafe { alu_handle_free(handle) };
+}
+
+#[test]
+fn a_driver_refuses_impossible_window_sizes_and_keeps_the_window() {
+    let app = new_app(ALU_FORMAT_JSON);
+    assert_eq!(apply(app, COUNTER.as_bytes()), AluStatus::Ok);
+    let mut driver = std::ptr::null_mut();
+    // SAFETY: a live app, consumed; a valid out pointer.
+    assert_eq!(
+        unsafe { alu_app_drive_headless(app, &mut driver) },
+        AluStatus::Ok
+    );
+    let size = |driver| {
+        let dump = drive(driver, r#"{"cmd":"dump"}"#).unwrap();
+        (
+            dump["windows"][0]["width"].clone(),
+            dump["windows"][0]["height"].clone(),
+        )
+    };
+    let before = size(driver);
+    for bad in [
+        r#"{"cmd":"resize","window":1,"width":-1,"height":200}"#,
+        r#"{"cmd":"resize","window":1,"width":300,"height":-0.5}"#,
+        r#"{"cmd":"resize","window":1,"width":1e40,"height":200}"#,
+        r#"{"cmd":"resize","window":1,"width":300,"height":"tall"}"#,
+    ] {
+        let (status, message) = drive(driver, bad).unwrap_err();
+        assert_eq!(status, AluStatus::InvalidArgument, "{bad}");
+        assert!(message.contains("must be"), "{bad}: {message}");
+        assert_eq!(size(driver), before, "{bad} changed the window");
+    }
+    drive(
+        driver,
+        r#"{"cmd":"resize","window":1,"width":500,"height":400}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        size(driver),
+        (serde_json::json!(500.0), serde_json::json!(400.0))
+    );
+    // SAFETY: a live driver, freed once.
+    assert_eq!(unsafe { alu_driver_free(driver) }, AluStatus::Ok);
+}

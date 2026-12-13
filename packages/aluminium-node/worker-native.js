@@ -11,4 +11,5 @@ export default {
   post: (handle, json) => native.post(handle, json),
   listen: (handle, callback) => native.listen(handle, callback),
   unlisten: (handle) => native.unlisten(handle),
+  quit: (handle) => native.quit(handle),
 };

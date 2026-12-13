@@ -36,6 +36,7 @@ function open() {
     alu_driver_command: { args: ['ptr', 'ptr', 'usize', 'ptr', 'ptr'], returns: 'i32' },
     alu_driver_free: { args: ['ptr'], returns: 'i32' },
     alu_handle_post: { args: ['ptr', 'ptr', 'usize'], returns: 'i32' },
+    alu_handle_quit: { args: ['ptr'], returns: 'i32' },
     alu_handle_free: { args: ['ptr'], returns: 'i32' },
   }).symbols;
   return lib;
@@ -119,6 +120,13 @@ export const capi = {
     const status = open().alu_handle_post(handle, b, n);
     if (status === CLOSED) return false;
     check(status, 'alu_handle_post');
+    return true;
+  },
+  /** End the app from any thread, without asking its windows; false once it is over. */
+  quit(handle) {
+    const status = open().alu_handle_quit(handle);
+    if (status === CLOSED) return false;
+    check(status, 'alu_handle_quit');
     return true;
   },
   handleFree: (handle) => check(open().alu_handle_free(handle), 'alu_handle_free'),

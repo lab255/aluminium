@@ -8,7 +8,8 @@
 //
 //   interface MainNative {
 //     workerAdapter: string;          // file URL of the worker-side module
-//     createApp(): { app, handle };   // handle: a number any thread can use
+//     createApp(): { app, handle };   // app: opaque, one per launch;
+//                                     // handle: a number any thread can use
 //     applyOps(app, json): void;      // before the run; throws on failure
 //     forward?(app, send): void;      // deliver event batches by calling
 //                                     // send(json) on this thread (Bun);
@@ -18,7 +19,12 @@
 //     drive(app): { command(json): string, free(): void };
 //     delivered(app): number;         // event batches handed out so far
 //     free(app): void;                // an app that never ran
+//     closeHandle(handle): void;      // once the worker can no longer post
 //   }
+//
+// The worker may die while the app runs (process.exit in app code). It then
+// ends the app natively (worker.js), the run returns, and the runner fails
+// the run: a worker that exits without being asked is a failure.
 
 import { Worker } from 'node:worker_threads';
 import { pathToFileURL } from 'node:url';
@@ -77,15 +83,37 @@ function startWorker(native, entry, handle, state) {
   };
 }
 
+/**
+ * Stop the worker: ask it to close the app's windows, wait, then end it.
+ * Resolves to `null` when it stopped as asked, or to why it did not (it
+ * had exited on its own, or did not answer in time).
+ */
 async function stopWorker(channel) {
-  if (channel.exited === null) {
+  let problem = null;
+  if (channel.exited !== null) {
+    problem = `the app's worker exited with code ${channel.exited} while the app was running`;
+    await channel.worker.terminate();
+    return problem;
+  }
+  try {
     channel.worker.postMessage({ type: 'stop' });
-    for (;;) {
-      const message = await channel.next(STOP_MS);
-      if (message.type === 'stopped' || message.type === 'exit' || message.type === 'timeout') break;
+  } catch {
+    // Bun throws for a worker that has exited; its exit message follows.
+  }
+  for (;;) {
+    const message = await channel.next(STOP_MS);
+    if (message.type === 'stopped') break;
+    if (message.type === 'exit') {
+      problem = `the app's worker exited with code ${message.code} while the app was running`;
+      break;
+    }
+    if (message.type === 'timeout') {
+      problem = `the app's worker did not stop within ${STOP_MS} ms`;
+      break;
     }
   }
   await channel.worker.terminate();
+  return problem;
 }
 
 /**
@@ -100,6 +128,7 @@ async function prepare(native, entry) {
   if (ready.type !== 'ready') {
     native.free(app);
     await channel.worker.terminate();
+    native.closeHandle(handle);
     const why = ready.type === 'exit' ? `the app's worker exited with code ${ready.code}` : ready.message;
     throw new Error(why);
   }
@@ -108,6 +137,7 @@ async function prepare(native, entry) {
   } catch (e) {
     native.free(app);
     await stopWorker(channel);
+    native.closeHandle(handle);
     throw new Error(`the core rejected the first frame (a bug in aluminium): ${e.message}`);
   }
   if (native.forward) {
@@ -131,7 +161,7 @@ export async function runEntry(native, entry, { headless = false } = {}) {
     process.stderr.write(`alu: ${e.message}\n`);
     return 1;
   }
-  const { app, channel, state } = parts;
+  const { app, handle, channel, state } = parts;
   let failed = false;
   try {
     native.run(app, headless);
@@ -139,7 +169,12 @@ export async function runEntry(native, entry, { headless = false } = {}) {
     process.stderr.write(`alu: ${e.message}\n`);
     failed = true;
   }
-  await stopWorker(channel);
+  const problem = await stopWorker(channel);
+  native.closeHandle(handle);
+  if (problem) {
+    process.stderr.write(`alu: ${problem}\n`);
+    failed = true;
+  }
   const errors = Atomics.load(state, 0);
   if (errors > 0) {
     process.stderr.write(
@@ -154,13 +189,19 @@ export async function runEntry(native, entry, { headless = false } = {}) {
  * Open the app in `entry` on the headless backend for a test session: its
  * first frame is applied, and the returned session performs driver
  * commands (aluminium-capi's `driver` module lists them) and settles the
- * app's answers.
+ * app's answers. Once `close()` is called every other method throws.
  */
 export async function openEntry(native, entry) {
-  const { app, channel, state } = await prepare(native, entry);
+  const { app, handle, channel, state } = await prepare(native, entry);
   const driver = native.drive(app);
-  const command = (c) => JSON.parse(driver.command(JSON.stringify(c)));
   let closed = false;
+  const open = () => {
+    if (closed) throw new Error('aluminium: this session is closed');
+  };
+  const command = (c) => {
+    open();
+    return JSON.parse(driver.command(JSON.stringify(c)));
+  };
   const session = {
     /** Errors the app reported so far. */
     get errors() {
@@ -170,11 +211,16 @@ export async function openEntry(native, entry) {
     command,
     /**
      * Wait until the app has handled every event batch it was sent and
-     * the core has applied every op batch it posted.
+     * the core has applied every op batch it posted. Throws if the app's
+     * worker exited, or the session was closed meanwhile.
      */
     async settle({ timeout = 5000 } = {}) {
       const deadline = Date.now() + timeout;
       for (;;) {
+        open();
+        if (channel.exited !== null) {
+          throw new Error(`the app's worker exited with code ${channel.exited}`);
+        }
         if (Atomics.load(state, 1) < native.delivered(app)) {
           if (Date.now() > deadline) throw new Error('the app did not answer its events in time');
           await new Promise((done) => setTimeout(done, 1));
@@ -187,18 +233,26 @@ export async function openEntry(native, entry) {
         return;
       }
     },
-    /** Run a driver command, then settle. */
+    /**
+     * Run a driver command, then settle. Returns the command's result,
+     * except for `quit`, which returns whether the app had quit once it
+     * settled (the app's own answer to the Quit comes after the command).
+     */
     async act(c) {
       const result = command(c);
       await session.settle();
-      return result;
+      return c && c.cmd === 'quit' ? command({ cmd: 'quit?' }) : result;
     },
     /** End the session: the app stops and its worker exits. */
     async close() {
       if (closed) return;
       closed = true;
-      driver.free();
-      await stopWorker(channel);
+      try {
+        driver.free();
+      } finally {
+        await stopWorker(channel);
+        native.closeHandle(handle);
+      }
     },
   };
   await session.settle();

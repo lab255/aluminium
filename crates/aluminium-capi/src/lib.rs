@@ -52,8 +52,8 @@
 //! that later calls [`alu_app_run`] (on macOS, the main thread). Every
 //! `alu_app_*` call, [`alu_handle_apply`] and [`alu_handle_capabilities`]
 //! from another thread fail with [`AluStatus::WrongThread`].
-//! [`alu_handle_post`], [`alu_handle_is_open`] and [`alu_handle_free`] work
-//! from any thread.
+//! [`alu_handle_post`], [`alu_handle_quit`], [`alu_handle_is_open`] and
+//! [`alu_handle_free`] work from any thread.
 //!
 //! # Callbacks
 //!
@@ -691,6 +691,25 @@ pub unsafe extern "C" fn alu_handle_is_open(handle: *const AluHandle) -> bool {
         unsafe { handle.as_ref() }.is_some_and(|h| h.handle.is_open())
     }))
     .unwrap_or(false)
+}
+
+/// End the app from any thread: when the core next drains, its batch ends
+/// with `Quit`, and the backend's run returns. The windows are not asked
+/// (no `on_close_requested` veto): this is for a host whose app side can no
+/// longer answer, such as a worker that died. [`AluStatus::Closed`] once
+/// the app is over.
+///
+/// # Safety
+/// `handle` is a live handle pointer.
+#[no_mangle]
+pub unsafe extern "C" fn alu_handle_quit(handle: *const AluHandle) -> AluStatus {
+    guard(|| {
+        // SAFETY: the caller's contract.
+        let h = unsafe { handle.as_ref() }.ok_or_else(|| null("handle"))?;
+        h.handle
+            .run_on_ui(aluminium_core::runtime::quit)
+            .map_err(|_| Failure(AluStatus::Closed, "the app is over".into()))
+    })
 }
 
 /// Free a handle. Null does nothing. Any thread.

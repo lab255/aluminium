@@ -247,6 +247,16 @@ enum AluStatus alu_handle_capabilities(const struct AluHandle *handle,
 // `handle` is null or a live handle pointer.
 bool alu_handle_is_open(const struct AluHandle *handle);
 
+// End the app from any thread: when the core next drains, its batch ends
+// with `Quit`, and the backend's run returns. The windows are not asked
+// (no `on_close_requested` veto): this is for a host whose app side can no
+// longer answer, such as a worker that died. [`AluStatus::Closed`] once
+// the app is over.
+//
+// # Safety
+// `handle` is a live handle pointer.
+enum AluStatus alu_handle_quit(const struct AluHandle *handle);
+
 // Free a handle. Null does nothing. Any thread.
 //
 // # Safety

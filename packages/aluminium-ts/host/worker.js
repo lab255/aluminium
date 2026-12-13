@@ -15,7 +15,8 @@
 //   aluminium  file URL of the `aluminium` module (index.js)
 //   adapter    file URL of the host's worker-side native module; its
 //              default export is `{ post(handle, json): boolean,
-//              listen?(handle, cb), unlisten?(handle) }`
+//              quit(handle): boolean, listen?(handle, cb),
+//              unlisten?(handle) }`
 //   handle     the app's handle (a number), valid on any thread
 //   state      Int32Array on a SharedArrayBuffer: [0] errors reported,
 //              [1] event batches handled (for a test driver's settle)
@@ -118,6 +119,20 @@ function report(context, error) {
 }
 
 process.on('uncaughtException', (error) => report('uncaught error', error));
+
+// A worker that exits while the app runs (the app called process.exit, say)
+// can no longer answer its windows, and the main thread is blocked in the
+// native loop, where it cannot see the exit. End the app natively, so the
+// run returns and the runner reports the exit.
+process.on('exit', () => {
+  if (native && (phase === 'start' || phase === 'run')) {
+    try {
+      native.quit(handle);
+    } catch {
+      // The app is over either way.
+    }
+  }
+});
 process.on('unhandledRejection', (reason) => report('uncaught error in promise (async handler?)', reason));
 
 function fail(message) {

@@ -7,6 +7,12 @@
 // calls the JSCallback re-entrantly, and it forwards each batch to the
 // worker as a message without waiting for it. The batch's bytes are valid
 // only during the call, so they are decoded into a string first.
+//
+// The runner's `app` is an object of this adapter's own, one per launch:
+// it carries the AluApp pointer, the callback and the delivery count. They
+// cannot be keyed by the pointer, because alu_app_run and
+// alu_app_drive_headless free the AluApp at once and the allocator hands
+// the same address to the next app while the first still runs.
 
 import { JSCallback } from 'bun:ffi';
 import { capi, readUtf8 } from './ffi.js';
@@ -14,19 +20,18 @@ import { capi, readUtf8 } from './ffi.js';
 const BACKEND_PLATFORM = 0;
 const BACKEND_HEADLESS = 1;
 
-const callbacks = new Map();
-const delivered = new Map();
-
 export default {
   workerAdapter: new URL('./worker-native.js', import.meta.url).href,
-  createApp: () => capi.newApp(),
-  applyOps: (app, json) => capi.apply(app, json),
+  createApp() {
+    const { app, handle } = capi.newApp();
+    return { app: { pointer: app, callback: null, delivered: 0 }, handle };
+  },
+  applyOps: (app, json) => capi.apply(app.pointer, json),
   forward(app, send) {
-    delivered.set(app, 0);
     const callback = new JSCallback(
       (_userData, pointer, len) => {
         try {
-          delivered.set(app, delivered.get(app) + 1);
+          app.delivered += 1;
           send(readUtf8(pointer, len));
         } catch (e) {
           // Never unwind into the library.
@@ -35,37 +40,44 @@ export default {
       },
       { args: ['ptr', 'ptr', 'usize'], returns: 'void' },
     );
-    callbacks.set(app, callback);
-    capi.setEventCallback(app, callback.ptr);
+    app.callback = callback;
+    capi.setEventCallback(app.pointer, callback.ptr);
   },
   run(app, headless) {
     try {
-      capi.run(app, headless ? BACKEND_HEADLESS : BACKEND_PLATFORM);
+      capi.run(app.pointer, headless ? BACKEND_HEADLESS : BACKEND_PLATFORM);
     } finally {
       release(app);
     }
   },
   drive(app) {
-    const driver = capi.driveHeadless(app);
+    const driver = capi.driveHeadless(app.pointer);
     return {
       command: (json) => capi.driverCommand(driver, json),
       free() {
-        capi.driverFree(driver);
-        release(app);
+        try {
+          capi.driverFree(driver);
+        } finally {
+          release(app);
+        }
       },
     };
   },
-  delivered: (app) => delivered.get(app) ?? 0,
+  delivered: (app) => app.delivered,
   free(app) {
-    capi.free(app);
-    release(app);
+    try {
+      capi.free(app.pointer);
+    } finally {
+      release(app);
+    }
   },
+  closeHandle: (handle) => capi.handleFree(handle),
 };
 
 /** The app is over: its callback is no longer called. */
 function release(app) {
-  const callback = callbacks.get(app);
-  callbacks.delete(app);
-  delivered.delete(app);
+  app.pointer = 0;
+  const callback = app.callback;
+  app.callback = null;
   if (callback) callback.close();
 }
