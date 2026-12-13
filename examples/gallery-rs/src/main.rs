@@ -517,8 +517,12 @@ fn matrix(
             for name in names {
                 // A state's name is one word: in a column too narrow for
                 // it (large text at the minimum width) it truncates.
+                // The Focused column is focused only in its own scenes
+                // (one control holds focus at a time): its heading is
+                // marked, and the page's footnote says so.
+                let shown = if *name == "Focused" { "Focused*" } else { name };
                 header.push(GridItem::new(
-                    Text::new(*name)
+                    Text::new(shown)
                         .truncation(Truncation::End)
                         .text_style(TextRole::Caption)
                         .color(ColorToken::SecondaryLabel),
@@ -823,10 +827,10 @@ fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
         selection_group.into(),
         entry_group.into(),
         note(
-            "The Focused column holds the same controls as Rest. Only one \
-             control can have keyboard focus, so each family is captured \
-             focused in a scene of its own (controls.focus-buttons, \
-             controls.focus-text).",
+            "* Only one control can have keyboard focus at a time, so the \
+             Focused column looks like Rest here; each family is captured \
+             focused in a scene of its own (controls-focus-buttons, \
+             controls-focus-text).",
         )
         .into(),
     ]
@@ -943,8 +947,11 @@ fn email_error(email: &str) -> Option<String> {
 }
 
 fn forms_page(state: FormsState) -> Vec<View> {
+    // The section's title names the style, as the Columns and Stacked
+    // specimens' titles do (a specimen title above it read as a second
+    // heading).
     let grouped = Form::new().style(FormStyle::Grouped).section(
-        Section::new("Profile")
+        Section::new("Grouped")
             .field(Field::new("Name", move || {
                 TextInput::new().bind(state.name).test_id("forms.name.rest")
             }))
@@ -1014,7 +1021,7 @@ fn forms_page(state: FormsState) -> Vec<View> {
             ),
     );
     vec![
-        specimen("Grouped", grouped).into(),
+        grouped.into(),
         pair(
             move || specimen("Columns", columns()).into(),
             move || specimen("Stacked", stacked()).into(),

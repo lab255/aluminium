@@ -19,7 +19,6 @@ window "Forms"
     scroll-area
       text "Forms" id="nav.forms"
       text "Grouped"
-      text "Profile"
       text "Name"
       text-field "Name" id="forms.name.rest" value="Ada Lovelace"
       separator

@@ -42,7 +42,7 @@ window 1 "Controls" 480x400
       Surface #39 [20,84 440x342]
         Label #40 "" [10,8 4x19]
         Label #41 "Rest" [101,11 163x14]
-        Label #42 "Focused" [268,11 162x14]
+        Label #42 "Focused*" [268,11 162x14]
         Label #206 "Bordered" [10,39 65x19]
         Button #207 "Button" [103,35 70x27]
         Button #208 "Button" [270,35 70x27]
@@ -74,7 +74,7 @@ window 1 "Controls" 480x400
       Surface #66 [20,459 440x460]
         Label #67 "" [10,8 4x19]
         Label #68 "Rest" [109,11 159x14]
-        Label #69 "Focused" [272,11 158x14]
+        Label #69 "Focused*" [272,11 158x14]
         Label #233 "Checkbox off" [10,35 95x19]
         Checkbox #234 "Off" [111,35 45x19] unchecked
         Checkbox #235 "Off" [274,35 45x19] unchecked
@@ -112,7 +112,7 @@ window 1 "Controls" 480x400
       Surface #98 [20,952 440x384]
         Label #99 "" [10,8 4x19]
         Label #100 "Rest" [86,11 170x14]
-        Label #101 "Focused" [260,11 170x14]
+        Label #101 "Focused*" [260,11 170x14]
         Label #266 "Select" [10,39 50x19]
         Select #267 [88,35 78x27] selected=0
         Select #268 [262,35 78x27] selected=0
@@ -174,7 +174,7 @@ window 1 "Controls" 480x400
       Surface #154 [20,1369 440x532]
         Label #155 "" [10,8 4x19]
         Label #156 "Rest" [109,11 159x14]
-        Label #157 "Focused" [272,11 158x14]
+        Label #157 "Focused*" [272,11 158x14]
         Label #323 "Text field" [10,38 80x19]
         TextInput #324 "" [111,35 180x24]
         TextInput #325 "" [274,35 180x24]
@@ -226,7 +226,7 @@ window 1 "Controls" 480x400
         Label #201 "Enter a name." [77,243 0x0] hidden
         TextInput #202 "" [77,478 351x24]
         Label #203 "Enter a name." [77,508 351x16]
-      Label #204 "The Focused column holds the same controls as Rest. Only one control can have keyboard focus, so each family is captured focused in a scene of its own (controls.focus-buttons, controls.focus-text)." [18,1909 444x48]
+      Label #204 "* Only one control can have keyboard focus at a time, so the Focused column looks like Rest here; each family is captured focused in a scene of its own (controls-focus-buttons, controls-focus-text)." [18,1909 444x48]
 
 ## default 960x640
 window 1 "Controls" 960x640
@@ -271,7 +271,7 @@ window 1 "Controls" 960x640
       Surface #39 [20,84 699x175]
         Label #40 "" [10,8 4x19]
         Label #41 "Rest" [101,11 144x14]
-        Label #42 "Focused" [249,11 144x14]
+        Label #42 "Focused*" [249,11 144x14]
         Label #43 "Disabled" [397,11 144x14]
         Label #44 "Small" [545,11 144x14]
         Label #45 "Bordered" [10,39 65x19]
@@ -298,7 +298,7 @@ window 1 "Controls" 960x640
       Surface #66 [20,292 699x234]
         Label #67 "" [10,8 4x19]
         Label #68 "Rest" [109,11 142x14]
-        Label #69 "Focused" [255,11 142x14]
+        Label #69 "Focused*" [255,11 142x14]
         Label #70 "Disabled" [401,11 142x14]
         Label #71 "Small" [547,11 142x14]
         Label #72 "Checkbox off" [10,35 95x19]
@@ -330,7 +330,7 @@ window 1 "Controls" 960x640
       Surface #98 [20,559 699x196]
         Label #99 "" [10,8 4x19]
         Label #100 "Rest" [86,11 148x14]
-        Label #101 "Focused" [238,11 148x14]
+        Label #101 "Focused*" [238,11 148x14]
         Label #102 "Disabled" [390,11 147x14]
         Label #103 "Small" [541,11 148x14]
         Label #104 "Select" [10,39 50x19]
@@ -386,7 +386,7 @@ window 1 "Controls" 960x640
       Surface #154 [20,788 699x297]
         Label #155 "" [10,8 4x19]
         Label #156 "Rest" [109,11 142x14]
-        Label #157 "Focused" [255,11 142x14]
+        Label #157 "Focused*" [255,11 142x14]
         Label #158 "Disabled" [401,11 142x14]
         Label #159 "Small" [547,11 142x14]
         Label #160 "Text field" [10,38 80x19]
@@ -433,7 +433,7 @@ window 1 "Controls" 960x640
         Label #201 "Enter a name." [77,243 0x0] hidden
         TextInput #202 "" [77,243 610x24]
         Label #203 "Enter a name." [77,273 610x16]
-      Label #204 "The Focused column holds the same controls as Rest. Only one control can have keyboard focus, so each family is captured focused in a scene of its own (controls.focus-buttons, controls.focus-text)." [18,1093 703x32]
+      Label #204 "* Only one control can have keyboard focus at a time, so the Focused column looks like Rest here; each family is captured focused in a scene of its own (controls-focus-buttons, controls-focus-text)." [18,1093 703x32]
 
 ## large 1280x900
 window 1 "Controls" 1280x900
@@ -478,7 +478,7 @@ window 1 "Controls" 1280x900
       Surface #39 [20,84 1019x175]
         Label #40 "" [10,8 4x19]
         Label #41 "Rest" [101,11 224x14]
-        Label #42 "Focused" [329,11 224x14]
+        Label #42 "Focused*" [329,11 224x14]
         Label #43 "Disabled" [557,11 224x14]
         Label #44 "Small" [785,11 224x14]
         Label #45 "Bordered" [10,39 65x19]
@@ -505,7 +505,7 @@ window 1 "Controls" 1280x900
       Surface #66 [20,292 1019x234]
         Label #67 "" [10,8 4x19]
         Label #68 "Rest" [109,11 222x14]
-        Label #69 "Focused" [335,11 222x14]
+        Label #69 "Focused*" [335,11 222x14]
         Label #70 "Disabled" [561,11 222x14]
         Label #71 "Small" [787,11 222x14]
         Label #72 "Checkbox off" [10,35 95x19]
@@ -537,7 +537,7 @@ window 1 "Controls" 1280x900
       Surface #98 [20,559 1019x196]
         Label #99 "" [10,8 4x19]
         Label #100 "Rest" [86,11 228x14]
-        Label #101 "Focused" [318,11 228x14]
+        Label #101 "Focused*" [318,11 228x14]
         Label #102 "Disabled" [550,11 227x14]
         Label #103 "Small" [781,11 228x14]
         Label #104 "Select" [10,39 50x19]
@@ -593,7 +593,7 @@ window 1 "Controls" 1280x900
       Surface #154 [20,788 1019x297]
         Label #155 "" [10,8 4x19]
         Label #156 "Rest" [109,11 222x14]
-        Label #157 "Focused" [335,11 222x14]
+        Label #157 "Focused*" [335,11 222x14]
         Label #158 "Disabled" [561,11 222x14]
         Label #159 "Small" [787,11 222x14]
         Label #160 "Text field" [10,38 80x19]
@@ -640,5 +640,5 @@ window 1 "Controls" 1280x900
         Label #201 "Enter a name." [77,243 0x0] hidden
         TextInput #202 "" [77,243 930x24]
         Label #203 "Enter a name." [77,273 930x16]
-      Label #204 "The Focused column holds the same controls as Rest. Only one control can have keyboard focus, so each family is captured focused in a scene of its own (controls.focus-buttons, controls.focus-text)." [18,1093 1023x32]
+      Label #204 "* Only one control can have keyboard focus at a time, so the Focused column looks like Rest here; each family is captured focused in a scene of its own (controls-focus-buttons, controls-focus-text)." [18,1093 1023x32]
 
