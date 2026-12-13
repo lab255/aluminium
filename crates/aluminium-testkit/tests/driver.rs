@@ -312,3 +312,41 @@ fn a_pointer_click_lands_on_the_native_frame() {
         "the press is at the native frame's centre"
     );
 }
+
+/// The title-bar check holds a native window to its own inset: AppKit's
+/// 32pt and GTK's 46/45pt bands pass (at least the 28pt minimum, with
+/// the label below the band the platform reports, which the shadow lays
+/// out with too), and a band under 28pt fails.
+#[test]
+fn the_title_bar_check_reads_the_native_inset() {
+    let app = || {
+        App::new().window(
+            Window::new("Insets", || {
+                SafeArea::new(Text::new("below").test_id("label")).into()
+            })
+            .style(WindowStyle::FullSizeContent)
+            .size(420.0, 300.0),
+        )
+    };
+    let scenario = Scenario::new("title-bar", app)
+        .expect_clears_title_bar(Locator::test_id("label"), 28.0)
+        .snapshot("insets");
+    for top in [32.0, 46.0, 45.0] {
+        let driver = HeadlessDriver::new(app()).with_title_bar(top);
+        assert_eq!(driver.window_insets(WindowId(1)).map(|i| i.top), Some(top));
+        let mut target = DriverTarget::new(driver, app());
+        run(&scenario, &mut target).unwrap_or_else(|e| panic!("{top}pt: {e}"));
+        let label = Locator::test_id("label")
+            .resolve(&target.shadow.tree())
+            .unwrap();
+        let (_, frame) = target.shadow.window_frame(label).unwrap();
+        assert!(
+            frame.y >= top,
+            "{top}pt: the shadow lays the label out at {}",
+            frame.y
+        );
+    }
+    let mut target = DriverTarget::new(HeadlessDriver::new(app()).with_title_bar(20.0), app());
+    let error = run(&scenario, &mut target).unwrap_err().to_string();
+    assert!(error.contains("at least 28pt"), "{error}");
+}

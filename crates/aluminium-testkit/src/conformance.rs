@@ -1977,8 +1977,10 @@ fn window_insets() -> Scenario {
     .snapshot("insets")
 }
 
-/// The shortest title bar a full-size-content window may report: macOS's
-/// standard title bar (28pt), which the others' exceed.
+/// The shortest title bar a full-size-content window may report: a
+/// minimum, not the platforms' values (AppKit reports 32pt, GTK 46pt
+/// with libadwaita and 45pt without). The label must clear whatever the
+/// platform reports, which the shadow lays out with too.
 const TITLE_BAR: f32 = 28.0;
 
 /// `SetToolbar`, `SetToolbarItemState`, `ToolbarAction` and

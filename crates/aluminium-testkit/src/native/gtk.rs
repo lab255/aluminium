@@ -27,9 +27,9 @@ impl DriverHooks for GtkTestDriver {
             // `PointerCancel` and `SimulateEnvironment`: GTK's driver has
             // no way to take the pointer away or to report another
             // environment.
-            other => {
-                super::hooks::forward_phase_d(self, other).unwrap_or_else(|| refuse_unified(other))
-            }
+            other => super::hooks::toolbar_search!(self, other)
+                .or_else(|| super::hooks::forward_phase_d(self, other))
+                .unwrap_or_else(|| refuse_unified(other)),
         }
     }
 }

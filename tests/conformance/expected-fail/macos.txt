@@ -16,7 +16,7 @@
 # capabilities or implements the Phase D BackendTestDriver methods yet,
 # beyond the native toolbar and split view of WS-4D (#40).
 web-view: step 0 missing-hook web_navigate — AppKit does not declare `web_view` (the core shows the URL as a label), and no driver can simulate page events yet (the core trait has no web-page methods: WS-1 request; owner WS-4, wave 4)
-toolbar: step 6 missing-hook type_in_toolbar_search — the native NSToolbar (WS-4D, #40) takes clicks through BackendTestDriver::click_toolbar_item, but nothing types into its search field: the core trait has no toolbar-search method and MacosTestDriver has none of its own (WS-1 request; owner WS-4, wave 4)
+toolbar: step 6 missing-hook type_in_toolbar_search — the native NSToolbar (WS-4D, #40) takes clicks through BackendTestDriver::click_toolbar_item, and the test kit's adapter (native::hooks::toolbar_search!) calls `MacosTestDriver::type_in_toolbar_search(&mut self, WindowId, ToolbarItemId, &str) -> Result<(), String>` by name, but MacosTestDriver has no such method yet (owner WS-4D, wave 4)
 status-item: step 0 missing-hook click_status_item — AppKit does not declare `status_items`, so no status item is shown and MacosTestDriver has no `click_status_item` (owner WS-4, wave 4)
 reopen: step 0 missing-hook simulate_reopen — MacosTestDriver has no `simulate_reopen` (WS-1D's BackendTestDriver method; owner WS-4, wave 4)
 quit-request: step 0 missing-hook simulate_quit_request — MacosTestDriver has no `simulate_quit_request` (WS-1D's BackendTestDriver method; owner WS-4, wave 4)

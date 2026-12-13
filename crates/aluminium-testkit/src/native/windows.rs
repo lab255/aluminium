@@ -78,9 +78,9 @@ impl DriverHooks for Win32TestDriver {
             Input::SecondaryClick { id, x, y } => {
                 BackendTestDriver::secondary_click(self, *id, *x, *y)
             }
-            other => {
-                super::hooks::forward_phase_d(self, other).unwrap_or_else(|| refuse_unified(other))
-            }
+            other => super::hooks::toolbar_search!(self, other)
+                .or_else(|| super::hooks::forward_phase_d(self, other))
+                .unwrap_or_else(|| refuse_unified(other)),
         }
     }
 }

@@ -86,9 +86,9 @@ impl DriverHooks for MacosTestDriver {
             Input::PointerCancel { window } => self.take_pointer(*window),
             // WS-4D's native toolbar and split view (#40): the core's
             // BackendTestDriver methods.
-            other => {
-                super::hooks::forward_phase_d(self, other).unwrap_or_else(|| refuse_unified(other))
-            }
+            other => super::hooks::toolbar_search!(self, other)
+                .or_else(|| super::hooks::forward_phase_d(self, other))
+                .unwrap_or_else(|| refuse_unified(other)),
         }
     }
 }

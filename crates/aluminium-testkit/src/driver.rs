@@ -816,6 +816,19 @@ impl HeadlessDriver {
         driver
     }
 
+    /// A loopback driver whose windows report a title bar `top` points
+    /// tall, as a platform's does (AppKit 32, GTK 45 or 46), when it
+    /// declares `window_insets`.
+    pub fn with_title_bar(mut self, top: f32) -> Self {
+        let windows: Vec<WindowId> = self.target.ui.windows.keys().copied().collect();
+        for window in windows {
+            let mut insets = self.target.ui.windows[&window].insets;
+            insets.top = top;
+            self.target.ui.set_window_insets(window, insets);
+        }
+        self
+    }
+
     pub fn ui(&self) -> &HeadlessUi {
         &self.target.ui
     }
