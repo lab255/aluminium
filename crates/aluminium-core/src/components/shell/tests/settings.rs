@@ -193,6 +193,52 @@ fn without_a_page_host_a_page_idiom_opens_a_window() {
     assert_eq!(open_windows(&ui).len(), 2);
 }
 
+/// Opening the settings builds them once, whatever the presentation,
+/// and switching panes does not build them again.
+#[test]
+fn opening_the_settings_builds_them_once() {
+    for (name, platform) in PLATFORMS {
+        let builds = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counter = builds.clone();
+        let app = App::new()
+            .name("Notes")
+            .settings(move || {
+                counter.set(counter.get() + 1);
+                settings()
+            })
+            .window(
+                Window::new("Notes", || {
+                    let current = signal(Some(0u8));
+                    NavigationSplit::new(
+                        move || {
+                            Sidebar::new(current).section(
+                                SidebarSection::new("Notes").item(SidebarItem::new(0, "All")),
+                            )
+                        },
+                        || Text::new("note body"),
+                    )
+                    .into()
+                })
+                .size(900.0, 600.0),
+            );
+        let mut ui = mount(app, platform, Caps::Full);
+        let before = builds.get();
+        shortcut(&mut ui);
+        assert!(visible(&ui, "general pane"), "{name}");
+        if platform == Platform::MacOS {
+            let window = open_windows(&ui)[1];
+            let accounts = ui.toolbar_item(window, "Accounts").unwrap().id;
+            ui.click_toolbar(window, accounts).unwrap();
+        } else {
+            let tabs = tagged(&ui, tags::TAB);
+            assert_eq!(tabs.len(), 2, "{name}: a tab per pane");
+            ui.click_id(tabs[1]);
+        }
+        assert!(visible(&ui, "accounts pane"), "{name}");
+        assert_eq!(builds.get() - before, 1, "{name}: built once");
+    }
+}
+
 #[test]
 fn an_app_may_choose_its_settings_presentation() {
     let app = App::new()

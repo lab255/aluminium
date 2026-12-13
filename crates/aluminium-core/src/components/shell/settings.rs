@@ -118,10 +118,12 @@ pub(crate) struct SettingsState {
     pages: RefCell<std::collections::HashMap<crate::protocol::WindowId, (Signal<bool>, usize)>>,
     window: RefCell<Option<WindowHandle>>,
     dialog: RefCell<Option<DialogHandle>>,
+    /// The settings `open` built for the page it is about to show, so the
+    /// page does not build them again.
+    for_page: RefCell<Option<Rc<Settings>>>,
 }
 
 impl SettingsState {
-    /// Whether the settings page is shown (page presentation).
     /// Whether the settings page is shown in the current window (page
     /// presentation); in no window outside one.
     pub(crate) fn page(&self) -> Signal<bool> {
@@ -194,12 +196,15 @@ pub(crate) fn open(shell: &Rc<ShellShared>) {
         // Already open (or the app's scene): not a second presentation.
         return;
     }
-    let presentation =
-        crate::reactive::untrack(|| build().presentation).unwrap_or(idiom.settings_presentation);
+    // Built once per presentation: the window, its panes, the page and
+    // the dialog all read this one.
+    let settings = Rc::new(crate::reactive::untrack(|| build()));
+    let presentation = settings.presentation.unwrap_or(idiom.settings_presentation);
     match presentation {
         // The page of the window the command came from, where it has one.
         SettingsPresentation::Page if shell.settings.hosted_page().is_some() => {
             if let Some(page) = shell.settings.hosted_page() {
+                *shell.settings.for_page.borrow_mut() = Some(settings);
                 page.set(true);
             }
         }
@@ -207,17 +212,17 @@ pub(crate) fn open(shell: &Rc<ShellShared>) {
             if shell.settings.dialog_open() {
                 return;
             }
-            let content_build = build.clone();
             let title = super::command::settings_title(&idiom)
                 .trim_end_matches('…')
                 .to_string();
-            let handle = Dialog::new(title, move || panes_view(&content_build))
+            let handle = Dialog::new(title, move || panes_view(&settings))
                 .action(AlertAction::new("Close", ActionRole::Cancel))
                 .show();
             *shell.settings.dialog.borrow_mut() = Some(handle);
         }
         _ => {
-            let handle = crate::runtime::open_window(settings_window(build, idiom.platform, None));
+            let handle =
+                crate::runtime::open_window(settings_window(settings, idiom.platform, None));
             *shell.settings.window.borrow_mut() = Some(handle);
         }
     }
@@ -233,11 +238,10 @@ pub(crate) struct InSettings;
 /// which registers itself with the shell so the Settings command shows it
 /// rather than a second one.
 pub(crate) fn settings_window(
-    build: Rc<dyn Fn() -> Settings>,
+    settings: Rc<Settings>,
     platform: Platform,
     scene: Option<std::rc::Weak<ShellShared>>,
 ) -> Window {
-    let settings = crate::reactive::untrack(|| build());
     let titles: Vec<(String, Option<Icon>)> = settings
         .panes
         .iter()
@@ -250,58 +254,58 @@ pub(crate) fn settings_window(
     });
     let current = crate::reactive::without_scope(|| signal(0usize));
     let many = titles.len() > SETTINGS_TOOLBAR_MAX_PANES;
-    let content_build = build.clone();
+    let content_settings = settings.clone();
     // A settings window is sized for a form, not by its content: the
     // `Window` default (480 × 360) is too short for a pane of sections.
     let pane_titles: Vec<String> = titles.iter().map(|t| t.0.clone()).collect();
-    let mut window = Window::new(first, move || {
-        let build = content_build.clone();
-        crate::reactive::provide_context(InSettings);
-        if let Some(shell) = scene.as_ref().and_then(std::rc::Weak::upgrade) {
-            *shell.settings.window.borrow_mut() = crate::runtime::WindowHandle::current();
-        }
-        // The window is titled with its pane (macOS System Settings). The
-        // first run is the title the window opened with.
-        if let Some(handle) = crate::runtime::WindowHandle::current() {
-            let titles = pane_titles.clone();
-            let opened = std::cell::Cell::new(true);
-            crate::reactive::effect(move || {
-                let i = current.get();
-                if !opened.replace(false) {
-                    if let Some(title) = titles.get(i) {
-                        handle.set_title(title.clone());
+    let mut window =
+        Window::new(first, move || {
+            let settings = content_settings.clone();
+            crate::reactive::provide_context(InSettings);
+            if let Some(shell) = scene.as_ref().and_then(std::rc::Weak::upgrade) {
+                *shell.settings.window.borrow_mut() = crate::runtime::WindowHandle::current();
+            }
+            // The window is titled with its pane (macOS System Settings). The
+            // first run is the title the window opened with.
+            if let Some(handle) = crate::runtime::WindowHandle::current() {
+                let titles = pane_titles.clone();
+                let opened = std::cell::Cell::new(true);
+                crate::reactive::effect(move || {
+                    let i = current.get();
+                    if !opened.replace(false) {
+                        if let Some(title) = titles.get(i) {
+                            handle.set_title(title.clone());
+                        }
                     }
-                }
-            });
-        }
-        if many {
-            let selection = signal(Some(current.get_untracked()));
-            crate::reactive::effect(move || {
-                if let Some(i) = selection.get() {
-                    current.set(i);
-                }
-            });
-            let titles = crate::reactive::untrack(|| build())
-                .panes
-                .iter()
-                .enumerate()
-                .fold(SidebarSection::untitled(), |s, (i, p)| {
-                    let mut item = SidebarItem::new(i, p.props.title.clone());
-                    if let Some(icon) = p.props.icon {
-                        item = item.icon(icon);
-                    }
-                    s.item(item)
                 });
-            NavigationSplit::new(
-                move || Sidebar::new(selection).section(titles.clone()),
-                move || pane_view(&build, current),
-            )
-            .into()
-        } else {
-            pane_view(&build, current)
-        }
-    })
-    .size(600.0, 480.0); // System Settings-like form window (see above)
+            }
+            if many {
+                let selection = signal(Some(current.get_untracked()));
+                crate::reactive::effect(move || {
+                    if let Some(i) = selection.get() {
+                        current.set(i);
+                    }
+                });
+                let titles = settings.panes.iter().enumerate().fold(
+                    SidebarSection::untitled(),
+                    |s, (i, p)| {
+                        let mut item = SidebarItem::new(i, p.props.title.clone());
+                        if let Some(icon) = p.props.icon {
+                            item = item.icon(icon);
+                        }
+                        s.item(item)
+                    },
+                );
+                NavigationSplit::new(
+                    move || Sidebar::new(selection).section(titles.clone()),
+                    move || pane_view(&settings, current),
+                )
+                .into()
+            } else {
+                pane_view(&settings, current)
+            }
+        })
+        .size(600.0, 480.0); // System Settings-like form window (see above)
     if !many && titles.len() > 1 {
         window = window.toolbar(move || {
             let mut toolbar = crate::view::Toolbar::new();
@@ -322,11 +326,10 @@ pub(crate) fn settings_window(
 }
 
 /// The pane `current` shows, in a page.
-fn pane_view(build: &Rc<dyn Fn() -> Settings>, current: Signal<usize>) -> View {
-    let build = build.clone();
+fn pane_view(settings: &Rc<Settings>, current: Signal<usize>) -> View {
+    let settings = settings.clone();
     Dyn::new(move || {
         let i = current.get();
-        let settings = crate::reactive::untrack(|| build());
         match settings.panes.get(i).or(settings.panes.first()) {
             Some(pane) => Page::new().child(build_slot(&pane.content)).into(),
             None => Column::new().into(),
@@ -336,17 +339,16 @@ fn pane_view(build: &Rc<dyn Fn() -> Settings>, current: Signal<usize>) -> View {
 }
 
 /// Every pane: one pane alone, several behind [`Tabs`].
-fn panes_view(build: &Rc<dyn Fn() -> Settings>) -> View {
-    let settings = crate::reactive::untrack(|| build());
+fn panes_view(settings: &Settings) -> View {
     match settings.panes.len() {
         0 => Column::new().into(),
         1 => build_slot(&settings.panes[0].content),
         _ => {
             let current = signal(0usize);
             let mut tabs = Tabs::new(current);
-            for (i, pane) in settings.panes.into_iter().enumerate() {
+            for (i, pane) in settings.panes.iter().enumerate() {
                 let content = pane.content.clone();
-                let mut tab = Tab::new(i, pane.props.title, move || build_slot(&content));
+                let mut tab = Tab::new(i, pane.props.title.clone(), move || build_slot(&content));
                 if let Some(icon) = pane.props.icon {
                     tab = tab.icon(icon);
                 }
@@ -362,5 +364,7 @@ pub(crate) fn page_view(shell: &Rc<ShellShared>) -> View {
     let Some(build) = shell.build_settings.borrow().clone() else {
         return Column::new().into();
     };
-    Page::new().child(panes_view(&build)).into()
+    let built = shell.settings.for_page.borrow_mut().take();
+    let settings = built.unwrap_or_else(|| Rc::new(crate::reactive::untrack(|| build())));
+    Page::new().child(panes_view(&settings)).into()
 }
