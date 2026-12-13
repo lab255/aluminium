@@ -10,23 +10,9 @@ window 1 "Contacts" 640x440
           Label #12 "Max Mustermann" [8,5 200x19]
       Label #15 "No Results" [0,0 0x0] hidden
       Label #16 "No surname starts with that." [0,0 0x0] hidden
-    Label #17 "Name" [260,20 37x19]
-    Surface #18 [260,45 360x106]
-    Label #19 "First name" [260,20 0x0] hidden
-    Label #20 "First name" [272,45 0x0] hidden
-    Label #21 "First name" [272,56 80x19]
-    TextInput #22 "" [444,53 164x24]
-    Divider #23 [272,85 348x1]
-    Label #24 "Surname" [260,20 0x0] hidden
-    Label #25 "Surname" [272,86 0x0] hidden
-    Label #26 "Surname" [272,94 57x19]
-    Label #27 "Used to sort and filter the list." [272,115 164x28]
-    TextInput #28 "" [444,107 164x24]
-    Label #29 "Used to sort and filter the list." [260,20 0x0] hidden
-    Button #30 "Delete…" [260,393 77x27] disabled
-    Button #31 "New" [424,393 47x27] disabled
-    Button #32 "Save" [483,393 55x27] disabled
-    Button #33 "Create" [550,393 70x27] disabled
+    Label #17 "No Contact Selected" [344,179 192x24]
+    Label #18 "Select a contact to edit it." [332,209 216x19]
+    Button #19 "New Contact" [387,234 107x27]
 
 ## created
 window 1 "Contacts" 640x440
@@ -34,37 +20,37 @@ window 1 "Contacts" 640x440
     TextInput #2 "" [20,20 220x24]
     Surface #3 [20,52 220x368]
       Scroll #4 [0,0 220x368]
-        Surface #34 [2,2 216x28]
-          Label #35 "John Doe" [8,5 200x19]
-        Surface #36 [2,30 216x28]
-          Label #37 "Emil Hans" [8,5 200x19]
-        Surface #40 [2,58 216x28]
-          Label #41 "Ada Lovelace" [8,5 200x19]
+        Surface #20 [2,2 216x28]
+          Label #21 "John Doe" [8,5 200x19]
+        Surface #22 [2,30 216x28]
+          Label #23 "Emil Hans" [8,5 200x19]
+        Surface #43 [2,58 216x28]
+          Label #44 "Ada Lovelace" [8,5 200x19]
         Surface #9 [2,86 216x28]
           Label #10 "Erika Mustermann" [8,5 200x19]
         Surface #11 [2,114 216x28]
           Label #12 "Max Mustermann" [8,5 200x19]
-        Surface #38 [2,142 216x28]
-          Label #39 "Roman Tisch" [8,5 200x19]
+        Surface #24 [2,142 216x28]
+          Label #25 "Roman Tisch" [8,5 200x19]
       Label #15 "No Results" [0,0 0x0] hidden
       Label #16 "No surname starts with that." [0,0 0x0] hidden
-    Label #17 "Name" [260,20 37x19]
-    Surface #18 [260,45 360x106]
-    Label #19 "First name" [260,20 0x0] hidden
-    Label #20 "First name" [272,45 0x0] hidden
-    Label #21 "First name" [272,56 80x19]
-    TextInput #22 "Ada" [444,53 164x24]
-    Divider #23 [272,85 348x1]
-    Label #24 "Surname" [260,20 0x0] hidden
-    Label #25 "Surname" [272,86 0x0] hidden
-    Label #26 "Surname" [272,94 57x19]
-    Label #27 "Used to sort and filter the list." [272,115 164x28]
-    TextInput #28 "Lovelace" [444,107 164x24]
-    Label #29 "Used to sort and filter the list." [260,20 0x0] hidden
-    Button #30 "Delete…" [260,393 77x27]
-    Button #31 "New" [424,393 47x27]
-    Button #32 "Save" [483,393 55x27] disabled
-    Button #33 "Create" [550,393 70x27] disabled
+    Label #26 "Name" [260,20 37x19]
+    Surface #27 [260,45 360x106]
+    Label #28 "First name" [260,20 0x0] hidden
+    Label #29 "First name" [272,45 0x0] hidden
+    Label #30 "First name" [272,56 80x19]
+    TextInput #31 "Ada" [444,53 164x24]
+    Divider #32 [272,85 348x1]
+    Label #33 "Surname" [260,20 0x0] hidden
+    Label #34 "Surname" [272,86 0x0] hidden
+    Label #35 "Surname" [272,94 57x19]
+    Label #36 "Used to sort and filter the list." [272,115 164x28]
+    TextInput #37 "Lovelace" [444,107 164x24]
+    Label #38 "Used to sort and filter the list." [260,20 0x0] hidden
+    Button #39 "Delete…" [260,191 77x27]
+    Button #40 "New" [424,191 47x27]
+    Button #41 "Save" [483,191 55x27] disabled
+    Button #42 "Create" [550,191 70x27] disabled
 
 ## deleted
 window 1 "Contacts" 640x440
@@ -72,33 +58,19 @@ window 1 "Contacts" 640x440
     TextInput #2 "" [20,20 220x24]
     Surface #3 [20,52 220x368] focused
       Scroll #4 [0,0 220x368]
-        Surface #36 [2,2 216x28]
-          Label #37 "Emil Hans" [8,5 200x19]
-        Surface #40 [2,30 216x28]
-          Label #41 "Ada Lovelace" [8,5 200x19]
+        Surface #50 [2,2 216x28]
+          Label #51 "Emil Hans" [8,5 200x19]
+        Surface #52 [2,30 216x28]
+          Label #53 "Ada Lovelace" [8,5 200x19]
         Surface #9 [2,58 216x28]
           Label #10 "Erika Mustermann" [8,5 200x19]
         Surface #11 [2,86 216x28]
           Label #12 "Max Mustermann" [8,5 200x19]
-        Surface #38 [2,114 216x28]
-          Label #39 "Roman Tisch" [8,5 200x19]
+        Surface #54 [2,114 216x28]
+          Label #55 "Roman Tisch" [8,5 200x19]
       Label #15 "No Results" [0,0 0x0] hidden
       Label #16 "No surname starts with that." [0,0 0x0] hidden
-    Label #17 "Name" [260,20 37x19]
-    Surface #18 [260,45 360x106]
-    Label #19 "First name" [260,20 0x0] hidden
-    Label #20 "First name" [272,45 0x0] hidden
-    Label #21 "First name" [272,56 80x19]
-    TextInput #22 "" [444,53 164x24]
-    Divider #23 [272,85 348x1]
-    Label #24 "Surname" [260,20 0x0] hidden
-    Label #25 "Surname" [272,86 0x0] hidden
-    Label #26 "Surname" [272,94 57x19]
-    Label #27 "Used to sort and filter the list." [272,115 164x28]
-    TextInput #28 "" [444,107 164x24]
-    Label #29 "Used to sort and filter the list." [260,20 0x0] hidden
-    Button #30 "Delete…" [260,393 77x27] disabled
-    Button #31 "New" [424,393 47x27] disabled
-    Button #32 "Save" [483,393 55x27] disabled
-    Button #33 "Create" [550,393 70x27] disabled
+    Label #73 "No Contact Selected" [344,179 192x24]
+    Label #74 "Select a contact to edit it." [332,209 216x19]
+    Button #75 "New Contact" [387,234 107x27]
 
