@@ -13,9 +13,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 /// The insets headless reports for a `FullSizeContent` window until a test
-/// sets others with [`HeadlessUi::set_window_insets`]: a 28-point title bar
-/// with the window buttons on the leading side.
-pub const HEADLESS_TITLEBAR_INSETS: WindowInsets = WindowInsets::new(28.0, 78.0, 0.0);
+/// sets others with [`HeadlessUi::set_window_insets`]: a macOS-style
+/// 28-point title bar. Leading is 0: the window buttons sit in the title
+/// bar, above the content area, so a Mac app's content is not pushed
+/// right of them (insets cover the content area only).
+pub const HEADLESS_TITLEBAR_INSETS: WindowInsets = WindowInsets::new(28.0, 0.0, 0.0);
 
 /// Phase D state of a fake widget.
 #[derive(Clone, Debug, Default)]
@@ -42,6 +44,8 @@ pub struct WidgetChrome {
     pub a11y_required: bool,
     /// A surface behind its overlapping later siblings (`Prop::Backdrop`).
     pub backdrop: bool,
+    /// A modal surface (`Prop::Modal`).
+    pub modal: bool,
 }
 
 /// Phase D state of the fake app.
@@ -52,6 +56,9 @@ pub struct AppChrome {
     pub clipboard: Option<String>,
     /// URLs the core asked to open, in order.
     pub opened_urls: Vec<String>,
+    /// Messages the core asked assistive technology to read out, in
+    /// order, with their window.
+    pub announcements: Vec<(Option<WindowId>, String)>,
     /// Decisions the core sent, by navigation id.
     pub navigation_decisions: BTreeMap<u64, bool>,
     next_navigation: u64,
@@ -139,6 +146,10 @@ pub(super) fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         Prop::Backdrop(backdrop) => {
             expect_kind(w, "Backdrop", &[WidgetKind::Surface]);
             w.chrome.backdrop = backdrop;
+        }
+        Prop::Modal(modal) => {
+            expect_kind(w, "Modal", &[WidgetKind::Surface]);
+            w.chrome.modal = modal;
         }
         Prop::FollowTail(follow) => {
             expect_kind(w, "FollowTail", &[WidgetKind::LogView]);
@@ -261,6 +272,16 @@ impl HeadlessUi {
             Mutation::SetClipboardText { text } => {
                 self.chrome.clipboard = Some(text);
             }
+            Mutation::Announce { window, message } => {
+                assert!(!message.is_empty(), "Announce without a message");
+                if let Some(window) = window {
+                    assert!(
+                        self.windows.get(&window).is_some_and(|w| w.open),
+                        "Announce for a window that is not open: {window:?}"
+                    );
+                }
+                self.chrome.announcements.push((window, message));
+            }
             Mutation::ScrollToVisible { id } => {
                 assert!(
                     self.widgets.contains_key(&id),
@@ -309,9 +330,16 @@ impl HeadlessUi {
             }
             if !self.chrome.armed.alerts.is_empty() {
                 if let Some(id) = self.oldest_front_alert() {
-                    let response = self.chrome.armed.alerts.pop_front().expect("armed");
-                    let button = self.alert_button(id, response);
-                    self.complete_alert(id, button);
+                    // Armed answers take the same paths as direct input,
+                    // so both agree: a key that does not end the alert
+                    // (Return with no default button) leaves it up.
+                    match self.chrome.armed.alerts.pop_front().expect("armed") {
+                        AlertResponse::Button(i) => self.complete_alert(id, Some(i)),
+                        AlertResponse::Key(key) => {
+                            self.press_alert_key(id, key);
+                        }
+                        AlertResponse::Dismiss => self.dismiss_alert(id),
+                    }
                     continue;
                 }
             }
@@ -332,18 +360,6 @@ impl HeadlessUi {
         ids.sort();
         ids.into_iter()
             .find(|&id| self.front_alert(self.alerts[&id].window) == Some(id))
-    }
-
-    /// The button `response` chooses on alert `id` (`None` closes it).
-    fn alert_button(&self, id: u64, response: AlertResponse) -> Option<usize> {
-        let alert = &self.alerts[&id];
-        let role = |role| alert.buttons.iter().position(|b| b.role == role);
-        match response {
-            AlertResponse::Button(i) => Some(i),
-            AlertResponse::Key(Key::Enter) => role(ButtonRole::Default),
-            AlertResponse::Key(Key::Escape) => role(ButtonRole::Cancel),
-            _ => None,
-        }
     }
 
     /// The insets a window shows for its style.

@@ -449,6 +449,10 @@ const fn dark_system_color(color: SystemColor) -> Rgba {
         SystemColor::ControlBackground => Rgba::rgb(30, 30, 30),
         SystemColor::Separator => Rgba::new(255, 255, 255, 26),
         SystemColor::SelectedContentBackground => Rgba::rgb(0, 88, 208),
+        // WS-1D2: white on the accent and on a selection in both
+        // appearances, as on macOS.
+        SystemColor::TextOnAccent => Rgba::rgb(255, 255, 255),
+        SystemColor::SelectedContentText => Rgba::rgb(255, 255, 255),
     }
 }
 
