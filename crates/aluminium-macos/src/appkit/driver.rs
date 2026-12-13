@@ -898,17 +898,22 @@ impl MacosTestDriver {
     /// Arm the answer to the next alert the app shows: `Some(index)`
     /// clicks the button at `index` in the alert's buttons as the app gave
     /// them (`performClick:` on the native button, which ends the alert as
-    /// a click does), and `None` ends it with no button. Each call arms one
-    /// alert, in order; an alert shown with no answer armed is ended with
-    /// no button, so it cannot block the test. An index out of range also
-    /// ends it with no button.
+    /// a click does), and `None` dismisses it as a user does: Escape,
+    /// which answers with its Cancel-role button, or, with none, ends it
+    /// with no button. Each call arms one alert, in order; an alert shown
+    /// with no answer armed is ended with no button, so it cannot block the
+    /// test. An index out of range also ends it with no button.
     pub fn respond_to_next_alert(&mut self, button: Option<usize>) {
+        let answer = match button {
+            Some(index) => super::dialog::AlertAnswer::Button(Some(index)),
+            None => super::dialog::AlertAnswer::Dismiss,
+        };
         self.shared
             .state
             .borrow_mut()
             .alert_responses
             .get_or_insert_with(VecDeque::new)
-            .push_back(super::dialog::AlertAnswer::Button(button));
+            .push_back(answer);
     }
 
     /// Arm the answer to the next alert as a key pressed in it: a key-down
