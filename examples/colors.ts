@@ -1,8 +1,13 @@
 // Color Mixer — an RGB mixer on sliders, in TypeScript. A direct port of
 // examples/colors-rs: two-way slider bindings, a computed() that derives the
 // hex color (with an optional web-safe snap — derived state, never written
-// back to the sliders), a Dyn-rebuilt swatch, and preset buttons that set
-// all three channels inside batch().
+// back to the sliders), a swatch surface whose background follows the mix,
+// and preset buttons that set all three channels inside batch().
+//
+// Layout values are the default macOS theme's, as the Rust twin gets them
+// from tokens (window margin 20, group spacing 20, control spacing 8, button
+// spacing 12, large radius 10; text roles as point sizes) until the design
+// kit reaches TypeScript (WS-8 Phase D).
 //
 // Run natively:            cargo run -p alu -- run examples/colors.ts
 // Validate without a GUI:  cargo run -p alu -- run examples/colors.ts --headless
@@ -18,7 +23,7 @@ import {
   Checkbox,
   Slider,
   Spacer,
-  Dyn,
+  Surface,
   run,
 } from 'aluminium';
 import type { HexColor, Signal } from 'aluminium';
@@ -46,11 +51,7 @@ const toChannel = (raw: number, webSafe: boolean): number => {
 const toHex = (rgb: number[]): HexColor =>
   `#${rgb.map((c: number) => c.toString(16).toUpperCase().padStart(2, '0')).join('')}`;
 
-// The swatch body: a few lines of full-block glyphs. Block characters render
-// in the label's text color, so coloring the label paints a patch.
-const SWATCH = Array(4).fill('█'.repeat(18)).join('\n');
-
-run({ title: 'Color Mixer', width: 460, height: 400, minWidth: 360, minHeight: 320 }, () => {
+run({ title: 'Color Mixer', width: 460, height: 440, minWidth: 440, minHeight: 410 }, () => {
   // ---- State ----------------------------------------------------------
   // The sliders own their exact positions; everything shown below them is
   // derived. The starting values spell a pleasant blue (#3A7BD5).
@@ -73,57 +74,62 @@ run({ title: 'Color Mixer', width: 460, height: 400, minWidth: 360, minHeight: 3
   // fixed-width live value so the row doesn't jitter as digits change.
   const channelRow = (label: string, chan: Signal<number>) =>
     Row(
+      // The headline role: 13 pt bold.
       Text(label).bold().width(16),
       Slider(0, 255).bind(chan).grow(),
       Text(() => String(Math.round(chan.get()))).width(34).textAlign('end'),
     )
-      .gap(10)
+      .gap(8)
       .align('center');
 
   return Column(
-    channelRow('R', red),
-    channelRow('G', green),
-    channelRow('B', blue),
+    Column(channelRow('R', red), channelRow('G', green), channelRow('B', blue)).gap(8),
 
-    // The swatch. .color() is a creation-time prop, so the block text sits
-    // in a Dyn and is rebuilt whenever the mixed color changes; the two
-    // labels under it only change their text, so reactive closures suffice.
+    // The swatch: a surface whose background follows the mix, with the hex
+    // (the title 2 role, 17 pt) and rgb() labels under it.
     Column(
-      Dyn(() => Text(SWATCH).color(hex.get()).textAlign('center')),
-      Text(() => hex.get()).fontSize(22).bold(),
+      Surface()
+        .background(() => hex.get())
+        .borderColor({ system: 'separator' })
+        .borderWidth(1)
+        .cornerRadius(10)
+        .alignSelf('stretch')
+        .height(72),
+      Text(() => hex.get()).fontSize(17),
       Text(() => {
         const [r, g, b] = channels.get();
         return `rgb(${r}, ${g}, ${b})`;
-      }).color('#828282'),
+      }).color({ system: 'secondaryLabel' }),
     )
-      .gap(2)
+      .gap(6)
       .align('center'),
 
     Spacer(),
 
     // Presets: each button writes all three channels inside batch(), so
     // sliders, value labels, and swatch update in one notification.
-    Row(
-      ...PRESETS.map(([name, r, g, b]) =>
-        Button(name).onClick(() =>
-          batch(() => {
-            red.set(r);
-            green.set(g);
-            blue.set(b);
-          }),
+    Column(
+      Row(
+        ...PRESETS.map(([name, r, g, b]) =>
+          Button(name).onClick(() =>
+            batch(() => {
+              red.set(r);
+              green.set(g);
+              blue.set(b);
+            }),
+          ),
         ),
-      ),
-    )
-      .gap(8)
-      .justify('center'),
-
-    Row(
-      Checkbox('Web safe').bind(webSafe),
-      Text('snaps the mix to multiples of 51').color('#828282'),
-    )
-      .gap(8)
-      .align('center'),
+      )
+        .gap(12)
+        .justify('center'),
+      Row(
+        Checkbox('Web safe').bind(webSafe),
+        Text('snaps the mix to multiples of 51').color({ system: 'secondaryLabel' }),
+      )
+        .gap(8)
+        .align('center'),
+    ).gap(8),
   )
-    .padding(16)
-    .gap(10);
+    .padding(20)
+    .gap(20);
 });

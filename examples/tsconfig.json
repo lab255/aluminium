@@ -13,7 +13,7 @@
     "lib": ["ES2022"],
     "types": [],
     "paths": {
-      "aluminium": ["../packages/aluminium-ts/index.d.ts"]
+      "aluminium": ["../packages/aluminium-ts"]
     }
   },
   "include": ["*.ts", "../packages/aluminium-ts/globals.d.ts"]
