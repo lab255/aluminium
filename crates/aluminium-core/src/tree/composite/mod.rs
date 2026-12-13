@@ -341,6 +341,10 @@ pub struct PropSpec {
     /// place (no re-render), and the control writes it back when the user
     /// changes it.
     pub bound: bool,
+    /// Each write is an event into the control (text a log appends), not
+    /// state: writes queue in order, none replaces another, and the kind
+    /// takes them with [`Composite::stream`](super::Composite::stream).
+    pub stream: bool,
     pub doc: &'static str,
 }
 
@@ -357,6 +361,7 @@ impl PropSpec {
             ty,
             default,
             bound: false,
+            stream: false,
             doc,
         }
     }
@@ -404,6 +409,12 @@ impl PropSpec {
     /// This prop, bound to a control (see [`PropSpec::bound`]).
     pub const fn bound(mut self) -> Self {
         self.bound = true;
+        self
+    }
+
+    /// This prop, a stream of writes (see [`PropSpec::stream`]).
+    pub const fn stream(mut self) -> Self {
+        self.stream = true;
         self
     }
 }

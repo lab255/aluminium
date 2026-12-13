@@ -37,6 +37,12 @@ pub(crate) struct CompositeState {
     /// `Focus` reaches it, and its events carry the editor's edit count
     /// and composition state.
     pub focus: crate::view::FocusHandle,
+    /// Writes to stream props not taken yet, in order.
+    pub queue: RefCell<Vec<(&'static str, Value)>>,
+    /// Bumped by each stream write.
+    pub streamed: Signal<u64>,
+    /// Objects the kind keeps across renders ([`Composite::keep`]).
+    pub kept: RefCell<HashMap<std::any::TypeId, Rc<dyn std::any::Any>>>,
 }
 
 impl CompositeState {
@@ -252,6 +258,45 @@ impl Composite {
             }
         });
         typed
+    }
+
+    /// Pass each write to the stream prop `name` (see
+    /// [`super::PropSpec::stream`]) to `sink`, in order: those made before
+    /// this render (before the node was shown, too), then each later one.
+    pub fn stream(&self, name: &str, sink: impl Fn(Value) + 'static) {
+        let spec = self
+            .state
+            .spec
+            .prop(name)
+            .filter(|p| p.stream)
+            .unwrap_or_else(|| panic!("{} has no stream prop {name:?}", self.state.spec.name));
+        let (state, name) = (self.state.clone(), spec.name);
+        effect(move || {
+            state.streamed.get();
+            let taken: Vec<Value> = {
+                let mut queue = state.queue.borrow_mut();
+                let (taken, rest) = std::mem::take(&mut *queue)
+                    .into_iter()
+                    .partition::<Vec<_>, _>(|(n, _)| *n == name);
+                *queue = rest;
+                taken.into_iter().map(|(_, v)| v).collect()
+            };
+            untrack(|| taken.into_iter().for_each(&sink));
+        });
+    }
+
+    /// The `T` this node keeps across renders, made by `make` the first
+    /// time: a handle whose widget state must outlive a re-render.
+    pub fn keep<T: Clone + 'static>(&self, make: impl FnOnce() -> T) -> T {
+        let id = std::any::TypeId::of::<T>();
+        if let Some(kept) = self.state.kept.borrow().get(&id) {
+            if let Some(t) = kept.downcast_ref::<T>() {
+                return t.clone();
+            }
+        }
+        let t = make();
+        self.state.kept.borrow_mut().insert(id, Rc::new(t.clone()));
+        t
     }
 
     /// The nodes in slot `name`.

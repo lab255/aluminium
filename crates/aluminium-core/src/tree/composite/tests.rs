@@ -1508,3 +1508,57 @@ fn a_control_size_scope_sizes_primitive_controls_unless_the_client_did() {
     assert_eq!(size("Inherits"), ControlSize::Small);
     assert_eq!(size("Own"), ControlSize::Large);
 }
+
+// ---------------------------------------------------------------------------
+// Streams
+
+/// Every write to a log's `append` is appended, in order: those made
+/// before the log is shown, and several in one batch. A re-render keeps
+/// the log's widget and lines.
+#[test]
+fn a_log_appends_every_write_and_keeps_its_lines_across_re_renders() {
+    let mut ui = client(&[
+        create(1, "LogView"),
+        prop(1, "append", text("first\n")),
+        prop(1, "append", text("second\n")),
+        open(1),
+    ]);
+    let log = ui.only(WidgetKind::LogView);
+    assert_eq!(ui.widget(log).text, "first\nsecond\n");
+
+    ui.core()
+        .apply_ops(&[
+            prop(1, "append", text("third\n")),
+            prop(1, "append", text("fourth\n")),
+        ])
+        .unwrap();
+    ui.flush();
+    assert_eq!(ui.widget(log).text, "first\nsecond\nthird\nfourth\n");
+
+    ui.core()
+        .apply_ops(&[prop(1, "followTail", Value::Bool(false))])
+        .unwrap();
+    ui.flush();
+    assert_eq!(ui.only(WidgetKind::LogView), log, "the same widget");
+    assert_eq!(ui.widget(log).text, "first\nsecond\nthird\nfourth\n");
+}
+
+/// Every write to a web view's `postMessage` is sent, in order, even
+/// several in one batch.
+#[test]
+fn a_web_view_sends_every_message_written() {
+    let mut ui = client(&[
+        create(1, "WebView"),
+        prop(1, "url", text("https://example.com")),
+        open(1),
+    ]);
+    ui.core()
+        .apply_ops(&[
+            prop(1, "postMessage", text("one")),
+            prop(1, "postMessage", text("two")),
+        ])
+        .unwrap();
+    ui.flush();
+    let web = ui.only(WidgetKind::WebView);
+    assert_eq!(ui.widget(web).chrome.posted_messages, ["one", "two"]);
+}

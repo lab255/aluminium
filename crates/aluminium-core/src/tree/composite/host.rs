@@ -538,9 +538,10 @@ fn create(rc: &Rc<RefCell<CoreInner>>, id: NodeId, kind: CompositeKind) -> Resul
                 .filter(|p| p.bound)
                 .map(|p| (p.name, signal(Value::Null)))
                 .collect();
-            (bound, signal(0u64))
+            (bound, (signal(0u64), signal(0u64)))
         })
     });
+    let (version, streamed) = version;
     let state = Rc::new(CompositeState {
         id,
         spec,
@@ -552,6 +553,9 @@ fn create(rc: &Rc<RefCell<CoreInner>>, id: NodeId, kind: CompositeKind) -> Resul
         scope,
         style: RefCell::new(None),
         focus: FocusHandle::new(),
+        queue: RefCell::new(Vec::new()),
+        streamed,
+        kept: RefCell::new(HashMap::new()),
     });
     rc.borrow_mut().composite.composites.insert(id, state);
     Ok(())
@@ -575,6 +579,11 @@ fn set_prop(
             id,
             name: name.to_string(),
         });
+    }
+    if spec.stream {
+        state.queue.borrow_mut().push((spec.name, value));
+        batch(|| state.streamed.update(|n| *n += 1));
+        return Ok(());
     }
     match state.bound.get(spec.name) {
         Some(signal) => {

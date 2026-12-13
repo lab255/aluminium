@@ -382,6 +382,7 @@ pub fn composites() -> Value {
                         "names": p.ty.names(),
                         "default": default(p.default),
                         "bound": p.bound,
+                        "stream": p.stream,
                         "doc": p.doc,
                     })
                 })

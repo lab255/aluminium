@@ -210,7 +210,22 @@ fn patch_element(
         }
         super::context::release_parked(rc);
         for prop in &props {
-            set_prop(rc, key, prop.clone());
+            match prop {
+                // A log's text is what its handle held before the view was
+                // built, and the widget has the rest: a reused log keeps
+                // its lines and appends that.
+                Prop::Text(text) if kind == ElementKind::LogView => {
+                    if !text.is_empty() {
+                        rc.borrow_mut().tree.mutations.push(
+                            crate::protocol::Mutation::AppendText {
+                                id,
+                                text: text.clone(),
+                            },
+                        );
+                    }
+                }
+                _ => set_prop(rc, key, prop.clone()),
+            }
         }
         // A reused editor's current text, for the first evaluation of its
         // reactive props (see [`reused_editor_text`]).

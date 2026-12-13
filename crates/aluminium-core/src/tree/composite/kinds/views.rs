@@ -3,8 +3,7 @@
 
 use super::{children, pick};
 use crate::protocol::{Icon, SurfaceRole};
-use crate::reactive::effect;
-use crate::tree::composite::{Composite, CompositeSpec, PropSpec, SlotSpec};
+use crate::tree::composite::{Composite, CompositeSpec, PropSpec, SlotSpec, Value};
 use crate::tree::NodeEventKind;
 use crate::view::web::{LogHandle, WebViewHandle};
 use crate::view::{icon, Column, LogView, Pane, SplitView, Surface, View, WebView};
@@ -103,15 +102,12 @@ fn pane(c: &Composite) -> Pane {
 // --- Web view and log view --------------------------------------------------------
 
 pub(crate) static WEB_VIEW: CompositeSpec = CompositeSpec::new("WebView", "view::WebView", |c| {
-    let handle = WebViewHandle::new();
-    let outgoing = c.bound::<String>("postMessage");
+    let handle = c.keep(WebViewHandle::new);
     {
         let handle = handle.clone();
-        effect(move || {
-            let message = outgoing.get();
-            if !message.is_empty() {
+        c.stream("postMessage", move |message| {
+            if let Value::Text(message) = message {
                 handle.post_message(message);
-                outgoing.set(String::new());
             }
         });
     }
@@ -124,28 +120,28 @@ pub(crate) static WEB_VIEW: CompositeSpec = CompositeSpec::new("WebView", "view:
 })
 .doc(
     "A web page. Reports `Navigated`, `TitleChanged` and `Message` (from the \
-     page's script). Setting `postMessage` sends the text to the page.",
+     page's script). Each write to `postMessage` sends its text to the page \
+     (dropped while the page is not shown, as `WebViewHandle::post_message`).",
 )
 .props(&[
     PropSpec::text("url", "The page's address."),
     PropSpec::text(
         "postMessage",
-        "Set to send a message to the page; it reads back as empty once sent.",
+        "Each write sends its text to the page, in order.",
     )
-    .bound(),
+    .stream(),
 ])
 .events(&["Navigated", "TitleChanged", "Message"]);
 
 pub(crate) static LOG_VIEW: CompositeSpec = CompositeSpec::new("LogView", "view::LogView", |c| {
-    let handle = LogHandle::new();
-    let append = c.bound::<String>("append");
+    // Kept across renders: it holds what was appended before the log was
+    // shown, and re-renders keep its widget and lines.
+    let handle = c.keep(LogHandle::new);
     {
         let handle = handle.clone();
-        effect(move || {
-            let text = append.get();
-            if !text.is_empty() {
+        c.stream("append", move |text| {
+            if let Value::Text(text) = text {
                 handle.append(text);
-                append.set(String::new());
             }
         });
     }
@@ -156,15 +152,15 @@ pub(crate) static LOG_VIEW: CompositeSpec = CompositeSpec::new("LogView", "view:
     log.into()
 })
 .doc(
-    "A scrolling, append-only log. Setting `append` adds the text at the end. A \
-     change to `maxLines` or `followTail` starts a new, empty log.",
+    "A scrolling, append-only log. Each write to `append` adds its text at the \
+     end, including writes made before the log is shown.",
 )
 .props(&[
     PropSpec::text(
         "append",
-        "Set to append text (lines end with a newline); it reads back as empty once appended.",
+        "Each write appends its text, in order (lines end with a newline).",
     )
-    .bound(),
+    .stream(),
     PropSpec::number(
         "maxLines",
         0.0,
