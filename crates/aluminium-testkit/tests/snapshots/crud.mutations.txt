@@ -78,7 +78,7 @@ Destroy { id: WidgetId(17) }
 Destroy { id: WidgetId(18) }
 Destroy { id: WidgetId(19) }
 Create { id: WidgetId(26), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Name"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
-Create { id: WidgetId(27), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(System(ControlBackground)), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(10.0)], before: None }
+Create { id: WidgetId(27), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 10 })), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(10.0)], before: None }
 Create { id: WidgetId(28), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0), Hidden(true)], before: None }
 Create { id: WidgetId(29), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("First name"), Align(End), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(30), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("First name"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
@@ -219,7 +219,7 @@ Destroy { id: WidgetId(47) }
 Destroy { id: WidgetId(48) }
 Destroy { id: WidgetId(49) }
 Create { id: WidgetId(58), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Name"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
-Create { id: WidgetId(59), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(System(ControlBackground)), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(10.0)], before: None }
+Create { id: WidgetId(59), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 10 })), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(10.0)], before: None }
 Create { id: WidgetId(60), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0), Hidden(true)], before: None }
 Create { id: WidgetId(61), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("First name"), Align(End), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(62), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("First name"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
@@ -323,7 +323,7 @@ Destroy { id: WidgetId(77) }
 Destroy { id: WidgetId(78) }
 Destroy { id: WidgetId(79) }
 Create { id: WidgetId(80), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Name"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
-Create { id: WidgetId(81), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(System(ControlBackground)), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(10.0)], before: None }
+Create { id: WidgetId(81), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 10 })), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(10.0)], before: None }
 Create { id: WidgetId(82), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0), Hidden(true)], before: None }
 Create { id: WidgetId(83), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("First name"), Align(End), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(84), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("First name"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
