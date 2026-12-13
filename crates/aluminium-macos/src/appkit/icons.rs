@@ -38,7 +38,9 @@ pub(crate) fn sf_symbol(icon: Icon) -> Option<&'static str> {
         Icon::Filter => "line.3.horizontal.decrease.circle",
         Icon::Sort => "arrow.up.arrow.down",
         Icon::More => "ellipsis",
-        Icon::MoreVertical => "ellipsis.vertical",
+        // SF Symbols has no vertical ellipsis glyph on its own; the
+        // horizontal one is the macOS "more" convention.
+        Icon::MoreVertical => "ellipsis",
         Icon::Menu => "line.3.horizontal",
         Icon::Sidebar => "sidebar.left",
         Icon::Inspector => "sidebar.right",
