@@ -39,7 +39,7 @@ window 1 "Dialogs" 960x640
       Label #38 "Alerts" [20,59 699x19]
       Surface #39 [20,84 699x113]
         Button #205 "Show Alert" [12,8 100x27]
-        Label #206 "Cancelled" [120,12 72x19]
+        Label #206 "Chose Cancel" [120,12 95x19]
         Button #207 "Show Destructive Alert" [12,43 190x27]
         Label #208 "No result yet" [210,47 103x19]
         Button #209 "Show Alert with Suppression" [12,78 228x27]

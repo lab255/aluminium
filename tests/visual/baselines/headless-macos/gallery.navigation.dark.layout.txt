@@ -64,11 +64,11 @@ window 1 "Navigation" 960x640
               Surface #228 [2,58 208x28]
                 Shape #229 [8,6 16x16]
                 Label #230 "Trash" [32,5 168x19]
-        SplitView #231 [0,0 478x220]
-          Label #232 "All Notes" [12,12 216x21]
-          Label #233 "The content follows the sidebar's selection." [12,39 216x32]
-          Label #234 "Inspector" [0,0 0x0] hidden
-          Label #235 "Shown in an expanded window; hidden below 1000 points." [0,0 0x0] hidden
+        Label #231 "All Notes" [12,12 454x21]
+        Label #232 "The content follows the sidebar's selection." [12,39 454x16]
+        Divider #233 [0,0 0x0] hidden
+        Label #234 "Inspector" [0,0 0x0] hidden
+        Label #235 "Shown in an expanded window; hidden below 1000 points." [0,0 0x0] hidden
       Label #97 "Toolbar placements" [20,396 699x19]
       Surface #98 [20,421 699x64]
         Label #236 "This window's toolbar holds the three appearance commands (secondary placement) and a search field (search placement). The platform decides where they go: the unified toolbar on macOS, the command bar and its overflow on Windows, the header bar and its primary menu on GNOME." [12,8 675x48]

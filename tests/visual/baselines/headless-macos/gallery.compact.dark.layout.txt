@@ -1,5 +1,5 @@
 window 1 "Lists" 480x400
-  SplitView #1 [0,0 480x891]
+  SplitView #1 [0,0 480x400]
     Surface #2 [0,0 220x640] hidden
       Surface #3 [0,0 220x640]
         Scroll #4 [0,0 220x640]
@@ -35,7 +35,7 @@ window 1 "Lists" 480x400
               Shape #34 [8,6 16x16]
               Label #35 "Design kit" [32,5 168x19]
     Button #260 "Show Sidebar" [4,4 115x27]
-    Scroll #36 [0,35 480x856]
+    Scroll #36 [0,35 480x365]
       Label #37 "Lists" [18,20 444x31]
       Label #261 "Single selection" [18,59 444x19]
       Surface #262 [20,84 440x116]
@@ -91,4 +91,4 @@ window 1 "Lists" 480x400
         Label #312 "No Items" [179,98 83x24]
         Label #313 "Items you add appear here." [120,128 201x19]
         Button #314 "Add Item" [178,153 85x27]
-      Label #259 "A list shows its selection in the accent colours while it has focus and in the unfocused colours otherwise: click one list, and the others show the unfocused state." [18,788 444x48]
+      Label #259 "A list shows its selection in the accent colours while it has focus and in the unfocused colours otherwise: click one list, and the others show the unfocused state." [18,377 444x48]

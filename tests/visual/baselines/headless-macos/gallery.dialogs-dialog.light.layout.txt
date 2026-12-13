@@ -4,7 +4,7 @@ window 1 "Dialogs" 960x640
       Surface #3 [0,0 220x640]
         Scroll #4 [0,0 220x640]
           Label #5 "Components" [4,4 212x14]
-          Surface #6 [4,24 212x200] focused
+          Surface #6 [4,24 212x200]
             Surface #7 [2,2 208x28]
               Shape #8 [8,6 16x16]
               Label #9 "Controls" [32,5 168x19]
@@ -58,13 +58,15 @@ window 1 "Dialogs" 960x640
         Button #216 "Show Popover" [12,8 675x27]
       Label #204 "Each idiom orders the buttons and binds Return and Escape: the default button trailing on macOS, leading on Windows, Cancel first on GNOME. A destructive button is never the default." [18,433 703x32]
   Surface #217 [0,0 960x640]
-  Surface #218 [384,245 192x150]
-    Label #219 "New Project" [20,20 152x19]
-    Surface #220 [20,59 152x24]
-    Surface #221 [20,59 0x0] hidden
-    Label #222 "Name" [20,63 35x19]
-    Label #223 "Name" [63,59 0x0] hidden
-    Label #224 "Name" [63,59 0x0] hidden
-    TextInput #225 "" [63,59 109x24]
-    Button #226 "Cancel" [20,103 70x27]
-    Button #227 "Create" [102,103 70x27]
+  Surface #218 [0,0 960x640]
+    Surface #219 [0,0 960x640]
+    Surface #220 [384,245 192x150] focused
+      Label #221 "New Project" [20,20 152x19]
+      Surface #222 [20,59 152x24]
+      Surface #223 [20,59 0x0] hidden
+      Label #224 "Name" [20,63 35x19]
+      Label #225 "Name" [63,59 0x0] hidden
+      Label #226 "Name" [63,59 0x0] hidden
+      TextInput #227 "" [63,59 109x24]
+      Button #228 "Cancel" [20,103 70x27]
+      Button #229 "Create" [102,103 70x27]
