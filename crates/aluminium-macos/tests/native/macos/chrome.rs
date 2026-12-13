@@ -51,6 +51,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_split_without_a_sidebar_toggle_keeps_the_title,
     ),
     (
+        "chrome::a_label_with_a_line_height_sits_on_the_shared_baseline",
+        a_label_with_a_line_height_sits_on_the_shared_baseline,
+    ),
+    (
         "chrome::a_toolbar_click_runs_its_handler_and_a_disabled_item_does_not",
         a_toolbar_click_runs_its_handler_and_a_disabled_item_does_not,
     ),
@@ -1010,6 +1014,32 @@ fn line_height_is_rendered_and_measured_alike() {
         "frame {tall_h}, AppKit fits {fit}"
     );
     assert_eq!(tall.stringValue().to_string(), "two");
+}
+
+/// `LineHeight` moves AppKit's first baseline down (the extra leading goes
+/// above the glyphs); the measurer's font metrics say so, so a
+/// baseline-aligned row lines the label up with its neighbours.
+fn a_label_with_a_line_height_sits_on_the_shared_baseline() {
+    let app = App::new().window(
+        Window::new("Lines", || {
+            Row::new()
+                .padding(20.0)
+                .align(Align::Baseline)
+                .child(Text::new("plain").test_id("plain"))
+                .child(Text::new("big").font_size(36.0).test_id("big"))
+                .child(Text::new("tall").line_height(2.0).test_id("tall"))
+                .into()
+        })
+        .size(400.0, 200.0),
+    );
+    let driver = driver(app);
+    let baseline = |id: &str| {
+        let view = driver.view(by_test_id(&driver, id)).unwrap();
+        in_window(&view).origin.y + in_window(&view).size.height - view.firstBaselineOffsetFromTop()
+    };
+    let (plain, big, tall) = (baseline("plain"), baseline("big"), baseline("tall"));
+    assert!((plain - big).abs() <= 1.0, "plain {plain}, big {big}");
+    assert!((plain - tall).abs() <= 1.0, "plain {plain}, tall {tall}");
 }
 
 // ---- surface roles -------------------------------------------------------------
