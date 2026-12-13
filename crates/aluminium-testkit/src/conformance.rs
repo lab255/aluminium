@@ -507,6 +507,7 @@ pub fn scenarios() -> Vec<Scenario> {
         menu_item_state(),
         context_menu_closed_by_rebuild(),
         themed_accessibility(),
+        borderless_text(),
     ]
     .into_iter()
     .chain(
@@ -2553,6 +2554,45 @@ fn themed_accessibility() -> Scenario {
         })
     })
     .a11y("themed controls")
+}
+
+/// `Borderless` and `FieldChrome` (WS-2 Phase C2): a note's borderless
+/// title and body, and a themed field (its chrome is marked), all still
+/// editors that take typing and report it.
+fn borderless_text() -> Scenario {
+    Scenario::new("borderless-text", || {
+        window("Note", || {
+            let title = signal(String::new());
+            let name = signal(String::new());
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(
+                    TextInput::new()
+                        .borderless()
+                        .font_size(22.0)
+                        .placeholder("Title")
+                        .bind(title)
+                        .control_style(ControlStyle::Native),
+                )
+                .child(TextArea::new().borderless().height(120.0))
+                .child(ThemeScope::control_style(
+                    ControlStyle::Themed,
+                    TextInput::new().placeholder("Name").bind(name),
+                ))
+                .child(Text::dynamic(move || {
+                    format!("title {} name {}", title.get(), name.get())
+                }))
+                .into()
+        })
+    })
+    .snapshot("plain editors and a themed field")
+    .type_text(Locator::placeholder("Title"), "Groceries")
+    .type_text(Locator::placeholder("Name"), "Ada")
+    .expect_text(
+        Locator::nth(WidgetKind::Label, 0),
+        "title Groceries name Ada",
+    )
 }
 
 #[cfg(test)]

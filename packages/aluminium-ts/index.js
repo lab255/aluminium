@@ -607,6 +607,7 @@ class V {
     return this._set('Text', f, String);
   }
   placeholder(s) { return this._set('Placeholder', s, String); }
+  borderless(b = true) { return this._set('Borderless', b, (v) => !!v); }
   checked(f) { return this._set('Checked', f, (v) => !!v); }
   value(f) {
     if (EDITABLE.has(this.kind)) return this._controlled(f);
@@ -1374,6 +1375,7 @@ export const __coverage = {
     LineHeight: 'lineHeight',
     AccessibilitySelected: 'accessibilitySelected',
     AccessibilityRequired: 'accessibilityRequired',
+    Borderless: 'borderless',
   },
   events: {
     Clicked: 'onClick',

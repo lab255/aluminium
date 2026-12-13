@@ -277,9 +277,6 @@ fn toolbar_app(log: &Log, pinned: Signal<bool>) -> App {
 /// button: the window's key dispatch leaves native chrome its keys (it
 /// used to consume plain Return, so nothing happened).
 fn a_focused_toolbar_button_takes_return_and_space() {
-    if !GtkTestDriver::uses_libadwaita() {
-        return;
-    }
     let log: Log = Rc::default();
     let mut driver = boot(toolbar_app(&log, signal(false)));
     let (_, add) = item_named(&driver, "Add");
@@ -296,9 +293,6 @@ fn a_focused_toolbar_button_takes_return_and_space() {
 /// A checked command moved into the primary menu keeps its check mark:
 /// its action has a boolean state, which follows the app's `checked`.
 fn a_checked_secondary_command_keeps_its_check_mark() {
-    if !GtkTestDriver::uses_libadwaita() {
-        return;
-    }
     let pinned = signal(false);
     let mut driver = boot(
         App::new().window(
@@ -338,12 +332,12 @@ fn item_named(driver: &GtkTestDriver, title: &str) -> (ToolbarItemId, Option<gtk
         .unwrap_or_else(|| panic!("no toolbar item {title:?}"))
 }
 
-/// With libadwaita the toolbar is native: navigation items at the header
-/// bar's start, primary items at its end, the search field in the title's
+/// The toolbar is native, in an `AdwHeaderBar` or, without libadwaita, a
+/// `GtkHeaderBar`: navigation items at the header bar's start, primary
+/// items at its end, the search field (a `GtkSearchEntry`) in the title's
 /// place, secondary items in the primary menu. Clicks report
 /// `ToolbarAction`, a disabled item reports nothing, a toggle follows the
-/// app's state, typing reports `ToolbarSearchChanged`. Without libadwaita
-/// the capability is off and the core composes the toolbar.
+/// app's state, typing reports `ToolbarSearchChanged`.
 fn toolbar_items_are_placed_in_the_header_bar_and_report() {
     let log: Log = Rc::default();
     let pinned = Rc::new(Cell::new(None::<Signal<bool>>));
@@ -357,22 +351,6 @@ fn toolbar_items_are_placed_in_the_header_bar_and_report() {
         }
     };
     let mut driver = boot(make());
-    if !GtkTestDriver::uses_libadwaita() {
-        assert!(!driver.capabilities().toolbars, "plain GTK: declared off");
-        assert!(driver.toolbar_widgets(MAIN).is_empty());
-        let composed = driver
-            .widgets()
-            .into_iter()
-            // An item with an icon is composed icon-only, named by its
-            // title (WS-10B2).
-            .any(|(id, _)| {
-                driver.snapshot(id).is_some_and(|s| {
-                    s.text.as_deref() == Some("Add") || s.a11y_label.as_deref() == Some("Add")
-                })
-            });
-        assert!(composed, "the core composed the toolbar");
-        return;
-    }
     assert!(driver.capabilities().toolbars);
     let header = driver.header_bar(MAIN).unwrap();
     let (sidebar, sidebar_w) = item_named(&driver, "Sidebar");

@@ -157,9 +157,10 @@ pub(super) fn apply(entry: &mut WidgetEntry, prop: &Prop) -> bool {
 /// the core sends so assistive technology sees the control the surface
 /// draws: GTK's accessible `disabled`, `checked` and `busy` states and its
 /// `value-*` properties, which AT-SPI exports as the states and the Value
-/// interface. Only the accessible object changes: the surface stays
-/// sensitive (a themed control ignores input itself while disabled).
-/// Returns `false` for any other prop.
+/// interface. `Enabled` also goes on to `props` (returns `false`), which
+/// makes the surface insensitive: a disabled themed control takes no input
+/// natively, as the reference reports it. Returns `false` for any other
+/// prop.
 fn apply_control_state(entry: &mut WidgetEntry, prop: &Prop) -> bool {
     let node = node(&entry.native);
     let control = &mut entry.state.control;
@@ -169,6 +170,7 @@ fn apply_control_state(entry: &mut WidgetEntry, prop: &Prop) -> bool {
             // Keyboard dispatch reads it too: a disabled role surface takes
             // no Return or Escape.
             entry.state.disabled = !*enabled;
+            return false;
         }
         Prop::Checked(checked) => {
             control.checked = *checked;

@@ -1,0 +1,41 @@
+window "Appearance"
+  split-group
+    group "Settings"
+      scroll-area
+        list "Settings" focusable
+          list-item "General"
+          list-item "Appearance" selected
+          list-item "Accounts"
+          list-item "Notifications"
+          list-item "Advanced"
+    scroll-area
+      text "Theme"
+      radio-group "Theme" selected="System"
+      separator
+      text "Accent colour"
+      button "System accent" id="appearance.accent.system" selected
+        group
+      button "Blue accent" id="appearance.accent.blue"
+        group
+      button "Green accent" id="appearance.accent.green"
+        group
+      button "Orange accent" id="appearance.accent.orange"
+        group
+      button "Red accent" id="appearance.accent.red"
+        group
+      button "Graphite accent" id="appearance.accent.graphite"
+        group
+      separator
+      text "Text size"
+      slider "Text size" value=14
+      text "14 pt"
+      separator
+      text "Sidebar icon size"
+      pop-up-button "Sidebar icon size" selected="Medium"
+      separator
+      text "Reduce motion"
+      switch "Reduce motion"
+      text "Preview"
+      group "Preview"
+        text "The quick brown fox jumps over the lazy dog."
+        button "Button"

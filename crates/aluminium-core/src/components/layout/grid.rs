@@ -61,17 +61,13 @@ impl GridColumn {
         self
     }
 
-    /// The column's taffy track in a grid that does `collapse`. A grid
-    /// that stacks when its columns' minimums do not fit keeps a fill
-    /// column at least as wide as its cells' narrowest while it has
-    /// columns (`minmax(auto, fr)`), since it has room for them then.
-    pub(crate) fn track(&self, collapse: GridCollapse) -> taffy::GridTemplateComponent<String> {
+    /// The column's taffy track. (A [`GridCollapse::Stack`] grid's fill
+    /// columns get their cells' minimum as the track's minimum during
+    /// layout, while the grid keeps its columns.)
+    pub(crate) fn track(&self) -> taffy::GridTemplateComponent<String> {
         use taffy::prelude::*;
         let track: TrackSizingFunction = match self.width {
             ColumnWidth::Fit => minmax(min_content(), max_content()),
-            ColumnWidth::Fill(share) if collapse == GridCollapse::Stack => {
-                minmax(auto(), fr(share.max(0.0)))
-            }
             ColumnWidth::Fill(share) => minmax(length(0.0_f32), fr(share.max(0.0))),
             ColumnWidth::Points(points) => length(points.max(0.0)),
         };

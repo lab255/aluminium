@@ -85,6 +85,16 @@ impl TextInput {
         self.el.push_static_prop(Prop::Placeholder(text.into()));
         self
     }
+    /// A plain field with no field box (no bezel, border or background):
+    /// the text sits on the content behind it, as a note's title does.
+    /// Focus shows as the platform shows it on such a field (the caret on
+    /// macOS and Windows, the focus ring on GNOME). Natively, needs
+    /// `Capabilities::borderless_text` (else the field keeps its frame);
+    /// themed, it is drawn with `components.plain_text_field`.
+    pub fn borderless(mut self) -> Self {
+        self.el.push_static_prop(Prop::Borderless(true));
+        self
+    }
     /// Called after every user edit with the full new value.
     pub fn on_input(mut self, f: impl Fn(String) + 'static) -> Self {
         self.el.handlers.on_input = Some(Rc::new(f));
@@ -136,6 +146,11 @@ impl SecureInput {
     }
     pub fn placeholder(mut self, v: impl Into<String>) -> Self {
         self.el.push_static_prop(Prop::Placeholder(v.into()));
+        self
+    }
+    /// A plain field with no field box, as [`TextInput::borderless`].
+    pub fn borderless(mut self) -> Self {
+        self.el.push_static_prop(Prop::Borderless(true));
         self
     }
     pub fn on_input(mut self, f: impl Fn(String) + 'static) -> Self {
@@ -219,6 +234,14 @@ impl TextArea {
         Self {
             el: Element::new(ElementKind::TextArea),
         }
+    }
+
+    /// A plain editor with no frame or background: the text sits on the
+    /// content behind it, as a note's body does. Needs
+    /// `Capabilities::borderless_text` (else the editor keeps its frame).
+    pub fn borderless(mut self) -> Self {
+        self.el.push_static_prop(Prop::Borderless(true));
+        self
     }
 
     /// Two-way bind to a string signal: the area shows the signal's value

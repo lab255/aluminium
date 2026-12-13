@@ -99,7 +99,7 @@ mod style {
     use crate::components::layout::{ColumnWidth, GridCollapse, GridColumn};
     use crate::protocol::{ControlSize, FontFamily, FontWeight, Rgba, TextAlign};
     use crate::style::{
-        Align, Dim, Edges, GridCell, GridTemplate, Justify, LayoutSemantics, LayoutTokens, Style,
+        Align, Dim, Edges, GridCell, GridFloor, GridTemplate, Justify, LayoutSemantics, LayoutTokens, Style,
     };
     use crate::theme::{Insets, Length};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -187,6 +187,8 @@ mod style {
         alignment_rects: bool,
         grid: Option<WireGrid>,
         cell: Option<WireCell>,
+        /// `GridFloor`: the share left, then the points (version 9).
+        grid_floor: Option<[f32; 2]>,
     }
 
     #[derive(Serialize, Deserialize)]
@@ -333,6 +335,7 @@ mod style {
                 justify: c.justify.map(align),
                 behind: c.behind,
             }),
+            grid_floor: s.grid_floor.map(|f| [f.leave, f.less]),
         })
     }
 
@@ -357,6 +360,7 @@ mod style {
                 justify: c.justify.map(from_align),
                 behind: c.behind,
             }),
+            grid_floor: s.grid_floor.map(|[leave, less]| GridFloor { leave, less }),
         }))
     }
 
@@ -636,7 +640,7 @@ mod tests {
         TextEdit, WidgetId, WidgetKind, WindowId,
     };
     use crate::style::{
-        Align, Dim, Edges, GridCell, GridTemplate, Justify, LayoutSemantics, LayoutTokens, Style,
+        Align, Dim, Edges, GridCell, GridFloor, GridTemplate, Justify, LayoutSemantics, LayoutTokens, Style,
     };
     use crate::theme::{ColorToken, Insets, Length, Space};
 
@@ -649,7 +653,7 @@ mod tests {
     #[test]
     fn golden_bytes() {
         let cases: Vec<(Vec<u8>, &str)> = vec![
-            // version 7, Vec len 3, CreateNode(0) id 1 kind Label(3),
+            // version 8, Vec len 3, CreateNode(0) id 1 kind Label(3),
             // InsertChild(3) 1 2 None, RemoveNode(4) 300 (varint ac 02).
             (
                 encode(&vec![
@@ -665,7 +669,7 @@ mod tests {
                     Op::RemoveNode { id: NodeId(300) },
                 ])
                 .unwrap(),
-                "08030001030301020004ac02",
+                "09030001030301020004ac02",
             ),
             // SetProp(1) id 2, Prop::Text(0) "hi"; Listen(5) mask 1.
             (
@@ -680,7 +684,7 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "0802010200026869050201",
+                "0902010200026869050201",
             ),
             // SetText(10) id 7 "a" seq 3.
             (
@@ -690,7 +694,7 @@ mod tests {
                     seq: 3,
                 })
                 .unwrap(),
-                "080a07016103",
+                "090a07016103",
             ),
             // AppEvent::Node(0) id 3 seq 0 Clicked(0); Timer(2) 9.
             (
@@ -703,7 +707,7 @@ mod tests {
                     AppEvent::Timer { id: 9 },
                 ])
                 .unwrap(),
-                "0802000300000209",
+                "0902000300000209",
             ),
             // AppEvent::Rejected(3), OpError::UnknownNode(0) 4.
             (
@@ -711,16 +715,16 @@ mod tests {
                     error: OpError::UnknownNode(NodeId(4)),
                 })
                 .unwrap(),
-                "08030004",
+                "09030004",
             ),
             // Mutation::Destroy(6) 5; Event::Clicked(2) 5.
             (
                 encode(&Mutation::Destroy { id: WidgetId(5) }).unwrap(),
-                "080605",
+                "090605",
             ),
             (
                 encode(&Event::Clicked { id: WidgetId(5) }).unwrap(),
-                "080205",
+                "090205",
             ),
         ];
         for (bytes, want) in cases {
@@ -742,7 +746,7 @@ mod tests {
                     kind: NodeKind::Composite(button),
                 })
                 .unwrap(),
-                "0800011491b5a09c03",
+                "0900011491b5a09c03",
             ),
             // SetCompositeProp(12) id 1 "label" Value::Text(4) "Go";
             // InsertSlotChild(13) 1 "control" 2 None; SetTheme(14)
@@ -766,7 +770,7 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "08030c01056c6162656c0402476f0d0107636f6e74726f6c02000e02010201",
+                "09030c01056c6162656c0402476f0d0107636f6e74726f6c02000e02010201",
             ),
             // Value::Color(5) Token(1) "Accent"; Value::Length(6)
             // Space(1) "Control" 2.0.
@@ -776,7 +780,7 @@ mod tests {
                     Value::Length(LengthSpec::Space("Control".into(), 2.0)),
                 ])
                 .unwrap(),
-                "0802050106416363656e74060107436f6e74726f6c00000040",
+                "0902050106416363656e74060107436f6e74726f6c00000040",
             ),
             // AppEvent::Node(0) id 1 seq 0 Invoked(9).
             (
@@ -786,7 +790,7 @@ mod tests {
                     kind: NodeEventKind::Invoked,
                 })
                 .unwrap(),
-                "0800010009",
+                "0900010009",
             ),
         ];
         for (bytes, want) in cases {
@@ -851,7 +855,7 @@ mod tests {
         // semantics, all None.
         assert_eq!(
             hex(&encode(&full_style()).unwrap()),
-            "080100002041020000484200010000803f020000c84201000000400000803f\
+            "090100002041020000484200010000803f020000c84201000000400000803f\
              00000000020000c8410000803f0000004000004040000080400000a0400000\
              c0400000e04000000041000010410103010501010100005041010101ff0080\
              ff01010000000000"
@@ -875,7 +879,7 @@ mod tests {
         let want: Vec<String> = (0..6)
             .map(|tag| {
                 format!(
-                    "08000000000000000000000000803f00000000000000000000000000000000\
+                    "09000000000000000000000000803f00000000000000000000000000000000\
                      0000000000000000000000000000000000000000000001{tag:02x}000000000000000100000000"
                 )
             })
@@ -946,9 +950,12 @@ mod tests {
     #[test]
     fn bad_input_is_an_error_not_a_panic() {
         let ok = encode(&Op::RemoveNode { id: NodeId(1) }).unwrap();
+        let future = PROTOCOL_VERSION as u8 + 1;
         assert_eq!(
-            decode::<Op>(&[9, 5, 1]),
-            Err(WireError::Version { found: 9 })
+            decode::<Op>(&[future, 5, 1]),
+            Err(WireError::Version {
+                found: u32::from(future)
+            })
         );
         assert!(matches!(
             decode::<Op>(&ok[..ok.len() - 1]),
@@ -1130,6 +1137,10 @@ mod tests {
                             row_span: self.next() as u16,
                             justify: self.bool().then_some(Align::Baseline),
                             behind: self.bool(),
+                        }),
+                        grid_floor: self.bool().then(|| GridFloor {
+                            leave: self.f32(),
+                            less: self.f32(),
                         }),
                     })
                 }),

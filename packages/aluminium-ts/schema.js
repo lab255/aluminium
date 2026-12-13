@@ -2350,9 +2350,11 @@ export const schema = {
     "AccessibilitySelected",
     "AccessibilityRequired",
     "Backdrop",
-    "Modal"
+    "Modal",
+    "FieldChrome",
+    "Borderless"
   ],
-  "protocolVersion": 8,
+  "protocolVersion": 9,
   "registry": {
     "AccessibilityRole": {
       "ENUM": {
@@ -4376,6 +4378,16 @@ export const schema = {
             "NEWTYPE": "BOOL"
           }
         },
+        "64": {
+          "FieldChrome": {
+            "NEWTYPE": "BOOL"
+          }
+        },
+        "65": {
+          "Borderless": {
+            "NEWTYPE": "BOOL"
+          }
+        },
         "7": {
           "Bold": {
             "NEWTYPE": "BOOL"
@@ -5120,6 +5132,16 @@ export const schema = {
           "cell": {
             "OPTION": {
               "TYPENAME": "WireCell"
+            }
+          }
+        },
+        {
+          "grid_floor": {
+            "OPTION": {
+              "TUPLEARRAY": {
+                "CONTENT": "F32",
+                "SIZE": 2
+              }
             }
           }
         }

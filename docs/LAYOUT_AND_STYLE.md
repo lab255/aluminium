@@ -198,8 +198,13 @@ the window to itself. Only the layout changes: no widget is created or
 destroyed, and a field being edited keeps its edit. A column's minimum is
 the widest of its one-column cells at their minimum content width (a fixed
 column's is its width). While such a grid keeps its columns, a fill
-column is never narrower than that minimum (`minmax(auto, fr)`), since the
-grid has room for it then. A cell spanning rows (a section background)
+column is never narrower than that minimum, since the grid has room for it
+then. A cell can also ask for a floor relative to the grid's own width (a
+form's control column keeps what its label column at 40% and the gap
+after it leave): the floor counts in the decision to stack, and while it
+holds the fit columns are capped at what the other columns' minimums
+leave, rather than the floor becoming the grid's minimum width (which
+would hold the grid at its current width). A cell spanning rows (a section background)
 spans the stacked rows of the rows it covered. The default, `GridCollapse::Never`,
 keeps the columns and lets cells shrink.
 

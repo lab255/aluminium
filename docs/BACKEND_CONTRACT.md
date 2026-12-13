@@ -1653,6 +1653,37 @@ one, because there the first sibling is topmost (for Tab and UI Automation
 order); as backdrops are neither tab stops nor in the UIA tree, neither
 order changes.
 
+**Field chrome.** `Prop::FieldChrome(true)` marks a `Surface` that is a
+themed text field's chrome: the box the core draws around a native editor
+(its child, under `NativeParent::SurfaceContent`) for a themed
+`TextInput`, `SecureInput`, `NumberInput` or search field. The chrome is
+the field's frame, so the editor inside it draws no bezel, border or
+background of its own (Win32: no `WS_BORDER` or client edge; AppKit: not
+bezelled, no background; GTK: no frame, as `.flat`). Go by the marker,
+never by the chrome's paint: a theme may leave the chrome transparent at
+rest and paint only a focus border. The core sets it once, when the
+chrome is built, and before the editor is created, so a backend that
+decides the frame at creation (Win32) can read it from its own record
+of the parent. The chrome is presentational (an unnamed group with no
+behaviour). A native editor in any other surface (a dialog panel, a
+card, a group) keeps its frame.
+
+**Borderless text.** `Prop::Borderless(true)` on a `TextInput`,
+`SecureInput` or `TextArea` asks for a plain editor: no field box, with
+the text on the content behind it (a note's title or body). AppKit
+clears `bordered` and `bezeled` (in that order: clearing `bordered`
+clears `bezeled`), draws no background and sets no focus ring, so the
+caret alone shows focus; a text area's scroll view has no border and
+neither it nor the text view draws a background. GTK gives an entry the
+theme's `.flat` class (which keeps the focus outline) and a text area's
+scrolled window no frame, its view no background. Win32 creates the
+`EDIT` without `WS_BORDER`; it reads the prop from `Create`, since an
+`EDIT` cannot change its border later (the core sets the prop once,
+when the editor is built). Needs `borderless_text`; a backend without it
+ignores the prop and the editor keeps its frame. In the themed tier the
+editor carries the prop too, inside plain chrome
+(`components.plain_text_field`).
+
 A popover is a full-window overlay holding two widgets. The first is a
 transparent, clickable scrim, hidden from accessibility, which dismisses
 the popover when clicked; with `surface_button_roles` it carries
@@ -1854,10 +1885,11 @@ nothing; the headless reference records each message in
 | `surface_accessibility_state` | A Surface with a control's role reports that control's state from `Checked`/`Indeterminate`, `Value`/`Range`, `Items`/`Selected` and `Enabled`, as its native twin. Without it, `Auto` keeps the checkbox, switch, radio group, slider, progress bar and select native. |
 | `announcements` | Reads `Mutation::Announce` out ([Announcements](#announcements)). |
 | `modal_surfaces` | `Prop::Modal`: key equivalents and button roles stay inside the topmost modal surface (keyboard dispatch). |
+| `borderless_text` | `Prop::Borderless` on `TextInput`, `SecureInput` and `TextArea` (see **Borderless text** above). Without it the editor keeps its frame. |
 
 The headless reference claims all of these except `surface_roles` and
 `icons`. It validates both, but does not claim them, because it draws
-nothing. The wire format is `PROTOCOL_VERSION` 7: version 2 added
+nothing. The wire format is `PROTOCOL_VERSION` 8: version 2 added
 `style` and `subtitle` to `CreateWindow` and `WindowOptions`,
 version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
 colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
@@ -1865,10 +1897,12 @@ colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
 the tree-ops seam, version 5 (WS-2 Phase C) added the
 `surface_key_equivalents` and `surface_accessibility_state`
 capabilities, version 6 (WS-4D2) added `SplitPane.role` and its
-`PaneRole` (content, sidebar or inspector), and version 7 (WS-9 Phase D)
+`PaneRole` (content, sidebar or inspector), version 7 (WS-9 Phase D)
 added `Mutation::SetWindowBackground` (see [Window backgrounds](#window-backgrounds)),
-the grid's collapse and behind cells, and `MetricToken::RadiusGroup`.
-A message with any other version is refused with
+the grid's collapse and behind cells, and `MetricToken::RadiusGroup`,
+and version 8 (WS-2 Phase C2) added `Prop::FieldChrome`,
+`Prop::Borderless` and the `borderless_text` capability. A message with
+any other version is refused with
 a version error.
 
 ## Window backgrounds

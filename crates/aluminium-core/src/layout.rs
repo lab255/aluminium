@@ -395,11 +395,15 @@ fn apply_grid(style: &mut taffy::Style, s: &Style) {
     };
     if let Some(grid) = &semantics.grid {
         style.display = Display::Grid;
-        style.grid_template_columns = grid
-            .columns
-            .iter()
-            .map(|c| c.track(grid.collapse))
-            .collect();
+        // A collapsing grid's tracks are `collapse_grid`'s once it has set
+        // them (stacked, or fill columns at their cells' minimum): a
+        // restyle keeps them, so it does not cost another layout round.
+        let managed = grid.collapse == GridCollapse::Stack
+            && (style.grid_template_columns.len() == grid.columns.len()
+                || style.grid_template_columns.len() == 1);
+        if !managed {
+            style.grid_template_columns = grid.columns.iter().map(|c| c.track()).collect();
+        }
         style.gap.height = length(grid.row_gap);
         // Rows are packed at the top at their content's height; a grid
         // taller than its rows (one that fills a window) does not spread
@@ -650,6 +654,7 @@ pub(crate) fn apply_semantics(
         metrics,
         state,
         changed: false,
+        floor_width: std::cell::Cell::new(None),
     };
     if pass.needs_visit(root) {
         pass.visit(root);
@@ -781,6 +786,7 @@ pub(crate) fn apply_static_semantics(
         metrics,
         state,
         changed: false,
+        floor_width: std::cell::Cell::new(None),
     };
     let size = pass.size(root);
     pass.state.sizes.insert(root, size);
@@ -809,6 +815,10 @@ struct SemanticPass<'a, 's> {
     metrics: &'a dyn PlatformMetrics,
     state: &'a mut SemanticState<'s>,
     changed: bool,
+    /// The content width of the grid whose columns are being decided, for
+    /// a [`GridFloor`](crate::style::GridFloor) in its cells; none while
+    /// no grid is (a floor then counts as nothing).
+    floor_width: std::cell::Cell<Option<f32>>,
 }
 
 /// How a container lays its children out, for the semantic pass.
@@ -913,24 +923,99 @@ impl SemanticPass<'_, '_> {
             return;
         }
         let width = self.layout(key).size.width;
-        let collapse = width + MARGIN_EPSILON < self.grid_min_width(key);
+        let padding = horizontal_padding(self.taffy.style(node.taffy).expect("taffy style"));
+        // The minimums with the cells' grid floors decide; the tracks
+        // keep the minimums without them, so a floor (a share of the
+        // grid's width now) never becomes the grid's own min-content and
+        // holds it at this width.
+        let outer = self.floor_width.replace(Some(width - padding));
+        let (mins, extra) = self.grid_column_mins(key);
+        self.floor_width.set(None);
+        let (content_mins, _) = self.grid_column_mins(key);
+        self.floor_width.set(outer);
+        let floored = mins != content_mins;
+        // While a floor holds, each fit column is at most what the other
+        // columns' minimums (with their floors) leave.
+        let cap = |i: usize| {
+            let others: f32 = mins
+                .iter()
+                .enumerate()
+                .filter(|&(j, _)| j != i)
+                .map(|(_, &m)| m)
+                .sum();
+            (width - extra - others).max(mins[i])
+        };
+        let collapse = width + MARGIN_EPSILON < mins.iter().sum::<f32>() + extra;
         let was = self.is_collapsed(node);
-        if !collapse && !was {
-            return;
-        }
         let mut changed = false;
-        if collapse != was {
-            let mut container = self.taffy.style(node.taffy).expect("taffy style").clone();
-            apply_grid(&mut container, &node.style);
-            if collapse {
-                container.grid_template_columns = vec![taffy::GridTemplateComponent::Single(
-                    minmax(length(0.0_f32), fr(1.0_f32)),
-                )];
+        // The tracks: one while stacked; else the columns, each fill column
+        // at least its cells' content minimum and each fit column within
+        // its cap, so a grid that keeps its columns has room for them.
+        let template: Vec<taffy::GridTemplateComponent<String>> = if collapse {
+            vec![taffy::GridTemplateComponent::Single(minmax(
+                length(0.0_f32),
+                fr(1.0_f32),
+            ))]
+        } else {
+            grid.columns
+                .iter()
+                .zip(&content_mins)
+                .enumerate()
+                .map(|(i, (c, &min))| match c.width {
+                    ColumnWidth::Fill(share) => taffy::GridTemplateComponent::Single(minmax(
+                        length(min),
+                        fr(share.max(0.0)),
+                    )),
+                    ColumnWidth::Fit if floored => taffy::GridTemplateComponent::Single(minmax(
+                        min_content(),
+                        fit_content(length(cap(i))),
+                    )),
+                    _ => c.track(),
+                })
+                .collect()
+        };
+        let current = self.taffy.style(node.taffy).expect("taffy style");
+        // While the plain tracks already give each fill column its
+        // minimum, they stay: a minimum is set only where a column came
+        // out narrower (a label wider than its share), so an ordinary
+        // layout costs no second round.
+        let plain: Vec<_> = grid.columns.iter().map(|c| c.track()).collect();
+        let roomy = !collapse && current.grid_template_columns == plain && {
+            let mut widths = vec![f32::INFINITY; grid.columns.len()];
+            let mut widest = vec![0.0_f32; grid.columns.len()];
+            for &c in &node.children {
+                let child = &nodes[self.through(c)];
+                let Some(cell) = child.style.semantics().and_then(|s| s.cell) else {
+                    continue;
+                };
+                let column = usize::from(cell.column);
+                if cell.span != 1 || cell.behind || column >= widths.len() || child.hidden {
+                    continue;
+                }
+                let outer = self.layout(c).size.width + self.horizontal_margins(nodes[c].taffy);
+                widths[column] = widths[column].min(outer);
+                widest[column] = widest[column].max(outer);
             }
+            grid.columns.iter().enumerate().all(|(i, c)| match c.width {
+                ColumnWidth::Fill(_) => widths[i] + MARGIN_EPSILON >= mins[i],
+                ColumnWidth::Fit if floored => widest[i] <= cap(i) + MARGIN_EPSILON,
+                _ => true,
+            })
+        };
+        if !roomy && current.grid_template_columns != template {
+            let mut container = current.clone();
+            apply_grid(&mut container, &node.style);
+            container.grid_template_columns = template;
             self.taffy
                 .set_style(node.taffy, container)
                 .expect("taffy set_style");
             changed = true;
+        }
+        if !collapse && !was {
+            if changed {
+                self.changed = true;
+            }
+            return;
         }
         // Stacked rows: each visible cell its own, in row-major order (a
         // control spanning rows too). Only a cell marked behind the others
@@ -1015,10 +1100,20 @@ impl SemanticPass<'_, '_> {
     /// width), plus the gaps between columns and the grid's padding. A cell
     /// spanning rows counts in its column; a backdrop does not.
     fn grid_min_width(&self, key: LKey) -> f32 {
+        // A nested grid's floors are its own to decide, at its own width.
+        let outer = self.floor_width.replace(None);
+        let (mins, extra) = self.grid_column_mins(key);
+        self.floor_width.set(outer);
+        mins.iter().sum::<f32>() + extra
+    }
+
+    /// Each column's minimum width (see [`Self::grid_min_width`]), and the
+    /// gaps between the columns plus the grid's padding.
+    fn grid_column_mins(&self, key: LKey) -> (Vec<f32>, f32) {
         let nodes = self.nodes;
         let node = &nodes[key];
         let Some(grid) = node.style.semantics().and_then(|s| s.grid.as_ref()) else {
-            return 0.0;
+            return (Vec::new(), 0.0);
         };
         let mut columns: Vec<f32> = grid
             .columns
@@ -1045,7 +1140,8 @@ impl SemanticPass<'_, '_> {
         }
         let style = self.taffy.style(node.taffy).expect("taffy style");
         let gap = points(style.gap.width).unwrap_or(0.0);
-        columns.iter().sum::<f32>() + gap * (columns.len() - 1) as f32 + horizontal_padding(style)
+        let extra = gap * (columns.len().saturating_sub(1)) as f32 + horizontal_padding(style);
+        (columns, extra)
     }
 
     /// A node's minimum content width, without laying it out: a leaf's
@@ -1062,7 +1158,13 @@ impl SemanticPass<'_, '_> {
         if let Some(fixed) = points_dim(style.size.width) {
             return fixed;
         }
-        let floor = points_dim(style.min_size.width).unwrap_or(0.0);
+        let mut floor = points_dim(style.min_size.width).unwrap_or(0.0);
+        if let (Some(grid_floor), Some(width)) = (
+            node.style.semantics().and_then(|s| s.grid_floor),
+            self.floor_width.get(),
+        ) {
+            floor = floor.max(grid_floor.resolve(width));
+        }
         if node.children.is_empty() {
             // As the layout measures it: a truncating label can shrink.
             let measured = self.taffy.get_node_context(node.taffy).map_or(0.0, |ctx| {

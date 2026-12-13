@@ -117,6 +117,10 @@ pub const CASES: &[Case] = &[
         tooltips_styles_and_sizes_reach_the_widgets,
     ),
     (
+        "borderless_text_editors_draw_no_frame",
+        borderless_text_editors_draw_no_frame,
+    ),
+    (
         "labels_truncate_limit_lines_and_select",
         labels_truncate_limit_lines_and_select,
     ),
@@ -1279,17 +1283,61 @@ fn a_driver_click_leaves_the_pointer_where_it_was() {
     assert_eq!(text_of(&driver, label), "clicks 1 hovered false");
 }
 
+/// `Borderless`: a plain entry takes the theme's `.flat` class (no frame
+/// or background, the focus outline kept); a plain text area has no frame
+/// and its view paints no background. An entry without it is not flat.
+fn borderless_text_editors_draw_no_frame() {
+    let app = App::new().window(Window::new("Plain", || {
+        Column::new()
+            .padding(12.0)
+            .gap(6.0)
+            .child(
+                TextInput::new()
+                    .borderless()
+                    .placeholder("Title")
+                    .control_style(ControlStyle::Native),
+            )
+            .child(
+                SecureInput::new()
+                    .placeholder("Secret")
+                    .control_style(ControlStyle::Native),
+            )
+            .child(TextArea::new().borderless())
+            .into()
+    }));
+    let driver = boot(app);
+    let title = placeholder_input(&driver, "Title");
+    let secret = all_of(&driver, WidgetKind::SecureInput)[0];
+    let area = all_of(&driver, WidgetKind::TextArea)[0];
+    let check = |driver: &GtkTestDriver, plain: bool, step: &str| {
+        let entry = driver.native_widget(title).unwrap();
+        assert_eq!(entry.has_css_class("flat"), plain, "{step}: flat entry");
+        let scrolled = driver
+            .native_widget(area)
+            .unwrap()
+            .downcast::<gtk4::ScrolledWindow>()
+            .expect("a scrolled window");
+        assert_eq!(scrolled.has_frame(), !plain, "{step}: text area frame");
+        let view = scrolled.child().expect("the text view");
+        assert_eq!(
+            view.has_css_class("alu-plain"),
+            plain,
+            "{step}: view background"
+        );
+    };
+    check(&driver, true, "built borderless");
+    assert!(
+        !driver.native_widget(secret).unwrap().has_css_class("flat"),
+        "an entry without the prop keeps its frame"
+    );
+}
+
 /// Return on a focused header-bar toolbar button activates it; once its
 /// action has opened a modal overlay, the next Return is the overlay's
 /// (its default), not the toolbar button's again, though the button keeps
 /// focus: modal scope comes before native chrome (Astra round 2).
 fn a_toolbar_button_that_opens_a_modal_overlay_hands_return_to_it() {
     use aluminium_core::view::{Toolbar, ToolbarItem};
-    if !GtkTestDriver::uses_libadwaita() {
-        // Without libadwaita the core composes the toolbar (D1): it is
-        // content, covered by the other modal-overlay cases.
-        return;
-    }
     let hits = Hits::default();
     let h = hits.clone();
     let app = App::new().window(

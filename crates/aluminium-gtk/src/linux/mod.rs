@@ -371,8 +371,9 @@ fn capabilities() -> Capabilities {
     // Phase D: see `chrome`, `split`, `icons`, `font`, `adw`.
     caps.window_styles = true;
     caps.window_insets = true;
-    // Without libadwaita the core composes toolbars (D1).
-    caps.toolbars = adw::enabled();
+    // In the header bar, an `AdwHeaderBar` or a `GtkHeaderBar` (see
+    // `chrome`): a native search field either way.
+    caps.toolbars = true;
     // libadwaita's style classes paint the roles; without it the core
     // sends the theme's colours as ordinary props.
     caps.surface_roles = adw::enabled();
@@ -387,6 +388,8 @@ fn capabilities() -> Capabilities {
     caps.modal_surfaces = true;
     caps.surface_button_roles = true;
     caps.announcements = true;
+    // `Prop::Borderless`: flat entries, frameless text areas (`props`).
+    caps.borderless_text = true;
     // WS-6E: see `web_view`, `log_view`, `status_item` and `services`.
     // `status_items` is decided at startup (`Shared::boot`). There is no
     // GTK 4 way to keep a window off the taskbar, nor a second launch of a
