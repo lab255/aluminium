@@ -1867,6 +1867,9 @@ fn split_view() -> Scenario {
 
 /// `Url`, `NavigationRequested`, `DecideNavigation`, `WebViewNavigated`,
 /// `WebViewTitleChanged`, `WebViewMessage` and `PostWebMessage`.
+/// A page every web engine loads without the network.
+const PAGE: &str = "about:blank?page";
+
 fn web_view() -> Scenario {
     Scenario::new("web-view", || {
         window("Web", || {
@@ -1882,7 +1885,7 @@ fn web_view() -> Scenario {
                 }))
                 .child(
                     WebView::new("about:blank")
-                        .on_navigation(|request| request.url.starts_with("about:"))
+                        .on_navigation(|request| !request.url.starts_with("https:"))
                         .on_navigated(move |url| last.set(format!("navigated {url}")))
                         .on_title_changed(move |t| last.set(format!("title {t}")))
                         .on_message(move |m| last.set(format!("message {m}")))
@@ -1892,14 +1895,14 @@ fn web_view() -> Scenario {
                 .into()
         })
     })
-    .web_navigate(Locator::nth(WidgetKind::WebView, 0), "about:page")
-    .expect_shown("web navigated about:page")
+    .web_navigate(Locator::nth(WidgetKind::WebView, 0), PAGE)
+    .expect_shown(&format!("web navigated {PAGE}"))
     // Denied by the app's policy: nothing loads.
     .web_navigate(
         Locator::nth(WidgetKind::WebView, 0),
         "https://example.invalid/",
     )
-    .expect_shown("web navigated about:page")
+    .expect_shown(&format!("web navigated {PAGE}"))
     .web_set_page_title(Locator::nth(WidgetKind::WebView, 0), "Page")
     .expect_shown("web title Page")
     .web_post_from_page(Locator::nth(WidgetKind::WebView, 0), "ping")
