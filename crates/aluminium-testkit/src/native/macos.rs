@@ -35,10 +35,11 @@ impl DriverHooks for MacosTestDriver {
             }
             Input::SecondaryClick { id, x, y } => self.context_click(*id, *x, *y, false),
             Input::RespondToNextAlert(response) => {
-                self.respond_to_next_alert(match response {
-                    AlertResponse::Button(index) => Some(*index),
-                    AlertResponse::Dismiss => None,
-                });
+                match response {
+                    AlertResponse::Button(index) => self.respond_to_next_alert(Some(*index)),
+                    AlertResponse::Key(key) => self.respond_to_next_alert_with_key(*key),
+                    AlertResponse::Dismiss => self.respond_to_next_alert(None),
+                }
                 Ok(())
             }
             Input::PointerDown {

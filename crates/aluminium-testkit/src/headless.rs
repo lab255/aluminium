@@ -63,18 +63,26 @@ impl Armed {
     }
 }
 
-/// The alert button an answer chooses, checked against the alert's
-/// `buttons` count.
+/// The alert button an answer chooses, given the roles of the alert's
+/// buttons: an index is checked against their count; Return chooses the
+/// `Default`-role button and Escape the `Cancel`-role one (none: no
+/// button), as the core's headless reference answers.
 pub(crate) fn alert_button(
     id: u64,
     response: Option<AlertResponse>,
-    buttons: usize,
+    roles: &[aluminium_core::ButtonRole],
 ) -> Result<Option<usize>, String> {
+    use aluminium_core::ButtonRole;
+    let with_role = |role| roles.iter().position(|r| *r == role);
     match response {
-        Some(AlertResponse::Button(index)) if index < buttons => Ok(Some(index)),
+        Some(AlertResponse::Button(index)) if index < roles.len() => Ok(Some(index)),
         Some(AlertResponse::Button(index)) => Err(format!(
-            "alert {id} has {buttons} buttons, so button {index} cannot be chosen"
+            "alert {id} has {} buttons, so button {index} cannot be chosen",
+            roles.len()
         )),
+        Some(AlertResponse::Key(Key::Enter)) => Ok(with_role(ButtonRole::Default)),
+        Some(AlertResponse::Key(Key::Escape)) => Ok(with_role(ButtonRole::Cancel)),
+        Some(AlertResponse::Key(key)) => Err(format!("alert {id} does not answer {key:?}")),
         Some(AlertResponse::Dismiss) | None => Ok(None),
     }
 }
@@ -129,8 +137,8 @@ impl HeadlessTarget {
                 }
             } else if let Some(id) = self.ui.alerts.keys().min().copied() {
                 // The lowest id is the front alert of its window.
-                let buttons = self.ui.alerts[&id].buttons.len();
-                let button = alert_button(id, self.armed.alerts.pop_front(), buttons)?;
+                let roles: Vec<_> = self.ui.alerts[&id].buttons.iter().map(|b| b.role).collect();
+                let button = alert_button(id, self.armed.alerts.pop_front(), &roles)?;
                 self.ui.complete_alert(id, button);
             } else {
                 return Ok(());

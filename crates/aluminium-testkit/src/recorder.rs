@@ -131,7 +131,7 @@ pub struct Mirror {
     /// hidden), to report with `ContextMenuClosed`.
     closed_menus: Vec<(WidgetId, u64)>,
     /// Alerts on screen or queued: id → (window, number of buttons).
-    pub alerts: BTreeMap<u64, (WindowId, usize)>,
+    pub alerts: BTreeMap<u64, (WindowId, Vec<aluminium_core::ButtonRole>)>,
     /// The widget holding the pointer capture.
     pub capture: Option<PointerCapture>,
     /// The widget a primary press started on, for a clickable surface's
@@ -412,7 +412,9 @@ impl Mirror {
                         "contract: ShowAlert {id} without buttons"
                     );
                     assert!(
-                        self.alerts.insert(*id, (*window, buttons.len())).is_none(),
+                        self.alerts
+                            .insert(*id, (*window, buttons.iter().map(|b| b.role).collect()))
+                            .is_none(),
                         "contract: ShowAlert {id} while alert {id} is still shown"
                     );
                 }
@@ -864,9 +866,9 @@ impl RecordingTarget {
                     Some(path) => self.choose_context_menu_item(&path)?,
                     None => self.dismiss_context_menu(),
                 }
-            } else if let Some((&id, &(_, buttons))) = self.mirror.alerts.iter().next() {
+            } else if let Some((&id, (_, roles))) = self.mirror.alerts.iter().next() {
                 // The lowest id is the front alert of its window.
-                let button = alert_button(id, self.armed.alerts.pop_front(), buttons)?;
+                let button = alert_button(id, self.armed.alerts.pop_front(), roles)?;
                 self.mirror.alerts.remove(&id);
                 self.event(Event::AlertCompleted { id, button });
             } else {
