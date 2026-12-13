@@ -405,14 +405,22 @@ fn the_custom_accessibility_objects_are_not_agile() {
     assert!(super::uia_provider::is_range(shared, volume));
     check(
         "the range provider",
-        super::uia_provider::provider(shared, volume)
+        super::uia_provider::provider(shared, volume, super::uia_provider::Role::Heading)
             .cast()
             .unwrap(),
     );
     let agree = uia_handle(window, "Agree");
     check(
         "the heading provider",
-        super::uia_provider::provider(shared, agree).cast().unwrap(),
+        super::uia_provider::provider(shared, agree, super::uia_provider::Role::Heading)
+            .cast()
+            .unwrap(),
+    );
+    check(
+        "the web area provider",
+        super::uia_provider::provider(shared, agree, super::uia_provider::Role::WebArea)
+            .cast()
+            .unwrap(),
     );
 }
 

@@ -37,6 +37,7 @@ impl DriverHooks for MacosTestDriver {
             Input::RespondToNextAlert(response) => {
                 match response {
                     AlertResponse::Button(index) => self.respond_to_next_alert(Some(*index)),
+                    AlertResponse::Key(key) => self.respond_to_next_alert_with_key(*key),
                     // Dismissing is Escape: NSAlert answers it with the
                     // Cancel-role button (contract "Alerts").
                     AlertResponse::Dismiss => {

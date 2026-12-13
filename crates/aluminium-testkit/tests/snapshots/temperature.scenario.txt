@@ -1,12 +1,48 @@
 ## minus-forty
-window 1 "Temperature" 440x180
-  Scroll #1 [0,0 440x180]
-    TextInput #2 "-40" [20,20 112x24]
-    Label #3 "Celsius =" [140,24 72x19]
-    TextInput #4 "-40" [220,20 112x24]
-    Label #5 "Fahrenheit" [340,24 80x19]
-    Button #6 "0 °C" [20,52 55x27]
-    Button #7 "100 °C" [87,52 70x27]
-    Button #8 "98.6 °F" [169,52 77x27]
-    Button #9 "-40°" [258,52 55x27]
+window 1 "Temperature" 440x220
+  Scroll #1 [0,0 440x220]
+    Surface #2 [20,20 400x56]
+    Surface #3 [20,20 0x0] hidden
+    Label #4 "Celsius" [43,24 57x19]
+    Label #5 "Celsius" [108,20 0x0] hidden
+    Label #6 "Celsius" [108,20 0x0] hidden
+    TextInput #7 "-40" [108,20 312x24]
+    Label #8 "" [108,20 0x0] hidden
+    Label #9 "" [20,20 0x0] hidden
+    Divider #10 [20,44 0x0] hidden
+    Surface #11 [20,20 0x0] hidden
+    Label #12 "Fahrenheit" [20,56 80x19]
+    Label #13 "Fahrenheit" [108,52 0x0] hidden
+    Label #14 "Fahrenheit" [108,52 0x0] hidden
+    TextInput #15 "-40" [108,52 312x24]
+    Label #16 "" [108,52 0x0] hidden
+    Label #17 "" [20,20 0x0] hidden
+    Button #18 "0 °C" [127,96 55x27]
+    Button #19 "100 °C" [194,96 70x27]
+    Button #20 "98.6 °F" [276,96 77x27]
+    Button #21 "−40°" [365,96 55x27]
+
+## invalid
+window 1 "Temperature" 440x220
+  Scroll #1 [0,0 440x220]
+    Surface #2 [20,20 400x76]
+    Surface #3 [20,20 0x0] hidden
+    Label #4 "Celsius" [43,24 57x19]
+    Label #5 "Celsius" [108,20 0x0] hidden
+    Label #6 "Celsius" [108,20 0x0] hidden
+    TextInput #7 "abc" [108,20 312x24]
+    Label #8 "Not a number. Fahrenheit keeps its last value." [108,20 0x0] hidden
+    Label #9 "Not a number. Fahrenheit keeps its last value." [108,50 312x14]
+    Divider #10 [20,44 0x0] hidden
+    Surface #11 [20,20 0x0] hidden
+    Label #12 "Fahrenheit" [20,76 80x19]
+    Label #13 "Fahrenheit" [108,52 0x0] hidden
+    Label #14 "Fahrenheit" [108,52 0x0] hidden
+    TextInput #15 "-40" [108,72 312x24]
+    Label #16 "" [108,52 0x0] hidden
+    Label #17 "" [20,20 0x0] hidden
+    Button #18 "0 °C" [127,116 55x27]
+    Button #19 "100 °C" [194,116 70x27]
+    Button #20 "98.6 °F" [276,116 77x27]
+    Button #21 "−40°" [365,116 55x27]
 

@@ -54,7 +54,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND,
     WM_CONTEXTMENU, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
     WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS,
-    WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_NULL, WM_PAINT, WM_SETCURSOR,
+    WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_NULL, WM_PAINT, WM_SETCURSOR,
     WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WM_VSCROLL,
 };
 
@@ -337,6 +337,46 @@ fn background_brush(st: &State, hwnd: HWND) -> HBRUSH {
         // SAFETY: system brushes are owned by the OS and never deleted.
         Palette::HighContrast => unsafe { GetSysColorBrush(COLOR_BTNFACE) },
     }
+}
+
+/// The fill of a painted sibling Surface lying behind child `control` (a
+/// form section's backdrop, which is the rows' sibling, not their parent):
+/// the first window below it in the z-order that covers its rect. The
+/// parent's background is the answer otherwise.
+fn brush_below(st: &State, control: HWND) -> Option<HBRUSH> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindow, GetWindowLongPtrW, GWL_STYLE, GW_HWNDNEXT, WS_VISIBLE,
+    };
+    let mut mine = RECT::default();
+    // SAFETY: plain window-manager queries on live windows of this thread.
+    unsafe { GetWindowRect(control, &mut mine) }.ok()?;
+    let mut next = unsafe { GetWindow(control, GW_HWNDNEXT) }.ok();
+    while let Some(hwnd) = next.filter(|h| !h.0.is_null()) {
+        let painted = st
+            .widget_ids
+            .get(&key(hwnd))
+            .and_then(|id| st.widgets.get(&id.0))
+            .filter(|w| w.kind == WidgetKind::Surface && !w.surface_brush.0.is_null());
+        // A hidden surface paints nothing. Its own style bit, not
+        // `IsWindowVisible`, which also asks its ancestors.
+        // SAFETY: as above.
+        let shown = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } & WS_VISIBLE.0 as isize != 0;
+        if let Some(w) = painted.filter(|_| shown) {
+            let mut r = RECT::default();
+            // SAFETY: as above.
+            if unsafe { GetWindowRect(hwnd, &mut r) }.is_ok()
+                && r.left <= mine.left
+                && r.top <= mine.top
+                && r.right >= mine.right
+                && r.bottom >= mine.bottom
+            {
+                return Some(w.surface_brush);
+            }
+        }
+        // SAFETY: as above.
+        next = unsafe { GetWindow(hwnd, GW_HWNDNEXT) }.ok();
+    }
+    None
 }
 
 /// The colour `background_brush` paints for `hwnd`.
@@ -807,6 +847,11 @@ pub(super) fn handle_top_level(
             on_setting_change(shared, hwnd, wparam.0 as u32, lparam);
             None
         }
+        WM_MOVE => {
+            // Web views in the window learn their new screen position.
+            super::web_view::moved(shared, hwnd);
+            None
+        }
         WM_CLOSE => {
             let id = shared.state.borrow().window_ids.get(&key(hwnd)).copied()?;
             // The core decides whether the window actually closes; do NOT
@@ -1108,12 +1153,28 @@ pub(super) fn control_message(
         WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
             let hdc = HDC(wparam.0 as *mut c_void);
             let control = HWND(lparam.0 as *mut c_void);
+            // A log view is a read-only EDIT: it paints as an edit field.
+            if super::log_view::is_log(shared, control) {
+                let dark = {
+                    let st = shared.state.borrow();
+                    palette_at(&st, parent).is_dark().then(|| {
+                        (
+                            st.dark_control_brush,
+                            colorref(DARK_TEXT).0,
+                            dark_control_colorref().0,
+                        )
+                    })
+                };
+                return Some(super::log_view::ctl_color(hdc, dark));
+            }
             let (color, brush) = {
                 let st = shared.state.borrow();
                 let id = st.widget_ids.get(&key(control)).copied()?;
                 let w = st.widgets.get(&id.0)?;
                 let color = w.color.or_else(|| default_text(Palette::of(&st, w.window)));
-                (color, background_brush(&st, parent))
+                let brush =
+                    brush_below(&st, control).unwrap_or_else(|| background_brush(&st, parent));
+                (color, brush)
             };
             // SAFETY: hdc is the control's paint DC for this message; the
             // returned brush stays alive while the control paints (system

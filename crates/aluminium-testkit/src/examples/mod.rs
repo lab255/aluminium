@@ -119,4 +119,4 @@ pub fn unfreeze_timers() {
 }
 
 mod scenarios;
-pub use scenarios::{bespoke_scenario, default_scenario, scenario};
+pub use scenarios::{bespoke_scenario, capture_scenes, default_scenario, scenario, CaptureScene};

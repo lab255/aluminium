@@ -66,6 +66,7 @@ mod control_type {
     pub const GROUP: i32 = 50026;
     pub const PANE: i32 = 50033;
     pub const SEPARATOR: i32 = 50038;
+    pub const DOCUMENT: i32 = 50030;
 }
 
 const ES_MULTILINE: i32 = 0x0004;
@@ -315,7 +316,14 @@ impl Dumper<'_> {
                 }
             }
             ct::EDIT if unsafe { element.CurrentIsPassword() }?.as_bool() => R::SecureTextField,
+            ct::EDIT
+                if unsafe { element.CurrentLocalizedControlType() }?
+                    == super::a11y::LOG_CONTROL_TYPE =>
+            {
+                R::Log
+            }
             ct::EDIT if style & ES_MULTILINE != 0 => R::TextArea,
+            ct::DOCUMENT => R::WebArea,
             ct::EDIT => R::TextField,
             ct::SPINNER => R::SpinButton,
             ct::SLIDER => R::Slider,

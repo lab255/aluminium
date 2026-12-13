@@ -1,30 +1,39 @@
-## minimum 300x360
-window 1 "Todos" 300x360
-  Scroll #1 [0,0 300x360]
-    TextInput #2 "" [16,16 213x24]
-    Button #3 "Add" [237,16 47x27] disabled
-    Label #4 "Nothing to do yet — type above and press Enter." [16,51 268x38]
-    Scroll #5 [16,97 268x212]
-    Label #6 "0 left · 0 done" [16,321 118x19]
-    Button #7 "Clear completed" [150,317 138x27] disabled
+## minimum 320x380
+window 1 "Todos" 320x380
+  Scroll #1 [0,0 320x380]
+    TextInput #2 "" [20,20 225x24]
+    Button #3 "Add" [253,20 47x27] disabled
+    Surface #4 [20,55 280x270]
+      Scroll #5 [0,0 0x0] hidden
+      Image #6 [114,72 52x52]
+      Label #7 "Nothing to Do" [74,130 133x24]
+      Label #8 "Add a task above to get started." [20,160 240x38]
+    Label #9 "0 todos left" [20,337 95x19]
+    Button #10 "Clear Completed" [162,333 138x27] disabled
 
-## default 380x520
-window 1 "Todos" 380x520
-  Scroll #1 [0,0 380x520]
-    TextInput #2 "" [16,16 293x24]
-    Button #3 "Add" [317,16 47x27] disabled
-    Label #4 "Nothing to do yet — type above and press Enter." [16,51 348x38]
-    Scroll #5 [16,97 348x372]
-    Label #6 "0 left · 0 done" [16,481 118x19]
-    Button #7 "Clear completed" [226,477 138x27] disabled
+## default 400x520
+window 1 "Todos" 400x520
+  Scroll #1 [0,0 400x520]
+    TextInput #2 "" [20,20 305x24]
+    Button #3 "Add" [333,20 47x27] disabled
+    Surface #4 [20,55 360x410]
+      Scroll #5 [0,0 0x0] hidden
+      Image #6 [154,152 52x52]
+      Label #7 "Nothing to Do" [114,210 133x24]
+      Label #8 "Add a task above to get started." [57,240 246x19]
+    Label #9 "0 todos left" [20,477 95x19]
+    Button #10 "Clear Completed" [242,473 138x27] disabled
 
 ## large 1280x900
 window 1 "Todos" 1280x900
   Scroll #1 [0,0 1280x900]
-    TextInput #2 "" [16,16 1193x24]
-    Button #3 "Add" [1217,16 47x27] disabled
-    Label #4 "Nothing to do yet — type above and press Enter." [16,51 1248x19]
-    Scroll #5 [16,78 1248x771]
-    Label #6 "0 left · 0 done" [16,861 118x19]
-    Button #7 "Clear completed" [1126,857 138x27] disabled
+    TextInput #2 "" [20,20 1185x24]
+    Button #3 "Add" [1213,20 47x27] disabled
+    Surface #4 [20,55 1240x790]
+      Scroll #5 [0,0 0x0] hidden
+      Image #6 [594,342 52x52]
+      Label #7 "Nothing to Do" [554,400 133x24]
+      Label #8 "Add a task above to get started." [497,430 246x19]
+    Label #9 "0 todos left" [20,857 95x19]
+    Button #10 "Clear Completed" [1122,853 138x27] disabled
 
