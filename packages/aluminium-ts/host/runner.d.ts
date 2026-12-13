@@ -1,0 +1,71 @@
+// The worker-model host contract shared by @aluminium/node and
+// @aluminium/bun (runner.js implements it).
+
+/** A driver command (aluminium-capi's `driver` module lists them). */
+export interface DriverCommand {
+  cmd: string;
+  [field: string]: unknown;
+}
+
+/**
+ * An app's entry module: a path, or a file URL (anything with an `href`,
+ * so these declarations need neither DOM nor Node typings).
+ */
+export type Entry = string | { readonly href: string };
+
+/** `run` options. */
+export interface RunOptions {
+  /**
+   * Run on the headless backend: build and validate the first frame, then
+   * return. Default: the platform's native backend.
+   */
+  headless?: boolean;
+}
+
+/**
+ * An app opened on the headless backend for a test (`open`). Once
+ * `close()` is called every other method throws.
+ */
+export interface Session {
+  /** Uncaught errors the app has reported so far. */
+  readonly errors: number;
+  /** Run a driver command and return its result (JSON). */
+  command(command: DriverCommand): any;
+  /**
+   * Wait until the app has handled every event batch it was sent and the
+   * core has applied every op batch it posted. Rejects if the app's worker
+   * exited or the session closed meanwhile, or after `timeout` ms
+   * (default 5000).
+   */
+  settle(options?: { timeout?: number }): Promise<void>;
+  /**
+   * Run a driver command, then settle. Resolves to the command's result,
+   * except for `quit`, which resolves to whether the app had quit once it
+   * settled.
+   */
+  act(command: DriverCommand): Promise<any>;
+  /** End the session: the app stops and its worker exits. */
+  close(): Promise<void>;
+}
+
+/**
+ * A host's main-thread native adapter. `App` is the host's own per-launch
+ * value; `handle` is a number any thread may use.
+ */
+export interface MainNative<App = unknown> {
+  workerAdapter: string;
+  createApp(): { app: App; handle: number };
+  applyOps(app: App, json: string): void;
+  forward?(app: App, send: (json: string) => void): void;
+  run(app: App, headless: boolean): void;
+  drive(app: App): { command(json: string): string; free(): void };
+  delivered(app: App): number;
+  free(app: App): void;
+  closeHandle(handle: number): void;
+}
+
+/** Run the app whose entry module is `entry` until it quits; resolves to an exit code. */
+export function runEntry<App>(native: MainNative<App>, entry: Entry, options?: RunOptions): Promise<number>;
+
+/** Open the app whose entry module is `entry` on the headless backend for a test session. */
+export function openEntry<App>(native: MainNative<App>, entry: Entry): Promise<Session>;

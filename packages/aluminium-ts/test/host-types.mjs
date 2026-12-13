@@ -1,0 +1,63 @@
+// The host packages' declarations, as an installed consumer sees them:
+// a scratch project with node_modules links to aluminium, @aluminium/node
+// and @aluminium/bun, type-checked strictly under NodeNext (TS7016 here
+// meant a package had no declarations). Run by `npm run typecheck`.
+import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+
+const packages = fileURLToPath(new URL('../../', import.meta.url));
+const tsc = join(packages, 'aluminium-ts', 'node_modules', 'typescript', 'bin', 'tsc');
+const dir = mkdtempSync(join(tmpdir(), 'alu-host-types-'));
+try {
+  mkdirSync(join(dir, 'node_modules', '@aluminium'), { recursive: true });
+  const link = (target, name) => symlinkSync(join(packages, target), join(dir, 'node_modules', name), 'junction');
+  link('aluminium-ts', 'aluminium');
+  link('aluminium-node', '@aluminium/node');
+  link('aluminium-bun', '@aluminium/bun');
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ type: 'module' }));
+  writeFileSync(
+    join(dir, 'tsconfig.json'),
+    JSON.stringify({
+      compilerOptions: { target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', strict: true, noEmit: true, preserveSymlinks: true, lib: ['ES2022'], types: [] },
+      files: ['consumer.ts'],
+    }),
+  );
+  writeFileSync(
+    join(dir, 'consumer.ts'),
+    `import { run, open, protocolVersion, type Session, type RunOptions } from '@aluminium/node';
+import * as bun from '@aluminium/bun';
+import type { MainNative } from 'aluminium/host/runner.js';
+
+const options: RunOptions = { headless: true };
+const code: Promise<number> = run('app.ts', options);
+const version: number = protocolVersion();
+async function session(): Promise<boolean> {
+  const s: Session = await open({ href: 'file:///app.ts' });
+  await s.act({ cmd: 'click', label: '+1' });
+  const errors: number = s.errors;
+  const quit: boolean = await s.act({ cmd: 'quit' });
+  await s.close();
+  return quit && errors === 0;
+}
+const fromBun: Promise<bun.Session> = bun.open('app.ts');
+// @ts-expect-error run takes a path or URL
+run(42);
+// @ts-expect-error a driver command needs its cmd
+void open('a.ts').then((s) => s.command({ label: 'x' }));
+declare const native: MainNative;
+void native.closeHandle;
+void code; void version; void session; void fromBun;
+`,
+  );
+  const result = spawnSync(process.execPath, [tsc, '-p', dir], { encoding: 'utf8' });
+  if (result.status !== 0) {
+    console.error(result.stdout + result.stderr);
+    process.exit(1);
+  }
+  console.log('host package declarations typecheck under NodeNext (@aluminium/node, @aluminium/bun)');
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}

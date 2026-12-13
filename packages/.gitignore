@@ -1,0 +1,8 @@
+# Prebuilt libraries copied in by scripts/stage.mjs (the package.json beside
+# them is committed).
+aluminium-*/npm/*/*.node
+aluminium-*/npm/*/*.dylib
+aluminium-*/npm/*/*.so
+aluminium-*/npm/*/*.dll
+# npm pack output
+*.tgz
