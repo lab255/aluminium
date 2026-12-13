@@ -200,6 +200,12 @@ impl TextMeasurer for Recording {
 /// The texts measured when row `rows / 2` of a `rows`-row list in a
 /// scroll view changes its text, and the mutations that change emits.
 fn one_row_change(rows: usize) -> (Vec<String>, Vec<crate::protocol::Mutation>) {
+    one_row_change_on(rows, false)
+}
+
+/// [`one_row_change`], on a platform whose scroll bars take a 17pt gutter
+/// when `gutter` is set (the list overflows, so it has one).
+fn one_row_change_on(rows: usize, gutter: bool) -> (Vec<String>, Vec<crate::protocol::Mutation>) {
     use crate::view::{list_keyed, Scroll};
     let texts = signal((0..rows).map(|i| format!("row {i}")).collect::<Vec<_>>());
     let app = App::new().window(Window::new("t", move || {
@@ -216,6 +222,9 @@ fn one_row_change(rows: usize) -> (Vec<String>, Vec<crate::protocol::Mutation>) 
     let core = UiCore::new(app);
     let measured = Rc::new(std::cell::RefCell::new(Vec::new()));
     core.set_measurer(Recording(measured.clone()));
+    if gutter {
+        core.set_metrics(Scrollbars);
+    }
     core.init();
     measured.borrow_mut().clear();
     texts.update(|t| t[rows / 2] = "a changed row".into());
@@ -251,23 +260,82 @@ fn changing_one_row_of_a_long_list_measures_only_that_row() {
     );
 }
 
+/// The same with a non-overlay scroll bar: the list overflows and keeps
+/// its 17pt gutter, and the changed row keeps its height, so the gutter is
+/// not decided again and no other row is laid out at another width (a
+/// one-row edit measured all 500 rows, 7,000 calls, when the gutter was
+/// dropped and restored around every layout). At most three leaves.
+#[test]
+fn changing_one_row_beside_a_scroll_bar_measures_only_that_row() {
+    let (long, batch) = one_row_change_on(500, true);
+    let mut leaves = long.clone();
+    leaves.sort();
+    leaves.dedup();
+    assert!(
+        leaves.iter().all(|t| t == "a changed row" || t.is_empty()) && leaves.len() <= 3,
+        "measured other rows: {} calls, {leaves:?}",
+        long.len()
+    );
+    assert_eq!(
+        one_row_change_on(50, true).0.len(),
+        long.len(),
+        "cost grows with the list"
+    );
+    assert!(
+        batch
+            .iter()
+            .all(|m| matches!(m, crate::protocol::Mutation::SetProp { .. })),
+        "{batch:?}"
+    );
+}
+
 /// Semantic-pass node visits so far on this thread.
 fn visits() -> u64 {
     crate::layout::SEMANTIC_VISITS.with(|n| n.get())
 }
 
-/// The semantic passes visit the path to the change, not the list: one
-/// changed row of 500 visits as many nodes as one of 50, and few. (Before,
-/// the pass before the layout alone visited 505 nodes for 500 rows.)
+/// What one layout walks, so far on this thread: semantic-pass visits,
+/// margins looked at, scroll-ancestor relaxation and frame emission.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Walked {
+    visits: u64,
+    margins: u64,
+    relaxed: u64,
+    emitted: u64,
+}
+
+fn walked() -> Walked {
+    use crate::runtime::tree::layout_pass::{EMIT_VISITS, RELAX_VISITS};
+    Walked {
+        visits: visits(),
+        margins: crate::layout::MARGINS_SET.with(|n| n.get()),
+        relaxed: RELAX_VISITS.with(|n| n.get()),
+        emitted: EMIT_VISITS.with(|n| n.get()),
+    }
+}
+
+/// The layout walks the path to the change, not the list: one changed row
+/// of 500 costs the same as one of 50, and little, in the semantic passes,
+/// in the margins they look at, in the scroll-ancestor relaxation and in
+/// the frame emission. (Before, the margins were looked at 1,008 times
+/// for 500 rows and 108 for 50, and the relaxation and the emission each
+/// walked 505 nodes against 55.)
 #[test]
 fn changing_one_row_of_a_long_list_visits_only_its_path() {
     let change = change_visits(500);
-    assert_eq!(change, change_visits(50), "visits grow with the list");
-    assert!(change <= 16, "{change} visits for one changed row");
+    assert_eq!(change, change_visits(50), "the walk grows with the list");
+    for (what, n) in [
+        ("semantic visits", change.visits),
+        ("margins", change.margins),
+        ("relaxation visits", change.relaxed),
+        ("emission visits", change.emitted),
+    ] {
+        assert!(n <= 16, "{n} {what} for one changed row: {change:?}");
+    }
 }
 
-/// Semantic-pass visits for the change alone in [`one_row_change`].
-fn change_visits(rows: usize) -> u64 {
+/// What the change alone in [`one_row_change`] walks.
+fn change_visits(rows: usize) -> Walked {
     use crate::view::{list_keyed, Scroll};
     let texts = signal((0..rows).map(|i| format!("row {i}")).collect::<Vec<_>>());
     let app = App::new().window(Window::new("t", move || {
@@ -284,10 +352,16 @@ fn change_visits(rows: usize) -> u64 {
     let core = UiCore::new(app);
     core.set_measurer(HeuristicMeasurer);
     core.init();
-    let start = visits();
+    let start = walked();
     texts.update(|t| t[rows / 2] = "a changed row".into());
     core.flush();
-    visits() - start
+    let end = walked();
+    Walked {
+        visits: end.visits - start.visits,
+        margins: end.margins - start.margins,
+        relaxed: end.relaxed - start.relaxed,
+        emitted: end.emitted - start.emitted,
+    }
 }
 
 /// Rows already aligned are left alone: changing one label of 500
@@ -398,4 +472,93 @@ fn a_scroll_bar_does_not_keep_itself_on_screen() {
     grown.resize(crate::WindowId(1), 100.0, 96.0);
     assert_eq!(label(&grown), fits);
     let _ = Scrollbars.scroll_metrics();
+}
+
+/// Nor after the content got shorter: the same label, first doubled so it
+/// overflows at any width, then cut to the text that fits the viewport
+/// only without the gutter, lays out as a window opened with that text.
+#[test]
+fn a_scroll_bar_goes_when_the_content_gets_shorter() {
+    use crate::headless::HeadlessUi;
+    use crate::view::Scroll;
+    const TEXT: &str = "ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab";
+    let app = |text: crate::reactive::Signal<String>| {
+        App::new().window(
+            Window::new("t", move || {
+                Scroll::new(Column::new().child(Text::dynamic(move || text.get()).wrap())).into()
+            })
+            .size(100.0, 96.0),
+        )
+    };
+    let label = |ui: &HeadlessUi| ui.widget(ui.find_by_text(TEXT).expect("label")).frame;
+    let opened = HeadlessUi::with_metrics(app(signal(TEXT.to_owned())), Scrollbars);
+    let fits = label(&opened);
+    let text = signal(format!("{TEXT} {TEXT}"));
+    let mut cut = HeadlessUi::with_metrics(app(text), Scrollbars);
+    text.set(TEXT.to_owned());
+    cut.flush();
+    assert_eq!(label(&cut), fits);
+}
+
+/// The same viewport lays the same grid out the same way, however the
+/// window got there: a collapsing grid of ten rows in a scroll view with a
+/// 17pt gutter, opened at each size, and resized to it from a narrow tall
+/// window and from a wide short one, gives the same frames (the grid's
+/// columns, and the gutter). The gutter is decided once the grid has its
+/// shape for the full width (a resize to 258 x 320 used to keep the grid
+/// stacked, and one to 420 x 320 a gutter it did not need).
+#[test]
+fn a_resized_window_lays_a_grid_out_as_a_fresh_one() {
+    use crate::components::{Grid, GridCollapse, GridColumn, GridItem};
+    use crate::headless::HeadlessUi;
+    use crate::view::Scroll;
+    let app = |w: f32, h: f32| {
+        App::new().window(
+            Window::new("t", || {
+                let mut grid = Grid::new()
+                    .collapse(GridCollapse::Stack)
+                    .columns([GridColumn::fit(), GridColumn::fill()]);
+                for i in 0..10 {
+                    grid = grid.row([
+                        GridItem::new(Text::new(format!("Label {i}:"))),
+                        GridItem::new(TextInput::new().width(160.0)),
+                    ]);
+                }
+                Scroll::new(Column::new().child(grid)).into()
+            })
+            .size(w, h),
+        )
+    };
+    // Every widget's frame, in tree order.
+    let frames = |ui: &HeadlessUi| {
+        use crate::protocol::NativeParent;
+        let mut all = Vec::new();
+        let mut stack = ui.native_children(NativeParent::Window(crate::WindowId(1)));
+        stack.reverse();
+        while let Some(id) = stack.pop() {
+            all.push(ui.widget(id).frame);
+            let mut children = ui.native_children(NativeParent::ScrollContent(id));
+            children.extend(ui.native_children(NativeParent::SurfaceContent(id)));
+            children.reverse();
+            stack.extend(children);
+        }
+        all
+    };
+    for (w, h) in [
+        (258.0, 320.0),
+        (420.0, 320.0),
+        (250.0, 320.0),
+        (241.0, 320.0),
+    ] {
+        let fresh = frames(&HeadlessUi::with_metrics(app(w, h), Scrollbars));
+        for (from_w, from_h) in [(150.0, 600.0), (600.0, 150.0)] {
+            let mut resized = HeadlessUi::with_metrics(app(from_w, from_h), Scrollbars);
+            resized.resize(crate::WindowId(1), w, h);
+            assert_eq!(
+                frames(&resized),
+                fresh,
+                "{from_w}x{from_h} resized to {w}x{h} differs from a fresh {w}x{h}"
+            );
+        }
+    }
 }

@@ -1760,6 +1760,40 @@ fn a_backdrop_does_not_move_or_cover_the_card_in_front_of_it() {
     assert_eq!(ui.hit_test(crate::WindowId(1), x, y), Some(card_id));
 }
 
+/// Only a cell marked `behind()` is a backdrop when a grid stacks: a
+/// control spanning two rows is a cell like any other and takes a stacked
+/// row of its own, never another control's frame.
+#[test]
+fn a_collapsed_grid_stacks_a_row_spanning_control_on_its_own_row() {
+    for width in [320.0, 120.0] {
+        let ui = run(LayoutMetrics::macos(), width, 400.0, || {
+            Grid::new()
+                .collapse(GridCollapse::Stack)
+                .columns([GridColumn::fit(), GridColumn::fit()])
+                .row([
+                    GridItem::new(Button::new("Open")),
+                    GridItem::new(Button::new("Edit")).row_span(2),
+                ])
+                .row([GridItem::new(Button::new("Delete"))])
+                .into()
+        });
+        let frames = ["Open", "Edit", "Delete"].map(|t| frame(&ui, t));
+        for (i, a) in frames.iter().enumerate() {
+            for b in &frames[i + 1..] {
+                let apart = a.x + a.width <= b.x
+                    || b.x + b.width <= a.x
+                    || a.y + a.height <= b.y
+                    || b.y + b.height <= a.y;
+                assert!(apart, "{width}: {a:?} overlaps {b:?}");
+            }
+        }
+        if width < 200.0 {
+            let [open, edit, delete] = frames;
+            assert!(open.y < edit.y && edit.y < delete.y, "{frames:?}");
+        }
+    }
+}
+
 /// A hidden cell takes no stacked row, so it leaves no extra gap.
 #[test]
 fn a_collapsed_grid_leaves_no_gap_for_a_hidden_cell() {

@@ -627,10 +627,13 @@ bar takes width from the viewport. The backend reports it with
 the default is an overlay, no gutter). When a scroll view's content is
 taller than its viewport, the core lays the content out `gutter` narrower,
 so nothing ends under the bar; content that fits keeps the full width.
-Whether it overflows is always decided from a layout at the full width, so
-a window that opened small and grew lays out like one that opened at the
-larger size. That costs one extra layout round when an overflowing scroll
-view's content changes (the second round finds every measurement cached).
+Whether it overflows is decided from a layout at the full width, once the
+content has settled there (a collapsing grid has its shape for that
+width), so a window resized to a size lays out like one that opened at it.
+A gutter once on stays while the content still overflows the narrowed
+viewport, unless the viewport changed size or the content got shorter:
+then the core lays out once more at the full width to decide again. So an
+edit that keeps the content's height lays nothing out at another width.
 A backend that reserves its bar's width permanently reports it as the
 measurer's `scrollbar_inset()` instead, which applies whether or not the
 content overflows.
@@ -642,9 +645,13 @@ Layout cost does not grow with nesting or with list length
   aluminium-core depends on taffy 0.12 with a measure-cache fix, packaged as
   `aluminium-taffy` (`vendor/taffy/README.md`), so apps built on the core get
   it too.
-- Changing one row of a long list measures that row only.
-- The semantic passes (alignment rects, baselines, gutters, grid collapse)
-  visit only the path to what changed.
+- Changing one row of a long list measures that row only, beside an
+  overlay scroll bar or a gutter.
+- The semantic passes (alignment rects, baselines, gutters, grid collapse),
+  the margins they set, the scroll-ancestor relaxation and the frame
+  emission visit only the path to what changed. A changed container still
+  reads its children's sizes and boxes to see which moved, but restyles and
+  emits only those (and a batch that creates widgets emits every frame).
 - One layout is enough per update unless a baseline really moves: margins
   that need no layout, and the baselines of rebuilt rows, are placed before
   it.
