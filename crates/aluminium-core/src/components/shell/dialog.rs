@@ -240,6 +240,11 @@ impl Alert {
     /// A "Don't ask again" checkbox titled `title`; `suppressed` is set to
     /// its state when the alert closes. Skip showing the alert yourself
     /// while it is true.
+    ///
+    /// No backend's native alert has the checkbox yet, so an alert with one
+    /// is shown as a [`Dialog`] with the same title, message, actions,
+    /// order, Return and Escape.
+    // TODO(wave 5): `AlertOptions` suppression, for the native alert.
     pub fn suppression(
         mut self,
         title: impl Into<String>,
@@ -299,6 +304,10 @@ impl Alert {
     }
 
     fn present(self, done: impl FnOnce(Option<usize>, Option<ActionRole>) + 'static) {
+        if let (Some(title), Some(suppressed)) = (self.props.suppression.clone(), self.suppressed) {
+            self.present_dialog(title, suppressed, done);
+            return;
+        }
         let idiom = current_idiom();
         let (options, order) = self.options(&idiom);
         let actions = if self.props.actions.is_empty() {
@@ -311,6 +320,43 @@ impl Alert {
             let index = shown.and_then(|s| order.get(s).copied());
             done(index, index.map(|i| roles[i]));
         });
+    }
+
+    /// The alert as a [`Dialog`]: its message over the suppression
+    /// checkbox, which writes `suppressed` when the dialog closes.
+    fn present_dialog(
+        self,
+        title: String,
+        suppressed: crate::reactive::Signal<bool>,
+        done: impl FnOnce(Option<usize>, Option<ActionRole>) + 'static,
+    ) {
+        let actions = if self.props.actions.is_empty() {
+            vec![AlertAction::default("OK")]
+        } else {
+            self.props.actions.clone()
+        };
+        let roles = normalise(&actions);
+        let checked =
+            crate::reactive::without_scope(|| crate::reactive::signal(suppressed.get_untracked()));
+        let message = self.props.message.clone();
+        let content = move || {
+            let mut column = crate::view::Column::new().gap(Space::Related);
+            if let Some(message) = &message {
+                column = column.child(Text::new(message.clone()).wrap());
+            }
+            column.child(crate::view::Checkbox::new(title.clone()).bind(checked))
+        };
+        let done = RefCell::new(Some(done));
+        let mut dialog = Dialog::new(self.props.title.clone(), content).on_action(move |index| {
+            suppressed.set(checked.get_untracked());
+            if let Some(done) = done.borrow_mut().take() {
+                done(index, index.map(|i| roles[i]));
+            }
+        });
+        for action in actions {
+            dialog = dialog.action(action);
+        }
+        dialog.show();
     }
 }
 
@@ -431,6 +477,8 @@ impl Dialog {
         };
         let cancel = roles.iter().position(|r| *r == ActionRole::Cancel);
         let title = props.title.clone();
+        // TODO(WS-1D2): `show_modal_overlay` (`Prop::Modal`), so the content
+        // beneath is inert and its default button no longer answers Return.
         let handle = show_overlay(OverlayPlacement::Fill, move || {
             let mut buttons = Row::new().gap(Space::Button).justify(match idiom.platform {
                 Platform::Windows => Justify::Start,

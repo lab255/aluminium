@@ -180,7 +180,7 @@ fn a_dialog_orders_its_actions_and_answers_return_and_escape() {
         let app = App::new().window(Window::new("t", move || {
             Column::new()
                 .child(Button::new("Open").on_click(move || {
-                    Dialog::new("Rename", || TextInput::new())
+                    Dialog::new("Rename", TextInput::new)
                         .action(AlertAction::default("Rename"))
                         .action(AlertAction::cancel())
                         .on_action(move |i| chosen.update(|v| v.push(i)))
@@ -205,5 +205,48 @@ fn a_dialog_orders_its_actions_and_answers_return_and_escape() {
         ui.click("Open");
         ui.press_key(W, Key::Escape, Modifiers::NONE);
         assert_eq!(chosen.get(), vec![Some(0), Some(1)], "{name}");
+    }
+}
+
+#[test]
+fn an_alert_with_suppression_is_a_dialog_that_records_the_checkbox() {
+    for (name, platform) in PLATFORMS {
+        let suppressed = signal(false);
+        let chosen = signal(Vec::<Option<usize>>::new());
+        let app = App::new().window(Window::new("t", move || {
+            Column::new()
+                .child(Button::new("Delete").on_click(move || {
+                    Alert::new("Delete the note?")
+                        .message("You can't undo this.")
+                        .action(AlertAction::destructive("Delete"))
+                        .action(AlertAction::cancel())
+                        .suppression("Don't ask again", suppressed)
+                        .on_choose(move |i| chosen.update(|v| v.push(i)))
+                        .show();
+                }))
+                .into()
+        }));
+        let mut ui = mount(app, platform, Caps::Full);
+        ui.click("Delete");
+        assert_eq!(
+            super::tagged(&ui, crate::components::shell::tags::DIALOG).len(),
+            1,
+            "{name}: a dialog"
+        );
+        assert!(ui.has_text("You can't undo this."), "{name}");
+        let buttons = super::tagged_texts(&ui, crate::components::shell::tags::DIALOG_BUTTON);
+        let want: &[&str] = match platform {
+            Platform::Windows => &["Delete", "Cancel"],
+            _ => &["Cancel", "Delete"],
+        };
+        assert_eq!(buttons, want, "{name}");
+        // Return never chooses the destructive action.
+        ui.press_key(W, Key::Enter, Modifiers::NONE);
+        assert!(chosen.get().is_empty(), "{name}");
+        ui.toggle("Don't ask again");
+        assert!(!suppressed.get(), "{name}: written when it closes");
+        ui.press_key(W, Key::Escape, Modifiers::NONE);
+        assert_eq!(chosen.get(), vec![Some(1)], "{name}: cancelled");
+        assert!(suppressed.get(), "{name}");
     }
 }

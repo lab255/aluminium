@@ -26,6 +26,7 @@ use std::rc::Rc;
 /// The window width below which a [`NavigationSplit`] collapses its
 /// sidebar: the end of [`Breakpoint::Compact`](crate::Breakpoint::Compact)
 /// (600 points), which `responsive.rs` does not export as a constant.
+// TODO(WS-9D): `Breakpoint::COMPACT_MAX`.
 pub const COMPACT_WIDTH: f32 = 600.0;
 
 /// The window width below which an [`Inspector`] hides: the start of
@@ -441,6 +442,9 @@ impl From<NavigationSplit> for View {
     }
 }
 
+// TODO(wave 5): a sidebar and inspector toggle in a wide window needs
+// `SplitView` controlled collapse; until then only the compact-width
+// overlay reveals a collapsed sidebar.
 fn build_split(split: NavigationSplit) -> View {
     let NavigationSplit {
         props,
@@ -528,7 +532,7 @@ fn build_split(split: NavigationSplit) -> View {
                 .child(slot_tagged(
                     Button::new(sidebar_title.clone())
                         .button_style(ButtonStyle::Plain)
-                        .on_click(move || show_sidebar()),
+                        .on_click(show_sidebar),
                     tags::SIDEBAR_SHOW,
                 ))
                 .into()

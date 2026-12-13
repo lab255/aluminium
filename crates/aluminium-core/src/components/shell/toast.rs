@@ -196,6 +196,7 @@ fn next(state: &Rc<RefCell<QueueState>>) {
             Surface::new()
                 .padding(crate::theme::Insets::ROW)
                 .margin(Space::WindowMargin)
+                // TODO(WS-1D2): `AccessibilityRole::Status` and `announce()`.
                 .a11y_role(AccessibilityRole::Group)
                 .a11y_label(message.clone())
                 .child(row),

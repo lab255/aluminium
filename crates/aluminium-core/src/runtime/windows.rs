@@ -81,6 +81,21 @@ impl WindowHandle {
             inner.pending_closes.push(self.id);
         }
     }
+
+    /// Change the window's title (from an event handler, effect or timer).
+    /// Does nothing once the window has closed.
+    pub fn set_title(&self, title: impl Into<String>) {
+        let Some(core) = self.core.upgrade() else {
+            return;
+        };
+        let mut inner = core.borrow_mut();
+        if inner.windows.iter().any(|w| w.id == self.id && w.open) {
+            inner.tree.mutations.push(Mutation::SetWindowTitle {
+                window: self.id,
+                title: title.into(),
+            });
+        }
+    }
 }
 
 /// Why a window could not be opened.

@@ -152,6 +152,10 @@ fn settings_panes_switch_from_the_window_toolbar() {
     );
     let accounts = ui.toolbar_item(settings, "Accounts").unwrap().id;
     ui.click_toolbar(settings, accounts).unwrap();
+    assert_eq!(
+        ui.windows[&settings].title, "Accounts",
+        "titled by its pane"
+    );
     assert!(visible(&ui, "accounts pane"));
     assert!(!visible(&ui, "general pane"));
     assert_eq!(

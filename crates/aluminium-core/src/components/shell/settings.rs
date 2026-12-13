@@ -199,8 +199,23 @@ fn settings_window(build: Rc<dyn Fn() -> Settings>, platform: Platform) -> Windo
     let content_build = build.clone();
     // A settings window is sized for a form, not by its content: the
     // `Window` default (480 × 360) is too short for a pane of sections.
+    let pane_titles: Vec<String> = titles.iter().map(|t| t.0.clone()).collect();
     let mut window = Window::new(first, move || {
         let build = content_build.clone();
+        // The window is titled with its pane (macOS System Settings). The
+        // first run is the title the window opened with.
+        if let Some(handle) = crate::runtime::WindowHandle::current() {
+            let titles = pane_titles.clone();
+            let opened = std::cell::Cell::new(true);
+            crate::reactive::effect(move || {
+                let i = current.get();
+                if !opened.replace(false) {
+                    if let Some(title) = titles.get(i) {
+                        handle.set_title(title.clone());
+                    }
+                }
+            });
+        }
         if many {
             let selection = signal(Some(current.get_untracked()));
             crate::reactive::effect(move || {

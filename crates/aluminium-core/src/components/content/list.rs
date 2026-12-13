@@ -437,6 +437,7 @@ pub const FALLBACK_ICON: Icon = Icon::File;
 /// A row icon's side as a multiple of the body text size: 16 points at
 /// AppKit's 13-point body, the size of a list or sidebar row's SF Symbol.
 /// No layout metric names a row icon yet (requested from WS-9).
+// TODO(WS-9D): the row-icon layout metric.
 pub const ROW_ICON_SCALE: f32 = 16.0 / 13.0;
 
 /// The row icon size for a body text of `body` points, on the pixel grid.
