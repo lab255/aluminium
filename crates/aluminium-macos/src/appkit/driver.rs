@@ -2256,6 +2256,21 @@ impl MacosTestDriver {
             .map(|host| host.controller.clone())
     }
 
+    /// The notification observer of `window`'s hosted sidebar layout,
+    /// which follows the split view's resizes, if the window hosts one.
+    pub fn sidebar_observer(
+        &self,
+        window: WindowId,
+    ) -> Option<Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>>
+    {
+        let st = self.shared.state.borrow();
+        st.windows
+            .get(&window)?
+            .sidebar
+            .as_ref()
+            .map(|h| h.observer())
+    }
+
     /// The root view of `window`: where the core's frames are relative
     /// to (the content view, except under a hosted sidebar layout).
     pub fn root_view(&self, window: WindowId) -> Option<Retained<NSView>> {

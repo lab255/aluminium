@@ -310,7 +310,21 @@ pub(super) struct SidebarHost {
     width: Rc<Cell<f64>>,
 }
 
+/// Disposal, however the layout goes (unhosted, or with its window): the
+/// notification centre holds the observer until it is removed.
+impl Drop for SidebarHost {
+    fn drop(&mut self) {
+        // SAFETY: the token `addObserverForName:…` returned.
+        unsafe { NSNotificationCenter::defaultCenter().removeObserver(self.observer.as_ref()) };
+    }
+}
+
 impl SidebarHost {
+    /// The observer of the controller's split view resizing (tests).
+    pub(super) fn observer(&self) -> Retained<ProtocolObject<dyn NSObjectProtocol>> {
+        self.observer.clone()
+    }
+
     /// Push the core's panes into the items.
     fn apply(&self, panes: &[SplitPane]) {
         apply_items(&self.items, &self.controller, &self.applying, panes);
@@ -541,7 +555,7 @@ impl Shared {
             // controller's split view with the main queue's default (the
             // posting thread, the main thread); the block only upgrades a
             // weak reference and calls back into the backend. The token is
-            // removed in `unhost_sidebar`.
+            // removed as the `SidebarHost` drops.
             unsafe {
                 NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
                     Some(NSSplitViewDidResizeSubviewsNotification),
@@ -595,8 +609,6 @@ impl Shared {
         else {
             return;
         };
-        // SAFETY: the token `addObserverForName:…` returned.
-        unsafe { NSNotificationCenter::defaultCenter().removeObserver(hosted.observer.as_ref()) };
         hosted.split.set_hosted(None);
         let frame = window.frame();
         root.removeFromSuperview();

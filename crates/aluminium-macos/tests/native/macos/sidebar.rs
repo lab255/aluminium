@@ -81,6 +81,10 @@ pub const TESTS: &[(&str, fn())] = &[
         "sidebar::new_pane_roles_rebuild_the_sidebar_layout",
         new_pane_roles_rebuild_the_sidebar_layout,
     ),
+    (
+        "sidebar::closing_the_window_removes_the_layouts_observer",
+        closing_the_window_removes_the_layouts_observer,
+    ),
 ];
 
 thread_local! {
@@ -885,4 +889,24 @@ fn new_pane_roles_rebuild_the_sidebar_layout() {
         ]
     );
     assert!(driver.sidebar_controller(window).is_some());
+}
+
+/// The sidebar layout's resize observer goes with its window: the
+/// notification centre no longer holds it.
+fn closing_the_window_removes_the_layouts_observer() {
+    let mut driver = driver(sidebar_app(WindowStyle::Unified));
+    let window = WindowId(1);
+    driver.pump(SETTLE);
+    let weak = objc2::rc::autoreleasepool(|_| {
+        let observer = driver
+            .sidebar_observer(window)
+            .expect("the hosted layout observes its split view");
+        objc2::rc::Weak::from_retained(&observer)
+    });
+    driver.apply(vec![aluminium_core::protocol::Mutation::CloseWindow {
+        window,
+    }]);
+    driver.pump(SETTLE);
+    let alive = objc2::rc::autoreleasepool(|_| weak.load().is_some());
+    assert!(!alive, "the observer outlives its window");
 }
