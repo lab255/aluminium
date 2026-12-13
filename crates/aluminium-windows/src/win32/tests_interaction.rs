@@ -1639,9 +1639,14 @@ fn a_backdrop_stays_below_the_rows_it_lies_behind() {
             .filter(|id| st.widgets.get(&id.0).is_some_and(|w| w.backdrop))
             .collect()
     };
-    // The section's background and, on Windows where grouped rows are
-    // separate cards, each row's card: all below every row.
-    assert!(!backdrops.is_empty(), "a section background");
+    // The section's background (hidden while rows are cards) and, on
+    // Windows where grouped rows are separate cards, each row's card: all
+    // below every row.
+    assert_eq!(
+        backdrops.len(),
+        3,
+        "one section background and a card for each of the two rows"
+    );
     let rows = children.len() - backdrops.len();
     assert!(
         children[rows..].iter().all(|id| backdrops.contains(id)),
