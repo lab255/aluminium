@@ -210,9 +210,11 @@ bottom (`Insets::PAGE`; `.margin(..)` replaces it), and stacks its children
 `Space::Control` apart. With `.width(PageWidth::Readable)`, the default, its
 content column is clamped to the theme's `content_max_width` (none on
 macOS, 1000 on Windows, 600 on GNOME) and centred; `PageWidth::Full` lets
-it take the whole width (a table, a canvas). `.title("Appearance")` puts a
-`TextRole::Title1` heading above the content, `Space::Control` above the
-first child. `.test_id("settings")` names the page's scroll view
+it take the whole width (a table, a canvas). `.title("Appearance")` gives
+the page a title the idiom's way (a window has one title): on Windows a
+large `TextRole::Title1` heading above the content, `Space::Control` above
+the first child; on macOS and GNOME the window's title, with no heading. It
+follows an idiom switch. `.test_id("settings")` names the page's scroll view
 `"settings"` and its title heading `"settings.title"` for UI tests. Its content is in a scroll view that
 scrolls when the content is taller than the page (`PageScroll::Automatic`).
 A growing `Scroll` among its own children (a list, also when wrapped in a
