@@ -15,11 +15,11 @@ use std::ffi::c_void;
 use aluminium_core::protocol::{
     Appearance, ControlSize, Rgba, Size, SystemColor, TextStyle, WidgetKind,
 };
-use aluminium_core::{ControlMetrics, DefaultMetrics, PlatformMetrics};
+use aluminium_core::{ControlMetrics, DefaultMetrics, LayoutMetrics, PlatformMetrics};
 
 use super::appearance::{system_rgba, Palette};
 use super::text::{create_font, text_metrics};
-use crate::logic::to_pt;
+use crate::logic::{fluent_body, to_pt};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, RECT, SIZE, WPARAM};
@@ -43,14 +43,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// descender.
 const SAMPLE: &str = "Sample";
 
-/// Microsoft's body font when the system reports none: Segoe UI 9pt, a
-/// 12px em at 96 DPI.
-const FALLBACK_BODY: f32 = 12.0;
+/// The message font's em at the default text size: Segoe UI 9pt, a 12px em
+/// at 96 DPI.
+const STOCK_MESSAGE_EM: f32 = 12.0;
 
 /// Metrics measured once from the system font and real controls.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Win32Metrics {
-    /// The message font's em, in logical points (`|lfHeight| × 96 / dpi`).
+    /// The body font size in logical points: Fluent's 14 at the stock
+    /// message font (`body_font_size`).
     pub(crate) body: f32,
     /// Push button: `BCM_GETIDEALSIZE` minus the text.
     pub(crate) button: Size,
@@ -73,7 +74,7 @@ impl Win32Metrics {
     pub(crate) fn measure(hinstance: HINSTANCE, face: &[u16; 32], dpi: u32) -> Self {
         let dpi = dpi.max(1);
         let body = body_font_size(dpi);
-        let font = create_font(face, body, false, dpi);
+        let font = create_font(face, body, 400, dpi);
         let defaults = Self::defaults(body);
         if font.0.is_null() {
             return defaults;
@@ -134,6 +135,14 @@ impl PlatformMetrics for Win32Metrics {
         TextStyle::new(self.body)
     }
 
+    /// Fluent's spacing (`LayoutMetrics::windows`), on every Windows host
+    /// (the trait's default would follow the compile target). The values
+    /// are logical points, so each monitor's DPI scales them like any
+    /// frame.
+    fn layout_metrics(&self) -> LayoutMetrics {
+        LayoutMetrics::windows()
+    }
+
     fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {
         // The trait must be pure, so this ignores high contrast (a live
         // system setting); the backend resolves colours it paints itself
@@ -147,8 +156,15 @@ impl PlatformMetrics for Win32Metrics {
     }
 }
 
-/// The message font's em at `dpi`, in logical points.
+/// The body font size at `dpi`, in logical points: Fluent's 14, scaled by
+/// how far the user's message font is from the stock 9pt, so a larger
+/// system text size still enlarges it.
 fn body_font_size(dpi: u32) -> f32 {
+    fluent_body(message_em(dpi))
+}
+
+/// The message font's em at `dpi`, in logical points.
+fn message_em(dpi: u32) -> f32 {
     let mut ncm = NONCLIENTMETRICSW {
         cbSize: std::mem::size_of::<NONCLIENTMETRICSW>() as u32,
         ..Default::default()
@@ -165,7 +181,7 @@ fn body_font_size(dpi: u32) -> f32 {
     };
     let height = ncm.lfMessageFont.lfHeight;
     if ok.is_err() || height == 0 {
-        return FALLBACK_BODY;
+        return STOCK_MESSAGE_EM;
     }
     // A negative lfHeight is the em height; a positive one is the cell
     // height, which includes internal leading. Either way it is in pixels

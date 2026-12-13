@@ -16,7 +16,7 @@ use aluminium_core::protocol::{Event, HeuristicMeasurer, WidgetId, WidgetKind, W
 
 use super::comctl::VisualStyles;
 use super::driver::Win32TestDriver;
-use super::text::{create_font, message_font_face, text_metrics};
+use super::text::{create_font, text_metrics, ui_font_face};
 use super::widgets::get_font;
 use crate::logic::{to_pt, to_px};
 
@@ -471,8 +471,8 @@ fn focus_is_restored_when_the_window_is_reactivated() {
 #[test]
 fn a_13pt_font_at_144_dpi_is_20_pixels_high() {
     let _serial = serial();
-    let face = message_font_face();
-    let font = create_font(&face, 13.0, false, 144);
+    let face = ui_font_face();
+    let font = create_font(&face, 13.0, 400, 144);
     assert!(!font.0.is_null());
     let mut logfont = LOGFONTW::default();
     // SAFETY: logfont is valid for writes of its size; the font and DC are
@@ -522,7 +522,7 @@ fn radio_rows_sit_on_a_fixed_pitch_top_aligned() {
             w.font_size,
         )
     };
-    let (_, line_px) = get_font(&shared, size, false, dpi).expect("font");
+    let (_, line_px) = get_font(&shared, size, 400, dpi).expect("font");
     let row_h_pt = to_pt(line_px, dpi);
     assert_eq!(rows.len(), 3);
     let rects: Vec<RECT> = rows.iter().map(|r| rect_in_parent(*r)).collect();
