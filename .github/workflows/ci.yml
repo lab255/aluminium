@@ -7,7 +7,8 @@ name: CI
 #                 TypeScript on QuickJS, Node and Bun), prebuilt Node/Bun
 #                 libraries staged and uploaded as prebuilt-<os>
 #   native (3 OS) native example runs with the ALUMINIUM_SMOKE_MS self-quit
-#                 hook (on macOS the TypeScript examples under Node too),
+#                 hook (on macOS the TypeScript examples under Node and
+#                 Bun too),
 #                 then the conformance scenarios on the native backend
 #                 through its test driver, compared with headless after every
 #                 step, against the platform's expected-failure list; all on
@@ -306,6 +307,8 @@ jobs:
           bun packages/scripts/test/stage.test.mjs
           node packages/aluminium-node/test/examples.test.mjs
           bun packages/aluminium-bun/test/examples.test.mjs
+          node packages/aluminium-node/test/lifecycle.test.mjs
+          bun packages/aluminium-bun/test/lifecycle.test.mjs
           for example in examples/*.ts; do
             echo "alu-node run $example --headless"
             node packages/aluminium-node/bin/alu-node.js run "$example" --headless
@@ -401,8 +404,9 @@ jobs:
           fi
 
       # WS-8 Phase C, macOS: every TypeScript example natively under Node
-      # until its smoke timer quits it, and a 200 ms busy loop in app code
-      # that must not block a native window resize
+      # and under Bun until its smoke timer quits it, a worker that dies
+      # after startup failing the run at once, and (Node) a 200 ms busy loop
+      # in app code that must not block a native window resize
       # (packages/aluminium-node/test/fixtures/busy-resize.ts).
       - name: Fetch the prebuilt Node addon (macOS)
         if: ${{ !cancelled() && runner.os == 'macOS' }}
@@ -419,6 +423,13 @@ jobs:
       - name: TypeScript examples natively under Node (macOS)
         if: ${{ !cancelled() && runner.os == 'macOS' }}
         run: node packages/aluminium-node/test/native-macos.test.mjs
+
+      - uses: oven-sh/setup-bun@v2
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+
+      - name: TypeScript examples natively under Bun (macOS)
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: bun packages/aluminium-bun/test/native-macos.test.mjs
 
       - name: Run the conformance scenarios natively
         if: ${{ !cancelled() }}
