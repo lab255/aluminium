@@ -1,55 +1,104 @@
 ## filtered
-window 1 "Contacts" 560x420
-  Scroll #1 [0,0 560x420]
-    Label #2 "Filter:" [20,24 57x19]
-    TextInput #3 "Muster" [85,20 455x24]
-    Scroll #4 [20,52 520x58]
-      Button #5 "   Mustermann, Max" [0,4 520x27]
-      Button #6 "   Mustermann, Erika" [0,31 520x27]
-    Label #10 "Name" [18,130 524x19]
-    TextInput #11 "" [20,155 180x24]
-    Label #12 "Surname" [18,187 524x19]
-    TextInput #13 "" [20,212 180x24]
-    Button #14 "Create" [20,373 70x27] disabled
-    Button #15 "Update" [102,373 70x27] disabled
-    Button #16 "Delete" [184,373 70x27] disabled
+window 1 "Contacts" 640x440
+  Scroll #1 [0,0 640x440]
+    TextInput #2 "Muster" [20,20 220x24]
+    Surface #3 [20,52 220x368]
+      Scroll #4 [0,0 220x368]
+        Surface #9 [2,2 216x28]
+          Label #10 "Erika Mustermann" [8,5 200x19]
+        Surface #11 [2,30 216x28]
+          Label #12 "Max Mustermann" [8,5 200x19]
+      Label #15 "No Results" [0,0 0x0] hidden
+      Label #16 "No surname starts with that." [0,0 0x0] hidden
+    Label #17 "Name" [260,20 37x19]
+    Surface #18 [260,45 360x106]
+    Label #19 "First name" [260,20 0x0] hidden
+    Label #20 "First name" [272,45 0x0] hidden
+    Label #21 "First name" [272,56 80x19]
+    TextInput #22 "" [444,53 164x24]
+    Divider #23 [272,85 348x1]
+    Label #24 "Surname" [260,20 0x0] hidden
+    Label #25 "Surname" [272,86 0x0] hidden
+    Label #26 "Surname" [272,94 57x19]
+    Label #27 "Used to sort and filter the list." [272,115 164x28]
+    TextInput #28 "" [444,107 164x24]
+    Label #29 "Used to sort and filter the list." [260,20 0x0] hidden
+    Button #30 "Delete…" [260,393 77x27] disabled
+    Button #31 "New" [424,393 47x27] disabled
+    Button #32 "Save" [483,393 55x27] disabled
+    Button #33 "Create" [550,393 70x27] disabled
 
 ## created
-window 1 "Contacts" 560x420
-  Scroll #1 [0,0 560x420]
-    Label #2 "Filter:" [20,24 57x19]
-    TextInput #3 "" [85,20 455x24]
-    Scroll #4 [20,52 520x166]
-      Button #5 "   Hans, Emil" [0,4 520x27]
-      Button #6 "   Mustermann, Max" [0,31 520x27]
-      Button #17 "   Tisch, Roman" [0,58 520x27]
-      Button #18 "   Mustermann, Erika" [0,85 520x27]
-      Button #19 "   Doe, John" [0,112 520x27]
-      Button #20 "▸ Lovelace, Ada" [0,139 520x27]
-    Label #10 "Name" [18,238 524x19]
-    TextInput #11 "Ada" [20,263 180x24]
-    Label #12 "Surname" [18,295 524x19]
-    TextInput #13 "Lovelace" [20,320 180x24]
-    Button #14 "Create" [20,373 70x27]
-    Button #15 "Update" [102,373 70x27]
-    Button #16 "Delete" [184,373 70x27]
+window 1 "Contacts" 640x440
+  Scroll #1 [0,0 640x440]
+    TextInput #2 "" [20,20 220x24]
+    Surface #3 [20,52 220x368]
+      Scroll #4 [0,0 220x368]
+        Surface #34 [2,2 216x28]
+          Label #35 "John Doe" [8,5 200x19]
+        Surface #36 [2,30 216x28]
+          Label #37 "Emil Hans" [8,5 200x19]
+        Surface #40 [2,58 216x28]
+          Label #41 "Ada Lovelace" [8,5 200x19]
+        Surface #9 [2,86 216x28]
+          Label #10 "Erika Mustermann" [8,5 200x19]
+        Surface #11 [2,114 216x28]
+          Label #12 "Max Mustermann" [8,5 200x19]
+        Surface #38 [2,142 216x28]
+          Label #39 "Roman Tisch" [8,5 200x19]
+      Label #15 "No Results" [0,0 0x0] hidden
+      Label #16 "No surname starts with that." [0,0 0x0] hidden
+    Label #17 "Name" [260,20 37x19]
+    Surface #18 [260,45 360x106]
+    Label #19 "First name" [260,20 0x0] hidden
+    Label #20 "First name" [272,45 0x0] hidden
+    Label #21 "First name" [272,56 80x19]
+    TextInput #22 "Ada" [444,53 164x24]
+    Divider #23 [272,85 348x1]
+    Label #24 "Surname" [260,20 0x0] hidden
+    Label #25 "Surname" [272,86 0x0] hidden
+    Label #26 "Surname" [272,94 57x19]
+    Label #27 "Used to sort and filter the list." [272,115 164x28]
+    TextInput #28 "Lovelace" [444,107 164x24]
+    Label #29 "Used to sort and filter the list." [260,20 0x0] hidden
+    Button #30 "Delete…" [260,393 77x27]
+    Button #31 "New" [424,393 47x27]
+    Button #32 "Save" [483,393 55x27] disabled
+    Button #33 "Create" [550,393 70x27] disabled
 
 ## deleted
-window 1 "Contacts" 560x420
-  Scroll #1 [0,0 560x420]
-    Label #2 "Filter:" [20,24 57x19]
-    TextInput #3 "" [85,20 455x24]
-    Scroll #4 [20,52 520x139]
-      Button #5 "   Hans, Emil" [0,4 520x27]
-      Button #6 "   Mustermann, Max" [0,31 520x27]
-      Button #17 "   Tisch, Roman" [0,58 520x27]
-      Button #18 "   Mustermann, Erika" [0,85 520x27]
-      Button #19 "   Lovelace, Ada" [0,112 520x27]
-    Label #10 "Name" [18,211 524x19]
-    TextInput #11 "" [20,236 180x24]
-    Label #12 "Surname" [18,268 524x19]
-    TextInput #13 "" [20,293 180x24]
-    Button #14 "Create" [20,373 70x27] disabled
-    Button #15 "Update" [102,373 70x27] disabled
-    Button #16 "Delete" [184,373 70x27] disabled
+window 1 "Contacts" 640x440
+  Scroll #1 [0,0 640x440]
+    TextInput #2 "" [20,20 220x24]
+    Surface #3 [20,52 220x368] focused
+      Scroll #4 [0,0 220x368]
+        Surface #36 [2,2 216x28]
+          Label #37 "Emil Hans" [8,5 200x19]
+        Surface #40 [2,30 216x28]
+          Label #41 "Ada Lovelace" [8,5 200x19]
+        Surface #9 [2,58 216x28]
+          Label #10 "Erika Mustermann" [8,5 200x19]
+        Surface #11 [2,86 216x28]
+          Label #12 "Max Mustermann" [8,5 200x19]
+        Surface #38 [2,114 216x28]
+          Label #39 "Roman Tisch" [8,5 200x19]
+      Label #15 "No Results" [0,0 0x0] hidden
+      Label #16 "No surname starts with that." [0,0 0x0] hidden
+    Label #17 "Name" [260,20 37x19]
+    Surface #18 [260,45 360x106]
+    Label #19 "First name" [260,20 0x0] hidden
+    Label #20 "First name" [272,45 0x0] hidden
+    Label #21 "First name" [272,56 80x19]
+    TextInput #22 "" [444,53 164x24]
+    Divider #23 [272,85 348x1]
+    Label #24 "Surname" [260,20 0x0] hidden
+    Label #25 "Surname" [272,86 0x0] hidden
+    Label #26 "Surname" [272,94 57x19]
+    Label #27 "Used to sort and filter the list." [272,115 164x28]
+    TextInput #28 "" [444,107 164x24]
+    Label #29 "Used to sort and filter the list." [260,20 0x0] hidden
+    Button #30 "Delete…" [260,393 77x27] disabled
+    Button #31 "New" [424,393 47x27] disabled
+    Button #32 "Save" [483,393 55x27] disabled
+    Button #33 "Create" [550,393 70x27] disabled
 

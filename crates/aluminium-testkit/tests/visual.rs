@@ -127,6 +127,18 @@ fn scenes() -> Vec<SceneSpec> {
         build: settings,
         appearance: Appearance::Light,
     });
+    // The small examples' capture scenes (WS-11 Phase B), in light and
+    // dark. They have no baselines yet, so they are report-only until
+    // WS-7 Phase D blesses them.
+    for scene in examples::capture_scenes() {
+        for (suffix, appearance) in [("light", Appearance::Light), ("dark", Appearance::Dark)] {
+            all.push(SceneSpec {
+                name: format!("{}.{suffix}", scene.name),
+                build: scene.scenario,
+                appearance,
+            });
+        }
+    }
     all
 }
 
