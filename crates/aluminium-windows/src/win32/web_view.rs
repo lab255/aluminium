@@ -1065,10 +1065,12 @@ fn source_changed(shared: &Rc<Shared>, id: WidgetId, args: ICoreWebView2SourceCh
         })
     };
     if let Some((webview, url, messages)) = found {
-        dispatch_event(shared, Event::WebViewNavigated { id, url });
+        // The queued messages go first: a message the app posts from
+        // `on_navigated` was posted after them, so it must arrive after.
         for message in messages {
             post_now(&webview, &message);
         }
+        dispatch_event(shared, Event::WebViewNavigated { id, url });
     }
 }
 
