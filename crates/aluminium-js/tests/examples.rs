@@ -241,5 +241,18 @@ fn gallery() {
     ui.resize(WindowId(1), 400.0, 560.0);
     assert!(ui.has_text("400 × 560 pt · Compact"), "{:?}", ui.texts());
     assert!(ui.has_text("1 clicks") && ui.has_text("Picked: Cherry"));
+    // The image strip fits the scroll viewport at every supported width.
+    for width in [320.0, 400.0, 599.0, 600.0, 760.0, 999.0, 1000.0, 1400.0] {
+        ui.resize(WindowId(1), width, 560.0);
+        let viewport = all(&ui, WidgetKind::Scroll)[0].1.frame.width;
+        for (_, image) in all(&ui, WidgetKind::Image) {
+            let (x, w) = (image.frame.x, image.frame.width);
+            assert!(
+                x >= 0.0 && x + w <= viewport + 0.5,
+                "at {width} pt, an image spans {x}…{} in a {viewport} pt viewport",
+                x + w
+            );
+        }
+    }
     no_errors(&errors);
 }

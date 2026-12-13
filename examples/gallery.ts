@@ -198,12 +198,16 @@ function fittedImage(label: string, fit: ImageFit) {
   ).gap(SPACE.related);
 }
 
-function imageSection() {
+/**
+ * The three fits side by side (about 400 pt), or stacked where that is
+ * wider than the room there is: in a compact window, whose scroll viewport
+ * can be 280 pt.
+ */
+function imageSection(stacked = false) {
+  const images = [fittedImage('Contain', 'contain'), fittedImage('Cover', 'cover'), fittedImage('Stretch', 'stretch')];
   return section(
     'Image',
-    Row(fittedImage('Contain', 'contain'), fittedImage('Cover', 'cover'), fittedImage('Stretch', 'stretch'))
-      .gap(SPACE.lg)
-      .align('start'),
+    stacked ? Column(...images).gap(SPACE.md) : Row(...images).gap(SPACE.lg).align('start'),
   );
 }
 
@@ -295,7 +299,7 @@ run(
                 progressSection(progress, busy),
                 selectSection(fruit),
                 formSection(advanced, shirt, qty),
-                imageSection(),
+                imageSection(true),
                 glass(),
               )
                 .gap(SPACE.group)
@@ -311,7 +315,12 @@ run(
                 Row(textAreaSection(notes).grow(), progressSection(progress, busy).grow(), selectSection(fruit).grow())
                   .gap(SPACE.group)
                   .align('start'),
-                Row(formSection(advanced, shirt, qty).grow(), imageSection()).gap(SPACE.group).align('start'),
+                // The image strip keeps its intrinsic width beside the form in
+                // an expanded window; in a medium one the two would not fit
+                // side by side, so the strip gets a row of its own.
+                bp.get() === 'expanded'
+                  ? Row(formSection(advanced, shirt, qty).grow(), imageSection()).gap(SPACE.group).align('start')
+                  : Column(formSection(advanced, shirt, qty), imageSection()).gap(SPACE.group),
                 glass(),
               )
                 .gap(SPACE.group)

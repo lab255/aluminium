@@ -215,6 +215,19 @@ export const SESSIONS = {
     v = ui.view();
     assert.ok(v.has('400 × 560 pt · Compact'), v.texts());
     assert.ok(v.has('1 clicks') && v.has('Picked: Cherry'));
+    // The image strip fits the scroll viewport at every supported width.
+    for (const width of [320, 400, 599, 600, 760, 999, 1000, 1400]) {
+      await ui.resize(1, width, 560);
+      v = ui.view();
+      const scroll = v.all('Scroll')[0];
+      for (const image of v.all('Image')) {
+        const [x, , w] = image.frame;
+        assert.ok(
+          x >= 0 && x + w <= scroll.frame[2] + 0.5,
+          `at ${width} pt, ${image.a11yLabel} spans ${x}…${x + w} in a ${scroll.frame[2]} pt viewport`,
+        );
+      }
+    }
   },
 };
 
