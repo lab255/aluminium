@@ -198,6 +198,7 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.icons = true;
     capabilities.font_weights = true;
     capabilities.line_height = true;
+    capabilities.surface_roles = true;
     capabilities
 }
 

@@ -59,6 +59,7 @@ mod range;
 mod shape;
 mod split;
 mod surface;
+mod surface_role;
 mod text;
 mod toolbar;
 mod wake;

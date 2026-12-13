@@ -95,6 +95,10 @@ pub const TESTS: &[(&str, fn())] = &[
         line_height_is_rendered_and_measured_alike,
     ),
     (
+        "chrome::surface_roles_paint_appkits_own_looks",
+        surface_roles_paint_appkits_own_looks,
+    ),
+    (
         "chrome::the_middle_button_is_reported",
         the_middle_button_is_reported,
     ),
@@ -868,4 +872,87 @@ fn line_height_is_rendered_and_measured_alike() {
         "frame {tall_h}, AppKit fits {fit}"
     );
     assert_eq!(tall.stringValue().to_string(), "two");
+}
+
+// ---- surface roles -------------------------------------------------------------
+
+/// With `surface_roles` the core sends only the role: a sidebar is AppKit's
+/// behind-window sidebar vibrancy, a group a rounded, outlined box on the
+/// system fill, and the app's own background still wins.
+fn surface_roles_paint_appkits_own_looks() {
+    use objc2_app_kit::{NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectView};
+    let app = App::new().window(
+        Window::new("Roles", || {
+            Row::new()
+                .child(
+                    Surface::new()
+                        .role(aluminium_core::SurfaceRole::Sidebar)
+                        .width(150.0)
+                        .height(200.0)
+                        .test_id("sidebar")
+                        .child(Text::new("Inbox")),
+                )
+                .child(
+                    Column::new()
+                        .padding(20.0)
+                        .gap(10.0)
+                        .child(
+                            Surface::new()
+                                .role(aluminium_core::SurfaceRole::Group)
+                                .width(200.0)
+                                .height(60.0)
+                                .test_id("group"),
+                        )
+                        .child(
+                            Surface::new()
+                                .role(aluminium_core::SurfaceRole::Card)
+                                .background(aluminium_core::Rgba::rgb(255, 0, 0))
+                                .width(200.0)
+                                .height(60.0)
+                                .test_id("card"),
+                        ),
+                )
+                .into()
+        })
+        .size(500.0, 300.0),
+    );
+    let driver = driver(app);
+    assert!(driver.core().capabilities().surface_roles);
+    let sidebar = by_test_id(&driver, "sidebar");
+    assert_eq!(
+        driver.surface_role(sidebar),
+        Some(aluminium_core::SurfaceRole::Sidebar)
+    );
+    let view = driver.view(sidebar).unwrap();
+    let effect = view
+        .subviews()
+        .iter()
+        .find_map(|v| v.downcast::<NSVisualEffectView>().ok())
+        .expect("a visual-effect view behind the sidebar");
+    assert_eq!(effect.material(), NSVisualEffectMaterial::Sidebar);
+    assert_eq!(
+        effect.blendingMode(),
+        NSVisualEffectBlendingMode::BehindWindow
+    );
+
+    let group = driver.view(by_test_id(&driver, "group")).unwrap();
+    let layer = group.layer().expect("layer-backed");
+    assert_eq!(layer.cornerRadius(), 10.0);
+    assert_eq!(layer.borderWidth(), 1.0);
+    let fill = layer.backgroundColor().expect("a fill");
+    let alpha = objc2_core_graphics::CGColor::alpha(Some(&fill));
+    assert!(alpha > 0.0, "the group is filled");
+
+    // The app's background wins over the role's fill; the radius is the
+    // role's.
+    let card = driver.view(by_test_id(&driver, "card")).unwrap();
+    let rep = super::common::render_layer(&card);
+    let colour = super::common::densest_pixel(&rep);
+    assert!(
+        colour.redComponent() > 0.8
+            && colour.greenComponent() < 0.3
+            && colour.blueComponent() < 0.3,
+        "the card is the app's red: {colour:?}"
+    );
+    assert_eq!(card.layer().unwrap().cornerRadius(), 12.0);
 }

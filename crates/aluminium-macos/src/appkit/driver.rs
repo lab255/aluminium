@@ -1867,6 +1867,15 @@ impl MacosTestDriver {
         self.shared.native_toolbar(window)
     }
 
+    /// The `SurfaceRole` surface `id` paints.
+    pub fn surface_role(&self, id: WidgetId) -> Option<aluminium_core::SurfaceRole> {
+        let st = self.shared.state.borrow();
+        match st.widgets.get(&id).map(|e| &e.widget) {
+            Some(NativeWidget::Surface(view)) => view.surface_role(),
+            _ => None,
+        }
+    }
+
     /// The SF Symbol image `id` shows, if it shows an icon.
     pub fn image_symbol(&self, id: WidgetId) -> Option<String> {
         let st = self.shared.state.borrow();
