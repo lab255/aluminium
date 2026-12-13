@@ -277,6 +277,19 @@ impl GtkTestDriver {
         a11y::atspi::do_action(&self.shared, id, index)
     }
 
+    /// The layout metrics this backend gives the core.
+    pub fn layout_metrics(&self) -> aluminium_core::theme::LayoutMetrics {
+        use aluminium_core::metrics::PlatformMetrics;
+        self.shared.metrics.layout_metrics()
+    }
+
+    /// Each libadwaita layout metric's raw measurement, taken afresh from
+    /// its source widget (see `layout`'s docs).
+    #[cfg(feature = "libadwaita")]
+    pub fn layout_metric_sources() -> super::LayoutSources {
+        super::layout::adw::sources()
+    }
+
     /// The control metrics this backend gave the core, per kind and
     /// control size: measured from prototype GTK widgets, or the core's
     /// defaults when the driver was built with a substitute measurer.
@@ -585,9 +598,12 @@ impl GtkTestDriver {
         sync_appearance(&self.shared);
     }
 
-    /// Whether GTK is currently asked to render its dark variant.
+    /// Whether GTK is currently asked to render its dark variant (with
+    /// libadwaita, whether its style manager renders dark).
     pub fn renders_dark(&self) -> bool {
-        gtk4::Settings::default().is_some_and(|s| s.is_gtk_application_prefer_dark_theme())
+        super::adw::is_dark().unwrap_or_else(|| {
+            gtk4::Settings::default().is_some_and(|s| s.is_gtk_application_prefer_dark_theme())
+        })
     }
 }
 

@@ -77,6 +77,10 @@ pub const CASES: &[Case] = &[
         escape_on_an_alert_chooses_its_cancel_button,
     ),
     (
+        "an_alert_too_big_for_its_window_is_gtks_own",
+        an_alert_too_big_for_its_window_is_gtks_own,
+    ),
+    (
         "alerts_in_one_window_are_shown_one_at_a_time",
         alerts_in_one_window_are_shown_one_at_a_time,
     ),
@@ -739,8 +743,27 @@ fn alert_app(answers: &Answers, times: usize) -> App {
                 })
                 .into()
         })
-        .size(400.0, 200.0),
+        .size(400.0, 260.0),
     )
+}
+
+fn type_name(widget: &gtk4::Widget) -> String {
+    widget.type_().name().to_string()
+}
+
+/// `root` and every widget under it.
+fn descendants(root: &gtk4::Widget) -> Vec<gtk4::Widget> {
+    let mut all = vec![root.clone()];
+    let mut next = 0;
+    while next < all.len() {
+        let mut child = all[next].first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            all.push(widget);
+        }
+        next += 1;
+    }
+    all
 }
 
 fn an_alert_shows_its_buttons_and_reports_the_choice_once() {
@@ -752,13 +775,45 @@ fn an_alert_shows_its_buttons_and_reports_the_choice_once() {
     let (id, window, titles) = alerts[0].clone();
     assert_eq!(window, MAIN);
     assert_eq!(titles, ["Cancel", "Delete", "Keep"], "GNOME's order");
-    let dialog = driver.alert_window(id).expect("GTK's dialog");
-    assert!(dialog.is_visible());
-    assert_eq!(
-        dialog.transient_for().map(|w| w.upcast::<gtk4::Widget>()),
-        driver.window(MAIN).map(|w| w.upcast::<gtk4::Widget>()),
-        "transient for its window"
-    );
+    let main = driver.window(MAIN).map(|w| w.upcast::<gtk4::Widget>());
+    if GtkTestDriver::uses_libadwaita() {
+        // libadwaita's dialog, drawn inside its window, with the roles'
+        // appearances.
+        let dialog = driver.alert_widget(id).expect("libadwaita's dialog");
+        assert!(dialog.is_mapped());
+        assert_eq!(type_name(&dialog), "AdwAlertDialog");
+        assert!(driver.alert_window(id).is_none(), "no window of its own");
+        assert_eq!(
+            dialog.root().map(|r| r.upcast::<gtk4::Widget>()),
+            main,
+            "inside its window"
+        );
+        let class_of = |title: &str| {
+            let button = descendants(&dialog)
+                .into_iter()
+                .find(|w| {
+                    w.downcast_ref::<gtk4::Button>()
+                        .is_some_and(|b| b.label().as_deref() == Some(title))
+                })
+                .unwrap_or_else(|| panic!("no button {title:?}"));
+            (
+                // libadwaita 1.5 names them without `-action`.
+                button.has_css_class("destructive-action") || button.has_css_class("destructive"),
+                button.has_css_class("suggested-action") || button.has_css_class("suggested"),
+            )
+        };
+        assert_eq!(class_of("Delete"), (true, false), "Destructive");
+        assert_eq!(class_of("Keep"), (false, true), "Default is suggested");
+        assert_eq!(class_of("Cancel"), (false, false));
+    } else {
+        let dialog = driver.alert_window(id).expect("GTK's dialog");
+        assert!(dialog.is_visible());
+        assert_eq!(
+            dialog.transient_for().map(|w| w.upcast::<gtk4::Widget>()),
+            main,
+            "transient for its window"
+        );
+    }
     driver.clear_events();
     driver.respond_to_alert(id, Some(0)).unwrap();
     driver.pump(SETTLE);
@@ -774,6 +829,55 @@ fn an_alert_shows_its_buttons_and_reports_the_choice_once() {
         .filter(|e| matches!(e, Event::AlertCompleted { .. }))
         .count();
     assert_eq!(completions, 1);
+}
+
+/// With libadwaita, an alert too big for its window is GTK's alert dialog
+/// in a window of its own, transient for and modal to the alert's
+/// (libadwaita would squeeze its own inside, and warn), and answers as one
+/// inside does.
+fn an_alert_too_big_for_its_window_is_gtks_own() {
+    if !GtkTestDriver::uses_libadwaita() {
+        return;
+    }
+    let answers: Answers = Rc::default();
+    let a = answers.clone();
+    let app = App::new().window(
+        Window::new("Tiny", move || {
+            let a = a.clone();
+            Button::new("Ask")
+                .on_click(move || {
+                    let a = a.clone();
+                    show_alert(
+                        AlertOptions::new("Delete?")
+                            .message("This cannot be undone.")
+                            .button(AlertButton::new("Delete").role(ButtonRole::Destructive))
+                            .button(AlertButton::new("Cancel").role(ButtonRole::Cancel)),
+                        move |button| a.borrow_mut().push(button),
+                    );
+                })
+                .into()
+        })
+        .size(200.0, 80.0),
+    );
+    let mut driver = boot(app);
+    click_text(&mut driver, "Ask");
+    let id = driver.alerts()[0].0;
+    let own = driver.alert_window(id).expect("a window of its own");
+    assert!(own.is_visible() && own.is_modal());
+    assert_eq!(
+        own.transient_for().map(|w| w.upcast::<gtk4::Widget>()),
+        driver.window(MAIN).map(|w| w.upcast::<gtk4::Widget>()),
+        "transient for the alert's window"
+    );
+    assert_eq!(
+        driver.alert_widget(id),
+        Some(own.clone().upcast()),
+        "GTK's dialog, not libadwaita's"
+    );
+    driver.respond_to_alert(id, None).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(*answers.borrow(), [Some(1)], "Escape chose Cancel");
+    assert!(driver.alerts().is_empty());
 }
 
 fn escape_on_an_alert_chooses_its_cancel_button() {

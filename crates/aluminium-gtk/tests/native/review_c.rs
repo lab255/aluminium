@@ -632,7 +632,12 @@ fn a_modal_alert_blocks_an_open_sheet() {
     let sheet = alerts.iter().find(|a| a.1 == MAIN).unwrap().0;
     let modal = alerts.iter().find(|a| a.1 != MAIN).unwrap().0;
     // Apart, so the click on the sheet lands on the sheet.
-    let modal_window = driver.alert_window(modal).unwrap();
+    // (With libadwaita the alert may be drawn inside its window: move that.)
+    let in_window = driver.alert_window(modal).is_none();
+    let modal_window = driver.alert_window(modal).unwrap_or_else(|| {
+        let root = driver.alert_widget(modal).unwrap().root().unwrap();
+        root.downcast::<gtk4::Window>().unwrap()
+    });
     driver.place_native_window(&modal_window, 600, 400).unwrap();
     driver.pump(SETTLE);
 
@@ -653,6 +658,12 @@ fn a_modal_alert_blocks_an_open_sheet() {
         driver.alerts().iter().map(|a| a.0).collect::<Vec<_>>(),
         [sheet]
     );
+    if in_window {
+        // The alert was drawn in its owner window, still open over the
+        // sheet's window: apart again.
+        driver.place_native_window(&modal_window, 600, 400).unwrap();
+        driver.pump(SETTLE);
+    }
     driver.respond_to_alert(sheet, Some(0)).unwrap();
     assert!(
         pump_until(&mut driver, Duration::from_secs(2), |d| d

@@ -622,16 +622,27 @@ fn window_appearance_follows_the_system() {
 
 fn window_appearance_follows_a_dark_theme() {
     let settings = gtk4::Settings::default().expect("settings");
-    let original = settings.gtk_theme_name();
     let mut driver = boot(apps::plain());
+    // Read after booting: libadwaita sets its own theme name when it
+    // starts, and putting back the one from before breaks its stylesheet
+    // for the tests that follow.
+    let original = settings.gtk_theme_name();
     // No portal preference, so the theme decides.
     driver.simulate_system_appearance(None);
     driver.clear_events();
     settings.set_gtk_theme_name(Some("Adwaita-dark"));
     driver.pump(SETTLE);
     let reports = appearance_reports(&driver);
+    let rendered_dark = driver.renders_dark();
     settings.set_gtk_theme_name(original.as_deref());
     driver.pump(SETTLE);
+    if GtkTestDriver::uses_libadwaita() {
+        // libadwaita loads its own stylesheet whatever the theme name: the
+        // window stays light, and says so.
+        assert_eq!(reports, vec![], "libadwaita ignores the theme name");
+        assert!(!rendered_dark);
+        return;
+    }
     assert_eq!(reports, vec![(WindowId(1), Appearance::Dark)]);
     assert_eq!(
         appearance_reports(&driver).last(),

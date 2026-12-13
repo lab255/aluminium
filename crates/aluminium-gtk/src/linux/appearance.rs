@@ -8,7 +8,10 @@
 //! uses GTK 4.20's own `gtk-interface-color-scheme` setting when GTK has
 //! it and it says dark or light, then falls back to the GTK theme name (a
 //! `-dark` theme) and to the `gtk-application-prefer-dark-theme` value from
-//! the user's `settings.ini`. Changes to any of these are followed.
+//! the user's `settings.ini`. Changes to any of these are followed. With
+//! libadwaita neither of the last two applies: its style manager loads its
+//! own stylesheet whatever the theme name, and follows only the colour
+//! scheme, so with no preference the appearance is light, as it renders.
 //!
 //! **Rendering it.** The effective appearance is written to
 //! `gtk-application-prefer-dark-theme`, so the theme's dark variant follows
@@ -195,6 +198,9 @@ impl SystemAppearance {
         if let Some(appearance) = self.interface_color_scheme() {
             return appearance;
         }
+        if super::adw::enabled() {
+            return Appearance::Light;
+        }
         if self.theme_is_dark_only() || self.initial_prefer_dark {
             Appearance::Dark
         } else {
@@ -216,12 +222,15 @@ impl SystemAppearance {
         }
     }
 
-    /// The theme has no light variant to switch to.
+    /// The theme has no light variant to switch to (never with
+    /// libadwaita, which ignores the theme name).
     pub(crate) fn theme_is_dark_only(&self) -> bool {
-        self.settings
-            .as_ref()
-            .and_then(|s| s.gtk_theme_name())
-            .is_some_and(|name| name.to_ascii_lowercase().ends_with("-dark"))
+        !super::adw::enabled()
+            && self
+                .settings
+                .as_ref()
+                .and_then(|s| s.gtk_theme_name())
+                .is_some_and(|name| name.to_ascii_lowercase().ends_with("-dark"))
     }
 
     /// Render `appearance`: ask the theme for its dark or light variant.

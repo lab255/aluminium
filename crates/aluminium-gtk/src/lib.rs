@@ -109,6 +109,8 @@ use aluminium_core::{AluError, Backend, UiCore};
 #[cfg(target_os = "linux")]
 mod linux;
 
+#[cfg(all(target_os = "linux", feature = "libadwaita"))]
+pub use linux::LayoutSources;
 #[cfg(target_os = "linux")]
 pub use linux::{
     AllocationMismatch, Capture, GtkTestDriver, ShapeColors, SplitFrames, SurfacePaint,

@@ -366,21 +366,29 @@ impl GtkTestDriver {
             .clone()
     }
 
+    /// The widget that draws alert `id` while it is on screen: libadwaita's
+    /// dialog (inside the alert's window), or GTK's dialog window.
+    pub fn alert_widget(&self, id: u64) -> Option<gtk4::Widget> {
+        let alerts = self.shared.alerts.borrow();
+        let alert = alerts.shown.iter().find(|a| a.id == id)?;
+        #[cfg(feature = "libadwaita")]
+        if let Some(dialog) = &alert.adw_dialog {
+            return Some(dialog.clone().upcast());
+        }
+        alert.dialog.clone().map(|w| w.upcast())
+    }
+
     /// Answer alert `id` as the user would, with real input: click the
     /// button at index `button` (into the buttons as sent), or press
     /// Escape for `None`.
     pub fn respond_to_alert(&mut self, id: u64, button: Option<usize>) -> Result<(), String> {
-        let (dialog, title) = {
+        let title = {
             let alerts = self.shared.alerts.borrow();
             let alert: &alerts::ShownAlert = alerts
                 .shown
                 .iter()
                 .find(|a| a.id == id)
                 .ok_or_else(|| format!("alert {id} is not on screen"))?;
-            let dialog = alert
-                .dialog
-                .clone()
-                .ok_or("the alert's dialog was not found")?;
             let title = match button {
                 Some(index) => {
                     let position = alert
@@ -392,11 +400,14 @@ impl GtkTestDriver {
                 }
                 None => None,
             };
-            (dialog, title)
+            title
         };
+        let dialog = self
+            .alert_widget(id)
+            .ok_or("the alert's dialog was not found")?;
         match title {
             Some(title) => {
-                let target = descendants(dialog.upcast_ref())
+                let target = descendants(&dialog)
                     .into_iter()
                     .find(|w| {
                         w.is_mapped()
@@ -407,9 +418,8 @@ impl GtkTestDriver {
                 real_click(&target, 1)
             }
             None => {
-                let widget: gtk4::Widget = dialog.upcast();
-                real_pointer(&widget).ok_or("the display takes no injected input")?;
-                key_press_on(&widget, Key::Escape, Modifiers::NONE);
+                real_pointer(&dialog).ok_or("the display takes no injected input")?;
+                key_press_on(&dialog, Key::Escape, Modifiers::NONE);
                 Ok(())
             }
         }

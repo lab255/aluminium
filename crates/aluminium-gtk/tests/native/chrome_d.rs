@@ -57,6 +57,10 @@ pub const CASES: &[Case] = &[
         "split_view_dividers_drag_clamp_and_collapse_as_headless_does",
         split_view_dividers_drag_clamp_and_collapse_as_headless_does,
     ),
+    (
+        "layout_metrics_are_measured_from_libadwaitas_widgets",
+        layout_metrics_are_measured_from_libadwaitas_widgets,
+    ),
 ];
 
 const MAIN: WindowId = WindowId(1);
@@ -658,4 +662,127 @@ fn surface_roles_paint_libadwaitas_surfaces() {
         }
     }
     driver.simulate_system_appearance(None);
+}
+
+// ---- layout metrics ---------------------------------------------------------
+
+/// Each layout metric the backend gives the core is its source widget's
+/// measurement (taken afresh here), and that measurement is libadwaita's
+/// published spacing. Without libadwaita, GNOME's starting table.
+fn layout_metrics_are_measured_from_libadwaitas_widgets() {
+    use aluminium_core::theme::LayoutMetrics;
+    let mut driver = GtkTestDriver::new(
+        App::new().window(Window::new("Metrics", || Text::new("metrics").into())),
+    )
+    .expect("GTK driver");
+    driver.pump(SETTLE);
+    let metrics = driver.layout_metrics();
+    if !GtkTestDriver::uses_libadwaita() {
+        assert_eq!(metrics, LayoutMetrics::gnome());
+    }
+    #[cfg(feature = "libadwaita")]
+    if GtkTestDriver::uses_libadwaita() {
+        let s = GtkTestDriver::layout_metric_sources();
+        // (metric, given to the core, measured from its source, libadwaita's value)
+        let rows = [
+            (
+                "window_margin: a preferences page's group inset",
+                metrics.window_margin,
+                s.window_margin,
+                12.0,
+            ),
+            (
+                "group: between preferences groups",
+                metrics.group,
+                s.group,
+                24.0,
+            ),
+            (
+                "section_header: a group's header to its list",
+                metrics.section_header,
+                s.section_header,
+                12.0,
+            ),
+            (
+                "button: between header bar buttons",
+                metrics.button,
+                s.button,
+                6.0,
+            ),
+            (
+                "row_inset_horizontal: an action row's title inset",
+                metrics.row_inset_horizontal,
+                s.row_inset_horizontal,
+                14.0,
+            ),
+            (
+                "row_inset_vertical: a tall action row's title inset",
+                metrics.row_inset_vertical,
+                s.row_inset_vertical,
+                8.0,
+            ),
+            (
+                "row_height_small: an action row's minimum",
+                metrics.row_height_small,
+                s.row_height,
+                54.0,
+            ),
+            (
+                "row_height_regular: an action row's minimum",
+                metrics.row_height_regular,
+                s.row_height,
+                54.0,
+            ),
+            (
+                "row_height_large: an action row's minimum",
+                metrics.row_height_large,
+                s.row_height,
+                54.0,
+            ),
+            (
+                "content_max_width: AdwClamp's maximum",
+                metrics.content_max_width.unwrap_or(0.0),
+                s.content_max_width,
+                600.0,
+            ),
+            (
+                "sidebar_width.min: AdwOverlaySplitView's",
+                metrics.sidebar_width.min,
+                s.sidebar_min,
+                180.0,
+            ),
+            (
+                "sidebar_width.max: AdwOverlaySplitView's",
+                metrics.sidebar_width.max,
+                s.sidebar_max,
+                280.0,
+            ),
+            (
+                "min_hit_target: a text button's minimum height",
+                metrics.min_hit_target,
+                s.min_hit_target,
+                34.0,
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (name, given, measured, adwaita) in rows {
+            if given != measured || measured != adwaita {
+                wrong.push(format!(
+                    "{name}: given {given}, measured {measured}, libadwaita {adwaita}"
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        let ideal = metrics.sidebar_width.ideal;
+        assert!(
+            (180.0..=280.0).contains(&ideal),
+            "the ideal within the range: {ideal}"
+        );
+        let gnome = LayoutMetrics::gnome();
+        assert_eq!(
+            (metrics.control, metrics.related),
+            (gnome.control, gnome.related),
+            "HIG constants"
+        );
+    }
 }

@@ -69,6 +69,7 @@ mod font;
 mod icons;
 mod ime;
 mod keys;
+mod layout;
 mod measure;
 mod menu;
 mod metrics;
@@ -89,6 +90,8 @@ pub use check::{AllocationMismatch, CHECK_FRAMES_ENV};
 pub use driver::GtkTestDriver;
 pub use driver_c::{Capture, ShapeColors, SurfacePaint};
 pub use driver_d::SplitFrames;
+#[cfg(feature = "libadwaita")]
+pub use layout::adw::Sources as LayoutSources;
 
 use aluminium_core::protocol::{
     AccessibilityRole, Appearance, ButtonRole, ButtonStyle, Capabilities, ControlSize,

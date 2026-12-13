@@ -117,11 +117,59 @@ pub(crate) fn window(app: Option<&gtk4::Application>) -> gtk4::ApplicationWindow
             Some(app) => libadwaita::ApplicationWindow::new(app),
             None => libadwaita::ApplicationWindow::builder().build(),
         };
+        // libadwaita gives its windows a 360x200 minimum (1.6+); the core
+        // owns window sizes (`min_size`), as without libadwaita.
+        window.set_size_request(-1, -1);
+        let blocked = leave_close_requests_to_the_core(window.upcast_ref());
+        debug_assert_eq!(blocked, 1, "libadwaita's dialog host handles close-request");
         return window.upcast();
     }
     match app {
         Some(app) => gtk4::ApplicationWindow::new(app),
         None => gtk4::ApplicationWindow::builder().build(),
+    }
+}
+
+/// libadwaita's dialog host answers its window's `close-request` while a
+/// dialog is up by closing the dialog and keeping the window. The contract
+/// gives every close request to the core (an alert goes with its window,
+/// reporting nothing), so the host's handler is blocked. Returns how many
+/// handlers were blocked.
+#[cfg(feature = "libadwaita")]
+fn leave_close_requests_to_the_core(window: &gtk4::Window) -> u32 {
+    let mut child = window.first_child();
+    let mut host = None;
+    while let Some(widget) = child {
+        if widget.type_().name() == "AdwDialogHost" {
+            host = Some(widget);
+            break;
+        }
+        child = widget.next_sibling();
+    }
+    let Some(host) = host else {
+        return 0;
+    };
+    let Some(signal) = gtk4::glib::subclass::signal::SignalId::lookup(
+        "close-request",
+        gtk4::Window::static_type(),
+    ) else {
+        return 0;
+    };
+    let instance: *mut gtk4::glib::gobject_ffi::GObject = window.as_ptr() as *mut _;
+    let data: *mut gtk4::glib::gobject_ffi::GObject = host.as_ptr() as *mut _;
+    // SAFETY: both are live objects; matching by signal and data only
+    // blocks the host's own handlers on this window's `close-request`.
+    unsafe {
+        gtk4::glib::gobject_ffi::g_signal_handlers_block_matched(
+            instance,
+            gtk4::glib::gobject_ffi::G_SIGNAL_MATCH_ID
+                | gtk4::glib::gobject_ffi::G_SIGNAL_MATCH_DATA,
+            gtk4::glib::translate::IntoGlib::into_glib(signal),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            data as *mut _,
+        )
     }
 }
 

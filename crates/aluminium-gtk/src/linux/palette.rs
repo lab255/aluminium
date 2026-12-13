@@ -170,6 +170,12 @@ fn read_table(dark: bool) -> Table {
         let found = match (color, accent) {
             (SystemColor::Accent | SystemColor::SelectedContentBackground, Some(a)) => Some(a),
             (SystemColor::Link, Some(a)) => Some(super::accent::standalone(a, dark)),
+            // The text variant of the theme's fill (see `accent`).
+            (SystemColor::Link, None) if !super::adw::enabled() => {
+                lookup(&["accent_bg_color", "theme_selected_bg_color"])
+                    .map(|fill| super::accent::standalone(fill, dark))
+                    .or(found)
+            }
             _ => found,
         };
         found.unwrap_or_else(|| color.placeholder_rgba())
@@ -183,7 +189,7 @@ pub(crate) fn set_accent(accent: Option<Rgba>) {
 }
 
 /// A named colour of the theme as it is loaded now.
-fn lookup_color(name: &str) -> Option<Rgba> {
+pub(crate) fn lookup_color(name: &str) -> Option<Rgba> {
     PROBE.with(|probe| {
         let mut probe = probe.borrow_mut();
         let label = probe.get_or_insert_with(gtk4::Label::default);

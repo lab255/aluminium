@@ -15,6 +15,11 @@
 //!   (`--accent-bg-color`, `--accent-color`), which its widgets paint
 //!   with.
 //!
+//! Without libadwaita and with no accent to define, only `accent_color`
+//! is defined: the theme's own `accent_bg_color` by the same rule. GTK's
+//! built-in Adwaita (4.16+) names one `accent_color` for both variants,
+//! the fill, which is not legible text on a dark window.
+//!
 //! The provider holds one variant (GTK before 4.16 has no media queries);
 //! it is reloaded when the appearance flips. The palette is keyed by the
 //! accent too and lays the same colours over what it reads (see
@@ -31,7 +36,8 @@ use std::cell::Cell;
 /// The provider and what it defines.
 pub(crate) struct AccentCss {
     provider: gtk4::CssProvider,
-    applied: Cell<Option<(Rgba, bool)>>,
+    /// The accent and variant last applied.
+    applied: Cell<Option<(Option<Rgba>, bool)>>,
 }
 
 impl AccentCss {
@@ -53,14 +59,38 @@ impl AccentCss {
     }
 
     /// Define the named colours for `accent` in the `dark` or light
-    /// variant (`None`: leave the theme's).
+    /// variant (`None`: leave the theme's, but for the text variant
+    /// without libadwaita).
     pub(crate) fn apply(&self, accent: Option<Rgba>, dark: bool) {
-        let wanted = accent.map(|a| (a, dark));
-        if self.applied.replace(wanted) != wanted {
-            let sheet = accent.map(|a| sheet(a, dark)).unwrap_or_default();
-            self.provider.load_from_data(&sheet);
+        let wanted = Some((accent, dark));
+        if self.applied.replace(wanted) == wanted {
+            return;
         }
+        let sheet = match accent {
+            Some(accent) => sheet(accent, dark),
+            None if !super::adw::enabled() => {
+                // The theme's own fill, read with nothing of ours over it.
+                self.provider.load_from_data("");
+                super::palette::lookup_color("accent_bg_color")
+                    .or_else(|| super::palette::lookup_color("theme_selected_bg_color"))
+                    .map(|fill| text_sheet(fill, dark))
+                    .unwrap_or_default()
+            }
+            None => String::new(),
+        };
+        self.provider.load_from_data(&sheet);
     }
+}
+
+/// The style sheet that defines only the text variant of the theme's
+/// `fill`.
+fn text_sheet(fill: Rgba, dark: bool) -> String {
+    let text = hex(standalone(fill, dark));
+    let mut css = format!("@define-color accent_color {text};\n");
+    if gtk4::minor_version() >= 16 {
+        css.push_str(&format!(":root {{ --accent-color: {text}; }}\n"));
+    }
+    css
 }
 
 /// The style sheet that makes `accent` the theme's accent in one variant.
