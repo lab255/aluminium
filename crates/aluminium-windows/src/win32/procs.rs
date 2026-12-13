@@ -337,6 +337,40 @@ fn background_brush(st: &State, hwnd: HWND) -> HBRUSH {
     unsafe { GetSysColorBrush(COLOR_BTNFACE) }
 }
 
+/// The fill of a painted sibling Surface lying behind child `control` (a
+/// form section's backdrop, which is the rows' sibling, not their parent):
+/// the first window below it in the z-order that covers its rect. The
+/// parent's background is the answer otherwise.
+fn brush_below(st: &State, control: HWND) -> Option<HBRUSH> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_HWNDNEXT};
+    let mut mine = RECT::default();
+    // SAFETY: plain window-manager queries on live windows of this thread.
+    unsafe { GetWindowRect(control, &mut mine) }.ok()?;
+    let mut next = unsafe { GetWindow(control, GW_HWNDNEXT) }.ok();
+    while let Some(hwnd) = next.filter(|h| !h.0.is_null()) {
+        let painted = st
+            .widget_ids
+            .get(&key(hwnd))
+            .and_then(|id| st.widgets.get(&id.0))
+            .filter(|w| w.kind == WidgetKind::Surface && !w.surface_brush.0.is_null());
+        if let Some(w) = painted {
+            let mut r = RECT::default();
+            // SAFETY: as above.
+            if unsafe { GetWindowRect(hwnd, &mut r) }.is_ok()
+                && r.left <= mine.left
+                && r.top <= mine.top
+                && r.right >= mine.right
+                && r.bottom >= mine.bottom
+            {
+                return Some(w.surface_brush);
+            }
+        }
+        // SAFETY: as above.
+        next = unsafe { GetWindow(hwnd, GW_HWNDNEXT) }.ok();
+    }
+    None
+}
+
 /// The colour `background_brush` paints for `hwnd`.
 fn background_color(st: &State, hwnd: HWND) -> Rgba {
     let mut id = st.widget_ids.get(&key(hwnd)).copied();
@@ -1083,7 +1117,9 @@ pub(super) fn control_message(
                 let id = st.widget_ids.get(&key(control)).copied()?;
                 let w = st.widgets.get(&id.0)?;
                 let color = w.color.or_else(|| default_text(Palette::of(&st, w.window)));
-                (color, background_brush(&st, parent))
+                let brush =
+                    brush_below(&st, control).unwrap_or_else(|| background_brush(&st, parent));
+                (color, brush)
             };
             // SAFETY: hdc is the control's paint DC for this message; the
             // returned brush stays alive while the control paints (system
