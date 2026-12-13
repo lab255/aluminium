@@ -50,7 +50,9 @@ use objc2_app_kit::{
     NSToolbarSidebarTrackingSeparatorItemIdentifier, NSToolbarSpaceItemIdentifier,
     NSTrackingSeparatorToolbarItem, NSWindowTitleVisibility,
 };
-use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSSet, NSString};
+use objc2_foundation::{
+    NSArray, NSNotification, NSObject, NSObjectProtocol, NSRange, NSSet, NSString,
+};
 
 use super::app::Shared;
 use super::widget::NativeWidget;
@@ -679,6 +681,65 @@ impl ToolbarDelegate {
         }
     }
 
+    /// Model item `id`'s native item, when it is a search item.
+    fn search_item_of(&self, id: ToolbarItemId) -> Option<Retained<NSSearchToolbarItem>> {
+        if !matches!(self.model_item(id)?.kind, ToolbarItemKind::Search { .. }) {
+            return None;
+        }
+        self.native_item(id)?.downcast::<NSSearchToolbarItem>().ok()
+    }
+
+    /// `SetToolbarSearchText`: the field shows `text`, as the app wrote
+    /// it, with the insertion point at the end, and the write is not
+    /// reported back (the last reported text becomes `text`, so only the
+    /// user's next edit is news). An id that is not a search item is
+    /// ignored.
+    fn set_search_text(&self, id: ToolbarItemId, text: &str) {
+        let Some(item) = self.search_item_of(id) else {
+            return;
+        };
+        let field = item.searchField();
+        self.ivars()
+            .search_text
+            .borrow_mut()
+            .insert(id.0, text.to_string());
+        let quiet = self.ivars().quiet.replace(true);
+        field.setStringValue(&NSString::from_str(text));
+        if let Some(editor) = field.currentEditor() {
+            let end = editor.string().length();
+            editor.setSelectedRange(NSRange::new(end, 0));
+        }
+        self.ivars().quiet.set(quiet);
+    }
+
+    /// `FocusToolbarItem`: the search item's field takes keyboard focus.
+    /// In the key window, `beginSearchInteraction` reveals the field first
+    /// (from the overflow menu, or an item collapsed to its button) and
+    /// makes it first responder. It also makes its window key, so in any
+    /// other window the field just becomes the window's first responder,
+    /// as `Mutation::Focus` does for a widget: focus never activates. An
+    /// id that is not a search item is ignored.
+    fn focus_search(&self, id: ToolbarItemId) {
+        let Some(item) = self.search_item_of(id) else {
+            return;
+        };
+        // The toolbar's window: a field in the overflow menu has none.
+        let window = self
+            .ivars()
+            .shared
+            .upgrade()
+            .and_then(|shared| shared.native_window(self.ivars().window));
+        if window.as_ref().is_some_and(|w| w.isKeyWindow()) {
+            item.beginSearchInteraction();
+        }
+        let field = item.searchField();
+        if field.currentEditor().is_none() {
+            if let Some(window) = field.window() {
+                window.makeFirstResponder(Some(&field));
+            }
+        }
+    }
+
     /// `SetToolbarItemState`.
     fn set_state(&self, id: ToolbarItemId, enabled: bool, checked: Option<bool>) {
         {
@@ -797,6 +858,25 @@ impl Shared {
             .and_then(|entry| entry.toolbar.as_ref().map(|t| t.delegate.clone()));
         if let Some(delegate) = delegate {
             delegate.set_state(item, enabled, checked);
+        }
+    }
+
+    /// `SetToolbarSearchText`.
+    pub(super) fn set_toolbar_search_text(
+        &self,
+        window: WindowId,
+        item: ToolbarItemId,
+        text: &str,
+    ) {
+        if let Some(delegate) = self.toolbar_delegate(window) {
+            delegate.set_search_text(item, text);
+        }
+    }
+
+    /// `FocusToolbarItem`.
+    pub(super) fn focus_toolbar_item(&self, window: WindowId, item: ToolbarItemId) {
+        if let Some(delegate) = self.toolbar_delegate(window) {
+            delegate.focus_search(item);
         }
     }
 

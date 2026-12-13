@@ -91,6 +91,14 @@ pub const TESTS: &[(&str, fn())] = &[
         the_driver_types_in_the_toolbar_search_field,
     ),
     (
+        "chrome::the_app_writes_the_toolbar_search_field_without_an_echo",
+        the_app_writes_the_toolbar_search_field_without_an_echo,
+    ),
+    (
+        "chrome::focusing_the_toolbar_search_field_reveals_it_from_the_overflow",
+        focusing_the_toolbar_search_field_reveals_it_from_the_overflow,
+    ),
+    (
         "chrome::the_driver_reads_the_native_insets_the_core_hears",
         the_driver_reads_the_native_insets_the_core_hears,
     ),
@@ -457,6 +465,175 @@ fn the_driver_types_in_the_toolbar_search_field() {
     assert_eq!(field.stringValue().to_string(), "xy");
     let add = item_id(&driver, "Add");
     assert!(driver.type_in_toolbar_search(window, add, "abc").is_err());
+}
+
+thread_local! {
+    static QUERY: RefCell<Option<Signal<String>>> = const { RefCell::new(None) };
+    static FIND: RefCell<Option<FocusHandle>> = const { RefCell::new(None) };
+}
+
+/// A window whose toolbar search field shows the app's `QUERY` and is
+/// focused through `FIND`, after `buttons` toolbar buttons.
+fn search_control_app(width: f32, buttons: usize) -> App {
+    take_log();
+    let find = FocusHandle::new();
+    FIND.with(|f| *f.borrow_mut() = Some(find.clone()));
+    App::new().window(
+        Window::new("Notes", || {
+            QUERY.with(|q| *q.borrow_mut() = Some(signal("start".to_string())));
+            TextInput::new().test_id("body").into()
+        })
+        .style(WindowStyle::Unified)
+        .size(width, 300.0)
+        .toolbar(move || {
+            let query = QUERY.with(|q| q.borrow().expect("signal"));
+            let mut toolbar = Toolbar::new();
+            for n in 0..buttons {
+                toolbar = toolbar.item(
+                    ToolbarItem::button(format!("Button {n}"))
+                        .icon(Icon::Add)
+                        .on_action(|| {}),
+                );
+            }
+            toolbar.item(
+                ToolbarItem::search("Search")
+                    .text(move || query.get())
+                    .focus_handle(&find)
+                    .on_change(move |t| {
+                        log(format!("search {t}"));
+                        query.set(t);
+                    }),
+            )
+        }),
+    )
+}
+
+fn search_field(driver: &MacosTestDriver) -> Retained<objc2_app_kit::NSSearchField> {
+    driver
+        .toolbar_item(WindowId(1), item_id(driver, "Search"))
+        .unwrap()
+        .downcast::<NSSearchToolbarItem>()
+        .unwrap()
+        .searchField()
+}
+
+/// Run the core's pending work (a signal set or a focus request outside
+/// an event) and apply what it sends.
+fn flush(driver: &mut MacosTestDriver) {
+    let batch = driver.core().flush();
+    driver.apply(batch);
+    driver.pump(SETTLE);
+}
+
+/// `SetToolbarSearchText`: the field starts with the app's text and
+/// follows its writes, none of them reported back; the insertion point
+/// goes to the end of a write; the user's typing still reports.
+fn the_app_writes_the_toolbar_search_field_without_an_echo() {
+    let mut driver = driver(search_control_app(700.0, 1));
+    assert!(driver.core().capabilities().toolbar_search_control);
+    driver.pump(SETTLE);
+    let field = search_field(&driver);
+    assert_eq!(field.stringValue().to_string(), "start", "with the toolbar");
+    let query = QUERY.with(|q| q.borrow().unwrap());
+    query.set("milk".into());
+    flush(&mut driver);
+    assert_eq!(field.stringValue().to_string(), "milk", "the app's write");
+    assert_eq!(take_log(), Vec::<String>::new(), "no echo");
+
+    // While the field is being edited, a write leaves the caret at its end.
+    FIND.with(|f| f.borrow().clone().unwrap()).focus();
+    flush(&mut driver);
+    let editor = field.currentEditor().expect("focused");
+    editor.setSelectedRange(objc2_foundation::NSRange::new(0, 0));
+    query.set("bread".into());
+    flush(&mut driver);
+    assert_eq!(field.stringValue().to_string(), "bread");
+    assert_eq!(editor.selectedRange(), objc2_foundation::NSRange::new(5, 0));
+    assert_eq!(take_log(), Vec::<String>::new(), "no echo while editing");
+
+    // The user's typing is news.
+    let search = item_id(&driver, "Search");
+    driver
+        .type_in_toolbar_search(WindowId(1), search, "eggs")
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(take_log().last().map(String::as_str), Some("search eggs"));
+    assert_eq!(query.get(), "eggs");
+}
+
+/// `FocusToolbarItem`: in a window too narrow for its toolbar (the
+/// buttons go to the overflow menu), the search item's field takes
+/// keyboard focus through `beginSearchInteraction`, which reveals an item
+/// AppKit collapsed or moved to the overflow, in the key window; in
+/// another window the field becomes first responder and the window's key
+/// state does not change; a widget taking focus afterwards takes it back.
+fn focusing_the_toolbar_search_field_reveals_it_from_the_overflow() {
+    let mut driver = driver(search_control_app(260.0, 6));
+    let window = WindowId(1);
+    let native = driver.window(window).unwrap();
+    native.orderFront(None);
+    driver.pump(SETTLE);
+    let toolbar = native.toolbar().unwrap();
+    let visible = || -> Vec<String> {
+        toolbar
+            .visibleItems()
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|i| i.itemIdentifier().to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let search_identifier = format!("aluminium.item.{}", item_id(&driver, "Search").0);
+    assert!(
+        visible().len() < toolbar.items().count(),
+        "the narrow window overflows the toolbar: {:?}",
+        visible()
+    );
+    let field = search_field(&driver);
+    assert!(field.currentEditor().is_none());
+    let key = native.isKeyWindow();
+
+    FIND.with(|f| f.borrow().clone().unwrap()).focus();
+    flush(&mut driver);
+    assert!(
+        visible().contains(&search_identifier),
+        "the search item shows: {:?}",
+        visible()
+    );
+    let editor = field.currentEditor().expect("the field is editing");
+    assert!(
+        native
+            .firstResponder()
+            .is_some_and(|r| std::ptr::eq(&*r, editor.as_super().as_super())),
+        "the field's editor is the first responder"
+    );
+    assert_eq!(
+        native.isKeyWindow(),
+        key,
+        "the window's key state is unchanged"
+    );
+
+    let body = by_test_id(&driver, "body");
+    driver.perform(body, aluminium_core::inspect::NativeAction::Focus);
+    driver.pump(SETTLE);
+    assert!(field.currentEditor().is_none(), "the widget took focus");
+
+    // In the key window the request goes through `beginSearchInteraction`.
+    make_key(&mut driver, window);
+    FIND.with(|f| f.borrow().clone().unwrap()).focus();
+    flush(&mut driver);
+    assert!(
+        visible().contains(&search_identifier),
+        "the search item shows: {:?}",
+        visible()
+    );
+    assert!(
+        field.currentEditor().is_some(),
+        "the field is editing again"
+    );
+    assert!(native.isKeyWindow());
 }
 
 // ---- split views ---------------------------------------------------------------
