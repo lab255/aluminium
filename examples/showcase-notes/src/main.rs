@@ -1207,6 +1207,9 @@ fn note_list(state: &Notes) -> View {
             Dyn::new(move || empty_state(&s)).grow()
         }
     };
+    // TODO(WS-10B2): `ListStyle::Pane` (#57), so the list runs edge to edge
+    // beside the editor; the default boxed style draws its own border next
+    // to the split divider.
     let list = List::new(
         move || visible.get(),
         |n: &Note| n.id,
@@ -1298,6 +1301,8 @@ fn editor(state: &Notes) -> View {
                     .placeholder("Title")
                     .a11y_label("Title")
                     .test_id("editor.title")
+                    // TODO(WS-2): a borderless text style, for a title on
+                    // the content background rather than in a field box.
                     // Fill the pane: a text control has a default width.
                     .width_percent(100.0)
                     // The title takes the Title 2 role's size; text inputs
@@ -1310,6 +1315,7 @@ fn editor(state: &Notes) -> View {
                     .on_input(move |t| eb.edit(id, |n| n.body = t))
                     .a11y_label("Note")
                     .test_id("editor.body")
+                    // TODO(WS-2): borderless, as the title.
                     // Fill the pane, as the title does.
                     .width_percent(100.0)
                     // The user's text size setting, not a theme value.
