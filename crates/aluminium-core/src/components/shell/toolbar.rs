@@ -159,6 +159,25 @@ impl From<Toolbar> for view::Toolbar {
         let context = shell_context();
         let shell = context.as_ref().and_then(|c| c.app.clone());
         let mut out = view::Toolbar::new();
+        if let Some(context) = &context {
+            let window = &context.window;
+            if !window.shell_toolbar.get_untracked() {
+                window.shell_toolbar.set(true);
+            }
+            // A collapsed sidebar's toggle leads, as AppKit, libadwaita
+            // and the Windows command bar place it.
+            // TODO(WS-4D2): `toggleSidebar:` on AppKit once #55 maps a
+            // Navigation item with the sidebar icon to it.
+            if let Some(toggle) = window.sidebar_toggle.get() {
+                let show = toggle.show.clone();
+                out = out.item(
+                    view::ToolbarItem::button(toggle.title.clone())
+                        .icon(Icon::Sidebar)
+                        .placement(ToolbarPlacement::Navigation)
+                        .on_action(move || show()),
+                );
+            }
+        }
         let mut shown: Vec<String> = Vec::new();
         for item in toolbar.items {
             let placement = item.props.placement;

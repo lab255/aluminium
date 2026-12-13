@@ -5,7 +5,7 @@ use crate::components::shell::{
     tags, Inspector, NavigationSplit, Sidebar, SidebarItem, SidebarSection, Tab, Tabs,
 };
 use crate::headless::HeadlessUi;
-use crate::protocol::{WidgetKind, WindowId};
+use crate::protocol::{Icon, ToolbarPlacement, WidgetKind, WindowId};
 use crate::reactive::{signal, Signal};
 use crate::theme::Platform;
 use crate::view::{Dyn, Text, TextInput};
@@ -412,4 +412,95 @@ fn sidebar_rows_have_test_ids_from_their_keys_or_their_own() {
     ui.pointer_down(window, x, y, button);
     ui.pointer_up(window, x, y, button);
     assert!(pages.get() == Some(Page::Archive));
+}
+
+/// [`mail`] with a shell toolbar.
+fn mail_with_toolbar(current: Signal<Option<&'static str>>) -> App {
+    use crate::components::shell::{Command, CommandGroup, Commands, Toolbar, ToolbarItem};
+    let mut app = mail(current, false).commands(|| {
+        Commands::new().command(CommandGroup::File, Command::new("mail.new", "New Message"))
+    });
+    let window = app
+        .windows
+        .remove(0)
+        .toolbar(|| Toolbar::new().item(ToolbarItem::command("mail.new")).into());
+    app.window(window)
+}
+
+/// The coordinator (WS-11C3 capture): the control that shows a collapsed
+/// sidebar is the toolbar's leading item with the sidebar symbol, not a
+/// text button above the content.
+#[test]
+fn a_collapsed_sidebar_is_shown_from_the_toolbars_sidebar_item() {
+    for (name, platform) in PLATFORMS {
+        let current = signal(Some("inbox"));
+        let mut ui = mount(mail_with_toolbar(current), platform, Caps::Full);
+        assert!(
+            ui.toolbar_item(W, "Show Sidebar").is_none(),
+            "{name}: not while the sidebar is in its pane"
+        );
+        ui.resize(W, 500.0, 500.0);
+        let item = ui
+            .toolbar_item(W, "Show Sidebar")
+            .unwrap_or_else(|| panic!("{name}: a toolbar item"))
+            .clone();
+        assert_eq!(item.icon, Some(Icon::Sidebar), "{name}");
+        assert_eq!(item.placement, ToolbarPlacement::Navigation, "{name}");
+        assert!(
+            tagged(&ui, tags::SIDEBAR_SHOW).is_empty(),
+            "{name}: nothing above the content"
+        );
+        ui.click_toolbar(W, item.id).unwrap();
+        ui.flush();
+        assert_eq!(visible(&ui, "Inbox"), 1, "{name}: shown over the content");
+        current.set(Some("sent"));
+        ui.flush();
+        assert_eq!(visible(&ui, "Inbox"), 0, "{name}: and hidden by a choice");
+        ui.resize(W, 1200.0, 500.0);
+        assert!(
+            ui.toolbar_item(W, "Show Sidebar").is_none(),
+            "{name}: gone once widened"
+        );
+    }
+}
+
+/// Without a toolbar, the control above the content is the sidebar symbol,
+/// named for assistive technology, rather than a text button.
+#[test]
+fn without_a_toolbar_the_sidebar_control_is_the_sidebar_symbol() {
+    let mut ui = mount(mail(signal(None), false), Platform::MacOS, Caps::Full);
+    ui.resize(W, 500.0, 500.0);
+    let show = tagged(&ui, tags::SIDEBAR_SHOW)[0];
+    let w = &ui.widgets[&show];
+    assert_ne!(w.kind, WidgetKind::Button, "not a text button");
+    assert_eq!(w.a11y_label.as_deref(), Some("Show Sidebar"));
+    assert!(
+        !ui.widgets.values().any(|w| w.text == "Show Sidebar"),
+        "no visible title"
+    );
+}
+
+/// Where the toolbar is composed, the sidebar item is in it too.
+#[test]
+fn a_composed_toolbar_has_the_sidebar_item_while_collapsed() {
+    let current = signal(Some("inbox"));
+    let mut ui = mount(mail_with_toolbar(current), Platform::Linux, Caps::NoToolbars);
+    let shows = |ui: &HeadlessUi| {
+        ui.widgets
+            .iter()
+            .filter(|(id, w)| {
+                !ui.is_hidden(**id)
+                    && (w.text == "Show Sidebar"
+                        || w.a11y_label.as_deref() == Some("Show Sidebar"))
+            })
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>()
+    };
+    assert!(shows(&ui).is_empty());
+    ui.resize(W, 500.0, 500.0);
+    let found = shows(&ui);
+    assert_eq!(found.len(), 1, "one control: the toolbar's");
+    assert!(tagged(&ui, tags::SIDEBAR_SHOW).is_empty());
+    ui.click_id(found[0]);
+    assert_eq!(visible(&ui, "Inbox"), 1, "shown over the content");
 }

@@ -121,10 +121,22 @@ fn current_platform() -> Option<Platform> {
 }
 
 /// What each window of an app keeps for the shell components: its toast
-/// queue.
-#[derive(Default)]
+/// queue, and what its toolbar shows for a collapsed sidebar.
 pub(crate) struct WindowShell {
     pub(crate) toasts: ToastQueue,
+    /// Whether the window's toolbar is a shell [`Toolbar`](super::Toolbar),
+    /// which takes the sidebar toggle.
+    pub(crate) shell_toolbar: crate::reactive::Signal<bool>,
+    /// The collapsed sidebar a [`NavigationSplit`](super::NavigationSplit)
+    /// in the window offers to show, while it is collapsed.
+    pub(crate) sidebar_toggle: crate::reactive::Signal<Option<SidebarToggle>>,
+}
+
+/// The toolbar's "Show Sidebar" item for a collapsed sidebar.
+#[derive(Clone)]
+pub(crate) struct SidebarToggle {
+    pub(crate) title: String,
+    pub(crate) show: Rc<dyn Fn()>,
 }
 
 /// The shell context in a window's scope.
@@ -151,7 +163,11 @@ pub(crate) fn provide_window_shell(app: &App) {
     }
     provide_context(ShellContext {
         app: app.shell.0.clone(),
-        window: Rc::new(WindowShell::default()),
+        window: Rc::new(WindowShell {
+            toasts: ToastQueue::default(),
+            shell_toolbar: crate::reactive::signal(false),
+            sidebar_toggle: crate::reactive::signal(None),
+        }),
     });
 }
 

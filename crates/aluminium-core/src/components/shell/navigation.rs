@@ -600,17 +600,46 @@ fn build_split(split: NavigationSplit) -> View {
             }
         });
     }
+    // While collapsed, the window's toolbar shows the sidebar toggle (a
+    // shell toolbar's leading item with the sidebar symbol); a window
+    // without one shows the same symbol as a button above the content.
+    let window_shell = shell_context().map(|c| c.window);
+    let show_sidebar: Rc<dyn Fn()> = Rc::new(show_sidebar);
+    if let Some(window) = window_shell.clone() {
+        let toggle = super::app::SidebarToggle {
+            title: props.sidebar_title.clone(),
+            show: show_sidebar.clone(),
+        };
+        let slot = window.sidebar_toggle;
+        effect(move || {
+            let next = compact.get().then(|| toggle.clone());
+            let had = untrack(|| slot.with(Option::is_some));
+            if had != next.is_some() {
+                untrack(|| slot.set(next));
+            }
+        });
+        crate::reactive::on_cleanup(move || {
+            if slot.try_get().flatten().is_some() {
+                slot.set(None);
+            }
+        });
+    }
+    let in_toolbar = move || window_shell.as_ref().is_some_and(|w| w.shell_toolbar.get());
     let sidebar_title = props.sidebar_title.clone();
     let reveal = show(
-        move || compact.get(),
+        move || compact.get() && !in_toolbar(),
         move || {
             let show_sidebar = show_sidebar.clone();
             Row::new()
                 .padding(Space::Xs)
                 .child(slot_tagged(
-                    Button::new(sidebar_title.clone())
-                        .button_style(ButtonStyle::Plain)
-                        .on_click(show_sidebar),
+                    Surface::new()
+                        .a11y_role(crate::protocol::AccessibilityRole::Button)
+                        .a11y_label(sidebar_title.clone())
+                        .tooltip(sidebar_title.clone())
+                        .padding(Space::Xxs)
+                        .on_click(move || show_sidebar())
+                        .child(crate::view::icons::icon(Icon::Sidebar)),
                     tags::SIDEBAR_SHOW,
                 ))
                 .into()
