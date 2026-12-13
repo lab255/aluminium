@@ -810,3 +810,56 @@ fn a_toolbar_choice_shows_and_writes_its_selection() {
         }
     }
 }
+
+/// A shell toolbar's search field is bound both ways and focused from a
+/// Find command, natively and composed.
+#[test]
+fn a_toolbar_search_is_bound_both_ways_and_focused_by_find() {
+    for caps in [Caps::Full, Caps::NoToolbars] {
+        let query = signal(String::new());
+        let find = crate::runtime::FocusHandle::new();
+        let (focus, bound) = (find.clone(), find.clone());
+        let app = App::new()
+            .commands(move || {
+                let find = focus.clone();
+                Commands::new().command(
+                    CommandGroup::Edit,
+                    Command::new("edit.find", "Find")
+                        .shortcut(Shortcut::primary('f'))
+                        .on_invoke(move || find.focus()),
+                )
+            })
+            .window(
+                Window::new("Notes", || Text::new("x").into()).toolbar(move || {
+                    Toolbar::new()
+                        .item(
+                            ToolbarItem::search("Search notes")
+                                .bind(query)
+                                .focus_handle(&bound),
+                        )
+                        .into()
+                }),
+            );
+        let mut ui = mount(app, Platform::MacOS, caps);
+        query.set("milk".into());
+        ui.flush();
+        ui.choose_menu_item(&["Edit", "Find"]).unwrap();
+        ui.flush();
+        if caps == Caps::Full {
+            assert_eq!(ui.toolbar_search_text(W, "Search notes"), Some("milk"));
+            assert!(
+                ui.windows[&W].focused_toolbar_item.is_some(),
+                "focused by Find"
+            );
+        } else {
+            let field = ui
+                .widgets
+                .iter()
+                .find(|(_, w)| w.placeholder == "Search notes")
+                .map(|(id, _)| *id)
+                .unwrap();
+            assert_eq!(ui.widgets[&field].text, "milk");
+            assert_eq!(ui.focused(), Some(field), "focused by Find");
+        }
+    }
+}

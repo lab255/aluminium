@@ -40,7 +40,8 @@ pub enum ToolbarItemRole {
     /// A search field.
     Search {
         placeholder: String,
-        /// Written on every edit, when bound.
+        /// Bound both ways: written on every edit, and what the field
+        /// shows when the app writes it.
         text: Option<Signal<String>>,
     },
     /// Space that pushes the items after it to the far edge.
@@ -76,6 +77,9 @@ pub struct ToolbarItem {
     pub props: ToolbarItemProps,
     /// The `search` event: a search field's text on every edit.
     pub on_search: Option<Rc<dyn Fn(String)>>,
+    /// Rust adapter: focuses a search field (see
+    /// [`ToolbarItem::focus_handle`]).
+    pub(crate) focus: Option<crate::runtime::FocusHandle>,
 }
 
 impl ToolbarItem {
@@ -86,6 +90,7 @@ impl ToolbarItem {
                 placement: None,
             },
             on_search: None,
+            focus: None,
         }
     }
 
@@ -146,10 +151,26 @@ impl ToolbarItem {
         self
     }
 
-    /// Write a search field's text to `text` on every edit.
+    /// Bind a search field's text to `text`, both ways: every edit writes
+    /// it, and writing it (clearing the search, say) changes the field.
+    /// On a native toolbar the second way needs
+    /// `Capabilities::toolbar_search_control`; without it the core warns
+    /// once and the field only reports its text.
     pub fn bind(mut self, text: Signal<String>) -> Self {
         if let ToolbarItemRole::Search { text: t, .. } = &mut self.props.role {
             *t = Some(text);
+        }
+        self
+    }
+
+    /// Focus a search field through `handle`: call
+    /// [`FocusHandle::focus`](crate::runtime::FocusHandle::focus) from a
+    /// Find command to move to the toolbar's search. On a native toolbar
+    /// it needs `Capabilities::toolbar_search_control`, as for
+    /// [`ToolbarItem::bind`]. Ignored on other items.
+    pub fn focus_handle(mut self, handle: &crate::runtime::FocusHandle) -> Self {
+        if matches!(self.props.role, ToolbarItemRole::Search { .. }) {
+            self.focus = Some(handle.clone());
         }
         self
     }
@@ -255,16 +276,24 @@ impl From<Toolbar> for view::Toolbar {
                 }
                 ToolbarItemRole::Search { placeholder, text } => {
                     let on_search = item.on_search.clone();
-                    vec![
+                    let mut search =
                         view::ToolbarItem::search(placeholder).on_change(move |s: String| {
                             if let Some(t) = text {
-                                t.set(s.clone());
+                                if t.get_untracked() != s {
+                                    t.set(s.clone());
+                                }
                             }
                             if let Some(f) = &on_search {
                                 f(s);
                             }
-                        }),
-                    ]
+                        });
+                    if let Some(t) = text {
+                        search = search.text(move || t.get());
+                    }
+                    if let Some(focus) = &item.focus {
+                        search = search.focus_handle(focus);
+                    }
+                    vec![search]
                 }
                 ToolbarItemRole::FlexibleSpace => vec![view::ToolbarItem::flexible_space()],
                 ToolbarItemRole::Separator => vec![view::ToolbarItem::separator()],
