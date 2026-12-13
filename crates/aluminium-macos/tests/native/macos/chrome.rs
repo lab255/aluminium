@@ -63,6 +63,10 @@ pub const TESTS: &[(&str, fn())] = &[
         an_explicit_zero_beats_the_role_and_the_role_leaves_nothing_behind,
     ),
     (
+        "chrome::a_symbol_keeps_its_fit_outside_list_rows",
+        a_symbol_keeps_its_fit_outside_list_rows,
+    ),
+    (
         "chrome::a_toolbar_click_runs_its_handler_and_a_disabled_item_does_not",
         a_toolbar_click_runs_its_handler_and_a_disabled_item_does_not,
     ),
@@ -693,6 +697,40 @@ fn an_icon_is_rendered_at_the_backing_scale() {
     );
     // SAFETY: reading the layer's contents on the main thread.
     assert!(unsafe { layer.contents() }.is_some(), "the symbol is drawn");
+}
+
+/// A symbol contained in its frame is rendered to fit and centred (crisp);
+/// one that stretches or covers its frame is scaled by the layer as the
+/// app's `Fit` says, as any image is.
+fn a_symbol_keeps_its_fit_outside_list_rows() {
+    use aluminium_core::ImageFit;
+    let symbol = |fit: ImageFit, id: &'static str| {
+        aluminium_core::Image::symbol("square")
+            .width(120.0)
+            .height(30.0)
+            .fit(fit)
+            .test_id(id)
+    };
+    let app = App::new().window(
+        Window::new("Fits", move || {
+            Column::new()
+                .padding(20.0)
+                .gap(10.0)
+                .child(symbol(ImageFit::Contain, "contain"))
+                .child(symbol(ImageFit::Stretch, "stretch"))
+                .child(symbol(ImageFit::Cover, "cover"))
+                .into()
+        })
+        .size(300.0, 200.0),
+    );
+    let driver = driver(app);
+    let gravity = |id: &str| {
+        let view = driver.view(by_test_id(&driver, id)).unwrap();
+        view.layer().unwrap().contentsGravity().to_string()
+    };
+    assert_eq!(gravity("contain"), "center");
+    assert_eq!(gravity("stretch"), "resize");
+    assert_eq!(gravity("cover"), "resizeAspectFill");
 }
 
 // ---- scrolling into view -------------------------------------------------------
