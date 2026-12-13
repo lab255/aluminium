@@ -28,6 +28,10 @@ pub(super) struct RoleLook {
     /// A drop shadow: its colour and geometry (the geometry's own colour
     /// is unused).
     pub(super) shadow: Option<(Retained<NSColor>, Shadow)>,
+    /// Whether AppKit draws a focus ring while the surface has focus. A
+    /// popover's panel takes focus only so keys reach it; NSPopover draws
+    /// no ring around itself.
+    pub(super) focus_ring: bool,
 }
 
 /// The macOS look for `role` (the HIG's grouped box, sidebar, card and
@@ -40,6 +44,7 @@ pub(super) fn role_look(role: SurfaceRole) -> RoleLook {
         border: None,
         radius: 0.0,
         shadow: None,
+        focus_ring: true,
     };
     match role {
         SurfaceRole::Group => RoleLook {
@@ -79,6 +84,7 @@ pub(super) fn role_look(role: SurfaceRole) -> RoleLook {
                 NSColor::shadowColor().colorWithAlphaComponent(0.25),
                 Shadow::new(Rgba::rgb(0, 0, 0), 0.0, 4.0, 24.0),
             )),
+            focus_ring: false,
             ..none
         },
         other => {

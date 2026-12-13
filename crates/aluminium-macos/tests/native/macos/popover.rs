@@ -352,4 +352,9 @@ fn the_popover_panel_has_appkits_popover_look() {
         .chain(view.subviews().iter().filter_map(|v| v.layer()))
         .any(|l| l.borderWidth() == 1.0);
     assert!(outlined, "a hairline outline");
+    assert_eq!(
+        view.focusRingType(),
+        objc2_app_kit::NSFocusRingType::None,
+        "the focused panel draws no focus ring, as NSPopover draws none"
+    );
 }

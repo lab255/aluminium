@@ -35,6 +35,7 @@ mod macos {
     mod popover;
     mod primitives;
     mod props;
+    mod screenshots;
     mod status_item;
     mod surface;
     mod text;

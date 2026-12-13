@@ -32,9 +32,10 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityGroupRole, NSApplication, NSAutoresizingMaskOptions,
-    NSBezierPath, NSColor, NSControl, NSEvent, NSScrollView, NSTextField, NSTextInputClient,
-    NSTextView, NSTrackingArea, NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode,
-    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
+    NSBezierPath, NSColor, NSControl, NSEvent, NSFocusRingType, NSScrollView, NSTextField,
+    NSTextInputClient, NSTextView, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSWindow,
 };
 use objc2_foundation::{
     ns_string, NSArray, NSNumber, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString,
@@ -123,6 +124,12 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         }
         Prop::SurfaceRole(role) => {
             view.ivars().role.set(role);
+            let ring = view.role_look().is_none_or(|look| look.focus_ring);
+            view.setFocusRingType(if ring {
+                NSFocusRingType::Default
+            } else {
+                NSFocusRingType::None
+            });
             view.update_visual();
             view.update_shape();
             view.refresh_colors();

@@ -241,6 +241,7 @@ pub fn run_scenario(name: &str) -> i32 {
         "windowless-start" => windowless_start(),
         "windowless-run-with" => windowless_run_with(),
         "status-item-only" => status_item_only(),
+        "screenshots" => super::screenshots::run(),
         other => {
             eprintln!("unknown scenario {other:?}");
             2
