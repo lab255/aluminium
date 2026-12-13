@@ -22,8 +22,9 @@
 //!    sliders, selects and radio groups get their adjustment keys. A
 //!    focusable surface reports every key as `KeyDown`; plain Space then
 //!    clicks it when it is clickable and still focused.
-//! 3. **Key equivalents**: the first visible, enabled button in document
-//!    order whose `KeyEquivalent` matches exactly; then **menu shortcuts**:
+//! 3. **Key equivalents**: the first visible, enabled button or clickable
+//!    surface (a themed button) in document order whose `KeyEquivalent`
+//!    matches exactly, clicked; then **menu shortcuts**:
 //!    the first enabled item of the app's menu bar, depth first, whose
 //!    shortcut matches exactly, chosen as if clicked
 //!    ([`Shared::perform_menu_shortcut`]).
@@ -426,11 +427,18 @@ impl Shared {
         modal: Option<&NSView>,
     ) -> bool {
         let (by_equivalent, by_role) = self.buttons_for(window, key, modifiers, modal);
-        if let Some(button) = by_equivalent {
-            // SAFETY: `performClick:` takes a nullable sender; the button
-            // sends its action, which reports `Clicked`.
-            unsafe { button.performClick(None) };
-            return true;
+        match by_equivalent {
+            Some(Equivalent::Button(button)) => {
+                // SAFETY: `performClick:` takes a nullable sender; the
+                // button sends its action, which reports `Clicked`.
+                unsafe { button.performClick(None) };
+                return true;
+            }
+            Some(Equivalent::Surface(surface)) => {
+                surface.perform_press();
+                return true;
+            }
+            None => {}
         }
         if self.perform_menu_shortcut(key, modifiers) {
             return true;
@@ -580,18 +588,19 @@ impl Shared {
         view.is_some_and(|view| view.isDescendantOf(modal))
     }
 
-    /// Steps 3 and 4: the button a key equivalent picks in `window`, and
-    /// what a role picks, if anything: a visible, enabled, clickable surface with
-    /// the role (`surface_button_roles`; the topmost, last in document
-    /// order, first: a popover's scrim), else the first visible, enabled
-    /// button with it. Only inside `modal` when one is shown.
+    /// Steps 3 and 4: the button or clickable surface a key equivalent
+    /// picks in `window` (in document order), and what a role picks, if
+    /// anything: a visible, enabled, clickable surface with the role
+    /// (`surface_button_roles`; the topmost, last in document order, first:
+    /// a popover's scrim), else the first visible, enabled button with it.
+    /// Only inside `modal` when one is shown.
     fn buttons_for(
         &self,
         window: &NSWindow,
         key: Key,
         modifiers: Modifiers,
         modal: Option<&NSView>,
-    ) -> (Option<Retained<NSButton>>, Option<RoleTarget>) {
+    ) -> (Option<Equivalent>, Option<RoleTarget>) {
         let role = match (key, modifiers.is_empty()) {
             (Key::Enter, true) => Some(ButtonRole::Default),
             (Key::Escape, true) => Some(ButtonRole::Cancel),
@@ -600,6 +609,10 @@ impl Shared {
         let shortcut = Shortcut::new(key, modifiers);
         let in_order = self.widgets_in_order(window);
         let st = self.state.borrow();
+        let reachable = |view: &NSView| {
+            !view.isHiddenOrHasHiddenAncestor()
+                && modal.is_none_or(|modal| view.isDescendantOf(modal))
+        };
         let surface = role.and_then(|role| {
             in_order.iter().rev().find_map(|id| {
                 let entry = st.widgets.get(id)?;
@@ -609,37 +622,56 @@ impl Shared {
                 (entry.button_role == role
                     && surface.is_clickable()
                     && surface.is_enabled()
-                    && !surface.isHiddenOrHasHiddenAncestor()
-                    && modal.is_none_or(|modal| surface.isDescendantOf(modal)))
+                    && reachable(surface))
                 .then(|| surface.clone())
             })
         });
-        let buttons: Vec<(Retained<NSButton>, Option<Shortcut>, ButtonRole)> = in_order
+        // A themed button, a clickable surface with a shortcut
+        // (`surface_key_equivalents`), takes its turn in document order
+        // with the native buttons.
+        let by_equivalent = in_order.iter().find_map(|id| {
+            let entry = st.widgets.get(id)?;
+            if entry.key_equivalent != Some(shortcut) {
+                return None;
+            }
+            match &entry.widget {
+                NativeWidget::Button(button) if button.isEnabled() && reachable(button) => {
+                    Some(Equivalent::Button(button.clone()))
+                }
+                NativeWidget::Surface(surface)
+                    if surface.is_clickable() && surface.is_enabled() && reachable(surface) =>
+                {
+                    Some(Equivalent::Surface(surface.clone()))
+                }
+                _ => None,
+            }
+        });
+        let buttons: Vec<(Retained<NSButton>, ButtonRole)> = in_order
             .into_iter()
             .filter_map(|id| {
                 let entry = st.widgets.get(&id)?;
                 let NativeWidget::Button(button) = &entry.widget else {
                     return None;
                 };
-                (button.isEnabled()
-                    && !button.isHiddenOrHasHiddenAncestor()
-                    && modal.is_none_or(|modal| button.isDescendantOf(modal)))
-                .then(|| (button.clone(), entry.key_equivalent, entry.button_role))
+                (button.isEnabled() && reachable(button))
+                    .then(|| (button.clone(), entry.button_role))
             })
             .collect();
         drop(st);
-        let by_equivalent = buttons
-            .iter()
-            .find(|(_, equivalent, _)| *equivalent == Some(shortcut))
-            .map(|(button, _, _)| button.clone());
         let by_role = surface.map(RoleTarget::Surface).or_else(|| {
             buttons
                 .iter()
-                .find(|(_, _, r)| Some(*r) == role)
-                .map(|(button, _, _)| RoleTarget::Button(button.clone()))
+                .find(|(_, r)| Some(*r) == role)
+                .map(|(button, _)| RoleTarget::Button(button.clone()))
         });
         (by_equivalent, by_role)
     }
+}
+
+/// What a key equivalent clicks (step 3).
+enum Equivalent {
+    Button(Retained<NSButton>),
+    Surface(Retained<super::surface::SurfaceView>),
 }
 
 /// What a plain Return or Escape clicks in keyboard dispatch step 4.
