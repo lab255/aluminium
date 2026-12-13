@@ -11,3 +11,7 @@
 
 # Alerts: the contract (Escape answers with the Cancel-role button), which
 # the reference does not follow yet.
+
+# The WS-1 Phase D scenarios (WS-7 Phase D) on AppKit's native chrome (#40).
+window-insets: step 0 mismatch #1.frame,#1.text — AppKit reports a full-size-content window's top safe-area inset as 32 (the label at [0,32 420x19]); the headless reference uses HEADLESS_TITLEBAR_INSETS, top 28 ([0,28 420x19]). Either the backend reports the title bar's height as 28 or the reference follows the backend's insets (owner WS-4D with WS-7, wave 4)
+toolbar: step 6 missing-hook type_in_toolbar_search — MacosTestDriver has no way to type into a native NSToolbar search field (the name is not in the core trait yet: WS-1 request; owner WS-4D, wave 4)
