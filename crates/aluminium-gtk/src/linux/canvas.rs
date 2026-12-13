@@ -637,6 +637,11 @@ impl Canvas {
         self.imp().surface.get()
     }
 
+    /// The handler the accessible press action runs, while one is set.
+    pub(crate) fn press_handler(&self) -> Option<std::rc::Rc<dyn Fn()>> {
+        self.imp().on_press.borrow().clone()
+    }
+
     /// What pressing the surface through its accessible action does;
     /// `None` disables the action (the surface is not clickable).
     pub(crate) fn set_press_handler(&self, handler: Option<std::rc::Rc<dyn Fn()>>) {

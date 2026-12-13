@@ -18,7 +18,8 @@ use aluminium_core::inspect::{
 };
 use aluminium_core::protocol::{
     Appearance, ButtonStyle, ControlSize, CursorKind, Environment, Event, Key, Modifiers,
-    NativeParent, PointerButton, Rect, TextMeasurer, Truncation, WidgetId, WidgetKind, WindowId,
+    NativeParent, PointerButton, Rect, StatusItemId, TextMeasurer, Truncation, WidgetId,
+    WidgetKind, WindowId,
 };
 use aluminium_core::{AluError, App, UiCore};
 
@@ -117,7 +118,8 @@ impl Win32TestDriver {
     }
 
     fn start(core: UiCore, platform_measurer: bool) -> Result<Self, AluError> {
-        let session = Session::start(core, platform_measurer, true)?;
+        // Stubs the clipboard and URLs before the initial batch (WS-5E).
+        let session = Session::start(core, platform_measurer, true, true)?;
         // A file dialog nobody armed an answer for is cancelled (through
         // its own Cancel button), never left blocking the pump. Dialogs
         // open from the message loop, which has not run yet.
@@ -396,7 +398,6 @@ impl Win32TestDriver {
             .map(|w| w.hwnd)
     }
 
-    #[cfg(test)]
     pub(super) fn session(&self) -> &Session {
         &self.session
     }
@@ -826,6 +827,18 @@ impl BackendTestDriver for Win32TestDriver {
         Ok(())
     }
 
+    fn click_status_item(&mut self, id: StatusItemId, button: PointerButton) -> DriverResult {
+        self.click_status_item_with(id, button)
+    }
+
+    fn simulate_quit_request(&mut self) -> DriverResult<bool> {
+        Ok(self.quit_request())
+    }
+
+    fn clipboard_text(&self) -> DriverResult<Option<String>> {
+        self.read_clipboard()
+    }
+
     fn accessibility_tree(&self) -> DriverResult<String> {
         self.a11y_tree()
     }
@@ -870,7 +883,7 @@ impl BackendTestDriver for Win32TestDriver {
                 snap.checked = Some(checked(hwnd));
             }
             WidgetKind::Switch => snap.checked = Some(checked(hwnd)),
-            WidgetKind::TextArea => {
+            WidgetKind::TextArea | WidgetKind::LogView => {
                 snap.text = Some(get_window_text(hwnd).replace("\r\n", "\n"));
             }
             WidgetKind::Slider => {
@@ -1152,6 +1165,22 @@ impl Win32TestDriver {
             .state
             .try_borrow()
             .is_ok_and(|st| st.window_ids.contains_key(&super::util::key(root)))
+    }
+
+    /// The insets `window` last reported to its core with
+    /// `WindowInsetsChanged` (its Fluent title band and caption buttons);
+    /// `None` for a window that never reported any (a standard frame).
+    pub fn reported_window_insets(
+        &self,
+        window: WindowId,
+    ) -> Option<aluminium_core::protocol::WindowInsets> {
+        self.session
+            .shared
+            .state
+            .borrow()
+            .windows
+            .get(&window.0)
+            .and_then(|w| w.insets)
     }
 
     pub fn window_hwnd(&self, window: WindowId) -> Option<HWND> {

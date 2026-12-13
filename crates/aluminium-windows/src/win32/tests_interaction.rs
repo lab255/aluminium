@@ -771,6 +771,12 @@ fn a_clickable_surface_reports_clicks_hover_and_space() {
         .take_events()
         .contains(&Event::Clicked { id: surface }));
 
+    // Start from outside: the real cursor may rest where the surface
+    // appeared, and Windows then reports a real move over it during the
+    // click, so the surface could already be hovered.
+    driver.perform(surface, NativeAction::Hover(false));
+    driver.pump(SETTLE);
+    driver.take_events();
     driver.perform(surface, NativeAction::Hover(true));
     driver.pump(SETTLE);
     assert!(driver.take_events().contains(&Event::HoverChanged {
@@ -1783,6 +1789,106 @@ fn a_backdrop_stays_below_the_rows_it_lies_behind() {
         children[rows..].iter().all(|id| backdrops.contains(id)),
         "the backdrops are at the bottom of the z-order"
     );
+    // ...and does not paint over the rows above it: it clips its siblings.
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, GWL_STYLE, WS_CLIPSIBLINGS,
+        };
+        let hwnd = driver.hwnd(backdrops[0]).unwrap();
+        // SAFETY: plain query on a live window.
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
+        assert_ne!(
+            style & WS_CLIPSIBLINGS.0 as isize,
+            0,
+            "the backdrop clips its siblings, so it never paints over the rows"
+        );
+    }
+    // The labels on it paint the fill of the visible backdrop below them
+    // (on Windows, their row's card), not the window's: the backdrop is
+    // their sibling, so their parent's background is the wrong answer to
+    // WM_CTLCOLORSTATIC. A hidden backdrop (the section background while
+    // rows are cards) paints nothing, so it is never the answer.
+    {
+        use windows::Win32::Graphics::Gdi::{GetDC, ReleaseDC};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowRect, SendMessageW, ShowWindow, SW_HIDE, SW_SHOWNA, WM_CTLCOLORSTATIC,
+        };
+        let brushes: Vec<isize> = {
+            let st = driver.session().shared.state.borrow();
+            backdrops
+                .iter()
+                .map(|id| st.widgets[&id.0].surface_brush.0 as isize)
+                .collect()
+        };
+        let rect = |hwnd: HWND| {
+            let mut r = RECT::default();
+            // SAFETY: a plain query on a live window.
+            unsafe { GetWindowRect(hwnd, &mut r) }.unwrap();
+            r
+        };
+        let labels: Vec<WidgetId> = driver
+            .widgets()
+            .into_iter()
+            .filter(|id| {
+                driver.snapshot(*id).is_some_and(|s| {
+                    s.kind == WidgetKind::Label && !s.hidden && s.text.as_deref() == Some("Name")
+                })
+            })
+            .collect();
+        assert!(!labels.is_empty(), "the Name label");
+        let ask = |hwnd: HWND| {
+            // SAFETY: the DC is released below; the label and its parent
+            // are live windows of this thread; the brush is compared, not
+            // kept.
+            unsafe {
+                let parent = GetParent(hwnd).expect("a parent");
+                let hdc = GetDC(Some(hwnd));
+                let answer = SendMessageW(
+                    parent,
+                    WM_CTLCOLORSTATIC,
+                    Some(WPARAM(hdc.0 as usize)),
+                    Some(LPARAM(hwnd.0 as isize)),
+                );
+                ReleaseDC(Some(hwnd), hdc);
+                answer.0
+            }
+        };
+        for id in &labels {
+            let hwnd = driver.hwnd(*id).unwrap();
+            let mine = rect(hwnd);
+            // The visible backdrop covering the label.
+            let below = backdrops
+                .iter()
+                .position(|b| {
+                    let shown = driver.snapshot(*b).is_some_and(|s| !s.hidden);
+                    let r = rect(driver.hwnd(*b).unwrap());
+                    shown
+                        && r.left <= mine.left
+                        && r.top <= mine.top
+                        && r.right >= mine.right
+                        && r.bottom >= mine.bottom
+                })
+                .expect("a visible backdrop below the label");
+            assert_ne!(brushes[below], 0, "the backdrop is painted");
+            assert_eq!(
+                ask(hwnd),
+                brushes[below],
+                "{id}: the label paints the visible backdrop's fill, not a hidden one's"
+            );
+            // Hide that backdrop too: no backdrop is shown below the label,
+            // so it paints its parent's background, no backdrop's fill.
+            let card = driver.hwnd(backdrops[below]).unwrap();
+            // SAFETY: a live window of this thread; shown again below.
+            let _ = unsafe { ShowWindow(card, SW_HIDE) };
+            let answer = ask(hwnd);
+            // SAFETY: as above.
+            let _ = unsafe { ShowWindow(card, SW_SHOWNA) };
+            assert!(
+                !brushes.contains(&answer),
+                "{id}: a hidden backdrop's fill is painted behind the label"
+            );
+        }
+    }
     let visible = |driver: &Win32TestDriver, kind: WidgetKind, text: Option<&str>| {
         driver
             .widgets()
@@ -2263,4 +2369,266 @@ fn overlaps_are_restacked_only_when_the_top_level_changes() {
     )
     .expect("apply");
     assert_eq!(passes(), before + 1, "a moved top-level widget");
+}
+
+/// WS-2C item 1: a clickable surface (a themed button) takes a key
+/// equivalent (step 3, `surface_key_equivalents`) and a button role (step
+/// 4) while focus is in a text field; a disabled one takes neither.
+#[test]
+fn a_themed_button_surface_takes_its_shortcut_and_role_from_a_text_field() {
+    use aluminium_core::protocol::{Key, Mutation, Prop, Shortcut};
+    let _serial = serial();
+    let hits: Hits = Default::default();
+    let h = hits.clone();
+    let mut driver = start(window(move || {
+        let (h1, h2) = (h.clone(), h.clone());
+        Column::new()
+            .child(TextInput::new().a11y_label("Field"))
+            .child(
+                Surface::new()
+                    .width(80.0)
+                    .height(30.0)
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_label("Save")
+                    .on_click(move || h1.borrow_mut().push("save")),
+            )
+            .child(
+                Surface::new()
+                    .width(80.0)
+                    .height(30.0)
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_label("OK")
+                    .on_click(move || h2.borrow_mut().push("ok")),
+            )
+            .into()
+    }));
+    let save = nth(&driver, WidgetKind::Surface, 0);
+    let ok = nth(&driver, WidgetKind::Surface, 1);
+    let shared = driver.session().shared.clone();
+    let apply = |mutations| super::dispatch::apply_batch(&shared, mutations).expect("apply");
+    // The core sends a themed button's shortcut and role so.
+    apply(vec![
+        Mutation::SetProp {
+            id: save,
+            prop: Prop::KeyEquivalent(Shortcut::primary('s')),
+        },
+        Mutation::SetProp {
+            id: ok,
+            prop: Prop::ButtonRole(ButtonRole::Default),
+        },
+    ]);
+    let field = nth(&driver, WidgetKind::TextInput, 0);
+    driver.perform(field, NativeAction::Focus);
+    driver.pump(SETTLE);
+    driver
+        .key_press(WindowId(1), Key::Character('s'), Modifiers::CONTROL)
+        .unwrap();
+    driver
+        .key_press(WindowId(1), Key::Enter, Modifiers::NONE)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(*hits.borrow(), vec!["save", "ok"]);
+    // Disabled, the shortcut does nothing.
+    apply(vec![Mutation::SetProp {
+        id: save,
+        prop: Prop::Enabled(false),
+    }]);
+    hits.borrow_mut().clear();
+    driver
+        .key_press(WindowId(1), Key::Character('s'), Modifiers::CONTROL)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert!(hits.borrow().is_empty(), "{:?}", hits.borrow());
+    assert_eq!(
+        window_text(&driver, field),
+        "",
+        "the shortcut typed into the field"
+    );
+}
+
+/// WS-2C item 3: an editor in a text field's themed chrome draws no frame
+/// (no `WS_BORDER`); a native one keeps it, at the top level and inside a
+/// plain surface (a dialog panel).
+#[test]
+fn an_editor_in_themed_field_chrome_has_no_frame() {
+    let _serial = serial();
+    let driver = start(window(|| {
+        Column::new()
+            .gap(8.0)
+            .child(TextInput::new().a11y_label("Native"))
+            .child(
+                Surface::new()
+                    .background(Rgba::rgb(255, 255, 255))
+                    .padding(8.0)
+                    .child(TextInput::new().a11y_label("Panel")),
+            )
+            .child(ThemeScope::control_style(
+                ControlStyle::Themed,
+                TextInput::new().a11y_label("Themed"),
+            ))
+            .into()
+    }));
+    // An EDIT created with WS_BORDER drops the style and draws the border
+    // inside its client area, so neither its styles nor its window and
+    // client rectangles show it; its formatting rectangle (EM_GETRECT) is
+    // inset by the border, so a framed field's text starts further in.
+    let text_left = |n: usize| {
+        use windows::Win32::UI::Controls::EM_GETRECT;
+        use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+        let hwnd = driver.hwnd(nth(&driver, WidgetKind::TextInput, n)).unwrap();
+        let mut rect = RECT::default();
+        // SAFETY: EM_GETRECT writes a RECT to a live EDIT of this thread.
+        unsafe {
+            SendMessageW(
+                hwnd,
+                EM_GETRECT,
+                None,
+                Some(LPARAM(&mut rect as *mut RECT as isize)),
+            );
+        }
+        rect.left
+    };
+    let lefts = [text_left(0), text_left(1), text_left(2)];
+    assert_eq!(
+        lefts[0], lefts[1],
+        "a field in a plain surface keeps its frame: {lefts:?}"
+    );
+    assert!(
+        lefts[2] < lefts[0],
+        "a field in themed chrome draws none: {lefts:?}"
+    );
+}
+
+#[test]
+fn themed_field_chrome_is_no_element_of_its_own() {
+    let _serial = serial();
+    let driver = start(window(|| {
+        ThemeScope::control_style(ControlStyle::Themed, TextInput::new().a11y_label("Search"))
+            .into()
+    }));
+    // The chrome is an unnamed Group surface; the headless reference lists
+    // its content in its place, so the field sits right under the window.
+    let tree = driver.accessibility_tree().unwrap();
+    assert!(
+        tree.lines()
+            .any(|l| l.starts_with("  text-field \"Search\"")),
+        "the field is a direct child of the window:\n{tree}"
+    );
+    assert!(
+        !tree.lines().any(|l| l.trim() == "group"),
+        "no unnamed group:\n{tree}"
+    );
+}
+
+/// The chrome's parent surface (the presentational group) of the only
+/// text input.
+fn field_chrome(driver: &Win32TestDriver) -> WidgetId {
+    let field = nth(driver, WidgetKind::TextInput, 0);
+    let st = driver.session().shared.state.borrow();
+    match st.widgets[&field.0].parent {
+        NativeParent::SurfaceContent(s) => s,
+        other => panic!("the field is not in a surface: {other:?}"),
+    }
+}
+
+/// A presentational group stops being one when it becomes focusable or
+/// gains pointer handlers, and is one again when it loses them: UI
+/// Automation's control view follows both ways.
+#[test]
+fn field_chrome_that_gains_behaviour_becomes_an_element() {
+    use aluminium_core::protocol::{Mutation, PointerMask, Prop};
+    let _serial = serial();
+    let driver = start(window(|| {
+        ThemeScope::control_style(ControlStyle::Themed, TextInput::new().a11y_label("Search"))
+            .into()
+    }));
+    let chrome = field_chrome(&driver);
+    let set = |prop: Prop| {
+        super::dispatch::apply_batch(
+            &driver.session().shared,
+            vec![Mutation::SetProp { id: chrome, prop }],
+        )
+        .expect("apply");
+    };
+    let grouped = || {
+        let tree = driver.accessibility_tree().unwrap();
+        let group = tree.lines().any(|l| l.trim_start().starts_with("group"));
+        let nested = tree
+            .lines()
+            .any(|l| l.starts_with("    text-field \"Search\""));
+        assert_eq!(
+            group, nested,
+            "the field is under the group iff it shows:\n{tree}"
+        );
+        group
+    };
+    assert!(!grouped(), "presentational at first");
+    set(Prop::Focusable(true));
+    assert!(grouped(), "a focusable group is an element");
+    set(Prop::Focusable(false));
+    assert!(!grouped(), "presentational again");
+    set(Prop::PointerEvents(PointerMask::PRESS));
+    assert!(grouped(), "a group with pointer handlers is an element");
+    set(Prop::PointerEvents(PointerMask::NONE));
+    assert!(!grouped(), "presentational again");
+}
+
+/// A theme may leave a text field's chrome transparent and borderless at
+/// rest and paint a border only on focus: the editor inside is still
+/// created frameless, since the chrome is known by its shape, not paint.
+#[test]
+fn an_editor_in_transparent_resting_chrome_has_no_frame() {
+    let _serial = serial();
+    let driver = start(window(|| {
+        let mut theme = Theme::fluent();
+        theme.components.text_field = Default::default();
+        Column::new()
+            .gap(8.0)
+            .child(TextInput::new().a11y_label("Native"))
+            .child(ThemeScope::new(
+                theme,
+                ThemeScope::control_style(
+                    ControlStyle::Themed,
+                    TextInput::new().a11y_label("Bare"),
+                ),
+            ))
+            .into()
+    }));
+    let chrome = {
+        let field = nth(&driver, WidgetKind::TextInput, 1);
+        let st = driver.session().shared.state.borrow();
+        match st.widgets[&field.0].parent {
+            NativeParent::SurfaceContent(s) => s,
+            other => panic!("the field is not in a surface: {other:?}"),
+        }
+    };
+    {
+        let st = driver.session().shared.state.borrow();
+        let w = &st.widgets[&chrome.0];
+        assert!(
+            w.background.is_none_or(|c| c.a == 0)
+                && (w.border_width == 0.0 || w.border_color.is_none_or(|c| c.a == 0)),
+            "the resting chrome paints nothing"
+        );
+    }
+    let text_left = |n: usize| {
+        use windows::Win32::UI::Controls::EM_GETRECT;
+        let hwnd = driver.hwnd(nth(&driver, WidgetKind::TextInput, n)).unwrap();
+        let mut rect = RECT::default();
+        // SAFETY: EM_GETRECT writes a RECT to a live EDIT of this thread.
+        unsafe {
+            SendMessageW(
+                hwnd,
+                EM_GETRECT,
+                None,
+                Some(LPARAM(&mut rect as *mut RECT as isize)),
+            );
+        }
+        rect.left
+    };
+    let lefts = [text_left(0), text_left(1)];
+    assert!(
+        lefts[1] < lefts[0],
+        "the bare field draws no frame: {lefts:?}"
+    );
 }

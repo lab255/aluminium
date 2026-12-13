@@ -82,6 +82,8 @@ fn msaa_role(role: AccessibilityRole) -> i32 {
         AccessibilityRole::Separator => 21,                             // ROLE_SYSTEM_SEPARATOR
         AccessibilityRole::List => 33,                                  // ROLE_SYSTEM_LIST
         AccessibilityRole::ListItem => 34,                              // ROLE_SYSTEM_LISTITEM
+        AccessibilityRole::WebArea => 15,                               // ROLE_SYSTEM_DOCUMENT
+        AccessibilityRole::Log => 42,                                   // ROLE_SYSTEM_TEXT
         other => {
             aluminium_core::unhandled!("win32", "AccessibilityRole", &other);
             20
@@ -145,7 +147,11 @@ pub(super) fn apply_state(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
 
 /// The MSAA state bits (`STATE_SYSTEM_*`) widget annotations carry: a
 /// themed control's disabled and checked state, and `selected`.
-fn annotated_state(kind: WidgetKind, a: &A11yData, role: Option<AccessibilityRole>) -> u32 {
+pub(super) fn annotated_state(
+    kind: WidgetKind,
+    a: &A11yData,
+    role: Option<AccessibilityRole>,
+) -> u32 {
     const UNAVAILABLE: u32 = 0x1;
     const SELECTED: u32 = 0x2;
     const FOCUSABLE: u32 = 0x10_0000;
@@ -288,14 +294,33 @@ fn annotated_role(kind: WidgetKind, a: &A11yData, clickable: bool) -> Option<Acc
         WidgetKind::RadioGroup => Some(AccessibilityRole::RadioGroup),
         WidgetKind::Scroll => Some(AccessibilityRole::ScrollArea),
         WidgetKind::NumberInput => Some(AccessibilityRole::SpinButton),
+        WidgetKind::WebView => Some(AccessibilityRole::WebArea),
+        WidgetKind::LogView => Some(AccessibilityRole::Log),
         _ => None,
     }
 }
 
-/// Re-annotate widget `id` from its stored props (also after `Clickable`
-/// changes, which decides a surface's implicit role).
+/// A presentational surface: an explicit `Group` role, no name, help or
+/// identifier, and no behaviour (themed chrome around a native editor).
+/// The headless reference lists its content in its place (contract), so
+/// UI Automation leaves it out of the control and content views and its
+/// children appear one level up.
+pub(super) fn is_presentational(w: &super::state::WidgetData) -> bool {
+    w.kind == WidgetKind::Surface
+        && w.a11y.role == Some(AccessibilityRole::Group)
+        && w.a11y.label.is_empty()
+        && w.a11y.help.is_empty()
+        && w.a11y.identifier.is_empty()
+        && !w.clickable
+        && !w.focusable
+        && w.pointer_mask.is_empty()
+}
+
+/// Re-annotate widget `id` from its stored props (also after `Clickable`,
+/// `Focusable` or `PointerEvents` changes, which decide a surface's
+/// implicit role and whether it is presentational).
 pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
-    let (hwnd, kind, a, clickable, updown, hidden) = {
+    let (hwnd, kind, a, clickable, updown, hidden, presentational) = {
         let st = shared.state.borrow();
         let Some(w) = st.widgets.get(&id.0) else {
             return;
@@ -310,6 +335,7 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
                 || inherited_hidden(&st, w.parent)
                 // An unlabelled shape is decoration (contract).
                 || (w.kind == WidgetKind::Shape && w.a11y.label.is_empty()),
+            is_presentational(w),
         )
     };
     let defaults = A11yData::default();
@@ -362,7 +388,9 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
         IsControlElement_Property_GUID,
         IsContentElement_Property_GUID,
     ] {
-        if hidden {
+        // A presentational surface is no element of its own (its content
+        // is, one level up); hidden, nothing inside it is either.
+        if hidden || presentational {
             set(&services, hwnd, prop, VARIANT::from(false));
         } else {
             clear(&services, hwnd, prop);
@@ -412,6 +440,9 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
         Some(SWITCH_CONTROL_TYPE)
     } else if role == Some(AccessibilityRole::Heading) {
         Some(HEADING_CONTROL_TYPE)
+    } else if role == Some(AccessibilityRole::Log) {
+        // UIA has no log control type: an edit that says it is a log.
+        Some(LOG_CONTROL_TYPE)
     } else {
         None
     };
@@ -459,6 +490,8 @@ fn set_internal_children_hidden(shared: &Rc<Shared>, hwnd: HWND, hidden: bool) {
 
 /// The localized control type a `Heading` reports (see `refresh`).
 pub(super) const HEADING_CONTROL_TYPE: &str = "heading";
+/// The localized control type of a log view's edit.
+pub(super) const LOG_CONTROL_TYPE: &str = "log";
 
 /// The localized control type a `Switch` reports (see the module docs).
 pub(super) const SWITCH_CONTROL_TYPE: &str = "toggle switch";

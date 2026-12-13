@@ -119,6 +119,18 @@ fn scenes() -> Result<Vec<SceneSpec>, String> {
         }
     }
     all.push(spec("settings.light", settings, Appearance::Light));
+    // The small examples' capture scenes (WS-11 Phase B), in light and
+    // dark. They have no baselines yet, so they are report-only until
+    // WS-7 Phase D blesses them.
+    for scene in aluminium_testkit::examples::capture_scenes() {
+        for (suffix, appearance) in [("light", Appearance::Light), ("dark", Appearance::Dark)] {
+            all.push(spec(
+                format!("{}.{suffix}", scene.name),
+                scene.scenario,
+                appearance,
+            ));
+        }
+    }
     Ok(all)
 }
 
