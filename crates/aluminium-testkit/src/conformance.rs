@@ -473,6 +473,7 @@ pub fn scenarios() -> Vec<Scenario> {
         backdrop(),
         menu_item_state(),
         context_menu_closed_by_rebuild(),
+        themed_accessibility(),
     ]
     .into_iter()
     .chain(
@@ -2239,6 +2240,31 @@ fn context_menu_closed_by_rebuild() -> Scenario {
     .respond_to_next_context_menu(None)
     .secondary_click(Locator::test_id("card"), 10.0, 12.0)
     .expect_shown("generation 1")
+}
+
+/// Themed controls (a `Surface` carrying a control's role) in the platform
+/// accessibility tree, by the themed Surface dump rules: the control's
+/// role with the control's state (`checked`, `value=`, `selected=`), no
+/// `focusable` (it is focusable as that control is), and the inert unnamed
+/// group surfaces the controls are drawn with left out.
+fn themed_accessibility() -> Scenario {
+    Scenario::new("themed-accessibility", || {
+        window("Themed", || {
+            let on = signal(true);
+            let volume = signal(0.25);
+            ThemeScope::control_style(
+                ControlStyle::Themed,
+                Column::new()
+                    .padding(16.0)
+                    .gap(8.0)
+                    .child(Button::new("Save"))
+                    .child(Checkbox::new("Remember me").bind(on))
+                    .child(Slider::new(0.0, 1.0).bind(volume).a11y_label("Volume")),
+            )
+            .into()
+        })
+    })
+    .a11y("themed controls")
 }
 
 #[cfg(test)]
