@@ -186,3 +186,54 @@ fn tabs_keep_each_tabs_content_and_present_by_idiom() {
         }
     }
 }
+
+#[test]
+fn an_untitled_sidebar_section_is_named_by_the_sidebar() {
+    let current = signal(Some(1u8));
+    let app = App::new().window(Window::new("t", move || {
+        Sidebar::new(current)
+            .label("Pages")
+            .section(SidebarSection::untitled().item(SidebarItem::new(1, "One")))
+            .section(SidebarSection::new("More").item(SidebarItem::new(2, "Two")))
+            .into()
+    }));
+    let ui = mount(app, Platform::MacOS, Caps::Full);
+    let lists: Vec<Option<String>> = tagged(&ui, crate::components::content::tags::LIST)
+        .into_iter()
+        .map(|id| ui.widgets[&id].a11y_label.clone())
+        .collect();
+    assert_eq!(
+        lists,
+        vec![Some("Pages".to_string()), Some("More".to_string())]
+    );
+}
+
+#[test]
+fn a_segmented_tab_strip_has_an_accessible_name() {
+    use crate::theme::{ControlStyle, ThemeScope};
+    for (label, want, style) in [
+        (None, "Tabs", ControlStyle::Auto),
+        (Some("Sections"), "Sections", ControlStyle::Auto),
+        (None, "Tabs", ControlStyle::Themed),
+    ] {
+        let current = signal(0u8);
+        let app = App::new().window(Window::new("t", move || {
+            let mut tabs = Tabs::new(current)
+                .style(crate::components::shell::TabsStyle::Segmented)
+                .tab(Tab::new(0, "One", || Text::new("one")))
+                .tab(Tab::new(1, "Two", || Text::new("two")));
+            if let Some(label) = label {
+                tabs = tabs.label(label);
+            }
+            ThemeScope::control_style(style, tabs).into()
+        }));
+        let ui = mount(app, Platform::MacOS, Caps::Full);
+        assert!(
+            ui.widgets
+                .values()
+                .any(|w| w.a11y_label.as_deref() == Some(want)),
+            "{want} {style:?}\n{}",
+            ui.a11y_tree()
+        );
+    }
+}

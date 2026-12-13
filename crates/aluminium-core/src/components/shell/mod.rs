@@ -43,10 +43,13 @@ pub use dialog::{
 };
 pub use navigation::{
     Inspector, InspectorProps, NavigationSplit, NavigationSplitProps, Sidebar, SidebarItem,
-    SidebarItemProps, SidebarSection, Tab, TabProps, Tabs, TabsStyle,
+    SidebarItemProps, SidebarSection, Tab, TabProps, Tabs, TabsStyle, COMPACT_WIDTH,
+    INSPECTOR_WIDTH,
 };
 pub use reachability::{command_reachability, declared_commands};
-pub use settings::{open_settings, Settings, SettingsPane, SettingsPaneProps};
+pub use settings::{
+    open_settings, Settings, SettingsPane, SettingsPaneProps, SETTINGS_TOOLBAR_MAX_PANES,
+};
 pub use status::{StatusBar, StatusBarProps};
 pub use toast::{use_toasts, Toast, ToastProps, Toasts, DEFAULT_TOAST_TIMEOUT_MS};
 pub use toolbar::{Toolbar, ToolbarItem, ToolbarItemProps, ToolbarItemRole};
@@ -78,6 +81,6 @@ pub mod tags {
     pub const SIDEBAR_SHOW: &str = "sidebar.show";
     /// The primary menu's items, where the idiom has one.
     pub const PRIMARY_MENU_ITEM: &str = "primary.menu.item";
-    /// A button made from a command ([`CommandButton`]).
+    /// A button made from a command ([`CommandButton`](super::CommandButton)).
     pub const COMMAND_BUTTON: &str = "command.button";
 }
