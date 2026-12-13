@@ -525,3 +525,34 @@ fn a_menu_bar_on_a_full_size_content_window_is_a_logged_refusal() {
         "{events:?}"
     );
 }
+
+/// A pill radius (kits send `CornerRadius(999)`) is fitted to the surface
+/// as CSS does: the surface still draws, with half-height ends.
+#[test]
+fn a_pill_radius_draws_a_pill_not_nothing() {
+    let _serial = serial();
+    let driver = super::tests::start(super::tests::window(|| {
+        Column::new()
+            .padding(12.0)
+            .child(
+                Surface::new()
+                    .width(120.0)
+                    .height(32.0)
+                    .background(Rgba::rgb(200, 30, 30))
+                    .corner_radius(999.0),
+            )
+            .into()
+    }));
+    let capture = driver.capture(W).expect("PrintWindow capture");
+    let scale = driver.window_scale(W);
+    let px = |x: f32, y: f32| {
+        let (x, y) = (((12.0 + x) * scale) as u32, ((12.0 + y) * scale) as u32);
+        let i = ((y * capture.width + x) * 4) as usize;
+        [capture.rgba[i], capture.rgba[i + 1], capture.rgba[i + 2]]
+    };
+    let red = [200, 30, 30];
+    assert_eq!(px(60.0, 16.0), red, "centre");
+    assert_eq!(px(60.0, 2.0), red, "top edge, mid-length");
+    assert_eq!(px(3.0, 16.0), red, "left end, mid-height");
+    assert_ne!(px(1.0, 1.0), red, "the rounded corner");
+}
