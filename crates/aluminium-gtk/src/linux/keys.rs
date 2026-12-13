@@ -26,15 +26,24 @@
 //! The Menu key and Shift-F10 ask for the focused widget's context menu
 //! when it has one.
 //!
+//! **Who owns Return** ("Who owns Return" in the contract) follows
+//! `UiCore::return_key()`, which GNOME sets to `FocusedControl`: a focused
+//! push button takes plain Return in step 2 and is clicked, and a focused
+//! clickable surface whose `KeyDown` went unconsumed is clicked (if it
+//! still has focus); the default button then does not fire. Under
+//! `DefaultButton` (the core's default metrics, which the test driver's
+//! heuristic mode keeps) Return goes to the default button.
+//!
 //! Plain Return is consumed whether or not anything matched, so GTK never
-//! activates a focused push button, check button or drop-down with it:
-//! in the contract Return belongs to the default button.
+//! activates a focused check button or drop-down with it, nor a push
+//! button outside the rule above.
 
 use super::native::Native;
 use super::{dispatch, focus, Shared};
 use aluminium_core::protocol::{
     ButtonRole, Event, Key, Modifiers, Shortcut, WidgetId, WidgetKind, WindowId,
 };
+use aluminium_core::theme::ReturnKey;
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::glib::translate::IntoGlib;
@@ -184,6 +193,10 @@ pub(super) fn on_key(
         return true;
     }
     let focused = focused_in(shared, window);
+    // Plain Return goes to a focused push button or clickable surface
+    // first where the platform gives it to the focused control.
+    let return_to_focused =
+        key == Key::Enter && plain && shared.core.return_key() == ReturnKey::FocusedControl;
     if let Some((id, kind)) = focused {
         let (focusable, clickable, entry_widget) = {
             let state = shared.state.borrow();
@@ -238,6 +251,15 @@ pub(super) fn on_key(
                 // GTK clicks or toggles the focused control.
                 return false;
             }
+            WidgetKind::Button if return_to_focused => {
+                // The focused push button owns Return: clicked at once
+                // (`clicked`, as for a key equivalent), and the default
+                // button does not fire.
+                if let Some(button) = focused_button(shared, id) {
+                    button.emit_clicked();
+                    return true;
+                }
+            }
             WidgetKind::Surface if focusable => {
                 dispatch(shared, Event::KeyDown { id, key, modifiers });
                 // A key the surface's handler consumed goes no further: not
@@ -248,7 +270,10 @@ pub(super) fn on_key(
                 // The reply may have hidden, disabled or destroyed the
                 // surface, or moved focus: click only if it still has focus
                 // and can take it.
-                if clickable && key == Key::Space && plain && still_focused(shared, id) {
+                // Space presses it everywhere; Return where the platform
+                // gives Return to the focused control.
+                let presses = key == Key::Space && plain || return_to_focused;
+                if clickable && presses && still_focused(shared, id) {
                     dispatch(shared, Event::Clicked { id });
                     return true;
                 }
@@ -380,6 +405,17 @@ fn buttons(shared: &Shared, window: WindowId) -> Vec<(super::WidgetState, gtk4::
                 .then(|| (entry.state.clone(), button.clone()))
         })
         .collect()
+}
+
+/// The push button of widget `id`, when it is visible and enabled.
+fn focused_button(shared: &Shared, id: WidgetId) -> Option<gtk4::Button> {
+    let state = shared.state.borrow();
+    match &state.widgets.get(&id)?.native {
+        Native::Button { button, .. } if button.is_sensitive() && button.is_visible() => {
+            Some(button.clone())
+        }
+        _ => None,
+    }
 }
 
 /// Step 3: the first button whose key equivalent matches.

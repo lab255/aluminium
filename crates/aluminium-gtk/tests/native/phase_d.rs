@@ -10,6 +10,8 @@ use aluminium_core::prelude::*;
 use aluminium_core::{Event, HeuristicMeasurer, WidgetId, WindowId};
 use aluminium_gtk::GtkTestDriver;
 use gtk4::prelude::*;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 pub const CASES: &[Case] = &[
@@ -25,6 +27,22 @@ pub const CASES: &[Case] = &[
     (
         "an_app_modal_alert_gives_back_a_windows_own_insensitivity",
         an_app_modal_alert_gives_back_a_windows_own_insensitivity,
+    ),
+    (
+        "return_clicks_the_focused_push_button_not_the_default",
+        return_clicks_the_focused_push_button_not_the_default,
+    ),
+    (
+        "return_clicks_the_focused_clickable_surface_not_the_default",
+        return_clicks_the_focused_clickable_surface_not_the_default,
+    ),
+    (
+        "return_in_a_field_submits_then_fires_the_default",
+        return_in_a_field_submits_then_fires_the_default,
+    ),
+    (
+        "under_the_macos_idiom_return_goes_to_the_default_button",
+        under_the_macos_idiom_return_goes_to_the_default_button,
     ),
 ];
 
@@ -253,4 +271,94 @@ fn an_app_modal_alert_gives_back_a_windows_own_insensitivity() {
         .len()
         == 1));
     assert!(owner.is_sensitive());
+}
+
+// ---- Return ownership ------------------------------------------------------
+
+type Log = Rc<RefCell<Vec<String>>>;
+
+/// A field, a focusable clickable surface, an "Other" button and the
+/// default "OK" button, each logging what it does.
+fn return_app(log: &Log) -> App {
+    let log = log.clone();
+    App::new().window(
+        Window::new("Return", move || {
+            let (a, b, c, d) = (log.clone(), log.clone(), log.clone(), log.clone());
+            Column::new()
+                .padding(12.0)
+                .gap(8.0)
+                .child(
+                    TextInput::new()
+                        .test_id("field")
+                        .on_submit(move || a.borrow_mut().push("submitted".into())),
+                )
+                .child(
+                    Surface::new()
+                        .width(80.0)
+                        .height(30.0)
+                        .test_id("surface")
+                        .focusable(true)
+                        .on_click(move || b.borrow_mut().push("surface".into())),
+                )
+                .child(
+                    Button::new("Other")
+                        .test_id("other")
+                        .on_click(move || c.borrow_mut().push("other".into())),
+                )
+                .child(
+                    Button::new("OK")
+                        .role(ButtonRole::Default)
+                        .on_click(move || d.borrow_mut().push("default".into())),
+                )
+                .into()
+        })
+        .size(320.0, 240.0),
+    )
+}
+
+/// Focus `test_id` with the production driver (GNOME's `FocusedControl`
+/// idiom), press plain Return, and return what was logged.
+fn press_return_on(test_id: &str, production: bool) -> Vec<String> {
+    let log = Log::default();
+    let mut driver = if production {
+        let mut driver = GtkTestDriver::new(return_app(&log)).expect("GTK driver");
+        driver.pump(SETTLE);
+        driver
+    } else {
+        boot(return_app(&log))
+    };
+    let target = by_test_id(return_app(&Log::default()), test_id);
+    driver.perform(target, NativeAction::Focus);
+    driver.pump(SETTLE);
+    assert_eq!(driver.focused(), Some(target), "{test_id} took focus");
+    driver.key_press(MAIN, Key::Enter, Modifiers::NONE);
+    driver.pump(SETTLE);
+    let logged = log.borrow().clone();
+    logged
+}
+
+/// GNOME: a focused push button takes plain Return (one owner per
+/// keypress); the default button does not fire.
+fn return_clicks_the_focused_push_button_not_the_default() {
+    assert_eq!(press_return_on("other", true), ["other"]);
+}
+
+/// GNOME: a focused clickable surface takes plain Return once its
+/// `KeyDown` goes unconsumed; the default button does not fire.
+fn return_clicks_the_focused_clickable_surface_not_the_default() {
+    assert_eq!(press_return_on("surface", true), ["surface"]);
+}
+
+/// A text field does not handle Return itself: it submits and the key
+/// goes on to the default button, on every platform.
+fn return_in_a_field_submits_then_fires_the_default() {
+    assert_eq!(press_return_on("field", true), ["submitted", "default"]);
+}
+
+/// The test driver's heuristic mode keeps the core's default metrics,
+/// which report macOS (`ReturnKey::DefaultButton`): there Return goes to
+/// the default button even with a push button focused.
+fn under_the_macos_idiom_return_goes_to_the_default_button() {
+    assert_eq!(press_return_on("other", false), ["default"]);
+    assert_eq!(press_return_on("surface", false), ["default"]);
 }
