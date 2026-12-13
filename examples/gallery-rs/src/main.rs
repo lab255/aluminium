@@ -553,6 +553,10 @@ fn matrix(
     .into()
 }
 
+/// The width, in percent, of a matrix cell's control that fills its
+/// column (text entries, sliders, number fields, progress bars).
+const WHOLE_COLUMN: f32 = 100.0;
+
 /// How many states a matrix shows side by side at compact width.
 const COMPACT_STATES: usize = 2;
 
@@ -745,7 +749,7 @@ fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
                         .enabled(enabled)
                         .a11y_label(label)
                         .test_id(id)
-                        .width_percent(100.0)
+                        .width_percent(WHOLE_COLUMN)
                         .min_width(0.0),
                 )
                 .into(),
@@ -756,7 +760,7 @@ fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
                         .enabled(enabled)
                         .a11y_label(label)
                         .test_id(id)
-                        .width_percent(100.0)
+                        .width_percent(WHOLE_COLUMN)
                         .min_width(0.0),
                 )
                 .into(),
@@ -768,7 +772,7 @@ fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
                         .value(|| 0.6)
                         .a11y_label(label)
                         .test_id(id)
-                        .width_percent(100.0)
+                        .width_percent(WHOLE_COLUMN)
                         .min_width(0.0)
                         .into(),
                     3 => ControlSizeScope::new(
@@ -777,7 +781,7 @@ fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
                             .indeterminate(|| true)
                             .a11y_label(label)
                             .test_id(id)
-                            .width_percent(100.0)
+                            .width_percent(WHOLE_COLUMN)
                             .min_width(0.0),
                     )
                     .into(),
@@ -810,7 +814,7 @@ fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
                     .enabled(enabled)
                     .a11y_label(label)
                     .test_id(id)
-                    .width_percent(100.0)
+                    .width_percent(WHOLE_COLUMN)
                     .min_width(0.0)
                     .into(),
                 1 => SecureInput::new()
@@ -819,14 +823,14 @@ fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
                     .enabled(enabled)
                     .a11y_label(label)
                     .test_id(id)
-                    .width_percent(100.0)
+                    .width_percent(WHOLE_COLUMN)
                     .min_width(0.0)
                     .into(),
                 // A search field composes a field and its clear button and
                 // has no width builders: a full-width row that may shrink
                 // lets it grow to the column.
                 2 => Row::new()
-                    .width_percent(100.0)
+                    .width_percent(WHOLE_COLUMN)
                     .min_width(0.0)
                     .child(
                         SearchField::new()
@@ -843,7 +847,7 @@ fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
                     .enabled(enabled)
                     .a11y_label(label)
                     .test_id(id)
-                    .width_percent(100.0)
+                    .width_percent(WHOLE_COLUMN)
                     .min_width(0.0)
                     .into(),
             };
