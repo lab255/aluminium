@@ -13,7 +13,7 @@ use aluminium_core::protocol::{Event, NativeParent, TextEdit, WidgetId, WidgetKi
 
 use super::driver::Win32TestDriver;
 use super::order::native_children;
-use super::tests::{nth, screen_rect, serial, start, window, SETTLE};
+use super::tests::{native, nth, screen_rect, serial, start, window, SETTLE};
 use windows::Win32::System::SystemServices::{SS_ENDELLIPSIS, SS_PATHELLIPSIS};
 
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
@@ -764,12 +764,12 @@ fn the_gallery_ui_automation_tree_equals_the_headless_a11y_tree() {
     let _serial = serial();
     let app =
         || App::new().window(Window::new("Aluminium Gallery", gallery::ui).size(760.0, 560.0));
-    let headless = HeadlessUi::new(app());
+    let headless = HeadlessUi::new(native(app()));
     // The gallery loads its image relative to the workspace root, where the
     // example runs from.
     let cwd = std::env::current_dir().expect("the working directory");
     std::env::set_current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).expect("cd");
-    let started = Win32TestDriver::new(app());
+    let started = Win32TestDriver::new(native(app()));
     std::env::set_current_dir(cwd).expect("cd back");
     let mut driver = started.expect("start the backend");
     driver.pump(SETTLE);
@@ -1217,7 +1217,7 @@ fn a_heading_surface_is_a_heading_in_ui_automation() {
             .into()
     };
     let app = move || App::new().window(Window::new("Accessibility", view).size(420.0, 360.0));
-    let headless = HeadlessUi::new(app());
+    let headless = HeadlessUi::new(native(app()));
     let driver = start(app());
     let unfocused = |tree: &str| tree.replace(" focused", "");
     let native = driver.a11y_tree().expect("UI Automation dump");

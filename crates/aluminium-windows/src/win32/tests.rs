@@ -52,8 +52,20 @@ pub(super) fn window(view: impl Fn() -> View + 'static) -> App {
     App::new().window(Window::new("Aluminium native test", view).size(420.0, 360.0))
 }
 
+/// `app` with the native control tier pinned. These tests test the native
+/// widgets (push buttons, trackbars, combo boxes), and `ControlStyle::Auto`
+/// resolves to the themed tier on Win32 once the core switches it on
+/// (`controls::AUTO_RESOLVES_THEMED`, WS-2C), so every driver the tests
+/// start goes through here. The app's theme is otherwise the one it would
+/// have had: the computed theme reads the default around it.
+pub(super) fn native(app: App) -> App {
+    app.theme(ThemeSource::computed(|| {
+        use_theme().with(|t| t.clone().with_control_style(ControlStyle::Native))
+    }))
+}
+
 pub(super) fn start(app: App) -> Win32TestDriver {
-    let mut driver = Win32TestDriver::new(app).expect("start the Win32 backend");
+    let mut driver = Win32TestDriver::new(native(app)).expect("start the Win32 backend");
     driver.pump(SETTLE);
     driver.take_events();
     driver
@@ -732,7 +744,7 @@ fn a_dpi_change_publishes_the_new_dpi_before_the_nested_relayout() {
             .child(Button::new("A button"))
             .into()
     });
-    let mut driver = Win32TestDriver::with_measurer(app, spy).expect("start the backend");
+    let mut driver = Win32TestDriver::with_measurer(native(app), spy).expect("start the backend");
     driver.pump(SETTLE);
     *session_dpi.borrow_mut() = Some(driver.session().shared.measure_dpi.clone());
     let top = {
@@ -832,7 +844,7 @@ fn a_dpi_change_while_the_core_is_busy_is_invalidated_afterwards() {
         text: "measured at the old DPI",
         calls: calls.clone(),
     };
-    let mut driver = Win32TestDriver::with_measurer(app, measurer).expect("start");
+    let mut driver = Win32TestDriver::with_measurer(native(app), measurer).expect("start");
     driver.pump(SETTLE);
     driver.take_events();
     let window = {
@@ -1830,8 +1842,8 @@ fn frames_at_a_fractional_scale_equal_headless_exactly() {
         })
     };
     let mut headless = HeadlessUi::new(app());
-    let mut driver =
-        Win32TestDriver::with_measurer(app(), HeuristicMeasurer).expect("start the backend");
+    let mut driver = Win32TestDriver::with_measurer(native(app()), HeuristicMeasurer)
+        .expect("start the backend");
     driver.pump(SETTLE);
     headless.set_scale(WindowId(1), 1.5);
     driver.simulate_scale(WindowId(1), 1.5).unwrap();
@@ -1850,8 +1862,8 @@ fn frames_at_a_fractional_scale_equal_headless_exactly() {
 fn driver_snapshots_for_the_scripted_form_equal_headless() {
     let _serial = serial();
     let mut headless = HeadlessUi::new(form());
-    let mut driver =
-        Win32TestDriver::with_measurer(form(), HeuristicMeasurer).expect("start the backend");
+    let mut driver = Win32TestDriver::with_measurer(native(form()), HeuristicMeasurer)
+        .expect("start the backend");
     driver.pump(SETTLE);
 
     let find = |kind: WidgetKind, n: usize| -> WidgetId {
