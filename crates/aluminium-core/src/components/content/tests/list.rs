@@ -1,7 +1,7 @@
 //! `List` and `ListRow`.
 
 use super::{run, tagged, IDIOMS};
-use crate::components::content::{tags, EmptyState, List, ListRow};
+use crate::components::content::{tags, EmptyState, List, ListRow, TYPEAHEAD_TIMEOUT_MS};
 use crate::headless::HeadlessUi;
 use crate::protocol::{Event, Key, Modifiers, Mutation, PointerButton, WidgetId};
 use crate::reactive::{signal, Signal};
@@ -374,6 +374,31 @@ fn rows_are_at_least_the_idioms_row_height() {
             .into()
         });
         for id in tagged(&ui, tags::LIST_ROW) {
+            assert!(ui.widgets[&id].frame.height >= height, "{name}");
+        }
+    }
+}
+
+/// Sidebar rows read the sidebar row height (`sidebar_row_height`, the
+/// stand-in for WS-9D's metric), not the list row height.
+#[test]
+fn sidebar_rows_are_at_least_the_sidebar_row_height() {
+    for (name, theme) in IDIOMS {
+        let theme = theme();
+        let height = crate::components::content::sidebar_row_height(&theme);
+        let items = signal(vms(3));
+        let ui = ui_for(theme, move || {
+            List::new(
+                move || items.get(),
+                |vm| vm.id,
+                |vm| ListRow::new(vm.name.clone()),
+            )
+            .style(crate::components::content::ListStyle::Sidebar)
+            .into()
+        });
+        let rows = tagged(&ui, tags::LIST_ROW);
+        assert_eq!(rows.len(), 3, "{name}");
+        for id in rows {
             assert!(ui.widgets[&id].frame.height >= height, "{name}");
         }
     }
@@ -1149,4 +1174,191 @@ fn a_list_rebuilt_empty_releases_the_old_cursor_at_once() {
     redraw.set(1);
     ui.flush();
     assert!(weak.upgrade().is_none(), "the old cursor's key is released");
+}
+
+// ---------------------------------------------------------------------------
+// Page Up/Down, type-to-select, icons and sizing
+
+fn selected_single(n: u32, selection: Signal<Option<u32>>) -> impl Fn() -> View + 'static {
+    move || {
+        let items = signal(vms(n));
+        single_list(items, selection, Shared::default())
+    }
+}
+
+#[test]
+fn page_up_and_page_down_move_by_the_rows_the_list_shows() {
+    for (name, theme) in IDIOMS {
+        let selection = signal(None);
+        let mut ui = ui_for(theme(), selected_single(100, selection));
+        click(&mut ui, "vm 1", Modifiers::NONE, 1);
+        let list = ui.absolute_frame(list_widget(&ui));
+        let pitch = ui.absolute_frame(row_widget(&ui, "vm 2")).y
+            - ui.absolute_frame(row_widget(&ui, "vm 1")).y;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let page = (list.height / pitch).floor() as u32;
+        assert!(page > 1, "{name}: {page}");
+        key(&mut ui, Key::PageDown, Modifiers::NONE);
+        assert_eq!(selection.get(), Some(1 + page), "{name}");
+        key(&mut ui, Key::PageDown, Modifiers::NONE);
+        assert_eq!(selection.get(), Some(1 + 2 * page), "{name}");
+        key(&mut ui, Key::PageUp, Modifiers::NONE);
+        assert_eq!(selection.get(), Some(1 + page), "{name}");
+        key(&mut ui, Key::PageUp, Modifiers::NONE);
+        key(&mut ui, Key::PageUp, Modifiers::NONE);
+        assert_eq!(selection.get(), Some(1), "{name}: stops at the first row");
+        key(&mut ui, Key::End, Modifiers::NONE);
+        key(&mut ui, Key::PageDown, Modifiers::NONE);
+        assert_eq!(selection.get(), Some(100), "{name}: stops at the last row");
+    }
+}
+
+#[test]
+fn typing_selects_the_row_whose_title_starts_with_it() {
+    let names = ["Apple", "Banana", "Blueberry", "Cherry", "blackcurrant"];
+    let selection = signal(None::<usize>);
+    let mut ui = ui_for(crate::theme::Theme::macos(), move || {
+        List::new(
+            move || (0..names.len()).collect::<Vec<_>>(),
+            |i| *i,
+            move |i| ListRow::new(names[*i]),
+        )
+        .selection(selection)
+        .into()
+    });
+    let list = list_widget(&ui);
+    ui.focus(list);
+    let typed = |ui: &mut HeadlessUi, text: &str| {
+        for c in text.chars() {
+            key(ui, Key::Character(c), Modifiers::NONE);
+        }
+    };
+    typed(&mut ui, "b");
+    assert_eq!(selection.get(), Some(1), "the first match");
+    typed(&mut ui, "l");
+    assert_eq!(selection.get(), Some(2), "a longer prefix");
+    typed(&mut ui, "u");
+    assert_eq!(selection.get(), Some(2), "still matching: it stays");
+    ui.advance_timers(TYPEAHEAD_TIMEOUT_MS);
+    typed(&mut ui, "C");
+    assert_eq!(
+        selection.get(),
+        Some(3),
+        "a pause starts a new search; case is ignored"
+    );
+    ui.advance_timers(TYPEAHEAD_TIMEOUT_MS);
+    typed(&mut ui, "b");
+    assert_eq!(selection.get(), Some(4), "from the current row, wrapping");
+    typed(&mut ui, "b");
+    assert_eq!(
+        selection.get(),
+        Some(1),
+        "a repeated letter steps to the next match"
+    );
+    typed(&mut ui, "b");
+    assert_eq!(selection.get(), Some(2));
+    ui.advance_timers(TYPEAHEAD_TIMEOUT_MS);
+    typed(&mut ui, "z");
+    assert_eq!(selection.get(), Some(2), "no match: the selection stays");
+    ui.advance_timers(TYPEAHEAD_TIMEOUT_MS);
+    key(&mut ui, Key::Character('a'), Modifiers::PRIMARY);
+    assert_eq!(selection.get(), Some(2), "a shortcut is not typing");
+}
+
+#[test]
+fn a_row_icon_is_sized_to_the_row_icon_size_and_an_unknown_name_falls_back() {
+    use crate::components::content::{RowIcon, FALLBACK_ICON, ROW_ICON_SCALE};
+    use crate::metrics::PlatformMetrics as _;
+    use crate::protocol::Icon;
+    for (name, theme) in IDIOMS {
+        let theme = theme();
+        let size = (theme
+            .type_scale
+            .resolve(
+                crate::theme::TextRole::Body,
+                &crate::metrics::DefaultMetrics.body_font(),
+            )
+            .size
+            * ROW_ICON_SCALE)
+            .round();
+        let ui = ui_for(theme, || {
+            List::new(
+                || vec![1u32],
+                |i| *i,
+                |_| ListRow::new("Documents").icon(Icon::Settings),
+            )
+            .into()
+        });
+        let row = ui.absolute_frame(row_widget(&ui, "Documents"));
+        let icons = ui
+            .widgets
+            .keys()
+            .map(|id| ui.absolute_frame(*id))
+            .filter(|f| f.width == size && f.height == size)
+            .filter(|f| f.x >= row.x && f.y >= row.y && f.y + f.height <= row.y + row.height)
+            .count();
+        assert_eq!(icons, 1, "{name}: one {size}pt icon in the row");
+    }
+    assert_eq!(RowIcon::from("settings"), RowIcon::Icon(Icon::Settings));
+    assert_eq!(RowIcon::from("no-such-icon"), RowIcon::Icon(FALLBACK_ICON));
+}
+
+#[test]
+fn a_short_list_fits_its_rows_or_shows_at_most_some() {
+    use crate::components::content::ListSizing;
+    use crate::view::Column;
+    for (name, theme) in IDIOMS {
+        let theme = theme();
+        let height = theme
+            .layout
+            .row_height(crate::protocol::ControlSize::Regular);
+        let inset = theme.space(crate::theme::Space::Xxs);
+        for (sizing, rows, shown) in [
+            (ListSizing::FitContent, 3u32, 3.0f32),
+            (ListSizing::MaxVisibleRows(4), 10, 4.0),
+            (ListSizing::MaxVisibleRows(4), 2, 2.0),
+        ] {
+            let items = signal(vms(rows));
+            let ui = ui_for(theme.clone(), move || {
+                Column::new()
+                    .child(
+                        List::new(
+                            move || items.get(),
+                            |vm| vm.id,
+                            |vm| ListRow::new(vm.name.clone()),
+                        )
+                        .sizing(sizing),
+                    )
+                    .into()
+            });
+            let list = ui.absolute_frame(list_widget(&ui));
+            let row = ui
+                .absolute_frame(row_widget(&ui, "vm 1"))
+                .height
+                .max(height);
+            assert_eq!(
+                list.height,
+                shown * row + 2.0 * inset,
+                "{name} {sizing:?} with {rows} rows"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_lists_gap_separates_its_rows() {
+    for (name, theme) in IDIOMS {
+        let theme = theme();
+        let gap = theme.space(crate::theme::Space::Xs);
+        let ui = ui_for(theme, || {
+            List::new(|| vms(3), |vm| vm.id, |vm| ListRow::new(vm.name.clone()))
+                .gap(crate::theme::Space::Xs)
+                .into()
+        });
+        let (a, b) = (
+            ui.absolute_frame(row_widget(&ui, "vm 1")),
+            ui.absolute_frame(row_widget(&ui, "vm 2")),
+        );
+        assert_eq!(b.y - (a.y + a.height), gap, "{name}");
+    }
 }

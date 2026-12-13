@@ -10,6 +10,7 @@
 
 pub mod content;
 pub mod layout;
+pub mod shell;
 
 pub use content::{
     Banner, EmptyState, Field, Form, Group, LabeledContent, List, ListRow, ProgressView, Section,
