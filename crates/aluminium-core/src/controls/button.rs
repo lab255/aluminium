@@ -148,7 +148,11 @@ fn build(props: ButtonProps, on_click: Option<Rc<dyn Fn()>>, common: Common) -> 
         keys: None,
         drag: None,
     };
-    let mut surface = shell.build(vec![text.into()], Some(&painter), true);
+    let mut surface = shell
+        .build(vec![text.into()], Some(&painter), true)
+        // WS-1D2: Return and Escape reach a themed default or cancel
+        // button as they reach a native one.
+        .button_role(props.role);
     let size = props.size;
     control_box(&mut surface, move |t| {
         // A link is as tall as its text.

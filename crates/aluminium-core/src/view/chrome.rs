@@ -681,8 +681,11 @@ pub(crate) fn install_status_items(
     if !supported {
         return;
     }
+    // As for the menu bar: the core is current for every rebuild.
+    let context = crate::runtime::core_context();
     crate::reactive::run_in_scope(app_scope, || {
         for builder in builders {
+            let context = context.clone();
             let mut id = None;
             handle(&mut |host| {
                 let chrome = &mut host.presentation().chrome;
@@ -707,7 +710,10 @@ pub(crate) fn install_status_items(
                     return;
                 };
                 let (scope, (native, on_click, mut items)) = create_scope(|| {
-                    let item = builder();
+                    let item = match &context {
+                        Some(context) => context.enter(|| builder()),
+                        None => builder(),
+                    };
                     let mut items = Vec::new();
                     let menu = item
                         .menu
@@ -807,6 +813,35 @@ pub fn set_clipboard_text(text: impl Into<String>) -> bool {
         let has = host.capabilities().clipboard_write;
         if require(host, has, "clipboard_write", "writing the clipboard") {
             host.emit(Mutation::SetClipboardText { text: text.clone() });
+            true
+        } else {
+            false
+        }
+    })
+    .unwrap_or(false)
+}
+
+/// Have assistive technology read `message` out politely, without moving
+/// focus: for a toast or a finished task, which a screen reader would not
+/// otherwise notice. Concerns the current window, if any. Sent with the
+/// current batch. Returns `false` (with a warning in debug builds) when the
+/// backend lacks
+/// [`Capabilities::announcements`](crate::Capabilities::announcements),
+/// the message is empty, or no core is building or handling an event on
+/// this thread. Give the message's own view the
+/// [`AccessibilityRole::Status`](crate::AccessibilityRole::Status) role too.
+pub fn announce(message: impl Into<String>) -> bool {
+    let message = message.into();
+    if message.is_empty() {
+        return false;
+    }
+    crate::runtime::with_current_host(|host, window, _| {
+        let has = host.capabilities().announcements;
+        if require(host, has, "announcements", "an announcement") {
+            host.emit(Mutation::Announce {
+                window,
+                message: message.clone(),
+            });
             true
         } else {
             false
