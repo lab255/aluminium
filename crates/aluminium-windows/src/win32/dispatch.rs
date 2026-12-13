@@ -302,6 +302,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
         }
     }
     flush_frames(shared);
+    super::order::stack_overlaps(shared);
     super::chrome::raise_captions(shared);
     let reveal = std::mem::take(&mut shared.state.borrow_mut().reveal);
     for id in reveal {

@@ -1778,6 +1778,7 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
                 if w.backdrop {
                     super::order::forget_backdrop(&mut st, w.parent, id);
                 }
+                st.lifted.remove(&id.0);
                 let updown = w.number.as_ref().map(|n| n.updown);
                 if let Some(u) = updown {
                     st.widget_ids.remove(&key(u));

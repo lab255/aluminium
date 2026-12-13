@@ -1832,3 +1832,86 @@ fn escape_dismisses_a_popover_through_its_scrim_before_the_cancel_button() {
     driver.pump(SETTLE);
     assert_eq!(cancelled.get(), 1, "with the popover gone, Escape cancels");
 }
+
+/// Review finding 1: a popover's panel and scrim lie above the content.
+/// A click on the panel's button reaches it, not the button behind; a
+/// click beside the panel lands on the scrim (which dismisses), not on the
+/// content beneath.
+#[test]
+fn a_popover_takes_the_clicks_over_the_content_behind_it() {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    let _serial = serial();
+    let (behind, acted) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let handle: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+    let (b, a, h) = (behind.clone(), acted.clone(), handle.clone());
+    let mut driver = start(
+        App::new().window(
+            Window::new("Overlay", move || {
+                let b = b.clone();
+                if h.borrow().is_none() {
+                    let a = a.clone();
+                    *h.borrow_mut() = Some(
+                        Popover::new(move || {
+                            let a = a.clone();
+                            Button::new("Act")
+                                .on_click(move || a.set(a.get() + 1))
+                                .into()
+                        })
+                        .show(),
+                    );
+                }
+                Column::new()
+                    .child(
+                        Button::new("Behind")
+                            .on_click(move || b.set(b.get() + 1))
+                            .width(320.0)
+                            .height(200.0),
+                    )
+                    .into()
+            })
+            .size(320.0, 200.0),
+        ),
+    );
+    let window = WindowId(1);
+    let scale = driver.window_scale(window);
+    let top = driver.window_hwnd(window).unwrap();
+    let act = driver
+        .hwnd(
+            (0..2)
+                .map(|n| nth(&driver, WidgetKind::Button, n))
+                .find(|id| driver.snapshot(*id).and_then(|s| s.text).as_deref() == Some("Act"))
+                .expect("the popover's button"),
+        )
+        .unwrap();
+    let r = screen_rect(act);
+    let mut origin = windows::Win32::Foundation::POINT::default();
+    // SAFETY: plain coordinate query on a live window.
+    unsafe {
+        let _ = windows::Win32::Graphics::Gdi::ClientToScreen(top, &mut origin);
+    }
+    let centre = (
+        ((r.left + r.right) / 2 - origin.x) as f32 / scale,
+        ((r.top + r.bottom) / 2 - origin.y) as f32 / scale,
+    );
+    let click = |driver: &mut Win32TestDriver, at: (f32, f32)| {
+        driver
+            .pointer_down(window, at, PointerButton::Primary, Modifiers::default())
+            .unwrap();
+        driver
+            .pointer_up(window, at, PointerButton::Primary, Modifiers::default())
+            .unwrap();
+        driver.pump(SETTLE);
+    };
+    click(&mut driver, centre);
+    assert_eq!(
+        (acted.get(), behind.get()),
+        (1, 0),
+        "the panel's button took the click"
+    );
+    let popover = handle.borrow().clone().unwrap();
+    assert!(popover.is_open());
+    click(&mut driver, (6.0, 6.0));
+    assert!(!popover.is_open(), "a click beside the panel dismissed it");
+    assert_eq!(behind.get(), 0, "the content behind never saw either click");
+}

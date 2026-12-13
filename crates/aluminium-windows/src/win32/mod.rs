@@ -253,6 +253,7 @@ impl Session {
                 pending_frames: Vec::new(),
                 backdrops: HashMap::new(),
                 reveal: Vec::new(),
+                lifted: Default::default(),
                 // SAFETY: plain GDI object creation; owned by the state.
                 light_face_brush: unsafe { CreateSolidBrush(colorref(appearance::LIGHT_FACE)) },
                 // SAFETY: as above.

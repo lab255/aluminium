@@ -299,6 +299,9 @@ pub(super) struct State {
     /// `ScrollToVisible` requests of the batch being applied, revealed
     /// once its frames are flushed (`frames::scroll_to_visible`).
     pub(super) reveal: Vec<WidgetId>,
+    /// Top-level widgets lifted above the earlier siblings they overlap
+    /// (`order::stack_overlaps`).
+    pub(super) lifted: std::collections::HashSet<u64>,
     /// Owned brushes of the light and dark window colours and the dark
     /// control colour (`appearance.rs`).
     pub(super) light_face_brush: HBRUSH,

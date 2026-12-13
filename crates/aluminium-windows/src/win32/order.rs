@@ -21,13 +21,24 @@
 //! tab stop nor in the UI Automation tree (it is AT-hidden), so moving it
 //! changes neither order.
 //!
+//! The other exception is overlapping content at a window's top level:
+//! the overlay layer (a popover's scrim and panel, a toast, an in-window
+//! dialog) comes after the content in document order and lies over it,
+//! and the contract puts a later overlapping sibling above (it is drawn on
+//! top and hit first). After each batch, [`stack_overlaps`] lifts every
+//! top-level sibling whose frame overlaps an earlier one above everything
+//! earlier, later ones higher; siblings that overlap nothing keep the
+//! document-order z-order. A lifted widget is first in Tab and UI
+//! Automation order, which suits an overlay (it is what the user acts on).
+//!
 //! A `NumberInput` is two sibling windows, the `EDIT` and its up-down. The
 //! up-down always sits directly below its `EDIT`, so the pair moves as one
 //! and other widgets never land between them.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
-use aluminium_core::protocol::{NativeParent, WidgetId};
+use aluminium_core::protocol::{NativeParent, Rect, WidgetId, WindowId};
 
 use super::state::{Shared, State};
 use super::util::key;
@@ -107,6 +118,100 @@ pub(super) fn place(shared: &Rc<Shared>, id: WidgetId, before: Option<WidgetId>)
     set_z(hwnd, after);
     if let Some(updown) = satellite {
         set_z(updown, hwnd);
+    }
+}
+
+/// Lift overlapping top-level siblings above the earlier ones they overlap
+/// (see the module docs). Called after a batch's frames are applied.
+pub(super) fn stack_overlaps(shared: &Shared) {
+    let windows: Vec<WindowId> = shared
+        .state
+        .borrow()
+        .windows
+        .keys()
+        .map(|id| WindowId(*id))
+        .collect();
+    for window in windows {
+        stack_parent(shared, NativeParent::Window(window));
+    }
+}
+
+fn overlaps(a: &Rect, b: &Rect) -> bool {
+    a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+}
+
+fn stack_parent(shared: &Shared, parent: NativeParent) {
+    let (z, doc, lifted) = {
+        let st = shared.state.borrow();
+        // Current z-order, top to bottom, of the movable siblings (not
+        // backdrops, which stay at the bottom).
+        let z: Vec<WidgetId> = native_children(&st, parent)
+            .into_iter()
+            .filter(|id| st.widgets.get(&id.0).is_some_and(|w| !w.backdrop))
+            .collect();
+        if z.len() < 2 {
+            return;
+        }
+        // Document order: the unlifted siblings top to bottom, then the
+        // lifted ones bottom to top (overlays follow the content).
+        let (up, flat): (Vec<WidgetId>, Vec<WidgetId>) =
+            z.iter().partition(|id| st.lifted.contains(&id.0));
+        let doc: Vec<WidgetId> = flat.into_iter().chain(up.into_iter().rev()).collect();
+        let shown = |id: &WidgetId| -> Option<Rect> {
+            let w = st.widgets.get(&id.0)?;
+            // SAFETY: plain query on a live window.
+            let visible =
+                unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(w.hwnd) };
+            (visible.as_bool() && w.frame.width > 0.0 && w.frame.height > 0.0).then_some(w.frame)
+        };
+        let frames: Vec<Option<Rect>> = doc.iter().map(shown).collect();
+        let lifted: HashSet<u64> = (0..doc.len())
+            .filter(|&i| {
+                frames[i].is_some_and(|fi| frames[..i].iter().flatten().any(|fj| overlaps(&fi, fj)))
+            })
+            .map(|i| doc[i].0)
+            .collect();
+        (z, doc, lifted)
+    };
+    // Wanted z-order: lifted siblings last-in-document-order on top, then
+    // the rest in document order.
+    let wanted: Vec<WidgetId> = doc
+        .iter()
+        .rev()
+        .filter(|id| lifted.contains(&id.0))
+        .chain(doc.iter().filter(|id| !lifted.contains(&id.0)))
+        .copied()
+        .collect();
+    {
+        let mut st = shared.state.borrow_mut();
+        for id in &doc {
+            if lifted.contains(&id.0) {
+                st.lifted.insert(id.0);
+            } else {
+                st.lifted.remove(&id.0);
+            }
+        }
+    }
+    if wanted == z {
+        return;
+    }
+    let hwnds: Vec<(HWND, Option<HWND>)> = {
+        let st = shared.state.borrow();
+        wanted
+            .iter()
+            .filter_map(|id| st.widgets.get(&id.0))
+            .map(|w| (w.hwnd, w.number.as_ref().map(|n| n.updown)))
+            .collect()
+    };
+    // Top down: each window directly below the previous one placed.
+    let mut after = HWND::default(); // HWND_TOP
+    for (hwnd, satellite) in hwnds {
+        set_z(hwnd, after);
+        after = hwnd;
+        if let Some(updown) = satellite {
+            set_z(updown, hwnd);
+            after = updown;
+        }
     }
 }
 
