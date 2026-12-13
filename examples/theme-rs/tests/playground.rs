@@ -1,0 +1,488 @@
+//! The kit playground's acceptance (`WAVE4B.md` §3.5), headless:
+//!
+//! * every public field of `DesignKit` has a control (`kit.<key>`);
+//! * moving any control patches widgets (`SetProp`, `SetFrame` where a
+//!   metric changes) and creates or destroys none;
+//! * choosing a preset sets every control to that preset's values, and
+//!   Copy TOML puts on the clipboard a TOML that loads back to the same
+//!   kit;
+//! * the status bar's issue count is `validate()`'s, and the Contrast
+//!   tab's failing cells are `Theme::contrast_issues`;
+//! * under each built-in kit the kit column passes `polish` (contrast,
+//!   hit targets, spacing on the scale);
+//! * the swatch grid's columns are equal and no card is clipped at the
+//!   minimum window size.
+
+#[allow(dead_code)]
+#[path = "../src/main.rs"]
+mod playground;
+
+use aluminium::headless::HeadlessUi;
+use aluminium::theme::{DesignKit, Easing, KitWarning, Platform};
+use aluminium::{Event, Key, Modifiers, Mutation, Rgba, WidgetId, WidgetKind, WindowId};
+use playground::{contrast_table, Param, CONDITIONS, CUSTOM, PRESETS, SECTIONS};
+
+const WINDOW: WindowId = WindowId(1);
+
+fn id(ui: &HeadlessUi, test_id: &str) -> WidgetId {
+    ui.find_by_test_id(test_id)
+        .unwrap_or_else(|| panic!("no widget with test id {test_id:?}"))
+}
+
+fn params() -> impl Iterator<Item = &'static Param> {
+    SECTIONS.iter().flat_map(|(_, params)| params.iter())
+}
+
+/// Every leaf key of `kit` serialised as TOML, dotted (`radius.base`).
+fn toml_keys(kit: &DesignKit) -> Vec<String> {
+    fn walk(prefix: &str, table: &toml::Table, out: &mut Vec<String>) {
+        for (key, value) in table {
+            let path = if prefix.is_empty() {
+                key.clone()
+            } else {
+                format!("{prefix}.{key}")
+            };
+            match value {
+                toml::Value::Table(t) => walk(&path, t, out),
+                _ => out.push(path),
+            }
+        }
+    }
+    let table: toml::Table = toml::from_str(&kit.to_toml().unwrap()).unwrap();
+    let mut out = Vec::new();
+    walk("", &table, &mut out);
+    out
+}
+
+/// A kit with every optional field set, so every key is serialised.
+fn full_kit() -> DesignKit {
+    let mut kit = DesignKit::aluminium();
+    let some = Some(Rgba::rgb(0x12, 0x34, 0x56));
+    kit.status.danger = some;
+    kit.status.warning = some;
+    kit.status.success = some;
+    kit.status.info = some;
+    kit.focus_ring.color = some;
+    // A unit variant, so `motion.easing` is one key rather than a table.
+    kit.motion.easing = Easing::EaseOut;
+    kit
+}
+
+#[test]
+fn every_kit_field_has_a_control() {
+    let keys = toml_keys(&full_kit());
+    assert!(keys.len() >= 25, "only {} keys: {keys:?}", keys.len());
+    let ui = HeadlessUi::new(playground::app());
+    let missing: Vec<&String> = keys
+        .iter()
+        .filter(|key| ui.find_by_test_id(&format!("kit.{key}")).is_none())
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "keys with no kit.<key> control: {missing:?}"
+    );
+    // And the form's table names exactly those keys (plus the name, which
+    // heads the form).
+    let mut table: Vec<&str> = params().map(|p| p.key()).chain(["name"]).collect();
+    let mut keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    table.sort_unstable();
+    keys.sort_unstable();
+    assert_eq!(table, keys);
+}
+
+/// Deliver `event` and return its batch, applied.
+fn deliver(ui: &mut HeadlessUi, event: Event) -> Vec<Mutation> {
+    let batch = ui.core().handle_event(event);
+    ui.apply_mutations(batch.clone());
+    batch
+}
+
+/// The event that moves `control` to a different value.
+fn nudge(ui: &HeadlessUi, control: WidgetId, key: &str) -> Event {
+    let w = ui.widget(control);
+    match w.kind {
+        WidgetKind::Slider => {
+            let value = if (w.value - w.min).abs() > (w.max - w.value).abs() {
+                w.min
+            } else {
+                w.max
+            };
+            Event::ValueChanged { id: control, value }
+        }
+        WidgetKind::Select => Event::SelectionChanged {
+            id: control,
+            index: (w.selected + 1) % w.items.len().saturating_sub(1).max(1),
+        },
+        WidgetKind::Switch => Event::Toggled {
+            id: control,
+            value: !w.checked,
+        },
+        WidgetKind::TextInput => Event::TextChanged {
+            id: control,
+            text: match key {
+                "kit.name" => "Test kit".into(),
+                "kit.accent" => "#D6336C".into(),
+                _ => "#2B8A3E".into(),
+            },
+        },
+        // A themed segmented control: step with the keyboard.
+        WidgetKind::Surface => Event::KeyDown {
+            id: control,
+            key: if w.selected == 0 { Key::End } else { Key::Home },
+            modifiers: Modifiers::NONE,
+        },
+        other => panic!("{key}: unexpected control kind {other:?}"),
+    }
+}
+
+#[test]
+fn moving_any_control_patches_and_never_rebuilds() {
+    let mut ui = HeadlessUi::new(playground::app());
+    let mut keys: Vec<String> = params().map(|p| format!("kit.{}", p.key())).collect();
+    keys.push("kit.name".into());
+    let mut failures = Vec::new();
+    for key in &keys {
+        let control = id(&ui, key);
+        let event = nudge(&ui, control, key);
+        let batch = deliver(&mut ui, event);
+        let rebuilt: Vec<&Mutation> = batch
+            .iter()
+            .filter(|m| matches!(m, Mutation::Create { .. } | Mutation::Destroy { .. }))
+            .collect();
+        if !rebuilt.is_empty() {
+            failures.push(format!(
+                "{key}: {} creates or destroys: {rebuilt:?}",
+                rebuilt.len()
+            ));
+        }
+        if !batch.iter().any(|m| matches!(m, Mutation::SetProp { .. })) {
+            failures.push(format!("{key}: no SetProp"));
+        }
+        // Metrics that size controls move frames in the kit column.
+        if ["kit.control_height", "kit.type_scale.base", "kit.density"].contains(&key.as_str())
+            && !batch.iter().any(|m| matches!(m, Mutation::SetFrame { .. }))
+        {
+            failures.push(format!("{key}: no SetFrame"));
+        }
+    }
+    // Every change made the kit Custom.
+    assert_eq!(ui.widget(id(&ui, "kit.preset")).selected, CUSTOM);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Whether the control for `param` shows `kit`'s value.
+fn shows(ui: &HeadlessUi, param: &Param, kit: &DesignKit) -> Result<(), String> {
+    let w = ui.widget(id(ui, &format!("kit.{}", param.key())));
+    let (shown, want) = match param {
+        Param::Slider(p) => {
+            // The slider clamps to its range, as the kit's builder does.
+            let want = (p.get)(kit).clamp(p.min, p.max);
+            ((w.value - want).abs() < 1e-6, format!("{want}"))
+        }
+        Param::Choice(p) => (w.selected == (p.get)(kit), format!("{}", (p.get)(kit))),
+        Param::Switch(p) => (w.checked == (p.get)(kit), format!("{}", (p.get)(kit))),
+        Param::Color(p) => (w.text == (p.get)(kit), (p.get)(kit)),
+    };
+    if shown {
+        Ok(())
+    } else {
+        Err(format!("{} shows {w:?}, want {want}", param.key()))
+    }
+}
+
+#[test]
+fn a_preset_sets_every_control_and_copy_toml_loads_back() {
+    let mut ui = HeadlessUi::new(playground::app());
+    let preset = id(&ui, "kit.preset");
+    let mut failures = Vec::new();
+    // Graphite, Sorbet, Paper, Fluent, then Aluminium: every control
+    // changes at least once on the way.
+    for index in [1, 2, 3, 4, 0] {
+        ui.select(preset, index);
+        let kit = playground::preset_kit(index);
+        for param in params() {
+            if let Err(e) = shows(&ui, param, &kit) {
+                failures.push(format!("{}: {e}", PRESETS[index]));
+            }
+        }
+        if ui.widget(id(&ui, "kit.name")).text != kit.name {
+            failures.push(format!("{}: name not shown", PRESETS[index]));
+        }
+        // Copy TOML, from the Kit menu: the clipboard holds this kit.
+        ui.choose_menu_item(&["Kit", "Copy TOML"]).unwrap();
+        let toml = ui
+            .chrome
+            .clipboard
+            .clone()
+            .expect("Copy TOML wrote the clipboard");
+        let loaded = DesignKit::from_toml(&toml).expect("the copied TOML loads");
+        if loaded != kit {
+            failures.push(format!(
+                "{}: TOML round trip differs:\n{toml}",
+                PRESETS[index]
+            ));
+        }
+        assert!(
+            ui.has_text("Kit copied as TOML"),
+            "a toast confirms the copy"
+        );
+    }
+    // A custom kit round-trips too, every optional field included.
+    let kit = full_kit();
+    assert_eq!(DesignKit::from_toml(&kit.to_toml().unwrap()).unwrap(), kit);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn reset_returns_to_the_preset_the_kit_started_from() {
+    let mut ui = HeadlessUi::new(playground::app());
+    ui.select(id(&ui, "kit.preset"), 2);
+    let radius = id(&ui, "kit.radius.base");
+    let batch = deliver(
+        &mut ui,
+        Event::ValueChanged {
+            id: radius,
+            value: 20.0,
+        },
+    );
+    assert!(!batch.is_empty());
+    assert_eq!(ui.widget(id(&ui, "kit.preset")).selected, CUSTOM);
+    ui.choose_menu_item(&["Kit", "Reset"]).unwrap();
+    assert_eq!(ui.widget(id(&ui, "kit.preset")).selected, 2);
+    let sorbet = playground::preset_kit(2);
+    for param in params() {
+        shows(&ui, param, &sorbet).unwrap();
+    }
+}
+
+/// A kit whose accent is too light to read as text or to see as a fill.
+fn weak_accent() -> DesignKit {
+    DesignKit::aluminium().accent(Rgba::rgb(0xFF, 0xD8, 0xE4))
+}
+
+#[test]
+fn the_status_bar_counts_what_validate_finds() {
+    let platform = playground::platform();
+    let mut ui = HeadlessUi::new(playground::app());
+    let preset = id(&ui, "kit.preset");
+    let check = |ui: &HeadlessUi, kit: &DesignKit, what: &str| {
+        let warnings = kit.validate_for(platform);
+        let contrast = warnings
+            .iter()
+            .filter(|w| matches!(w, KitWarning::Contrast(_)))
+            .count();
+        let leading = ui.widget(id(ui, "status.contrast")).text.clone();
+        let trailing = ui.widget(id(ui, "status.warnings")).text.clone();
+        let (want_leading, want_trailing) = playground::status_text(&warnings);
+        assert_eq!(
+            (&leading, &trailing),
+            (&want_leading, &want_trailing),
+            "{what}"
+        );
+        let shown: usize = leading
+            .split_whitespace()
+            .next()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0);
+        assert_eq!(shown, contrast, "{what}: {leading:?}");
+        let others = warnings.len() - contrast;
+        let shown_others: usize = trailing
+            .split_whitespace()
+            .next()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0);
+        assert_eq!(shown_others, others, "{what}: {trailing:?}");
+    };
+    for (index, name) in PRESETS.iter().enumerate().take(CUSTOM) {
+        ui.select(preset, index);
+        check(&ui, &playground::preset_kit(index), name);
+    }
+    // The contrast-warning scene's kit: a pale accent.
+    let accent = id(&ui, "kit.accent");
+    ui.type_text(accent, "#FFD8E4");
+    let weak = weak_accent();
+    let shown = DesignKit::from_toml(&{
+        ui.choose_menu_item(&["Kit", "Copy TOML"]).unwrap();
+        ui.chrome.clipboard.clone().unwrap()
+    })
+    .unwrap();
+    assert_eq!(shown.accent, weak.accent);
+    assert!(
+        !weak.validate_for(platform).is_empty(),
+        "the weak accent must produce warnings"
+    );
+    check(&ui, &shown, "weak accent");
+}
+
+/// The issues as (foreground, background, appearance, high contrast).
+fn issue_cells(kit: &DesignKit, platform: Platform) -> Vec<String> {
+    let mut out: Vec<String> = kit
+        .build_for(platform)
+        .contrast_issues(platform)
+        .iter()
+        .map(|i| {
+            format!(
+                "{:?}/{:?} {:?} {}",
+                i.foreground, i.background, i.appearance, i.high_contrast
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn the_contrast_tab_fails_exactly_the_contrast_issues() {
+    let pairs = aluminium::theme::kit::CONTRAST_PAIRS;
+    let mut kits: Vec<DesignKit> = (0..CUSTOM).map(playground::preset_kit).collect();
+    kits.push(weak_accent());
+    for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+        for kit in &kits {
+            let theme = kit.build_for(platform);
+            let table = contrast_table(&theme, platform);
+            assert_eq!(table.len(), pairs.len());
+            let mut failing = Vec::new();
+            for (row, cells) in table.iter().enumerate() {
+                let (fg, bg, _) = pairs[row];
+                for (column, cell) in cells.iter().enumerate() {
+                    let (appearance, high) = CONDITIONS[column];
+                    // The measured ratio agrees with the pass mark.
+                    assert_eq!(
+                        cell.ratio + 1e-3 < cell.minimum,
+                        cell.fails,
+                        "{} {platform:?} {fg:?}/{bg:?} {appearance:?} {high}: {cell:?}",
+                        kit.name
+                    );
+                    if cell.fails {
+                        failing.push(format!("{fg:?}/{bg:?} {appearance:?} {high}"));
+                    }
+                }
+            }
+            failing.sort();
+            assert_eq!(
+                failing,
+                issue_cells(kit, platform),
+                "{} {platform:?}",
+                kit.name
+            );
+            // And the ratios are the ones the check measured.
+            for issue in theme.contrast_issues(platform) {
+                let row = pairs
+                    .iter()
+                    .position(|&(f, b, _)| f == issue.foreground && b == issue.background)
+                    .unwrap();
+                let column = CONDITIONS
+                    .iter()
+                    .position(|&c| c == (issue.appearance, issue.high_contrast))
+                    .unwrap();
+                let cell = table[row][column];
+                assert!(
+                    (cell.ratio - issue.ratio).abs() < 1e-6,
+                    "{} {issue}: table says {}",
+                    kit.name,
+                    cell.ratio
+                );
+            }
+        }
+    }
+    assert!(
+        !issue_cells(&weak_accent(), Platform::MacOS).is_empty(),
+        "the weak accent fails somewhere"
+    );
+}
+
+#[test]
+fn the_contrast_tab_shows_the_failing_cells() {
+    let mut ui = HeadlessUi::new(playground::app());
+    ui.type_text(id(&ui, "kit.accent"), "#FFD8E4");
+    let platform = playground::platform();
+    let want = weak_accent()
+        .build_for(platform)
+        .contrast_issues(platform)
+        .len();
+    let pairs = aluminium::theme::kit::CONTRAST_PAIRS.len();
+    let failing = (0..pairs)
+        .flat_map(|row| (0..CONDITIONS.len()).map(move |column| (row, column)))
+        .filter(|(row, column)| {
+            ui.widget(id(&ui, &format!("contrast.{row}.{column}")))
+                .text
+                .ends_with('✗')
+        })
+        .count();
+    assert_eq!(failing, want);
+}
+
+#[test]
+fn every_built_in_kit_passes_polish_in_the_kit_column() {
+    use aluminium_testkit::polish::{
+        contrast_in_layout, hit_targets, mount_with, spacing_on_scale, MountOptions, Preset,
+    };
+    let mut failures = Vec::new();
+    for index in 0..CUSTOM {
+        let kit = playground::preset_kit(index);
+        for preset in Preset::ALL {
+            let theme = kit.build_for(preset.idiom().platform);
+            let layout = mount_with(
+                // The kit column's width at the default window size.
+                MountOptions::new(preset, (360.0, 560.0)).theme(theme),
+                playground::sample_column,
+            );
+            for v in contrast_in_layout(&layout)
+                .into_iter()
+                .chain(hit_targets(&layout))
+                .chain(spacing_on_scale(&layout))
+            {
+                failures.push(format!("{} {preset}: {v}", kit.name));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} violations:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn the_swatch_grid_has_equal_columns_and_no_clipped_card_at_minimum_size() {
+    let mut ui = HeadlessUi::new(playground::app());
+    let spec = &playground::app().windows[0];
+    ui.resize(WINDOW, spec.min_width, spec.min_height);
+    ui.click("Tokens");
+    let tokens = aluminium::ColorToken::ALL;
+    let frames: Vec<_> = tokens
+        .iter()
+        .map(|t| {
+            let id = id(&ui, &format!("swatch.{t:?}"));
+            assert!(!ui.is_hidden(id), "{t:?} is hidden");
+            ui.absolute_frame(id)
+        })
+        .collect();
+    let width = frames[0].width;
+    assert!(width > 0.0);
+    for (t, f) in tokens.iter().zip(&frames) {
+        assert!(
+            (f.width - width).abs() < 0.5,
+            "{t:?} is {} wide, the first is {width}",
+            f.width
+        );
+    }
+    // Four columns, left to right, the same in every row.
+    let columns: Vec<f32> = frames.iter().take(4).map(|f| f.x).collect();
+    for (i, f) in frames.iter().enumerate() {
+        assert!(
+            (f.x - columns[i % 4]).abs() < 0.5,
+            "{:?} is off its column",
+            tokens[i]
+        );
+    }
+    // No card runs past the window's trailing edge.
+    for (t, f) in tokens.iter().zip(&frames) {
+        assert!(
+            f.x + f.width <= spec.min_width + 0.5,
+            "{t:?} is clipped: {f:?} in a {}pt window",
+            spec.min_width
+        );
+    }
+}
