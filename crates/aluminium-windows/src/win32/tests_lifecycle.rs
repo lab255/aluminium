@@ -564,36 +564,48 @@ fn the_minimum_window_size_makes_room_for_a_menu_bar() {
     );
 }
 
-/// A NavigationSplit that collapses unmounts its sidebar: every widget the
-/// sidebar had is destroyed natively and gone from the backend (WS-11C2
-/// saw a backend keep a destroyed widget).
+/// A NavigationSplit unmounted by the app (swapped out of a `Dyn`) takes
+/// its sidebar with it: every widget the sidebar had is destroyed natively
+/// and gone from the backend (WS-11C2 saw a backend keep a destroyed one).
+/// Collapsing at compact width only hides the sidebar, as in the reference.
 #[test]
-fn a_collapsing_navigation_split_leaves_no_sidebar_widget_behind() {
+fn an_unmounted_navigation_split_leaves_no_sidebar_widget_behind() {
     use aluminium_core::components::shell::{
         NavigationSplit, Sidebar, SidebarItem, SidebarSection,
     };
-    use aluminium_core::protocol::{WidgetId, WindowId};
+    use aluminium_core::inspect::NativeAction;
+    use aluminium_core::protocol::WidgetId;
     let _serial = serial();
     let selection = signal(Some("inbox"));
-    let mut driver = start(
+    let shown = signal(true);
+    let driver = start(
         App::new().window(
             Window::new("Mail", move || {
-                NavigationSplit::new(
-                    move || {
-                        Sidebar::new(selection).section(
-                            SidebarSection::new("Mail")
-                                .item(SidebarItem::new("inbox", "Inbox"))
-                                .item(SidebarItem::new("sent", "Sent")),
-                        )
-                    },
-                    || Text::new("body"),
-                )
-                .collapse_below(700.0)
-                .into()
+                Column::new()
+                    .child(Button::new("Close").on_click(move || shown.set(false)))
+                    .child(Dyn::new(move || {
+                        if shown.get() {
+                            NavigationSplit::new(
+                                move || {
+                                    Sidebar::new(selection).section(
+                                        SidebarSection::new("Mail")
+                                            .item(SidebarItem::new("inbox", "Inbox"))
+                                            .item(SidebarItem::new("sent", "Sent")),
+                                    )
+                                },
+                                || Text::new("body"),
+                            )
+                            .into()
+                        } else {
+                            Text::new("elsewhere").into()
+                        }
+                    }))
+                    .into()
             })
             .size(900.0, 500.0),
         ),
     );
+    let mut driver = driver;
     let labelled = |driver: &super::driver::Win32TestDriver, text: &str| -> Vec<WidgetId> {
         driver
             .widgets()
@@ -607,12 +619,16 @@ fn a_collapsing_navigation_split_leaves_no_sidebar_widget_behind() {
     };
     let sidebar = labelled(&driver, "Sent");
     assert!(!sidebar.is_empty(), "the sidebar shows at 900 points");
-    let before = driver.widgets();
-    driver.resize_window(WindowId(1), 500.0, 500.0).unwrap();
+    let close = labelled(&driver, "Close")[0];
+    driver.perform(close, NativeAction::Click);
     driver.pump(SETTLE);
     assert!(
+        !labelled(&driver, "elsewhere").is_empty(),
+        "the split is gone"
+    );
+    assert!(
         labelled(&driver, "Sent").is_empty(),
-        "collapsed: no sidebar"
+        "no sidebar label left"
     );
     let after = driver.widgets();
     for id in &sidebar {
@@ -631,5 +647,4 @@ fn a_collapsing_navigation_split_leaves_no_sidebar_widget_behind() {
             "{id} is listed without a live window"
         );
     }
-    assert!(before.len() > driver.widgets().len());
 }
