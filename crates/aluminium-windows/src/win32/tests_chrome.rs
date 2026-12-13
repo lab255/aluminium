@@ -452,13 +452,6 @@ fn the_caption_buttons_hover_and_act_on_release() {
         [196, 43, 28],
         "hovered close button"
     );
-    // Diagnostic only: what the composed capture shows there.
-    if let Some(capture) = driver.capture(W) {
-        let origin = client_point(hwnd, 0, 0);
-        let (x, y) = ((at(2).x - origin.x + 3 - third / 2) as u32, 3u32);
-        let i = ((y * capture.width + x) * 4) as usize;
-        println!("composed close-button pixel {:?}", &capture.rgba[i..i + 3]);
-    }
     let plain = printed(3, 3);
     assert_ne!(plain, [196, 43, 28], "the minimise button stays plain");
 
