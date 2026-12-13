@@ -190,6 +190,18 @@ pub(super) fn surface_props(el: &mut Element) -> bool {
     if el.kind != ElementKind::Surface {
         return false;
     }
+    // A role is checked against the backend here, at mount, not when the
+    // surface was built: one built before the app started (or outside any
+    // core) would otherwise skip the check.
+    if el.props.iter().any(|p| matches!(p, Prop::ButtonRole(_)))
+        && !crate::view::chrome::supports(
+            |c| c.surface_button_roles,
+            "surface_button_roles",
+            "a default or cancel role on a surface",
+        )
+    {
+        el.props.retain(|p| !matches!(p, Prop::ButtonRole(_)));
+    }
     let h = &el.handlers;
     let (click, key, hover) = (
         h.on_click.is_some(),
