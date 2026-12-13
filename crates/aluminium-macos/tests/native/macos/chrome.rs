@@ -79,6 +79,14 @@ pub const TESTS: &[(&str, fn())] = &[
         layout_metrics_are_measured_from_appkit_containers,
     ),
     (
+        "chrome::sidebar_rows_and_the_scroll_gutter_follow_the_user_settings",
+        sidebar_rows_and_the_scroll_gutter_follow_the_user_settings,
+    ),
+    (
+        "chrome::reported_insets_and_baselines_are_the_controls_own",
+        reported_insets_and_baselines_are_the_controls_own,
+    ),
+    (
         "chrome::alignment_rects_and_baselines_are_appkits",
         alignment_rects_and_baselines_are_appkits,
     ),
@@ -955,4 +963,89 @@ fn surface_roles_paint_appkits_own_looks() {
         "the card is the app's red: {colour:?}"
     );
     assert_eq!(card.layer().unwrap().cornerRadius(), 12.0);
+}
+
+/// The sidebar row height follows the user's sidebar icon size, and the
+/// scroll gutter the scroller style: zero for overlay scrollers, a legacy
+/// scroller's own width otherwise (read from a real scroll view).
+fn sidebar_rows_and_the_scroll_gutter_follow_the_user_settings() {
+    use objc2_app_kit::{NSScroller, NSScrollerStyle};
+    use objc2_foundation::NSUserDefaults;
+    let mtm = MainThreadMarker::new().unwrap();
+    let driver = driver(App::new().window(Window::new("M", || Text::new("m").into())));
+    let mode = NSUserDefaults::standardUserDefaults()
+        .integerForKey(ns_string!("NSTableViewDefaultSizeMode"));
+    let expected = match mode {
+        1 => 24.0,
+        3 => 32.0,
+        _ => 28.0,
+    };
+    assert_eq!(driver.sidebar_row_height(), expected);
+
+    let (gutter, overlay) = driver.scroll_gutter();
+    let style = NSScroller::preferredScrollerStyle(mtm);
+    assert_eq!(overlay, style == NSScrollerStyle::Overlay);
+    let scroll = NSScrollView::initWithFrame(
+        NSScrollView::alloc(mtm),
+        NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(200.0, 200.0)),
+    );
+    scroll.setHasVerticalScroller(true);
+    scroll.setScrollerStyle(style);
+    let viewport = scroll.contentSize().width;
+    assert_eq!(
+        f64::from(gutter),
+        200.0 - viewport,
+        "the viewport loses the gutter"
+    );
+}
+
+/// Each kind's reported alignment insets are AppKit's `alignmentRectInsets`
+/// for that control, and the first baseline the core predicts from the
+/// reported text inset is where AppKit draws it.
+fn reported_insets_and_baselines_are_the_controls_own() {
+    let app = App::new().window(
+        Window::new("Controls", || {
+            Column::new()
+                .padding(20.0)
+                .gap(12.0)
+                .align(Align::Start)
+                .child(Button::new("Push"))
+                .child(Checkbox::new("Check"))
+                .child(TextInput::new())
+                .child(Select::new(vec!["One".to_string(), "Two".to_string()]))
+                .child(Text::new("Label"))
+                .into()
+        })
+        .size(300.0, 300.0),
+    );
+    let driver = driver(app);
+    let font = objc2_app_kit::NSFont::systemFontOfSize(objc2_app_kit::NSFont::systemFontSize());
+    for kind in [
+        WidgetKind::Button,
+        WidgetKind::Checkbox,
+        WidgetKind::TextInput,
+        WidgetKind::Select,
+        WidgetKind::Label,
+    ] {
+        let metrics = driver.control_metrics(kind, aluminium_core::ControlSize::Regular);
+        let id = only(&driver, kind);
+        let view = driver.view(id).unwrap();
+        let i = view.alignmentRectInsets();
+        let reported = metrics.alignment_insets;
+        let got = [reported.top, reported.left, reported.bottom, reported.right].map(f64::from);
+        let expected = [i.top, i.left, i.bottom, i.right];
+        for (g, e) in got.iter().zip(expected) {
+            assert!(
+                (g - e).abs() < 0.01,
+                "{kind:?}: insets {got:?}, AppKit {expected:?}"
+            );
+        }
+        let inset = metrics.text_inset.expect("a text inset");
+        let predicted = view.frame().origin.y + f64::from(inset) + font.ascender();
+        let drawn = f64::from(driver.snapshot(id).unwrap().first_baseline.unwrap());
+        assert!(
+            (predicted - drawn).abs() <= 0.5,
+            "{kind:?}: predicted baseline {predicted}, AppKit's {drawn}"
+        );
+    }
 }

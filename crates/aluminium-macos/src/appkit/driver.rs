@@ -1921,6 +1921,32 @@ impl MacosTestDriver {
         metrics.layout_metrics()
     }
 
+    /// The sidebar row height for the user's sidebar icon size.
+    pub fn sidebar_row_height(&self) -> f32 {
+        super::metrics::sidebar_row_height()
+    }
+
+    /// The scroll bar's `(gutter, overlay)` for the user's scroller style.
+    pub fn scroll_gutter(&self) -> (f32, bool) {
+        super::metrics::scroll_gutter(self.mtm)
+    }
+
+    /// The control metrics this backend reports for `kind` at `size`,
+    /// probed from a fresh AppKit control.
+    pub fn control_metrics(
+        &self,
+        kind: aluminium_core::WidgetKind,
+        size: aluminium_core::ControlSize,
+    ) -> aluminium_core::metrics::ControlMetrics {
+        use aluminium_core::metrics::PlatformMetrics;
+        super::metrics::MacMetrics::new(
+            self.mtm,
+            super::metrics::MetricsCache::default(),
+            crate::measure::MacTextMeasurer::new(),
+        )
+        .control_metrics(kind, size)
+    }
+
     /// The SF Symbol this backend shows for `icon`.
     pub fn sf_symbol(icon: aluminium_core::Icon) -> Option<&'static str> {
         super::icons::sf_symbol(icon)
