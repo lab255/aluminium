@@ -291,10 +291,10 @@ fn every_built_in_theme_passes_the_contrast_assertion() {
     // stack in a debug build.
     type Make = Box<dyn Fn() -> Theme>;
     let themes: Vec<(Make, Platform)> = vec![
-        (Box::new(|| Theme::macos()), Platform::MacOS),
-        (Box::new(|| Theme::fluent()), Platform::Windows),
-        (Box::new(|| Theme::adwaita()), Platform::Linux),
-        (Box::new(|| Theme::aluminium()), Platform::MacOS),
+        (Box::new(Theme::macos), Platform::MacOS),
+        (Box::new(Theme::fluent), Platform::Windows),
+        (Box::new(Theme::adwaita), Platform::Linux),
+        (Box::new(Theme::aluminium), Platform::MacOS),
         (
             Box::new(|| DesignKit::aluminium().build()),
             Platform::Windows,
