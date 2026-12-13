@@ -689,3 +689,33 @@ fn the_tokens_and_type_tabs_describe_the_kit() {
         format!("{:.0} / {:.0}  {}", s.size, s.line_height, s.weight.0)
     );
 }
+
+/// The colour field's error: a bad colour shows it and keeps the kit, a
+/// blank field (mid-edit, and GTK's `set_text` passes through "") shows
+/// none and keeps the kit, and a good colour clears it.
+#[test]
+fn a_colour_field_flags_bad_colours_but_not_a_blank_one() {
+    let mut ui = HeadlessUi::new(playground::app());
+    let accent = id(&ui, "kit.accent");
+    let copied = |ui: &mut HeadlessUi| {
+        ui.choose_menu_item(&["Kit", "Copy TOML"]).unwrap();
+        DesignKit::from_toml(&ui.chrome.clipboard.clone().unwrap()).unwrap()
+    };
+    let error_shown = |ui: &HeadlessUi| {
+        ui.widgets
+            .iter()
+            .filter(|(id, w)| w.text.contains("is not a colour") && !ui.is_hidden(**id))
+            .count()
+    };
+    let before = copied(&mut ui);
+    ui.type_text(accent, "#ZZZ");
+    assert_eq!(error_shown(&ui), 1, "a bad colour is flagged");
+    assert_eq!(copied(&mut ui), before, "a bad colour keeps the kit");
+    ui.type_text(accent, "");
+    assert_eq!(error_shown(&ui), 0, "a blank field is not flagged");
+    assert_eq!(copied(&mut ui), before, "a blank field keeps the kit");
+    ui.type_text(accent, "#ZZZ");
+    ui.type_text(accent, "#D6336C");
+    assert_eq!(error_shown(&ui), 0, "a good colour clears the error");
+    assert_ne!(copied(&mut ui).accent, before.accent);
+}

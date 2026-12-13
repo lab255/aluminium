@@ -178,6 +178,10 @@ pub fn bespoke_scenario(example: Example) -> Option<Scenario> {
         // accent (the kit becomes Custom), then dark, then back to
         // Aluminium.
         "theme-rs" => s
+            // The 1100x720 default does not fit a 1024x768 CI display
+            // (macOS runners clamp it to 1024x594 of content, Windows to
+            // 1028x720). 960x560 is above the 720x520 minimum and fits.
+            .resize(960.0, 560.0)
             .snapshot("aluminium")
             .select(Locator::test_id("kit.preset"), 2)
             .expect(Locator::test_id("kit.name"), Expect::Text("Sorbet".into()))

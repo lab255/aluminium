@@ -876,6 +876,14 @@ fn field(state: State, param: &'static Param) -> Field {
                     .text(move || kit.with(get))
                     .placeholder(placeholder)
                     .on_input(move |text| {
+                        // A blank field is mid-edit, not a mistake: it
+                        // keeps the kit and shows no error. (GTK's
+                        // set_text passes through "" on its way to the
+                        // new text.)
+                        if text.trim().is_empty() {
+                            draft.set(None);
+                            return;
+                        }
                         let mut probe = kit.get_untracked();
                         if set(&mut probe, text.trim()) {
                             draft.set(None);
