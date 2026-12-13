@@ -417,6 +417,8 @@ impl UiCore {
                 .iter()
                 .filter(|w| w.open)
                 .filter_map(|w| w.system_theme)
+                // And what the ops client built.
+                .chain(inner.composite.system_theme())
                 .filter(|signal| signal.with_untracked(|old| *old != theme))
                 .map(|signal| (signal, theme.clone()))
                 .collect::<Vec<_>>()
@@ -781,7 +783,7 @@ pub(crate) fn current_metrics() -> Option<Rc<dyn PlatformMetrics>> {
 
 /// [`Theme::system`](crate::theme::Theme::system) for `metrics`: the
 /// preset of their platform with their layout table.
-fn system_theme(metrics: &dyn PlatformMetrics) -> crate::theme::Theme {
+pub(crate) fn system_theme(metrics: &dyn PlatformMetrics) -> crate::theme::Theme {
     crate::theme::Theme::system_for(Some(crate::theme::PlatformContext {
         platform: metrics.platform(),
         layout: metrics.layout_metrics(),
@@ -791,7 +793,7 @@ fn system_theme(metrics: &dyn PlatformMetrics) -> crate::theme::Theme {
 /// Provide `theme` as the current scope's theme, as the app's theme is.
 /// The theme module provides themes from an `App` only, so a stand-in app
 /// carries it.
-fn provide_system_theme(theme: Signal<crate::theme::Theme>) {
+pub(crate) fn provide_system_theme(theme: Signal<crate::theme::Theme>) {
     let mut carrier = App::new();
     carrier.theme = Some(theme.into());
     crate::theme::provide_app_theme(&carrier);

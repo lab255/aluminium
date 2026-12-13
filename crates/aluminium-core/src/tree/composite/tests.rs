@@ -1045,3 +1045,151 @@ fn set_theme_reaches_a_field_read_as_data_by_its_form() {
     ui.flush();
     assert_eq!(dump(&ui), before);
 }
+
+// ---------------------------------------------------------------------------
+// Token styles
+
+fn column(id: u64) -> Op {
+    Op::CreateNode {
+        id: NodeId(id),
+        kind: NodeKind::Column,
+    }
+}
+
+fn insert(parent: u64, child: u64) -> Op {
+    Op::InsertChild {
+        parent: NodeId(parent),
+        child: NodeId(child),
+        before: None,
+    }
+}
+
+fn gap_style(gap: crate::theme::Length) -> Op {
+    let mut style = crate::style::Style::default();
+    style.set_gap(gap);
+    Op::SetStyle {
+        id: NodeId(1),
+        style,
+    }
+}
+
+/// Node 1, a column of the labels "first" and "second".
+fn two_labels() -> Vec<Op> {
+    let mut ops = vec![column(1)];
+    ops.extend(label(2, "first"));
+    ops.extend(label(3, "second"));
+    ops.extend([insert(1, 2), insert(1, 3)]);
+    ops
+}
+
+/// The gap between the labels "first" and "second".
+fn label_gap(ui: &HeadlessUi) -> f32 {
+    let first = ui.widget(ui.find_by_text("first").unwrap()).frame;
+    let second = ui.widget(ui.find_by_text("second").unwrap()).frame;
+    second.y - (first.y + first.height)
+}
+
+/// A style in points replaces a token style for good: a later theme
+/// change must not bring the token back.
+#[test]
+fn a_points_style_replaces_a_token_style_for_good() {
+    let mut ops = two_labels();
+    ops.extend([gap_style(Space::Group.into()), open(1)]);
+    let mut ui = client(&ops);
+    ui.core()
+        .apply_ops(&[gap_style(crate::theme::Length::Points(52.0))])
+        .unwrap();
+    ui.flush();
+    assert_eq!(label_gap(&ui), 52.0);
+
+    ui.core()
+        .apply_ops(&[Op::SetTheme {
+            target: ThemeTarget::App,
+            theme: ThemeSpec::Kit(Box::new(kit())),
+        }])
+        .unwrap();
+    ui.flush();
+    assert_eq!(label_gap(&ui), 52.0, "the old token effect must be gone");
+}
+
+/// A token style resolves against the theme of where the node is placed,
+/// whether it was set before or after the node was attached there.
+#[test]
+fn a_token_style_resolves_where_its_node_is_attached() {
+    let themed_parent = |style_first: bool| {
+        let mut ops = vec![
+            column(10),
+            Op::SetTheme {
+                target: ThemeTarget::Node(NodeId(10)),
+                theme: ThemeSpec::Kit(Box::new(DesignKit::aluminium())),
+            },
+        ];
+        ops.extend(two_labels());
+        let style = gap_style(Space::Group.into());
+        if style_first {
+            ops.extend([style, insert(10, 1), open(10)]);
+        } else {
+            ops.extend([insert(10, 1), open(10), style]);
+        }
+        label_gap(&client(&ops))
+    };
+    let mut ops = two_labels();
+    ops.extend([gap_style(Space::Group.into()), open(1)]);
+    let unthemed = label_gap(&client(&ops));
+    let after = themed_parent(false);
+    assert_ne!(after, unthemed, "the kit's group spacing differs");
+    assert_eq!(themed_parent(true), after);
+}
+
+/// The system metrics, with `group` spacing.
+struct Spaced(f32);
+
+impl crate::metrics::PlatformMetrics for Spaced {
+    fn control_metrics(
+        &self,
+        kind: WidgetKind,
+        size: crate::protocol::ControlSize,
+    ) -> crate::metrics::ControlMetrics {
+        crate::metrics::DefaultMetrics.control_metrics(kind, size)
+    }
+    fn body_font(&self) -> crate::protocol::TextStyle {
+        crate::metrics::DefaultMetrics.body_font()
+    }
+    fn system_color(
+        &self,
+        color: crate::protocol::SystemColor,
+        appearance: crate::protocol::Appearance,
+    ) -> crate::protocol::Rgba {
+        crate::metrics::DefaultMetrics.system_color(color, appearance)
+    }
+    fn platform(&self) -> crate::theme::Platform {
+        crate::theme::Platform::current()
+    }
+    fn layout_metrics(&self) -> crate::theme::LayoutMetrics {
+        let mut layout = crate::theme::LayoutMetrics::for_platform(self.platform());
+        layout.group = self.0;
+        layout
+    }
+}
+
+/// New metrics re-theme what an ops client built under the system theme,
+/// as they do a builder window: a token gap and a `VStack` follow.
+#[test]
+fn new_metrics_re_theme_an_ops_window() {
+    let mut ops = vec![create(1, "VStack")];
+    ops.extend(label(2, "first"));
+    ops.extend(label(3, "second"));
+    ops.extend([slot(1, "children", 2), slot(1, "children", 3)]);
+    let group = Value::Length(LengthSpec::Space("Group".into(), 1.0));
+    ops.extend([prop(1, "spacing", group), open(1)]);
+    let mut ui = HeadlessUi::from_core(UiCore::new(App::new()), headless_capabilities());
+    ui.core().set_metrics(Spaced(10.0));
+    ui.flush();
+    ui.core().apply_ops(&ops).unwrap();
+    ui.flush();
+    assert_eq!(label_gap(&ui), 10.0);
+
+    ui.core().set_metrics(Spaced(30.0));
+    ui.flush();
+    assert_eq!(label_gap(&ui), 30.0);
+}

@@ -54,6 +54,13 @@ struct Themes {
     /// Bumped when an op theme is added or removed: composites re-resolve
     /// which theme is theirs.
     epoch: Option<Signal<u64>>,
+    /// Bumped when client nodes are attached: token styles re-resolve
+    /// which theme is theirs (a node's parents decide it).
+    placed: Option<Signal<u64>>,
+    /// `Theme::system` for the backend's metrics, for an app without a
+    /// theme of its own (as a builder window holds it): new metrics
+    /// re-theme what the client built.
+    system: Option<Signal<Theme>>,
 }
 
 struct Parked {
@@ -71,17 +78,30 @@ fn client_scope(rc: &Rc<RefCell<CoreInner>>) -> Scope {
             return scope;
         }
     }
-    let app = rc.borrow().app.upgrade();
-    let (scope, ()) = without_scope(|| {
+    let (app, system) = {
+        let inner = rc.borrow();
+        let app = inner.app.upgrade();
+        let themed = app.as_ref().is_some_and(|app| app.theme.is_some());
+        let system = (!themed).then(|| crate::runtime::system_theme(&*inner.tree.metrics));
+        (app, system)
+    };
+    let (scope, system) = without_scope(|| {
         create_scope(|| {
             if let Some(app) = &app {
                 crate::theme::provide_app_theme(app);
             }
+            system.map(|theme| {
+                let theme = signal(theme);
+                crate::runtime::provide_system_theme(theme);
+                theme
+            })
         })
     });
     let mut inner = rc.borrow_mut();
     inner.composite.client_scope = Some(scope);
     inner.composite.themes.epoch = None;
+    inner.composite.themes.placed = None;
+    inner.composite.themes.system = system;
     scope
 }
 
@@ -137,6 +157,11 @@ impl HostState {
         }
     }
 
+    /// The client's system theme signal, if the app has no theme.
+    pub(crate) fn system_theme(&self) -> Option<Signal<Theme>> {
+        self.themes.system
+    }
+
     /// Everything the host owns, for teardown.
     pub(crate) fn take_scopes(&mut self) -> Vec<Scope> {
         let mut scopes = std::mem::take(&mut self.dispose);
@@ -169,6 +194,26 @@ pub(crate) fn settle(rc: &Rc<RefCell<CoreInner>>) {
     }
 }
 
+/// The placement signal, created on first use.
+fn placed(rc: &Rc<RefCell<CoreInner>>) -> Signal<u64> {
+    if let Some(placed) = rc.borrow().composite.themes.placed {
+        return placed;
+    }
+    let scope = client_scope(rc);
+    let placed = run_in_scope(scope, || signal(0u64));
+    rc.borrow_mut().composite.themes.placed = Some(placed);
+    placed
+}
+
+/// Client nodes were attached: token styles re-resolve their theme.
+fn bump_placed(rc: &Rc<RefCell<CoreInner>>) {
+    if rc.borrow().composite.style_scopes.is_empty() {
+        return;
+    }
+    let placed = placed(rc);
+    batch(|| placed.update(|p| *p += 1));
+}
+
 fn bump_epoch(rc: &Rc<RefCell<CoreInner>>) {
     let epoch = epoch(rc);
     epoch.update(|e| *e += 1);
@@ -193,7 +238,10 @@ fn is_host_op(inner: &CoreInner, op: &Op) -> bool {
         | Op::CloseWindow { .. }
         | Op::OpenWindow { .. } => true,
         Op::InsertChild { .. } => true,
-        Op::SetStyle { id, style } => composite(id) || style.has_tokens(),
+        // A points-only style still replaces a token style's effect.
+        Op::SetStyle { id, style } => {
+            composite(id) || style.has_tokens() || inner.composite.style_scopes.contains_key(id)
+        }
         Op::Focus { id } | Op::SetText { id, .. } => composite(id),
         _ => false,
     }
@@ -216,7 +264,11 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
             slot,
             child,
             before,
-        } => insert_slot_child(rc, parent, &slot, child, before),
+        } => {
+            insert_slot_child(rc, parent, &slot, child, before)?;
+            bump_placed(rc);
+            Ok(())
+        }
         Op::InsertChild {
             parent,
             child,
@@ -231,7 +283,7 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
                     .get(&parent)
                     .map(|s| s.spec.slots.first().map(|slot| slot.name))
             };
-            match first_slot {
+            let result = match first_slot {
                 Some(Some(slot)) => insert_slot_child(rc, parent, slot, child, before),
                 Some(None) => Err(OpError::UnknownSlot {
                     id: parent,
@@ -246,7 +298,11 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
                     expand_attached(rc);
                     Ok(())
                 }
+            };
+            if result.is_ok() {
+                bump_placed(rc);
             }
+            result
         }
         Op::OpenWindow {
             window,
@@ -273,6 +329,7 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
                 .client_windows
                 .insert(window, signals);
             expand_attached(rc);
+            bump_placed(rc);
             Ok(())
         }
         Op::RemoveNode { id } => {
@@ -591,12 +648,14 @@ fn set_style(rc: &Rc<RefCell<CoreInner>>, id: NodeId, style: Style) -> Result<()
     }
     let parent = client_scope(rc);
     let epoch = epoch(rc);
+    let placed = placed(rc);
     let weak = Rc::downgrade(rc);
     let around = run_in_scope(parent, crate::theme::use_theme);
     let (scope, ()) = run_in_scope(parent, || {
         create_scope(|| {
             effect(move || {
                 epoch.get();
+                placed.get();
                 let Some(rc) = weak.upgrade() else { return };
                 let theme = resolve_theme(&rc, id, &around);
                 let resolved = style.resolved(&theme);
