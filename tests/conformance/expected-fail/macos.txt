@@ -11,4 +11,3 @@
 
 # Alerts: the contract (Escape answers with the Cancel-role button), which
 # the reference does not follow yet.
-alert: step 4 mismatch #2.text — this backend follows the contract: dismissing presses Escape (MacosTestDriver::respond_to_next_alert(None)), which answers with the alert's Cancel-role button, so the app gets Some(1); the headless reference still reports None (closed without a button). Reference to follow the contract (wave 4, WS-1D2)
