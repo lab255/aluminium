@@ -88,6 +88,9 @@ impl DriverHooks for Win32TestDriver {
 /// The Win32 driver, with window actions through the top-level `HWND`.
 pub struct NativeDriver {
     pub driver: Win32TestDriver,
+    /// Whether the app runs with `Auto` pinned to `Native` ([`launch`]),
+    /// which the shadow then gets too; [`launch_production`] keeps `Auto`.
+    pinned: bool,
 }
 
 /// Start `app` on Win32 with the headless text measurer, with the native
@@ -109,7 +112,10 @@ pub fn launch(app: App) -> Result<NativeDriver, String> {
         Win32TestDriver::with_measurer(app, HeuristicMeasurer).map_err(|e| e.to_string())?;
     super::start_light!(driver);
     driver.pump(super::STARTUP);
-    Ok(NativeDriver { driver })
+    Ok(NativeDriver {
+        driver,
+        pinned: true,
+    })
 }
 
 /// `app` with `ControlStyle::Auto` pinned to `Native` over its own theme
@@ -134,7 +140,10 @@ pub fn launch_production(app: App) -> Result<NativeDriver, String> {
     let mut driver = Win32TestDriver::new(app).map_err(|e| e.to_string())?;
     super::start_light!(driver);
     driver.pump(super::STARTUP);
-    Ok(NativeDriver { driver })
+    Ok(NativeDriver {
+        driver,
+        pinned: false,
+    })
 }
 
 /// Make a visual capture deterministic (DESIGN_SYSTEM.md §9.2): hold the
@@ -186,10 +195,16 @@ impl TestDriverExt for NativeDriver {
         Some(self.driver.core().capabilities())
     }
 
-    /// The shadow runs the app with the pin [`launch`] gave it. A visual
-    /// capture ([`launch_production`]) compares against no shadow.
+    /// The shadow runs the app as the driver does: with the pin [`launch`]
+    /// gave it, and unpinned under [`launch_production`] (whose shadow
+    /// still stands in for the widget tree, so a click on a themed
+    /// button's label finds the button).
     fn shadow_app(&self, app: App) -> App {
-        pin_native(app)
+        if self.pinned {
+            pin_native(app)
+        } else {
+            app
+        }
     }
 
     /// Every widget the backend holds. `Win32TestDriver` gives no widget's
