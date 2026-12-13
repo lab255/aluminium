@@ -328,9 +328,16 @@ impl HeadlessUi {
             }
             if !self.chrome.armed.alerts.is_empty() {
                 if let Some(id) = self.oldest_front_alert() {
-                    let response = self.chrome.armed.alerts.pop_front().expect("armed");
-                    let button = self.alert_button(id, response);
-                    self.complete_alert(id, button);
+                    // Armed answers take the same paths as direct input,
+                    // so both agree: a key that does not end the alert
+                    // (Return with no default button) leaves it up.
+                    match self.chrome.armed.alerts.pop_front().expect("armed") {
+                        AlertResponse::Button(i) => self.complete_alert(id, Some(i)),
+                        AlertResponse::Key(key) => {
+                            self.press_alert_key(id, key);
+                        }
+                        AlertResponse::Dismiss => self.dismiss_alert(id),
+                    }
                     continue;
                 }
             }
@@ -351,19 +358,6 @@ impl HeadlessUi {
         ids.sort();
         ids.into_iter()
             .find(|&id| self.front_alert(self.alerts[&id].window) == Some(id))
-    }
-
-    /// The button `response` chooses on alert `id` (`None` closes it).
-    fn alert_button(&self, id: u64, response: AlertResponse) -> Option<usize> {
-        let alert = &self.alerts[&id];
-        let role = |role| alert.buttons.iter().position(|b| b.role == role);
-        match response {
-            AlertResponse::Button(i) => Some(i),
-            AlertResponse::Key(Key::Enter) => role(ButtonRole::Default),
-            // Dismissing is Escape: the Cancel-role button, if any.
-            AlertResponse::Key(Key::Escape) | AlertResponse::Dismiss => role(ButtonRole::Cancel),
-            _ => None,
-        }
     }
 
     /// The insets a window shows for its style.

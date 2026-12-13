@@ -133,6 +133,32 @@ fn escape_on_an_alert_without_a_cancel_button_returns_none() {
     assert_eq!(*answers.borrow(), [None]);
 }
 
+/// An armed key takes the same path as a pressed one: Return on an alert
+/// without a default button leaves it up whether it is pressed directly
+/// or armed through the driver.
+#[test]
+fn an_armed_alert_key_agrees_with_a_pressed_one() {
+    use aluminium_core::inspect::{AlertResponse, BackendTestDriver};
+    let answers: Answers = Rc::default();
+    let a = answers.clone();
+    let mut ui = app(move || {
+        alert_button(&a, || {
+            AlertOptions::new("Delete?")
+                .button(AlertButton::new("Delete").role(ButtonRole::Destructive))
+                .button(AlertButton::new("Keep"))
+        })
+    });
+    ui.respond_to_next_alert(AlertResponse::Key(Key::Enter))
+        .unwrap();
+    ui.click("Ask");
+    assert_eq!(ui.alerts.len(), 1, "Return without a default leaves it up");
+    assert!(answers.borrow().is_empty());
+    ui.respond_to_next_alert(AlertResponse::Key(Key::Escape))
+        .unwrap();
+    assert_eq!(ui.alerts.len(), 0);
+    assert_eq!(*answers.borrow(), [None]);
+}
+
 #[test]
 fn an_alert_closed_without_a_button_reports_none() {
     let answers: Answers = Rc::default();
