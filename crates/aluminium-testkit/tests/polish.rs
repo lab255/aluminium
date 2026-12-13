@@ -1045,6 +1045,23 @@ fn grouped_rows_as_cards_align_on_each_card() {
             )
             .into()
     };
+    // Where the cards are hidden (one joined group: macOS, GNOME), the
+    // group's rows are compared instead, and a moved control still fails.
+    for preset in [Preset::MacOS, Preset::Gnome] {
+        let mut layout = mount(preset, (560.0, 400.0), page);
+        assert_eq!(polish::form_columns_align(&layout), [], "{preset}");
+        let switch = layout
+            .nodes
+            .iter_mut()
+            .find(|n| n.kind == aluminium_core::WidgetKind::Switch)
+            .expect("the switch");
+        switch.frame.x -= 6.0;
+        let v = polish::form_columns_align(&layout);
+        assert!(
+            v.iter().any(|v| v.message.contains("trailing edge")),
+            "{preset}: {v:#?}"
+        );
+    }
     let mut layout = mount(Preset::Windows, (560.0, 400.0), page);
     let cards = layout
         .nodes

@@ -6,7 +6,7 @@ Create { id: WidgetId(2), kind: Label, parent: ScrollContent(WidgetId(1)), props
 Create { id: WidgetId(3), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("−1")], before: None }
 Create { id: WidgetId(4), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Reset"), Enabled(false)], before: None }
 Create { id: WidgetId(5), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("+1")], before: None }
-SetMenuBar { menus: Some([NativeMenu { title: "File", entries: [Item(NativeMenuItem { id: MenuItemId(1), title: "Close Window", shortcut: <role default>, enabled: true, checked: None, role: Some(CloseWindow), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(2), title: "Quit", shortcut: <role default>, enabled: true, checked: None, role: Some(Quit), action: false })], role: None }, NativeMenu { title: "Counter", entries: [Item(NativeMenuItem { id: MenuItemId(3), title: "Increment", shortcut: Some(Shortcut { key: Character('='), modifiers: Modifiers(8) }), enabled: true, checked: None, role: None, action: true }), Item(NativeMenuItem { id: MenuItemId(4), title: "Decrement", shortcut: Some(Shortcut { key: Character('-'), modifiers: Modifiers(8) }), enabled: true, checked: None, role: None, action: true }), Separator, Item(NativeMenuItem { id: MenuItemId(5), title: "Reset", shortcut: Some(Shortcut { key: Character('r'), modifiers: Modifiers(8) }), enabled: false, checked: None, role: None, action: true })], role: None }, NativeMenu { title: "Window", entries: [Item(NativeMenuItem { id: MenuItemId(6), title: "Minimize", shortcut: <role default>, enabled: true, checked: None, role: Some(Minimize), action: false }), Item(NativeMenuItem { id: MenuItemId(7), title: "Zoom", shortcut: <role default>, enabled: true, checked: None, role: Some(Zoom), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(8), title: "Bring All to Front", shortcut: <role default>, enabled: true, checked: None, role: Some(BringAllToFront), action: false })], role: Some(Window) }]) }
+SetMenuBar { menus: Some([NativeMenu { title: "Counter", entries: [Item(NativeMenuItem { id: MenuItemId(1), title: "About Counter", shortcut: <role default>, enabled: true, checked: None, role: Some(About), action: false }), Item(NativeMenuItem { id: MenuItemId(2), title: "Quit Counter", shortcut: <role default>, enabled: true, checked: None, role: Some(Quit), action: false })], role: None }, NativeMenu { title: "File", entries: [Separator, Item(NativeMenuItem { id: MenuItemId(3), title: "Close Window", shortcut: <role default>, enabled: true, checked: None, role: Some(CloseWindow), action: false })], role: None }, NativeMenu { title: "Edit", entries: [Item(NativeMenuItem { id: MenuItemId(4), title: "Undo", shortcut: <role default>, enabled: true, checked: None, role: Some(Undo), action: false }), Item(NativeMenuItem { id: MenuItemId(5), title: "Redo", shortcut: <role default>, enabled: true, checked: None, role: Some(Redo), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(6), title: "Cut", shortcut: <role default>, enabled: true, checked: None, role: Some(Cut), action: false }), Item(NativeMenuItem { id: MenuItemId(7), title: "Copy", shortcut: <role default>, enabled: true, checked: None, role: Some(Copy), action: false }), Item(NativeMenuItem { id: MenuItemId(8), title: "Paste", shortcut: <role default>, enabled: true, checked: None, role: Some(Paste), action: false }), Item(NativeMenuItem { id: MenuItemId(9), title: "Delete", shortcut: <role default>, enabled: true, checked: None, role: Some(Delete), action: false }), Item(NativeMenuItem { id: MenuItemId(10), title: "Select All", shortcut: <role default>, enabled: true, checked: None, role: Some(SelectAll), action: false })], role: None }, NativeMenu { title: "Count", entries: [Item(NativeMenuItem { id: MenuItemId(11), title: "Increment", shortcut: Some(Shortcut { key: Character('='), modifiers: Modifiers(8) }), enabled: true, checked: None, role: None, action: true }), Item(NativeMenuItem { id: MenuItemId(12), title: "Decrement", shortcut: Some(Shortcut { key: Character('-'), modifiers: Modifiers(8) }), enabled: true, checked: None, role: None, action: true }), Item(NativeMenuItem { id: MenuItemId(13), title: "Reset", shortcut: Some(Shortcut { key: Character('r'), modifiers: Modifiers(8) }), enabled: false, checked: None, role: None, action: true })], role: None }, NativeMenu { title: "Window", entries: [Item(NativeMenuItem { id: MenuItemId(14), title: "Minimize", shortcut: <role default>, enabled: true, checked: None, role: Some(Minimize), action: false }), Item(NativeMenuItem { id: MenuItemId(15), title: "Zoom", shortcut: <role default>, enabled: true, checked: None, role: Some(Zoom), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(16), title: "Bring All to Front", shortcut: <role default>, enabled: true, checked: None, role: Some(BringAllToFront), action: false })], role: Some(Window) }, NativeMenu { title: "Help", entries: [], role: Some(Help) }]) }
 SetFrame { id: WidgetId(1), frame: Rect { x: 0.0, y: 0.0, width: 320.0, height: 220.0 } }
 SetScrollContentSize { id: WidgetId(1), width: 320.0, height: 220.0 }
 SetFrame { id: WidgetId(2), frame: Rect { x: 150.0, y: 68.0, width: 20.0, height: 37.0 } }
@@ -19,7 +19,7 @@ SetFrame { id: WidgetId(5), frame: Rect { x: 203.0, y: 125.0, width: 40.0, heigh
 > Clicked { id: WidgetId(5) }
 SetProp { id: WidgetId(2), prop: Text("1") }
 SetProp { id: WidgetId(4), prop: Enabled(true) }
-SetMenuItemState { item: MenuItemId(5), enabled: true, checked: None }
+SetMenuItemState { item: MenuItemId(13), enabled: true, checked: None }
 # step 2: Click on "+1"
 > Clicked { id: WidgetId(5) }
 SetProp { id: WidgetId(2), prop: Text("2") }
@@ -30,14 +30,14 @@ SetProp { id: WidgetId(2), prop: Text("2") }
 SetProp { id: WidgetId(2), prop: Text("1") }
 # step 6: expect Label[0] Text("1")
 # step 7: snapshot "count-1"
-# step 8: choose menu item ["Counter", "Increment"] in window 1
-> MenuAction { item: MenuItemId(3), window: Some(WindowId(1)) }
+# step 8: choose menu item ["Count", "Increment"] in window 1
+> MenuAction { item: MenuItemId(11), window: Some(WindowId(1)) }
 SetProp { id: WidgetId(2), prop: Text("2") }
 # step 9: expect Label[0] Text("2")
-# step 10: choose menu item ["Counter", "Reset"] in window 1
-> MenuAction { item: MenuItemId(5), window: Some(WindowId(1)) }
+# step 10: choose menu item ["Count", "Reset"] in window 1
+> MenuAction { item: MenuItemId(13), window: Some(WindowId(1)) }
 SetProp { id: WidgetId(2), prop: Text("0") }
 SetProp { id: WidgetId(4), prop: Enabled(false) }
-SetMenuItemState { item: MenuItemId(5), enabled: false, checked: None }
+SetMenuItemState { item: MenuItemId(13), enabled: false, checked: None }
 # step 11: expect Label[0] Text("0")
 # step 12: expect "Reset" Enabled(false)

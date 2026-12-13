@@ -1818,12 +1818,11 @@ fn a_backdrop_stays_below_the_rows_it_lies_behind() {
             })
             .collect();
         assert!(!labels.is_empty(), "the Name label");
-        for id in labels {
-            let hwnd = driver.hwnd(id).unwrap();
+        let ask = |hwnd: HWND| {
             // SAFETY: the DC is released below; the label and its parent
             // are live windows of this thread; the brush is compared, not
             // kept.
-            let brush = unsafe {
+            unsafe {
                 let parent = GetParent(hwnd).expect("a parent");
                 let hdc = GetDC(Some(hwnd));
                 let answer = SendMessageW(
@@ -1834,11 +1833,34 @@ fn a_backdrop_stays_below_the_rows_it_lies_behind() {
                 );
                 ReleaseDC(Some(hwnd), hdc);
                 answer.0
-            };
+            }
+        };
+        for id in &labels {
+            let hwnd = driver.hwnd(*id).unwrap();
             assert_eq!(
-                brush, fill.0 as isize,
+                ask(hwnd),
+                fill.0 as isize,
                 "{id}: the label paints the backdrop's fill"
             );
+        }
+        // A hidden surface paints nothing, so it is not what lies below:
+        // with the backdrop hidden the labels paint their parent's
+        // background again.
+        {
+            use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE, SW_SHOWNA};
+            let backdrop = driver.hwnd(backdrops[0]).unwrap();
+            // SAFETY: a live window of this thread; shown again below.
+            let _ = unsafe { ShowWindow(backdrop, SW_HIDE) };
+            for id in &labels {
+                let hwnd = driver.hwnd(*id).unwrap();
+                assert_ne!(
+                    ask(hwnd),
+                    fill.0 as isize,
+                    "{id}: a hidden backdrop's fill is not painted behind the label"
+                );
+            }
+            // SAFETY: as above.
+            let _ = unsafe { ShowWindow(backdrop, SW_SHOWNA) };
         }
     }
     let visible = |driver: &Win32TestDriver, kind: WidgetKind, text: Option<&str>| {

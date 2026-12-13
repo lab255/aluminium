@@ -49,10 +49,10 @@ window 1 "Contacts" 640x440
     TextInput #38 "Lovelace" [444,94 164x24]
     Label #39 "Used to sort and filter the list." [272,120 336x14]
     Label #40 "Used to sort and filter the list." [260,20 0x0] hidden
-    Button #41 "Delete…" [260,182 77x27]
-    Button #42 "New" [424,182 47x27]
-    Button #43 "Save" [483,182 55x27] disabled
-    Button #44 "Create" [550,182 70x27] disabled
+    Button #41 "Delete…" [260,393 77x27]
+    Button #42 "New" [424,393 47x27]
+    Button #43 "Save" [483,393 55x27] disabled
+    Button #44 "Create" [550,393 70x27] disabled
 
 ## deleted
 window 1 "Contacts" 640x440

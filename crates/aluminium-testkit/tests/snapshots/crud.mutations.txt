@@ -20,7 +20,7 @@ Create { id: WidgetId(16), kind: Label, parent: SurfaceContent(WidgetId(3)), pro
 Create { id: WidgetId(17), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("No Contact Selected"), Align(Center), FontSize(17.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
 Create { id: WidgetId(18), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Select a contact to edit it."), Align(Center), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
 Create { id: WidgetId(19), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("New Contact")], before: None }
-SetMenuBar { menus: Some([NativeMenu { title: "File", entries: [Item(NativeMenuItem { id: MenuItemId(1), title: "New Contact", shortcut: Some(Shortcut { key: Character('n'), modifiers: Modifiers(8) }), enabled: true, checked: None, role: None, action: true }), Separator, Item(NativeMenuItem { id: MenuItemId(2), title: "Close Window", shortcut: <role default>, enabled: true, checked: None, role: Some(CloseWindow), action: false }), Item(NativeMenuItem { id: MenuItemId(3), title: "Quit", shortcut: <role default>, enabled: true, checked: None, role: Some(Quit), action: false })], role: None }, NativeMenu { title: "Edit", entries: [Item(NativeMenuItem { id: MenuItemId(4), title: "Undo", shortcut: <role default>, enabled: true, checked: None, role: Some(Undo), action: false }), Item(NativeMenuItem { id: MenuItemId(5), title: "Redo", shortcut: <role default>, enabled: true, checked: None, role: Some(Redo), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(6), title: "Cut", shortcut: <role default>, enabled: true, checked: None, role: Some(Cut), action: false }), Item(NativeMenuItem { id: MenuItemId(7), title: "Copy", shortcut: <role default>, enabled: true, checked: None, role: Some(Copy), action: false }), Item(NativeMenuItem { id: MenuItemId(8), title: "Paste", shortcut: <role default>, enabled: true, checked: None, role: Some(Paste), action: false }), Item(NativeMenuItem { id: MenuItemId(9), title: "Delete", shortcut: <role default>, enabled: true, checked: None, role: Some(Delete), action: false }), Item(NativeMenuItem { id: MenuItemId(10), title: "Select All", shortcut: <role default>, enabled: true, checked: None, role: Some(SelectAll), action: false })], role: None }, NativeMenu { title: "Window", entries: [Item(NativeMenuItem { id: MenuItemId(11), title: "Minimize", shortcut: <role default>, enabled: true, checked: None, role: Some(Minimize), action: false }), Item(NativeMenuItem { id: MenuItemId(12), title: "Zoom", shortcut: <role default>, enabled: true, checked: None, role: Some(Zoom), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(13), title: "Bring All to Front", shortcut: <role default>, enabled: true, checked: None, role: Some(BringAllToFront), action: false })], role: Some(Window) }]) }
+SetMenuBar { menus: Some([NativeMenu { title: "Contacts", entries: [Item(NativeMenuItem { id: MenuItemId(1), title: "About Contacts", shortcut: <role default>, enabled: true, checked: None, role: Some(About), action: false }), Item(NativeMenuItem { id: MenuItemId(2), title: "Quit Contacts", shortcut: <role default>, enabled: true, checked: None, role: Some(Quit), action: false })], role: None }, NativeMenu { title: "File", entries: [Item(NativeMenuItem { id: MenuItemId(3), title: "New Contact", shortcut: Some(Shortcut { key: Character('n'), modifiers: Modifiers(8) }), enabled: true, checked: None, role: None, action: true }), Separator, Item(NativeMenuItem { id: MenuItemId(4), title: "Close Window", shortcut: <role default>, enabled: true, checked: None, role: Some(CloseWindow), action: false })], role: None }, NativeMenu { title: "Edit", entries: [Item(NativeMenuItem { id: MenuItemId(5), title: "Undo", shortcut: <role default>, enabled: true, checked: None, role: Some(Undo), action: false }), Item(NativeMenuItem { id: MenuItemId(6), title: "Redo", shortcut: <role default>, enabled: true, checked: None, role: Some(Redo), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(7), title: "Cut", shortcut: <role default>, enabled: true, checked: None, role: Some(Cut), action: false }), Item(NativeMenuItem { id: MenuItemId(8), title: "Copy", shortcut: <role default>, enabled: true, checked: None, role: Some(Copy), action: false }), Item(NativeMenuItem { id: MenuItemId(9), title: "Paste", shortcut: <role default>, enabled: true, checked: None, role: Some(Paste), action: false }), Item(NativeMenuItem { id: MenuItemId(10), title: "Delete", shortcut: <role default>, enabled: true, checked: None, role: Some(Delete), action: false }), Item(NativeMenuItem { id: MenuItemId(11), title: "Select All", shortcut: <role default>, enabled: true, checked: None, role: Some(SelectAll), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(12), title: "Delete Contact…", shortcut: None, enabled: false, checked: None, role: None, action: true })], role: None }, NativeMenu { title: "Window", entries: [Item(NativeMenuItem { id: MenuItemId(13), title: "Minimize", shortcut: <role default>, enabled: true, checked: None, role: Some(Minimize), action: false }), Item(NativeMenuItem { id: MenuItemId(14), title: "Zoom", shortcut: <role default>, enabled: true, checked: None, role: Some(Zoom), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(15), title: "Bring All to Front", shortcut: <role default>, enabled: true, checked: None, role: Some(BringAllToFront), action: false })], role: Some(Window) }, NativeMenu { title: "Help", entries: [], role: Some(Help) }]) }
 SetFrame { id: WidgetId(1), frame: Rect { x: 0.0, y: 0.0, width: 640.0, height: 440.0 } }
 SetScrollContentSize { id: WidgetId(1), width: 640.0, height: 440.0 }
 SetFrame { id: WidgetId(2), frame: Rect { x: 20.0, y: 20.0, width: 220.0, height: 24.0 } }
@@ -111,10 +111,10 @@ SetFrame { id: WidgetId(37), frame: Rect { x: 272.0, y: 98.0, width: 57.0, heigh
 SetFrame { id: WidgetId(38), frame: Rect { x: 444.0, y: 94.0, width: 164.0, height: 24.0 } }
 SetFrame { id: WidgetId(39), frame: Rect { x: 272.0, y: 120.0, width: 336.0, height: 14.0 } }
 SetFrame { id: WidgetId(40), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(41), frame: Rect { x: 260.0, y: 182.0, width: 77.0, height: 27.0 } }
-SetFrame { id: WidgetId(42), frame: Rect { x: 424.0, y: 182.0, width: 47.0, height: 27.0 } }
-SetFrame { id: WidgetId(43), frame: Rect { x: 483.0, y: 182.0, width: 55.0, height: 27.0 } }
-SetFrame { id: WidgetId(44), frame: Rect { x: 550.0, y: 182.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(41), frame: Rect { x: 260.0, y: 393.0, width: 77.0, height: 27.0 } }
+SetFrame { id: WidgetId(42), frame: Rect { x: 424.0, y: 393.0, width: 47.0, height: 27.0 } }
+SetFrame { id: WidgetId(43), frame: Rect { x: 483.0, y: 393.0, width: 55.0, height: 27.0 } }
+SetFrame { id: WidgetId(44), frame: Rect { x: 550.0, y: 393.0, width: 70.0, height: 27.0 } }
 # step 6: SetText("Ada") on placeholder "Name"
 > TextChanged { id: WidgetId(32), text: "Ada" }
 SetProp { id: WidgetId(42), prop: Enabled(true) }
@@ -126,6 +126,7 @@ SetProp { id: WidgetId(44), prop: Enabled(true) }
 > Clicked { id: WidgetId(44) }
 Create { id: WidgetId(45), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Ada Lovelace"), PointerEvents(PointerMask(3)), AccessibilitySelected(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 31 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: Some(WidgetId(9)) }
 Create { id: WidgetId(46), kind: Label, parent: SurfaceContent(WidgetId(45)), props: [Text("Ada Lovelace"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+SetMenuItemState { item: MenuItemId(12), enabled: true, checked: None }
 SetProp { id: WidgetId(41), prop: Enabled(true) }
 SetProp { id: WidgetId(44), prop: Enabled(false) }
 SetFrame { id: WidgetId(45), frame: Rect { x: 2.0, y: 58.0, width: 216.0, height: 28.0 } }
@@ -183,6 +184,7 @@ Destroy { id: WidgetId(44) }
 Create { id: WidgetId(47), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("No Contact Selected"), Align(Center), FontSize(17.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
 Create { id: WidgetId(48), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Select a contact to edit it."), Align(Center), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
 Create { id: WidgetId(49), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("New Contact")], before: None }
+SetMenuItemState { item: MenuItemId(12), enabled: false, checked: None }
 SetFrame { id: WidgetId(9), frame: Rect { x: 2.0, y: 2.0, width: 216.0, height: 28.0 } }
 SetFrame { id: WidgetId(11), frame: Rect { x: 2.0, y: 30.0, width: 216.0, height: 28.0 } }
 SetFrame { id: WidgetId(47), frame: Rect { x: 344.0, y: 179.0, width: 192.0, height: 24.0 } }
@@ -236,6 +238,7 @@ Create { id: WidgetId(73), kind: Button, parent: ScrollContent(WidgetId(1)), pro
 Create { id: WidgetId(74), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("New"), Enabled(true)], before: None }
 Create { id: WidgetId(75), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Save"), Enabled(false)], before: None }
 Create { id: WidgetId(76), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Create"), Enabled(false)], before: None }
+SetMenuItemState { item: MenuItemId(12), enabled: true, checked: None }
 SetProp { id: WidgetId(50), prop: AccessibilitySelected(true) }
 SetProp { id: WidgetId(50), prop: Background(System(SelectedContentBackground)) }
 SetProp { id: WidgetId(51), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 }))) }
@@ -254,29 +257,30 @@ SetFrame { id: WidgetId(69), frame: Rect { x: 272.0, y: 98.0, width: 57.0, heigh
 SetFrame { id: WidgetId(70), frame: Rect { x: 444.0, y: 94.0, width: 164.0, height: 24.0 } }
 SetFrame { id: WidgetId(71), frame: Rect { x: 272.0, y: 120.0, width: 336.0, height: 14.0 } }
 SetFrame { id: WidgetId(72), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(73), frame: Rect { x: 260.0, y: 182.0, width: 77.0, height: 27.0 } }
-SetFrame { id: WidgetId(74), frame: Rect { x: 424.0, y: 182.0, width: 47.0, height: 27.0 } }
-SetFrame { id: WidgetId(75), frame: Rect { x: 483.0, y: 182.0, width: 55.0, height: 27.0 } }
-SetFrame { id: WidgetId(76), frame: Rect { x: 550.0, y: 182.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(73), frame: Rect { x: 260.0, y: 393.0, width: 77.0, height: 27.0 } }
+SetFrame { id: WidgetId(74), frame: Rect { x: 424.0, y: 393.0, width: 47.0, height: 27.0 } }
+SetFrame { id: WidgetId(75), frame: Rect { x: 483.0, y: 393.0, width: 55.0, height: 27.0 } }
+SetFrame { id: WidgetId(76), frame: Rect { x: 550.0, y: 393.0, width: 70.0, height: 27.0 } }
 # step 21: expect placeholder "Name" Text("John")
 # step 22: expect "Delete…" Enabled(true)
-# step 23: answer the next alert Key(Enter)
+# step 23: answer the next alert Key(Escape)
 # step 24: Click on "Delete…"
 > Clicked { id: WidgetId(73) }
 ShowAlert { id: 1, window: WindowId(1), style: Warning, title: "Delete John Doe?", message: "You can’t undo this action.", buttons: [AlertButton { title: "Delete", role: Destructive }, AlertButton { title: "Cancel", role: Cancel }], presentation: Modal }
-> AlertCompleted { id: 1, button: None }
+SetMenuItemState { item: MenuItemId(12), enabled: false, checked: None }
+SetProp { id: WidgetId(73), prop: Enabled(false) }
+> AlertCompleted { id: 1, button: Some(1) }
+SetMenuItemState { item: MenuItemId(12), enabled: true, checked: None }
+SetProp { id: WidgetId(73), prop: Enabled(true) }
 # step 25: expect "John Doe" Text("John Doe")
-# step 26: answer the next alert Key(Escape)
-# step 27: Click on "Delete…"
+# step 26: expect "Delete…" Enabled(true)
+# step 27: answer the next alert Button(0)
+# step 28: Click on "Delete…"
 > Clicked { id: WidgetId(73) }
 ShowAlert { id: 2, window: WindowId(1), style: Warning, title: "Delete John Doe?", message: "You can’t undo this action.", buttons: [AlertButton { title: "Delete", role: Destructive }, AlertButton { title: "Cancel", role: Cancel }], presentation: Modal }
-> AlertCompleted { id: 2, button: Some(1) }
-# step 28: expect "John Doe" Text("John Doe")
-# step 29: answer the next alert Button(0)
-# step 30: Click on "Delete…"
-> Clicked { id: WidgetId(73) }
-ShowAlert { id: 3, window: WindowId(1), style: Warning, title: "Delete John Doe?", message: "You can’t undo this action.", buttons: [AlertButton { title: "Delete", role: Destructive }, AlertButton { title: "Cancel", role: Cancel }], presentation: Modal }
-> AlertCompleted { id: 3, button: Some(0) }
+SetMenuItemState { item: MenuItemId(12), enabled: false, checked: None }
+SetProp { id: WidgetId(73), prop: Enabled(false) }
+> AlertCompleted { id: 2, button: Some(0) }
 Destroy { id: WidgetId(51) }
 Destroy { id: WidgetId(50) }
 Destroy { id: WidgetId(58) }
@@ -309,6 +313,70 @@ SetFrame { id: WidgetId(56), frame: Rect { x: 2.0, y: 114.0, width: 216.0, heigh
 SetFrame { id: WidgetId(77), frame: Rect { x: 344.0, y: 179.0, width: 192.0, height: 24.0 } }
 SetFrame { id: WidgetId(78), frame: Rect { x: 332.0, y: 209.0, width: 216.0, height: 19.0 } }
 SetFrame { id: WidgetId(79), frame: Rect { x: 387.0, y: 234.0, width: 107.0, height: 27.0 } }
-# step 31: expect no "John Doe"
-# step 32: expect "No Contact Selected" Text("No Contact Selected")
-# step 33: snapshot "deleted"
+# step 29: expect no "John Doe"
+# step 30: expect "No Contact Selected" Text("No Contact Selected")
+# step 31: snapshot "deleted"
+# step 32: Focus on Surface[0]
+# step 33: key Modifiers(0)+Home in window 1
+> KeyDown { id: WidgetId(3), key: Home, modifiers: Modifiers(0) }
+ScrollToVisible { id: WidgetId(52) }
+Destroy { id: WidgetId(77) }
+Destroy { id: WidgetId(78) }
+Destroy { id: WidgetId(79) }
+Create { id: WidgetId(80), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Name"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
+Create { id: WidgetId(81), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(System(ControlBackground)), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(10.0)], before: None }
+Create { id: WidgetId(82), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0), Hidden(true)], before: None }
+Create { id: WidgetId(83), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("First name"), Align(End), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
+Create { id: WidgetId(84), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("First name"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
+Create { id: WidgetId(85), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("First name"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
+Create { id: WidgetId(86), kind: TextInput, parent: ScrollContent(WidgetId(1)), props: [Placeholder("Name"), AccessibilityLabel("First name"), Text("Emil")], before: None }
+Create { id: WidgetId(87), kind: Divider, parent: ScrollContent(WidgetId(1)), props: [], before: None }
+Create { id: WidgetId(88), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0), Hidden(true)], before: None }
+Create { id: WidgetId(89), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Surname"), Align(End), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
+Create { id: WidgetId(90), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Surname"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
+Create { id: WidgetId(91), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Surname"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
+Create { id: WidgetId(92), kind: TextInput, parent: ScrollContent(WidgetId(1)), props: [Placeholder("Surname"), AccessibilityLabel("Surname"), Text("Hans"), AccessibilityHelp("Used to sort and filter the list.")], before: None }
+Create { id: WidgetId(93), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(94), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel))), Hidden(true)], before: None }
+Create { id: WidgetId(95), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Delete…"), Enabled(true)], before: None }
+Create { id: WidgetId(96), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("New"), Enabled(true)], before: None }
+Create { id: WidgetId(97), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Save"), Enabled(false)], before: None }
+Create { id: WidgetId(98), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Create"), Enabled(false)], before: None }
+SetMenuItemState { item: MenuItemId(12), enabled: true, checked: None }
+SetProp { id: WidgetId(52), prop: AccessibilitySelected(true) }
+SetProp { id: WidgetId(52), prop: Background(System(SelectedContentBackground)) }
+SetProp { id: WidgetId(53), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 }))) }
+SetFrame { id: WidgetId(80), frame: Rect { x: 260.0, y: 20.0, width: 37.0, height: 19.0 } }
+SetFrame { id: WidgetId(81), frame: Rect { x: 260.0, y: 45.0, width: 360.0, height: 97.0 } }
+SetFrame { id: WidgetId(82), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(83), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(84), frame: Rect { x: 272.0, y: 45.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(85), frame: Rect { x: 272.0, y: 57.0, width: 80.0, height: 19.0 } }
+SetFrame { id: WidgetId(86), frame: Rect { x: 444.0, y: 53.0, width: 164.0, height: 24.0 } }
+SetFrame { id: WidgetId(87), frame: Rect { x: 272.0, y: 85.0, width: 348.0, height: 1.0 } }
+SetFrame { id: WidgetId(88), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(89), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(90), frame: Rect { x: 272.0, y: 86.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(91), frame: Rect { x: 272.0, y: 98.0, width: 57.0, height: 19.0 } }
+SetFrame { id: WidgetId(92), frame: Rect { x: 444.0, y: 94.0, width: 164.0, height: 24.0 } }
+SetFrame { id: WidgetId(93), frame: Rect { x: 272.0, y: 120.0, width: 336.0, height: 14.0 } }
+SetFrame { id: WidgetId(94), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(95), frame: Rect { x: 260.0, y: 393.0, width: 77.0, height: 27.0 } }
+SetFrame { id: WidgetId(96), frame: Rect { x: 424.0, y: 393.0, width: 47.0, height: 27.0 } }
+SetFrame { id: WidgetId(97), frame: Rect { x: 483.0, y: 393.0, width: 55.0, height: 27.0 } }
+SetFrame { id: WidgetId(98), frame: Rect { x: 550.0, y: 393.0, width: 70.0, height: 27.0 } }
+# step 34: expect placeholder "Name" Text("Emil")
+# step 35: answer the next alert Key(Enter)
+# step 36: Click on "Delete…"
+> Clicked { id: WidgetId(95) }
+ShowAlert { id: 3, window: WindowId(1), style: Warning, title: "Delete Emil Hans?", message: "You can’t undo this action.", buttons: [AlertButton { title: "Delete", role: Destructive }, AlertButton { title: "Cancel", role: Cancel }], presentation: Modal }
+SetMenuItemState { item: MenuItemId(12), enabled: false, checked: None }
+SetProp { id: WidgetId(95), prop: Enabled(false) }
+# step 37: expect "Delete…" Enabled(false)
+# step 38: expect "Emil Hans" Text("Emil Hans")
+# step 39: answer the next alert Key(Escape)
+> AlertCompleted { id: 3, button: Some(1) }
+SetMenuItemState { item: MenuItemId(12), enabled: true, checked: None }
+SetProp { id: WidgetId(95), prop: Enabled(true) }
+# step 40: expect "Delete…" Enabled(true)
+# step 41: expect "Emil Hans" Text("Emil Hans")

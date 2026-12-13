@@ -7,13 +7,14 @@
 //!   and centres the counter both ways, at any window size.
 //! * Spacing and type come from the theme: the count in the large-title
 //!   role, `Space::Button` between push buttons. No numbers.
-//! * Increment, Decrement and Reset are also commands in a "Counter" menu,
+//! * Increment, Decrement and Reset are also commands in a "Count" menu,
 //!   with the platform's primary-modifier shortcuts (⌘ on macOS, Ctrl
 //!   elsewhere). Their enabled state is the same binding the buttons use.
 //!
 //! Run natively:            cargo run -p counter-rs
 //! Validate without a GUI:  ALUMINIUM_HEADLESS=1 cargo run -p counter-rs
 
+use aluminium::components::shell::{Command, CommandGroup, Commands};
 use aluminium::prelude::*;
 
 fn main() -> Result<(), aluminium::AluError> {
@@ -27,23 +28,18 @@ fn app() -> (App, Signal<i64>) {
     // its windows do.
     let (scope, count) = aluminium::reactive::create_scope(|| signal(0i64));
     let owner = Owner::new(scope);
-    let app = App::new()
-        // TODO(WS-10B): declare these as `Commands`, so each idiom places
-        // them (menu bar on macOS, command bar on Windows, primary menu on
-        // GNOME). Until then they are a menu of the menu bar.
-        .menu_bar(move || commands(count))
-        .window(
-            Window::new("Counter", move || {
-                owner.hold();
-                ui(count)
-            })
-            // Window sizes are the app's choice; no token describes
-            // them. The minimum holds the count and its three buttons
-            // inside the window margin on every platform.
-            .size(320.0, 220.0)
-            // As above.
-            .min_size(280.0, 200.0),
-        );
+    let app = App::new().commands(move || commands(count)).window(
+        Window::new("Counter", move || {
+            owner.hold();
+            ui(count)
+        })
+        // Window sizes are the app's choice; no token describes
+        // them. The minimum holds the count and its three buttons
+        // inside the window margin on every platform.
+        .size(320.0, 220.0)
+        // As above.
+        .min_size(280.0, 200.0),
+    );
     (app, count)
 }
 
@@ -79,27 +75,25 @@ impl Owner {
 }
 
 /// The standard menus, plus the counter's own commands.
-fn commands(count: Signal<i64>) -> MenuBar {
-    MenuBar::new()
-        .menu(Menu::standard_file())
-        .menu(
-            Menu::new("Counter")
-                .item(
-                    MenuItem::new("Increment", move || count.update(|c| *c += 1))
-                        .shortcut(Shortcut::primary('=')),
-                )
-                .item(
-                    MenuItem::new("Decrement", move || count.update(|c| *c -= 1))
-                        .shortcut(Shortcut::primary('-')),
-                )
-                .separator()
-                .item(
-                    MenuItem::new("Reset", move || count.set(0))
-                        .shortcut(Shortcut::primary('r'))
-                        .enabled(move || count.get() != 0),
-                ),
-        )
-        .menu(Menu::standard_window())
+/// What the counter can do, declared once: each idiom places the
+/// commands (the menu bar on macOS, the app menu elsewhere).
+fn commands(count: Signal<i64>) -> Commands {
+    Commands::standard().group(
+        // Not "Counter": that is the app menu on macOS.
+        CommandGroup::Custom("Count".into()),
+        [
+            Command::new("count.increment", "Increment")
+                .shortcut(Shortcut::primary('='))
+                .on_invoke(move || count.update(|c| *c += 1)),
+            Command::new("count.decrement", "Decrement")
+                .shortcut(Shortcut::primary('-'))
+                .on_invoke(move || count.update(|c| *c -= 1)),
+            Command::new("count.reset", "Reset")
+                .shortcut(Shortcut::primary('r'))
+                .enabled_with(move || count.get() != 0)
+                .on_invoke(move || count.set(0)),
+        ],
+    )
 }
 
 fn ui(count: Signal<i64>) -> View {

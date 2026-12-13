@@ -13,6 +13,9 @@
 //! Run natively:            cargo run -p todo-rs
 //! Validate without a GUI:  ALUMINIUM_HEADLESS=1 cargo run -p todo-rs
 
+use aluminium::components::shell::{
+    use_toasts, Command, CommandGroup, CommandRole, Commands, Toast,
+};
 use aluminium::prelude::*;
 
 /// One todo item. Plain data — the UI re-renders from the `Vec<Todo>` held
@@ -152,29 +155,25 @@ fn app() -> (App, Todos) {
     let (scope, todos) = aluminium::reactive::create_scope(Todos::new);
     let owner = Owner::new(scope);
     let app = App::new()
-        // TODO(WS-10B): declare these as `Commands`, so each idiom places
-        // them. Until then they extend the menu bar's Edit menu.
-        .menu_bar(move || {
-            MenuBar::new()
-                .menu(Menu::standard_file())
-                .menu(
-                    Menu::standard_edit()
-                        .separator()
-                        .item(
-                            MenuItem::new("Delete Todo", move || todos.delete_selected())
-                                .shortcut(Shortcut::new(Key::Backspace, Modifiers::PRIMARY))
-                                .enabled(move || todos.selected.get().is_some()),
-                        )
-                        .item(
-                            MenuItem::new("Clear Completed", move || todos.clear_completed())
-                                .shortcut(Shortcut::new(
-                                    Key::Character('k'),
-                                    Modifiers::PRIMARY | Modifiers::SHIFT,
-                                ))
-                                .enabled(move || todos.completed() > 0),
-                        ),
-                )
-                .menu(Menu::standard_window())
+        // The list's commands, declared once: each idiom places them.
+        .commands(move || {
+            Commands::standard().group(
+                CommandGroup::Edit,
+                [
+                    Command::new("todo.delete", "Delete Todo")
+                        .shortcut(Shortcut::new(Key::Backspace, Modifiers::PRIMARY))
+                        .role(CommandRole::Destructive)
+                        .enabled_with(move || todos.selected.get().is_some())
+                        .on_invoke(move || todos.delete_selected()),
+                    Command::new("todo.clear_completed", "Clear Completed")
+                        .shortcut(Shortcut::new(
+                            Key::Character('k'),
+                            Modifiers::PRIMARY | Modifiers::SHIFT,
+                        ))
+                        .enabled_with(move || todos.completed() > 0)
+                        .on_invoke(move || todos.clear_completed()),
+                ],
+            )
         })
         .window(
             Window::new("Todos", move || {
@@ -223,6 +222,22 @@ impl Owner {
 }
 
 fn ui(todos: Todos) -> View {
+    // Undo for Clear Completed: a toast, each time todos are cleared
+    // (from the button or the command).
+    let toasts = use_toasts();
+    effect(move || {
+        let Some(n) = todos.cleared.with(|c| c.as_ref().map(|c| c.removed.len())) else {
+            return;
+        };
+        let toasts = toasts.clone();
+        untrack(move || {
+            toasts.show(
+                Toast::new(format!("Cleared {n} completed {}", plural(n)))
+                    .action("Undo", move || todos.undo_clear()),
+            )
+        });
+    });
+
     let draft = signal(String::new());
 
     // Memos cache their result and only notify dependents when it changes:
@@ -296,26 +311,6 @@ fn ui(todos: Todos) -> View {
                     .message("Add a task above to get started.")
             }),
         )
-        // Undo for Clear Completed, while it can be undone.
-        // TODO(WS-10B): a `Toast` with an Undo action, once it lands.
-        .child(show(
-            move || todos.cleared.with(Option::is_some),
-            move || {
-                Dyn::new(move || {
-                    let n = todos
-                        .cleared
-                        .with(|c| c.as_ref().map_or(0, |c| c.removed.len()));
-                    Banner::new(
-                        Severity::Info,
-                        format!("Cleared {n} completed {}", plural(n)),
-                    )
-                    .action("Undo", move || todos.undo_clear())
-                    .on_dismiss(move || todos.cleared.set(None))
-                    .into()
-                })
-                .into()
-            },
-        ))
         // Footer: live counts plus a bulk action that enables itself only
         // when it would do something.
         .child(
