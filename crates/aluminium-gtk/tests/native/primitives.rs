@@ -1348,10 +1348,11 @@ fn a_surface_shadow_is_drawn_outside_its_frame() {
     assert!(!close(clear, BLACK), "past the shadow's offset: {clear:?}");
 }
 
-/// A pill radius (`RadiusStyle::Pill` sends 999) is drawn as a pill, wide
-/// or tall: the radius is scaled to the frame the CSS way when it is
-/// drawn, from the frame it has then (AppKit drew nothing for an unclamped
-/// layer radius, WS-11C4).
+/// A pill radius (`RadiusStyle::Pill` sets 999) is drawn as a pill, wide
+/// or tall. The core clamps it to half the box before sending it (#47);
+/// the backend would also scale a larger radius to the frame the CSS way
+/// when it is drawn (AppKit drew nothing for an unclamped layer radius,
+/// WS-11C4).
 fn a_pill_radius_draws_a_pill_wide_or_tall() {
     let app = || {
         App::new().window(
@@ -1384,12 +1385,14 @@ fn a_pill_radius_draws_a_pill_wide_or_tall() {
     let capture = driver.capture(MAIN).unwrap();
     for (name, w, h) in [("wide", 120.0, 40.0), ("tall", 40.0, 100.0)] {
         let id = by_test_id(app(), name);
-        assert_eq!(driver.surface_paint(id).unwrap().radii, [999.0; 4]);
+        // The core sends the radius at most half the box (#47's
+        // `clamp_radius`), so the backend gets the pill's own radius.
+        let r = f32::min(w, h) / 2.0;
+        assert_eq!(driver.surface_paint(id).unwrap().radii, [r; 4]);
         let at = |x, y| {
             let (px, py) = content_point(&driver, MAIN, id, x, y);
             capture.pixel(px, py).unwrap()
         };
-        let r = f32::min(w, h) / 2.0;
         assert!(close(at(w / 2.0, h / 2.0), BLACK), "{name}: drawn");
         assert!(close(at(r, r), BLACK), "{name}: a cap's centre");
         assert!(
