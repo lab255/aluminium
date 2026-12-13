@@ -451,6 +451,7 @@ pub fn headless_capabilities() -> Capabilities {
         surface_button_roles: true,
         surface_key_equivalents: true,
         surface_accessibility_state: true,
+        borderless_text: true,
         announcements: true,
         modal_surfaces: true,
         // WS-9 Phase D: recorded on the `FakeWindow`.

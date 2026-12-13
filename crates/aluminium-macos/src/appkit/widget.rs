@@ -142,6 +142,9 @@ pub(super) struct WidgetEntry {
     /// The batch that gave the widget its first frame: later frames may
     /// animate (`animation.rs`).
     pub(super) first_frame: Option<u64>,
+    /// `Prop::Borderless`: an editor that draws no frame anywhere, field
+    /// chrome or not (`text::set_borderless`).
+    pub(super) borderless: bool,
 }
 
 impl WidgetEntry {
@@ -296,6 +299,7 @@ impl Shared {
             pointer_mask: PointerMask::NONE,
             cursor: None,
             first_frame: None,
+            borderless: false,
         };
         // Match the core's measurement font (system font at the default
         // size) even before any FontSize prop arrives.
@@ -678,6 +682,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         | Prop::Truncation(_)
         | Prop::Selectable(_)
         | Prop::Placeholder(_)
+        | Prop::Borderless(_)
         | Prop::TextColor(_)
         | Prop::Wrap(_)
         | Prop::Align(_)
@@ -740,6 +745,10 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         // Sibling order already draws a backdrop below the later siblings
         // over it (AppKit's z-order is sibling order).
         Prop::Backdrop(_) => {}
+        // A themed field's chrome: the editor inside keeps its own frame
+        // here until the AppKit field-chrome rule (WS-4D) reads this
+        // marker instead of the interim "Group surface with paint".
+        Prop::FieldChrome(_) => {}
         // Keyboard dispatch reads it (`keyboard.rs`).
         Prop::Modal(modal) => match &entry.widget {
             NativeWidget::Surface(surface) => surface.set_modal(modal),

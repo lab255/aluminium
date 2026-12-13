@@ -388,6 +388,8 @@ fn capabilities() -> Capabilities {
     caps.modal_surfaces = true;
     caps.surface_button_roles = true;
     caps.announcements = true;
+    // `Prop::Borderless`: flat entries, frameless text areas (`props`).
+    caps.borderless_text = true;
     // WS-6E: see `web_view`, `log_view`, `status_item` and `services`.
     // `status_items` is decided at startup (`Shared::boot`). There is no
     // GTK 4 way to keep a window off the taskbar, nor a second launch of a

@@ -65,6 +65,8 @@ pub(crate) fn declared(alerts: bool, surface_opacity: bool, web_view: bool) -> C
     c.surface_key_equivalents = true;
     c.surface_accessibility_state = true;
     c.modal_surfaces = true;
+    // `Prop::Borderless`: an EDIT created without `WS_BORDER` (`widgets.rs`).
+    c.borderless_text = true;
     // Off, so the core composes them: Win32 has no native toolbar or
     // navigation pane worth using (DESIGN_REVIEW WS-5 Phase D).
     c.toolbars = false;

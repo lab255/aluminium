@@ -98,7 +98,12 @@ pub(crate) use store::{TextOutcome, Tree};
 /// `Capabilities::window_background_updates`; a style's grid carries its
 /// collapse (`GridCollapse::Stack`) and a grid cell whether it lies
 /// behind the others; `MetricToken::RadiusGroup` is a token name.
-pub const PROTOCOL_VERSION: u32 = 7;
+///
+/// Version 8 (WS-2 Phase C2): `Prop::FieldChrome` (a themed text field's
+/// chrome surface, so a backend drops the frame of the editor inside it)
+/// and `Prop::Borderless` (a plain text editor), and the capability
+/// `borderless_text`, are new.
+pub const PROTOCOL_VERSION: u32 = 8;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust

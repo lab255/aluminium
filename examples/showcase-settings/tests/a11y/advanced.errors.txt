@@ -1,0 +1,36 @@
+window "Advanced"
+  split-group
+    group "Settings"
+      scroll-area
+        list "Settings" focusable
+          list-item "General"
+          list-item "Appearance"
+          list-item "Accounts"
+          list-item "Notifications"
+          list-item "Advanced" selected
+    scroll-area
+      text "Server"
+      text "Server URL *"
+      text-field "Server URL" id="advanced.server-url" value="not a url" placeholder="https://" help="Enter a URL that starts with https://" required
+      text "Enter a URL that starts with https://"
+      separator
+      text "Port *"
+      text-field "Port" id="advanced.port" value="99999" help="Enter a port between 1 and 65535." required
+      text "Enter a port between 1 and 65535."
+      text "Storage"
+      text "Cache size"
+      slider "Cache size" value=2
+      text "2 GB"
+      separator
+      text "Clear cache"
+      text "1.2 GB used"
+      button "Clear Cache"
+      text "Diagnostics"
+      text "Export"
+      text "55%"
+      progress value=0.55
+      button "Cancel Export"
+      text "Reset"
+      text "Reset all settings"
+      button "Reset All Settings…"
+      text "Your accounts are kept."

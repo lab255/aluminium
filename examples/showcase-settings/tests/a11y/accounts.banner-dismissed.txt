@@ -1,0 +1,33 @@
+window "Accounts"
+  split-group
+    group "Settings"
+      scroll-area
+        list "Settings" focusable
+          list-item "General"
+          list-item "Appearance"
+          list-item "Accounts" selected
+          list-item "Notifications"
+          list-item "Advanced"
+    scroll-area
+      text "Accounts"
+      group "Accounts"
+        list "Accounts" focusable
+          list-item "Ada Lovelace" help="ada@example.com"
+          list-item "Work" help="ada@work.example" selected
+            image "Needs sign-in"
+          list-item "Family" help="fam@example.com"
+      button "Add Account…"
+      text "Selected account"
+      text "Display name"
+      text-field "Display name" value="Work"
+      separator
+      text "Email"
+      text-field "Email" value="ada@work.example" placeholder="name@example.com"
+      separator
+      text "Password"
+      secure-text-field "Password" value="•••••••••••••"
+      separator
+      text "Sync every"
+      spin-button "Sync every" value=15
+      text "minutes"
+      button "Remove Account…"

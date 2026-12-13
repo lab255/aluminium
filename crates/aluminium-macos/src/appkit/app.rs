@@ -219,6 +219,8 @@ pub(super) fn capabilities() -> Capabilities {
     // A themed control's state reaches VoiceOver from its surface's props
     // (see `surface.rs`).
     capabilities.surface_accessibility_state = true;
+    // `Prop::Borderless`: plain text fields and text areas (`text.rs`).
+    capabilities.borderless_text = true;
     capabilities
 }
 

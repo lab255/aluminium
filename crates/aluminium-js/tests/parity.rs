@@ -77,6 +77,9 @@ const EXEMPT_PROPS: &[(&str, &str)] = &[
         "Modal",
         "only show_modal_overlay sets it (builder-layer overlays)",
     ),
+    // WS-2C2: set by `controls::field` on a themed text field's chrome, a
+    // builder-layer composite, until the controls move below the seam.
+    ("FieldChrome", "only the builder-layer field chrome sets it"),
 ];
 
 /// Props the package has a method for whose sample cannot be mounted,
@@ -423,6 +426,7 @@ const PROPS: Record<string, [string, unknown[]]> = {
   LineHeight: ['Text', [1.5]],
   AccessibilitySelected: ['Button', [true]],
   AccessibilityRequired: ['TextInput', [true]],
+  Borderless: ['TextInput', [true]],
 };
 // Handler hosts by node event.
 const EVENTS: Record<string, string> = {

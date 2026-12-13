@@ -1,6 +1,7 @@
 //! Content component tests, each under the three idioms and starting
 //! layout tables from `ds-base`.
 
+mod elevation;
 mod feedback;
 mod form;
 mod list;

@@ -9,10 +9,10 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSColor, NSFontAttributeName, NSForegroundColorAttributeName,
-    NSLineBreakMode, NSParagraphStyleAttributeName, NSScrollView, NSSecureTextField,
-    NSSecureTextFieldCell, NSTextAlignment, NSTextField, NSTextFieldCell, NSTextInputClient,
-    NSTextView,
+    NSAutoresizingMaskOptions, NSColor, NSFocusRingType, NSFontAttributeName,
+    NSForegroundColorAttributeName, NSLineBreakMode, NSParagraphStyleAttributeName, NSScrollView,
+    NSSecureTextField, NSSecureTextFieldCell, NSTextAlignment, NSTextField, NSTextFieldCell,
+    NSTextInputClient, NSTextView,
 };
 use objc2_foundation::{
     ns_string, NSAttributedString, NSDictionary, NSObjectProtocol, NSRange, NSRect, NSSize,
@@ -169,6 +169,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             }
             _ => {}
         },
+        Prop::Borderless(borderless) => set_borderless(entry, borderless),
         Prop::TextColor(color) => {
             if let NativeWidget::Label(field) = &entry.widget {
                 // `None` restores the default label colour. Both it and
@@ -850,6 +851,28 @@ fn install_centered_secure_text_cell(field: &NSSecureTextField, mtm: MainThreadM
     configure_single_line_field(field);
 }
 
+/// `Prop::Borderless`: a plain editor, its text on the content behind it.
+/// It draws no frame ([`EditorFrame::set_framed`]: a field neither
+/// bezelled nor bordered, without a background; a text area's scroll view
+/// without a border, and no backgrounds) wherever it is, and a field shows
+/// focus by its caret alone (no focus ring), as a note's title in Notes.
+/// The entry remembers it, so field chrome never frames it again
+/// (`refresh_field_chrome`).
+fn set_borderless(entry: &mut WidgetEntry, borderless: bool) {
+    entry.borderless = borderless;
+    let Some(editor) = EditorFrame::of(&entry.widget) else {
+        return;
+    };
+    editor.set_framed(!borderless);
+    if let EditorFrame::Field(field) = &editor {
+        field.setFocusRingType(if borderless {
+            NSFocusRingType::None
+        } else {
+            NSFocusRingType::Default
+        });
+    }
+}
+
 impl super::app::Shared {
     /// Decide again whether the editors directly inside surface `id` draw
     /// their own frame, after a prop that makes it field chrome (or stops
@@ -871,6 +894,8 @@ impl super::app::Shared {
                 .widgets
                 .values()
                 .filter(|e| children.contains(&(e.view() as *const objc2_app_kit::NSView as usize)))
+                // A borderless editor draws no frame anywhere.
+                .filter(|e| !e.borderless)
                 .filter_map(|e| EditorFrame::of(&e.widget))
                 .collect();
             (surface.paints_field_chrome(), editors)
