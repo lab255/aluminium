@@ -98,27 +98,18 @@ const KNOWN: &[Known] = &[
         contains: &["text Rgba { r: 0, g: 0, b: 0, a: 112 }", "(Light)"],
         why: SINCE_9D_MERGE,
     },
-    // In dark, the polish model resolves backgrounds (Fluent: every system
-    // background; macOS: the sidebar's) or GNOME's text to light-mode
+    // In dark, the polish model draws the boxed list's last row on #404040,
+    // where macOS's secondary label (white at 55%) is 4.41:1. The app
+    // colours text only with tokens; the boxed style goes with
+    // ListStyle::Pane (TODO(WS-10B2) in main.rs).
+    Known {
+        preset: Some("macos"),
+        assertion: "contrast",
+        contains: &["a: 140 } on Rgba { r: 64, g: 64, b: 64", "(Dark)"],
+        why: "WS-7 / WS-9D: the boxed list's last row in the polish model's macOS dark",
+    },
+    // In dark, the polish model resolves GNOME's text to light-mode
     // values. The app colours text only with tokens.
-    Known {
-        preset: Some("windows"),
-        assertion: "contrast",
-        contains: &["(Dark)"],
-        why: "WS-7: light system colours in the polish model's Fluent dark",
-    },
-    Known {
-        preset: Some("macos"),
-        assertion: "contrast",
-        contains: &["on Rgba { r: 226, g: 226, b: 226", "(Dark)"],
-        why: "WS-7: the light sidebar colour in the polish model's macOS dark",
-    },
-    Known {
-        preset: Some("macos"),
-        assertion: "contrast",
-        contains: &["on Rgba { r: 199, g: 199, b: 199", "(Dark)"],
-        why: "WS-7: the light sidebar selection in the polish model's macOS dark",
-    },
     Known {
         preset: Some("gnome"),
         assertion: "contrast",
@@ -166,14 +157,6 @@ const KNOWN: &[Known] = &[
         assertion: "spacing_on_scale",
         contains: &["is inset", "neither is on the scale"],
         why: "WS-7 / WS-10A: EmptyState centres its content",
-    },
-    // Settings: a grouped form's trailing controls end together, so their
-    // leading edges differ.
-    Known {
-        preset: Some("windows"),
-        assertion: "form_columns_align",
-        contains: &["the controls' leading edges differ"],
-        why: "WS-10A: trailing controls in a grouped Fluent form",
     },
 ];
 

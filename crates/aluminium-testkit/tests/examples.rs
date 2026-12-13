@@ -173,53 +173,8 @@ fn mutation_streams_match_goldens() {
             example.name,
             host_independent(recorder.log())
         );
-        check_golden(&mutations_golden(example, HOST), &log)
+        check_golden(&format!("{}.mutations.txt", example.short_name()), &log)
     });
-}
-
-/// Examples whose mutation stream depends on the host: a standard menu
-/// bar's shortcuts come from `MenuRole::shortcut` and `Modifiers::PRIMARY`,
-/// which differ on Apple platforms (Command and Command-Q there, Control
-/// and no Quit shortcut elsewhere). Each has a golden per host family.
-/// Temporary (WS-11 C4, as WS-11 C1 does for the gallery): WS-10B2 (#57)
-/// makes shell shortcuts follow the backend platform, not the host.
-const HOST_DEPENDENT_STREAMS: [&str; 1] = ["showcase-notes"];
-
-/// The host family, as `MenuRole::shortcut` decides it.
-const HOST: &str = if cfg!(any(target_os = "macos", target_os = "ios")) {
-    "apple"
-} else {
-    "other"
-};
-
-fn mutations_golden(example: &Example, host: &str) -> String {
-    if HOST_DEPENDENT_STREAMS.contains(&example.name) {
-        format!("{}.mutations.{host}.txt", example.short_name())
-    } else {
-        format!("{}.mutations.txt", example.short_name())
-    }
-}
-
-/// A host-dependent stream's goldens differ only in the menu bar, so a
-/// change blessed on one host and not the other fails on every host.
-#[test]
-fn host_dependent_goldens_differ_only_in_the_menu_bar() {
-    let snapshots = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots");
-    for example in ALL
-        .iter()
-        .filter(|e| HOST_DEPENDENT_STREAMS.contains(&e.name))
-    {
-        let read = |host| {
-            let path = snapshots.join(mutations_golden(example, host));
-            std::fs::read_to_string(&path)
-                .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-                .lines()
-                .filter(|line| !line.starts_with("SetMenuBar "))
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(read("apple"), read("other"), "{}", example.name);
-    }
 }
 
 /// Layout at the window's minimum size, its default size, and a large
