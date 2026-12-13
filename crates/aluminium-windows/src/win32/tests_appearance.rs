@@ -9,7 +9,7 @@ use aluminium_core::protocol::{Event, WidgetKind, WindowId};
 
 use super::appearance::{high_contrast, system_rgba, Palette, DARK_CONTROL, DARK_FACE, DARK_TEXT};
 use super::driver::Win32TestDriver;
-use super::tests::{nth, serial, start, SETTLE};
+use super::tests::{native, nth, serial, start, SETTLE};
 use super::widgets::composite;
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, WPARAM};
@@ -64,8 +64,10 @@ fn ctl_colors(control: HWND, message: u32) -> (COLORREF, COLORREF) {
     }
 }
 
+/// Pinned to the native tier ([`native`]): these tests check native
+/// controls' colours.
 fn appearance_app(window: Window) -> App {
-    App::new().window(window.size(360.0, 240.0))
+    native(App::new().window(window.size(360.0, 240.0)))
 }
 
 fn appearance_view() -> View {
