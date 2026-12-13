@@ -14,7 +14,7 @@ use aluminium_core::protocol::{
 use aluminium_core::reactive::{create_scope, dispose_scope, run_in_scope};
 use aluminium_core::runtime::CloseDecision;
 
-use super::tests::{nth, serial, start, window, SETTLE};
+use super::tests::{native, nth, serial, start, window, SETTLE};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -367,7 +367,7 @@ fn environment_events(events: &[Event]) -> Vec<Environment> {
 fn the_initial_environment_is_reported_when_it_is_not_the_default() {
     let _serial = serial();
     let mut driver =
-        super::driver::Win32TestDriver::new(window(|| Text::new("Env").into())).unwrap();
+        super::driver::Win32TestDriver::new(native(window(|| Text::new("Env").into()))).unwrap();
     driver.pump(SETTLE);
     let reported = environment_events(&driver.take_events());
     match super::appearance::user_accent() {
