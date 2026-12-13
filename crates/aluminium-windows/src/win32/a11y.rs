@@ -419,10 +419,6 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
     } else if role == Some(AccessibilityRole::Log) {
         // UIA has no log control type: an edit that says it is a log.
         Some(LOG_CONTROL_TYPE)
-    } else if role == Some(AccessibilityRole::WebArea) {
-        // The web view's host window is a pane to UIA, whatever its MSAA
-        // role: it says it is a web area.
-        Some(WEB_AREA_CONTROL_TYPE)
     } else {
         None
     };
@@ -472,8 +468,6 @@ fn set_internal_children_hidden(shared: &Rc<Shared>, hwnd: HWND, hidden: bool) {
 pub(super) const HEADING_CONTROL_TYPE: &str = "heading";
 /// The localized control type of a log view's edit.
 pub(super) const LOG_CONTROL_TYPE: &str = "log";
-/// The localized control type of a web view's host window.
-pub(super) const WEB_AREA_CONTROL_TYPE: &str = "web area";
 
 /// The localized control type a `Switch` reports (see the module docs).
 pub(super) const SWITCH_CONTROL_TYPE: &str = "toggle switch";

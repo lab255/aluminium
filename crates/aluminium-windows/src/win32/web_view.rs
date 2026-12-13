@@ -71,8 +71,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetAncestor, GetClientRect, GetNextDlgTabItem, GetWindowLongPtrW,
     IsWindowVisible, RegisterClassW, SetWindowLongPtrW, CREATESTRUCTW, GA_ROOT, GWLP_USERDATA,
-    WINDOW_STYLE, WM_NCCREATE, WM_NCDESTROY, WM_SETFOCUS, WM_SHOWWINDOW, WM_SIZE, WNDCLASSW,
-    WS_CHILD, WS_CLIPCHILDREN, WS_TABSTOP, WS_VISIBLE,
+    WINDOW_STYLE, WM_GETOBJECT, WM_NCCREATE, WM_NCDESTROY, WM_SETFOCUS, WM_SHOWWINDOW, WM_SIZE,
+    WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_TABSTOP, WS_VISIBLE,
 };
 
 /// The host window's class.
@@ -222,6 +222,8 @@ unsafe extern "system" fn host_proc(
         }
         WM_NCDESTROY => {
             return guarded(None, || {
+                // UIA may hold the web-area provider.
+                super::uia_provider::disconnect(hwnd);
                 // SAFETY: releases the reference stashed in WM_NCCREATE.
                 unsafe {
                     let raw = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -250,6 +252,13 @@ unsafe extern "system" fn host_proc(
                 WM_SIZE => fit(&shared, hwnd),
                 WM_SHOWWINDOW => show(&shared, hwnd, wparam.0 != 0),
                 WM_SETFOCUS => focus_page(&shared, hwnd),
+                WM_GETOBJECT => {
+                    if let Some(result) =
+                        super::uia_provider::get_web_area_object(&shared, hwnd, wparam, lparam)
+                    {
+                        return result;
+                    }
+                }
                 _ => {}
             }
         }

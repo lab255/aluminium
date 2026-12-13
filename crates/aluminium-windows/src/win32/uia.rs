@@ -308,12 +308,6 @@ impl Dumper<'_> {
             }
             ct::EDIT if style & ES_MULTILINE != 0 => R::TextArea,
             ct::DOCUMENT => R::WebArea,
-            ct::PANE
-                if unsafe { element.CurrentLocalizedControlType() }?
-                    == super::a11y::WEB_AREA_CONTROL_TYPE =>
-            {
-                R::WebArea
-            }
             ct::EDIT => R::TextField,
             ct::SPINNER => R::SpinButton,
             ct::SLIDER => R::Slider,
