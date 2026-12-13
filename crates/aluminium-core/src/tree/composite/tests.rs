@@ -177,9 +177,13 @@ fn form_ops() -> Vec<Op> {
     ]
 }
 
-/// The same form in Rust.
+/// The same form in Rust. Its kit is built for the headless backend's
+/// platform, as a `SetTheme` kit is (inside the core, for the backend's
+/// platform); built before the core, it would take the host's instead.
 fn form_app() -> App {
-    App::new().theme(kit().build()).window(
+    use crate::metrics::PlatformMetrics;
+    let platform = crate::metrics::DefaultMetrics.platform();
+    App::new().theme(kit().build_for(platform)).window(
         Window::new("Settings", || {
             VStack::new()
                 .child(
