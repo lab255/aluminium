@@ -90,6 +90,8 @@ pub struct State {
     pub appearance: Signal<usize>,
     /// Bumped by the Copy TOML command; the window reacts.
     pub copy_requests: Signal<u32>,
+    /// The preview's open tab: its tab strip and the View menu set it.
+    pub tab: Signal<PreviewTab>,
 }
 
 impl State {
@@ -100,6 +102,7 @@ impl State {
             base: signal(0),
             appearance: signal(0),
             copy_requests: signal(0),
+            tab: signal(PreviewTab::Preview),
         }
     }
 
@@ -178,6 +181,18 @@ fn commands(state: State) -> Commands {
             Command::new(format!("kit.preset.{}", name.to_lowercase()), *name)
                 .checked_with(move || state.preset.get() == index)
                 .on_invoke(move || state.choose_preset(index)),
+        );
+    }
+    // The tabs are also View commands, ⌘1 to ⌘4 (Ctrl elsewhere): the
+    // keyboard way to them, and the same way on every platform, where
+    // the tab strip is a segmented control (macOS) or a tab bar.
+    for (tab, key) in PREVIEW_TABS.into_iter().zip(['1', '2', '3', '4']) {
+        commands = commands.command(
+            CommandGroup::View,
+            Command::new(format!("view.{}", tab.title().to_lowercase()), tab.title())
+                .shortcut(Shortcut::primary(key))
+                .checked_with(move || state.tab.get() == tab)
+                .on_invoke(move || state.tab.set(tab)),
         );
     }
     for (index, name) in APPEARANCES.iter().enumerate() {
@@ -967,8 +982,28 @@ pub enum PreviewTab {
     Contrast,
 }
 
+/// The tabs, in strip order.
+pub const PREVIEW_TABS: [PreviewTab; 4] = [
+    PreviewTab::Preview,
+    PreviewTab::Tokens,
+    PreviewTab::Type,
+    PreviewTab::Contrast,
+];
+
+impl PreviewTab {
+    /// The tab's title, in its strip and the View menu.
+    pub fn title(self) -> &'static str {
+        match self {
+            PreviewTab::Preview => "Preview",
+            PreviewTab::Tokens => "Tokens",
+            PreviewTab::Type => "Type",
+            PreviewTab::Contrast => "Contrast",
+        }
+    }
+}
+
 fn preview(state: State) -> View {
-    let tab = signal(PreviewTab::Preview);
+    let tab = state.tab;
     let kit = state.kit;
     // One build per change, shared by every scope that shows the kit.
     let theme = memo(move || kit.with(|k| k.build()));
@@ -989,18 +1024,26 @@ fn preview(state: State) -> View {
         .padding(Space::WindowMargin)
         .child(
             Tabs::new(tab)
-                .tab(Tab::new(PreviewTab::Preview, "Preview", move || {
-                    side_by_side(with_kit)
-                }))
-                .tab(Tab::new(PreviewTab::Tokens, "Tokens", move || {
-                    with_kit(Box::new(tokens))
-                }))
-                .tab(Tab::new(PreviewTab::Type, "Type", move || {
-                    with_kit(Box::new(type_ramp))
-                }))
-                .tab(Tab::new(PreviewTab::Contrast, "Contrast", move || {
-                    with_kit(Box::new(move || contrast(state)))
-                })),
+                .tab(Tab::new(
+                    PreviewTab::Preview,
+                    PreviewTab::Preview.title(),
+                    move || side_by_side(with_kit),
+                ))
+                .tab(Tab::new(
+                    PreviewTab::Tokens,
+                    PreviewTab::Tokens.title(),
+                    move || with_kit(Box::new(tokens)),
+                ))
+                .tab(Tab::new(
+                    PreviewTab::Type,
+                    PreviewTab::Type.title(),
+                    move || with_kit(Box::new(type_ramp)),
+                ))
+                .tab(Tab::new(
+                    PreviewTab::Contrast,
+                    PreviewTab::Contrast.title(),
+                    move || with_kit(Box::new(move || contrast(state))),
+                )),
         )
         .into()
 }

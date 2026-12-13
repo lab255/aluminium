@@ -719,3 +719,54 @@ fn a_colour_field_flags_bad_colours_but_not_a_blank_one() {
     assert_eq!(error_shown(&ui), 0, "a good colour clears the error");
     assert_ne!(copied(&mut ui).accent, before.accent);
 }
+
+/// The View menu's item titled `title`.
+fn view_item(ui: &HeadlessUi, title: &str) -> aluminium::NativeMenuItem {
+    let menus = ui.menu_bar.clone().expect("a menu bar");
+    let view = menus
+        .iter()
+        .find(|m| m.title == "View")
+        .expect("a View menu");
+    view.entries
+        .iter()
+        .find_map(|e| match e {
+            aluminium::NativeMenuEntry::Item(i) if i.title == title => Some(i.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no View > {title}"))
+}
+
+/// The View menu opens each tab, with a primary-modifier digit, and checks
+/// the open one; the strip and the menu share one selection.
+#[test]
+fn the_view_menu_opens_each_tab() {
+    let mut ui = HeadlessUi::new(playground::app());
+    for (tab, digit) in playground::PREVIEW_TABS
+        .into_iter()
+        .zip(['1', '2', '3', '4'])
+        .rev()
+    {
+        ui.choose_menu_item(&["View", tab.title()]).unwrap();
+        let open = ui
+            .find_by_test_id(match tab {
+                playground::PreviewTab::Preview => "native.sync",
+                playground::PreviewTab::Tokens => "swatch.Accent.value",
+                playground::PreviewTab::Type => "type.Body",
+                playground::PreviewTab::Contrast => "contrast.0.0",
+            })
+            .is_some_and(|w| !ui.is_hidden(w));
+        assert!(open, "View > {} opens its tab", tab.title());
+        let item = view_item(&ui, tab.title());
+        assert_eq!(item.checked, Some(true), "View > {}", tab.title());
+        assert_eq!(
+            item.shortcut.map(|s| s.key),
+            Some(Key::Character(digit)),
+            "View > {}",
+            tab.title()
+        );
+    }
+    // The strip and the menu share the selection.
+    open_tab(&mut ui, "Tokens");
+    assert_eq!(view_item(&ui, "Tokens").checked, Some(true));
+    assert_eq!(view_item(&ui, "Preview").checked, Some(false));
+}

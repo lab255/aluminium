@@ -28,12 +28,14 @@ scene custom
   focus id kit.density
   key Home
 
-# The built theme's tokens and type ramp, under Aluminium.
+# The built theme's tokens and type ramp, under Aluminium. The tabs are
+# opened from the View menu: the strip is a segmented control on macOS and
+# a bar of clickable tabs elsewhere, so no one locator clicks both.
 scene tokens
-  click "Tokens"
+  menu "View" "Tokens"
 
 scene type
-  click "Type"
+  menu "View" "Type"
 
 # A deliberately weak accent: the system accent, which the kit checks as
 # the platform reports it, with white text on it (a seeded accent never
@@ -41,4 +43,4 @@ scene type
 # bar reports the issues and the Contrast tab marks the failing cells.
 scene contrast-warning
   type id kit.accent "system"
-  click "Contrast"
+  menu "View" "Contrast"
