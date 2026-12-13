@@ -226,6 +226,15 @@ impl HeadlessUi {
                     "FocusToolbarItem without toolbar_search_control"
                 );
                 if self.is_toolbar_search(window, item) {
+                    // One focus owner: the field takes keyboard focus from
+                    // the window's widget, which is told it lost it.
+                    if let Some(old) = self.focused.filter(|id| self.window_of(*id) == window) {
+                        self.focused = None;
+                        self.event(Event::FocusChanged {
+                            id: old,
+                            focused: false,
+                        });
+                    }
                     let w = self.windows.get_mut(&window).expect("open window");
                     w.focused_toolbar_item = Some(item);
                 }

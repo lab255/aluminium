@@ -1557,8 +1557,10 @@ pub enum Mutation {
     /// toolbar (AppKit: make its field first responder, revealing it from
     /// the overflow or an expanding search item; Win32: focus its edit
     /// control; GTK: grab the entry's focus, opening its search bar). Like
-    /// `Mutation::Focus`, it does not activate the window. Ignore an id
-    /// that is not a search field of the current toolbar. Needs
+    /// `Mutation::Focus`, it does not activate the window. The field takes
+    /// focus from the window's focused widget (one focus owner), which
+    /// reports `FocusChanged { focused: false }`. Ignore an id that is not
+    /// a search field of the current toolbar. Needs
     /// `Capabilities::toolbar_search_control`.
     FocusToolbarItem {
         window: WindowId,

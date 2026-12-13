@@ -1561,8 +1561,12 @@ place.
   * Win32: the edit control takes focus.
   * GTK: the entry grabs focus, opening its search bar.
 
-  Both ignore an id that is not a search item of the current toolbar. When a
-  widget takes focus afterwards, the field loses it as usual. The core
+  Both ignore an id that is not a search item of the current toolbar. A
+  window has one focus owner: the field takes focus from the window's
+  focused widget, which reports `FocusChanged { focused: false }`, and keys
+  (Return included) go to the field until a widget takes focus again, when
+  the field loses it as usual. The core sends `FocusToolbarItem` only after
+  the `SetToolbar` that shows the field: a request made earlier waits. The core
   sends neither without the capability: the field's text is then only
   reported, and the app's attempt to write or focus it warns once.
 * Placements map to the platform's regions: AppKit's navigation, principal

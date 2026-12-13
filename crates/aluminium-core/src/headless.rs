@@ -1513,10 +1513,11 @@ impl HeadlessUi {
     }
 
     /// `modifiers`, pressed in the test's (the host's) convention, as the
-    /// platform the metrics report has them: a test's
-    /// [`Modifiers::PRIMARY`] is Command where the metrics report macOS
-    /// and Control elsewhere, whatever the host, so the same test passes
-    /// on every host (see [`Modifiers::for_platform`]). Every input method
+    /// core's keyboard platform ([`UiCore::keyboard_platform`]; macOS for
+    /// headless unless set) has them: a test's [`Modifiers::PRIMARY`] is
+    /// Command on a macOS keyboard and Control elsewhere, whatever the
+    /// host, so the same test passes on every host (see
+    /// [`Modifiers::for_platform`]). Every input method
     /// that takes modifiers applies it once.
     pub fn platform_modifiers(&self, modifiers: Modifiers) -> Modifiers {
         modifiers.for_platform(
@@ -1735,8 +1736,11 @@ impl HeadlessUi {
     /// dispatch: one key has one owner.
     ///
     /// `modifiers` are in the test's (the host's) convention:
-    /// [`Modifiers::PRIMARY`] presses the primary modifier of the platform
-    /// the metrics report (see [`HeadlessUi::platform_modifiers`]).
+    /// [`Modifiers::PRIMARY`] presses the primary modifier of the core's
+    /// keyboard platform (see [`HeadlessUi::platform_modifiers`]).
+    ///
+    /// A toolbar search field focused (`FocusToolbarItem`) takes the keys
+    /// a focused text input would, Return included, before step 3.
     pub fn press_key(
         &mut self,
         window: WindowId,
@@ -1754,6 +1758,20 @@ impl HeadlessUi {
                 && self.window_of(*id) == window
                 && modal.is_none_or(|modal| self.is_inside(*id, modal))
         });
+        // A focused toolbar search field is a text field: it takes typing,
+        // editing keys and Return (which searches) before anything else.
+        let toolbar_search = self
+            .windows
+            .get(&window)
+            .is_some_and(|w| w.focused_toolbar_item.is_some());
+        if focused.is_none()
+            && modal.is_none()
+            && toolbar_search
+            && (is_editing_key(key, modifiers, self.core.keyboard_platform())
+                || (key == Key::Enter && plain))
+        {
+            return None;
+        }
         if let Some(id) = focused {
             let w = &self.widgets[&id];
             let (kind, clickable, focusable, composing, checked) =

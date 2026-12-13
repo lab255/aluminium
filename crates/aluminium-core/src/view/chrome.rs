@@ -459,7 +459,7 @@ pub(crate) fn install_toolbar(
         let (scope, (native, mut entries, texts)) = create_scope(|| {
             let toolbar = builder();
             let mut entries = Vec::new();
-            let mut texts = Vec::new();
+            let mut texts = SearchTexts::default();
             let native = lower_toolbar(
                 toolbar,
                 (window, control),
@@ -470,10 +470,12 @@ pub(crate) fn install_toolbar(
             (native, entries, texts)
         });
         *current.borrow_mut() = Some(scope);
+        let mut sent = false;
         handle(&mut |host| {
             if !host.window_is_open(window) {
                 return;
             }
+            sent = true;
             host.presentation()
                 .chrome
                 .toolbar_items
@@ -483,7 +485,7 @@ pub(crate) fn install_toolbar(
                 toolbar: Some(native.clone()),
             });
             // Search fields that start with text.
-            for (item, text) in &texts {
+            for (item, text) in &texts.texts {
                 host.emit(Mutation::SetToolbarSearchText {
                     window,
                     item: *item,
@@ -491,14 +493,26 @@ pub(crate) fn install_toolbar(
                 });
             }
         });
+        // Focus handles attach once their field is on the backend's
+        // toolbar, so a request made before (pending) follows `SetToolbar`.
+        if sent {
+            for (focus, action) in texts.focuses {
+                focus.set_action(Some(action));
+            }
+        }
     });
 }
 
 /// The text the app writes into a search field.
 type SearchText = Rc<dyn Fn() -> String>;
 
-/// Search fields that start with text, sent after their toolbar.
-type SearchTexts = Vec<(ToolbarItemId, String)>;
+/// What a toolbar's search fields start with, sent after the toolbar:
+/// their text, and the focus handles to attach.
+#[derive(Default)]
+struct SearchTexts {
+    texts: Vec<(ToolbarItemId, String)>,
+    focuses: Vec<(crate::runtime::FocusHandle, Rc<dyn Fn()>)>,
+}
 
 /// A search field's app-written text: sent now and whenever it changes
 /// (unless the backend already shows it), and focus requests through its
@@ -552,14 +566,15 @@ fn control_search_field(
         started.set(true);
         let text = shown.borrow().clone();
         if !text.is_empty() {
-            initial.push((id, text));
+            initial.texts.push((id, text));
         }
     }
     if let Some(focus) = focus {
         let handle = handle.clone();
-        focus.set_action(Some(Rc::new(move || {
+        let action: Rc<dyn Fn()> = Rc::new(move || {
             handle(&mut |host| host.emit(Mutation::FocusToolbarItem { window, item: id }))
-        })));
+        });
+        initial.focuses.push((focus.clone(), action));
         on_cleanup(move || focus.set_action(None));
     }
     Some(shown)
