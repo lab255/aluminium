@@ -1135,8 +1135,9 @@ fn line_height_is_rendered_and_measured_alike() {
 }
 
 /// `LineHeight` moves AppKit's first baseline down (the extra leading goes
-/// above the glyphs); the measurer's font metrics say so, so a
-/// baseline-aligned row lines the label up with its neighbours.
+/// above the glyphs), or up for a compressed line (the cut comes off the
+/// top); the measurer's font metrics say so, so a baseline-aligned row
+/// lines the label up with its neighbours.
 fn a_label_with_a_line_height_sits_on_the_shared_baseline() {
     let app = App::new().window(
         Window::new("Lines", || {
@@ -1146,6 +1147,8 @@ fn a_label_with_a_line_height_sits_on_the_shared_baseline() {
                 .child(Text::new("plain").test_id("plain"))
                 .child(Text::new("big").font_size(36.0).test_id("big"))
                 .child(Text::new("tall").line_height(2.0).test_id("tall"))
+                .child(Text::new("tight").line_height(0.75).test_id("tight"))
+                .child(Text::new("tighter").line_height(0.5).test_id("tighter"))
                 .into()
         })
         .size(400.0, 200.0),
@@ -1156,8 +1159,15 @@ fn a_label_with_a_line_height_sits_on_the_shared_baseline() {
         in_window(&view).origin.y + in_window(&view).size.height - view.firstBaselineOffsetFromTop()
     };
     let (plain, big, tall) = (baseline("plain"), baseline("big"), baseline("tall"));
+    let tight = baseline("tight");
     assert!((plain - big).abs() <= 1.0, "plain {plain}, big {big}");
     assert!((plain - tall).abs() <= 1.0, "plain {plain}, tall {tall}");
+    assert!((plain - tight).abs() <= 1.0, "plain {plain}, tight {tight}");
+    let tighter = baseline("tighter");
+    assert!(
+        (plain - tighter).abs() <= 1.0,
+        "plain {plain}, tighter {tighter}"
+    );
 }
 
 /// In a baseline-aligned row, a form label lines up with each kind of

@@ -448,21 +448,22 @@ impl TextMeasurer for MacTextMeasurer {
     }
 
     /// The font's own ascender and descender. A `LineHeight` multiple
-    /// makes AppKit's line taller by putting the extra above the glyphs,
-    /// so the first baseline moves down by it: the ascent takes the extra,
-    /// and the line gap is what is left of the measured line, so the three
-    /// add up to the line height `measure` reports.
+    /// changes AppKit's line at its top: a taller line puts the extra above
+    /// the glyphs, so the first baseline moves down by it, and a compressed
+    /// one (below 1) takes the cut off above them, so the baseline moves up
+    /// (the glyphs overflow the line's top). The ascent takes the change,
+    /// never below zero, and the line gap is what is left of the measured
+    /// line, so the three add up to the line height `measure` reports.
     fn font_metrics(&self, style: &TextStyle) -> FontMetrics {
         let font = self.font(style);
         let ascender = font.ascender() as f32;
         let descent = (-font.descender()) as f32;
         let natural = ascender + descent + font.leading() as f32;
-        let extra = style
+        let change = style
             .line_height
-            .map_or(0.0, |multiple| (multiple - 1.0) * natural)
-            .max(0.0);
+            .map_or(0.0, |multiple| (multiple - 1.0) * natural);
         let line = self.line_height(style);
-        let ascent = ascender + extra;
+        let ascent = (ascender + change).max(0.0);
         FontMetrics {
             ascent,
             descent,
