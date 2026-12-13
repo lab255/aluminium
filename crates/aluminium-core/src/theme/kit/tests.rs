@@ -177,6 +177,21 @@ fn a_thousand_random_kits_build_and_validate() {
         let theme = std::panic::catch_unwind(|| kit.build())
             .unwrap_or_else(|_| panic!("seed {seed}: build panicked for {kit:?}"));
         assert_finite(&theme, seed);
+        // WS-9 Phase D: a group is never less rounded than its controls (a
+        // pill kit's controls are fully rounded; its groups follow the base
+        // radius, so they are compared with the small step).
+        let r = &theme.metrics.radius;
+        let control = if r.medium >= r.full {
+            r.small
+        } else {
+            r.medium
+        };
+        assert!(
+            theme.metrics.radius_group >= control,
+            "seed {seed}: radius_group {} below the control radius {control} for {kit:?}",
+            theme.metrics.radius_group
+        );
+        assert!(theme.metrics.radius_group.is_finite(), "seed {seed}");
         for warning in kit.validate() {
             match warning {
                 KitWarning::Contrast(issue) => {
@@ -272,19 +287,29 @@ fn validate_names_the_failing_pair() {
 /// combinations), against its own platform's system colours.
 #[test]
 fn every_built_in_theme_passes_the_contrast_assertion() {
-    let themes = [
-        (Theme::macos(), Platform::MacOS),
-        (Theme::fluent(), Platform::Windows),
-        (Theme::adwaita(), Platform::Linux),
-        (Theme::aluminium(), Platform::MacOS),
-        (DesignKit::aluminium().build(), Platform::Windows),
-        (DesignKit::aluminium().build(), Platform::Linux),
-        (DesignKit::fluent().build(), Platform::MacOS),
-        (DesignKit::fluent().build(), Platform::Windows),
-        (DesignKit::fluent().build(), Platform::Linux),
-        (DesignKit::new("Default").build(), Platform::MacOS),
+    // Built one at a time: nineteen themes at once overflow a test thread's
+    // stack in a debug build.
+    type Make = Box<dyn Fn() -> Theme>;
+    let themes: Vec<(Make, Platform)> = vec![
+        (Box::new(|| Theme::macos()), Platform::MacOS),
+        (Box::new(|| Theme::fluent()), Platform::Windows),
+        (Box::new(|| Theme::adwaita()), Platform::Linux),
+        (Box::new(|| Theme::aluminium()), Platform::MacOS),
+        (
+            Box::new(|| DesignKit::aluminium().build()),
+            Platform::Windows,
+        ),
+        (Box::new(|| DesignKit::aluminium().build()), Platform::Linux),
+        (Box::new(|| DesignKit::fluent().build()), Platform::MacOS),
+        (Box::new(|| DesignKit::fluent().build()), Platform::Windows),
+        (Box::new(|| DesignKit::fluent().build()), Platform::Linux),
+        (
+            Box::new(|| DesignKit::new("Default").build()),
+            Platform::MacOS,
+        ),
     ];
-    for (theme, platform) in themes {
+    for (make, platform) in themes {
+        let theme = make();
         let issues = theme.contrast_issues(platform);
         assert!(
             issues.is_empty(),
@@ -588,6 +613,9 @@ mod serialisation {
         let mut kits = vec![
             DesignKit::aluminium(),
             DesignKit::fluent(),
+            DesignKit::graphite(),
+            DesignKit::sorbet(),
+            DesignKit::paper(),
             DesignKit::new("sys").accent(Accent::System),
         ];
         let mut rng = Rng(42);
