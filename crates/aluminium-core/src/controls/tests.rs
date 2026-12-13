@@ -1401,3 +1401,105 @@ fn a_themed_radio_group_takes_the_apps_font_size() {
         assert_eq!(ui.widget(label).font_size, Some(32.0), "{text}");
     }
 }
+
+/// The timer mutations in a batch.
+fn timer_mutations(batch: &[crate::Mutation]) -> Vec<&crate::Mutation> {
+    batch
+        .iter()
+        .filter(|m| {
+            matches!(
+                m,
+                crate::Mutation::StartTimer { .. } | crate::Mutation::StopTimer { .. }
+            )
+        })
+        .collect()
+}
+
+/// A kit change leaves an indeterminate themed bar's sweep timer running
+/// when the bar sits in a `Dyn` beside a group: building the group must
+/// not subscribe the `Dyn` to the whole theme, which rebuilt the bar (a
+/// `StopTimer` and a `StartTimer`) on every switch. #72's strict tier-swap
+/// check on the gallery saw this on its Controls page.
+#[test]
+fn a_kit_change_leaves_an_indeterminate_bars_sweep_timer_alone() {
+    use crate::components::content::Group;
+    use crate::theme::kit::DesignKit;
+    use crate::view::Dyn;
+    use crate::{HeuristicMeasurer, Rgba, UiCore};
+    let theme = signal(DesignKit::aluminium().build());
+    let core = UiCore::new(
+        App::new()
+            .window(Window::new("t", || {
+                Dyn::new(|| {
+                    Column::new()
+                        .child(Group::new("Sync").child(Text::new("Inbox")))
+                        .child(ProgressBar::new().indeterminate(|| true).a11y_label("Busy"))
+                        .into()
+                })
+                .into()
+            }))
+            .theme(theme),
+    );
+    core.set_measurer(HeuristicMeasurer);
+    let init = core.init();
+    assert!(!timer_mutations(&init).is_empty(), "the bar sweeps");
+    let rose = || {
+        DesignKit::aluminium()
+            .accent(Rgba::rgb(225, 29, 72))
+            .build()
+    };
+    for (name, next) in [
+        ("rose", rose as fn() -> crate::theme::Theme),
+        ("aluminium", || DesignKit::aluminium().build()),
+        ("fluent kit", || DesignKit::fluent().build()),
+        ("rose", rose),
+    ] {
+        theme.set(next());
+        let batch = core.flush();
+        assert!(!batch.is_empty(), "{name} changed nothing");
+        assert!(
+            timer_mutations(&batch).is_empty(),
+            "{name}: {:?}",
+            timer_mutations(&batch)
+        );
+    }
+}
+
+/// An environment change that leaves motion alone (higher contrast, an
+/// accent from the system) leaves an indeterminate themed bar's sweep
+/// timer running; reduced motion still stops it.
+#[test]
+fn an_environment_change_restarts_the_sweep_only_when_motion_changes() {
+    use crate::protocol::{Environment, Event};
+    use crate::{HeuristicMeasurer, UiCore};
+    let core = UiCore::new(App::new().window(Window::new("t", || {
+        ProgressBar::new()
+            .indeterminate(|| true)
+            .a11y_label("Busy")
+            .control_style(ControlStyle::Themed)
+            .into()
+    })));
+    core.set_measurer(HeuristicMeasurer);
+    let init = core.init();
+    assert!(!timer_mutations(&init).is_empty(), "the bar sweeps");
+    let batch = core.handle_event(Event::EnvironmentChanged(Environment {
+        increase_contrast: true,
+        ..Default::default()
+    }));
+    assert!(
+        timer_mutations(&batch).is_empty(),
+        "{:?}",
+        timer_mutations(&batch)
+    );
+    let batch = core.handle_event(Event::EnvironmentChanged(Environment {
+        increase_contrast: true,
+        reduce_motion: true,
+        ..Default::default()
+    }));
+    assert!(
+        batch
+            .iter()
+            .any(|m| matches!(m, crate::Mutation::StopTimer { .. })),
+        "reduced motion stops the sweep: {batch:?}"
+    );
+}
