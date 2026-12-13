@@ -4,6 +4,11 @@
 //! quit requests, the clipboard and opened URLs. Input is real: XTEST
 //! pointer and keys into the window, and D-Bus calls from a connection of
 //! the test's own to the status item's name.
+//!
+//! WebKit runs its web processes in a bubblewrap sandbox, which cannot
+//! create namespaces inside a container: there, run the suite with
+//! `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1` in the container's
+//! environment. Neither the tests nor the backend ever set it.
 
 use crate::harness::Case;
 use crate::tray::{name_has_owner, Watcher};
@@ -299,14 +304,6 @@ fn web_supported(driver: &GtkTestDriver) -> bool {
 
 // ---- web view pages -----------------------------------------------------
 
-/// WebKit runs its web processes in a bubblewrap sandbox, which cannot
-/// create namespaces in containers or on runners that restrict
-/// unprivileged user namespaces (Ubuntu 24.04's AppArmor default). These
-/// tests load only their own local pages.
-fn no_webkit_sandbox() {
-    std::env::set_var("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1");
-}
-
 /// A directory of local pages for this process.
 fn pages() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("alu-gtk-web-{}", std::process::id()));
@@ -377,7 +374,6 @@ fn open_web(
         messages.clone(),
         default_clicks.clone(),
     );
-    no_webkit_sandbox();
     let start = start.to_owned();
     let app = App::new().window(
         Window::new("Web", move || {
@@ -534,7 +530,6 @@ fn parse_strings(json: &str) -> Vec<String> {
 /// libadwaita`), `web_view` is off and the core composes its fallback, the
 /// URL as text. With the feature, a real web view and no fallback.
 fn web_without_the_webkit_feature_the_core_shows_its_fallback() {
-    no_webkit_sandbox();
     let address = url("a");
     let shown = address.clone();
     let driver = boot(App::new().window(
