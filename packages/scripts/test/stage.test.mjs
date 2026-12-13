@@ -8,13 +8,21 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test, run } from '../../aluminium-ts/test/harness.mjs';
 import { PLATFORMS, cdylibName, currentPlatform, findNativeLibrary } from '../../aluminium-ts/host/platform.js';
-import { HOSTS, expectedManifests, platformManifest } from '../stage.mjs';
+import { HOSTS, expectedManifests, platformManifest, sameText } from '../stage.mjs';
 
 test('every committed npm manifest matches PLATFORMS (stage.mjs manifests --check)', () => {
   for (const { path, text } of expectedManifests()) {
     assert.ok(existsSync(path), `${path} is missing`);
-    assert.equal(readFileSync(path, 'utf8'), text, `${path} is out of date`);
+    assert.ok(sameText(readFileSync(path, 'utf8'), text), `${path} is out of date`);
   }
+});
+
+test('a CRLF checkout of an up-to-date manifest is up to date; a changed one is not', () => {
+  const text = '{\n  "name": "x"\n}\n';
+  assert.ok(sameText(text.replace(/\n/g, '\r\n'), text));
+  assert.ok(sameText(text, text));
+  assert.ok(!sameText('{\r\n  "name": "y"\r\n}\r\n', text));
+  assert.ok(!sameText(null, text));
 });
 
 test('each platform package is installable only where it runs and ships one library', () => {

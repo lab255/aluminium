@@ -91,11 +91,19 @@ export function expectedManifests() {
   return files;
 }
 
+/**
+ * Whether a file on disk says `expected`, ignoring line endings: a Windows
+ * checkout (core.autocrlf) has CRLF where the generator writes LF.
+ */
+export function sameText(current, expected) {
+  return current !== null && current.replace(/\r\n/g, '\n') === expected;
+}
+
 function manifests(check) {
   const stale = [];
   for (const { path, text } of expectedManifests()) {
     const current = existsSync(path) ? readFileSync(path, 'utf8') : null;
-    if (current === text) continue;
+    if (sameText(current, text)) continue;
     if (check) {
       stale.push(path);
     } else {
