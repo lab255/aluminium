@@ -55,3 +55,6 @@ windows-numerics = "0.3"
 # MSVC; the runtime is the system's Evergreen WebView2 (part of Windows
 # 11), never bundled. Without it the `web_view` capability stays off.
 webview2-com = "0.39"
+# The WHATWG URL standard, to recognise the app's own URL as WebView2
+# reports it (web_view.rs).
+url = "2"

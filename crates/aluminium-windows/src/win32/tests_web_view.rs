@@ -617,3 +617,132 @@ fn a_web_view_is_a_web_area_to_accessibility() {
         "no web-area role in\n{tree}"
     );
 }
+
+/// Messages wait for the load they were posted for: when the app sets a
+/// second URL before the first has loaded, the second page gets only its
+/// own message (the first's went with the superseded load).
+#[test]
+fn a_superseding_navigation_does_not_deliver_messages_for_the_previous_one() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(None);
+    let (b, c, id) = (file_url(&p.dir, "b.html"), file_url(&p.dir, "c.html"), p.id);
+    for (url, message) in [(b, "for B"), (c, "for C")] {
+        p.driver
+            .apply_mutations(vec![
+                Mutation::SetProp {
+                    id,
+                    prop: Prop::Url(url),
+                },
+                Mutation::PostWebMessage {
+                    id,
+                    message: message.into(),
+                },
+            ])
+            .expect("apply");
+    }
+    p.wait_loaded("c.html");
+    let seen = p.seen.clone();
+    assert!(
+        p.driver
+            .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()),
+        "C's message was lost"
+    );
+    p.settle(Duration::from_millis(300));
+    assert_eq!(*p.seen.messages.borrow(), ["c:for C"]);
+}
+
+/// A new fragment is a same-document navigation (WebView2 raises no
+/// `NavigationStarting`): it still retires the app's request, and a
+/// message posted with it reaches the page.
+#[test]
+fn a_fragment_change_delivers_the_messages_posted_with_it() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(None);
+    let (section, id) = (format!("{}#section", file_url(&p.dir, "a.html")), p.id);
+    p.driver
+        .apply_mutations(vec![
+            Mutation::SetProp {
+                id,
+                prop: Prop::Url(section),
+            },
+            Mutation::PostWebMessage {
+                id,
+                message: "after the fragment".into(),
+            },
+        ])
+        .expect("apply");
+    let seen = p.seen.clone();
+    assert!(
+        p.driver
+            .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()),
+        "the message waited for a load that never comes"
+    );
+    assert_eq!(*p.seen.messages.borrow(), ["a:after the fragment"]);
+    assert!(p.url().ends_with("/a.html#section"), "{}", p.url());
+    assert!(p.driver.web_view_idle(id), "no request left pending");
+}
+
+/// The app's own URL is recognised however it is written: with dot
+/// segments the browser resolves, a policy that refuses everything is
+/// still not asked.
+#[test]
+fn the_apps_url_with_dot_segments_loads_without_asking() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(Some(Rc::new(|_| false)));
+    let (url, b) = (p.url, file_url(&p.dir, "sub/../b.html"));
+    p.run(move || url.set(b.clone()));
+    p.wait_loaded("b.html");
+    assert!(
+        p.seen.requests.borrow().is_empty(),
+        "the app's own load was asked about: {:?}",
+        p.seen.requests.borrow()
+    );
+}
+
+/// Moving the window tells WebView2 (`NotifyParentWindowPositionChanged`),
+/// so the page's accessibility bounds and dialogs follow it.
+#[test]
+fn moving_the_window_tells_the_web_view() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(None);
+    let before = p
+        .driver
+        .web_view_position_notices(p.id)
+        .expect("a web view");
+    let window = p
+        .driver
+        .window_hwnd(aluminium_core::protocol::WindowId(1))
+        .expect("window");
+    let rect = super::tests::screen_rect(window);
+    // SAFETY: moving a live window of this thread.
+    unsafe {
+        SetWindowPos(
+            window,
+            None,
+            rect.left + 40,
+            rect.top + 30,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    }
+    .expect("move");
+    p.settle(Duration::from_millis(200));
+    let after = p.driver.web_view_position_notices(p.id).unwrap();
+    assert!(after > before, "not told of the move ({before} -> {after})");
+}

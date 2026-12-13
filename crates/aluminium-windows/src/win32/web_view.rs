@@ -32,21 +32,31 @@
 //!   `WebViewNavigated` with the page's URL; `DocumentTitleChanged`
 //!   reports the title.
 //! * **Message delivery follows the document.** A message is posted at
-//!   once to a loaded page with no navigation pending. While a navigation
-//!   the host started or allowed is in flight, messages wait for that
-//!   page, and are posted when it finishes loading. A navigation that
-//!   fails drops them (they were for a page that never loaded), and while
-//!   an error page is shown messages are dropped, never kept for a later
-//!   page.
+//!   once to a loaded page with no navigation pending. Otherwise it waits
+//!   for one load, named when it is queued: the newest URL the host asked
+//!   for, else the navigation under way, else the next load. It is posted
+//!   when that load finishes and dropped if that load fails or is
+//!   superseded (another navigation starts before it does), never handed
+//!   to a different page. A same-document change (a new fragment) raises
+//!   no `NavigationStarting`: its `SourceChanged` retires the host's
+//!   request and delivers what waited for it. While an error page is shown
+//!   messages are dropped.
+//! * **URLs compare canonically.** The host's own URL is recognised in
+//!   `NavigationStarting` by comparing both sides as the WHATWG URL
+//!   standard serialises them (the `url` crate): scheme and host case,
+//!   default ports, dot segments, percent-encoding and IDNA as a browser
+//!   does.
 //! * **Focus.** A web view takes keyboard focus like a control: focusing
 //!   the host moves focus into the page (`MoveFocus`), web content keeps
 //!   it (the focus reporter treats a web view as focusable), and tabbing
 //!   out of the page continues to the window's next or previous tab stop.
 
 use std::collections::{HashMap, VecDeque};
+
 use std::ffi::c_void;
 use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
+use url::Url;
 
 use aluminium_core::protocol::{Event, NavigationKind, NavigationRequest, WidgetId};
 
@@ -69,10 +79,10 @@ use windows::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, RECT, WPAR
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetAncestor, GetClientRect, GetNextDlgTabItem, GetWindowLongPtrW,
+    DefWindowProcW, GetAncestor, GetClientRect, GetNextDlgTabItem, GetWindowLongPtrW, IsChild,
     IsWindowVisible, RegisterClassW, SetWindowLongPtrW, CREATESTRUCTW, GA_ROOT, GWLP_USERDATA,
-    WINDOW_STYLE, WM_GETOBJECT, WM_NCCREATE, WM_NCDESTROY, WM_SETFOCUS, WM_SHOWWINDOW, WM_SIZE,
-    WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_TABSTOP, WS_VISIBLE,
+    WINDOW_STYLE, WM_GETOBJECT, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_SETFOCUS, WM_SHOWWINDOW,
+    WM_SIZE, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_TABSTOP, WS_VISIBLE,
 };
 
 /// The host window's class.
@@ -151,7 +161,9 @@ struct View {
     initial_url: Option<String>,
     /// Navigations the host started whose `NavigationStarting` has not
     /// arrived yet, oldest first.
-    host_requests: VecDeque<String>,
+    host_requests: VecDeque<HostRequest>,
+    /// The id of the next host request.
+    next_request: u64,
     /// The navigation whose page messages wait for.
     current: Option<u64>,
     /// `current` has committed (its content started loading).
@@ -160,8 +172,10 @@ struct View {
     has_page: bool,
     /// The last navigation failed and nothing has loaded since.
     failed: bool,
-    /// Messages waiting for the page being loaded.
-    queue: Vec<String>,
+    /// Messages waiting for a load, each with the load it waits for.
+    queue: Vec<(Target, String)>,
+    /// `NotifyParentWindowPositionChanged` calls, for the test driver.
+    position_notices: usize,
     /// Answers the core gave while its event was being handled.
     decisions: HashMap<u64, bool>,
     /// Navigations cancelled while the core could not be asked, with
@@ -171,9 +185,85 @@ struct View {
     focus_wanted: bool,
 }
 
+/// A navigation the host started (the app's `Url`), until WebView2
+/// reports it starting.
+struct HostRequest {
+    id: u64,
+    /// The URL in canonical form (see [`canonical`]).
+    url: String,
+}
+
+/// The load a queued message waits for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Target {
+    /// Whatever the host loads next (nothing is loading or shown yet).
+    NextLoad,
+    /// A host request, until its navigation starts.
+    Request(u64),
+    /// A navigation under way.
+    Navigation(u64),
+}
+
 impl View {
     fn loading(&self) -> bool {
         !self.started || self.current.is_some() || !self.host_requests.is_empty()
+    }
+
+    /// The load a message posted now waits for.
+    fn target(&self) -> Target {
+        if let Some(request) = self.host_requests.back() {
+            Target::Request(request.id)
+        } else if let Some(navigation) = self.current {
+            Target::Navigation(navigation)
+        } else {
+            Target::NextLoad
+        }
+    }
+
+    /// Take the messages waiting for `target`, in order.
+    fn take(&mut self, target: Target) -> Vec<String> {
+        let (taken, kept) = std::mem::take(&mut self.queue)
+            .into_iter()
+            .partition::<Vec<_>, _>(|(t, _)| *t == target);
+        self.queue = kept;
+        taken.into_iter().map(|(_, m)| m).collect()
+    }
+
+    /// Drop the messages waiting for `target`: their load will not happen.
+    fn drop_waiting(&mut self, target: Target, why: &str) {
+        let dropped = self.take(target).len();
+        if dropped > 0 {
+            eprintln!(
+                "aluminium-windows: a web view load {why}; {dropped} waiting message(s) dropped"
+            );
+        }
+    }
+
+    /// Point the messages waiting for `from` at `to`.
+    fn retarget(&mut self, from: Target, to: Target) {
+        for (t, _) in &mut self.queue {
+            if *t == from {
+                *t = to;
+            }
+        }
+    }
+
+    /// Retire host requests up to and including the one at `pos`: the
+    /// older ones were superseded and their messages are dropped. Returns
+    /// the retired request's id.
+    fn retire(&mut self, pos: usize) -> u64 {
+        let retired: Vec<HostRequest> = self.host_requests.drain(..=pos).collect();
+        let (last, older) = retired.split_last().expect("pos is in range");
+        for request in older {
+            self.drop_waiting(Target::Request(request.id), "was superseded");
+        }
+        last.id
+    }
+
+    /// The pending host request for `url` (as WebView2 reports it).
+    fn find_request(&self, url: &str) -> Option<usize> {
+        let wanted = canonical(url);
+        self.host_requests.iter().position(|r| r.url == wanted)
     }
 }
 
@@ -250,6 +340,7 @@ unsafe extern "system" fn host_proc(
         if !panicked(&shared) {
             match msg {
                 WM_SIZE => fit(&shared, hwnd),
+                WM_MOVE => moved(&shared, hwnd),
                 WM_SHOWWINDOW => show(&shared, hwnd, wparam.0 != 0),
                 WM_SETFOCUS => focus_page(&shared, hwnd),
                 WM_GETOBJECT => {
@@ -284,6 +375,34 @@ fn fit(shared: &Shared, host: HWND) {
             let _ = GetClientRect(host, &mut rect);
             let _ = controller.SetBounds(rect);
         }
+    }
+}
+
+/// `moved` (a top-level window, or a web view's host) changed position:
+/// every web view at or under it is told, as WebView2 requires, so its
+/// accessibility bounds and dialogs follow (`NotifyParentWindowPosition-
+/// Changed`).
+pub(super) fn moved(shared: &Shared, moved: HWND) {
+    let controllers: Vec<ICoreWebView2Controller> = {
+        let Ok(mut web) = shared.appliance.web.try_borrow_mut() else {
+            return;
+        };
+        web.views
+            .values_mut()
+            .filter(|v| {
+                // SAFETY: plain window-manager queries on live windows.
+                v.host == moved || unsafe { IsChild(moved, v.host) }.as_bool()
+            })
+            .filter_map(|v| {
+                let c = v.controller.clone()?;
+                v.position_notices += 1;
+                Some(c)
+            })
+            .collect()
+    };
+    for controller in controllers {
+        // SAFETY: a controller of this thread.
+        let _ = unsafe { controller.NotifyParentWindowPositionChanged() };
     }
 }
 
@@ -333,11 +452,13 @@ pub(super) fn created(shared: &Rc<Shared>, id: WidgetId, host: HWND) {
             started: false,
             initial_url: None,
             host_requests: VecDeque::new(),
+            next_request: 1,
             current: None,
             committed: false,
             has_page: false,
             failed: false,
             queue: Vec::new(),
+            position_notices: 0,
             decisions: HashMap::new(),
             deferred: HashMap::new(),
             focus_wanted: false,
@@ -695,20 +816,26 @@ fn navigate(shared: &Rc<Shared>, id: WidgetId, url: String) {
             v.initial_url = Some(url);
             return;
         };
-        v.host_requests.push_back(url.clone());
+        let request = v.next_request;
+        v.next_request += 1;
+        v.host_requests.push_back(HostRequest {
+            id: request,
+            url: canonical(&url),
+        });
+        v.retarget(Target::NextLoad, Target::Request(request));
         v.failed = false;
-        webview
+        (webview, request)
     };
+    let (webview, request) = webview;
     let url_w = wide(&url);
     // SAFETY: a web view of this thread; the string outlives the call.
     if let Err(e) = unsafe { webview.Navigate(PCWSTR(url_w.as_ptr())) } {
         eprintln!("aluminium-windows: WebView2 could not navigate to {url:?}: {e}");
         let mut web = shared.appliance.web.borrow_mut();
         if let Some(v) = web.views.get_mut(&id.0) {
-            if let Some(pos) = v.host_requests.iter().rposition(|u| *u == url) {
-                v.host_requests.remove(pos);
-            }
-            fail(v);
+            v.host_requests.retain(|r| r.id != request);
+            v.drop_waiting(Target::Request(request), "could not start");
+            v.failed = true;
         }
     }
 }
@@ -744,7 +871,8 @@ pub(super) fn post_message(shared: &Shared, id: WidgetId, message: String) {
             return;
         };
         if v.loading() {
-            v.queue.push(message);
+            let target = v.target();
+            v.queue.push((target, message));
             return;
         }
         if !v.has_page {
@@ -754,7 +882,7 @@ pub(super) fn post_message(shared: &Shared, id: WidgetId, message: String) {
                     id.0
                 );
             } else {
-                v.queue.push(message);
+                v.queue.push((Target::NextLoad, message));
             }
             return;
         }
@@ -771,64 +899,17 @@ fn post_now(webview: &ICoreWebView2, message: &str) {
     let _ = unsafe { webview.PostWebMessageAsString(PCWSTR(text.as_ptr())) };
 }
 
-/// A navigation failed: messages that waited for its page are dropped.
-fn fail(v: &mut View) {
-    if !v.queue.is_empty() {
-        eprintln!(
-            "aluminium-windows: a web view navigation failed; {} waiting message(s) dropped",
-            v.queue.len()
-        );
-        v.queue.clear();
-    }
-    v.failed = true;
-}
-
 // ---------------------------------------------------------------------------
 // WebView2 events
 // ---------------------------------------------------------------------------
 
-/// The comparable form of a URL: scheme and host lowercased, `%XX`
-/// escapes decoded, an empty path as `/`.
-fn normalize(url: &str) -> String {
+/// The comparable form of a URL: its WHATWG serialisation, as a browser
+/// writes it (scheme and host lowercased, IDNA, default port dropped, dot
+/// segments resolved, an empty path as `/`, percent-encoding normalised).
+/// Text that does not parse compares as itself.
+fn canonical(url: &str) -> String {
     let url = url.trim();
-    let decoded = {
-        let bytes = url.as_bytes();
-        let mut out = Vec::with_capacity(bytes.len());
-        let mut i = 0;
-        while i < bytes.len() {
-            if bytes[i] == b'%' && i + 2 < bytes.len() {
-                if let Ok(b) = u8::from_str_radix(&url[i + 1..i + 3], 16) {
-                    out.push(b);
-                    i += 3;
-                    continue;
-                }
-            }
-            out.push(bytes[i]);
-            i += 1;
-        }
-        String::from_utf8_lossy(&out).into_owned()
-    };
-    match decoded.split_once("://") {
-        Some((scheme, rest)) => {
-            let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-            let (host, tail) = rest.split_at(end);
-            let tail = if tail.is_empty() || tail.starts_with(['?', '#']) {
-                format!("/{tail}")
-            } else {
-                tail.to_owned()
-            };
-            format!(
-                "{}://{}{}",
-                scheme.to_ascii_lowercase(),
-                host.to_ascii_lowercase(),
-                tail
-            )
-        }
-        None => match decoded.split_once(':') {
-            Some((scheme, rest)) => format!("{}:{rest}", scheme.to_ascii_lowercase()),
-            None => decoded,
-        },
-    }
+    Url::parse(url).map_or_else(|_| url.to_owned(), String::from)
 }
 
 fn navigation_starting(
@@ -855,10 +936,11 @@ fn navigation_starting(
             return;
         };
         if !redirected.as_bool() {
-            let wanted = normalize(&uri);
-            if let Some(pos) = v.host_requests.iter().position(|u| normalize(u) == wanted) {
-                // It retires the older requests it superseded.
-                v.host_requests.drain(..=pos);
+            if let Some(pos) = v.find_request(&uri) {
+                // It retires the older requests it superseded; its messages
+                // now wait for this navigation.
+                let request = v.retire(pos);
+                v.retarget(Target::Request(request), Target::Navigation(navigation));
                 begin(v, navigation);
                 return;
             }
@@ -956,15 +1038,37 @@ fn source_changed(shared: &Rc<Shared>, id: WidgetId, args: ICoreWebView2SourceCh
     if new_document.as_bool() {
         return; // reported when its content loads
     }
-    let webview = shared
-        .appliance
-        .web
-        .borrow()
-        .views
-        .get(&id.0)
-        .and_then(|v| v.webview.clone());
-    if let Some(url) = webview.map(|w| source(&w)) {
+    // A same-document change (a new fragment): WebView2 raises no
+    // `NavigationStarting` for it, so a host request for this URL retires
+    // here, and its messages go to the page, which stays.
+    let found = {
+        let mut web = shared.appliance.web.borrow_mut();
+        let Some(v) = web.views.get_mut(&id.0) else {
+            return;
+        };
+        v.webview.clone().map(|webview| {
+            let url = source(&webview);
+            let ready = v.find_request(&url).map(|pos| {
+                let request = v.retire(pos);
+                let messages = v.take(Target::Request(request));
+                if v.has_page && !v.loading() {
+                    // Anything still waiting for the next load goes too.
+                    let mut rest = v.take(Target::NextLoad);
+                    let mut all = messages;
+                    all.append(&mut rest);
+                    all
+                } else {
+                    messages
+                }
+            });
+            (webview, url, ready.unwrap_or_default())
+        })
+    };
+    if let Some((webview, url, messages)) = found {
         dispatch_event(shared, Event::WebViewNavigated { id, url });
+        for message in messages {
+            post_now(&webview, &message);
+        }
     }
 }
 
@@ -985,16 +1089,20 @@ fn navigation_completed(
         let Some(v) = web.views.get_mut(&id.0) else {
             return;
         };
+        let target = Target::Navigation(navigation);
         if v.current != Some(navigation) {
             // A refused, superseded or same-document navigation: the page
-            // shown is unchanged.
+            // shown is unchanged, and messages that waited for a
+            // superseded load go nowhere.
+            v.drop_waiting(target, "was superseded");
             return;
         }
         v.current = None;
         if success.as_bool() {
             v.has_page = true;
             v.failed = false;
-            v.webview.clone().map(|w| (w, std::mem::take(&mut v.queue)))
+            let messages = v.take(target);
+            v.webview.clone().map(|w| (w, messages))
         } else {
             // Failed after it committed: no page of ours is shown (an
             // error page loaded instead). Failed before (refused,
@@ -1003,7 +1111,8 @@ fn navigation_completed(
             if v.committed {
                 v.has_page = false;
             }
-            fail(v);
+            v.drop_waiting(target, "failed");
+            v.failed = true;
             None
         }
     };
@@ -1165,6 +1274,17 @@ pub(super) fn url(shared: &Shared, id: WidgetId) -> Option<String> {
     webview(shared, id).map(|w| source(&w))
 }
 
+/// `NotifyParentWindowPositionChanged` calls for widget `id` so far.
+pub(super) fn position_notices(shared: &Shared, id: WidgetId) -> Option<usize> {
+    shared
+        .appliance
+        .web
+        .borrow()
+        .views
+        .get(&id.0)
+        .map(|v| v.position_notices)
+}
+
 /// Whether the session's WebView2 environment failed.
 pub(super) fn unavailable(shared: &Shared) -> bool {
     matches!(shared.appliance.web.borrow().env, Env::Failed)
@@ -1189,20 +1309,51 @@ pub(super) fn execute(
 
 #[cfg(test)]
 mod tests {
-    use super::normalize;
+    use super::canonical;
 
     #[test]
-    fn urls_compare_as_webview2_reports_them() {
+    fn urls_compare_as_a_browser_serialises_them() {
+        assert_eq!(canonical("https://Example.com"), "https://example.com/");
         assert_eq!(
-            normalize("https://Example.com"),
-            normalize("https://example.com/")
+            canonical("https://example.org:443/docs"),
+            canonical("https://example.org/docs"),
+            "a default port"
+        );
+        assert_ne!(
+            canonical("https://example.org:8443/docs"),
+            canonical("https://example.org/docs")
         );
         assert_eq!(
-            normalize("file:///C:/a%20b/page.html"),
-            normalize("file:///C:/a b/page.html")
+            canonical("https://example.org/a/./b/../c"),
+            "https://example.org/a/c",
+            "dot segments"
         );
-        assert_eq!(normalize("https://x.test?q=1"), "https://x.test/?q=1");
-        assert_ne!(normalize("https://x.test/a"), normalize("https://x.test/b"));
-        assert_eq!(normalize("DATA:text/html,hi"), "data:text/html,hi");
+        assert_eq!(
+            canonical("file:///C:/a b/page.html"),
+            canonical("file:///C:/a%20b/page.html")
+        );
+        assert_eq!(
+            canonical("https://bücher.example/ü"),
+            "https://xn--bcher-kva.example/%C3%BC",
+            "IDNA host and an encoded path, as WebView2 reports them"
+        );
+        assert_eq!(canonical("https://x.test?q=1"), "https://x.test/?q=1");
+        assert_ne!(canonical("https://x.test/a"), canonical("https://x.test/b"));
+        assert_eq!(canonical("DATA:text/html,hi"), "data:text/html,hi");
+    }
+
+    #[test]
+    fn malformed_escapes_and_unparsable_text_do_not_panic() {
+        for text in [
+            "https://example.org/%猫",
+            "https://example.org/%",
+            "https://example.org/%e",
+            "%%%",
+            "not a url",
+            "",
+        ] {
+            let _ = canonical(text);
+        }
+        assert_eq!(canonical("not a url"), "not a url");
     }
 }

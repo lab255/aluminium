@@ -210,6 +210,12 @@ impl Win32TestDriver {
 
     // ---- web views ---------------------------------------------------------
 
+    /// How many times web view `id`'s controller was told its window
+    /// moved (`NotifyParentWindowPositionChanged`).
+    pub fn web_view_position_notices(&self, id: WidgetId) -> Option<usize> {
+        super::web_view::position_notices(self.shared(), id)
+    }
+
     /// Whether the session's WebView2 environment failed to start.
     pub fn web_view_unavailable(&self) -> bool {
         super::web_view::unavailable(self.shared())
