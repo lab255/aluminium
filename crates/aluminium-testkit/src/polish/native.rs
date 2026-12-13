@@ -1,0 +1,205 @@
+//! A [`Layout`] read back from a backend's test driver, so the polish
+//! assertions run on what the platform actually shows
+//! (`tests/polish_native.rs`).
+//!
+//! A driver reads a widget back by id but cannot list its widgets or say
+//! what they are for, so [`mount_on`] mounts a headless shadow of the same
+//! app first ([`mount_with`]): it supplies each widget's kind, text, font,
+//! tags (test identifiers and `.polish_tag`), roles and colours. The
+//! driver supplies everything geometric: each widget's frame (composed
+//! from the native frames up its native parents), whether it or a native
+//! ancestor is hidden, whether it is enabled, the window's size and
+//! backing scale, the native tree (a widget the backend dropped is an
+//! error), the frames after the window is resized natively (for
+//! [`Layout::follows_the_window`]), and, where the backend reports them,
+//! first baselines and alignment rects.
+//!
+//! The core allocates ids deterministically, so the shadow's ids are the
+//! driver's. Mount with the control metrics the driver lays out with
+//! ([`Controls::CoreDefault`] for a driver in heuristic mode,
+//! `native::launch`), so text boxes and baselines are modelled with the
+//! metrics the frames came from.
+
+use super::model::RESIZES;
+use super::{mount_with, Controls, Layout, MountOptions};
+use crate::driver::{TestDriverExt, WindowReadback};
+use crate::scenario::WindowAction;
+use aluminium_core::{App, NativeParent, Rect, View, WidgetId, WindowId};
+use std::collections::HashMap;
+use std::time::Duration;
+
+/// How long the native loop is pumped after launching and after each
+/// resize, at most (the driver returns earlier when idle).
+pub const SETTLE: Duration = Duration::from_millis(300);
+
+/// Mount `content` as `options` say on the driver `launch` starts (given
+/// the app, [`MountOptions::app`]), and read the layout back from it. See
+/// the module docs. `options.controls` should be the driver's metrics;
+/// `options.scale` and `options.text_scale` are the shadow's only (the
+/// native window keeps the display's scale, read back).
+pub fn mount_on<D: TestDriverExt>(
+    options: MountOptions,
+    content: impl Fn() -> View + Clone + 'static,
+    launch: impl FnOnce(App) -> Result<D, String>,
+) -> Result<Layout, String> {
+    let mut driver = launch(options.app(content.clone()))?;
+    mount_native(&mut driver, options, content)
+}
+
+/// [`mount_on`] for a driver the caller has already started, on
+/// `options.app(content)` (a backend's own test, say, that launches its
+/// driver its own way). Mounts the headless shadow, then reads the
+/// geometry back from `driver` as [`mount_on`] does, resizing each window
+/// natively and leaving it at the last of the resize sizes.
+///
+/// `options.controls` names the control metrics the driver lays out with.
+/// A driver laying out with a backend's measured `PlatformMetrics`
+/// (production mode) cannot be described yet: the core has no getter for
+/// a backend's metrics (a WS-1 request), so the shadow's text boxes and
+/// fallback baselines would come from other metrics than its frames.
+pub fn mount_native<D: TestDriverExt>(
+    driver: &mut D,
+    options: MountOptions,
+    content: impl Fn() -> View + Clone + 'static,
+) -> Result<Layout, String> {
+    let mut layout = mount_with(options, content);
+    layout.resized.clear();
+    driver.pump(SETTLE);
+    read_back(driver, &mut layout)?;
+    // The same window at the other sizes, natively, so flexible space is
+    // told from fixed gaps by what the backend shows.
+    for window in layout.windows.clone() {
+        for (dw, dh) in RESIZES {
+            driver.perform_window(
+                window.id,
+                &WindowAction::Resize {
+                    width: (window.width + dw).max(1.0),
+                    height: (window.height + dh).max(1.0),
+                },
+            );
+            driver.pump(SETTLE);
+            let frames = frames(driver, &layout, &[window.id])?;
+            layout
+                .resized
+                .push(frames.into_iter().map(|(id, f)| (id, f.0)).collect());
+        }
+    }
+    Ok(layout)
+}
+
+/// [`mount_on`] with [`Controls::CoreDefault`]: for a driver that lays out
+/// with the core's default metrics and the heuristic measurer (every
+/// backend's `native::launch`, and the [`HeadlessDriver`](crate::HeadlessDriver)).
+pub fn mount_on_heuristic<D: TestDriverExt>(
+    options: MountOptions,
+    content: impl Fn() -> View + Clone + 'static,
+    launch: impl FnOnce(App) -> Result<D, String>,
+) -> Result<Layout, String> {
+    mount_on(options.controls(Controls::CoreDefault), content, launch)
+}
+
+/// Replace the layout's geometry with the driver's.
+fn read_back<D: TestDriverExt>(driver: &mut D, layout: &mut Layout) -> Result<(), String> {
+    let ids: Vec<WindowId> = layout.windows.iter().map(|w| w.id).collect();
+    for window in &mut layout.windows {
+        match driver.window(window.id) {
+            WindowReadback::Native {
+                width,
+                height,
+                open: true,
+                ..
+            } => {
+                window.width = width;
+                window.height = height;
+            }
+            WindowReadback::Native { open: false, .. } => {
+                return Err(format!("window {} is not open natively", window.id.0));
+            }
+            WindowReadback::Unverifiable => {}
+        }
+        window.scale = driver.window_scale(window.id);
+    }
+    let frames = frames(driver, layout, &ids)?;
+    for node in &mut layout.nodes {
+        let Some((frame, hidden, origin)) = frames.get(&node.id).copied() else {
+            continue;
+        };
+        let snapshot = driver
+            .snapshot(node.id)
+            .ok_or_else(|| format!("{:?} {} is gone natively", node.kind, node.id))?;
+        node.frame = frame;
+        node.visible = !hidden;
+        node.enabled = snapshot.enabled;
+        node.native_first_baseline = snapshot.first_baseline.map(|b| origin.1 + b);
+        node.native_alignment_rect = snapshot
+            .alignment_rect
+            .map(|r| Rect::new(origin.0 + r.x, origin.1 + r.y, r.width, r.height));
+    }
+    Ok(())
+}
+
+/// Each widget's frame in window coordinates as the driver reads it back,
+/// whether it or a native ancestor is hidden, and the window-relative
+/// origin of its native parent's space (where its frame, baseline and
+/// alignment rect are measured from).
+#[allow(clippy::type_complexity)]
+fn frames<D: TestDriverExt>(
+    driver: &D,
+    layout: &Layout,
+    windows: &[WindowId],
+) -> Result<HashMap<WidgetId, (Rect, bool, (f32, f32))>, String> {
+    let shadow_parent: HashMap<WidgetId, NativeParent> =
+        layout.nodes.iter().map(|n| (n.id, n.parent)).collect();
+    let mut parent = shadow_parent.clone();
+    if let Some(tree) = driver.native_tree(windows) {
+        let listed: std::collections::HashSet<WidgetId> = tree.iter().map(|(id, _)| *id).collect();
+        for node in &layout.nodes {
+            if windows.contains(&node.window) && !listed.contains(&node.id) {
+                return Err(format!(
+                    "{:?} {} is not in the native tree",
+                    node.kind, node.id
+                ));
+            }
+        }
+        for (id, native) in tree {
+            if let Some(native) = native {
+                parent.insert(id, native);
+            }
+        }
+    }
+    let mut local: HashMap<WidgetId, (Rect, bool)> = HashMap::new();
+    for node in layout.nodes.iter().filter(|n| windows.contains(&n.window)) {
+        let snapshot = driver
+            .snapshot(node.id)
+            .ok_or_else(|| format!("{:?} {} has no native widget", node.kind, node.id))?;
+        local.insert(node.id, (snapshot.frame, snapshot.hidden));
+    }
+    let mut out = HashMap::new();
+    for id in local.keys() {
+        let (mut frame, mut hidden) = local[id];
+        let mut origin = (0.0, 0.0);
+        let mut up = parent.get(id).copied();
+        while let Some(p) = up.and_then(super::model::container) {
+            let Some((pf, ph)) = local.get(&p).copied() else {
+                break;
+            };
+            if let Some(NativeParent::SplitPane { pane, .. }) = up {
+                // Pane offsets from the core's panes, at the split view's
+                // native width (the backend places panes from them).
+                let panes = layout.by_id(p).map(|n| n.split_panes.as_slice());
+                let (offset, collapsed) =
+                    super::model::pane_origin(panes.unwrap_or(&[]), pf.width, pane);
+                origin.0 += offset;
+                hidden |= collapsed;
+            }
+            origin.0 += pf.x;
+            origin.1 += pf.y;
+            hidden |= ph;
+            up = parent.get(&p).copied();
+        }
+        frame.x += origin.0;
+        frame.y += origin.1;
+        out.insert(*id, (frame, hidden, origin));
+    }
+    Ok(out)
+}

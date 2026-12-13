@@ -29,7 +29,15 @@ impl DriverHooks for GtkTestDriver {
             Input::SimulateEnvironment(environment) => {
                 BackendTestDriver::simulate_environment(self, Some(*environment))
             }
-            other => refuse_unified(other),
+            Input::TypeInToolbarSearch {
+                window,
+                item: Some(item),
+                text,
+                ..
+            } => self.type_in_toolbar_search(*window, *item, text),
+            other => {
+                super::hooks::forward_phase_d(self, other).unwrap_or_else(|| refuse_unified(other))
+            }
         }
     }
 }
@@ -89,13 +97,39 @@ fn started(mut driver: GtkTestDriver) -> NativeDriver {
 /// Make a visual capture deterministic (DESIGN_SYSTEM.md §9.2): animations
 /// off through `gtk-enable-animations`, which the backend reports as
 /// reduced motion. GTK's driver cannot hold another environment, and the
-/// accent (the desktop portal's) is not read.
+/// accent (the desktop portal's) is not read. Returns the lines recorded
+/// with each capture: the accent (not reported) and the font GTK draws
+/// text with (`font_line`), so a runner without the expected font shows
+/// up as a layout difference.
 pub fn steady_for_capture(native: &mut NativeDriver) -> String {
     if let Some(settings) = gtk4::Settings::default() {
         settings.set_gtk_enable_animations(false);
     }
     native.driver.pump(super::STARTUP);
-    super::accent_line(None)
+    format!("{}\n{}", super::accent_line(None), font_line())
+}
+
+/// `platform font <family> <size>`: the face fontconfig actually resolves
+/// for GTK's default font (`gtk-font-name`), not the name asked for, so a
+/// missing font (Cantarell substituted by DejaVu Sans) is visible.
+fn font_line() -> String {
+    use gtk4::pango::prelude::FontExt as _;
+    use gtk4::prelude::WidgetExt as _;
+    let context = gtk4::Label::new(None).pango_context();
+    let asked = context.font_description();
+    let resolved = asked
+        .as_ref()
+        .and_then(|description| context.load_font(description))
+        .map(|font| font.describe());
+    match (resolved, asked) {
+        (Some(font), _) => format!(
+            "platform font {} {}",
+            font.family().map(|f| f.to_string()).unwrap_or_default(),
+            font.size() / gtk4::pango::SCALE
+        ),
+        (None, Some(asked)) => format!("platform font not resolved (asked for {})", asked.to_str()),
+        (None, None) => "platform font not reported".to_string(),
+    }
 }
 
 impl BackendTestDriver for NativeDriver {
@@ -109,6 +143,9 @@ impl BackendTestDriver for NativeDriver {
     }
     fn perform(&mut self, id: WidgetId, action: NativeAction) {
         self.driver.perform(id, action);
+    }
+    fn clipboard_text(&self) -> Result<Option<String>, String> {
+        BackendTestDriver::clipboard_text(&self.driver)
     }
 }
 
@@ -299,6 +336,11 @@ impl NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
+    /// What the backend declared to its core, for the shadow.
+    fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
+        Some(self.driver.core().capabilities())
+    }
+
     /// Every widget whose GTK widget is in one of `windows`, parented to
     /// the nearest ancestor that is another widget's (a scroll's content
     /// when that widget is a scroll), or to the window when there is none.
@@ -394,9 +436,10 @@ impl TestDriverExt for NativeDriver {
         }
     }
 
-    /// Render the window through a `GtkWidgetPaintable` with its own GSK
-    /// renderer (in process, nothing read back from the screen), at the
-    /// surface's scale, cropped to the root canvas: the window paints its
+    /// The backend driver's capture, or, while it has none, the window
+    /// rendered through a `GtkWidgetPaintable` with its own GSK renderer
+    /// (in process, nothing read back from the screen), at the surface's
+    /// scale, cropped to the root canvas: the window paints its
     /// own background, so dark windows come out as they appear. The
     /// capture changes no state: focus stays where it is, and the caret,
     /// which blinks, is made transparent by a style provider installed for
@@ -415,7 +458,17 @@ impl TestDriverExt for NativeDriver {
             gtk4::STYLE_PROVIDER_PRIORITY_USER + 1,
         );
         self.driver.pump(Duration::from_millis(20));
-        let image = render(&native);
+        // The backend's own capture first (`BackendTestDriver::capture`,
+        // not the driver's inherent `capture`, which returns its own
+        // type); the test kit's paintable only when it has none.
+        let scale = native.scale_factor().max(1) as f32;
+        let image = crate::visual::capture::driver_first(
+            &self.driver,
+            window,
+            scale,
+            "GtkWidgetPaintable",
+            || render(&native),
+        );
         gtk4::style_context_remove_provider_for_display(&display, &caret);
         image
     }
@@ -466,6 +519,7 @@ fn render(native: &gtk4::ApplicationWindow) -> Result<crate::visual::Image, Stri
         height: h as u32,
         scale,
         pixels,
+        source: None,
     })
 }
 

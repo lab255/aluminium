@@ -1,0 +1,14 @@
+window 1 "Contacts" 560x420
+  Scroll #1 [0,0 560x420]
+    Label #2 "Filter:" [20,24 57x19]
+    TextInput #3 "Muster" [85,20 455x24]
+    Scroll #4 [20,52 520x58]
+      Button #5 "   Mustermann, Max" [0,4 520x27]
+      Button #6 "   Mustermann, Erika" [0,31 520x27]
+    Label #10 "Name" [18,130 524x19]
+    TextInput #11 "" [20,155 180x24]
+    Label #12 "Surname" [18,187 524x19]
+    TextInput #13 "" [20,212 180x24]
+    Button #14 "Create" [20,373 70x27] disabled
+    Button #15 "Update" [102,373 70x27] disabled
+    Button #16 "Delete" [184,373 70x27] disabled

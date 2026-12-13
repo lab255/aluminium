@@ -115,16 +115,21 @@ pub fn run_until(
     }
 }
 
-/// Pump `ui` until it goes quiet: every widget's state unchanged for
-/// [`QUIET`] (posted work drained, no timer changing anything), for at
+/// Pump `ui` until it goes quiet: for [`QUIET`], no work was posted
+/// through a `UiHandle` ([`UiCore::has_posted_work`], checked before every
+/// drain, so work that changes nothing on screen still counts) and every
+/// widget's state stayed unchanged (no timer changing anything), for at
 /// most `timeout`. The state is the whole widget, paint properties
 /// (background, opacity, fill, ...) included, so a surface that keeps
 /// changing colour is not quiet.
 ///
-/// Quiet is judged from the widgets because the headless reference does not
-/// say whether posted work or timers are pending; a worker that is still
-/// computing and posts only after a longer pause than [`QUIET`] is
-/// invisible to it, so wait for a result with [`run_until`] instead.
+/// Timers are still judged by what they change: `HeadlessUi` does not say
+/// whether one is running (`has_timers`, requested from WS-1), so an
+/// interval that changes nothing looks idle. A worker that is still
+/// computing and has not posted yet is invisible to any check, so wait for
+/// its result with [`run_until`].
+///
+/// [`UiCore::has_posted_work`]: aluminium_core::UiCore::has_posted_work
 ///
 /// # Errors
 ///
@@ -152,7 +157,9 @@ pub fn run_until_idle(ui: &mut HeadlessUi, timeout: Duration) -> Result<(), Stri
             ));
         }
         std::thread::sleep(POLL.min(deadline - now));
-        let mut changed = false;
+        // Work posted since the last drain is activity, even when running
+        // it changes nothing visible.
+        let mut changed = ui.core().has_posted_work();
         pump.turn_observed(ui, Some(deadline), |ui| {
             let now = state(ui);
             if now != seen {
@@ -347,6 +354,34 @@ mod tests {
             .recv_timeout(Duration::from_secs(10))
             .expect("the worker posts");
         assert!(ui.has_text("working"), "not drained yet");
+        run_until_idle(&mut ui, Duration::from_secs(5)).unwrap();
+        assert!(ui.has_text("done"), "texts: {:?}", ui.texts());
+    }
+
+    #[test]
+    fn work_posted_without_a_visible_change_is_not_idle() {
+        // The worker posts every 2 ms for 400 ms, work that changes no
+        // widget, then the result. Judged by the screen alone, the app
+        // looked quiet after 100 ms and the wait returned before "done".
+        let app = App::new().window(Window::new("w", || {
+            let text = signal(String::from("working"));
+            RESULT.with(|r| r.set(Some(text)));
+            let handle = ui_handle().expect("a handle while building");
+            std::thread::spawn(move || {
+                let start = std::time::Instant::now();
+                while start.elapsed() < Duration::from_millis(400) {
+                    if handle.run_on_ui(|| {}).is_err() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                let _ = handle.run_on_ui(|| {
+                    RESULT.with(|r| r.get()).unwrap().set("done".into());
+                });
+            });
+            Text::dynamic(move || text.get()).into()
+        }));
+        let mut ui = HeadlessUi::new(app);
         run_until_idle(&mut ui, Duration::from_secs(5)).unwrap();
         assert!(ui.has_text("done"), "texts: {:?}", ui.texts());
     }

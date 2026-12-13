@@ -53,6 +53,24 @@ impl<A: ScenarioTarget, B: ScenarioTarget> ScenarioTarget for Lockstep<A, B> {
         self.b.input(input)?;
         self.agree(&format!("{input:?}"))
     }
+    fn clipboard(&self) -> Result<Option<String>, String> {
+        let (a, b) = (self.a.clipboard()?, self.b.clipboard()?);
+        if a == b {
+            Ok(a)
+        } else {
+            Err(format!(
+                "targets disagree on the clipboard: {a:?} and {b:?}"
+            ))
+        }
+    }
+    fn opened_urls(&self) -> Result<Vec<String>, String> {
+        let (a, b) = (self.a.opened_urls()?, self.b.opened_urls()?);
+        if a == b {
+            Ok(a)
+        } else {
+            Err(format!("targets disagree on opened URLs: {a:?} and {b:?}"))
+        }
+    }
     fn read_field(&self, id: WidgetId, field: Field) -> Result<Option<String>, String> {
         let (a, b) = (self.a.read_field(id, field)?, self.b.read_field(id, field)?);
         if a == b {
@@ -74,7 +92,7 @@ fn each(check: impl Fn(&Scenario) -> Result<(), String>) {
 #[test]
 fn every_scenario_passes_headless() {
     each(|scenario| {
-        run(scenario, &mut HeadlessTarget::new(scenario.app()))
+        run(scenario, &mut HeadlessTarget::for_scenario(scenario))
             .map(drop)
             .map_err(|e| e.to_string())
     });
@@ -92,8 +110,8 @@ fn recorder_agrees_with_headless_after_every_step() {
             .steps
             .retain(|step| !matches!(step, Step::A11y { .. }));
         let mut both = Lockstep {
-            a: HeadlessTarget::new(scenario.app()),
-            b: RecordingTarget::new(scenario.app()),
+            a: HeadlessTarget::for_scenario(scenario),
+            b: RecordingTarget::for_scenario(scenario),
         };
         both.agree("init")?;
         run(&without_a11y, &mut both)
@@ -115,10 +133,11 @@ fn driver_runner_matches_headless_runner() {
         report
     };
     each(|scenario| {
-        let mut driver = DriverTarget::new(HeadlessDriver::new(scenario.app()), scenario.app());
+        let mut driver = DriverTarget::new(HeadlessDriver::for_scenario(scenario), scenario.app());
         let via_driver = comparable(run(scenario, &mut driver).map_err(|e| e.to_string())?);
         let via_headless = comparable(
-            run(scenario, &mut HeadlessTarget::new(scenario.app())).map_err(|e| e.to_string())?,
+            run(scenario, &mut HeadlessTarget::for_scenario(scenario))
+                .map_err(|e| e.to_string())?,
         );
         if via_driver == via_headless {
             Ok(())
@@ -135,8 +154,8 @@ fn driver_runner_matches_headless_runner() {
 #[test]
 fn headless_accessibility_dumps_parse() {
     each(|scenario| {
-        let report =
-            run(scenario, &mut HeadlessTarget::new(scenario.app())).map_err(|e| e.to_string())?;
+        let report = run(scenario, &mut HeadlessTarget::for_scenario(scenario))
+            .map_err(|e| e.to_string())?;
         for (name, dump) in report.a11y {
             let tree = aluminium_testkit::a11y::A11yTree::parse(&dump)
                 .map_err(|e| format!("{name}: {e}\n{dump}"))?;

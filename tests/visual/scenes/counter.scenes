@@ -1,0 +1,8 @@
+# Visual scenes for examples/counter-rs (docs/TESTING.md, "Visual snapshots").
+# The initial window is always captured (counter.light, counter.dark); each
+# scene below adds counter.<scene>.light and counter.<scene>.dark.
+
+scene count-2
+  click "+1"
+  click "+1"
+  expect-shown "Count: 2"
