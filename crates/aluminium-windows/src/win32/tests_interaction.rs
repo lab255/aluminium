@@ -2186,18 +2186,20 @@ fn a_second_modal_opened_from_the_first_takes_clicks_and_return() {
         vec!["Second OK"],
         "the click reached the second dialog"
     );
-    // Return: open the second again; Return is its default's, then the
-    // first's once it has closed.
+    // Return: open the second again. Focus is on "Open second", in the
+    // first dialog, behind the second: Return is the second's default,
+    // not the focused button's (which would open a third) nor the first
+    // dialog's default.
     pointer_click_named(&mut driver, "Open second");
     driver
         .key_press(WindowId(1), Key::Enter, Modifiers::NONE)
         .unwrap();
     driver.pump(SETTLE);
-    driver
-        .key_press(WindowId(1), Key::Enter, Modifiers::NONE)
-        .unwrap();
-    driver.pump(SETTLE);
-    assert_eq!(*hits.borrow(), vec!["Second OK", "Second OK", "First OK"]);
+    assert_eq!(*hits.borrow(), vec!["Second OK", "Second OK"]);
+    assert!(
+        !button_named_opt(&driver, "Second OK"),
+        "the second dialog closed"
+    );
 }
 
 fn button_named_opt(driver: &Win32TestDriver, name: &str) -> bool {
