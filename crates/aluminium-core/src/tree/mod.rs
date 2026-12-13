@@ -90,11 +90,20 @@ pub(crate) use store::{TextOutcome, Tree};
 /// `surface_accessibility_state` (a themed control's state reported from
 /// its surface) are new.
 ///
-/// Version 6 (WS-2 Phase C2): `Prop::FieldChrome` (a themed text field's
+/// Version 6 (WS-4D2): `SplitPane` gained `role`, a new `PaneRole`
+/// (content, sidebar or inspector).
+///
+/// Version 7 (WS-9 Phase D):
+/// `Mutation::SetWindowBackground` and
+/// `Capabilities::window_background_updates`; a style's grid carries its
+/// collapse (`GridCollapse::Stack`) and a grid cell whether it lies
+/// behind the others; `MetricToken::RadiusGroup` is a token name.
+///
+/// Version 8 (WS-2 Phase C2): `Prop::FieldChrome` (a themed text field's
 /// chrome surface, so a backend drops the frame of the editor inside it)
 /// and `Prop::Borderless` (a plain text editor), and the capability
 /// `borderless_text`, are new.
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 8;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust

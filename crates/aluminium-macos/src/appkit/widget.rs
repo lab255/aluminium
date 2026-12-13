@@ -142,6 +142,9 @@ pub(super) struct WidgetEntry {
     /// The batch that gave the widget its first frame: later frames may
     /// animate (`animation.rs`).
     pub(super) first_frame: Option<u64>,
+    /// `Prop::Borderless`: an editor that draws no frame anywhere, field
+    /// chrome or not (`text::set_borderless`).
+    pub(super) borderless: bool,
 }
 
 impl WidgetEntry {
@@ -296,6 +299,7 @@ impl Shared {
             pointer_mask: PointerMask::NONE,
             cursor: None,
             first_frame: None,
+            borderless: false,
         };
         // Match the core's measurement font (system font at the default
         // size) even before any FontSize prop arrives.
@@ -308,6 +312,27 @@ impl Shared {
         enum ParentView {
             Flipped(Retained<FlippedView>),
             Detached,
+        }
+        // Field chrome draws an editor's frame: the editor draws none
+        // (`SurfaceView::paints_field_chrome`; decided again as the
+        // surface's props change, `refresh_field_chrome`).
+        if let NativeParent::SurfaceContent(surface_id) = parent {
+            let chrome = match self
+                .state
+                .borrow()
+                .widgets
+                .get(&surface_id)
+                .map(|e| &e.widget)
+            {
+                Some(NativeWidget::Surface(surface)) => surface.paints_field_chrome(),
+                _ => false,
+            };
+            if let Some(editor) = chrome
+                .then(|| super::text::EditorFrame::of(&entry.widget))
+                .flatten()
+            {
+                editor.set_framed(false);
+            }
         }
         let parent_view = {
             let st = self.state.borrow();

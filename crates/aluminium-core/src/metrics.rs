@@ -230,6 +230,48 @@ impl ControlMetrics {
 ///
 /// Implementations must be pure: the core may call any method any number of
 /// times during layout and expects the same answer for the same arguments.
+/// How a platform's scroll bars take space (`WAVE4B.md` §2.2).
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[non_exhaustive]
+pub struct ScrollMetrics {
+    /// The width, in logical points, a vertical scroll bar takes from the
+    /// viewport when it is not an overlay (and the height a horizontal one
+    /// takes). Zero for overlay scroll bars.
+    pub gutter: f32,
+    /// Whether scroll bars float over the content (macOS's default, GTK's
+    /// overlay scrolling) and so take no room from it.
+    pub overlay: bool,
+}
+
+impl ScrollMetrics {
+    /// Overlay scroll bars: no gutter.
+    pub const OVERLAY: ScrollMetrics = ScrollMetrics {
+        gutter: 0.0,
+        overlay: true,
+    };
+
+    /// Scroll bars that take `gutter` points from the viewport.
+    pub const fn new(gutter: f32, overlay: bool) -> Self {
+        Self { gutter, overlay }
+    }
+
+    /// The room a scroll bar takes from the viewport on an axis whose
+    /// content overflows: the gutter, unless the scroll bars are overlays.
+    pub fn reserved(&self) -> f32 {
+        if self.overlay || self.gutter.is_nan() || self.gutter <= 0.0 {
+            0.0
+        } else {
+            self.gutter
+        }
+    }
+}
+
+impl Default for ScrollMetrics {
+    fn default() -> Self {
+        Self::OVERLAY
+    }
+}
+
 pub trait PlatformMetrics {
     /// The chrome and default frame of a native `kind` control at `size`.
     fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics;
@@ -256,6 +298,15 @@ pub trait PlatformMetrics {
     /// containers overrides it.
     fn layout_metrics(&self) -> LayoutMetrics {
         LayoutMetrics::for_platform(self.platform())
+    }
+
+    /// How the platform's scroll bars take space. Defaults to overlay
+    /// scroll bars with no gutter; a backend whose scroll bars take room
+    /// from the viewport (Win32's classic scroll bar, AppKit's legacy
+    /// scroller) reports it, and layout lays overflowing content out in
+    /// the narrower viewport.
+    fn scroll_metrics(&self) -> ScrollMetrics {
+        ScrollMetrics::OVERLAY
     }
 }
 

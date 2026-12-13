@@ -155,7 +155,7 @@ impl AppCss {
             // (a drop-down's popover list included).
             sheet.push_str(&format!(".{class}, .{class} * {{ {declarations} }}\n"));
         }
-        self.provider.load_from_data(&sheet);
+        self.provider.load_from_string(&sheet);
     }
 }
 

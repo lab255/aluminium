@@ -178,6 +178,8 @@ pub(crate) struct GridTemplate {
     pub columns: Vec<crate::components::layout::GridColumn>,
     /// The gap between rows, in points (the column gap is `Style::gap`).
     pub row_gap: f32,
+    /// Whether the grid stacks its cells when it is too narrow.
+    pub collapse: crate::components::layout::GridCollapse,
 }
 
 /// A grid child's cell: zero-based row and column, the columns and rows it
@@ -191,6 +193,10 @@ pub(crate) struct GridCell {
     pub row_span: u16,
     /// Horizontal alignment in the cell; `None` stretches across it.
     pub justify: Option<Align>,
+    /// The cell lies behind the cells after it (a section's background,
+    /// see `GridItem::behind`): a stacked grid keeps it behind them rather
+    /// than giving it a row.
+    pub behind: bool,
 }
 
 /// The spacing fields of a [`Style`] that were set with theme tokens.

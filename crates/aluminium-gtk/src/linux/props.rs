@@ -8,8 +8,8 @@ use super::native::{self, Native};
 use super::shape::StrokeStyle;
 use super::{dispatch, pointer, Shared, WidgetEntry};
 use aluminium_core::protocol::{
-    ButtonRole, ButtonStyle, ColorValue, ControlSize, Event, ImageFit, PointerMask, Prop, Rect,
-    Rgba, TextAlign, Truncation, WidgetId, WidgetKind,
+    ButtonRole, ButtonStyle, ColorValue, ControlSize, Event, FontWeight, ImageFit, PointerMask,
+    Prop, Rect, Rgba, TextAlign, Truncation, WidgetId, WidgetKind,
 };
 use gtk4::gdk;
 use gtk4::glib;
@@ -180,14 +180,18 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                 entry.state.key_equivalent = Some(shortcut);
             }
         }
-        Prop::ButtonRole(role) => {
-            if matches!(entry.native, Native::Button { .. }) {
+        Prop::ButtonRole(role) => match entry.native {
+            Native::Button { .. } => {
                 entry.state.button_role = role;
                 update_button_classes(entry);
                 // Which button is the window's default may have changed.
                 super::keys::refresh_default_later(shared, &entry.native.root());
             }
-        }
+            // `Capabilities::surface_button_roles`: plain Return or Escape
+            // clicks it (see `keys`).
+            Native::Surface { .. } => entry.state.button_role = role,
+            _ => {}
+        },
         Prop::ButtonStyle(style) => {
             if matches!(entry.native, Native::Button { .. }) {
                 entry.state.button_style = style;
@@ -224,7 +228,19 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             refresh_font(shared, entry);
         }
         Prop::Bold(bold) => {
-            entry.font.bold = bold;
+            entry.font.weight = if bold {
+                FontWeight::BOLD
+            } else {
+                FontWeight::REGULAR
+            };
+            refresh_font(shared, entry);
+        }
+        Prop::FontWeight(weight) => {
+            entry.font.weight = weight;
+            refresh_font(shared, entry);
+        }
+        Prop::LineHeight(factor) => {
+            entry.font.line_height = factor;
             refresh_font(shared, entry);
         }
         Prop::FontFamily(family) => {
@@ -286,9 +302,21 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                 picture.set_filename(None::<&std::path::Path>);
             }
         }
-        Prop::ImageTint(_) => {
-            // Applies to symbols only, which GTK renders empty;
-            // `Capabilities::image_tint` stays false.
+        // `Capabilities::icons`: a semantic icon, tinted by `ImageTint`
+        // (symbols, which GTK renders empty, ignore the tint;
+        // `Capabilities::image_tint` stays false).
+        Prop::Icon(icon) => {
+            entry.state.icon = icon;
+            if let Native::Picture(picture) = &entry.native {
+                super::icons::show(picture, icon, entry.state.icon_tint);
+            }
+        }
+        Prop::ImageTint(tint) => {
+            let tint = resolve_color(tint);
+            entry.state.icon_tint = Some(tint);
+            if let (Native::Picture(picture), Some(icon)) = (&entry.native, entry.state.icon) {
+                super::icons::show(picture, Some(icon), Some(tint));
+            }
         }
         Prop::Fit(fit) => {
             if let Native::Picture(picture) = &entry.native {
@@ -463,6 +491,34 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
         // Sibling order already draws a backdrop below the later siblings
         // over it (GTK draws children in order).
         Prop::Backdrop(_) => {}
+        // `Capabilities::modal_surfaces`: keyboard dispatch stays inside
+        // the topmost visible one (see `keys`).
+        Prop::Modal(modal) => {
+            if matches!(entry.native, Native::Surface { .. }) {
+                entry.state.modal = modal;
+                // The window's default button may now be behind it.
+                super::keys::refresh_default_later(shared, &entry.native.root());
+            }
+        }
+        Prop::SurfaceRole(role) => {
+            // Declared with libadwaita only, whose stylesheet paints them.
+            if let Native::Surface { canvas, .. } = &entry.native {
+                for class in super::adw::ROLE_CLASSES {
+                    canvas.remove_css_class(class);
+                }
+                if let Some(class) = role.and_then(super::adw::role_class) {
+                    canvas.add_css_class(class);
+                }
+            }
+        }
+        Prop::SplitPanes(panes) => {
+            if let Native::Split(split) = &entry.native {
+                split.set_panes(shared, id, panes);
+            }
+        }
+        // GNOME has no per-window divider persistence; the app keeps the
+        // positions it is told through `SplitChanged`.
+        Prop::SplitAutosave(_) => {}
         // A themed field's chrome: the entry inside keeps its own frame
         // here until the GTK field-chrome rule reads this marker.
         Prop::FieldChrome(_) => {}

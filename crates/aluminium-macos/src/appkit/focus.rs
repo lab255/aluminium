@@ -441,7 +441,8 @@ fn focus_view(entry: &WidgetEntry) -> Retained<NSView> {
 }
 
 /// The widgets under `parent`, depth first in subview order: document
-/// order, parents before their content.
+/// order, parents before their content (a split view's panes in pane
+/// order, hosted or not).
 fn widgets_under(parent: &NSView, widgets: &HashMap<WidgetId, WidgetEntry>) -> Vec<WidgetId> {
     fn walk(
         parent: &NSView,
@@ -453,8 +454,20 @@ fn widgets_under(parent: &NSView, widgets: &HashMap<WidgetId, WidgetEntry>) -> V
             match by_view.get(&(&*view as *const NSView as usize)) {
                 Some(&id) => {
                     out.push(id);
-                    if let Some(children) = children_view(&widgets[&id]) {
-                        walk(&children, by_view, widgets, out);
+                    match &widgets[&id].widget {
+                        // A split view's panes, in order, wherever their
+                        // containers are: in the split view, or in the
+                        // items of the controller hosting it (`sidebar.rs`).
+                        NativeWidget::SplitView(split) => {
+                            for pane in split.panes() {
+                                walk(&pane, by_view, widgets, out);
+                            }
+                        }
+                        _ => {
+                            if let Some(children) = children_view(&widgets[&id]) {
+                                walk(&children, by_view, widgets, out);
+                            }
+                        }
                     }
                 }
                 // Not a widget: a surface's effect view, say. Look inside.

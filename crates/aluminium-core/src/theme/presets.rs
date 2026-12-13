@@ -71,7 +71,8 @@ pub(crate) const fn macos_palette() -> Palette {
         secondary_label: sys(SystemColor::SecondaryLabel),
         tertiary_label: sys(SystemColor::TertiaryLabel),
         accent: sys(SystemColor::Accent),
-        on_accent: Color::Rgba(WHITE),
+        // WAVE4B §2.3: alternateSelectedControlTextColor (WS-1D2).
+        on_accent: sys(SystemColor::TextOnAccent),
         window_background: sys(SystemColor::WindowBackground),
         control_background: sys(SystemColor::ControlBackground),
         elevated_background: sys(SystemColor::ControlBackground),
@@ -97,6 +98,12 @@ pub(crate) const fn macos_palette() -> Palette {
         info_background: adaptive(rgba(0, 122, 255, 26), rgba(10, 132, 255, 46)),
         border: adaptive(rgba(0, 0, 0, 38), rgba(255, 255, 255, 38)),
         strong_border: adaptive(rgba(0, 0, 0, 128), rgba(255, 255, 255, 128)),
+        // WAVE4B §2.3: AppKit draws accent-coloured text with
+        // `controlAccentColor` itself (4.02:1 on white: a native exception).
+        accent_text: sys(SystemColor::Accent),
+        // WAVE4B §2.3: the hairline on a System Settings grouped box,
+        // black 6% / white 6%.
+        group_border: adaptive(rgba(0, 0, 0, 15), rgba(255, 255, 255, 15)),
     }
 }
 
@@ -125,6 +132,12 @@ fn macos_high_contrast() -> PaletteOverrides {
         .with(T::Warning, adaptive(rgb(201, 52, 0), rgb(255, 179, 64)))
         .with(T::Success, adaptive(rgb(36, 138, 61), rgb(48, 219, 91)))
         .with(T::Info, adaptive(rgb(0, 64, 221), rgb(64, 156, 255)))
+        // WAVE4B §2.3: "Increase contrast" draws visible borders on grouped
+        // boxes, black 40% / white 40%.
+        .with(
+            T::GroupBorder,
+            adaptive(rgba(0, 0, 0, 102), rgba(255, 255, 255, 102)),
+        )
 }
 
 /// macOS's type scale (the `NSFont.TextStyle` ramp) at its 13pt body font.
@@ -138,7 +151,9 @@ const fn macos_type_scale() -> TypeScale {
         headline: TypeStyle::new(13.0, FontWeight::BOLD, 16.0),
         body: TypeStyle::new(13.0, FontWeight::REGULAR, 16.0),
         callout: TypeStyle::new(12.0, FontWeight::REGULAR, 15.0),
-        footnote: TypeStyle::new(10.0, FontWeight::REGULAR, 13.0),
+        // WAVE4B §2.3: the 11pt small system font AppKit uses for help
+        // text and form footers (HIG macOS Subheadline, 11/14).
+        footnote: TypeStyle::new(11.0, FontWeight::REGULAR, 14.0),
         caption: TypeStyle::new(10.0, FontWeight::REGULAR, 13.0),
         relative_to_platform_body: true,
     }
@@ -178,6 +193,9 @@ const fn macos_metrics() -> ThemeMetrics {
         focus_ring_width: 3.0,
         focus_ring_offset: 0.0,
         focus_ring_style: FocusRingStyle::Outline,
+        // WAVE4B §2.3: the grouped box in System Settings (confirmed on
+        // this Mac at the wave gate; see the PR).
+        radius_group: 10.0,
     }
 }
 
@@ -224,13 +242,16 @@ pub(crate) const fn fluent_palette() -> Palette {
         secondary_label: sys(SystemColor::SecondaryLabel),
         tertiary_label: sys(SystemColor::TertiaryLabel),
         accent: sys(SystemColor::Accent),
-        on_accent: Color::Rgba(WHITE),
+        // WAVE4B §2.4: `TextOnAccentFillColorPrimary` (white in light,
+        // black in dark), the protocol's text-on-accent colour (WS-1D2).
+        on_accent: sys(SystemColor::TextOnAccent),
         // SolidBackgroundFillColorBase (the Mica fallback).
         window_background: adaptive(rgb(243, 243, 243), rgb(32, 32, 32)),
         // ControlFillColorDefault.
         control_background: adaptive(rgba(255, 255, 255, 179), rgba(255, 255, 255, 15)),
-        // AcrylicBackgroundFillColorDefault, opaque.
-        elevated_background: adaptive(rgb(252, 252, 252), rgb(44, 44, 44)),
+        // WAVE4B §2.4: the in-app acrylic fallback colours
+        // (AcrylicInAppFillColorDefault's fallback), opaque.
+        elevated_background: adaptive(rgb(249, 249, 249), rgb(44, 44, 44)),
         // DividerStrokeColorDefault.
         separator: adaptive(rgba(0, 0, 0, 15), rgba(255, 255, 255, 21)),
         // SubtleFillColorSecondary / Tertiary, ControlFillColorDisabled.
@@ -265,6 +286,12 @@ pub(crate) const fn fluent_palette() -> Palette {
         // ControlStrokeColorDefault / ControlStrongStrokeColorDefault.
         border: adaptive(rgba(0, 0, 0, 15), rgba(255, 255, 255, 18)),
         strong_border: adaptive(rgba(0, 0, 0, 114), rgba(255, 255, 255, 139)),
+        // WAVE4B §2.4: AccentTextFillColorPrimary, which the Win32 backend
+        // reports as the link colour.
+        accent_text: sys(SystemColor::Link),
+        // WAVE4B §2.4: CardStrokeColorDefault (#0F000000 light, #19000000
+        // dark).
+        group_border: adaptive(rgba(0, 0, 0, 15), rgba(0, 0, 0, 25)),
     }
 }
 
@@ -310,6 +337,10 @@ fn fluent_high_contrast() -> PaletteOverrides {
         T::SelectedBackground,
         sys(SystemColor::SelectedContentBackground),
     );
+    // WAVE4B §2.4: WinUI draws a 1px WindowText border on cards under a
+    // contrast theme; accent text is the theme's Hotlight.
+    o.set(T::GroupBorder, sys(SystemColor::Label));
+    o.set(T::AccentText, sys(SystemColor::Link));
     o
 }
 
@@ -354,6 +385,9 @@ const fn fluent_metrics() -> ThemeMetrics {
         focus_ring_width: 2.0,
         focus_ring_offset: 1.0,
         focus_ring_style: FocusRingStyle::TwoTone,
+        // WAVE4B §2.4: a settings card uses ControlCornerRadius (4), not
+        // OverlayCornerRadius (8).
+        radius_group: 4.0,
     }
 }
 
@@ -412,7 +446,8 @@ pub(crate) const fn adwaita_palette() -> Palette {
         window_background: adaptive(rgb(250, 250, 250), rgb(36, 36, 36)),
         control_background: adaptive(WHITE, rgb(30, 30, 30)),
         elevated_background: adaptive(WHITE, rgb(56, 56, 56)),
-        separator: adaptive(rgba(0, 0, 0, 31), rgba(255, 255, 255, 38)),
+        // WAVE4B §2.5: borders are the foreground at 15% (light).
+        separator: adaptive(rgba(0, 0, 0, 38), rgba(255, 255, 255, 38)),
         fill_hover: adaptive(rgba(0, 0, 0, 14), rgba(255, 255, 255, 18)),
         fill_pressed: adaptive(rgba(0, 0, 0, 33), rgba(255, 255, 255, 41)),
         fill_disabled: adaptive(rgba(0, 0, 0, 10), rgba(255, 255, 255, 13)),
@@ -437,6 +472,12 @@ pub(crate) const fn adwaita_palette() -> Palette {
         info_background: adaptive(rgba(53, 132, 228, 31), rgba(53, 132, 228, 51)),
         border: adaptive(rgba(0, 0, 0, 36), rgba(255, 255, 255, 38)),
         strong_border: adaptive(rgba(0, 0, 0, 115), rgba(255, 255, 255, 115)),
+        // WAVE4B §2.5: `accent_color`, the accent as a foreground (#1C71D8
+        // light, #78AEED dark), which GTK resolves as the link colour.
+        accent_text: sys(SystemColor::Link),
+        // WAVE4B §2.5: a card has no border; its edge is the 1px, 3% ring of
+        // its shadow (#000006 at 3%); transparent in dark.
+        group_border: adaptive(rgba(0, 0, 6, 8), rgba(0, 0, 0, 0)),
     }
 }
 
@@ -478,16 +519,23 @@ fn adwaita_high_contrast() -> PaletteOverrides {
             T::FillPressed,
             adaptive(rgba(0, 0, 0, 51), rgba(255, 255, 255, 61)),
         )
+        // WAVE4B §2.5: the high-contrast stylesheet gives cards a border in
+        // the border colour.
+        .with(
+            T::GroupBorder,
+            adaptive(rgba(0, 0, 0, 128), rgba(255, 255, 255, 128)),
+        )
 }
 
 /// libadwaita's style classes at its 11pt (Cantarell) body: `.large-title`
-/// 26pt light, `.title-1` 20pt and `.title-2` 15pt extra-bold, `.title-3`
+/// 24pt light, `.title-1` 20pt and `.title-2` 15pt extra-bold, `.title-3`
 /// 15pt bold, `.heading` bold body, `.caption` 9pt. Callout has no class
 /// and takes the body's; footnote is `.caption`. Scaled to the platform
 /// body font, which GTK reports in pixels.
 const fn adwaita_type_scale() -> TypeScale {
     TypeScale {
-        large_title: TypeStyle::new(26.0, FontWeight(300), 32.0),
+        // WAVE4B §2.5: `.large-title` is 24pt light.
+        large_title: TypeStyle::new(24.0, FontWeight(300), 30.0),
         title1: TypeStyle::new(20.0, FontWeight(800), 26.0),
         title2: TypeStyle::new(15.0, FontWeight(800), 20.0),
         title3: TypeStyle::new(15.0, FontWeight::BOLD, 20.0),
@@ -527,8 +575,12 @@ const fn adwaita_metrics() -> ThemeMetrics {
         control_height_regular: 34.0,
         control_height_large: 42.0,
         focus_ring_width: 2.0,
-        focus_ring_offset: 0.0,
+        // WAVE4B §2.5: libadwaita draws the ring inside the control
+        // (`outline-offset: -2px`).
+        focus_ring_offset: -2.0,
         focus_ring_style: FocusRingStyle::Outline,
+        // WAVE4B §2.5: `.card` and `.boxed-list`.
+        radius_group: 12.0,
     }
 }
 
@@ -624,6 +676,8 @@ impl Theme {
             contrast: Contrast::System,
             high_contrast: macos_high_contrast(),
             native_palette: Some(Platform::MacOS),
+            // WAVE4B §2.1: a preset leaves the window to the platform.
+            window_background: None,
         }
     }
 
@@ -649,6 +703,8 @@ impl Theme {
             contrast: Contrast::System,
             high_contrast: fluent_high_contrast(),
             native_palette: Some(Platform::Windows),
+            // WAVE4B §2.1: a preset leaves the window to the platform.
+            window_background: None,
         }
     }
 
@@ -672,6 +728,8 @@ impl Theme {
             contrast: Contrast::System,
             high_contrast: adwaita_high_contrast(),
             native_palette: Some(Platform::Linux),
+            // WAVE4B §2.1: a preset leaves the window to the platform.
+            window_background: None,
         }
     }
 

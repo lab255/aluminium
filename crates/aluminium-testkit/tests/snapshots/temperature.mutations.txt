@@ -8,16 +8,16 @@ Create { id: WidgetId(4), kind: Label, parent: ScrollContent(WidgetId(1)), props
 Create { id: WidgetId(5), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Celsius"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(6), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Celsius"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(7), kind: TextInput, parent: ScrollContent(WidgetId(1)), props: [Placeholder("°C"), AccessibilityLabel("Celsius"), Text(""), AccessibilityHelp("")], before: None }
-Create { id: WidgetId(8), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Wrap(true), Text(""), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
-Create { id: WidgetId(9), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Wrap(true), Text(""), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
+Create { id: WidgetId(8), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Wrap(true), Text(""), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
+Create { id: WidgetId(9), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Wrap(true), Text(""), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
 Create { id: WidgetId(10), kind: Divider, parent: ScrollContent(WidgetId(1)), props: [Hidden(true)], before: None }
 Create { id: WidgetId(11), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0), Hidden(true)], before: None }
 Create { id: WidgetId(12), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Fahrenheit"), Align(End), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
 Create { id: WidgetId(13), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Fahrenheit"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(14), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Fahrenheit"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(15), kind: TextInput, parent: ScrollContent(WidgetId(1)), props: [Placeholder("°F"), AccessibilityLabel("Fahrenheit"), Text(""), AccessibilityHelp("")], before: None }
-Create { id: WidgetId(16), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Wrap(true), Text(""), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
-Create { id: WidgetId(17), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Wrap(true), Text(""), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
+Create { id: WidgetId(16), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Wrap(true), Text(""), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
+Create { id: WidgetId(17), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Wrap(true), Text(""), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
 Create { id: WidgetId(18), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("0 °C")], before: None }
 Create { id: WidgetId(19), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("100 °C")], before: None }
 Create { id: WidgetId(20), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("98.6 °F")], before: None }
@@ -63,15 +63,15 @@ SetProp { id: WidgetId(15), prop: Text("-40") }
 SetProp { id: WidgetId(7), prop: AccessibilityHelp("Not a number. Fahrenheit keeps its last value.") }
 SetProp { id: WidgetId(8), prop: Text("Not a number. Fahrenheit keeps its last value.") }
 SetProp { id: WidgetId(9), prop: Text("Not a number. Fahrenheit keeps its last value.") }
-SetFrame { id: WidgetId(2), frame: Rect { x: 20.0, y: 20.0, width: 400.0, height: 76.0 } }
+SetFrame { id: WidgetId(2), frame: Rect { x: 20.0, y: 20.0, width: 400.0, height: 78.0 } }
 SetProp { id: WidgetId(9), prop: Hidden(false) }
-SetFrame { id: WidgetId(9), frame: Rect { x: 108.0, y: 50.0, width: 312.0, height: 14.0 } }
-SetFrame { id: WidgetId(12), frame: Rect { x: 20.0, y: 76.0, width: 80.0, height: 19.0 } }
-SetFrame { id: WidgetId(15), frame: Rect { x: 108.0, y: 72.0, width: 312.0, height: 24.0 } }
-SetFrame { id: WidgetId(18), frame: Rect { x: 127.0, y: 116.0, width: 55.0, height: 27.0 } }
-SetFrame { id: WidgetId(19), frame: Rect { x: 194.0, y: 116.0, width: 70.0, height: 27.0 } }
-SetFrame { id: WidgetId(20), frame: Rect { x: 276.0, y: 116.0, width: 77.0, height: 27.0 } }
-SetFrame { id: WidgetId(21), frame: Rect { x: 365.0, y: 116.0, width: 55.0, height: 27.0 } }
+SetFrame { id: WidgetId(9), frame: Rect { x: 108.0, y: 50.0, width: 312.0, height: 16.0 } }
+SetFrame { id: WidgetId(12), frame: Rect { x: 20.0, y: 78.0, width: 80.0, height: 19.0 } }
+SetFrame { id: WidgetId(15), frame: Rect { x: 108.0, y: 74.0, width: 312.0, height: 24.0 } }
+SetFrame { id: WidgetId(18), frame: Rect { x: 127.0, y: 118.0, width: 55.0, height: 27.0 } }
+SetFrame { id: WidgetId(19), frame: Rect { x: 194.0, y: 118.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(20), frame: Rect { x: 276.0, y: 118.0, width: 77.0, height: 27.0 } }
+SetFrame { id: WidgetId(21), frame: Rect { x: 365.0, y: 118.0, width: 55.0, height: 27.0 } }
 # step 7: expect "Not a number. Fahrenheit keeps its last value." Text("Not a number. Fahrenheit keeps its last value.")
 # step 8: expect TextInput[1] Text("-40")
 # step 9: snapshot "invalid"

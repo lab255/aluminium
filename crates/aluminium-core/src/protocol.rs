@@ -959,6 +959,11 @@ pub struct Capabilities {
     /// Honours `Prop::Modal`: key equivalents and button roles stay inside
     /// the topmost visible modal surface of the window.
     pub modal_surfaces: bool,
+    /// Honours `Mutation::SetWindowBackground`, repainting an open window
+    /// (and its title bar where the platform allows). Without it the core
+    /// does not send it, and a design kit's window keeps the platform's
+    /// background.
+    pub window_background_updates: bool,
     /// Honours `Prop::Borderless` on `TextInput`, `SecureInput` and
     /// `TextArea`: a plain editor with no field box (AppKit: not bordered
     /// or bezelled, no background; GTK: a `.flat` entry, a text view with
@@ -1526,6 +1531,19 @@ pub enum Mutation {
     Announce {
         window: Option<WindowId>,
         message: String,
+    },
+    /// Replace a window's background, as `CreateWindow`'s `background` sets
+    /// it (WS-9 Phase D). `Solid` paints the window, title bar included
+    /// where the platform allows, with the colour; `Default` gives the
+    /// window back to the platform. The core sends it for a window whose
+    /// theme paints its own window ([`Theme::window_background`]) when that
+    /// colour or the window's appearance changes, and only to a backend
+    /// with [`Capabilities::window_background_updates`].
+    ///
+    /// [`Theme::window_background`]: crate::theme::Theme::window_background
+    SetWindowBackground {
+        window: WindowId,
+        background: WindowBackground,
     },
 }
 
@@ -2953,6 +2971,26 @@ impl NativeToolbar {
 /// thicker draws it over the panes' edges; its hit area may be larger.
 pub const SPLIT_DIVIDER_THICKNESS: f32 = 1.0;
 
+/// What a pane of a `SplitView` holds, so that a backend with a native
+/// sidebar or inspector layout can give the pane that treatment: AppKit
+/// hosts a window-root split with a sidebar in an `NSSplitViewController`,
+/// with the sidebar running the window's full height under the title bar
+/// and the toolbar's sidebar toggle and tracking separator bound to it.
+/// A backend without such a layout ignores the role; the pane behaves as
+/// [`PaneRole::Content`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum PaneRole {
+    /// An ordinary pane.
+    #[default]
+    Content,
+    /// The leading source list or navigation pane.
+    Sidebar,
+    /// The trailing pane showing details of the selection.
+    Inspector,
+}
+
 /// One pane of a `SplitView`, carried by [`Prop::SplitPanes`].
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[non_exhaustive]
@@ -2968,6 +3006,9 @@ pub struct SplitPane {
     /// collapse gesture).
     pub collapsible: bool,
     pub collapsed: bool,
+    /// What the pane holds (protocol version 4); backends without a
+    /// native sidebar or inspector layout ignore it.
+    pub role: PaneRole,
 }
 
 impl SplitPane {
@@ -2978,7 +3019,13 @@ impl SplitPane {
             max: f32::INFINITY,
             collapsible: false,
             collapsed: false,
+            role: PaneRole::Content,
         }
+    }
+
+    pub fn role(mut self, role: PaneRole) -> Self {
+        self.role = role;
+        self
     }
 
     pub fn limits(mut self, min: f32, max: f32) -> Self {

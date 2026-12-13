@@ -73,7 +73,7 @@ pub use contrast::{
     theme_contrast_with, CONTRAST_PAIRS,
 };
 pub use model::{
-    mount, mount_with, Controls, Layout, MountOptions, Node, PresetMetrics, WindowLayout,
+    mount, mount_app, mount_with, Controls, Layout, MountOptions, Node, PresetMetrics, WindowLayout,
 };
 
 use aluminium_core::protocol::ToolbarItemKind;
@@ -532,13 +532,16 @@ fn bands(nodes: &[&Node], span: impl Fn(&Rect) -> (f32, f32)) -> Vec<Band> {
 /// **`window_margin`**: in a window holding a `page.*` tag, the content
 /// (every visible widget placed directly in the window, or directly in a
 /// scrolling page's scroll view, which fills the window) starts exactly
-/// [`Space::WindowMargin`] from the leading and top edges and ends at
-/// least that far from the trailing and bottom ones (a scrolling page's:
+/// [`Space::WindowMargin`] from the leading edge and
+/// [`Space::WindowMarginBlock`] from the top, and ends at least those far
+/// from the trailing and bottom ones (a scrolling page's:
 /// the edges of its scrollable content, which may run past the window). It measures visible
 /// edges ([`Node::alignment_rect`]): a label's frame stands out by its
 /// text inset so its glyphs align with the margin.
 pub fn window_margin(layout: &Layout) -> Vec<Violation> {
     let margin = layout.theme.space(Space::WindowMargin);
+    // WS-9 Phase D: a page's top and bottom margin is its own token.
+    let block = layout.theme.space(Space::WindowMarginBlock);
     let mut out = Vec::new();
     for window in &layout.windows {
         let is_page = layout
@@ -590,12 +593,12 @@ pub fn window_margin(layout: &Layout) -> Vec<Violation> {
             },
         );
         let checks = [
-            ("leading", bounds.x, true),
-            ("top", bounds.y, true),
-            ("trailing", width - right, false),
-            ("bottom", height - bottom, false),
+            ("leading", bounds.x, true, margin),
+            ("top", bounds.y, true, block),
+            ("trailing", width - right, false, margin),
+            ("bottom", height - bottom, false, block),
         ];
-        for (edge, inset, exact) in checks {
+        for (edge, inset, exact, margin) in checks {
             let ok = if exact {
                 (inset - margin).abs() < EPSILON
             } else {

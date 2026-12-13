@@ -4,7 +4,7 @@ CreateWindow { window: WindowId(1), title: "Todos", width: 400.0, height: 520.0,
 Create { id: WidgetId(1), kind: Scroll, parent: Window(WindowId(1)), props: [], before: None }
 Create { id: WidgetId(2), kind: TextInput, parent: ScrollContent(WidgetId(1)), props: [Placeholder("What needs doing?"), Text("")], before: None }
 Create { id: WidgetId(3), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Add"), Enabled(false)], before: None }
-Create { id: WidgetId(4), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(List), AccessibilityLabel("Todos"), ContextMenu(true), Focusable(true), Background(System(ControlBackground)), Shadow(None), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(6.0)], before: None }
+Create { id: WidgetId(4), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(List), AccessibilityLabel("Todos"), ContextMenu(true), Focusable(true), Background(System(ControlBackground)), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 15 })), BorderWidth(1.0), CornerRadius(10.0)], before: None }
 Create { id: WidgetId(5), kind: Scroll, parent: SurfaceContent(WidgetId(4)), props: [Hidden(true)], before: None }
 Create { id: WidgetId(6), kind: Image, parent: SurfaceContent(WidgetId(4)), props: [Symbol("checklist"), ImageTint(System(TertiaryLabel))], before: None }
 Create { id: WidgetId(7), kind: Label, parent: SurfaceContent(WidgetId(4)), props: [Text("Nothing to Do"), Align(Center), FontSize(17.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }

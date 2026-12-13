@@ -3,7 +3,7 @@
 CreateWindow { window: WindowId(1), title: "Contacts", width: 640.0, height: 440.0, min_width: 360.0, min_height: 440.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "" }
 Create { id: WidgetId(1), kind: Scroll, parent: Window(WindowId(1)), props: [], before: None }
 Create { id: WidgetId(2), kind: TextInput, parent: ScrollContent(WidgetId(1)), props: [Placeholder("Filter by surname"), AccessibilityLabel("Filter by surname"), Text("")], before: None }
-Create { id: WidgetId(3), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(List), AccessibilityLabel("Contacts"), Focusable(true), Background(System(ControlBackground)), Shadow(None), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(6.0)], before: None }
+Create { id: WidgetId(3), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(List), AccessibilityLabel("Contacts"), Focusable(true), Background(System(ControlBackground)), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 15 })), BorderWidth(1.0), CornerRadius(10.0)], before: None }
 Create { id: WidgetId(4), kind: Scroll, parent: SurfaceContent(WidgetId(3)), props: [], before: None }
 Create { id: WidgetId(5), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("John Doe"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: None }
 Create { id: WidgetId(6), kind: Label, parent: SurfaceContent(WidgetId(5)), props: [Text("John Doe"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
@@ -78,7 +78,7 @@ Destroy { id: WidgetId(17) }
 Destroy { id: WidgetId(18) }
 Destroy { id: WidgetId(19) }
 Create { id: WidgetId(26), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Name"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
-Create { id: WidgetId(27), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 10 })), Shadow(None), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(10.0)], before: None }
+Create { id: WidgetId(27), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 10 })), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 15 })), BorderWidth(1.0), CornerRadius(10.0)], before: None }
 Create { id: WidgetId(28), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0), Hidden(true)], before: None }
 Create { id: WidgetId(29), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("First name"), Align(End), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(30), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("First name"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
@@ -90,14 +90,14 @@ Create { id: WidgetId(35), kind: Label, parent: ScrollContent(WidgetId(1)), prop
 Create { id: WidgetId(36), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Surname"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(37), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Surname"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
 Create { id: WidgetId(38), kind: TextInput, parent: ScrollContent(WidgetId(1)), props: [Placeholder("Surname"), AccessibilityLabel("Surname"), Text(""), AccessibilityHelp("Used to sort and filter the list.")], before: None }
-Create { id: WidgetId(39), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
-Create { id: WidgetId(40), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel))), Hidden(true)], before: None }
+Create { id: WidgetId(39), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(40), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel))), Hidden(true)], before: None }
 Create { id: WidgetId(41), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Delete…"), Enabled(false)], before: None }
 Create { id: WidgetId(42), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("New"), Enabled(false)], before: None }
 Create { id: WidgetId(43), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Save"), Enabled(false)], before: None }
 Create { id: WidgetId(44), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Create"), Enabled(false)], before: None }
 SetFrame { id: WidgetId(26), frame: Rect { x: 260.0, y: 20.0, width: 37.0, height: 19.0 } }
-SetFrame { id: WidgetId(27), frame: Rect { x: 260.0, y: 45.0, width: 360.0, height: 97.0 } }
+SetFrame { id: WidgetId(27), frame: Rect { x: 260.0, y: 45.0, width: 360.0, height: 99.0 } }
 SetFrame { id: WidgetId(28), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(29), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(30), frame: Rect { x: 272.0, y: 45.0, width: 0.0, height: 0.0 } }
@@ -109,7 +109,7 @@ SetFrame { id: WidgetId(35), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height
 SetFrame { id: WidgetId(36), frame: Rect { x: 272.0, y: 86.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(37), frame: Rect { x: 272.0, y: 98.0, width: 57.0, height: 19.0 } }
 SetFrame { id: WidgetId(38), frame: Rect { x: 444.0, y: 94.0, width: 164.0, height: 24.0 } }
-SetFrame { id: WidgetId(39), frame: Rect { x: 272.0, y: 120.0, width: 336.0, height: 14.0 } }
+SetFrame { id: WidgetId(39), frame: Rect { x: 272.0, y: 120.0, width: 336.0, height: 16.0 } }
 SetFrame { id: WidgetId(40), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(41), frame: Rect { x: 260.0, y: 393.0, width: 77.0, height: 27.0 } }
 SetFrame { id: WidgetId(42), frame: Rect { x: 424.0, y: 393.0, width: 47.0, height: 27.0 } }
@@ -219,7 +219,7 @@ Destroy { id: WidgetId(47) }
 Destroy { id: WidgetId(48) }
 Destroy { id: WidgetId(49) }
 Create { id: WidgetId(58), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Name"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
-Create { id: WidgetId(59), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 10 })), Shadow(None), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(10.0)], before: None }
+Create { id: WidgetId(59), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 10 })), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 15 })), BorderWidth(1.0), CornerRadius(10.0)], before: None }
 Create { id: WidgetId(60), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0), Hidden(true)], before: None }
 Create { id: WidgetId(61), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("First name"), Align(End), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(62), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("First name"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
@@ -231,8 +231,8 @@ Create { id: WidgetId(67), kind: Label, parent: ScrollContent(WidgetId(1)), prop
 Create { id: WidgetId(68), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Surname"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(69), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Surname"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
 Create { id: WidgetId(70), kind: TextInput, parent: ScrollContent(WidgetId(1)), props: [Placeholder("Surname"), AccessibilityLabel("Surname"), Text("Doe"), AccessibilityHelp("Used to sort and filter the list.")], before: None }
-Create { id: WidgetId(71), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
-Create { id: WidgetId(72), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel))), Hidden(true)], before: None }
+Create { id: WidgetId(71), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(72), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel))), Hidden(true)], before: None }
 Create { id: WidgetId(73), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Delete…"), Enabled(true)], before: None }
 Create { id: WidgetId(74), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("New"), Enabled(true)], before: None }
 Create { id: WidgetId(75), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Save"), Enabled(false)], before: None }
@@ -243,7 +243,7 @@ SetProp { id: WidgetId(50), prop: Background(System(SelectedContentBackground)) 
 SetProp { id: WidgetId(51), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 }))) }
 ScrollToVisible { id: WidgetId(50) }
 SetFrame { id: WidgetId(58), frame: Rect { x: 260.0, y: 20.0, width: 37.0, height: 19.0 } }
-SetFrame { id: WidgetId(59), frame: Rect { x: 260.0, y: 45.0, width: 360.0, height: 97.0 } }
+SetFrame { id: WidgetId(59), frame: Rect { x: 260.0, y: 45.0, width: 360.0, height: 99.0 } }
 SetFrame { id: WidgetId(60), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(61), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(62), frame: Rect { x: 272.0, y: 45.0, width: 0.0, height: 0.0 } }
@@ -255,7 +255,7 @@ SetFrame { id: WidgetId(67), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height
 SetFrame { id: WidgetId(68), frame: Rect { x: 272.0, y: 86.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(69), frame: Rect { x: 272.0, y: 98.0, width: 57.0, height: 19.0 } }
 SetFrame { id: WidgetId(70), frame: Rect { x: 444.0, y: 94.0, width: 164.0, height: 24.0 } }
-SetFrame { id: WidgetId(71), frame: Rect { x: 272.0, y: 120.0, width: 336.0, height: 14.0 } }
+SetFrame { id: WidgetId(71), frame: Rect { x: 272.0, y: 120.0, width: 336.0, height: 16.0 } }
 SetFrame { id: WidgetId(72), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(73), frame: Rect { x: 260.0, y: 393.0, width: 77.0, height: 27.0 } }
 SetFrame { id: WidgetId(74), frame: Rect { x: 424.0, y: 393.0, width: 47.0, height: 27.0 } }
@@ -323,7 +323,7 @@ Destroy { id: WidgetId(77) }
 Destroy { id: WidgetId(78) }
 Destroy { id: WidgetId(79) }
 Create { id: WidgetId(80), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Name"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
-Create { id: WidgetId(81), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 10 })), Shadow(None), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(10.0)], before: None }
+Create { id: WidgetId(81), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 10 })), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 15 })), BorderWidth(1.0), CornerRadius(10.0)], before: None }
 Create { id: WidgetId(82), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0), Hidden(true)], before: None }
 Create { id: WidgetId(83), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("First name"), Align(End), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(84), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("First name"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
@@ -335,8 +335,8 @@ Create { id: WidgetId(89), kind: Label, parent: ScrollContent(WidgetId(1)), prop
 Create { id: WidgetId(90), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Surname"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(91), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Surname"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
 Create { id: WidgetId(92), kind: TextInput, parent: ScrollContent(WidgetId(1)), props: [Placeholder("Surname"), AccessibilityLabel("Surname"), Text("Hans"), AccessibilityHelp("Used to sort and filter the list.")], before: None }
-Create { id: WidgetId(93), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
-Create { id: WidgetId(94), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel))), Hidden(true)], before: None }
+Create { id: WidgetId(93), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(94), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel))), Hidden(true)], before: None }
 Create { id: WidgetId(95), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Delete…"), Enabled(true)], before: None }
 Create { id: WidgetId(96), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("New"), Enabled(true)], before: None }
 Create { id: WidgetId(97), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Save"), Enabled(false)], before: None }
@@ -347,7 +347,7 @@ SetProp { id: WidgetId(52), prop: Background(System(SelectedContentBackground)) 
 SetProp { id: WidgetId(53), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 }))) }
 ScrollToVisible { id: WidgetId(52) }
 SetFrame { id: WidgetId(80), frame: Rect { x: 260.0, y: 20.0, width: 37.0, height: 19.0 } }
-SetFrame { id: WidgetId(81), frame: Rect { x: 260.0, y: 45.0, width: 360.0, height: 97.0 } }
+SetFrame { id: WidgetId(81), frame: Rect { x: 260.0, y: 45.0, width: 360.0, height: 99.0 } }
 SetFrame { id: WidgetId(82), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(83), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(84), frame: Rect { x: 272.0, y: 45.0, width: 0.0, height: 0.0 } }
@@ -359,7 +359,7 @@ SetFrame { id: WidgetId(89), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height
 SetFrame { id: WidgetId(90), frame: Rect { x: 272.0, y: 86.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(91), frame: Rect { x: 272.0, y: 98.0, width: 57.0, height: 19.0 } }
 SetFrame { id: WidgetId(92), frame: Rect { x: 444.0, y: 94.0, width: 164.0, height: 24.0 } }
-SetFrame { id: WidgetId(93), frame: Rect { x: 272.0, y: 120.0, width: 336.0, height: 14.0 } }
+SetFrame { id: WidgetId(93), frame: Rect { x: 272.0, y: 120.0, width: 336.0, height: 16.0 } }
 SetFrame { id: WidgetId(94), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(95), frame: Rect { x: 260.0, y: 393.0, width: 77.0, height: 27.0 } }
 SetFrame { id: WidgetId(96), frame: Rect { x: 424.0, y: 393.0, width: 47.0, height: 27.0 } }

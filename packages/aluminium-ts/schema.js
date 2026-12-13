@@ -2354,7 +2354,7 @@ export const schema = {
     "FieldChrome",
     "Borderless"
   ],
-  "protocolVersion": 6,
+  "protocolVersion": 8,
   "registry": {
     "AccessibilityRole": {
       "ENUM": {
@@ -3909,6 +3909,19 @@ export const schema = {
         }
       }
     },
+    "PaneRole": {
+      "ENUM": {
+        "0": {
+          "Content": "UNIT"
+        },
+        "1": {
+          "Sidebar": "UNIT"
+        },
+        "2": {
+          "Inspector": "UNIT"
+        }
+      }
+    },
     "PathCommand": {
       "ENUM": {
         "0": {
@@ -4535,6 +4548,11 @@ export const schema = {
         },
         {
           "collapsed": "BOOL"
+        },
+        {
+          "role": {
+            "TYPENAME": "PaneRole"
+          }
         }
       ]
     },
@@ -4987,6 +5005,9 @@ export const schema = {
               "TYPENAME": "WireAlign"
             }
           }
+        },
+        {
+          "behind": "BOOL"
         }
       ]
     },
@@ -5067,6 +5088,9 @@ export const schema = {
         },
         {
           "row_gap": "F32"
+        },
+        {
+          "stack": "BOOL"
         }
       ]
     },

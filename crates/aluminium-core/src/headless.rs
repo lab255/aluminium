@@ -356,6 +356,8 @@ pub struct FakeWindow {
     pub insets: WindowInsets,
     /// The toolbar as last set.
     pub toolbar: Option<NativeToolbar>,
+    /// How many `SetWindowBackground`s the window received.
+    pub background_updates: usize,
 }
 
 /// Test driver: owns a [`UiCore`] plus the fake native tree.
@@ -452,6 +454,8 @@ pub fn headless_capabilities() -> Capabilities {
         borderless_text: true,
         announcements: true,
         modal_surfaces: true,
+        // WS-9 Phase D: recorded on the `FakeWindow`.
+        window_background_updates: true,
         ..Capabilities::default()
     }
 }
@@ -654,6 +658,7 @@ impl HeadlessUi {
                             subtitle,
                             insets: WindowInsets::ZERO,
                             toolbar: None,
+                            background_updates: 0,
                         },
                     );
                     appearance_reports.push((window, effective_appearance));
@@ -950,6 +955,26 @@ impl HeadlessUi {
                 }
                 Mutation::Quit => {
                     self.quit = true;
+                }
+                Mutation::SetWindowBackground { window, background } => {
+                    assert!(
+                        self.core.capabilities().window_background_updates,
+                        "SetWindowBackground sent without window_background_updates"
+                    );
+                    let fake = self
+                        .windows
+                        .get_mut(&window)
+                        .unwrap_or_else(|| panic!("SetWindowBackground for unknown {window:?}"));
+                    assert!(fake.open, "SetWindowBackground for closed {window:?}");
+                    // Recorded as `CreateWindow`'s is: a `Solid` colour as its
+                    // effective `Rgba`.
+                    fake.background = match background {
+                        WindowBackground::Solid(color) => {
+                            WindowBackground::Solid(color.placeholder_rgba().into())
+                        }
+                        other => other,
+                    };
+                    fake.background_updates += 1;
                 }
                 Mutation::SetWindowAppearance { window, appearance } => {
                     let effective = match appearance {
