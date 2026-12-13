@@ -54,6 +54,15 @@ pub enum Locator {
     /// The earliest widget, in document order, whose test identifier
     /// (`AccessibilityIdentifier`, set with `.test_id()`) equals this.
     TestId(String),
+    /// The earliest widget, in document order, with this button role
+    /// (`Prop::ButtonRole`): a dialog's default or cancel button. Not
+    /// [`ButtonRole::Normal`](aluminium_core::ButtonRole::Normal), which
+    /// every other button has.
+    Role(aluminium_core::ButtonRole),
+    /// The earliest widget, in document order, whose accessible name
+    /// (`.a11y_label()`, `Prop::AccessibilityLabel`) equals this: a themed
+    /// control or a list that shows no text of its own.
+    Label(String),
 }
 
 impl Locator {
@@ -91,6 +100,13 @@ impl Locator {
             Locator::TestId(test_id) => nodes
                 .iter()
                 .find(|n| n.test_id.as_deref() == Some(test_id.as_str())),
+            Locator::Label(label) => nodes
+                .iter()
+                .find(|n| n.a11y_label.as_deref() == Some(label.as_str())),
+            Locator::Role(role) => nodes
+                .iter()
+                .filter(|_| *role != aluminium_core::ButtonRole::Normal)
+                .find(|n| n.button_role == *role),
         };
         hit.map(|n| n.id)
             .ok_or_else(|| format!("no widget matches {self}"))
@@ -151,11 +167,23 @@ impl Locator {
             if n.clickable {
                 return Ok(n.id);
             }
-            node = match n.parent {
-                aluminium_core::NativeParent::SurfaceContent(p)
-                | aluminium_core::NativeParent::ScrollContent(p) => tree.node(p),
-                _ => None,
-            };
+            node = crate::tree::container_of(n.parent).and_then(|p| tree.node(p));
+        }
+        Ok(hit)
+    }
+
+    /// The widget a secondary click on what this locator names asks for a
+    /// context menu from: the widget itself if it has one
+    /// (`Prop::ContextMenu`), else the nearest container that does (a
+    /// list row's title is a label in the row), else the widget.
+    pub fn resolve_context_menu(&self, tree: &Tree) -> Result<WidgetId, String> {
+        let hit = self.resolve(tree)?;
+        let mut node = tree.node(hit);
+        while let Some(n) = node {
+            if n.context_menu {
+                return Ok(n.id);
+            }
+            node = crate::tree::container_of(n.parent).and_then(|p| tree.node(p));
         }
         Ok(hit)
     }
@@ -169,6 +197,8 @@ impl fmt::Display for Locator {
             Locator::Nth(kind, index) => write!(f, "{kind:?}[{index}]"),
             Locator::Id(id) => write!(f, "{id}"),
             Locator::TestId(test_id) => write!(f, "test id {test_id:?}"),
+            Locator::Role(role) => write!(f, "the {role:?} button"),
+            Locator::Label(label) => write!(f, "accessible name {label:?}"),
         }
     }
 }
@@ -328,6 +358,10 @@ pub enum Step {
     /// a menu opened with nothing armed is dismissed. WS-1D's
     /// `respond_to_next_context_menu`.
     RespondToNextContextMenu(Option<Vec<String>>),
+    /// Leave the next context menu up, unanswered, so a capture shows it
+    /// (a later armed answer closes it). A native driver cannot hold a
+    /// context menu yet (`hold_next_context_menu`, a missing hook).
+    HoldNextContextMenu,
     /// Ask for a widget's context menu with a secondary click at `(x, y)`
     /// relative to its frame. WS-1D's `secondary_click(id, x, y)`.
     SecondaryClick { target: Locator, x: f32, y: f32 },
@@ -423,6 +457,46 @@ pub enum Step {
     ExpectClipboard(Option<String>),
     /// The URLs the app opened since [`Step::InterceptOpenUrl`], in order.
     ExpectOpenedUrls(Vec<String>),
+    /// Press and release the primary pointer button at the centre of the
+    /// located widget, in its window's coordinates (where the target shows
+    /// it, [`ScenarioTarget::window_frame`]). For what takes pointer events
+    /// rather than clicks: a list row, located by its title, gets the press
+    /// its label lets through.
+    PointerClick { target: Locator },
+    /// The located widget's window reports a top inset (its title bar, and
+    /// toolbar) of at least `bar` points, and the widget's top edge clears
+    /// it: content in a full-size-content window is not under the title
+    /// bar. Both read back from the target
+    /// ([`ScenarioTarget::window_insets`], [`ScenarioTarget::window_frame`]).
+    ExpectClearsTitleBar { target: Locator, bar: f32 },
+    /// A pointer aimed at the located widget's centre (where
+    /// [`Step::PointerClick`] presses, [`ScenarioTarget::window_frame`])
+    /// lands inside its window and inside every scroll view enclosing it:
+    /// after a scroll, the pointer follows the content to where the
+    /// platform shows it.
+    ExpectPointerInView { target: Locator },
+    /// Whether the located widget has been scrolled into view: the
+    /// reference records the `ScrollToVisible` it was sent, a native
+    /// driver reads whether the platform shows it within its scroll view
+    /// ([`ScenarioTarget::scrolled_into_view`]).
+    ExpectScrolledIntoView { target: Locator, shown: bool },
+    /// The messages the app posted to the located web view's page, in
+    /// order, as the page received them
+    /// ([`ScenarioTarget::web_messages`]).
+    ExpectWebMessages {
+        target: Locator,
+        messages: Vec<String>,
+    },
+    /// `window` shows an alert titled `title` (an alert is not a widget,
+    /// so [`Step::Expect`] cannot find it): give
+    /// [`AlertResponse::Hold`] before the step that opens it
+    /// ([`ScenarioTarget::alert_titles`]).
+    ExpectAlert { window: WindowId, title: String },
+    /// Some widget that is not hidden (by itself or a hidden ancestor)
+    /// shows exactly this text ([`Scenario::expect_shown`]): a hidden
+    /// label with the text, such as a list's unused empty slot, does not
+    /// count.
+    ExpectShown(String),
 }
 
 /// A pointer press: WS-1D's `inspect::PointerPress`, mirrored until that
@@ -468,6 +542,11 @@ pub enum AlertResponse {
     Key(aluminium_core::Key),
     /// Close the alert without a button.
     Dismiss,
+    /// Leave the alert up, unanswered, as a user who has not answered yet:
+    /// it stays on screen for [`Step::ExpectAlert`] and captures, until a
+    /// later armed answer completes it. A native driver cannot hold an
+    /// alert yet (`hold_next_alert`, a missing hook).
+    Hold,
 }
 
 impl fmt::Display for Step {
@@ -506,6 +585,7 @@ impl fmt::Display for Step {
                 write!(f, "choose menu item {path:?} in window {}", window.0)
             }
             Step::RespondToNextContextMenu(None) => write!(f, "dismiss the next context menu"),
+            Step::HoldNextContextMenu => write!(f, "hold the next context menu open"),
             Step::RespondToNextContextMenu(Some(path)) => {
                 write!(f, "choose {path:?} in the next context menu")
             }
@@ -575,6 +655,27 @@ impl fmt::Display for Step {
             Step::InterceptOpenUrl => write!(f, "intercept opened URLs"),
             Step::ExpectClipboard(text) => write!(f, "expect the clipboard to hold {text:?}"),
             Step::ExpectOpenedUrls(urls) => write!(f, "expect opened URLs {urls:?}"),
+            Step::PointerClick { target } => write!(f, "pointer click at the centre of {target}"),
+            Step::ExpectClearsTitleBar { target, bar } => {
+                write!(f, "expect {target} below a title bar of at least {bar}pt")
+            }
+            Step::ExpectPointerInView { target } => {
+                write!(f, "expect a pointer aimed at {target} to land in view")
+            }
+            Step::ExpectScrolledIntoView { target, shown } => {
+                write!(f, "expect {target} scrolled into view {shown}")
+            }
+            Step::ExpectWebMessages { target, messages } => {
+                write!(f, "expect {target}'s page to have received {messages:?}")
+            }
+            Step::ExpectAlert { window, title } => {
+                write!(f, "expect an alert {title:?} in window {}", window.0)
+            }
+            // As `expect_text(text, text)` printed it, which the example
+            // goldens record.
+            Step::ExpectShown(text) => {
+                write!(f, "expect {text:?} {:?}", Expect::Text(text.clone()))
+            }
         }
     }
 }
@@ -709,8 +810,10 @@ impl Scenario {
     }
 
     /// Assert that some widget shows exactly `text`.
+    /// Expect some visible widget to show exactly `text`
+    /// ([`Step::ExpectShown`]).
     pub fn expect_shown(self, text: &str) -> Self {
-        self.expect_text(text, text)
+        self.step(Step::ExpectShown(text.to_string()))
     }
 
     pub fn expect_absent(self, target: impl Into<Locator>) -> Self {
@@ -971,6 +1074,64 @@ impl Scenario {
         self.step(Step::ExpectClipboard(text.map(str::to_string)))
     }
 
+    /// Press and release the primary button at the centre of `target`
+    /// ([`Step::PointerClick`]).
+    pub fn pointer_click(self, target: impl Into<Locator>) -> Self {
+        self.step(Step::PointerClick {
+            target: target.into(),
+        })
+    }
+
+    /// Leave the next context menu up, unanswered
+    /// ([`Step::HoldNextContextMenu`]).
+    pub fn hold_next_context_menu(self) -> Self {
+        self.step(Step::HoldNextContextMenu)
+    }
+
+    /// Expect the main window to show an alert titled `title`
+    /// ([`Step::ExpectAlert`]).
+    pub fn expect_alert(self, title: &str) -> Self {
+        self.step(Step::ExpectAlert {
+            window: MAIN_WINDOW,
+            title: title.to_string(),
+        })
+    }
+
+    /// Expect `target` below its window's title bar, which is at least
+    /// `bar` points tall ([`Step::ExpectClearsTitleBar`]).
+    pub fn expect_clears_title_bar(self, target: impl Into<Locator>, bar: f32) -> Self {
+        self.step(Step::ExpectClearsTitleBar {
+            target: target.into(),
+            bar,
+        })
+    }
+
+    /// Expect a pointer aimed at `target` to land inside its window and
+    /// every enclosing scroll view ([`Step::ExpectPointerInView`]).
+    pub fn expect_pointer_in_view(self, target: impl Into<Locator>) -> Self {
+        self.step(Step::ExpectPointerInView {
+            target: target.into(),
+        })
+    }
+
+    /// Expect `target` scrolled into view, or not
+    /// ([`Step::ExpectScrolledIntoView`]).
+    pub fn expect_scrolled_into_view(self, target: impl Into<Locator>, shown: bool) -> Self {
+        self.step(Step::ExpectScrolledIntoView {
+            target: target.into(),
+            shown,
+        })
+    }
+
+    /// Expect `target`'s page to have received `messages`
+    /// ([`Step::ExpectWebMessages`]).
+    pub fn expect_web_messages(self, target: impl Into<Locator>, messages: &[&str]) -> Self {
+        self.step(Step::ExpectWebMessages {
+            target: target.into(),
+            messages: messages.iter().map(|m| m.to_string()).collect(),
+        })
+    }
+
     pub fn expect_opened_urls(self, urls: &[&str]) -> Self {
         self.step(Step::ExpectOpenedUrls(
             urls.iter().map(|u| u.to_string()).collect(),
@@ -1016,6 +1177,7 @@ pub enum Input {
         path: Vec<String>,
     },
     RespondToNextContextMenu(Option<Vec<String>>),
+    HoldNextContextMenu,
     SecondaryClick {
         id: WidgetId,
         x: f32,
@@ -1101,6 +1263,7 @@ impl Input {
             Input::RespondToNextFileDialog(_) => "answering file panels",
             Input::ChooseMenuItem { .. } => "choosing menu bar items",
             Input::RespondToNextContextMenu(_) => "answering context menus",
+            Input::HoldNextContextMenu => "holding context menus open",
             Input::SecondaryClick { .. } => "secondary clicks",
             Input::RespondToNextAlert(_) => "answering alerts",
             Input::PointerDown { .. }
@@ -1238,6 +1401,55 @@ pub trait ScenarioTarget {
     /// refuses.
     fn clipboard(&self) -> Result<Option<String>, String> {
         Err("this target cannot read the clipboard".to_string())
+    }
+
+    /// Widget `id`'s frame in its window's content coordinates, and the
+    /// window, as this target shows it ([`Step::PointerClick`],
+    /// [`Step::ExpectClearsTitleBar`]). The default refuses.
+    fn window_frame(&self, id: WidgetId) -> Result<(WindowId, Rect), String> {
+        Err(format!("this target cannot place {id} in its window"))
+    }
+
+    /// Whether `id` has been scrolled into view
+    /// ([`Step::ExpectScrolledIntoView`]). The default cannot read it back.
+    fn scrolled_into_view(&self, id: WidgetId) -> Result<bool, String> {
+        let _ = id;
+        Err(crate::native::hooks::missing_readback_named(
+            "scrolled_into_view",
+        ))
+    }
+
+    /// The messages web view `id`'s page received from the app
+    /// ([`Step::ExpectWebMessages`]). The default cannot read them back.
+    fn web_messages(&self, id: WidgetId) -> Result<Vec<String>, String> {
+        let _ = id;
+        Err(crate::native::hooks::missing_readback_named("web_messages"))
+    }
+
+    /// The item titles of the context menu open in `window`, in order
+    /// (`None`: no menu open), for captures. The default refuses as a
+    /// missing readback.
+    fn context_menu_items(&self, window: WindowId) -> Result<Option<Vec<String>>, String> {
+        let _ = window;
+        Err(crate::native::hooks::missing_readback_named(
+            "context_menu_items",
+        ))
+    }
+
+    /// The titles of the alerts `window` shows, front first
+    /// ([`Step::ExpectAlert`]). The default refuses as a missing readback.
+    fn alert_titles(&self, window: WindowId) -> Result<Vec<String>, String> {
+        let _ = window;
+        Err(crate::native::hooks::missing_readback_named("alert_titles"))
+    }
+
+    /// The insets `window` reports ([`Step::ExpectClearsTitleBar`]). The
+    /// default cannot read them back.
+    fn window_insets(&self, window: WindowId) -> Result<aluminium_core::WindowInsets, String> {
+        let _ = window;
+        Err(crate::native::hooks::missing_readback_named(
+            "window_insets",
+        ))
     }
 
     /// The URLs opened since [`Step::InterceptOpenUrl`]
@@ -1516,6 +1728,23 @@ fn native_only(locator: &Locator, tree: &Tree, step: &str) -> Result<WidgetId, S
     })
 }
 
+/// The composed toolbar's search field with placeholder `placeholder` in
+/// `window`: a `TextInput` widget, which a backend that does not declare
+/// `toolbars` shows in place of a native search item.
+fn composed_search(tree: &Tree, window: WindowId, placeholder: &str) -> Option<WidgetId> {
+    let reachable = tree.reachable_from(&[window]);
+    tree.nodes
+        .iter()
+        .find(|n| {
+            reachable.contains(&n.id)
+                && n.placeholder == placeholder
+                && n.state
+                    .as_ref()
+                    .is_some_and(|s| s.kind == aluminium_core::WidgetKind::TextInput)
+        })
+        .map(|n| n.id)
+}
+
 /// Run `scenario` against `target`, stopping at the first failing step.
 ///
 /// The target must have been built from `scenario.app()`.
@@ -1614,6 +1843,7 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                 window: *window,
                 path: path.clone(),
             }),
+            Step::HoldNextContextMenu => target.input(&Input::HoldNextContextMenu),
             Step::RespondToNextContextMenu(path) => {
                 target.input(&Input::RespondToNextContextMenu(path.clone()))
             }
@@ -1622,7 +1852,7 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                 x,
                 y,
             } => locator
-                .resolve(&target.tree())
+                .resolve_context_menu(&target.tree())
                 .and_then(|id| target.input(&Input::SecondaryClick { id, x: *x, y: *y })),
             Step::RespondToNextAlert(response) => {
                 target.input(&Input::RespondToNextAlert(*response))
@@ -1663,6 +1893,149 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
             Step::PointerCancel { window } => {
                 target.input(&Input::PointerCancel { window: *window })
             }
+            Step::PointerClick { target: locator } => (|| {
+                let id = locator.resolve(&target.tree())?;
+                let (window, frame) = target.window_frame(id)?;
+                let (x, y) = (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0);
+                let press = PointerPress::new(aluminium_core::PointerButton::Primary);
+                target.input(&Input::PointerDown {
+                    window,
+                    x,
+                    y,
+                    press,
+                })?;
+                target.input(&Input::PointerUp {
+                    window,
+                    x,
+                    y,
+                    press,
+                })
+            })(),
+            Step::ExpectClearsTitleBar {
+                target: locator,
+                bar,
+            } => (|| {
+                let id = locator.resolve(&target.tree())?;
+                let (window, frame) = target.window_frame(id)?;
+                let insets = target.window_insets(window)?;
+                if insets.top < bar - 0.01 {
+                    return Err(format!(
+                        "expected a title bar of at least {bar}pt, but {window:?} reports a top \
+                         inset of {}",
+                        insets.top
+                    ));
+                }
+                if frame.y < insets.top - 0.01 {
+                    return Err(format!(
+                        "expected {id} to clear the top inset {}, but its top edge is at {}",
+                        insets.top, frame.y
+                    ));
+                }
+                Ok(())
+            })(),
+            Step::ExpectPointerInView { target: locator } => (|| {
+                let tree = target.tree();
+                let id = locator.resolve(&tree)?;
+                let (window, frame) = target.window_frame(id)?;
+                let (x, y) = (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0);
+                let inside = |r: Rect| {
+                    x >= r.x - 0.01
+                        && x <= r.x + r.width + 0.01
+                        && y >= r.y - 0.01
+                        && y <= r.y + r.height + 0.01
+                };
+                let size = tree
+                    .windows
+                    .iter()
+                    .find(|w| w.id == window)
+                    .ok_or_else(|| format!("{window:?} is not open"))?;
+                if !inside(Rect::new(0.0, 0.0, size.width, size.height)) {
+                    return Err(format!(
+                        "expected a pointer aimed at {id} to land in {window:?} ({}x{}), but \
+                         it lands at ({x}, {y})",
+                        size.width, size.height
+                    ));
+                }
+                let mut parent = tree.node(id).map(|n| n.parent);
+                while let Some(up) = parent {
+                    let Some(container) = crate::tree::container_of(up) else {
+                        break;
+                    };
+                    if let aluminium_core::NativeParent::ScrollContent(scroll) = up {
+                        let (_, view) = target.window_frame(scroll)?;
+                        if !inside(view) {
+                            return Err(format!(
+                                "expected a pointer aimed at {id} to land in its scroll view \
+                                 {scroll} at {view:?}, but it lands at ({x}, {y})"
+                            ));
+                        }
+                    }
+                    parent = tree.node(container).map(|n| n.parent);
+                }
+                Ok(())
+            })(),
+            Step::ExpectScrolledIntoView {
+                target: locator,
+                shown,
+            } => (|| {
+                let id = locator.resolve(&target.tree())?;
+                let have = target.scrolled_into_view(id)?;
+                if have == *shown {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "expected {id} scrolled into view {shown}, but it is {}",
+                        if have { "in view" } else { "out of view" }
+                    ))
+                }
+            })(),
+            Step::ExpectShown(text) => {
+                let tree = target.tree();
+                let showing: Vec<WidgetId> = tree
+                    .nodes
+                    .iter()
+                    .filter(|n| {
+                        n.state.as_ref().and_then(|s| s.text.as_deref()) == Some(text.as_str())
+                    })
+                    .map(|n| n.id)
+                    .collect();
+                if showing.is_empty() {
+                    Err(format!(
+                        "no widget matches {}",
+                        Locator::text(text.as_str())
+                    ))
+                } else if showing.iter().all(|id| tree.effectively_hidden(*id)) {
+                    Err(format!(
+                        "expected {text:?} shown, but every widget showing it is hidden: {showing:?}"
+                    ))
+                } else {
+                    Ok(())
+                }
+            }
+            Step::ExpectAlert { window, title } => target.alert_titles(*window).and_then(|have| {
+                if have.iter().any(|t| t == title) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "expected an alert {title:?} in window {}, but it shows {have:?}",
+                        window.0
+                    ))
+                }
+            }),
+            Step::ExpectWebMessages {
+                target: locator,
+                messages,
+            } => (|| {
+                let id = locator.resolve(&target.tree())?;
+                let have = target.web_messages(id)?;
+                if have == *messages {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "expected {id}'s page to have received {messages:?}, but it has {have:?}"
+                    ))
+                }
+            })(),
             Step::SimulateEnvironment(environment) => {
                 target.input(&Input::SimulateEnvironment(*environment))
             }
@@ -1679,12 +2052,22 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                 window,
                 title,
                 text,
-            } => target.input(&Input::TypeInToolbarSearch {
-                window: *window,
-                title: title.clone(),
-                item: None,
-                text: text.clone(),
-            }),
+            } => {
+                // A backend without native toolbars (Win32, the composed
+                // toolbar) shows the search field as a TextInput: type into
+                // it through the normal text path. Only a native toolbar
+                // search field takes the driver's `type_in_toolbar_search`.
+                let tree = target.tree();
+                match composed_search(&tree, *window, title) {
+                    Some(id) => target.perform(id, &NativeAction::SetText(text.clone())),
+                    None => target.input(&Input::TypeInToolbarSearch {
+                        window: *window,
+                        title: title.clone(),
+                        item: None,
+                        text: text.clone(),
+                    }),
+                }
+            }
             Step::ClickStatusItem { title, button } => target.input(&Input::ClickStatusItem {
                 title: title.clone(),
                 item: None,
@@ -1780,7 +2163,15 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                             Ok(image) => (Some(image), None),
                             Err(why) => (None, Some(why)),
                         };
-                        let layout = target.tree().render_window(*window);
+                        let mut layout = target.tree().render_window(*window);
+                        // Alerts and menus are not widgets: list the ones on
+                        // screen.
+                        for title in target.alert_titles(*window).unwrap_or_default() {
+                            layout.push_str(&format!("  alert {title:?}\n"));
+                        }
+                        if let Ok(Some(items)) = target.context_menu_items(*window) {
+                            layout.push_str(&format!("  context menu {items:?}\n"));
+                        }
                         report.captures.push(crate::visual::Capture {
                             name: name.clone(),
                             layout,

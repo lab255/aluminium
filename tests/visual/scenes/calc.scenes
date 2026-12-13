@@ -6,3 +6,9 @@ scene sum
   click "5"
   click "="
   expect-shown "12"
+
+# A pending operation (WS-11B's `calc` capture scene).
+scene in-use
+  click id key-7
+  click id key-×
+  click id key-6

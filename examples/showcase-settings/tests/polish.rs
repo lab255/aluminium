@@ -65,6 +65,15 @@ const KNOWN: &[(&str, &str, &str, &str)] = &[
         "the control inset from each row's trailing edge differ",
         "WS-7D (measure the control slot)",
     ),
+    // - on Windows the Form puts each card's control at the trailing edge
+    //   (the Settings app's cards), which the check reads as unaligned
+    //   leading edges (General's Select, switches and radio group);
+    (
+        "windows",
+        "form_columns_align",
+        "the controls' leading edges differ",
+        "WS-7D follow-up (Windows cards)",
+    ),
     // - under the Windows and GNOME presets a number input's first
     //   baseline is 3-4pt above its row label's (not on macOS);
     (
@@ -79,29 +88,7 @@ const KNOWN: &[(&str, &str, &str, &str)] = &[
         "NumberInput",
         "WS-7D (preset metrics) / WS-10B",
     ),
-    // - the gap from the Accounts list to the Selected account header
-    //   spans the Add Account button, which carries no polish tag;
-    (
-        "*",
-        "spacing_on_scale",
-        "\"Selected account\"",
-        "WS-7D (untagged buttons between sections)",
-    ),
-    // - the banner's Sign In sits after the growing text column and
-    //   before Dismiss, so neither of its insets in the banner is a scale
-    //   value (the trailing one is Dismiss plus a gap plus the padding).
-    (
-        "*",
-        "spacing_on_scale",
-        "\"Sign In\"",
-        "WS-7D / WS-10A (banner actions)",
-    ),
 ];
-
-/// Known findings that #42 (WS-7D) removes: until it is on main they may
-/// or may not occur, so they are not reported as stale. Delete them, and
-/// this list, in the merge of main after #42.
-const GONE_WITH_42: &[&str] = &["\"Selected account\"", "\"Sign In\""];
 
 fn known(preset: Preset, message: &str) -> Option<usize> {
     KNOWN.iter().position(|(p, assertion, text, _)| {
@@ -162,7 +149,7 @@ fn every_pane_passes_polish_under_every_preset() {
     let stale: Vec<_> = KNOWN
         .iter()
         .zip(matched)
-        .filter(|(k, m)| !m && !GONE_WITH_42.contains(&k.2))
+        .filter(|(_, m)| !m)
         .map(|(k, _)| k)
         .collect();
     assert!(

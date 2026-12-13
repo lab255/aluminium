@@ -472,6 +472,8 @@ pub fn scenarios() -> Vec<Scenario> {
         scroll_to_visible(),
         accessibility_states(),
         backdrop(),
+        pointer_scrolled(),
+        pointer_split_pane(),
         menu_item_state(),
         context_menu_closed_by_rebuild(),
         themed_accessibility(),
@@ -1931,7 +1933,10 @@ fn web_view() -> Scenario {
     .expect_shown("web title Page")
     .web_post_from_page(Locator::nth(WidgetKind::WebView, 0), "ping")
     .expect_shown("web message ping")
+    .expect_web_messages(Locator::nth(WidgetKind::WebView, 0), &[])
     .click("Post")
+    // The page received the app's message.
+    .expect_web_messages(Locator::nth(WidgetKind::WebView, 0), &["hello page"])
 }
 
 /// `MaxLines`, `FollowTail` and `AppendText`: appended lines, capped.
@@ -1966,13 +1971,23 @@ fn log_view() -> Scenario {
 }
 
 /// `WindowInsetsChanged`: a full-size-content window reports the title
-/// bar it draws its content under, and padded content clears it.
+/// bar it draws its content under, and padded content clears it. The
+/// title bar is the platform's (AppKit's is 32pt on macOS 27), so the
+/// label says only that it is at least the reference's 28pt; natively the
+/// shadow takes the platform's insets (`TestDriverExt::window_insets`), so
+/// frames still compare exactly.
 fn window_insets() -> Scenario {
     Scenario::new("window-insets", || {
         App::new().window(
             Window::new("Insets", || {
                 SafeArea::new(
-                    Text::dynamic(|| format!("top {}", use_window_insets().top)).test_id("label"),
+                    Text::dynamic(|| {
+                        format!(
+                            "clears the title bar {}",
+                            use_window_insets().top >= TITLE_BAR
+                        )
+                    })
+                    .test_id("label"),
                 )
                 .into()
             })
@@ -1980,8 +1995,18 @@ fn window_insets() -> Scenario {
             .size(420.0, 300.0),
         )
     })
+    // The app sees the reported inset as a title bar of at least 28pt…
+    .expect_text(Locator::test_id("label"), "clears the title bar true")
+    // …the window reports it, and the safe area puts the label below it.
+    .expect_clears_title_bar(Locator::test_id("label"), TITLE_BAR)
     .snapshot("insets")
 }
+
+/// The shortest title bar a full-size-content window may report: a
+/// minimum, not the platforms' values (AppKit reports 32pt, GTK 46pt
+/// with libadwaita and 45pt without). The label must clear whatever the
+/// platform reports, which the shadow lays out with too.
+const TITLE_BAR: f32 = 28.0;
 
 /// `SetToolbar`, `SetToolbarItemState`, `ToolbarAction` and
 /// `ToolbarSearchChanged`.
@@ -2145,7 +2170,10 @@ fn scroll_to_visible() -> Scenario {
             .into()
         })
     })
+    .expect_scrolled_into_view("far", false)
     .click("Jump")
+    // The far button is revealed, not just asked about.
+    .expect_scrolled_into_view("far", true)
 }
 
 /// `AccessibilitySelected` and `AccessibilityRequired`, in the platform
@@ -2168,7 +2196,6 @@ fn accessibility_states() -> Scenario {
 /// it) stays below the card laid over it, which takes the pointer press
 /// (the card reports presses; the backdrop does not).
 fn backdrop() -> Scenario {
-    let primary = PointerPress::new(PointerButton::Primary);
     Scenario::new("backdrop", || {
         window("Backdrop", || {
             let clicks = signal(0u32);
@@ -2206,11 +2233,81 @@ fn backdrop() -> Scenario {
         })
     })
     .snapshot("backdrop below the card")
-    // The card's centre, over the section: the card sits at the top of
-    // its cell (a backdrop takes no part in the row's baseline).
-    .pointer_down(76.0, 36.0, primary)
-    .pointer_up(76.0, 36.0, primary)
+    // The card's centre, over the section, read from the card's frame
+    // (where the row puts the card is the layout's business, not this
+    // scenario's: #45 moves it to the top of its cell).
+    .pointer_click(Locator::test_id("card"))
     .expect_shown("card presses 1")
+}
+
+/// A pointer aimed at a button its scroll view scrolled into view lands
+/// in view: where the platform shows it, the scroll offset counted, not
+/// where it would be unscrolled (below the window). The reference keeps no
+/// scroll offset and its presses cannot reach scrolled content, so this
+/// checks the aim, not a press.
+fn pointer_scrolled() -> Scenario {
+    Scenario::new("pointer-scrolled", || {
+        window("Scrolled pointer", || {
+            let handle = FocusHandle::new();
+            let h = handle.clone();
+            Scroll::new(
+                Column::new()
+                    .padding(16.0)
+                    .child(Button::new("Jump").on_click(move || h.scroll_to_visible()))
+                    .child(Spacer::fixed(2000.0))
+                    .child(Button::new("far").focus_handle(&handle)),
+            )
+            .into()
+        })
+    })
+    .expect_pointer_in_view("Jump")
+    .click("Jump")
+    .expect_pointer_in_view("far")
+}
+
+/// A pad in a split view's second pane pressed with the pointer: the
+/// press lands in that pane (past the first pane and the divider), not at
+/// the same offset in the first.
+fn pointer_split_pane() -> Scenario {
+    Scenario::new("pointer-split-pane", || {
+        App::new().window(
+            Window::new("Split pointer", || {
+                let presses = signal(0u32);
+                SplitView::new()
+                    .pane(
+                        Pane::new(Text::new("left pane"))
+                            .size(200.0)
+                            .limits(150.0, 400.0),
+                    )
+                    .pane(
+                        Pane::new(
+                            Column::new()
+                                .child(
+                                    Surface::new()
+                                        .width(120.0)
+                                        .height(40.0)
+                                        .background(Rgba::rgb(220, 220, 220))
+                                        .a11y_label("Right pad")
+                                        .test_id("right")
+                                        .on_pointer_events(PointerMask::PRESS, move |e| {
+                                            if e.phase == PointerPhase::Down {
+                                                presses.update(|n| *n += 1);
+                                            }
+                                        }),
+                                )
+                                .child(Text::dynamic(move || {
+                                    format!("right presses {}", presses.get())
+                                })),
+                        )
+                        .limits(200.0, f32::INFINITY),
+                    )
+                    .into()
+            })
+            .size(600.0, 300.0),
+        )
+    })
+    .pointer_click(Locator::test_id("right"))
+    .expect_shown("right presses 1")
 }
 
 /// `SetMenuItemState`: a menu bar item follows its enabled signal.
