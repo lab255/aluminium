@@ -59,6 +59,14 @@ pub(crate) struct Node {
     pub explicit_focusable: Option<bool>,
     /// Lays out as if absent (see [`Tree::set_layout_transparent`]).
     pub layout_transparent: bool,
+    /// The node is a composite (WS-3 Phase B): the runtime expands it
+    /// when it is attached.
+    pub composite: bool,
+    /// The composite whose slot holds this node. Such a node is placed by
+    /// that composite's expansion, which may move it: removing the
+    /// expansion detaches it (keeping the node, its props and children)
+    /// rather than destroying it.
+    pub slot_owner: Option<NodeId>,
 }
 
 /// What a window's layout needs.
@@ -111,6 +119,13 @@ pub(crate) struct TextPolicy {
 pub(crate) struct Removed {
     pub nodes: Vec<NodeId>,
     pub widgets: Vec<WidgetId>,
+    /// Slotted nodes found under the removed subtree: detached, not
+    /// removed (see [`Node::slot_owner`]).
+    pub orphans: Vec<NodeId>,
+    /// Widgets of detached nodes that were destroyed (the nodes stay), by
+    /// node: their per-widget state moves to the node's new widget when it
+    /// is attached again.
+    pub detached: Vec<(NodeId, WidgetId)>,
 }
 
 /// A timer started by the ops client.
@@ -165,6 +180,9 @@ pub(crate) struct Tree {
     pub pending_focus: Vec<WidgetId>,
     /// The widget with keyboard focus, as last reported by the backend.
     pub focused: Option<WidgetId>,
+    /// Composite nodes attached to a window since the runtime last looked
+    /// (it expands them).
+    pub attached_composites: Vec<NodeId>,
 }
 
 /// The native widget kind of an element kind, if it has one.
@@ -415,6 +433,7 @@ impl Tree {
             text_policies: HashMap::new(),
             pending_focus: Vec::new(),
             focused: None,
+            attached_composites: Vec::new(),
         }
     }
 
@@ -557,6 +576,8 @@ impl Tree {
             is_root: false,
             explicit_focusable: None,
             layout_transparent: false,
+            composite: false,
+            slot_owner: None,
         });
         self.ids.insert(id, key);
         if let Some(wkind) = wkind {
@@ -666,6 +687,10 @@ impl Tree {
         let node = &mut self.nodes[key];
         node.native_parent = Some(native_parent);
         node.window = Some(window);
+        if node.composite {
+            self.attached_composites.push(node.id);
+        }
+        let node = &self.nodes[key];
         let kind = node.kind;
         if let Some(wkind) = native_kind(kind) {
             let id = WidgetId(self.next_widget);
@@ -707,7 +732,7 @@ impl Tree {
         }
         let gone = node.children.split_off(start);
         for child in gone {
-            self.remove_subtree(child, &mut removed);
+            self.remove_or_rescue(child, &mut removed);
         }
         // Any removal reshapes the taffy tree, whether or not a native
         // widget was involved (virtual columns and spacers still occupy
@@ -736,6 +761,21 @@ impl Tree {
         removed
     }
 
+    /// Remove the unlinked child `key` of a node being removed, unless it
+    /// is slotted: a slotted node outlives the expansion that placed it, so
+    /// it is detached (its widgets destroyed, the node kept) and reported
+    /// as an orphan for its owner to place again.
+    fn remove_or_rescue(&mut self, key: LKey, removed: &mut Removed) {
+        if self.nodes[key].slot_owner.is_some() {
+            self.unlink_taffy(key);
+            self.nodes[key].parent = None;
+            self.detach_subtree(key, removed);
+            removed.orphans.push(self.nodes[key].id);
+        } else {
+            self.remove_subtree(key, removed);
+        }
+    }
+
     /// Destroy native widgets leaf-first, drop logical and taffy nodes, and
     /// clear lookup entries. The caller has unlinked `key` from its parent.
     pub(crate) fn remove_subtree(&mut self, key: LKey, removed: &mut Removed) {
@@ -744,7 +784,7 @@ impl Tree {
         };
         let children = std::mem::take(&mut node.children);
         for child in children {
-            self.remove_subtree(child, removed);
+            self.remove_or_rescue(child, removed);
         }
         let node = self.nodes.remove(key).expect("node exists");
         self.ids.remove(&node.id);
@@ -779,6 +819,78 @@ impl Tree {
             self.taffy.mark_dirty(parent).expect("taffy mark_dirty");
             self.layout_dirty = true;
         }
+    }
+
+    /// Take `key`'s taffy node out of its taffy parent, dirtying the parent.
+    fn unlink_taffy(&mut self, key: LKey) {
+        let taffy_node = self.nodes[key].taffy;
+        if let Some(parent) = self.taffy.parent(taffy_node) {
+            let _ = self.taffy.remove_child(parent, taffy_node);
+            self.taffy.mark_dirty(parent).expect("taffy mark_dirty");
+        }
+        self.layout_dirty = true;
+    }
+
+    /// Detach the attached node `key` from its parent and its window: its
+    /// widgets are destroyed, but the nodes stay, with their props (sent
+    /// again in the `Create`s when the node is attached again), children,
+    /// listeners and slots. A no-op for a detached node.
+    pub(crate) fn detach(&mut self, key: LKey) -> Removed {
+        let mut removed = Removed::default();
+        let Some(parent) = self.nodes[key].parent else {
+            return removed;
+        };
+        self.nodes[parent].children.retain(|c| *c != key);
+        self.unlink_taffy(key);
+        self.nodes[key].parent = None;
+        self.detach_subtree(key, &mut removed);
+        if self.nodes[parent].layout_transparent {
+            self.refresh_layout_style(parent);
+            self.refresh_transparent_parent(parent);
+        }
+        removed
+    }
+
+    /// Destroy the widgets of `key`'s subtree, keeping the nodes, which
+    /// become detached. The caller has unlinked `key` from its parent.
+    fn detach_subtree(&mut self, key: LKey, removed: &mut Removed) {
+        let children = self.nodes[key].children.clone();
+        for child in children {
+            self.detach_subtree(child, removed);
+        }
+        let node = &mut self.nodes[key];
+        node.native_parent = None;
+        node.window = None;
+        let Some(id) = node.widget.take() else {
+            return;
+        };
+        let node_id = node.id;
+        // The props the widget had become the props of its next `Create`.
+        let mut props = node.applied_props.clone();
+        if let Some(text) = self
+            .wanted_text
+            .get(&id)
+            .or_else(|| self.native_text.get(&id))
+        {
+            props.retain(|p| !matches!(p, Prop::Text(_)));
+            props.push(Prop::Text(text.clone()));
+        }
+        self.nodes[key].create_props = props;
+        self.mutations.push(Mutation::Destroy { id });
+        self.pending_creates.remove(&id);
+        self.widget_lookup.remove(&id);
+        self.native_text.remove(&id);
+        self.frames.remove(&id);
+        self.scroll_content.remove(&id);
+        self.hidden_applied.remove(&id);
+        self.composition.remove(&id);
+        self.wanted_text.remove(&id);
+        self.pending_focus.retain(|w| *w != id);
+        if self.focused == Some(id) {
+            self.focused = None;
+        }
+        removed.detached.push((node_id, id));
+        self.layout_dirty = true;
     }
 
     /// Apply a prop change to a node: the unchanged-value cutoff, echo

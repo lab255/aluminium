@@ -79,7 +79,7 @@ fn edit_style_rc(view: View, edit: Rc<dyn Fn(&mut Style)>) -> View {
                 node: ViewNode::Dyn(dv),
             }
         }
-        node @ (ViewNode::Scoped(_) | ViewNode::Keyed(_)) => {
+        node @ (ViewNode::Scoped(_) | ViewNode::Keyed(_) | ViewNode::Adopt(_)) => {
             edit_style_rc(Column::new().child(View { node }).into(), edit)
         }
     }
