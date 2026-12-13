@@ -135,7 +135,10 @@ fn app_name() -> String {
 /// The name an app bar's app menu and its About, Hide and Quit items use:
 /// the title of the app's first menu when that menu holds only app-menu
 /// items (About, Settings, Services, Hide, Quit; it is the app's own app
-/// menu, which the assembly empties), else the process name. The bold
+/// menu, which the assembly empties) and at least one only an app menu
+/// has (About, Services, Hide, Hide Others), else the process name. A
+/// cross-platform File menu holding just Quit (or a Tools menu holding
+/// Settings) is not an app menu. The bold
 /// title AppKit draws in the menu bar is the bundle's name and is not
 /// ours to change; the menu's title is what assistive technology reads.
 fn app_menu_name(menus: &[NativeMenu]) -> String {
@@ -149,6 +152,15 @@ fn app_menu_name(menus: &[NativeMenu]) -> String {
                 NativeMenuEntry::Item(item) => is_app_menu_role(item.role),
                 NativeMenuEntry::Separator => true,
                 _ => false,
+            })
+            && menu.entries.iter().any(|entry| {
+                matches!(
+                    entry,
+                    NativeMenuEntry::Item(item) if matches!(
+                        item.role,
+                        Some(MenuRole::About | MenuRole::Services | MenuRole::Hide | MenuRole::HideOthers)
+                    )
+                )
             })
     });
     match own_app_menu {
