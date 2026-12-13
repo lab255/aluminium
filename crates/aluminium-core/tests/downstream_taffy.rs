@@ -46,7 +46,13 @@ fn an_app_outside_the_workspace_resolves_the_patched_taffy() {
 
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let out = Command::new(cargo)
-        .args(["metadata", "--format-version", "1", "--offline", "--manifest-path"])
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--offline",
+            "--manifest-path",
+        ])
         .arg(app.join("Cargo.toml"))
         .output()
         .expect("run cargo metadata");

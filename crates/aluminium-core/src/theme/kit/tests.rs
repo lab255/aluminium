@@ -177,20 +177,35 @@ fn a_thousand_random_kits_build_and_validate() {
         let theme = std::panic::catch_unwind(|| kit.build())
             .unwrap_or_else(|_| panic!("seed {seed}: build panicked for {kit:?}"));
         assert_finite(&theme, seed);
-        // WS-9 Phase D: a group is never less rounded than its controls (a
-        // pill kit's controls are fully rounded; its groups follow the base
-        // radius, so they are compared with the small step).
+        // WS-9 Phase D: a group is more rounded than its controls (1.5× the
+        // base radius, WAVE4B §2.6 trait 2), and square only in a sharp kit.
+        // The one exception is a pill kit: its controls are fully rounded
+        // (`medium` is `full`), which no container follows, so its groups
+        // keep the 1.5× rule: between the small (½× base) and large (2×
+        // base) steps, and never fully round.
         let r = &theme.metrics.radius;
-        let control = if r.medium >= r.full {
-            r.small
-        } else {
-            r.medium
-        };
-        assert!(
-            theme.metrics.radius_group >= control,
-            "seed {seed}: radius_group {} below the control radius {control} for {kit:?}",
-            theme.metrics.radius_group
-        );
+        let group = theme.metrics.radius_group;
+        match kit.radius.style {
+            RadiusStyle::Sharp => assert_eq!(group, 0.0, "seed {seed}"),
+            RadiusStyle::Rounded => assert!(
+                group >= r.medium,
+                "seed {seed}: radius_group {group} below the control radius {} for {kit:?}",
+                r.medium
+            ),
+            RadiusStyle::Pill => {
+                assert_eq!(
+                    r.medium, r.full,
+                    "seed {seed}: pill controls are fully rounded"
+                );
+                assert!(
+                    r.small <= group && group <= r.large && group < r.full,
+                    "seed {seed}: a pill kit's radius_group {group} is not 1.5× its base \
+                     ({} to {})",
+                    r.small,
+                    r.large
+                );
+            }
+        }
         assert!(theme.metrics.radius_group.is_finite(), "seed {seed}");
         for warning in kit.validate() {
             match warning {
