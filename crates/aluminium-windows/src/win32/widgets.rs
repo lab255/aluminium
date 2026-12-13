@@ -196,12 +196,16 @@ pub(super) fn create_widget(
             (WC_STATIC, WS_CHILD | WS_VISIBLE)
         }
     };
-    // An editor in a text field's themed chrome draws no frame of its own.
-    let style = if is_editor(kind) && in_field_chrome(&shared.state.borrow(), parent) {
-        style & !WS_BORDER
-    } else {
-        style
-    };
+    // An editor in a text field's themed chrome draws no frame of its own,
+    // nor does a borderless one (`Prop::Borderless`, decided at creation as
+    // `WS_BORDER` is: see `in_field_chrome`).
+    let borderless = props.iter().any(|p| matches!(p, Prop::Borderless(true)));
+    let style =
+        if is_editor(kind) && (borderless || in_field_chrome(&shared.state.borrow(), parent)) {
+            style & !WS_BORDER
+        } else {
+            style
+        };
 
     // Scroll and radio-group containers use our own classes and need the
     // shared state pointer (same WM_NCCREATE/WM_NCDESTROY protocol as
@@ -1135,6 +1139,14 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 update_label_style(shared, id);
             }
         }
+        // Read from the `Create` props, where the EDIT's border is decided
+        // (`create_widget`); an EDIT cannot change it afterwards, and the
+        // core sets it once, when the editor is built.
+        Prop::Borderless(_) if is_editor(kind) => {}
+        // A themed field's chrome: the editor inside it is still found by
+        // the chrome's shape (`in_field_chrome`) until that rule reads this
+        // marker.
+        Prop::FieldChrome(_) => {}
         Prop::Backdrop(backdrop) => {
             let changed = super::order::set_backdrop(&mut shared.state.borrow_mut(), id, backdrop);
             if changed {

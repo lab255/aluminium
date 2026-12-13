@@ -1,0 +1,20 @@
+[package]
+name = "showcase-settings"
+description = "Aluminium sample app: a preferences-only app with five panes and every field type"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "showcase-settings"
+path = "src/main.rs"
+
+[dependencies]
+aluminium = { workspace = true }
+
+[dev-dependencies]
+# Polish assertions (`polish::check_scene`) and the preset themes, for the
+# headless acceptance tests in `tests/`.
+aluminium-testkit = { path = "../../crates/aluminium-testkit" }

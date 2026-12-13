@@ -1,0 +1,59 @@
+# Visual scenes for examples/showcase-settings (docs/TESTING.md, "Visual
+# snapshots"; docs/design/WAVE4B.md §3.4), captured as
+# showcase-settings.<scene>.light/.dark. The initial window is the General
+# pane. Scene names use `-` where §3.4 writes a second `.`
+# (settings.accounts.banner-dismissed is `accounts-banner-dismissed`): the
+# scene syntax allows only lower-case letters, digits and `-`.
+#
+# Panes are chosen with their View menu commands (View ▸ Accounts, ⌘3),
+# not by the sidebar rows' text: a native sidebar row is not a button.
+#
+# Scenes that cannot be captured natively yet are kept here as comments
+# (the scene's steps, then why). Restore each when its owner fixes it.
+#
+# TODO(WS-7, WS-5): advanced-reset-alert (`menu "View" "Advanced"`, `type
+#   id advanced.server-url "not a url"`, `type id advanced.port "99999"`,
+#   `alert hold`, `click "Reset All Settings…"`, `expect-alert "Reset all
+#   settings?"`): not captured on any of the three native backends; no
+#   driver holds the alert up for the capture. Headless, the alert is
+#   covered by examples/showcase-settings/tests/behaviour.rs.
+# TODO(WS-5, WS-6): search (`toolbar-search "notif"`, `expect-shown
+#   "Notifications"`, `expect-absent "Advanced"`): not captured on Win32,
+#   which has no toolbars; no type_in_toolbar_search on the AppKit and GTK
+#   drivers either. Headless, the filter is covered by
+#   examples/showcase-settings/tests/behaviour.rs.
+
+scene general
+  expect-shown "Language"
+
+scene appearance
+  menu "View" "Appearance"
+  expect-shown "Accent colour"
+
+scene accounts
+  menu "View" "Accounts"
+  expect-shown "Selected account"
+
+scene accounts-banner-dismissed
+  menu "View" "Accounts"
+  click "Dismiss"
+  expect-absent "Sign In"
+
+scene notifications
+  menu "View" "Notifications"
+  expect-shown "Quiet hours"
+
+scene notifications-disabled
+  menu "View" "Notifications"
+  toggle label "Allow notifications"
+
+scene advanced-errors
+  menu "View" "Advanced"
+  type id advanced.server-url "not a url"
+  type id advanced.port "99999"
+  expect-shown "Enter a URL that starts with https://"
+  expect-shown "Enter a port between 1 and 65535."
+
+scene compact
+  resize 420 480
+  expect-shown "Show Sidebar"

@@ -2541,6 +2541,62 @@ fn an_editor_in_themed_field_chrome_has_no_frame() {
     );
 }
 
+/// WS-2C2: a borderless editor (`Prop::Borderless`) is created without
+/// `WS_BORDER`, native or in themed chrome, text field and text area alike;
+/// one without the prop keeps its frame.
+#[test]
+fn a_borderless_editor_has_no_frame() {
+    let _serial = serial();
+    let driver = start(window(|| {
+        Column::new()
+            .gap(8.0)
+            .child(
+                TextInput::new()
+                    .a11y_label("Framed")
+                    .control_style(ControlStyle::Native),
+            )
+            .child(
+                TextInput::new()
+                    .borderless()
+                    .a11y_label("Plain")
+                    .control_style(ControlStyle::Native),
+            )
+            .child(TextArea::new().a11y_label("Framed area").height(60.0))
+            .child(
+                TextArea::new()
+                    .borderless()
+                    .a11y_label("Plain area")
+                    .height(60.0),
+            )
+            .into()
+    }));
+    // As above: a framed EDIT insets its formatting rectangle by the
+    // border it draws inside its client area.
+    let text_left = |kind: WidgetKind, n: usize| {
+        use windows::Win32::UI::Controls::EM_GETRECT;
+        use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+        let hwnd = driver.hwnd(nth(&driver, kind, n)).unwrap();
+        let mut rect = RECT::default();
+        // SAFETY: EM_GETRECT writes a RECT to a live EDIT of this thread.
+        unsafe {
+            SendMessageW(
+                hwnd,
+                EM_GETRECT,
+                None,
+                Some(LPARAM(&mut rect as *mut RECT as isize)),
+            );
+        }
+        rect.left
+    };
+    for kind in [WidgetKind::TextInput, WidgetKind::TextArea] {
+        let (framed, plain) = (text_left(kind, 0), text_left(kind, 1));
+        assert!(
+            plain < framed,
+            "{kind:?}: a borderless editor draws no frame: {plain} vs {framed}"
+        );
+    }
+}
+
 #[test]
 fn themed_field_chrome_is_no_element_of_its_own() {
     let _serial = serial();

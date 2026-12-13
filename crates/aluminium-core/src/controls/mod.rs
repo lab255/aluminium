@@ -94,6 +94,8 @@ mod state;
 mod tests;
 #[cfg(test)]
 mod tests_c;
+#[cfg(test)]
+mod tests_text;
 
 pub use button::ButtonProps;
 pub(crate) use dispatch::dispatch;
