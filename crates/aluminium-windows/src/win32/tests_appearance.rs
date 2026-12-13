@@ -480,3 +480,31 @@ fn a_progress_bar_keeps_the_contrast_themes_colours() {
     super::appearance::style_progress_bar(bar, Palette::HighContrast);
     assert_eq!(colors(), (CLR_DEFAULT as u32, CLR_DEFAULT as u32));
 }
+
+/// WS-1D2's text colours resolve natively and read
+/// on the fills they pair with, at 4.5:1, in every palette.
+#[test]
+fn text_on_accent_and_selected_content_text_read_on_their_fills() {
+    use crate::logic::contrast_ratio;
+    let palettes: &[Palette] = if high_contrast() {
+        &[Palette::HighContrast]
+    } else {
+        &[Palette::Light, Palette::Dark]
+    };
+    for &palette in palettes {
+        for (text, fill) in [
+            (SystemColor::TextOnAccent, SystemColor::Accent),
+            (
+                SystemColor::SelectedContentText,
+                SystemColor::SelectedContentBackground,
+            ),
+        ] {
+            let (t, f) = (system_rgba(text, palette), system_rgba(fill, palette));
+            let ratio = contrast_ratio(t, f);
+            assert!(
+                ratio >= 4.5,
+                "{palette:?} {text:?} {t:?} on {f:?}: {ratio:.2}"
+            );
+        }
+    }
+}

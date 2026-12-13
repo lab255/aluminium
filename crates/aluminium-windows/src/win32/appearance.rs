@@ -68,8 +68,8 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     GetSysColor, RedrawWindow, COLOR_BTNFACE, COLOR_CAPTIONTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT,
-    COLOR_HOTLIGHT, COLOR_INACTIVECAPTIONTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, RDW_ALLCHILDREN,
-    RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, SYS_COLOR_INDEX,
+    COLOR_HIGHLIGHTTEXT, COLOR_HOTLIGHT, COLOR_INACTIVECAPTIONTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT,
+    RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, SYS_COLOR_INDEX,
 };
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
@@ -257,6 +257,7 @@ pub(super) fn system_rgba(color: SystemColor, palette: Palette) -> Rgba {
             }
             S::Link => sys_color(COLOR_HOTLIGHT),
             S::Accent | S::SelectedContentBackground => sys_color(COLOR_HIGHLIGHT),
+            S::TextOnAccent | S::SelectedContentText => sys_color(COLOR_HIGHLIGHTTEXT),
             S::WindowBackground => sys_color(COLOR_BTNFACE),
             S::ControlBackground => sys_color(COLOR_WINDOW),
             other => {
@@ -276,6 +277,8 @@ pub(super) fn system_rgba(color: SystemColor, palette: Palette) -> Rgba {
             S::ControlBackground => sys_color(COLOR_WINDOW),
             S::Separator => Rgba::new(0, 0, 0, 41),
             S::SelectedContentBackground => sys_color(COLOR_HIGHLIGHT),
+            S::TextOnAccent => crate::logic::text_on(accent()),
+            S::SelectedContentText => sys_color(COLOR_HIGHLIGHTTEXT),
             other => {
                 aluminium_core::unhandled!("win32", "SystemColor", &other);
                 other.placeholder_rgba()
@@ -292,6 +295,7 @@ pub(super) fn system_rgba(color: SystemColor, palette: Palette) -> Rgba {
             S::ControlBackground => DARK_CONTROL,
             S::Separator => Rgba::new(255, 255, 255, 41),
             S::SelectedContentBackground => accent(),
+            S::TextOnAccent | S::SelectedContentText => crate::logic::text_on(accent()),
             other => {
                 aluminium_core::unhandled!("win32", "SystemColor", &other);
                 other.placeholder_rgba()
