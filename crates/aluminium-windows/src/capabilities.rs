@@ -58,6 +58,12 @@ pub(crate) fn declared(alerts: bool, surface_opacity: bool, web_view: bool) -> C
     // Return and Escape reach a role surface before any button
     // (`keyboard.rs`), skipping a disabled one.
     c.surface_button_roles = true;
+    // A clickable surface's shortcut clicks it in keyboard dispatch step 3
+    // (`keyboard.rs`), and a themed control's state (enabled, checked,
+    // value and range, items and selection) reaches UI Automation as its
+    // native twin's does (`a11y.rs`, `uia_provider.rs`).
+    c.surface_key_equivalents = true;
+    c.surface_accessibility_state = true;
     c.modal_surfaces = true;
     // Off, so the core composes them: Win32 has no native toolbar or
     // navigation pane worth using (DESIGN_REVIEW WS-5 Phase D).
