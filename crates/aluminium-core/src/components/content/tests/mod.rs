@@ -52,6 +52,15 @@ pub(super) fn run(
     )
 }
 
+/// The visible group surfaces of a form: its sections' (rows joined in
+/// one group) and its rows' cards (rows apart), in creation order.
+pub(super) fn group_surfaces(ui: &HeadlessUi) -> Vec<WidgetId> {
+    let mut ids = tagged(ui, crate::components::content::tags::FORM_GROUP);
+    ids.extend(tagged(ui, crate::components::content::tags::FORM_CARD));
+    ids.sort_by_key(|id| ui.widgets[id].order);
+    ids
+}
+
 /// The visible widgets tagged `tag`, in creation order.
 pub(super) fn tagged(ui: &HeadlessUi, tag: &str) -> Vec<WidgetId> {
     let mut hits: Vec<(u64, WidgetId)> = ui

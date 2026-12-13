@@ -9,7 +9,7 @@ use super::images::refresh_image;
 use super::state::Shared;
 use super::widgets::{fit_select_field, layout_radio_rows, update_divider_style};
 use super::{COMBO_LIST_PT, SCROLL_LINE_PT};
-use crate::logic::to_px;
+use crate::logic::{to_pt, to_px};
 
 use windows::Win32::Foundation::{HWND, WPARAM};
 use windows::Win32::UI::Controls::{SetScrollInfo, UDM_SETBUDDY};
@@ -30,6 +30,8 @@ pub(super) fn apply_frame(shared: &Rc<Shared>, id: WidgetId, frame: Rect) {
     };
     w.frame = frame;
     w.framed = true;
+    let parent = w.parent;
+    super::order::touch(&mut st, parent);
     if !st.pending_frames.contains(&id) {
         st.pending_frames.push(id);
     }
@@ -306,5 +308,57 @@ pub(super) fn scroll_to(shared: &Rc<Shared>, id: WidgetId, target_px: i32) {
     // SAFETY: si is valid.
     unsafe {
         SetScrollInfo(hwnd, SB_VERT, &si, true);
+    }
+}
+
+/// `ScrollToVisible { id }`, applied after the batch: scroll every scroll
+/// view containing widget `id`, innermost first, by the least distance
+/// that brings its frame into view (vertically: Win32 scroll views scroll
+/// on one axis). Nothing for a widget in no scroll view or already in view.
+pub(super) fn scroll_to_visible(shared: &Rc<Shared>, id: WidgetId) {
+    let Some((mut top, mut bottom, mut parent)) = ({
+        let st = shared.state.borrow();
+        st.widgets
+            .get(&id.0)
+            .map(|w| (w.frame.y, w.frame.y + w.frame.height, w.parent))
+    }) else {
+        return;
+    };
+    loop {
+        match parent {
+            NativeParent::ScrollContent(scroll) => {
+                let Some((offset, _, viewport, _)) = snapshot_scroll(shared, scroll) else {
+                    return;
+                };
+                let (dpi, frame, up) = {
+                    let st = shared.state.borrow();
+                    let Some(w) = st.widgets.get(&scroll.0) else {
+                        return;
+                    };
+                    let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
+                    (dpi, w.frame, w.parent)
+                };
+                let (top_px, bottom_px) = (to_px(top, dpi), to_px(bottom, dpi));
+                let target = crate::logic::reveal_offset(offset, viewport, top_px, bottom_px);
+                if target != offset {
+                    scroll_to(shared, scroll, target);
+                }
+                let shown = snapshot_scroll(shared, scroll).map_or(offset, |s| s.0);
+                let shift = to_pt(shown, dpi);
+                top = frame.y + top - shift;
+                bottom = frame.y + bottom - shift;
+                parent = up;
+            }
+            NativeParent::SurfaceContent(surface) => {
+                let st = shared.state.borrow();
+                let Some(w) = st.widgets.get(&surface.0) else {
+                    return;
+                };
+                top += w.frame.y;
+                bottom += w.frame.y;
+                parent = w.parent;
+            }
+            _ => return,
+        }
     }
 }

@@ -1,5 +1,5 @@
 //! Rule 11 (design review §4.0): no numeric or colour literal in
-//! `components/content/**` without a comment saying why no token fits.
+//! `components/content/**` or `components/shell/**` without a comment saying why no token fits.
 
 /// The component sources (tests are exempt).
 const SOURCES: [(&str, &str); 6] = [
@@ -9,6 +9,26 @@ const SOURCES: [(&str, &str); 6] = [
     ("list.rs", include_str!("../list.rs")),
     ("slot.rs", include_str!("../slot.rs")),
     ("style.rs", include_str!("../style.rs")),
+];
+
+/// The shell component sources (`components/shell/**`, tests exempt).
+const SHELL_SOURCES: [(&str, &str); 10] = [
+    ("shell/mod.rs", include_str!("../../shell/mod.rs")),
+    ("shell/app.rs", include_str!("../../shell/app.rs")),
+    ("shell/command.rs", include_str!("../../shell/command.rs")),
+    ("shell/dialog.rs", include_str!("../../shell/dialog.rs")),
+    (
+        "shell/navigation.rs",
+        include_str!("../../shell/navigation.rs"),
+    ),
+    (
+        "shell/reachability.rs",
+        include_str!("../../shell/reachability.rs"),
+    ),
+    ("shell/settings.rs", include_str!("../../shell/settings.rs")),
+    ("shell/status.rs", include_str!("../../shell/status.rs")),
+    ("shell/toast.rs", include_str!("../../shell/toast.rs")),
+    ("shell/toolbar.rs", include_str!("../../shell/toolbar.rs")),
 ];
 
 /// `line` with string and character literals blanked, and whether it ends
@@ -123,6 +143,7 @@ fn unexplained(source: &str) -> Vec<String> {
 fn no_unexplained_literals_in_content_components() {
     let failures: Vec<String> = SOURCES
         .iter()
+        .chain(SHELL_SOURCES.iter())
         .flat_map(|(file, source)| {
             unexplained(source)
                 .into_iter()
