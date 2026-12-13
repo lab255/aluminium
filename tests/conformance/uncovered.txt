@@ -11,6 +11,5 @@ Event::AppearanceChanged: the legacy process-wide event; the headless reference 
 # subtitle (a window's title and subtitle are fixed at CreateWindow). They
 # exist for the wire and the backends. A scenario follows the core API that
 # sends them (requested from WS-1).
-Mutation::SetWindowTitle: the core has no API that retitles an open window, so nothing sends it (WS-1 request; then a scenario from WS-7)
 Mutation::SetWindowSubtitle: the core has no API that changes a subtitle after the window opens, so nothing sends it (WS-1 request; then a scenario from WS-7)
 

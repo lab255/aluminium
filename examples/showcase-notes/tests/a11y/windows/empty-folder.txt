@@ -1,0 +1,39 @@
+window "Notes — Trash"
+  split-group
+    group
+      group "Folders"
+        scroll-area
+          text "Library"
+          list "Library" focusable
+            list-item "All Notes"
+              group
+                text "11"
+            list-item "Work"
+              group
+                text "5"
+            list-item "Personal"
+              group
+                text "4"
+            list-item "Recipes"
+              group
+                text "2"
+          list "Folders" focusable focused
+            list-item "Trash" selected
+              group
+                text "0"
+      button "New Folder"
+    button "Settings"
+    split-group
+      text "Trash"
+      list "Notes" focusable
+        image
+        text "No Notes"
+        text "Notes in this folder appear here."
+        button "New Note"
+      image
+      text "No Note Selected"
+      text "Select a note, or create a new one."
+      button "New Note"
+  group
+    text "0 notes" id="status.count"
+    text id="status.edited"
