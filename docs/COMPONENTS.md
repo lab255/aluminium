@@ -2,11 +2,12 @@
 
 Semantic components say what a piece of UI *is*: a form, a list, an empty state. The theme in scope decides how it looks and how it is laid out on each platform, from its idiom (`theme.idiom`) and layout metrics (`theme.layout`). An app that builds from them gets grouped settings rows on macOS, Windows settings cards and GNOME boxed lists from one definition, with no numbers in its code.
 
-This page covers the **content components** (WS-10 Phase A). The shell components (commands, toolbars, navigation, settings, dialogs, toasts) arrive in WS-10 Phase B. The layout primitives they are built on (`Page`, `VStack`, `HStack`, `Inset`) are in [`LAYOUT_AND_STYLE.md`](LAYOUT_AND_STYLE.md); the design behind all of them is in [`design/DESIGN_SYSTEM.md`](design/DESIGN_SYSTEM.md) §5 and §6.
+This page covers the **content components** (WS-10 Phase A) and the **shell components** (WS-10 Phase B: commands, toolbars, navigation, settings, alerts, dialogs, toasts and the status bar). The layout primitives they are built on (`Page`, `VStack`, `HStack`, `Inset`) are in [`LAYOUT_AND_STYLE.md`](LAYOUT_AND_STYLE.md); the design behind all of them is in [`design/DESIGN_SYSTEM.md`](design/DESIGN_SYSTEM.md) §5 and §6.
 
 ```rust
 use aluminium_core::prelude::*;
 use aluminium_core::components::content::*;
+use aluminium_core::components::shell::*;
 ```
 
 | Component | What it is |
@@ -17,6 +18,13 @@ use aluminium_core::components::content::*;
 | [`EmptyState`](#emptystate) | Icon, title, message and action, centred |
 | [`Banner`](#banner) | An inline message with a severity, an action and a dismiss button |
 | [`ProgressView`](#progressview) | A progress bar, inline or labelled |
+| [`Commands`](#commands), `Command`, `CommandGroup` | The app's actions, from which the menu bar, toolbar items, context menus and `Button::command` derive |
+| [`Toolbar`](#toolbar), `ToolbarItem` | A window's toolbar of commands, search and spaces, native or composed |
+| [`NavigationSplit`](#navigationsplit-sidebar-inspector-tabs), `Sidebar`, `Inspector`, `Tabs` | Sidebar, content and inspector panes that collapse at compact width; tabs |
+| [`Settings`](#settings), `SettingsPane` | The app's settings: a window, page or dialog by idiom |
+| [`Alert`](#alert-and-dialog), `Dialog` | Alerts with actions by role; dialogs with custom content |
+| [`Toast`](#toast) | A transient message on the overlay layer, queued per window |
+| [`StatusBar`](#statusbar) | A strip of small text and controls at a window's foot |
 
 ## How components are shaped
 
@@ -24,7 +32,7 @@ Every component follows the design review's rules 10 and 11 (§4.0):
 
 - **Data-shaped.** A component is a public props struct (`FormProps`, `FieldProps`, `ListProps`, …), named **slots** for child content, and **events**. Builders are sugar over those fields. Props hold plain data only, never closures: a prop that changes is a `Bound<T>`, either a value or a `Signal<T>` the app writes (see [Plain-data shapes](#plain-data-shapes)). Closures that derive a prop from app state (`Field::error_with`, `ProgressView::tracking`, `List::new`) are Rust adapters kept beside the props. This is what lets WS-3 Phase B expose the same components to the TypeScript bindings below the tree-ops seam.
 - **Slots are builders.** A slot (a field's control, a list's empty state) is a function that builds a view. A form builds each control once; a list builds a row again when its item changes. Slot builders run untracked: create state outside and bind it inside, `move || TextInput::new().bind(name)`. Use `Dyn` inside a slot for structure that follows a signal.
-- **No literals.** Spacing, sizes, fonts and colours come from tokens (`Space`, `MetricToken`, `TextRole`, `ColorToken`) and metrics. A test (`tests/literals.rs`) fails on a numeric or `Rgba` literal in `components/content/**` without a comment saying why no token fits.
+- **No literals.** Spacing, sizes, fonts and colours come from tokens (`Space`, `MetricToken`, `TextRole`, `ColorToken`) and metrics. A test (`tests/literals.rs`) fails on a numeric or `Rgba` literal in `components/content/**` or `components/shell/**` without a comment saying why no token fits.
 - **Tagged.** Components put a polish tag (`.polish_tag`) on each widget they create (`form.label`, `form.control`, `list.row`, `empty.action`, `banner.action`, `progress.bar`, … in `content::tags`), so the `polish` assertions of `DESIGN_SYSTEM.md` §9.1 can find them. Polish tags are core-only: never sent to a backend nor read aloud, so the test identifier (`test_id`) stays the app's. A tag the app set itself wins.
 
 ## Form, Section, Field
@@ -73,6 +81,8 @@ A **field** is a label, a control, optional help text, an optional error, and a 
 
 A `Field` or `LabeledContent` used on its own presents as a one-row form.
 
+**Grouped rows, cards and checkboxes.** A grouped row is at least the idiom's form row height (36 on macOS, 68 on Windows, 50 on GNOME), and rows are `row_gap` apart (0 on macOS and GNOME: rows join in one group with separators; 4 on Windows: each row is its own settings card). Both are local values from `docs/design/WAVE4B.md` until WS-9D's `LayoutMetrics::form_row_min_height` and `row_gap` land. Where the backend paints surface roles and the theme's control style is not `Themed`, a group or card is the platform's own (`SurfaceRole::Group`); otherwise it is the theme's `components.group`. `Field::checkbox(title, on)` is a checkbox row: the title is the checkbox's own, and it sits in the control column under the controls above it (at the leading edge when labels stack or rows are grouped).
+
 ## Group
 
 ```rust
@@ -108,6 +118,8 @@ let list: View = List::new(move || vms.get(), |vm| vm.id, |vm| {
 | ⌘-click (Ctrl-click on Windows and Linux) | select the row | add or remove the row |
 | Shift-click | select the row | select from the anchor (the last row clicked) to the row |
 | ↑ ↓, Home, End | move the selection | move the selection |
+| Page Up, Page Down | move by the rows the list shows | move by the rows the list shows |
+| Typing | select the first row from the current one whose title starts with what was typed (ignoring case; a pause of `TYPEAHEAD_TIMEOUT_MS` starts over; a repeated letter steps through the rows starting with it) | the same |
 | Shift-↑ ↓, Shift-Home, Shift-End | | extend from the anchor |
 | ⌘A (Ctrl+A) | | select every row |
 | Return, double click | activate | activate the selection |
@@ -116,7 +128,7 @@ The keyboard starts from the row last clicked or moved to while it is still sele
 
 Actions only ever receive keys whose rows are in the list: a key the app put in the selection before its row arrived stays selected but is not passed to `on_activate` or the context menu.
 
-Return has one owner per press. A focused list claims it (with `Surface::on_key_press`) only when it activates rows; then the window's default button does not fire. With nothing to activate (no selection, no `on_activate`, or no row clicked in a list that does not select), Return goes on to the default button. The list also claims the arrow keys, Home and End it moves by, and ⌘A (Ctrl+A) in a multiple-selection list.
+Return has one owner per press. A focused list claims it (with `Surface::on_key_press`) only when it activates rows; then the window's default button does not fire. With nothing to activate (no selection, no `on_activate`, or no row clicked in a list that does not select), Return goes on to the default button. The list also claims the arrow keys, Home, End, Page Up and Page Down it moves by, the characters it types to select with, and ⌘A (Ctrl+A) in a multiple-selection list.
 
 **Native pointer input.** A row selects on a primary press delivered as a pointer event, which the AppKit, Win32 and GTK backends deliver since WS-4C, WS-5C and WS-6C.
 
@@ -134,7 +146,9 @@ Return an empty menu to show none. The empty slot, while shown, fills the list's
 
 **Accessibility.** The list has the list role and its `label` as its name. Each row has the list-item role, its title as name and its subtitle as description, and reports whether it is selected (`a11y_selected`); the row's own texts are hidden from assistive technology so they are not read twice. A keyboard move scrolls the row it moves to into view (`FocusHandle::scroll_to_visible`). The core sends `AccessibilitySelected` and `ScrollToVisible`, and the headless backend records them, but the AppKit, Win32 and GTK backends do not handle them yet (wave 4): until then a screen reader is not told which row is selected, and a row the keyboard moves to may stay out of view.
 
-**Not yet:** Page Up and Page Down, type-to-select, sorting, drag and drop, and `Table` with column headers.
+**Style, size, gap, icons.** `.style(ListStyle::Sidebar)` draws rows in the theme's `sidebar_row` style on a clear background (a `Sidebar` uses it). `.sizing(..)` sets how tall the list is: `ListSizing::Fill` (the default: it fills the height it is given and scrolls), `FitContent` (as tall as its rows, no scroll view: a short list in a page), or `MaxVisibleRows(n)` (as tall as its rows up to `n` rows, then it scrolls). `.gap(space)` separates rows. `ListRow::icon` takes a semantic `Icon` (or its name; an unknown name warns in debug builds and draws `FALLBACK_ICON`), drawn at the row icon size (the body size × `ROW_ICON_SCALE`, 16 points at a 13-point body; a layout metric in WS-9D); `ListRow::symbol` is the escape hatch for a platform symbol name.
+
+**Not yet:** sorting, drag and drop, and `Table` with column headers.
 
 ## EmptyState
 
@@ -174,6 +188,69 @@ ProgressView::indeterminate().label("Connecting")
 
 Without a label it is just the bar. With a label or a value label, the label sits above the bar at `Space::Related`, with the value at its trailing end in the secondary colour. The label is the bar's accessible name.
 
+## Commands
+
+```rust
+App::new()
+    .name("Contacts")
+    .commands(move || Commands::standard()
+        .command(CommandGroup::File, Command::new("contact.new", "New Contact")
+            .icon(Icon::Add)
+            .shortcut(Shortcut::new(Key::Character('n'), Modifiers::PRIMARY))
+            .on_invoke(move || add()))
+        .command(CommandGroup::Custom("Contact".into()), Command::new("contact.delete", "Delete Contact")
+            .role(CommandRole::Destructive)
+            .enabled(selected)
+            .confirm(Alert::new("Delete the contact?")
+                .action(AlertAction::destructive("Delete"))
+                .action(AlertAction::cancel()))
+            .on_invoke(move || delete())))
+    .settings(settings)
+```
+
+A command is declared once, with an id, a title, an icon, a shortcut, a role, whether it is enabled and whether it is checked (`Bound<bool>`s, or `enabled_with` / `checked_with` closures), and its handler. Every surface reads the same command: the menu bar, toolbar items (`ToolbarItem::command(id)`), context menus (`CommandMenu`), buttons (`Button::command(id)`) and the primary menu. A disabled command does nothing from any of them, and a command with `confirm` asks first and runs only when the user confirms.
+
+**Menu bar by idiom.** The behavioural idiom follows the platform the app runs on. On macOS: an app menu titled with `App::name` (About, Settings… ⌘,, the app's own App commands, Quit), File (with Close Window), Edit, View, the app's own menus, Window (Minimize, Zoom, Bring All to Front) and Help. On Windows: File ends with Settings and Exit, Help has About. On GNOME: File ends with Preferences and Quit, and the App and Help groups are also in the toolbar's primary menu. `Commands::standard()` adds the standard Edit, Window and Quit items. Settings gets its command (⌘, / Ctrl+,) when the app declares settings and no Settings-role command.
+
+**Reachability.** `command_reachability(ui, window, &declared_commands())` lists the declared commands no surface shows (menu bar, native or composed toolbar, buttons, primary menu). The shell tests assert it is empty for every idiom and for three capability sets (everything; no toolbars; no toolbars nor split views).
+
+## Toolbar
+
+`Window::toolbar(|| Toolbar::new().item(ToolbarItem::command("contact.new")).item(ToolbarItem::flexible_space()).item(ToolbarItem::search("Search").bind(query)).into())`. Items have a placement (`ToolbarPlacement`, including `Principal` and `Search`). The toolbar is the backend's own (`SetToolbar`) where it has toolbars and a composed row of buttons where it does not; both carry the same commands and states. Commands not in the toolbar are in a primary menu ("Main Menu") when the app has no menu bar, and the App and Help groups are on GNOME.
+
+## NavigationSplit, Sidebar, Inspector, Tabs
+
+```rust
+NavigationSplit::new(
+    move || Sidebar::new(current)
+        .section(SidebarSection::new("Mail")
+            .item(SidebarItem::new("inbox", "Inbox").icon(Icon::Download).badge(unread)))
+        .footer(SidebarItem::new("trash", "Trash")),
+    move || Dyn::new(move || mailbox(current.get())),
+)
+.inspector(Inspector::new(|| details()))
+```
+
+A `NavigationSplit` is a `SplitView` of the sidebar and content (and an inspector), or a composed row where the backend has no split views. Below `COMPACT_WIDTH` (600 points) the sidebar collapses; a "Show Sidebar" button shows it over the content until a destination is chosen. The selection is kept, and widening restores the divider where the user left it. An inspector hides below `INSPECTOR_WIDTH` (1000). Sidebar sections share one selection; badges hide while empty. `Tabs` keep each tab's content (built once, hidden when not selected): a segmented control on macOS, a tab bar elsewhere. **Not yet** (wave 5): a sidebar or inspector toggle in a wide window, which needs controlled `SplitView` collapse.
+
+## Settings
+
+`App::settings(|| Settings::new().pane(SettingsPane::new("General", Icon::Settings, general)))`. The Settings command and shortcut (⌘, / Ctrl+,) open them as the idiom presents settings: a window on macOS (toolbar tabs for up to seven panes, a sidebar for more, titled with the current pane), a page in place of the content on Windows (in a `NavigationSplit`; a window when there is none), a dialog on GNOME. `Settings::presentation` overrides it. They open once: the shortcut again shows the same window, page or dialog. `App::settings_scene(build)` makes settings the app's only scene: the settings window opens at launch. `open_settings()` opens them from app code.
+
+## Alert and Dialog
+
+`Alert::new(title).message(..).action(AlertAction::default("Save")).action(AlertAction::cancel()).action(AlertAction::destructive("Don't Save")).on_choose(|i| ..).show()`. Actions have roles (`Default`, `Cancel`, `Destructive`, `Alternate`); the idiom orders them (`alert_order`: macOS others, cancel, default; Windows default, others, cancel; GNOME cancel, others, default). Return chooses the default action and Escape the cancel action; a destructive action is never the default. With no default action Return chooses nothing and the alert stays up: a native alert button has one role, and the cancel button keeps Escape. A second default or cancel becomes an alternate. The alert is a sheet on macOS and modal elsewhere. `Alert::suppression(title, signal)` adds a "Don't ask again" checkbox: until native alerts have one (wave 5) such an alert is shown as a `Dialog` with the same order, Return and Escape.
+
+`Dialog::new(title, content)` shows custom content above a scrim with actions ordered the same way; a click outside cancels. With no default action, Return chooses the cancel action, which keeps Escape too. On a backend with modal surfaces (`Capabilities::modal_surfaces`) the dialog is one: Return, Escape and key equivalents reach only its buttons, never the default button of the content beneath. AppKit has modal surfaces (since #40). **Not yet** on Win32 and GTK, which do not declare them: there the dialog answers Return and Escape while it has focus, but Return from a field inside it still reaches the window's default button (WS-5D, WS-6D).
+
+## Toast
+
+`let toasts = use_toasts();` while building a window, then `toasts.show(Toast::new("Message archived").action("Undo", undo))`. A toast shows at the window's foot on the overlay layer, one at a time, and is dismissed after its timeout (`DEFAULT_TOAST_TIMEOUT_MS`, 5 s), by its action, or by `Toasts::dismiss`; the next follows. It never takes focus. It has the status role in the accessibility tree and is announced as it is shown (`announce`), so a screen reader reads it without focus moving.
+
+## StatusBar
+
+`StatusBar::new().text("12 items").trailing_text("Synced")`: small text in the secondary colour on the toolbar surface, with leading and trailing slots.
+
 ## Plain-data shapes
 
 What WS-3 Phase B encodes for the bindings. `Bound<T>` is a value, or a signal the client writes; slots are child views; events are callbacks the client registers.
@@ -189,7 +266,17 @@ What WS-3 Phase B encodes for the bindings. `Bound<T>` is a value, or a signal t
 | `EmptyState` | `title`, `message`, `icon`, `action: Option<String>` | | `action` |
 | `Banner` | `severity`, `title`, `message`, `icon`, `action`, `dismiss_title` | | `action`, `dismiss` |
 | `ProgressView` | `label`, `min`, `max`, `value: Option<Bound<f64>>` (`None`: indeterminate), `value_label: Option<Bound<String>>` | | |
+| `Command` | `id`, `title`, `icon`, `shortcut`, `role: CommandRole`, `enabled: Bound<bool>`, `checked: Option<Bound<bool>>`, `help`, `confirm: Option<AlertProps>` | | `invoke` |
+| `ToolbarItem` | `role: Command(id) \| Search { placeholder, text } \| FlexibleSpace \| Separator`, `placement` | | `search(text)` |
+| `SidebarItem<K>` | `key`, `title`, `icon`, `badge: Option<Bound<String>>` | | |
+| `NavigationSplit` | `sidebar_width`, `collapse_below`, `autosave`, `sidebar_title` | `sidebar`, `content`, `inspector` | |
+| `Tab<K>` | `key`, `title`, `icon` | `content` | |
+| `SettingsPane` | `title`, `icon` | `content` | |
+| `Alert` | `title`, `message`, `style`, `actions: Vec<{ title, role }>`, `suppression: Option<String>` | | `choose(index)` |
+| `Dialog` | `title`, `actions` | `content` | `action(index)` |
+| `Toast` | `message`, `action: Option<String>`, `timeout_ms` | | `action` |
+| `StatusBar` | | `leading`, `trailing` | |
 
 ## Container styles
 
-The composed surfaces (a grouped section, a group, a list, its rows, a banner) take their background, border and radius from the theme's component table (`theme.components.group`, `list`, `list_row`, `banner`), so every theme and design kit restyles them through its tokens. A list row draws every part of `list_row` in each of its states: `rest`; `selected` (selected, list focused); `pressed` (selected, list unfocused); and `focused` (the row last clicked or moved to, unselected, list focused): background, foreground, border colour and width, and radius. The content components only override a focused selection's colours and a banner's severity colours. They are replaced by `SurfaceRole` backgrounds, which backends paint natively, in WS-10 Phase B.
+The composed surfaces (a grouped section, a group, a list, its rows, a banner) take their background, border and radius from the theme's component table (`theme.components.group`, `list`, `list_row`, `banner`), so every theme and design kit restyles them through its tokens. A list row draws every part of `list_row` in each of its states: `rest`; `selected` (selected, list focused); `pressed` (selected, list unfocused); and `focused` (the row last clicked or moved to, unselected, list focused): background, foreground, border colour and width, and radius. The content components only override a focused selection's colours and a banner's severity colours. A grouped section or card, and a sidebar, use the platform's surface role (`SurfaceRole::Group`, `Sidebar`) where the backend paints surface roles; the theme's style is the fallback, and what a `Themed` control style uses.

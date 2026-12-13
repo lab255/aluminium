@@ -275,6 +275,12 @@ impl Session {
                 pending_frames: Vec::new(),
                 backdrops: HashMap::new(),
                 reveal: Vec::new(),
+                lifted: Default::default(),
+                top_order: Default::default(),
+                restack: Default::default(),
+                stack_passes: 0,
+                notes: Vec::new(),
+                closed_windows: Default::default(),
                 // SAFETY: plain GDI object creation; owned by the state.
                 light_face_brush: unsafe { CreateSolidBrush(colorref(appearance::LIGHT_FACE)) },
                 // SAFETY: as above.
@@ -557,8 +563,10 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
                 DispatchMessageW(msg);
             }
         }
-        if let (Some(root), keyboard::KeyRoute::ThenButtons(key, modifiers)) = (dialog, route) {
-            keyboard::after_dispatch(shared, root, key, modifiers);
+        if let (Some(root), keyboard::KeyRoute::ThenButtons(key, modifiers, modal)) =
+            (dialog, route)
+        {
+            keyboard::after_dispatch(shared, root, key, modifiers, modal);
         }
     }
     // The core is idle again: report what the message changed (focus).

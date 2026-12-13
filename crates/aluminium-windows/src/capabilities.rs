@@ -58,13 +58,14 @@ pub(crate) fn declared(alerts: bool, surface_opacity: bool, web_view: bool) -> C
     // Return and Escape reach a role surface before any button
     // (`keyboard.rs`), skipping a disabled one.
     c.surface_button_roles = true;
-    // Off, so the core composes it: Win32 has no native toolbar worth
-    // using (DESIGN_REVIEW WS-5 Phase D).
+    c.modal_surfaces = true;
+    // Off, so the core composes them: Win32 has no native toolbar or
+    // navigation pane worth using (DESIGN_REVIEW WS-5 Phase D).
     c.toolbars = false;
     // The Appliance kinds (WS-5 Phase E): WebView2 when the runtime is
     // there (`web_view.rs`), a read-only EDIT log (`log_view.rs`), tray
-    // icons (`tray.rs`), the clipboard, `ShellExecuteW` and tool windows
-    // for the accessory policy (`services.rs`), and the platform's quit
+    // icons (`tray.rs`), the clipboard, `ShellExecuteW` and an owned
+    // window for the accessory policy (`services.rs`), and the platform's quit
     // requests as `QuitRequested` (`lifecycle.rs`).
     c.web_view = web_view;
     c.log_view = true;

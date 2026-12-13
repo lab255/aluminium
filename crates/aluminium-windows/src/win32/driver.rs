@@ -616,7 +616,18 @@ impl BackendTestDriver for Win32TestDriver {
 
     fn window_snapshot(&self, window: WindowId) -> Option<WindowSnapshot> {
         let Some(hwnd) = self.window_hwnd(window) else {
-            // A closed window reads back closed.
+            // A closed window reads back closed; one that never existed
+            // does not read back.
+            if !self
+                .session
+                .shared
+                .state
+                .borrow()
+                .closed_windows
+                .contains(&window.0)
+            {
+                return None;
+            }
             let mut closed = WindowSnapshot::new("", 0.0, 0.0);
             closed.open = false;
             return Some(closed);
@@ -744,9 +755,18 @@ impl BackendTestDriver for Win32TestDriver {
     }
 
     fn pointer_cancel(&mut self, window: WindowId) -> DriverResult {
-        self.window_hwnd(window)
+        let hwnd = self
+            .window_hwnd(window)
             .ok_or_else(|| format!("no window {}", window.0))?;
-        self.cancel_pointer();
+        // Only a capture in this window: another window's drag goes on.
+        // SAFETY: plain capture and ancestry queries.
+        let ours = unsafe {
+            let capture = GetCapture();
+            !capture.0.is_null() && GetAncestor(capture, GA_ROOT) == hwnd
+        };
+        if ours {
+            self.cancel_pointer();
+        }
         Ok(())
     }
 
@@ -1526,6 +1546,17 @@ impl Win32TestDriver {
     /// was left over; `None` for any other label or kind. Repaints first.
     pub fn rendered_lines(&self, id: WidgetId) -> Option<Vec<String>> {
         self.rendered(id).map(|r| r.lines)
+    }
+
+    /// Each painted line's top, in the label's client pixels, for a label
+    /// that paints itself ([`Win32TestDriver::rendered_lines`]).
+    pub fn rendered_line_tops(&self, id: WidgetId) -> Option<Vec<i32>> {
+        self.rendered(id).map(|r| r.tops)
+    }
+
+    /// Requests the backend refused, with the reason (each once).
+    pub fn refusals(&self) -> Vec<String> {
+        self.session.shared.state.borrow().notes.clone()
     }
 
     fn rendered(&self, id: WidgetId) -> Option<super::label_paint::RenderedLabel> {

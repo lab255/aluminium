@@ -61,10 +61,9 @@ impl DriverHooks for Win32TestDriver {
                 y,
                 press,
             } => self.pointer_up(*window, (*x, *y), press.button, press.modifiers),
-            Input::PointerCancel { .. } => {
-                self.cancel_pointer();
-                Ok(())
-            }
+            // WS-5D: the window's own capture only (a drag in another
+            // window goes on).
+            Input::PointerCancel { window } => BackendTestDriver::pointer_cancel(self, *window),
             Input::SimulateEnvironment(environment) => {
                 self.simulate_environment(Some(*environment));
                 Ok(())
@@ -338,5 +337,72 @@ fn print(
             scale,
             pixels,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenario::PointerPress;
+    use aluminium_core::prelude::*;
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
+
+    /// The scenario adapter forwards `PointerCancel`'s window: cancelling
+    /// another window leaves a drag in the first one going.
+    #[test]
+    fn a_scenario_pointer_cancel_in_another_window_leaves_the_drag() {
+        let app = App::new()
+            .window(
+                Window::new("Main", || {
+                    Column::new()
+                        .padding(20.0)
+                        .child(
+                            Surface::new()
+                                .width(100.0)
+                                .height(100.0)
+                                .on_pointer_events(PointerMask::PRESS | PointerMask::DRAG, |_| {}),
+                        )
+                        .into()
+                })
+                .size(200.0, 200.0),
+            )
+            .window(Window::new("Other", || Text::new("other").into()).size(200.0, 100.0));
+        let mut driver = Win32TestDriver::new(app).expect("start the Win32 backend");
+        driver.pump(Duration::from_millis(200));
+        driver
+            .unified_input(&Input::PointerDown {
+                window: WindowId(1),
+                x: 40.0,
+                y: 40.0,
+                press: PointerPress::new(PointerButton::Primary),
+            })
+            .unwrap();
+        // SAFETY: plain capture query.
+        assert!(
+            !unsafe { GetCapture() }.0.is_null(),
+            "the press did not capture"
+        );
+        driver
+            .unified_input(&Input::PointerCancel {
+                window: WindowId(2),
+            })
+            .unwrap();
+        driver.pump(Duration::from_millis(200));
+        // SAFETY: as above.
+        assert!(
+            !unsafe { GetCapture() }.0.is_null(),
+            "another window's cancel ended the drag"
+        );
+        driver
+            .unified_input(&Input::PointerCancel {
+                window: WindowId(1),
+            })
+            .unwrap();
+        driver.pump(Duration::from_millis(200));
+        // SAFETY: as above.
+        assert!(
+            unsafe { GetCapture() }.0.is_null(),
+            "its own cancel left the capture"
+        );
     }
 }

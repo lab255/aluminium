@@ -323,6 +323,9 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
         }
     }
     flush_frames(shared);
+    super::order::stack_overlaps(shared);
+    // A modal surface shown or hidden moves the default emphasis.
+    super::keyboard::sync_default_emphasis(shared);
     super::chrome::raise_captions(shared);
     let reveal = std::mem::take(&mut shared.state.borrow_mut().reveal);
     for id in reveal {
@@ -564,6 +567,8 @@ pub(super) fn close_window(shared: &Rc<Shared>, id: WindowId) {
         match st.windows.remove(&id.0) {
             Some(w) => {
                 st.window_ids.remove(&key(w.hwnd));
+                st.closed_windows.insert(id.0);
+                st.top_order.remove(&id.0);
                 w.hwnd
             }
             None => {

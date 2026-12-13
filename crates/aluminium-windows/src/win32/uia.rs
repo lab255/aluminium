@@ -115,6 +115,14 @@ struct Dumper<'a> {
 }
 
 impl Dumper<'_> {
+    /// A themed range surface's `RangeValue` (in the control's own units;
+    /// a native trackbar's pattern counts ticks, so it is not read).
+    fn themed_range(&self, hwnd: HWND, element: &IUIAutomationElement) -> Option<f64> {
+        super::uia_provider::is_range(self.shared, hwnd)
+            .then(|| range_value(element))
+            .flatten()
+    }
+
     fn children(
         &self,
         parent: &IUIAutomationElement,
@@ -191,7 +199,11 @@ impl Dumper<'_> {
                 let _ = write!(out, " value=\"{}\"", "•".repeat(len));
             }
             Some(AccessibilityRole::Slider | AccessibilityRole::SpinButton) => {
-                if let Some(v) = (self.value_of)(id).or_else(|| legacy_number(element)) {
+                if let Some(v) = self
+                    .themed_range(hwnd, element)
+                    .or_else(|| (self.value_of)(id))
+                    .or_else(|| legacy_number(element))
+                {
                     let _ = write!(out, " value={}", number(v));
                 }
             }
@@ -199,7 +211,11 @@ impl Dumper<'_> {
                 let _ = write!(out, " value=indeterminate");
             }
             Some(AccessibilityRole::ProgressIndicator) => {
-                if let Some(v) = (self.value_of)(id).or_else(|| legacy_number(element)) {
+                if let Some(v) = self
+                    .themed_range(hwnd, element)
+                    .or_else(|| (self.value_of)(id))
+                    .or_else(|| legacy_number(element))
+                {
                     let _ = write!(out, " value={}", number(v));
                 }
             }
@@ -389,6 +405,19 @@ fn legacy_value(element: &IUIAutomationElement) -> Option<String> {
             .ok()?;
         let value = pattern.CurrentValue().ok()?.to_string();
         (!value.is_empty()).then_some(value)
+    }
+}
+
+/// The `RangeValue` pattern's current value, if the element has it.
+fn range_value(element: &IUIAutomationElement) -> Option<f64> {
+    // SAFETY: COM pattern reads on a live element.
+    unsafe {
+        element
+            .GetCurrentPatternAs::<windows::Win32::UI::Accessibility::IUIAutomationRangeValuePattern>(
+                windows::Win32::UI::Accessibility::UIA_RangeValuePatternId,
+            )
+            .and_then(|p| p.CurrentValue())
+            .ok()
     }
 }
 

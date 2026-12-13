@@ -292,6 +292,7 @@ pub(super) fn create_widget(
                 backdrop: false,
                 tooltip: String::new(),
                 button_role: ButtonRole::Normal,
+                modal: false,
                 key_equivalent: None,
                 truncation: Truncation::None,
                 line_limit: 0,
@@ -783,10 +784,14 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             }
         }
         Prop::Indeterminate(on) => {
-            if kind == K::ProgressBar {
+            if matches!(kind, K::ProgressBar | K::Surface) {
+                // A themed progress bar's surface keeps it for its range
+                // provider (`uia_provider.rs`): indeterminate, no value.
                 if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                     w.indeterminate = on;
                 }
+            }
+            if kind == K::ProgressBar {
                 set_progress_marquee(shared, id, on);
             }
         }
@@ -998,6 +1003,14 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 }
                 // The default button is drawn with the platform's emphasis,
                 // unless a focused push button holds it.
+                super::keyboard::sync_default_emphasis(shared);
+            }
+        }
+        Prop::Modal(on) => {
+            if kind == K::Surface {
+                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    w.modal = on;
+                }
                 super::keyboard::sync_default_emphasis(shared);
             }
         }
@@ -1814,6 +1827,7 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
                 if w.backdrop {
                     super::order::forget_backdrop(&mut st, w.parent, id);
                 }
+                super::order::forget_top(&mut st, w.parent, id);
                 let updown = w.number.as_ref().map(|n| n.updown);
                 if let Some(u) = updown {
                     st.widget_ids.remove(&key(u));
@@ -1920,6 +1934,9 @@ pub(super) fn set_hidden(shared: &Rc<Shared>, id: WidgetId, hidden: bool) {
             return;
         }
         w.hidden = hidden;
+        let parent = w.parent;
+        super::order::touch(&mut st, parent);
+        let w = st.widgets.get_mut(&id.0).expect("just found");
         let mut windows = vec![w.hwnd];
         if let Some(n) = w.number.as_ref() {
             windows.push(n.updown);

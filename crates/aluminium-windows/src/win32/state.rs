@@ -161,6 +161,9 @@ pub(super) struct WidgetData {
     pub(super) tooltip: String,
     /// A Button's `ButtonRole` and `KeyEquivalent`.
     pub(super) button_role: ButtonRole,
+    /// A surface's `Prop::Modal`: while it is shown, keyboard dispatch
+    /// considers only its subtree (`keyboard.rs`).
+    pub(super) modal: bool,
     pub(super) key_equivalent: Option<Shortcut>,
     /// A Label's text policy.
     pub(super) truncation: Truncation,
@@ -299,6 +302,22 @@ pub(super) struct State {
     /// `ScrollToVisible` requests of the batch being applied, revealed
     /// once its frames are flushed (`frames::scroll_to_visible`).
     pub(super) reveal: Vec<WidgetId>,
+    /// Top-level widgets lifted above the earlier siblings they overlap
+    /// (`order::stack_overlaps`).
+    pub(super) lifted: std::collections::HashSet<u64>,
+    /// Each window's top-level widgets in document (core) order, kept by
+    /// `order::place`; their z-order may differ once overlaps are lifted.
+    pub(super) top_order: HashMap<u32, Vec<WidgetId>>,
+    /// Windows whose top-level geometry, visibility or order changed since
+    /// overlaps were last stacked (`order::stack_overlaps`).
+    pub(super) restack: std::collections::HashSet<u32>,
+    /// How many times a window's overlaps were recomputed (for tests).
+    pub(super) stack_passes: u64,
+    /// Requests the backend refused, with the reason, each logged once
+    /// (`chrome::note`).
+    pub(super) notes: Vec<String>,
+    /// Windows this session created and has since closed.
+    pub(super) closed_windows: std::collections::HashSet<u32>,
     /// Owned brushes of the light and dark window colours and the dark
     /// control colour (`appearance.rs`).
     pub(super) light_face_brush: HBRUSH,

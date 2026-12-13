@@ -443,3 +443,68 @@ fn sliders_progress_bars_and_text_area_scroll_bars_are_dark_in_a_dark_window() {
     let luma = scroll.iter().map(|&c| u32::from(c)).sum::<u32>() / 3;
     assert!(luma < 110, "text area scroll bar {scroll:?} is light");
 }
+
+/// Under a contrast theme a progress bar keeps the theme's colours
+/// (CLR_DEFAULT), not the accent and separator the other palettes set.
+#[test]
+fn a_progress_bar_keeps_the_contrast_themes_colours() {
+    use windows::Win32::UI::Controls::CLR_DEFAULT;
+    // PBM_GETBARCOLOR and PBM_GETBKCOLOR (comctl32 6).
+    const PBM_GETBKCOLOR: u32 = 0x040E;
+    const PBM_GETBARCOLOR: u32 = 0x040F;
+    let _serial = serial();
+    let mut driver = start(super::tests::window(|| {
+        Column::new()
+            .child(ProgressBar::new().value(|| 0.5).width(200.0))
+            .into()
+    }));
+    driver.set_system_appearance(Some(Appearance::Dark));
+    driver.pump(SETTLE);
+    let bar = driver
+        .hwnd(nth(&driver, WidgetKind::ProgressBar, 0))
+        .expect("progress bar");
+    // SAFETY: plain messages to a live progress bar of this thread.
+    let colors = || unsafe {
+        (
+            SendMessageW(bar, PBM_GETBARCOLOR, None, None).0 as u32,
+            SendMessageW(bar, PBM_GETBKCOLOR, None, None).0 as u32,
+        )
+    };
+    if !high_contrast() {
+        assert_ne!(
+            colors(),
+            (CLR_DEFAULT as u32, CLR_DEFAULT as u32),
+            "dark sets its own"
+        );
+    }
+    super::appearance::style_progress_bar(bar, Palette::HighContrast);
+    assert_eq!(colors(), (CLR_DEFAULT as u32, CLR_DEFAULT as u32));
+}
+
+/// WS-1D2's text colours resolve natively and read
+/// on the fills they pair with, at 4.5:1, in every palette.
+#[test]
+fn text_on_accent_and_selected_content_text_read_on_their_fills() {
+    use crate::logic::contrast_ratio;
+    let palettes: &[Palette] = if high_contrast() {
+        &[Palette::HighContrast]
+    } else {
+        &[Palette::Light, Palette::Dark]
+    };
+    for &palette in palettes {
+        for (text, fill) in [
+            (SystemColor::TextOnAccent, SystemColor::Accent),
+            (
+                SystemColor::SelectedContentText,
+                SystemColor::SelectedContentBackground,
+            ),
+        ] {
+            let (t, f) = (system_rgba(text, palette), system_rgba(fill, palette));
+            let ratio = contrast_ratio(t, f);
+            assert!(
+                ratio >= 4.5,
+                "{palette:?} {text:?} {t:?} on {f:?}: {ratio:.2}"
+            );
+        }
+    }
+}

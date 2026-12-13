@@ -349,6 +349,53 @@ pub(crate) struct KeyButton {
     pub(crate) role: ButtonRole,
 }
 
+/// WCAG relative luminance of an opaque colour.
+fn luminance(c: aluminium_core::protocol::Rgba) -> f64 {
+    let ch = |v: u8| {
+        let v = f64::from(v) / 255.0;
+        if v <= 0.039_28 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
+}
+
+/// The WCAG contrast ratio of two opaque colours.
+pub(crate) fn contrast_ratio(
+    a: aluminium_core::protocol::Rgba,
+    b: aluminium_core::protocol::Rgba,
+) -> f64 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// Text on an accent fill (Fluent's `TextOnAccentFillColorPrimary`):
+/// white, or black where the fill is too light for white to reach 4.5:1
+/// and black contrasts more.
+pub(crate) fn text_on(fill: aluminium_core::protocol::Rgba) -> aluminium_core::protocol::Rgba {
+    use aluminium_core::protocol::Rgba;
+    let (white, black) = (Rgba::rgb(255, 255, 255), Rgba::rgb(0, 0, 0));
+    if contrast_ratio(white, fill) >= 4.5
+        || contrast_ratio(white, fill) >= contrast_ratio(black, fill)
+    {
+        white
+    } else {
+        black
+    }
+}
+
+/// An alert's default button (Return), as an index into `roles` (the
+/// buttons as sent): the `Default` button; without one, the `Cancel`
+/// button; without either, none (Return then presses nothing, as in the
+/// headless reference). A `Destructive` button is never the default.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn alert_default(roles: &[ButtonRole]) -> Option<usize> {
+    let find = |role| roles.iter().position(|r| *r == role);
+    find(ButtonRole::Default).or_else(|| find(ButtonRole::Cancel))
+}
+
 /// The button a key activates after the focused widget passed on it
 /// (steps 3 and 4): the first button whose key equivalent matches exactly,
 /// else, for plain Return or Escape, the first `Default` or `Cancel`
@@ -528,6 +575,22 @@ pub(crate) const NUMBER_CASES: [(f64, f64, f64, f64); 10] = [
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_destructive_alert_button_is_never_the_default() {
+        use aluminium_core::protocol::ButtonRole::{Cancel, Default, Destructive, Normal};
+        // [Delete, Cancel]: Cancel, not Delete.
+        assert_eq!(super::alert_default(&[Destructive, Cancel]), Some(1));
+        // An explicit Default wins.
+        assert_eq!(
+            super::alert_default(&[Destructive, Default, Cancel]),
+            Some(1)
+        );
+        // No Default or Cancel: none, even with a Normal button after a
+        // Destructive one (the task dialog would default to the first).
+        assert_eq!(super::alert_default(&[Destructive, Normal]), None);
+        assert_eq!(super::alert_default(&[Destructive]), None);
+    }
+
     #[test]
     fn the_body_font_is_fluents_14_scaled_by_the_message_font() {
         assert_eq!(super::fluent_body(12.0), 14.0);
@@ -985,7 +1048,7 @@ pub(crate) fn reveal_offset(offset: i32, viewport: i32, top: i32, bottom: i32) -
 
 #[cfg(test)]
 mod reveal_tests {
-    use super::reveal_offset;
+    use super::{contrast_ratio, reveal_offset, text_on};
 
     #[test]
     fn reveal_moves_the_least_distance() {
@@ -997,5 +1060,21 @@ mod reveal_tests {
         assert_eq!(reveal_offset(300, 200, 120, 160), 120);
         // Taller than the viewport: its top.
         assert_eq!(reveal_offset(0, 100, 50, 400), 50);
+    }
+
+    #[test]
+    fn text_on_an_accent_reaches_4_5_to_1() {
+        use aluminium_core::protocol::Rgba;
+        // Windows' default accent, a light accent and a dark one.
+        for fill in [
+            Rgba::rgb(0, 95, 184),
+            Rgba::rgb(153, 235, 255),
+            Rgba::rgb(32, 32, 32),
+        ] {
+            let text = text_on(fill);
+            assert!(contrast_ratio(text, fill) >= 4.5, "{fill:?} -> {text:?}");
+        }
+        assert_eq!(text_on(Rgba::rgb(0, 95, 184)), Rgba::rgb(255, 255, 255));
+        assert_eq!(text_on(Rgba::rgb(153, 235, 255)), Rgba::rgb(0, 0, 0));
     }
 }

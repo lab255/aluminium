@@ -25,12 +25,12 @@
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    ButtonRole, Event, Key, Modifiers, NativeParent, WidgetKind, WindowId,
+    ButtonRole, Event, Key, Modifiers, NativeParent, WidgetId, WidgetKind, WindowId,
 };
 
 use super::dispatch::dispatch_event;
 use super::focus::{can_take_focus, focus_owner};
-use super::order::native_children;
+use super::order::document_children;
 use super::state::{Shared, State};
 use crate::logic::{
     equivalent_button, focused_key, key_from_vk, role_button, FocusedKey, KeyButton,
@@ -56,8 +56,9 @@ pub(super) enum KeyRoute {
     Normal,
     /// Handled here: do not process it further.
     Consumed,
-    /// Process it as usual, then call [`after_dispatch`] with this key.
-    ThenButtons(Key, Modifiers),
+    /// Process it as usual, then call [`after_dispatch`] with this key and
+    /// the topmost modal surface shown before it was processed.
+    ThenButtons(Key, Modifiers, Option<WidgetId>),
     /// The focused input is composing: the key belongs to the input method,
     /// so it goes straight to the control (no dialog navigation, no key
     /// dispatch to the core).
@@ -123,17 +124,30 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
         return KeyRoute::Normal;
     };
     let modifiers = modifiers_now();
+    let behind_modal;
     let focused = {
         let Ok(st) = shared.state.try_borrow() else {
             return KeyRoute::Normal;
         };
         // SAFETY: plain query.
         let focus = unsafe { GetFocus() };
-        focus_owner(&st, focus)
+        let owner = focus_owner(&st, focus);
+        // Focus left on a control behind a modal surface: the control
+        // gets no key at all (not even as a native message).
+        behind_modal = owner.is_some_and(|id| {
+            st.widgets.get(&id.0).is_some_and(|w| {
+                root_matches(&st, w.window, root)
+                    && topmost_modal(&st, w.window).is_some_and(|m| !is_inside(&st, id, m))
+            })
+        });
+        owner
             .filter(|id| {
-                st.widgets
-                    .get(&id.0)
-                    .is_some_and(|w| root_matches(&st, w.window, root))
+                st.widgets.get(&id.0).is_some_and(|w| {
+                    // A focused control behind a modal surface gets no key:
+                    // it goes on to the modal's roles.
+                    root_matches(&st, w.window, root)
+                        && topmost_modal(&st, w.window).is_none_or(|m| is_inside(&st, *id, m))
+                })
             })
             .and_then(|id| {
                 st.widgets
@@ -141,21 +155,26 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
                     .map(|w| (id, w.kind, w.focusable, w.clickable))
             })
     };
+    // A handler that shows or closes a modal surface while the key is
+    // dispatched owns the key: it goes no further (one key, one owner).
+    let modal_before = root_modal(shared, root);
     match focused {
         Some((id, WidgetKind::Surface, true, clickable)) => {
             dispatch_event(shared, Event::KeyDown { id, key, modifiers });
             // A key the surface's handler consumed goes no further: not a
             // click, key equivalent or button role.
-            if shared.core.key_consumed() {
+            if shared.core.key_consumed() || root_modal(shared, root) != modal_before {
                 return KeyRoute::Consumed;
             }
             // The KeyDown handler ran app code: activate only if the surface
             // still has focus and can take it.
             let still = shared.reported_focus.get() == Some(id)
-                && shared
-                    .state
-                    .try_borrow()
-                    .is_ok_and(|st| can_take_focus(&st, id));
+                && shared.state.try_borrow().is_ok_and(|st| {
+                    // A disabled role surface (`Prop::Enabled(false)`
+                    // reaches only its themed state) does not press.
+                    can_take_focus(&st, id)
+                        && st.widgets.get(&id.0).is_some_and(|w| w.a11y.themed.enabled)
+                });
             // Space presses it everywhere; plain Return too where the
             // focused control owns Return (Windows: "Who owns Return").
             let presses = key == Key::Space
@@ -185,10 +204,15 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
         }
         Some((_, kind, _, _)) => match focused_key(kind, key, modifiers) {
             FocusedKey::Consumed => KeyRoute::Normal,
-            FocusedKey::ThenContinue => KeyRoute::ThenButtons(key, modifiers),
+            FocusedKey::ThenContinue => KeyRoute::ThenButtons(key, modifiers, modal_before),
             FocusedKey::Continue => buttons_or_normal(shared, root, key, modifiers),
         },
-        None => buttons_or_normal(shared, root, key, modifiers),
+        None => match buttons_or_normal(shared, root, key, modifiers) {
+            // Only Tab (which moves focus) still reaches the dialog
+            // manager; anything else would type into the control behind.
+            KeyRoute::Normal if behind_modal && key != Key::Tab => KeyRoute::Consumed,
+            route => route,
+        },
     }
 }
 
@@ -205,9 +229,31 @@ fn buttons_or_normal(shared: &Rc<Shared>, root: HWND, key: Key, modifiers: Modif
     }
 }
 
-/// After a `ThenButtons` key was processed by the focused control.
-pub(super) fn after_dispatch(shared: &Rc<Shared>, root: HWND, key: Key, modifiers: Modifiers) {
+/// After a `ThenButtons` key was processed by the focused control: the
+/// buttons step, unless processing it showed or closed a modal surface
+/// (`modal_before` is the topmost one before), which then owns the key.
+pub(super) fn after_dispatch(
+    shared: &Rc<Shared>,
+    root: HWND,
+    key: Key,
+    modifiers: Modifiers,
+    modal_before: Option<WidgetId>,
+) {
+    if root_modal(shared, root) != modal_before {
+        return;
+    }
     click_matching_button(shared, root, key, modifiers);
+}
+
+/// The topmost modal surface shown in the window whose HWND is `root`.
+fn root_modal(shared: &Shared, root: HWND) -> Option<WidgetId> {
+    let st = shared.state.try_borrow().ok()?;
+    let window = st
+        .windows
+        .iter()
+        .find(|(_, w)| w.hwnd == root)
+        .map(|(id, _)| WindowId(*id))?;
+    topmost_modal(&st, window)
 }
 
 fn root_matches(st: &State, window: WindowId, root: HWND) -> bool {
@@ -231,7 +277,10 @@ fn click_matching_button(shared: &Rc<Shared>, root: HWND, key: Key, modifiers: M
             return false;
         };
         let mut keyed = KeyTargets::default();
-        collect_key_targets(&st, NativeParent::Window(window), &mut keyed);
+        // While a modal surface is shown, only its subtree counts.
+        let scope = topmost_modal(&st, window)
+            .map_or(NativeParent::Window(window), NativeParent::SurfaceContent);
+        collect_key_targets(&st, scope, &mut keyed);
         keyed
     };
     // Role surfaces (a popover's scrim) come before any button, the
@@ -272,7 +321,7 @@ struct KeyTargets {
 /// document order (the native sibling order, which equals it), depth
 /// first.
 fn collect_key_targets(st: &State, parent: NativeParent, out: &mut KeyTargets) {
-    for id in native_children(st, parent) {
+    for id in document_children(st, parent) {
         let Some(w) = st.widgets.get(&id.0) else {
             continue;
         };
@@ -308,6 +357,50 @@ fn collect_key_targets(st: &State, parent: NativeParent, out: &mut KeyTargets) {
     }
 }
 
+/// The topmost (last in document order) visible modal surface
+/// (`Prop::Modal`) in `window`.
+pub(super) fn topmost_modal(st: &State, window: WindowId) -> Option<WidgetId> {
+    fn walk(st: &State, parent: NativeParent, found: &mut Option<WidgetId>) {
+        for id in document_children(st, parent) {
+            let Some(w) = st.widgets.get(&id.0) else {
+                continue;
+            };
+            // SAFETY: plain query on a live window of this thread.
+            if !unsafe { IsWindowVisible(w.hwnd) }.as_bool() {
+                continue;
+            }
+            match w.kind {
+                WidgetKind::Surface => {
+                    if w.modal {
+                        *found = Some(id);
+                    }
+                    walk(st, NativeParent::SurfaceContent(id), found);
+                }
+                WidgetKind::Scroll => walk(st, NativeParent::ScrollContent(id), found),
+                _ => {}
+            }
+        }
+    }
+    let mut found = None;
+    walk(st, NativeParent::Window(window), &mut found);
+    found
+}
+
+/// Whether widget `id` is `ancestor` or inside it.
+fn is_inside(st: &State, id: WidgetId, ancestor: WidgetId) -> bool {
+    let mut at = Some(id);
+    while let Some(cur) = at {
+        if cur == ancestor {
+            return true;
+        }
+        at = st.widgets.get(&cur.0).and_then(|w| match w.parent {
+            NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p) => Some(p),
+            _ => None,
+        });
+    }
+    false
+}
+
 /// Whether `role` makes a push button the window's default (drawn with
 /// `BS_DEFPUSHBUTTON`).
 pub(super) fn is_default(role: ButtonRole) -> bool {
@@ -329,6 +422,8 @@ pub(super) fn sync_default_emphasis(shared: &Shared) {
             .filter(|_| shared.core.return_key() == ReturnKey::FocusedControl)
             .and_then(|id| st.widgets.get(&id.0).map(|w| (id, w.kind, w.window)))
             .filter(|(_, kind, _)| *kind == WidgetKind::Button);
+        // Behind a modal surface no default is emphasised.
+        let mut modals: std::collections::HashMap<u32, Option<WidgetId>> = Default::default();
         st.widgets
             .iter()
             .filter(|(_, w)| w.kind == WidgetKind::Button)
@@ -336,7 +431,13 @@ pub(super) fn sync_default_emphasis(shared: &Shared) {
                 let emphasised = match focused_button {
                     // Only the focused button's window changes.
                     Some((focused, _, window)) if window == w.window => *id == focused.0,
-                    _ => is_default(w.button_role),
+                    _ => {
+                        is_default(w.button_role)
+                            && modals
+                                .entry(w.window.0)
+                                .or_insert_with(|| topmost_modal(&st, w.window))
+                                .is_none_or(|m| is_inside(&st, WidgetId(*id), m))
+                    }
                 };
                 // SAFETY: plain query on a live button.
                 let style = unsafe { GetWindowLongW(w.hwnd, GWL_STYLE) } as u32 & 0xF;

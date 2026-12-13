@@ -230,16 +230,12 @@ impl Win32Measurer {
         // below.
         let prev = (!font.0.is_null()).then(|| unsafe { SelectObject(hdc, font.into()) });
         let width = |s: &str| super::label_paint::text_width(hdc, s);
-        let lines: Vec<String> = match max_width {
-            Some(w) => {
-                let max_px = (w * dpi as f32 / 96.0).floor() as i32;
-                super::label_paint::wrap_lines(text, usize::MAX, &|s| width(s) <= max_px)
-            }
-            None => text
-                .split('\n')
-                .map(|l| l.trim_end_matches('\r').to_string())
-                .collect(),
-        };
+        let max_px = max_width.map(|w| (w * dpi as f32 / 96.0).floor() as i32);
+        let fits = |s: &str| max_px.is_none_or(|m| width(s) <= m);
+        let lines = super::label_paint::spaced_lines(
+            text,
+            max_px.is_some().then_some(&fits as &dyn Fn(&str) -> bool),
+        );
         let widest = lines.iter().map(|l| width(l)).max().unwrap_or(0);
         if let Some(prev) = prev {
             // SAFETY: restores the font selected before.

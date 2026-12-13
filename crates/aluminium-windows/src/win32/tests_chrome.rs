@@ -398,14 +398,32 @@ fn the_caption_buttons_hover_and_act_on_release() {
         unsafe { SendMessageW(caption, msg, Some(WPARAM(hit as usize)), Some(lparam(p))) };
     };
 
-    // The caption window is shown over the buttons' rectangle, above
-    // every widget (the test's surface runs under it).
+    // The caption window is shown over the buttons' rectangle, less the
+    // restored window's top resize strip, above every widget (the test's
+    // surface runs under it).
     let rect = screen_rect(caption);
     assert_eq!(
-        (rect.left, rect.top, rect.right, rect.bottom),
-        (buttons.left, buttons.top, buttons.right, buttons.bottom),
+        (rect.left, rect.right, rect.bottom),
+        (buttons.left, buttons.right, buttons.bottom),
         "caption window placement"
     );
+    assert!(
+        rect.top > buttons.top,
+        "the top strip is left to the window"
+    );
+    // Review finding 2: one pixel below the top edge, over Close, the
+    // window under the pointer is the top-level window, which resizes.
+    let edge = POINT {
+        x: at(2).x,
+        y: screen_rect(hwnd).top + 1,
+    };
+    // SAFETY: plain query.
+    let under = unsafe { windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(edge) };
+    assert_eq!(
+        under, hwnd,
+        "the top strip over Close belongs to the window"
+    );
+    assert_eq!(hit(hwnd, edge), HTTOP, "and resizes it");
     // SAFETY: plain queries on live windows.
     unsafe {
         assert!(windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(caption).as_bool());
@@ -452,7 +470,7 @@ fn the_caption_buttons_hover_and_act_on_release() {
         [196, 43, 28],
         "hovered close button"
     );
-    let plain = printed(3, 3);
+    let plain = printed(3, h / 2 - 2);
     assert_ne!(plain, [196, 43, 28], "the minimise button stays plain");
 
     send(WM_NCLBUTTONDOWN, HTMAXBUTTON, at(1));
@@ -475,4 +493,66 @@ fn the_caption_buttons_hover_and_act_on_release() {
     send(WM_NCLBUTTONUP, HTMAXBUTTON, restore);
     // SAFETY: plain query.
     assert!(!unsafe { IsZoomed(hwnd) }.as_bool(), "restored");
+}
+
+/// A menu bar takes a `FullSizeContent` window back to the standard title
+/// bar; the backend says so rather than dropping the style silently.
+#[test]
+fn a_menu_bar_on_a_full_size_content_window_is_a_logged_refusal() {
+    let _serial = serial();
+    let (driver, events) = launch(native(
+        App::new()
+            .window(
+                Window::new("Chrome", || Text::new("Body").into())
+                    .style(WindowStyle::FullSizeContent)
+                    .size(480.0, 320.0),
+            )
+            .menu_bar(|| {
+                MenuBar::new().menu(Menu::new("File").item(MenuItem::role(MenuRole::Quit)))
+            }),
+    ));
+    let refusals = driver.refusals();
+    assert!(
+        refusals
+            .iter()
+            .any(|r| r.contains("FullSizeContent") && r.contains("menu bar")),
+        "{refusals:?}"
+    );
+    // The insets it settles on are the standard title bar's: none.
+    assert_eq!(
+        insets_reports(&events).last().copied().unwrap_or_default(),
+        WindowInsets::default(),
+        "{events:?}"
+    );
+}
+
+/// A pill radius (kits send `CornerRadius(999)`) is fitted to the surface
+/// as CSS does: the surface still draws, with half-height ends.
+#[test]
+fn a_pill_radius_draws_a_pill_not_nothing() {
+    let _serial = serial();
+    let driver = super::tests::start(super::tests::window(|| {
+        Column::new()
+            .padding(12.0)
+            .child(
+                Surface::new()
+                    .width(120.0)
+                    .height(32.0)
+                    .background(Rgba::rgb(200, 30, 30))
+                    .corner_radius(999.0),
+            )
+            .into()
+    }));
+    let capture = driver.capture(W).expect("PrintWindow capture");
+    let scale = driver.window_scale(W);
+    let px = |x: f32, y: f32| {
+        let (x, y) = (((12.0 + x) * scale) as u32, ((12.0 + y) * scale) as u32);
+        let i = ((y * capture.width + x) * 4) as usize;
+        [capture.rgba[i], capture.rgba[i + 1], capture.rgba[i + 2]]
+    };
+    let red = [200, 30, 30];
+    assert_eq!(px(60.0, 16.0), red, "centre");
+    assert_eq!(px(60.0, 2.0), red, "top edge, mid-length");
+    assert_eq!(px(3.0, 16.0), red, "left end, mid-height");
+    assert_ne!(px(1.0, 1.0), red, "the rounded corner");
 }
