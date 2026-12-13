@@ -29,14 +29,14 @@ fn switching_kits_in_the_gallery_patches_props_and_frames_and_a_preset_swaps_the
     let core = UiCore::new(Example::named("gallery-rs").app().theme(theme));
     core.set_measurer(HeuristicMeasurer);
     let init = core.init();
-    // The gallery's fruit picker. Under the kit, controls are drawn in the
-    // themed tier, so it is a pop-up button surface, picked from with the
-    // keyboard.
+    // The gallery's fruit picker (the Controls page's Select in its Rest
+    // state). Under the kit, controls are drawn in the themed tier, so it is
+    // a pop-up button surface, picked from with the keyboard.
     let fruit = |m: &Mutation, kind: WidgetKind| -> Option<WidgetId> {
         match m {
             Mutation::Create {
                 id, kind: k, props, ..
-            } if *k == kind && props.contains(&Prop::AccessibilityLabel("Fruit".into())) => {
+            } if *k == kind && props.contains(&Prop::AccessibilityLabel("Select, Rest".into())) => {
                 Some(*id)
             }
             _ => None,

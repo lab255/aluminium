@@ -121,6 +121,9 @@ pub const ROLES: &[RoleRow] = &[
     ),
     RoleRow::new("list", "AXList", "List", "LIST"),
     RoleRow::new("list-item", "AXCell / AXRow", "ListItem", "LIST_ITEM"),
+    RoleRow::new("split-group", "AXSplitGroup", "Pane", "GROUP"),
+    RoleRow::new("web-area", "AXWebArea", "Document", "DOCUMENT"),
+    RoleRow::new("log", "AXTextArea (read-only)", "Document", "LOG"),
 ];
 
 /// One row of [`ROLES`].
