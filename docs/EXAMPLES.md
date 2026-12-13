@@ -347,12 +347,12 @@ content, from the visual harness) are in
 macOS (local, macOS 27) at the top level, and GNOME (`ubuntu-26.04`) in
 `gnome/` and Windows (`windows-2025`) in `windows/` from CI's native
 visual report, as `<scene>.light.png` and `<scene>.dark.png`, with
-`initial.*` the initial window. Two kinds of scene are not in them yet:
-`search` (no native test driver can type into the toolbar's search
-field) and the alerts, `dialogs-alert` and `dialogs-alert-destructive`
-(no native driver can hold an alert up for the capture: their scenes
-answer the alert and check its result, so a capture would show the page,
-not the alert; WS-7). The
+`initial.*` the initial window. Two kinds of scene are parked (commented
+out in `tests/visual/scenes/gallery.scenes` with their owners) until they
+can be captured natively: `search` (no native test driver can type into
+the toolbar's search field; WS-7D) and the alerts (no native driver can
+hold an alert up for the capture; WS-7). `tests/shell.rs` covers both
+headless. The
 `DESIGN_SYSTEM.md` §5.2 rows the gallery covers:
 
 | §5.2 row | Scene |
@@ -366,7 +366,7 @@ not the alert; WS-7). The
 | Form, Section, Field | `gallery.forms`, `gallery.forms-error`, `gallery.dialogs-dialog` |
 | List | `gallery.lists` |
 | EmptyState | `gallery.lists`, `gallery.feedback` |
-| Alert | `gallery.dialogs-alert`, `gallery.dialogs-alert-destructive` |
+| Alert | `tests/shell.rs` (`dont_ask_again_does_not_ask_again`; no native capture yet, WS-7) |
 | Dialog | `gallery.dialogs-dialog` |
 | Banner | `gallery.feedback` |
 | Toast | `gallery.feedback-toast` |

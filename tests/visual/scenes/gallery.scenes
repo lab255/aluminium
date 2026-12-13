@@ -45,22 +45,6 @@ scene lists
   key l
   expect-shown "Single selection"
 
-# The alerts: no native driver can hold an alert up for the capture yet
-# (alert hold, WS-7), so these show the page after the alert was
-# answered with Cancel, which the expectation checks; the alert itself is
-# not in the docs captures.
-scene dialogs-alert
-  focus label "Components"
-  key d
-  click id dialogs.alert
-  expect-shown "Chose Cancel"
-
-scene dialogs-alert-destructive
-  focus label "Components"
-  key d
-  click id dialogs.alert-destructive
-  expect-shown "Chose Cancel"
-
 scene dialogs-dialog
   focus label "Components"
   key d
@@ -116,6 +100,13 @@ scene compact
 # These pass headless but cannot be captured natively yet (each line:
 # the scene's steps, then why). Restore each when its owner fixes it.
 #
+# TODO(WS-7): dialogs-alert and dialogs-alert-destructive (`focus label
+#   "Components"`, `key d`, `click id dialogs.alert` or
+#   `dialogs.alert-destructive`, `expect-shown "Chose Cancel"`): no native
+#   driver holds an alert up for the capture, and on the macOS runner the
+#   alert's answer does not reliably reach the app before the capture, so
+#   the expectation fails. Headless, the alert path is covered by
+#   examples/gallery-rs/tests/shell.rs (dont_ask_again_does_not_ask_again).
 # TODO(WS-7D, WS-4D, WS-6): search (`toolbar-search "li"`, `expect-absent
 #   "Forms"`: the toolbar's search field filters the sidebar): AppKit's
 #   driver has no type_in_toolbar_search, GTK's composed toolbar search has
