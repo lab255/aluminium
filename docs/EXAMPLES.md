@@ -323,6 +323,49 @@ Text::dynamic(move || {
 })
 ```
 
+## 9. theme — the kit playground (Rust only)
+
+`examples/theme-rs` puts every `DesignKit` parameter on screen, live, with
+the platform's own controls beside the kit's (`WAVE4B.md` §3.5). The window
+runs under `Theme::system()`, so the parameter form on the leading side is
+native; the kit applies inside a `ThemeScope` over the preview.
+
+* **Presets.** Aluminium, Graphite, Sorbet, Paper and Fluent load a
+  built-in kit into every control; moving any control makes the kit
+  *Custom*, and **Reset** returns to the preset it started from. The
+  presets are also checkable commands in the Kit menu. (The spec puts the
+  picker in the toolbar's `Principal` placement; it heads the parameter
+  pane until WS-10B2 adds `ToolbarItem::choice`.)
+* **Preview.** The same sample (a form, buttons, choices, progress, a
+  banner, a list) under `Theme::system()` with native controls, and under
+  the kit with themed controls. Both columns have a fixed tier, so a
+  kit-to-kit switch patches props and frames only: nothing in the preview
+  is created or destroyed.
+* **Tokens, Type, Contrast.** Every colour token as a swatch in an
+  equal-column grid, the spacing steps drawn with the kit's own metric
+  tokens, the metrics, the type ramp, and every pair of `CONTRAST_PAIRS`
+  in light, dark and high contrast, with the cells `Theme::contrast_issues`
+  reports marked ✗.
+* **Status bar.** `DesignKit::validate()`, live: contrast issues leading,
+  the other warnings (hit target, out-of-range parameters) trailing.
+* **Copy TOML.** Writes `DesignKit::to_toml()` to the clipboard with a
+  toast, or shows it in a dialog where the backend cannot write the
+  clipboard. The TOML loads back to an equal kit.
+
+Its tests (`examples/theme-rs/tests/playground.rs`) check that every
+serialised key of the kit has a `kit.<key>` control, that moving any
+control creates and destroys nothing, that presets and the TOML round trip
+are exact, that the status bar and the Contrast tab agree with
+`validate()` and `contrast_issues`, that the kit column passes `polish`
+under every built-in kit, and that the swatch grid fits the minimum
+window. Its capture scenes are in `tests/visual/scenes/theme.scenes`:
+`aluminium`, `graphite`, `sorbet`, `paper`, `fluent`, `custom`, `tokens`,
+`type` and `contrast-warning`.
+
+Rows of `DESIGN_SYSTEM.md` §5.2 it covers: App and Window, Tabs, Toolbar,
+Form, Section and Field, Banner, Toast, StatusBar, Progress, and Dialog
+(the fallback for Copy TOML).
+
 ## Running everything in CI
 
 All nine Rust examples and the seven TypeScript ones smoke-test without a
