@@ -1,0 +1,37 @@
+window "Notes — Work"
+  split-group
+    group
+      group "Folders"
+        scroll-area
+          text "Library"
+          list "Library" focusable
+            list-item "All Notes"
+              group
+                text "11"
+            list-item "Work" selected
+              group
+                text "5"
+            list-item "Personal"
+              group
+                text "4"
+            list-item "Recipes"
+              group
+                text "2"
+          list "Folders" focusable
+            list-item "Trash"
+              group
+                text "0"
+      button "New Folder"
+    button "Settings"
+    split-group
+      text "Search Results"
+      list "Notes" focusable
+        scroll-area
+          list-item "Release notes" help="Mon · Draft of the 0.4 notes: shell components, platform defaults, the gallery."
+      image
+      text "No Note Selected"
+      text "Select a note, or create a new one."
+      button "New Note"
+  group
+    text "1 note" id="status.count"
+    text id="status.edited"

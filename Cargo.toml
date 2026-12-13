@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/*", "examples/*-rs"]
+members = ["crates/*", "examples/*-rs", "examples/showcase-*"]
 # Vendored third-party code, a path dependency of aluminium-core: kept out
 # of the workspace so its lints and tests stay upstream's.
 exclude = ["vendor/taffy"]
