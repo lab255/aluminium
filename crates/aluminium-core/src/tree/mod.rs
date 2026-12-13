@@ -84,7 +84,12 @@ pub(crate) use store::{TextOutcome, Tree};
 /// the composite errors; and `Style` carries numeric weight, line height,
 /// token lengths and the layout primitives' semantics (alignment rects,
 /// grid tracks and cells).
-pub const PROTOCOL_VERSION: u32 = 4;
+///
+/// Version 5 (WS-2 Phase C): the capabilities `surface_key_equivalents`
+/// (`KeyEquivalent` on a clickable `Surface`, for themed buttons) and
+/// `surface_accessibility_state` (a themed control's state reported from
+/// its surface) are new.
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust

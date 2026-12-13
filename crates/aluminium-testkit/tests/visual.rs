@@ -119,18 +119,6 @@ fn scenes() -> Result<Vec<SceneSpec>, String> {
         }
     }
     all.push(spec("settings.light", settings, Appearance::Light));
-    // The small examples' capture scenes (WS-11 Phase B), in light and
-    // dark. They have no baselines yet, so they are report-only until
-    // WS-7 Phase D blesses them.
-    for scene in aluminium_testkit::examples::capture_scenes() {
-        for (suffix, appearance) in [("light", Appearance::Light), ("dark", Appearance::Dark)] {
-            all.push(spec(
-                format!("{}.{suffix}", scene.name),
-                scene.scenario,
-                appearance,
-            ));
-        }
-    }
     Ok(all)
 }
 
@@ -352,6 +340,19 @@ fn spawn(name: &str, out: &Path) -> Result<(), String> {
 
 // ---- the parent ------------------------------------------------------------
 
+/// Every output a run writes, relative to its directory and without the
+/// extension: each scene's captures, the probe's, and each calibration
+/// run's (what `visual::reset_output_dir` may delete from a directory
+/// without the marker).
+fn outputs(all: &[SceneSpec]) -> Vec<String> {
+    let mut out: Vec<String> = all.iter().map(|s| s.name.clone()).collect();
+    out.push(format!("probe/{PROBE}"));
+    for run in 0..TUNE_RUNS {
+        out.extend(tune_scenes().iter().map(|s| format!("run{run}/{}", s.name)));
+    }
+    out
+}
+
 fn target_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target")
 }
@@ -393,7 +394,7 @@ fn parent() -> i32 {
         }
     };
     let actual = target_dir().join("visual").join(&image);
-    if let Err(e) = visual::reset_output_dir(&actual) {
+    if let Err(e) = visual::reset_output_dir(&actual, &outputs(&all)) {
         eprintln!("visual snapshots: {e}");
         return 2;
     }

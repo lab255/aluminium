@@ -858,3 +858,64 @@ fn a_commit_over_a_held_write_makes_it_the_wanted_text() {
         );
     }
 }
+
+/// A resize re-sends only the corner radius in effect (WS-2C review round
+/// 2). `CornerRadius` and `CornerRadii` replace each other; a surface
+/// given radii and then a plain radius is not sent the old radii when its
+/// box grows past their clamp, which would bring back the replaced corners.
+#[test]
+fn a_resize_resends_only_the_corner_radius_in_effect() {
+    use crate::protocol::CornerRadii;
+    use crate::style::Dim;
+    let (mut ui, _) = counter();
+    let surface = NodeId(10);
+    let sized = |side: f32| Op::SetStyle {
+        id: surface,
+        style: Style {
+            width: Dim::Px(side),
+            height: Dim::Px(side),
+            ..Style::default()
+        },
+    };
+    ui.apply(&[
+        Op::CreateNode {
+            id: surface,
+            kind: NodeKind::Surface,
+        },
+        sized(40.0),
+        Op::SetProp {
+            id: surface,
+            prop: Prop::CornerRadii(CornerRadii::all(30.0)),
+        },
+        Op::InsertChild {
+            parent: ROOT,
+            child: surface,
+            before: None,
+        },
+    ])
+    .unwrap();
+    ui.take_mutations();
+    ui.apply(&[Op::SetProp {
+        id: surface,
+        prop: Prop::CornerRadius(4.0),
+    }])
+    .unwrap();
+    ui.take_mutations();
+    ui.apply(&[sized(100.0)]).unwrap();
+    let radii: Vec<Prop> = ui
+        .take_mutations()
+        .into_iter()
+        .filter_map(|m| match m {
+            Mutation::SetProp { prop, .. }
+                if matches!(prop, Prop::CornerRadius(_) | Prop::CornerRadii(_)) =>
+            {
+                Some(prop)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        radii.is_empty(),
+        "the 4pt radius needs no re-send: {radii:?}"
+    );
+}
