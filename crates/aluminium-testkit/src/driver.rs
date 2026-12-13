@@ -154,6 +154,14 @@ pub trait TestDriverExt: BackendTestDriver {
         None
     }
 
+    /// The app the shadow runs, from the one the scenario builds: the
+    /// same adjustments the driver made to the app it launched (a pinned
+    /// control tier), so both resolve the same tier with the same
+    /// capabilities. The default: unchanged.
+    fn shadow_app(&self, app: App) -> App {
+        app
+    }
+
     /// The URLs the app opened since the driver began intercepting them
     /// ([`Input::InterceptOpenUrl`]). The default refuses as a missing hook.
     fn opened_urls(&self) -> Result<Vec<String>, String> {
@@ -250,6 +258,7 @@ impl<D: TestDriverExt> DriverTarget<D> {
     /// same control tier and composes the same fallbacks as the backend's
     /// core does.
     pub fn new(driver: D, shadow_app: App) -> Self {
+        let shadow_app = driver.shadow_app(shadow_app);
         let shadow = match driver.capabilities() {
             Some(capabilities) => HeadlessTarget::with_capabilities(shadow_app, capabilities),
             None => HeadlessTarget::new(shadow_app),
