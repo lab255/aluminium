@@ -155,7 +155,9 @@ bindings from it.
   it stays there, through its owner's re-renders. Such a node gets what the
   component gives a control it builds (a field's accessible name,
   description and required mark; a control size scope's size), unless the
-  binding set that prop itself. A `List`'s `accessory` slot pairs each child
+  binding set that prop itself. These follow the component: a cleared
+  `help` or `required` turned off clears them, and a node the binding
+  inserts later under the slotted node gets them too. A `List`'s `accessory` slot pairs each child
   with a row by `accessoryKeys`. `InsertChild` into a
   composite fills its first slot. `RemoveNode` on a slotted node takes it
   out of the slot.
@@ -168,7 +170,8 @@ bindings from it.
   `SearchField`) reports its editor's `seq` and `composing`, and takes
   `SetText` on its own id with the same stale-write rule as a primitive.
   `Focus` on a composite's id focuses its control, wherever its owner
-  rendered it.
+  rendered it; on a composite read as data (a `Field`), the first
+  focusable control in its slots.
 * **Colours and lengths** in props may be theme tokens, by name:
   `ColorSpec::Token("Accent")`, `LengthSpec::Space("Related", 1.0)`,
   `LengthSpec::Metric("RowInset", 0.5)`. They resolve against the theme in
@@ -187,8 +190,11 @@ binding opened, or a `Node` and its subtree (slots included). `theme` is a
 `ThemeSpec`: `Preset(Macos | Fluent | Adwaita | Aluminium)`, `Kit(DesignKit)`
 (the same design kit a Rust app builds a theme from), `System`, or
 `Inherit` to drop the target's theme. The nearest theme wins (node, then
-window, then app). A theme on a `Field` or `LabeledContent` that a form
-reads as data applies to its control (the row's label follows the form).
+window, then app). A theme on a composite its owner reads as data applies
+to what the owner builds from it: a `Field` or `LabeledContent`'s control
+(the row's label follows the form), a `Section`'s rows, a `Pane`'s content.
+`System` follows the platform's metrics as they change, as an app with no
+theme does.
 Re-theming from one kit to another patches props and frames only: no widget
 is created or destroyed. Switching between the system theme and a kit can
 change a control's tier (the platform's button and a kit's drawn one), which
