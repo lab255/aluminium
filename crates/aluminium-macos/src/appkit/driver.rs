@@ -2088,7 +2088,20 @@ impl MacosTestDriver {
             return Ok(());
         }
         let field = search.searchField();
-        if field.window().is_none() || field.isHiddenOrHasHiddenAncestor() {
+        let shown = |field: &objc2_app_kit::NSSearchField| {
+            field.window().is_some() && !field.isHiddenOrHasHiddenAncestor()
+        };
+        if !shown(&field) {
+            // A narrow toolbar (macOS 26) shows the item as its search
+            // button: the user clicks it and the field expands. AppKit's
+            // own action for that click.
+            search.beginSearchInteraction();
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while !shown(&field) && std::time::Instant::now() < until {
+                self.pump(std::time::Duration::from_millis(50));
+            }
+        }
+        if !shown(&field) {
             return Err(format!(
                 "the search field of toolbar item {} is not on screen",
                 item.0
