@@ -2002,7 +2002,7 @@ fn announce_without_the_capability_sends_nothing() {
 fn a_fill_modal_overlay_gives_its_content_the_whole_window() {
     use aluminium_core::view::{show_modal_overlay, show_overlay, OverlayPlacement};
     for modal in [false, true] {
-        let mut ui = HeadlessUi::new(
+        let ui = HeadlessUi::new(
             App::new().window(
                 Window::new("Sheet", move || {
                     let sheet = || Surface::new().grow().test_id("sheet").into();
