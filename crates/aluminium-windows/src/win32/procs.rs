@@ -40,8 +40,9 @@ use windows::Win32::Graphics::Gdi::{
     HDC, PAINTSTRUCT, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{NMHDR, NMUPDOWN, UDN_DELTAPOS};
-use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetActiveWindow, GetFocus, IsWindowEnabled, SetFocus,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetAncestor, GetClientRect, GetParent, GetScrollInfo, GetWindowLongPtrW,
     GetWindowRect, IsChild, IsWindow, PostMessageW, RegisterWindowMessageW, SendMessageW,
@@ -224,7 +225,7 @@ pub(super) fn is_heading(shared: &Shared, hwnd: HWND) -> bool {
 
 /// A message handler for one of the registered classes. `None` falls
 /// through to `DefWindowProcW`.
-type Handler = fn(&Rc<Shared>, HWND, u32, WPARAM, LPARAM) -> Option<LRESULT>;
+pub(super) type Handler = fn(&Rc<Shared>, HWND, u32, WPARAM, LPARAM) -> Option<LRESULT>;
 
 /// The body shared by every registered class: `Rc` bookkeeping on
 /// creation and destruction, then `handler`, then the default procedure,
@@ -234,7 +235,7 @@ type Handler = fn(&Rc<Shared>, HWND, u32, WPARAM, LPARAM) -> Option<LRESULT>;
 /// # Safety
 /// `hwnd` must belong to a class whose `GWLP_USERDATA` follows the
 /// `handle_lifecycle` protocol.
-unsafe fn class_proc(
+pub(super) unsafe fn class_proc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -330,11 +331,12 @@ fn background_brush(st: &State, hwnd: HWND) -> HBRUSH {
             _ => None,
         };
     }
-    if palette_at(st, hwnd).is_dark() {
-        return st.dark_face_brush;
+    match palette_at(st, hwnd) {
+        Palette::Dark => st.dark_face_brush,
+        Palette::Light => st.light_face_brush,
+        // SAFETY: system brushes are owned by the OS and never deleted.
+        Palette::HighContrast => unsafe { GetSysColorBrush(COLOR_BTNFACE) },
     }
-    // SAFETY: system brushes are owned by the OS and never deleted.
-    unsafe { GetSysColorBrush(COLOR_BTNFACE) }
 }
 
 /// The colour `background_brush` paints for `hwnd`.
@@ -411,13 +413,20 @@ pub(super) fn handle_surface_message(
             .and_then(|id| st.widgets.get(&id.0))
             .is_some_and(|w| w.clickable)
     };
-    if msg == WM_GETOBJECT && is_heading(shared, hwnd) {
+    if msg == WM_GETOBJECT
+        && (is_heading(shared, hwnd) || super::uia_provider::is_range(shared, hwnd))
+    {
         if let Some(result) = super::uia_provider::get_object(shared, hwnd, wparam, lparam) {
             return Some(result);
         }
     }
     if msg == WM_GETOBJECT && clickable() {
         return surface_acc::get_object(hwnd, wparam, lparam);
+    }
+    if msg == super::uia_provider::set_value_message() {
+        // A themed slider's UIA SetValue (`uia_provider.rs`).
+        super::uia_provider::press_value(shared, hwnd, f64::from_bits(wparam.0 as u64));
+        return Some(LRESULT(0));
     }
     if msg == surface_acc::invoke_message() {
         // The default action of a clickable surface's accessible object
@@ -543,17 +552,28 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND) {
     if paint_with_d2d(shared, hwnd) {
         return;
     }
-    let (fill, border, width, dpi, face) = {
+    let (fill, border, width, dpi) = {
         let st = shared.state.borrow();
         let face = palette_at(&st, hwnd).face();
-        st.widget_ids
+        let behind = color_behind(&st, hwnd);
+        let (fill, border, width, dpi) = st
+            .widget_ids
             .get(&key(hwnd))
             .and_then(|id| st.widgets.get(&id.0))
             .map(|w| {
                 let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
-                (w.surface_fill, w.border_color, w.border_width, dpi, face)
+                (w.surface_fill, w.border_color, w.border_width, dpi)
             })
-            .unwrap_or((None, None, 0.0, 96, face))
+            .unwrap_or((None, None, 0.0, 96));
+        // GDI has no alpha: a translucent fill is composited over what the
+        // parent paints, and a translucent border (a kit's hairline
+        // separator) over the fill, as Direct2D would blend them.
+        let fill = fill.map_or(face, |f| super::widgets::composite(f, behind));
+        let border = super::widgets::composite(
+            border.unwrap_or(aluminium_core::protocol::Rgba::rgb(128, 128, 128)),
+            fill,
+        );
+        (fill, border, width, dpi)
     };
     let mut paint = PAINTSTRUCT::default();
     // SAFETY: hwnd is live and this is its WM_PAINT; every GDI object
@@ -562,13 +582,11 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND) {
         let hdc = BeginPaint(hwnd, &mut paint);
         let mut rect = RECT::default();
         let _ = GetClientRect(hwnd, &mut rect);
-        let bg = CreateSolidBrush(colorref(fill.unwrap_or(face)));
+        let bg = CreateSolidBrush(colorref(fill));
         FillRect(hdc, &rect, bg);
         let _ = DeleteObject(bg.into());
         if width > 0.0 {
-            let brush = CreateSolidBrush(colorref(
-                border.unwrap_or(aluminium_core::protocol::Rgba::rgb(128, 128, 128)),
-            ));
+            let brush = CreateSolidBrush(colorref(border));
             for _ in 0..to_px(width, dpi).max(1) {
                 FrameRect(hdc, &rect, brush);
                 rect.left += 1;
@@ -747,6 +765,10 @@ pub(super) fn handle_top_level(
             return Some(result);
         }
     }
+    // A custom title band's frame, hit tests and caption buttons.
+    if let Some(result) = super::chrome::handle(shared, hwnd, msg, wparam, lparam) {
+        return Some(result);
+    }
     match msg {
         m if m == dialog_message() => {
             show_pending(shared);
@@ -774,7 +796,13 @@ pub(super) fn handle_top_level(
             super::lifecycle::on_posted_work(shared);
             Some(LRESULT(0))
         }
-        WM_ERASEBKGND => erase_with_background(shared, hwnd, wparam),
+        WM_ERASEBKGND => {
+            let erased = erase_with_background(shared, hwnd, wparam);
+            // SAFETY: plain query.
+            let active = unsafe { GetActiveWindow() } == hwnd;
+            super::chrome::paint_band(shared, hwnd, HDC(wparam.0 as *mut c_void), active);
+            erased
+        }
         WM_SETTINGCHANGE => {
             on_setting_change(shared, hwnd, wparam.0 as u32, lparam);
             None
@@ -803,6 +831,8 @@ pub(super) fn handle_top_level(
                     height: to_pt(hiword_l(lparam), dpi),
                 },
             );
+            // Maximising or restoring moves a custom title band's frame.
+            super::chrome::refresh(shared, hwnd);
             Some(LRESULT(0))
         }
         WM_ACTIVATE => on_activate(shared, hwnd, wparam),
@@ -1125,11 +1155,11 @@ pub(super) fn on_minmax(shared: &Rc<Shared>, hwnd: HWND, lparam: LPARAM) -> Opti
     if lparam.0 == 0 {
         return None;
     }
-    let (min_w, min_h, dpi) = {
+    let (min_w, min_h, dpi, style) = {
         let st = shared.state.borrow();
         let id = st.window_ids.get(&key(hwnd)).copied()?;
         let w = st.windows.get(&id.0)?;
-        (w.min_width, w.min_height, w.dpi)
+        (w.min_width, w.min_height, w.dpi, w.style)
     };
     let mut rect = RECT {
         left: 0,
@@ -1137,17 +1167,16 @@ pub(super) fn on_minmax(shared: &Rc<Shared>, hwnd: HWND, lparam: LPARAM) -> Opti
         right: to_px(min_w, dpi),
         bottom: to_px(min_h, dpi),
     };
-    // SAFETY: rect is valid.
-    unsafe {
-        let _ = AdjustWindowRectExForDpi(
-            &mut rect,
-            WINDOW_STYLE_TOP_LEVEL,
-            // A menu bar takes height from the frame, not the content.
-            !windows::Win32::UI::WindowsAndMessaging::GetMenu(hwnd).is_invalid(),
-            WINDOW_EX_STYLE_TOP_LEVEL,
-            dpi,
-        );
-    }
+    super::chrome::adjust_window_rect(
+        &mut rect,
+        style,
+        // A menu bar takes height from the frame, not the content.
+        // SAFETY: plain query on a live window.
+        !unsafe { windows::Win32::UI::WindowsAndMessaging::GetMenu(hwnd) }.is_invalid(),
+        WINDOW_STYLE_TOP_LEVEL,
+        WINDOW_EX_STYLE_TOP_LEVEL,
+        dpi,
+    );
     // SAFETY: for WM_GETMINMAXINFO, lparam points at a mutable MINMAXINFO.
     unsafe {
         let mmi = lparam.0 as *mut MINMAXINFO;
@@ -1217,6 +1246,7 @@ pub(super) fn on_dpi_changed(
         }
     }
     refresh_window_widgets(shared, id);
+    super::chrome::refresh(shared, hwnd);
     Some(LRESULT(0))
 }
 
