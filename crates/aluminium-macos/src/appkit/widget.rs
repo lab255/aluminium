@@ -657,6 +657,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         | Prop::Truncation(_)
         | Prop::Selectable(_)
         | Prop::Placeholder(_)
+        | Prop::Borderless(_)
         | Prop::TextColor(_)
         | Prop::Wrap(_)
         | Prop::Align(_)
@@ -719,6 +720,10 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         // Sibling order already draws a backdrop below the later siblings
         // over it (AppKit's z-order is sibling order).
         Prop::Backdrop(_) => {}
+        // A themed field's chrome: the editor inside keeps its own frame
+        // here until the AppKit field-chrome rule (WS-4D) reads this
+        // marker instead of the interim "Group surface with paint".
+        Prop::FieldChrome(_) => {}
         // Keyboard dispatch reads it (`keyboard.rs`).
         Prop::Modal(modal) => match &entry.widget {
             NativeWidget::Surface(surface) => surface.set_modal(modal),

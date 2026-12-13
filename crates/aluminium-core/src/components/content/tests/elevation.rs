@@ -70,7 +70,7 @@ fn containers_draw_the_themes_elevations_and_follow_them() {
     let w = |ui: &HeadlessUi, t: &str| -> Look {
         let w = ui.widget(ui.find_by_test_id(t).unwrap());
         Look {
-            shadow: w.shadow.clone(),
+            shadow: w.shadow,
             background: w.background,
         }
     };

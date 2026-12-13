@@ -9,10 +9,10 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSColor, NSFontAttributeName, NSForegroundColorAttributeName,
-    NSLineBreakMode, NSParagraphStyleAttributeName, NSScrollView, NSSecureTextField,
-    NSSecureTextFieldCell, NSTextAlignment, NSTextField, NSTextFieldCell, NSTextInputClient,
-    NSTextView,
+    NSAutoresizingMaskOptions, NSColor, NSFocusRingType, NSFontAttributeName,
+    NSForegroundColorAttributeName, NSLineBreakMode, NSParagraphStyleAttributeName, NSScrollView,
+    NSSecureTextField, NSSecureTextFieldCell, NSTextAlignment, NSTextField, NSTextFieldCell,
+    NSTextInputClient, NSTextView,
 };
 use objc2_foundation::{
     ns_string, NSAttributedString, NSDictionary, NSObjectProtocol, NSRange, NSRect, NSSize,
@@ -169,6 +169,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             }
             _ => {}
         },
+        Prop::Borderless(borderless) => set_borderless(&entry.widget, borderless),
         Prop::TextColor(color) => {
             if let NativeWidget::Label(field) = &entry.widget {
                 // `None` restores the default label colour. Both it and
@@ -768,6 +769,39 @@ define_class!(
 impl CenteredSecureTextFieldCell {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
         unsafe { msg_send![Self::alloc(mtm), initTextCell: ns_string!("")] }
+    }
+}
+
+/// `Prop::Borderless`: a plain editor, its text on the content behind it.
+/// A field is neither bezelled nor bordered and draws no background, and
+/// shows focus by its caret alone (no focus ring), as a note's title in
+/// Notes; a text area's scroll view has no border, and neither it nor the
+/// text view draws a background.
+fn set_borderless(widget: &NativeWidget, borderless: bool) {
+    let field_like = |field: &NSTextField| {
+        // In this order: clearing `bordered` clears `bezeled` too.
+        field.setBordered(false);
+        field.setBezeled(!borderless);
+        field.setDrawsBackground(!borderless);
+        field.setFocusRingType(if borderless {
+            NSFocusRingType::None
+        } else {
+            NSFocusRingType::Default
+        });
+    };
+    match widget {
+        NativeWidget::TextInput(field) => field_like(field),
+        NativeWidget::SecureInput(field) => field_like(field),
+        NativeWidget::TextArea { scroll, text } => {
+            scroll.setBorderType(if borderless {
+                objc2_app_kit::NSBorderType::NoBorder
+            } else {
+                objc2_app_kit::NSBorderType::BezelBorder
+            });
+            scroll.setDrawsBackground(!borderless);
+            text.setDrawsBackground(!borderless);
+        }
+        _ => {}
     }
 }
 

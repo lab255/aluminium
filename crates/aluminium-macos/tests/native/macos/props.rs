@@ -8,7 +8,8 @@ use aluminium_core::{WidgetKind, WindowId};
 
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSButton, NSColor, NSControl, NSControlSize, NSLineBreakMode, NSTextField, NSView,
+    NSBorderType, NSButton, NSColor, NSControl, NSControlSize, NSFocusRingType, NSLineBreakMode,
+    NSScrollView, NSTextField, NSTextView, NSView,
 };
 use objc2_foundation::NSObjectProtocol;
 
@@ -34,6 +35,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "props::a_selectable_label_is_selectable",
         a_selectable_label_is_selectable,
+    ),
+    (
+        "props::borderless_text_editors_draw_no_frame",
+        borderless_text_editors_draw_no_frame,
     ),
 ];
 
@@ -206,4 +211,86 @@ fn radio_rows_fit_their_control_size_when_built_and_rebuilt() {
     }]);
     driver.pump(SETTLE);
     check(&driver, "rebuilt");
+}
+
+/// `Borderless`: a plain text field is neither bezelled nor bordered,
+/// draws no background and no focus ring (the caret shows focus, as a
+/// note's title in Notes); a plain text area has no border and draws no
+/// background. Turning it off gives the frame back; a field without it
+/// keeps its bezel.
+fn borderless_text_editors_draw_no_frame() {
+    let app = App::new().window(Window::new("Plain", || {
+        Column::new()
+            .child(
+                TextInput::new()
+                    .borderless()
+                    .font_size(22.0)
+                    .control_style(ControlStyle::Native),
+            )
+            .child(SecureInput::new().control_style(ControlStyle::Native))
+            .child(TextArea::new().borderless())
+            .into()
+    }));
+    let mut driver = driver(app);
+    let field_of = |driver: &aluminium_macos::MacosTestDriver, kind| {
+        driver
+            .view(only(driver, kind))
+            .unwrap()
+            .downcast::<NSTextField>()
+            .expect("a text field")
+    };
+    let area = only(&driver, WidgetKind::TextArea);
+    let check = |driver: &aluminium_macos::MacosTestDriver, plain: bool, step: &str| {
+        let title = field_of(driver, WidgetKind::TextInput);
+        assert_eq!(title.isBezeled(), !plain, "{step}: bezel");
+        assert!(!title.isBordered(), "{step}: no square border either");
+        assert_eq!(title.drawsBackground(), !plain, "{step}: background");
+        assert_eq!(
+            title.focusRingType() == NSFocusRingType::None,
+            plain,
+            "{step}: focus ring"
+        );
+        let scroll = driver
+            .view(area)
+            .unwrap()
+            .downcast::<NSScrollView>()
+            .expect("a scroll view");
+        let border = if plain {
+            NSBorderType::NoBorder
+        } else {
+            NSBorderType::BezelBorder
+        };
+        assert_eq!(scroll.borderType(), border, "{step}: text area border");
+        assert_eq!(scroll.drawsBackground(), !plain, "{step}");
+        let text = scroll
+            .documentView()
+            .and_then(|v| v.downcast::<NSTextView>().ok())
+            .expect("a text view");
+        assert_eq!(
+            text.drawsBackground(),
+            !plain,
+            "{step}: text view background"
+        );
+    };
+    check(&driver, true, "built borderless");
+    let secret = field_of(&driver, WidgetKind::SecureInput);
+    assert!(
+        secret.isBezeled(),
+        "a field without the prop keeps its bezel"
+    );
+    assert!(secret.drawsBackground());
+
+    let title = only(&driver, WidgetKind::TextInput);
+    driver.apply(vec![
+        Mutation::SetProp {
+            id: title,
+            prop: Prop::Borderless(false),
+        },
+        Mutation::SetProp {
+            id: area,
+            prop: Prop::Borderless(false),
+        },
+    ]);
+    driver.pump(SETTLE);
+    check(&driver, false, "turned off");
 }

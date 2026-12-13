@@ -200,6 +200,13 @@ pub struct Components {
     /// The chrome around a native text editor (text, secure and number
     /// inputs).
     pub text_field: ComponentStyle,
+    /// The chrome around a borderless (plain) text editor
+    /// (`TextInput::borderless`): no fill or border, so the text sits on
+    /// the content behind it. Focus shows as the idiom shows it on such a
+    /// field: the caret only on macOS and Windows (the `focused` state's
+    /// clear border keeps the focus ring off), the focus ring on GNOME,
+    /// whose flat entries keep their focus outline ([`Components::adwaita`]).
+    pub plain_text_field: ComponentStyle,
     /// A separator line: `background` is its colour, `height` its
     /// thickness.
     pub divider: ComponentStyle,
@@ -261,6 +268,7 @@ impl Components {
             progress: s::progress(),
             select: s::select(),
             text_field: s::text_field(),
+            plain_text_field: s::plain_text_field(),
             divider: s::divider(),
             group: s::group(),
             list: s::list(),
@@ -290,6 +298,15 @@ impl Components {
     pub fn fluent() -> Components {
         let mut components = Components::standard();
         components.group.rest.radius = Some(MetricToken::RadiusMedium.into());
+        components
+    }
+
+    /// [`Components::standard`] as GNOME draws it: a plain text field
+    /// shows the focus ring when focused, as libadwaita's `.flat` entry
+    /// keeps its focus outline.
+    pub fn adwaita() -> Components {
+        let mut components = Components::standard();
+        components.plain_text_field.focused = StateStyle::default();
         components
     }
 
@@ -580,6 +597,24 @@ mod standard {
     #[inline(never)]
     pub(super) fn text_field() -> ComponentStyle {
         field()
+    }
+
+    #[inline(never)]
+    pub(super) fn plain_text_field() -> ComponentStyle {
+        let clear = Color::Rgba(crate::protocol::Rgba::new(0, 0, 0, 0));
+        ComponentStyle {
+            // No horizontal inset: the text lines up with the content
+            // around it, as a note's title lines up with its body.
+            rest: StateStyle::default()
+                .foreground(T::Label)
+                .radius(RADIUS)
+                .padding((0.0, M::SpacingXs)),
+            // A focused border of its own (clear) keeps the focus ring
+            // off: the caret shows focus.
+            focused: StateStyle::default().border(clear, 0.0),
+            disabled: StateStyle::default().foreground(T::TertiaryLabel),
+            ..ComponentStyle::default()
+        }
     }
 
     #[inline(never)]

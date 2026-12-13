@@ -573,7 +573,9 @@ export type Prop =
   | { AccessibilitySelected: boolean }
   | { AccessibilityRequired: boolean }
   | { Backdrop: boolean }
-  | { Modal: boolean };
+  | { Modal: boolean }
+  | { FieldChrome: boolean }
+  | { Borderless: boolean };
 
 export interface RadiusScale {
   base: number;

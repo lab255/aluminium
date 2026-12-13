@@ -664,7 +664,7 @@ impl Theme {
             type_scale: adwaita_type_scale(),
             metrics: adwaita_metrics(),
             motion: ADWAITA_MOTION,
-            components: components(),
+            components: Components::adwaita(),
             control_style: ControlStyle::Auto,
             layout: LayoutMetrics::gnome(),
             idiom: Idiom::gnome(),

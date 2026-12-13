@@ -959,6 +959,12 @@ pub struct Capabilities {
     /// Honours `Prop::Modal`: key equivalents and button roles stay inside
     /// the topmost visible modal surface of the window.
     pub modal_surfaces: bool,
+    /// Honours `Prop::Borderless` on `TextInput`, `SecureInput` and
+    /// `TextArea`: a plain editor with no field box (AppKit: not bordered
+    /// or bezelled, no background; GTK: a `.flat` entry, a text view with
+    /// no frame; Win32: no `WS_BORDER` or client edge). Without it the
+    /// prop is ignored and the editor keeps its frame.
+    pub borderless_text: bool,
 }
 
 /// A settable property of a native widget.
@@ -967,11 +973,11 @@ pub struct Capabilities {
 /// `docs/BACKEND_CONTRACT.md` and the TS `index.d.ts` mirror it):
 /// * `Label`: `Text`, `FontSize`, `Bold`, `TextColor`, `Align`, `Wrap`
 /// * `Button`: `Text`, `FontSize`, `Enabled`
-/// * `TextInput`: `Text`, `Placeholder`, `FontSize`, `Enabled`
+/// * `TextInput`: `Text`, `Placeholder`, `FontSize`, `Enabled`, `Borderless`
 /// * `Checkbox`: `Text`, `Checked`, `FontSize`, `Enabled`
 /// * `Slider`: `Value`, `Range`, `Enabled`
 /// * `Scroll`: none
-/// * `TextArea`: `Text`, `FontSize`, `Enabled`
+/// * `TextArea`: `Text`, `FontSize`, `Enabled`, `Borderless`
 /// * `Image`: `Source`, `Symbol`, `ImageTint`, `Fit`
 /// * `ProgressBar`: `Value`, `Range`, `Indeterminate`
 /// * `Select`: `Items`, `Selected`, `Enabled`
@@ -998,6 +1004,9 @@ pub struct Capabilities {
 /// `Image` takes `Icon`; `Surface` takes `SurfaceRole`; `SplitView` takes
 /// `SplitPanes` and `SplitAutosave`; `WebView` takes `Url`; `LogView` takes
 /// `Text` (replacing everything), `FontSize`, `MaxLines` and `FollowTail`.
+///
+/// Added by WS-2 Phase C2: `Surface` takes `FieldChrome`; `TextInput`,
+/// `SecureInput` and `TextArea` take `Borderless`.
 ///
 /// Backends must ignore props that don't apply to a widget's kind.
 #[derive(Clone, PartialEq, Debug)]
@@ -1189,6 +1198,25 @@ pub enum Prop {
     /// "Keyboard dispatch"). Needs `Capabilities::modal_surfaces`. Only
     /// `Surface` takes it.
     Modal(bool),
+    /// A `Surface` that is a themed text field's chrome: the box the core
+    /// draws around a native editor (its child, under
+    /// `NativeParent::SurfaceContent`) for a themed `TextInput`,
+    /// `SecureInput`, `NumberInput` or search field. The chrome is the
+    /// field's frame, so the editor inside draws none of its own (no
+    /// bezel, border or background), whatever the chrome paints now: a
+    /// theme may leave it transparent at rest and paint only a focus
+    /// border. It is structural, set once when the chrome is built, and
+    /// presentational for assistive technology (an unnamed group). A
+    /// plain native editor in any other surface keeps its frame. Only
+    /// `Surface` takes it.
+    FieldChrome(bool),
+    /// A plain text editor: no field box (bezel, border or background),
+    /// so the text sits on the content behind it, as a note's title or
+    /// body does. Focus shows as the platform does for such an editor
+    /// (the caret; no focus ring on AppKit). Needs
+    /// `Capabilities::borderless_text`. `TextInput`, `SecureInput` and
+    /// `TextArea` take it.
+    Borderless(bool),
 }
 
 /// Where a native widget is attached and what its frames are relative to.

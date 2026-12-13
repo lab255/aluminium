@@ -314,6 +314,8 @@ fn capabilities() -> Capabilities {
     caps.transactions = true;
     caps.system_colors = true;
     caps.environment = true;
+    // `Prop::Borderless`: flat entries, frameless text areas (`props`).
+    caps.borderless_text = true;
     caps
 }
 

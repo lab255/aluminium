@@ -7,7 +7,14 @@
 //! placeholder). The chrome is a surface around it, painted from
 //! `components.text_field` (or `search_field`) and following the editor's
 //! hover and focus. It is presentational: an unnamed group with no
-//! behaviour of its own, which assistive technology skips.
+//! behaviour of its own, which assistive technology skips. It carries
+//! `Prop::FieldChrome`, so the backend draws no frame of the editor's own
+//! inside it.
+//!
+//! A borderless editor (`Prop::Borderless`, from `.borderless()`) gets
+//! plain chrome (`components.plain_text_field`): no fill or border, focus
+//! shown as the idiom shows it. The editor keeps the prop, so a native
+//! editor draws no frame in either tier.
 
 use super::dispatch::{element_view, reader};
 use super::glyphs;
@@ -31,13 +38,13 @@ pub(super) fn from_element(kind: ControlKind, el: Element) -> View {
         ControlKind::NumberInput => WidgetKind::NumberInput,
         _ => WidgetKind::TextInput,
     };
-    chrome(
-        el,
-        native,
-        |t: &Theme| t.components.text_field,
-        Vec::new(),
-        Vec::new(),
-    )
+    let borderless = el.props.iter().any(|p| matches!(p, Prop::Borderless(true)));
+    let pick: fn(&Theme) -> ComponentStyle = if borderless {
+        |t| t.components.plain_text_field
+    } else {
+        |t| t.components.text_field
+    };
+    chrome(el, native, pick, Vec::new(), Vec::new())
 }
 
 /// Wrap the editor `editor` in chrome painted from `pick`, with `leading`
@@ -100,6 +107,8 @@ fn chrome(
         .on_hover(move |hovered| m.hover(hovered, &app_hover))
         .child(row);
     let el = surface.el_mut();
+    // Structural: the backend draws no frame of the editor's own in here.
+    el.push_static_prop(Prop::FieldChrome(true));
     if layout.align_items.is_none() {
         layout.align_items = Some(Align::Stretch);
     }

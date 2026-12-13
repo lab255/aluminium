@@ -463,6 +463,34 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
         // Sibling order already draws a backdrop below the later siblings
         // over it (GTK draws children in order).
         Prop::Backdrop(_) => {}
+        // A themed field's chrome: the entry inside keeps its own frame
+        // here until the GTK field-chrome rule reads this marker.
+        Prop::FieldChrome(_) => {}
+        Prop::Borderless(borderless) => {
+            // A flat entry (the theme's `.flat`: no frame or background,
+            // its focus outline kept); a text area with no frame whose
+            // view paints no background (`alu-plain`, see `css.rs`).
+            let flat = |w: &gtk4::Widget| {
+                if borderless {
+                    w.add_css_class("flat");
+                } else {
+                    w.remove_css_class("flat");
+                }
+            };
+            match &entry.native {
+                Native::Entry(input) => flat(input.upcast_ref()),
+                Native::Password(input) => flat(input.upcast_ref()),
+                Native::TextArea { scrolled, view, .. } => {
+                    scrolled.set_has_frame(!borderless);
+                    if borderless {
+                        view.add_css_class("alu-plain");
+                    } else {
+                        view.remove_css_class("alu-plain");
+                    }
+                }
+                _ => {}
+            }
+        }
         other => aluminium_core::unhandled!("gtk", "Prop", &other),
     }
 }
