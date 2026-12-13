@@ -258,7 +258,7 @@ impl ScrollMetrics {
     /// The room a scroll bar takes from the viewport on an axis whose
     /// content overflows: the gutter, unless the scroll bars are overlays.
     pub fn reserved(&self) -> f32 {
-        if self.overlay || !(self.gutter > 0.0) {
+        if self.overlay || self.gutter.is_nan() || self.gutter <= 0.0 {
             0.0
         } else {
             self.gutter
