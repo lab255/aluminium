@@ -348,28 +348,32 @@ impl Win32TestDriver {
             },
         };
         let mut parked = POINT::default();
-        // SAFETY: plain window-manager and input calls; the points are
-        // valid for writes and the inputs are fully initialized.
+        // SAFETY: plain window-manager and cursor calls; the points are
+        // valid for writes.
         unsafe {
-            // Put the cursor back afterwards, so a later test does not
-            // start with it over its window.
-            let _ = GetCursorPos(&mut parked);
+            // The cursor goes back afterwards, so a later test does not
+            // start with it over its window. Unknown, it is left alone.
+            GetCursorPos(&mut parked).map_err(|e| format!("GetCursorPos: {e}"))?;
             let _ = ClientToScreen(hwnd, &mut point);
             let _ = SetForegroundWindow(GetAncestor(hwnd, GA_ROOT));
             SetCursorPos(point.x, point.y).map_err(|e| format!("SetCursorPos: {e}"))?;
-            let inputs = [button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)];
-            let sent = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
-            if sent != 2 {
-                return Err(format!(
-                    "SendInput sent {sent} of 2 events: {}",
-                    windows::core::Error::from_thread()
-                ));
-            }
         }
-        self.pump(Duration::from_millis(100));
+        // From here the cursor has moved: every exit puts it back.
+        let inputs = [button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)];
+        // SAFETY: the inputs are fully initialized.
+        let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+        let result = if sent == 2 {
+            self.pump(Duration::from_millis(100));
+            Ok(())
+        } else {
+            Err(format!(
+                "SendInput sent {sent} of 2 events: {}",
+                windows::core::Error::from_thread()
+            ))
+        };
         // SAFETY: a plain cursor call.
         let _ = unsafe { SetCursorPos(parked.x, parked.y) };
-        Ok(())
+        result
     }
 
     /// Apply `batch` to the backend as if the core had sent it, outside
