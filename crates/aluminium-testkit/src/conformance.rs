@@ -1057,7 +1057,7 @@ fn modal_dialog() -> Scenario {
             Column::new()
                 .padding(16.0)
                 .gap(8.0)
-                .child(Text::dynamic(move || format!("pressed {}", log.get())))
+                .child(Text::dynamic(move || format!("pressed {}", log.get())).test_id("log"))
                 .child(
                     Button::new("Window OK")
                         .role(ButtonRole::Default)
@@ -1101,13 +1101,13 @@ fn modal_dialog() -> Scenario {
     .expect_shown("Dialog OK")
     .key_with(Key::Character('f'), Modifiers::PRIMARY)
     .key(Key::Enter)
-    .expect_shown("pressed D")
+    .expect_text(Locator::test_id("log"), "pressed D")
     .click("Open dialog")
     .expect_shown("Dialog Cancel")
     .key(Key::Escape)
-    .expect_shown("pressed DX")
+    .expect_text(Locator::test_id("log"), "pressed DX")
     .key(Key::Enter)
-    .expect_shown("pressed DXW")
+    .expect_text(Locator::test_id("log"), "pressed DXW")
 }
 
 /// `ButtonStyle`, read back from each native button.
