@@ -6,7 +6,7 @@ use super::state::{Machine, Painter};
 use crate::protocol::{AccessibilityRole, ButtonRole, ButtonStyle, ControlSize, Prop};
 use crate::style::Style;
 use crate::theme::{use_theme, ColorToken, TextRole};
-use crate::view::{Element, Reactive, Text, View};
+use crate::view::{Element, ElementBuilder, Reactive, Text, View};
 use std::rc::Rc;
 
 /// A themed button's props.
@@ -137,6 +137,7 @@ fn build(props: ButtonProps, on_click: Option<Rc<dyn Fn()>>, common: Common) -> 
             .a11y_hidden(true)
     };
     let activate = on_click.map(|f| f as Rc<dyn Fn()>);
+    let enabled = machine.enabled.clone();
     let shell = Shell {
         role: AccessibilityRole::Button,
         machine,
@@ -149,6 +150,7 @@ fn build(props: ButtonProps, on_click: Option<Rc<dyn Fn()>>, common: Common) -> 
         drag: None,
     };
     let mut surface = shell.build(vec![text.into()], Some(&painter), true);
+    keyboard_role(surface.el_mut(), props.role, enabled);
     let size = props.size;
     control_box(&mut surface, move |t| {
         // A link is as tall as its text.
@@ -156,4 +158,28 @@ fn build(props: ButtonProps, on_click: Option<Rc<dyn Fn()>>, common: Common) -> 
         (height, t.components.button_style(variant).rest.padding)
     });
     surface.into()
+}
+
+/// Give a themed button's surface its role in the window's keyboard model,
+/// as a native button has it: plain Return clicks the `Default` button and
+/// plain Escape the `Cancel` button (the backend's `surface_button_roles`,
+/// "Keyboard dispatch" in `BACKEND_CONTRACT.md`). The focused control
+/// still has the first claim on Return: a focused themed button takes it
+/// where the platform's buttons do ([`Shell`]).
+///
+/// A disabled button holds no role, so it never takes the key from the
+/// window's other buttons: the role follows `enabled`.
+fn keyboard_role(el: &mut Element, role: ButtonRole, enabled: Rc<dyn Fn() -> bool>) {
+    if !matches!(role, ButtonRole::Default | ButtonRole::Cancel) {
+        return;
+    }
+    crate::view::chrome::supports(
+        |c| c.surface_button_roles,
+        "surface_button_roles",
+        "Return and Escape reaching a themed default or cancel button",
+    );
+    el.push_dyn_prop(
+        Prop::ButtonRole(ButtonRole::Normal),
+        Rc::new(move || Prop::ButtonRole(if enabled() { role } else { ButtonRole::Normal })),
+    );
 }

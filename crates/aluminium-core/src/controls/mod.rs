@@ -80,6 +80,8 @@ mod state;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_c;
 
 pub use button::ButtonProps;
 pub(crate) use dispatch::dispatch;

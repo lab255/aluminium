@@ -17,12 +17,12 @@ use crate::view::{
     View,
 };
 
-fn ui(view: impl Fn() -> View + 'static) -> HeadlessUi {
+pub(super) fn ui(view: impl Fn() -> View + 'static) -> HeadlessUi {
     HeadlessUi::new(App::new().window(Window::new("t", view)))
 }
 
 /// Headless metrics reporting `platform`'s idiom.
-struct PlatformAs(crate::theme::Platform);
+pub(super) struct PlatformAs(pub crate::theme::Platform);
 
 impl crate::metrics::PlatformMetrics for PlatformAs {
     fn control_metrics(
@@ -47,19 +47,22 @@ impl crate::metrics::PlatformMetrics for PlatformAs {
     }
 }
 
-fn ui_on(platform: crate::theme::Platform, view: impl Fn() -> View + 'static) -> HeadlessUi {
+pub(super) fn ui_on(
+    platform: crate::theme::Platform,
+    view: impl Fn() -> View + 'static,
+) -> HeadlessUi {
     HeadlessUi::with_metrics(
         App::new().window(Window::new("t", view)),
         PlatformAs(platform),
     )
 }
 
-fn ui_with(caps: Capabilities, view: impl Fn() -> View + 'static) -> HeadlessUi {
+pub(super) fn ui_with(caps: Capabilities, view: impl Fn() -> View + 'static) -> HeadlessUi {
     HeadlessUi::with_capabilities(App::new().window(Window::new("t", view)), caps)
 }
 
 /// A form of every control with a native twin, all in `tier`.
-fn form(tier: ControlStyle) -> View {
+pub(super) fn form(tier: ControlStyle) -> View {
     let on = signal(true);
     let off = signal(false);
     let level = signal(0.25);
@@ -175,7 +178,7 @@ fn themed_button(enabled: bool) -> Themed {
     Themed { ui, id, clicks }
 }
 
-fn click_at_centre(ui: &mut HeadlessUi, id: WidgetId) {
+pub(super) fn click_at_centre(ui: &mut HeadlessUi, id: WidgetId) {
     let f = ui.absolute_frame(id);
     let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
     let window = ui.window_of(id);
@@ -276,7 +279,7 @@ fn enabling_a_themed_button_later_makes_it_work() {
 
 // ---- Tier resolution ----
 
-fn mac_like() -> Capabilities {
+pub(super) fn mac_like() -> Capabilities {
     Capabilities {
         button_styles: true,
         control_sizes: true,
@@ -286,7 +289,7 @@ fn mac_like() -> Capabilities {
     }
 }
 
-fn windows_like() -> Capabilities {
+pub(super) fn windows_like() -> Capabilities {
     Capabilities {
         shapes: true,
         surface_corner_radii: true,
@@ -294,7 +297,7 @@ fn windows_like() -> Capabilities {
     }
 }
 
-fn minimal() -> Capabilities {
+pub(super) fn minimal() -> Capabilities {
     Capabilities::default()
 }
 
@@ -389,7 +392,7 @@ fn a_theme_scope_sets_the_tier_for_its_content() {
 
 // ---- Other controls ----
 
-fn by_role(ui: &HeadlessUi, role: AccessibilityRole) -> WidgetId {
+pub(super) fn by_role(ui: &HeadlessUi, role: AccessibilityRole) -> WidgetId {
     let ids: Vec<_> = ui
         .widgets
         .iter()
@@ -400,7 +403,7 @@ fn by_role(ui: &HeadlessUi, role: AccessibilityRole) -> WidgetId {
     ids[0]
 }
 
-fn focus(ui: &mut HeadlessUi, id: WidgetId) {
+pub(super) fn focus(ui: &mut HeadlessUi, id: WidgetId) {
     let window = ui.window_of(id);
     for _ in 0..8 {
         if ui.focused() == Some(id) {
@@ -713,7 +716,7 @@ fn the_shared_container_styles_are_filled_in() {
 
 // ---- Review fixes (Astra, #29) ----
 
-fn counter() -> (Rc<Cell<u32>>, impl Fn() + Clone + 'static) {
+pub(super) fn counter() -> (Rc<Cell<u32>>, impl Fn() + Clone + 'static) {
     let n = Rc::new(Cell::new(0));
     let c = n.clone();
     (n, move || c.set(c.get() + 1))
