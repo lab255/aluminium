@@ -967,6 +967,35 @@ fn a_status_item_with_a_menu_opens_it_instead_of_reporting_a_click() {
 }
 
 #[test]
+fn a_popover_shown_from_a_windowless_status_item_is_a_no_op() {
+    use aluminium_core::inspect::BackendTestDriver;
+    use aluminium_core::{ActivationPolicy, PointerButton, StatusItem};
+    let shown: Rc<RefCell<Option<bool>>> = Rc::default();
+    let s = shown.clone();
+    let mut ui = HeadlessUi::new(
+        App::new()
+            .activation_policy(ActivationPolicy::Accessory)
+            .status_item(move || {
+                let s = s.clone();
+                StatusItem::new("Appliance").on_click(move |_| {
+                    let handle =
+                        aluminium_core::Popover::new(|| Text::new("Details").into()).show();
+                    *s.borrow_mut() = Some(handle.is_open());
+                    handle.close();
+                })
+            }),
+    );
+    let (id, _) = ui.status_item("Appliance").unwrap();
+    BackendTestDriver::click_status_item(&mut ui, id, PointerButton::Primary).unwrap();
+    assert_eq!(
+        *shown.borrow(),
+        Some(false),
+        "the handler ran on, holding a closed handle"
+    );
+    assert!(!ui.is_quit());
+}
+
+#[test]
 fn a_status_menu_item_follows_its_enabled_signal() {
     use aluminium_core::StatusItem;
     let enabled = signal(false);
