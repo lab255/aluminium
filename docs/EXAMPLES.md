@@ -360,9 +360,9 @@ NOTES_SCENE=delete-alert NOTES_APPEARANCE=dark cargo run -p showcase-notes  # op
   opens its note (the selected one too), and Back returns to the list with
   the selection kept.
 
-Scenes (`tests/visual/scenes/showcase-notes.scenes`, where `compact`,
-`delete-alert` and `delete-toast` run today and the rest wait for WS-7D's
-scene steps; all eleven are also reached through input under the three
+Scenes (`tests/visual/scenes/showcase-notes.scenes`, where
+`delete-alert` runs today, most of the rest wait for WS-7D's scene steps
+(#42), and `compact` waits for a GTK and Win32 fix; all eleven are also reached through input under the three
 presets in `tests/notes.rs`, and `tests/polish.rs` checks each of them and
 the settings panes) and the
 `DESIGN_SYSTEM.md` §5.2 rows each covers:
