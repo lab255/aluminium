@@ -74,7 +74,10 @@ pub(crate) use store::{TextOutcome, Tree};
 /// `SelectedContentText`; `AccessibilityRole` gained `RadioButton` and
 /// `Status`; `Mutation::Announce`, `Prop::Modal` and the capabilities
 /// `announcements` and `modal_surfaces` are new.
-pub const PROTOCOL_VERSION: u32 = 3;
+///
+/// Version 4 (WS-4D2): `SplitPane` gained `role`, a new `PaneRole`
+/// (content, sidebar or inspector).
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust

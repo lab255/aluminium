@@ -2914,6 +2914,26 @@ impl NativeToolbar {
 /// thicker draws it over the panes' edges; its hit area may be larger.
 pub const SPLIT_DIVIDER_THICKNESS: f32 = 1.0;
 
+/// What a pane of a `SplitView` holds, so that a backend with a native
+/// sidebar or inspector layout can give the pane that treatment: AppKit
+/// hosts a window-root split with a sidebar in an `NSSplitViewController`,
+/// with the sidebar running the window's full height under the title bar
+/// and the toolbar's sidebar toggle and tracking separator bound to it.
+/// A backend without such a layout ignores the role; the pane behaves as
+/// [`PaneRole::Content`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum PaneRole {
+    /// An ordinary pane.
+    #[default]
+    Content,
+    /// The leading source list or navigation pane.
+    Sidebar,
+    /// The trailing pane showing details of the selection.
+    Inspector,
+}
+
 /// One pane of a `SplitView`, carried by [`Prop::SplitPanes`].
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[non_exhaustive]
@@ -2929,6 +2949,9 @@ pub struct SplitPane {
     /// collapse gesture).
     pub collapsible: bool,
     pub collapsed: bool,
+    /// What the pane holds (protocol version 4); backends without a
+    /// native sidebar or inspector layout ignore it.
+    pub role: PaneRole,
 }
 
 impl SplitPane {
@@ -2939,7 +2962,13 @@ impl SplitPane {
             max: f32::INFINITY,
             collapsible: false,
             collapsed: false,
+            role: PaneRole::Content,
         }
+    }
+
+    pub fn role(mut self, role: PaneRole) -> Self {
+        self.role = role;
+        self
     }
 
     pub fn limits(mut self, min: f32, max: f32) -> Self {

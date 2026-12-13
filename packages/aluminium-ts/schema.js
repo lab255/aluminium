@@ -164,7 +164,7 @@ export const schema = {
     "Backdrop",
     "Modal"
   ],
-  "protocolVersion": 3,
+  "protocolVersion": 4,
   "registry": {
     "AccessibilityRole": {
       "ENUM": {
@@ -1272,6 +1272,19 @@ export const schema = {
         }
       }
     },
+    "PaneRole": {
+      "ENUM": {
+        "0": {
+          "Content": "UNIT"
+        },
+        "1": {
+          "Sidebar": "UNIT"
+        },
+        "2": {
+          "Inspector": "UNIT"
+        }
+      }
+    },
     "PathCommand": {
       "ENUM": {
         "0": {
@@ -1844,6 +1857,11 @@ export const schema = {
         },
         {
           "collapsed": "BOOL"
+        },
+        {
+          "role": {
+            "TYPENAME": "PaneRole"
+          }
         }
       ]
     },

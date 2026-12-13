@@ -101,6 +101,7 @@ fn trace_roots(tracer: &mut Tracer, samples: &Samples) -> serde_reflection::Resu
         WindowStyle,
         SurfaceRole,
         Icon,
+        PaneRole,
         mirror::WireDim,
         mirror::WireAlign,
         mirror::WireJustify,

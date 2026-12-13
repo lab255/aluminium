@@ -6,8 +6,8 @@ use aluminium_core::headless::{headless_capabilities, HEADLESS_TITLEBAR_INSETS};
 use aluminium_core::protocol::{NativeToolbar, ToolbarItemId};
 use aluminium_core::view::fallback_path;
 use aluminium_core::{
-    icon, Capabilities, FontWeight, Icon, Pane, Rgba, SafeArea, Size, SplitView, SurfaceRole,
-    TextMeasurer, TextStyle, Toolbar, ToolbarItem, WindowInsets, WindowStyle,
+    icon, Capabilities, FontWeight, Icon, Pane, PaneRole, Rgba, SafeArea, Size, SplitView,
+    SurfaceRole, TextMeasurer, TextStyle, Toolbar, ToolbarItem, WindowInsets, WindowStyle,
 };
 use common::*;
 use std::cell::{Cell, RefCell};
@@ -1513,6 +1513,78 @@ fn without_split_views_a_split_view_is_an_ordinary_row_of_panes() {
     assert_eq!(ui.find_by_test_id("sidebar"), Some(sidebar));
     assert!(!ui.is_hidden(sidebar));
     assert_eq!(ui.absolute_frame(content).x, 221.0);
+}
+
+// ---- pane roles (WS-4D2) -----------------------------------------------------
+
+fn roled_split(roles: bool) -> HeadlessUi {
+    HeadlessUi::new(
+        App::new().window(
+            Window::new("Split", move || {
+                let mut sidebar = Pane::new(Text::new("sidebar").test_id("sidebar"))
+                    .size(200.0)
+                    .limits(150.0, 300.0)
+                    .collapsible();
+                let content = Pane::new(Text::new("content").test_id("content"));
+                let mut inspector = Pane::new(Text::new("inspector").test_id("inspector"))
+                    .size(250.0)
+                    .collapsible();
+                if roles {
+                    sidebar = sidebar.sidebar();
+                    inspector = inspector.inspector();
+                }
+                SplitView::new()
+                    .pane(sidebar)
+                    .pane(content)
+                    .pane(inspector)
+                    .test_id("split")
+                    .into()
+            })
+            .size(900.0, 500.0),
+        ),
+    )
+}
+
+#[test]
+fn pane_roles_reach_the_backend_and_change_nothing_else() {
+    let mut ui = roled_split(true);
+    let split = ui.find_by_test_id("split").unwrap();
+    let roles = |ui: &HeadlessUi| -> Vec<PaneRole> {
+        ui.widgets[&split]
+            .chrome
+            .split_panes
+            .iter()
+            .map(|p| p.role)
+            .collect()
+    };
+    assert_eq!(
+        roles(&ui),
+        [PaneRole::Sidebar, PaneRole::Content, PaneRole::Inspector]
+    );
+    // A drag rebuilds the panes from the core's state: the roles stay.
+    ui.drag_divider(split, 0, 250.0).unwrap();
+    assert_eq!(
+        roles(&ui),
+        [PaneRole::Sidebar, PaneRole::Content, PaneRole::Inspector]
+    );
+
+    // A backend that ignores the role (headless, GTK, Win32) lays the
+    // panes out exactly as without one.
+    let mut plain = roled_split(false);
+    let plain_split = plain.find_by_test_id("split").unwrap();
+    assert!(plain.widgets[&plain_split]
+        .chrome
+        .split_panes
+        .iter()
+        .all(|p| p.role == PaneRole::Content));
+    plain.drag_divider(plain_split, 0, 250.0).unwrap();
+    for id in ["sidebar", "content", "inspector"] {
+        assert_eq!(
+            ui.absolute_frame(ui.find_by_test_id(id).unwrap()),
+            plain.absolute_frame(plain.find_by_test_id(id).unwrap()),
+            "{id}"
+        );
+    }
 }
 
 // ---- review fixes: split views -----------------------------------------------
