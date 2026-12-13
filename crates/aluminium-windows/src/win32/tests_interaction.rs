@@ -2419,3 +2419,116 @@ fn themed_field_chrome_is_no_element_of_its_own() {
         "no unnamed group:\n{tree}"
     );
 }
+
+/// The chrome's parent surface (the presentational group) of the only
+/// text input.
+fn field_chrome(driver: &Win32TestDriver) -> WidgetId {
+    let field = nth(driver, WidgetKind::TextInput, 0);
+    let st = driver.session().shared.state.borrow();
+    match st.widgets[&field.0].parent {
+        NativeParent::SurfaceContent(s) => s,
+        other => panic!("the field is not in a surface: {other:?}"),
+    }
+}
+
+/// A presentational group stops being one when it becomes focusable or
+/// gains pointer handlers, and is one again when it loses them: UI
+/// Automation's control view follows both ways.
+#[test]
+fn field_chrome_that_gains_behaviour_becomes_an_element() {
+    use aluminium_core::protocol::{Mutation, PointerMask, Prop};
+    let _serial = serial();
+    let driver = start(window(|| {
+        ThemeScope::control_style(ControlStyle::Themed, TextInput::new().a11y_label("Search"))
+            .into()
+    }));
+    let chrome = field_chrome(&driver);
+    let set = |prop: Prop| {
+        super::dispatch::apply_batch(
+            &driver.session().shared,
+            vec![Mutation::SetProp { id: chrome, prop }],
+        )
+        .expect("apply");
+    };
+    let grouped = || {
+        let tree = driver.accessibility_tree().unwrap();
+        let group = tree.lines().any(|l| l.trim_start().starts_with("group"));
+        let nested = tree
+            .lines()
+            .any(|l| l.starts_with("    text-field \"Search\""));
+        assert_eq!(
+            group, nested,
+            "the field is under the group iff it shows:\n{tree}"
+        );
+        group
+    };
+    assert!(!grouped(), "presentational at first");
+    set(Prop::Focusable(true));
+    assert!(grouped(), "a focusable group is an element");
+    set(Prop::Focusable(false));
+    assert!(!grouped(), "presentational again");
+    set(Prop::PointerEvents(PointerMask::PRESS));
+    assert!(grouped(), "a group with pointer handlers is an element");
+    set(Prop::PointerEvents(PointerMask::NONE));
+    assert!(!grouped(), "presentational again");
+}
+
+/// A theme may leave a text field's chrome transparent and borderless at
+/// rest and paint a border only on focus: the editor inside is still
+/// created frameless, since the chrome is known by its shape, not paint.
+#[test]
+fn an_editor_in_transparent_resting_chrome_has_no_frame() {
+    let _serial = serial();
+    let driver = start(window(|| {
+        let mut theme = Theme::fluent();
+        theme.components.text_field = Default::default();
+        Column::new()
+            .gap(8.0)
+            .child(TextInput::new().a11y_label("Native"))
+            .child(ThemeScope::new(
+                theme,
+                ThemeScope::control_style(
+                    ControlStyle::Themed,
+                    TextInput::new().a11y_label("Bare"),
+                ),
+            ))
+            .into()
+    }));
+    let chrome = {
+        let field = nth(&driver, WidgetKind::TextInput, 1);
+        let st = driver.session().shared.state.borrow();
+        match st.widgets[&field.0].parent {
+            NativeParent::SurfaceContent(s) => s,
+            other => panic!("the field is not in a surface: {other:?}"),
+        }
+    };
+    {
+        let st = driver.session().shared.state.borrow();
+        let w = &st.widgets[&chrome.0];
+        assert!(
+            w.background.is_none_or(|c| c.a == 0)
+                && (w.border_width == 0.0 || w.border_color.is_none_or(|c| c.a == 0)),
+            "the resting chrome paints nothing"
+        );
+    }
+    let text_left = |n: usize| {
+        use windows::Win32::UI::Controls::EM_GETRECT;
+        let hwnd = driver.hwnd(nth(&driver, WidgetKind::TextInput, n)).unwrap();
+        let mut rect = RECT::default();
+        // SAFETY: EM_GETRECT writes a RECT to a live EDIT of this thread.
+        unsafe {
+            SendMessageW(
+                hwnd,
+                EM_GETRECT,
+                None,
+                Some(LPARAM(&mut rect as *mut RECT as isize)),
+            );
+        }
+        rect.left
+    };
+    let lefts = [text_left(0), text_left(1)];
+    assert!(
+        lefts[1] < lefts[0],
+        "the bare field draws no frame: {lefts:?}"
+    );
+}

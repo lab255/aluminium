@@ -476,10 +476,13 @@ pub(super) fn create_widget(
 }
 
 /// Whether the widgets in `parent` sit in a text field's themed chrome:
-/// a group surface that paints a fill or a border around them (the core's
-/// field chrome, `controls::field`, sent with its props in its `Create`).
-/// An editor there is created without `WS_BORDER`, so it draws no frame of
-/// its own; inside any other surface (a dialog panel, a card) it keeps it.
+/// the core's field chrome (`controls::field`) is a presentational group
+/// surface (`a11y::is_presentational`: an unnamed `Group` with no
+/// behaviour of its own), known from its `Create`. Decided by that shape,
+/// not its paint: a theme may leave the resting chrome transparent and
+/// borderless and paint a border only on focus. An editor there is created
+/// without `WS_BORDER`, so it draws no frame of its own; inside any other
+/// surface (a dialog panel, a card, a named group) it keeps it.
 /// Decided at creation: an `EDIT` created with `WS_BORDER` drops the style
 /// and draws the border inside its client area itself, which a later
 /// style change does not undo.
@@ -491,10 +494,7 @@ fn in_field_chrome(st: &State, parent: NativeParent) -> bool {
 }
 
 fn is_field_chrome(w: &WidgetData) -> bool {
-    w.kind == WidgetKind::Surface
-        && w.a11y.role == Some(aluminium_core::protocol::AccessibilityRole::Group)
-        && (w.background.is_some_and(|c| c.a > 0)
-            || (w.border_width > 0.0 && w.border_color.is_some_and(|c| c.a > 0)))
+    a11y::is_presentational(w)
 }
 
 /// The text editors (inputs, text areas) among widget kinds.
@@ -985,6 +985,8 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 }
                 // A focusable surface is a tab stop for the dialog manager.
                 set_style_bit(hwnd, WS_TABSTOP.0, on);
+                // A focusable group is an element, no longer presentational.
+                a11y::refresh(shared, id);
             }
         }
         Prop::Hidden(hidden) => {
@@ -1001,6 +1003,8 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                     w.pointer_mask = mask;
                 }
+                // Pointer handlers make a group an element (presentational).
+                a11y::refresh(shared, id);
             }
         }
         Prop::Cursor(cursor) => {

@@ -296,14 +296,12 @@ fn annotated_role(kind: WidgetKind, a: &A11yData, clickable: bool) -> Option<Acc
     }
 }
 
-/// Re-annotate widget `id` from its stored props (also after `Clickable`
-/// changes, which decides a surface's implicit role).
 /// A presentational surface: an explicit `Group` role, no name, help or
 /// identifier, and no behaviour (themed chrome around a native editor).
 /// The headless reference lists its content in its place (contract), so
 /// UI Automation leaves it out of the control and content views and its
 /// children appear one level up.
-fn is_presentational(w: &super::state::WidgetData) -> bool {
+pub(super) fn is_presentational(w: &super::state::WidgetData) -> bool {
     w.kind == WidgetKind::Surface
         && w.a11y.role == Some(AccessibilityRole::Group)
         && w.a11y.label.is_empty()
@@ -314,6 +312,9 @@ fn is_presentational(w: &super::state::WidgetData) -> bool {
         && w.pointer_mask.is_empty()
 }
 
+/// Re-annotate widget `id` from its stored props (also after `Clickable`,
+/// `Focusable` or `PointerEvents` changes, which decide a surface's
+/// implicit role and whether it is presentational).
 pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
     let (hwnd, kind, a, clickable, updown, hidden, presentational) = {
         let st = shared.state.borrow();
