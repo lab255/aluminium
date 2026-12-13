@@ -9,8 +9,10 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::rc::{Rc, Weak};
+#[cfg(test)]
+use std::rc::Rc;
 
+#[cfg(test)]
 use super::app::ShellShared;
 use super::toolbar::PRIMARY_MENU_TITLE;
 use super::use_shell;
@@ -54,9 +56,6 @@ impl Reach {
 }
 
 thread_local! {
-    /// The shell of the app whose windows were built last on this thread,
-    /// for reachability, which gets only the test driver.
-    static CURRENT: RefCell<Weak<ShellShared>> = const { RefCell::new(Weak::new()) };
     /// The polish tag of each command button, by command id: one string
     /// per declared id, interned for the `&'static str` a tag is.
     static TAGS: RefCell<HashMap<String, &'static str>> = RefCell::new(HashMap::new());
@@ -69,8 +68,10 @@ pub(crate) fn interned_tags() -> usize {
     TAGS.with(|t| t.borrow().len())
 }
 
-pub(crate) fn set_current(shell: &Rc<ShellShared>) {
-    CURRENT.with(|c| *c.borrow_mut() = Rc::downgrade(shell));
+/// The current shell, for tests that look at its state.
+#[cfg(test)]
+pub(crate) fn current_shell() -> Option<Rc<ShellShared>> {
+    super::app::thread_shell()
 }
 
 /// The prefix of a command button's polish tag; the command id follows.
@@ -96,7 +97,7 @@ pub fn command_reachability(
     window: WindowId,
     declared: &[(String, String)],
 ) -> Vec<String> {
-    let shell = CURRENT.with(|c| c.borrow().upgrade());
+    let shell = super::app::thread_shell();
     let mut reached: HashSet<String> = HashSet::new();
     if let Some(shell) = &shell {
         let reach = shell.reach.borrow();

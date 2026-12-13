@@ -326,3 +326,199 @@ fn a_settings_page_opens_in_the_window_it_was_asked_from() {
     ui.press_key(WindowId(2), Key::Character(','), Modifiers::PRIMARY);
     assert!(pane_in(&ui, WindowId(2)));
 }
+
+/// An app whose window shows a NavigationSplit; its settings have a
+/// draft field and a counter, both on state the builder creates, in two
+/// panes. `builds` counts the builder's runs.
+fn stateful(
+    builds: std::rc::Rc<std::cell::Cell<u32>>,
+    open_from: crate::Signal<bool>,
+    ask: crate::Signal<bool>,
+) -> App {
+    use crate::view::{Button, Column, TextInput};
+    App::new()
+        .name("Notes")
+        .settings(move || {
+            builds.set(builds.get() + 1);
+            let draft = signal(String::new());
+            let count = signal(0u32);
+            Settings::new()
+                .pane(SettingsPane::new("General", Icon::Settings, move || {
+                    Column::new()
+                        .child(TextInput::new().bind(draft).test_id("draft"))
+                        .child(Button::new("Bump").on_click(move || count.update(|c| *c += 1)))
+                        .child(Text::dynamic(move || format!("bumped {}", count.get())))
+                }))
+                .pane(SettingsPane::new("Advanced", Icon::Share, || {
+                    Text::new("advanced pane")
+                }))
+        })
+        .window(
+            Window::new("Notes", move || {
+                let current = signal(Some(0u8));
+                NavigationSplit::new(
+                    move || {
+                        Sidebar::new(current)
+                            .section(SidebarSection::new("Notes").item(SidebarItem::new(0, "All")))
+                    },
+                    move || {
+                        // Settings asked for from a subtree that is then
+                        // replaced.
+                        crate::view::Dyn::new(move || {
+                            if open_from.get() {
+                                // Asked for from an effect of this subtree,
+                                // in its scope.
+                                crate::reactive::effect(move || {
+                                    if ask.get() {
+                                        crate::components::shell::open_settings();
+                                    }
+                                });
+                                Column::new()
+                                    .child(Button::new("Open settings").on_click(|| {
+                                        crate::components::shell::open_settings();
+                                    }))
+                                    .child(Button::new("Ask").on_click(move || ask.set(true)))
+                                    .into()
+                            } else {
+                                Text::new("replaced").into()
+                            }
+                        })
+                    },
+                )
+                .into()
+            })
+            .size(900.0, 600.0),
+        )
+}
+
+/// Review round 2: the settings outlive whatever asked for them. Opened
+/// from a subtree that is then replaced, their builder's state is still
+/// alive: the pane's button still counts.
+#[test]
+fn settings_own_their_builders_state() {
+    for (name, platform) in PLATFORMS {
+        let (open_from, ask) = (signal(true), signal(false));
+        let mut ui = mount(
+            stateful(std::rc::Rc::default(), open_from, ask),
+            platform,
+            Caps::Full,
+        );
+        ui.click("Ask");
+        assert!(visible(&ui, "bumped 0"), "{name}: shown");
+        open_from.set(false);
+        ui.flush();
+        assert!(
+            visible(&ui, "replaced") || platform == Platform::Windows,
+            "{name}"
+        );
+        ui.click("Bump");
+        assert!(
+            visible(&ui, "bumped 1"),
+            "{name}: the builder's state lives"
+        );
+    }
+}
+
+/// Review round 2: asking again for settings that are shown changes
+/// nothing: the builder does not run again, an edit in progress and the
+/// pane shown stay.
+#[test]
+fn asking_again_for_shown_settings_keeps_the_draft_and_the_pane() {
+    for (name, platform) in PLATFORMS {
+        let builds = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut ui = mount(
+            stateful(builds.clone(), signal(true), signal(false)),
+            platform,
+            Caps::Full,
+        );
+        shortcut(&mut ui);
+        let window = open_windows(&ui).last().copied().unwrap_or(W);
+        let draft = ui.find_by_test_id("draft").unwrap();
+        ui.type_text(draft, "My unfinished preference");
+        shortcut(&mut ui);
+        if window != W {
+            ui.press_key(window, Key::Character(','), Modifiers::PRIMARY);
+        }
+        let draft = ui.find_by_test_id("draft").unwrap();
+        assert_eq!(
+            ui.widgets[&draft].text, "My unfinished preference",
+            "{name}: the draft stays"
+        );
+        assert_eq!(builds.get(), 1, "{name}: built once");
+        // The pane shown stays too.
+        match platform {
+            Platform::MacOS => {
+                let advanced = ui.toolbar_item(window, "Advanced").unwrap().id;
+                ui.click_toolbar(window, advanced).unwrap();
+            }
+            _ => ui.click_id(tagged(&ui, tags::TAB)[1]),
+        }
+        assert!(visible(&ui, "advanced pane"), "{name}");
+        shortcut(&mut ui);
+        assert!(visible(&ui, "advanced pane"), "{name}: the pane stays");
+        assert_eq!(builds.get(), 1, "{name}: still built once");
+    }
+}
+
+/// Review round 2: a window's settings-page state goes with its last
+/// page host: hosting and removing one again and again holds no more.
+#[test]
+fn a_page_hosts_state_goes_with_it() {
+    let shown = signal(true);
+    let mut ui = mount(
+        App::new().name("Notes").settings(settings).window(
+            Window::new("Notes", move || {
+                crate::view::Dyn::new(move || {
+                    if shown.get() {
+                        let current = signal(Some(0u8));
+                        NavigationSplit::new(
+                            move || {
+                                Sidebar::new(current).section(
+                                    SidebarSection::new("Notes").item(SidebarItem::new(0, "All")),
+                                )
+                            },
+                            || Text::new("note body"),
+                        )
+                        .into()
+                    } else {
+                        Text::new("none").into()
+                    }
+                })
+                .into()
+            })
+            .size(900.0, 600.0),
+        ),
+        Platform::Windows,
+        Caps::Full,
+    );
+    let page = crate::components::shell::reachability::current_shell()
+        .and_then(|s| s.settings.page_signal(W))
+        .expect("a page signal while hosted");
+    assert_eq!(page.try_get(), Some(false));
+    shown.set(false);
+    ui.flush();
+    assert_eq!(page.try_get(), None, "disposed with its last host");
+    for _ in 0..20 {
+        shown.set(true);
+        ui.flush();
+        shown.set(false);
+        ui.flush();
+    }
+    let shell = crate::components::shell::reachability::current_shell().unwrap();
+    assert!(shell.settings.page_signal(W).is_none(), "no state left");
+}
+
+/// `open_settings()` from a button's click handler opens the settings: the
+/// shell is found where no window's context is in scope.
+#[test]
+fn open_settings_works_from_a_click_handler() {
+    for (name, platform) in PLATFORMS {
+        let mut ui = mount(
+            stateful(std::rc::Rc::default(), signal(true), signal(false)),
+            platform,
+            Caps::Full,
+        );
+        ui.click("Open settings");
+        assert!(visible(&ui, "bumped 0"), "{name}: shown");
+    }
+}
