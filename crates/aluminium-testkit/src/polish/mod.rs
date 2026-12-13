@@ -760,7 +760,9 @@ pub fn form_columns_align(layout: &Layout) -> Vec<Violation> {
 /// `form.section.*` headers and footers) are siblings in one grid, so the
 /// sections of one native parent belong to one form until a sibling with
 /// no `form.*` tag of the group comes between them (a heading, another
-/// component). Each of the group's tagged nodes then belongs to the form
+/// component), and sections side by side that do not overlap across are
+/// separate forms (two specimens in a row). Each of the group's tagged
+/// nodes then belongs to the form
 /// whose span holds its centre; nodes outside every form's span (forms
 /// tagged by hand, with no `form.group`) make one form of their own. The
 /// name is the group, with `#2`, `#3`… after the first form.
@@ -788,21 +790,29 @@ pub fn forms(layout: &Layout) -> Vec<(String, Vec<&Node>)> {
             if !siblings.iter().any(|n| section(n)) {
                 continue;
             }
-            let mut current: Option<(WindowId, Rect)> = None;
+            // The forms of the current run, side by side: a section joins
+            // every form whose span it overlaps across (merging them), or
+            // starts one beside them.
+            let mut current: Vec<(WindowId, Rect)> = Vec::new();
+            let across =
+                |a: &Rect, b: &Rect| a.x < b.x + b.width - EPSILON && b.x < a.x + a.width - EPSILON;
             for band in bands(&siblings, vertical) {
                 let nodes: Vec<&Node> = band.nodes.iter().map(|i| layout.node(*i)).collect();
                 if !nodes.iter().any(|n| in_group(n)) {
-                    spans.extend(current.take());
+                    spans.append(&mut current);
                     continue;
                 }
                 for n in nodes.into_iter().filter(|n| section(n)) {
-                    current = Some(match current {
-                        Some((w, r)) => (w, union([r, n.frame].into_iter()).unwrap_or(r)),
-                        None => (n.window, n.frame),
-                    });
+                    let (joined, apart): (Vec<_>, Vec<_>) = current
+                        .drain(..)
+                        .partition(|(w, r)| *w == n.window && across(r, &n.frame));
+                    let frame =
+                        union(joined.iter().map(|(_, r)| *r).chain([n.frame])).unwrap_or(n.frame);
+                    current = apart;
+                    current.push((n.window, frame));
                 }
             }
-            spans.extend(current);
+            spans.append(&mut current);
         }
         let mut split: Vec<Vec<&Node>> = vec![Vec::new(); spans.len() + 1];
         for node in layout.nodes.iter().filter(|n| n.visible && in_group(n)) {

@@ -1111,3 +1111,53 @@ fn native_polish_expects_the_tree_at_each_size() {
     let error = polish::mount_native(&mut dropping, options, content).expect_err("dropped");
     assert!(error.contains("is not in the native tree"), "{error}");
 }
+
+/// Forms side by side (the gallery's Forms page: specimens in a row) are
+/// separate forms: their sections share rows but not columns, so neither
+/// assertion compares the two label columns, which differ. A label moved
+/// off its column in the second still fails. (Two Columns forms: a stacked
+/// specimen has its own core finding, a label's alignment inset off the
+/// control's edge, which example_polish lists for WS-10.)
+#[test]
+fn side_by_side_forms_are_not_compared() {
+    use aluminium_core::components::{Field, Form, Page};
+    use aluminium_core::theme::FormStyle;
+    use aluminium_core::{Column, HStack, TextInput};
+    let page = || -> View {
+        let columns = Form::new()
+            .style(FormStyle::Columns)
+            .field(Field::new("Name", TextInput::new))
+            .field(Field::new("Email", TextInput::new));
+        let wide = Form::new()
+            .style(FormStyle::Columns)
+            .field(Field::new("Shipping address", TextInput::new))
+            .field(Field::new("Delivery instructions", TextInput::new));
+        Page::new()
+            .child(
+                HStack::new()
+                    .spacing(Space::Group)
+                    .child(Column::new().grow().child(columns))
+                    .child(Column::new().grow().child(wide)),
+            )
+            .into()
+    };
+    for preset in Preset::ALL {
+        let mut layout = mount(preset, (900.0, 400.0), page);
+        let forms = polish::forms(&layout);
+        assert_eq!(forms.len(), 2, "{preset}: {forms:#?}");
+        assert_eq!(polish::form_columns_align(&layout), [], "{preset}");
+        assert_eq!(polish::baselines_align(&layout), [], "{preset}");
+        let label = layout
+            .nodes
+            .iter_mut()
+            .find(|n| n.visible && n.text == "Delivery instructions")
+            .expect("the label");
+        label.frame.x -= 2.0;
+        let v = polish::form_columns_align(&layout);
+        assert!(
+            v.iter()
+                .any(|v| v.message.contains("\"Delivery instructions\"")),
+            "{preset}: {v:#?}"
+        );
+    }
+}
