@@ -888,29 +888,16 @@ fn without_unexposed_states(tree: &str) -> String {
         .collect()
 }
 
-/// `tree` (normalized on both sides) without two Win32 exposure gaps:
-/// * an unnamed `group` is listed as its children, one level up: Win32
-///   exposes a presentational surface (a search field's chrome), which
-///   the headless dump lists its content in place of;
-/// * a `radio-group` (a segmented control) reads as a `group` without its
-///   `selected=` choice, which is how Win32 exposes it.
-// TODO(WS-5): drop this once Win32 hides presentational surfaces and gives
-// a segmented control the RadioButton group role and its selection.
+/// `tree` (normalized on both sides) without a Win32 exposure gap: a
+/// `radio-group` (a segmented control) reads as a `group` without its
+/// `selected=` choice, which is how Win32 exposes it.
+// TODO(WS-5): drop this once Win32 gives a segmented control the
+// RadioButton group role and its selection (a UIA fragment provider).
 fn without_win32_gaps(tree: &str) -> String {
     let mut out = String::new();
-    // The depths of the unnamed groups being skipped, outermost first.
-    let mut skipped: Vec<usize> = Vec::new();
     for line in tree.lines() {
         let body = line.trim_start_matches(' ');
-        let depth = (line.len() - body.len()) / 2;
-        while skipped.last().is_some_and(|&d| d >= depth) {
-            skipped.pop();
-        }
-        if body == "group" {
-            skipped.push(depth);
-            continue;
-        }
-        let shown = depth - skipped.len();
+        let indent = &line[..line.len() - body.len()];
         let body = match body.strip_prefix("radio-group ") {
             Some(rest) => {
                 let words: Vec<&str> = rest
@@ -921,7 +908,7 @@ fn without_win32_gaps(tree: &str) -> String {
             }
             None => body.to_string(),
         };
-        out.push_str(&"  ".repeat(shown));
+        out.push_str(indent);
         out.push_str(&body);
         out.push('\n');
     }
@@ -929,11 +916,11 @@ fn without_win32_gaps(tree: &str) -> String {
 }
 
 #[test]
-fn without_win32_gaps_lifts_unnamed_groups_and_reads_radio_groups_as_groups() {
+fn without_win32_gaps_reads_radio_groups_as_groups() {
     let tree = "window \"w\"\n  group\n    text-field \"F\"\n  radio-group \"S\" selected=\"A\" disabled\n  group \"Named\"\n    button \"B\"\n";
     assert_eq!(
         without_win32_gaps(tree),
-        "window \"w\"\n  text-field \"F\"\n  group \"S\" disabled\n  group \"Named\"\n    button \"B\"\n"
+        "window \"w\"\n  group\n    text-field \"F\"\n  group \"S\" disabled\n  group \"Named\"\n    button \"B\"\n"
     );
 }
 
