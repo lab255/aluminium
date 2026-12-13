@@ -363,7 +363,9 @@ fn a_fluent_group_has_the_card_radius() {
 /// themed surface is sent a corner radius past half its shorter side: a
 /// backend that clips content to the shape draws nothing for one (the
 /// themed selects vanished on macOS under a pill kit, WAVE4B X7). The
-/// controls are still capsules.
+/// controls are still capsules. Controls taller than their content (a 40pt
+/// control height, as a hit-target floor gives on Linux) are covered: a
+/// part whose height is its content's must still take the control height.
 #[test]
 fn a_pill_kit_never_sends_a_radius_past_half_the_box() {
     use crate::protocol::WidgetKind;
@@ -371,6 +373,7 @@ fn a_pill_kit_never_sends_a_radius_past_half_the_box() {
     use crate::view::{Checkbox, RadioGroup, Select, Slider, Switch};
     let theme = DesignKit::aluminium()
         .radius(RadiusScale::pill(12.0))
+        .control_height(40.0)
         .build();
     assert_eq!(theme.metrics.radius.medium, 999.0, "the kit under test");
     let ui = themed_app(Platform::MacOS, theme, || {
