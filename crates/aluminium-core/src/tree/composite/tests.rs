@@ -941,3 +941,47 @@ fn focus_reaches_a_composite_rendered_inside_its_owner() {
     ui.flush();
     assert_eq!(ui.focused(), Some(ui.only(WidgetKind::TextInput)));
 }
+
+/// A field a form reads as data never expands on its own: `SetTheme` on
+/// it still re-themes its control (the row's label follows the form), and
+/// clearing it restores the form's look exactly.
+#[test]
+fn set_theme_reaches_a_field_read_as_data_by_its_form() {
+    let mut ui = client(&form_ops());
+    let before = dump(&ui);
+    let input = ui.only(WidgetKind::TextInput);
+    let other = ui.find_by_text("Notifications").expect("the other field");
+    let other_frame = ui.widget(other).frame;
+    assert_eq!(ui.widget(input).a11y_label.as_deref(), Some("Name"));
+
+    ui.core()
+        .apply_ops(&[Op::SetTheme {
+            target: ThemeTarget::Node(NodeId(4)),
+            theme: ThemeSpec::Kit(Box::new(kit().control_height(44.0).name("Tall"))),
+        }])
+        .unwrap();
+    ui.flush();
+    let themed = dump(&ui);
+    assert_ne!(themed, before, "the field's control must change");
+    let input = ui.only(WidgetKind::TextInput);
+    assert_eq!(
+        ui.widget(input).a11y_label.as_deref(),
+        Some("Name"),
+        "still labelled by its field"
+    );
+    let other = ui.find_by_text("Notifications").expect("the other field");
+    assert_eq!(
+        ui.widget(other).frame,
+        other_frame,
+        "the other field keeps the form's theme"
+    );
+
+    ui.core()
+        .apply_ops(&[Op::SetTheme {
+            target: ThemeTarget::Node(NodeId(4)),
+            theme: ThemeSpec::Inherit,
+        }])
+        .unwrap();
+    ui.flush();
+    assert_eq!(dump(&ui), before);
+}

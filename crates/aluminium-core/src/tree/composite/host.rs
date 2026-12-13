@@ -811,9 +811,7 @@ fn render(composite: &Composite) -> View {
 
 /// A composite rendered as part of the one whose slot holds it.
 pub(crate) fn inline_view(core: &Weak<RefCell<CoreInner>>, state: Rc<CompositeState>) -> View {
-    let theme = core
-        .upgrade()
-        .and_then(|rc| rc.borrow().composite.themes.nodes.get(&state.id).copied());
+    let theme = node_theme(core, state.id);
     let composite = Composite {
         state,
         core: core.clone(),
@@ -822,6 +820,12 @@ pub(crate) fn inline_view(core: &Weak<RefCell<CoreInner>>, state: Rc<CompositeSt
         Some(theme) => ThemeScope::new_with(theme, move || render(&composite)).into(),
         None => render(&composite),
     }
+}
+
+/// The op theme set on node `id` itself, if any.
+pub(crate) fn node_theme(core: &Weak<RefCell<CoreInner>>, id: NodeId) -> Option<Signal<Theme>> {
+    core.upgrade()
+        .and_then(|rc| rc.borrow().composite.themes.nodes.get(&id).copied())
 }
 
 /// Apply the outer layout of the client's `style` (size, flex, margins,

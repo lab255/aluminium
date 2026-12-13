@@ -12,6 +12,7 @@ use crate::tree::composite::{
 };
 use crate::tree::NodeEventKind;
 use crate::view::Column;
+use std::rc::Rc;
 
 // --- Forms ------------------------------------------------------------------
 
@@ -124,9 +125,13 @@ pub(crate) static FIELD: CompositeSpec =
         .slots(&[SlotSpec::new("control", "The field's control.")]);
 
 fn field(c: &Composite) -> Field {
-    let control = c.first("control");
+    let control = c.first("control").map(Rc::new);
+    let c2 = c.clone();
     let mut field = Field::new(c.text("label"), move || match &control {
-        Some(child) => child.view(),
+        Some(child) => {
+            let child = child.clone();
+            c2.in_own_theme(move || child.view())
+        }
         None => Column::new().into(),
     })
     .required(c.flag("required"));
@@ -149,9 +154,13 @@ pub(crate) static LABELED_CONTENT: CompositeSpec = CompositeSpec::new(
 .slots(&[SlotSpec::new("content", "The labelled content.")]);
 
 fn labeled_content(c: &Composite) -> LabeledContent {
-    let content = c.first("content");
+    let content = c.first("content").map(Rc::new);
+    let c2 = c.clone();
     LabeledContent::new(c.text("label"), move || match &content {
-        Some(child) => child.view(),
+        Some(child) => {
+            let child = child.clone();
+            c2.in_own_theme(move || child.view())
+        }
         None => Column::new().into(),
     })
 }

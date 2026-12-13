@@ -85,6 +85,7 @@ impl CompositeState {
 /// Reads are untracked: the composite re-renders when one of its unbound
 /// props or slots changes (or one of a composite it renders as part of
 /// itself), whatever the build function read.
+#[derive(Clone)]
 pub struct Composite {
     pub(crate) state: Rc<CompositeState>,
     pub(crate) core: Weak<RefCell<CoreInner>>,
@@ -101,6 +102,17 @@ impl Composite {
     /// the editor whose edits it reports).
     pub fn focus(&self) -> &crate::view::FocusHandle {
         &self.state.focus
+    }
+
+    /// Build `view` in this node's own op theme, if it has one. For what a
+    /// kind read as data by its owner renders (a `Field`'s control in a
+    /// `Form`): the node's own expansion, which would apply its theme,
+    /// never runs. A theme set or cleared later re-renders the owner.
+    pub fn in_own_theme(&self, view: impl FnOnce() -> View + 'static) -> View {
+        match super::host::node_theme(&self.core, self.state.id) {
+            Some(theme) => crate::theme::ThemeScope::new_with(theme, view).into(),
+            None => view(),
+        }
     }
 
     /// The composite's kind.
