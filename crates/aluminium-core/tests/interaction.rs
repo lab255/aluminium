@@ -1643,6 +1643,49 @@ fn without_the_capability_a_surface_role_is_not_sent() {
     assert_eq!(ui.widget(s).button_role, ButtonRole::Normal);
 }
 
+/// A surface built before the app started (no core current, where
+/// construction cannot know the backend) is still checked at mount.
+#[test]
+fn a_prebuilt_role_surface_is_checked_against_the_backend_at_mount() {
+    let mut caps = aluminium_core::headless::headless_capabilities();
+    caps.surface_button_roles = false;
+    let prebuilt: View = Surface::new()
+        .button_role(ButtonRole::Default)
+        .test_id("s")
+        .on_click(|| {})
+        .child(Text::new("x"))
+        .into();
+    let slot = RefCell::new(Some(prebuilt));
+    let ui = HeadlessUi::with_capabilities(
+        App::new().window(Window::new("t", move || {
+            slot.borrow_mut().take().expect("built once")
+        })),
+        caps,
+    );
+    let s = ui.find_by_test_id("s").unwrap();
+    assert_eq!(ui.widget(s).button_role, ButtonRole::Normal);
+}
+
+/// The last `button_role` call wins: `Normal` (or `Destructive`) after
+/// `Default` leaves a surface with no keyboard role.
+#[test]
+fn a_later_button_role_replaces_an_earlier_one() {
+    for last in [ButtonRole::Normal, ButtonRole::Destructive] {
+        let mut ui = app(move || {
+            Surface::new()
+                .button_role(ButtonRole::Default)
+                .button_role(last)
+                .test_id("s")
+                .on_click(|| {})
+                .child(Text::new("x"))
+                .into()
+        });
+        let s = ui.find_by_test_id("s").unwrap();
+        assert_eq!(ui.widget(s).button_role, ButtonRole::Normal, "{last:?}");
+        assert_eq!(press(&mut ui, Key::Enter), None, "{last:?}");
+    }
+}
+
 /// A disabled Default or Cancel role surface does not swallow Return or
 /// Escape: the next enabled one (here a native button) still gets it.
 #[test]

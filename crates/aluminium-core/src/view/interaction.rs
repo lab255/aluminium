@@ -280,21 +280,17 @@ impl Surface {
     /// role. See "Keyboard dispatch" in `docs/BACKEND_CONTRACT.md`.
     ///
     /// Needs [`Capabilities::surface_button_roles`]; without it the core
-    /// warns once and sends nothing. `Normal` and `Destructive` have no
+    /// warns once when the surface mounts and sends nothing. `Normal` and `Destructive` have no
     /// keyboard meaning on a surface and send nothing either.
     ///
     /// [`Capabilities::surface_button_roles`]: crate::Capabilities::surface_button_roles
     pub fn button_role(mut self, role: ButtonRole) -> Self {
-        if !matches!(role, ButtonRole::Default | ButtonRole::Cancel) {
-            return self;
-        }
-        let supported = super::chrome::supports(
-            |c| c.surface_button_roles,
-            "surface_button_roles",
-            "a default or cancel role on a surface",
-        );
-        if supported {
+        // The last setter wins: a later `Normal` clears an earlier
+        // `Default`. The capability is checked at mount.
+        if matches!(role, ButtonRole::Default | ButtonRole::Cancel) {
             self.el_mut().push_static_prop(Prop::ButtonRole(role));
+        } else {
+            self.el_mut().clear_prop(Prop::ButtonRole(role));
         }
         self
     }
