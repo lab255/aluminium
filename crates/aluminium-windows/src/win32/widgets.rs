@@ -372,6 +372,26 @@ pub(super) fn create_widget(
                 );
             }
         }
+        WidgetKind::Switch => {
+            // Drawn as a Fluent toggle switch (`switch.rs`).
+            let raw = Rc::into_raw(shared.clone());
+            // SAFETY: the procedure is 'static; `raw` stays valid until the
+            // subclass releases it in WM_NCDESTROY.
+            let installed = unsafe {
+                comctl32().set_window_subclass(
+                    hwnd,
+                    Some(super::switch::switch_proc),
+                    id.0 as usize,
+                    raw as usize,
+                )
+            };
+            if !installed {
+                // The switch keeps the check box look.
+                // SAFETY: `raw` came from Rc::into_raw above and was not
+                // handed to the subclass.
+                unsafe { drop(Rc::from_raw(raw)) };
+            }
+        }
         WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::TextArea => {
             // Subclass for IME composition, and on single-line inputs to
             // catch plain Enter (VK_RETURN -> Event::Submitted). A

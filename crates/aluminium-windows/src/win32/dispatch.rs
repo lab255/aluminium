@@ -407,6 +407,19 @@ pub(super) fn create_window(
     };
     let hwnd =
         created.map_err(|e| AluError::Backend(format!("CreateWindowExW(window) failed: {e}")))?;
+    // Keyboard cues as a dialog has them: hidden after mouse input, shown
+    // once the keyboard is used (Tab, an arrow, Alt). Fluent's focus
+    // visual (`draw::paint_focus_visual`) shows for keyboard focus only.
+    const UIS_INITIALIZE: usize = 3;
+    // SAFETY: hwnd is live; a plain notification.
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::WM_CHANGEUISTATE,
+            Some(windows::Win32::Foundation::WPARAM(UIS_INITIALIZE)),
+            None,
+        );
+    }
 
     // The window may have landed on a monitor whose DPI differs from the
     // system DPI; re-derive the outer size so the content area is exact.
