@@ -208,6 +208,10 @@ impl From<SplitView> for View {
         el.style.flex_grow = 1.0;
         el.style.align_self = Some(Align::Stretch);
         el.style.gap = SPLIT_DIVIDER_THICKNESS;
+        // Growing alone leaves flexbox's content-sized minimum, which kept
+        // the split as tall as its tallest pane (so a long page never
+        // scrolled). It fills its parent and no more.
+        el.style.min_height = Dim::Px(0.0);
         if let (true, Some(id)) = (native, test_id) {
             el.props.push(Prop::AccessibilityIdentifier(id));
         }

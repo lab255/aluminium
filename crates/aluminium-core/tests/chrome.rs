@@ -2036,3 +2036,43 @@ fn a_fill_modal_overlay_gives_its_content_the_whole_window() {
         );
     }
 }
+
+/// A split view fills its window, not its tallest pane: a page of sixty
+/// lines in a 640-point window leaves the split 640 tall, with the page's
+/// scroll view 640 tall and its content taller, so it scrolls.
+#[test]
+fn a_split_view_is_as_tall_as_its_window_and_a_tall_pane_scrolls() {
+    use aluminium_core::components::layout::Page;
+    let mut ui = HeadlessUi::new(
+        App::new().window(
+            Window::new("t", || {
+                let mut page = Page::new();
+                for i in 0..60 {
+                    page = page.child(Text::new(format!("line {i}")));
+                }
+                SplitView::new()
+                    .pane(Pane::new(Text::new("side")))
+                    .pane(Pane::new(page))
+                    .into()
+            })
+            .size(960.0, 640.0),
+        ),
+    );
+    ui.resize(WindowId(1), 960.0, 640.0);
+    let find = |kind| {
+        *ui.widgets
+            .iter()
+            .find(|(_, w)| w.kind == kind)
+            .expect("present")
+            .0
+    };
+    let split = find(WidgetKind::SplitView);
+    assert_eq!(ui.absolute_frame(split).height, 640.0);
+    let scroll = find(WidgetKind::Scroll);
+    assert_eq!(ui.absolute_frame(scroll).height, 640.0);
+    let last = ui.find_by_text("line 59").expect("the last line");
+    assert!(
+        ui.absolute_frame(last).y > 640.0,
+        "the page's content is taller than the window, so it scrolls"
+    );
+}
