@@ -2489,6 +2489,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "showcase-settings"
+version = "0.1.0"
+dependencies = [
+ "aluminium",
+ "aluminium-testkit",
+]
+
+[[package]]
 name = "siphasher"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

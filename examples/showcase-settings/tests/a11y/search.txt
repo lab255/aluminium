@@ -1,0 +1,28 @@
+window "General"
+  split-group
+    group "Settings"
+      scroll-area
+        list "Settings" focusable
+          list-item "Notifications"
+    scroll-area
+      text "Startup"
+      text "Language"
+      pop-up-button "Language" selected="English"
+      separator
+      text "Start page"
+      radio-group "Start page" selected="Home"
+      separator
+      text "Open at login"
+      switch "Open at login" checked help="Start in the background when you sign in."
+      text "Start in the background when you sign in."
+      text "Updates"
+      text "Check automatically"
+      switch "Check automatically" checked
+      separator
+      text "Channel"
+      radio-group "Channel" selected="Stable"
+      separator
+      text "Last checked"
+      text "Today, 09:41"
+      button "Check Now"
+      text "Updates are downloaded in the background."
