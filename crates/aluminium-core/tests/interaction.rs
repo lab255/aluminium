@@ -1642,3 +1642,73 @@ fn without_the_capability_a_surface_role_is_not_sent() {
     let s = ui.find_by_test_id("s").unwrap();
     assert_eq!(ui.widget(s).button_role, ButtonRole::Normal);
 }
+
+/// A disabled Default or Cancel role surface does not swallow Return or
+/// Escape: the next enabled one (here a native button) still gets it.
+#[test]
+fn a_disabled_role_surface_lets_the_key_through_to_the_enabled_default() {
+    let enabled = signal(false);
+    let hits = Rc::new(RefCell::new(Vec::<&str>::new()));
+    let (h1, h2, h3, h4) = (hits.clone(), hits.clone(), hits.clone(), hits.clone());
+    let mut ui = app(move || {
+        let (h1, h2, h3, h4) = (h1.clone(), h2.clone(), h3.clone(), h4.clone());
+        Column::new()
+            .child(
+                Button::new("Native OK")
+                    .role(ButtonRole::Default)
+                    .on_click(move || h1.borrow_mut().push("native ok")),
+            )
+            .child(
+                Button::new("Native Cancel")
+                    .role(ButtonRole::Cancel)
+                    .on_click(move || h2.borrow_mut().push("native cancel")),
+            )
+            .child(
+                Button::new("Themed OK")
+                    .role(ButtonRole::Default)
+                    .control_style(ControlStyle::Themed)
+                    .enabled(move || enabled.get())
+                    .on_click(move || h3.borrow_mut().push("surface ok")),
+            )
+            .child(
+                Button::new("Themed Cancel")
+                    .role(ButtonRole::Cancel)
+                    .control_style(ControlStyle::Themed)
+                    .enabled(move || enabled.get())
+                    .on_click(move || h4.borrow_mut().push("surface cancel")),
+            )
+            .into()
+    });
+    press(&mut ui, Key::Enter);
+    press(&mut ui, Key::Escape);
+    enabled.set(true);
+    ui.flush();
+    press(&mut ui, Key::Enter);
+    press(&mut ui, Key::Escape);
+    assert_eq!(
+        *hits.borrow(),
+        ["native ok", "native cancel", "surface ok", "surface cancel"]
+    );
+}
+
+/// `AccessibilityRole::RadioButton` (for themed radio options, WS-2C) is
+/// an interactive role with a stable dump name, and a surface carrying it
+/// is dumped as one.
+#[test]
+fn radio_button_is_an_interactive_role_a_surface_can_carry() {
+    assert_eq!(AccessibilityRole::RadioButton.name(), "radio-button");
+    assert!(AccessibilityRole::RadioButton.is_interactive());
+    let ui = app(|| {
+        Surface::new()
+            .a11y_role(AccessibilityRole::RadioButton)
+            .a11y_label("Large")
+            .on_click(|| {})
+            .child(Text::new("Large").a11y_hidden(true))
+            .into()
+    });
+    assert!(
+        ui.a11y_tree().contains("  radio-button \"Large\"\n"),
+        "{}",
+        ui.a11y_tree()
+    );
+}

@@ -450,6 +450,7 @@ fn index_accessibility_role(value: &AccessibilityRole) -> u8 {
         AccessibilityRole::WebArea => 20,
         AccessibilityRole::Log => 21,
         AccessibilityRole::SplitGroup => 22,
+        AccessibilityRole::RadioButton => 23,
     }
 }
 
@@ -1547,10 +1548,11 @@ fn every_variant_encodes_as_its_declaration_index() {
         AccessibilityRole::WebArea,
         AccessibilityRole::Log,
         AccessibilityRole::SplitGroup,
+        AccessibilityRole::RadioButton,
     ];
     assert_eq!(
         samples.len(),
-        23,
+        24,
         "one sample per variant of AccessibilityRole"
     );
     for (i, value) in samples.iter().enumerate() {

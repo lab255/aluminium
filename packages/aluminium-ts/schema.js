@@ -215,6 +215,9 @@ export const schema = {
         "22": {
           "SplitGroup": "UNIT"
         },
+        "23": {
+          "RadioButton": "UNIT"
+        },
         "3": {
           "Button": "UNIT"
         },

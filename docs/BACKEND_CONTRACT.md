@@ -336,6 +336,13 @@ does, Win32 EN_CHANGE does), the backend must guard against it (e.g. a
   light/dark appearance, accent colour and increased contrast without the
   core re-sending anything.
 
+`SystemColor::Link` is the accent used as text: links, and text or
+glyphs in the accent hue on the window or a control background. Map it to
+the platform's accent-as-text colour (AppKit `linkColor`, WinUI
+`AccentTextFillColorPrimary`, libadwaita `accent_color`, which is lighter
+than `accent_bg_color` in dark mode), not to the accent fill, so it keeps
+text contrast on the window. `SystemColor::Accent` is the fill.
+
 Two system colours name the text that sits on a fill rather than on the
 window (WS-1 Phase D2, protocol version 3):
 

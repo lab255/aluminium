@@ -299,7 +299,12 @@ pub enum SystemColor {
     TertiaryLabel,
     /// Placeholder text in empty inputs.
     PlaceholderText,
-    /// Link text.
+    /// Link text, and the accent used as a text colour: text and glyphs
+    /// in the accent hue on the window or a control background (a link, a
+    /// plain button's title, an accent-tinted label). Unlike
+    /// [`SystemColor::Accent`], which is a fill, it is tuned to read as
+    /// text on the window in each appearance (AppKit `linkColor`, WinUI
+    /// `AccentTextFillColorPrimary`, libadwaita `accent_color`).
     Link,
     /// The user's accent colour.
     Accent,
@@ -488,6 +493,10 @@ pub enum AccessibilityRole {
     Log,
     /// A container of panes separated by dividers.
     SplitGroup,
+    /// One option of a radio group: a native `RadioGroup`'s options are
+    /// exposed as `RadioButton` children of it, and a themed radio
+    /// option carries this role on its own surface.
+    RadioButton,
 }
 
 impl AccessibilityRole {
@@ -518,6 +527,7 @@ impl AccessibilityRole {
             AccessibilityRole::WebArea => "web-area",
             AccessibilityRole::Log => "log",
             AccessibilityRole::SplitGroup => "split-group",
+            AccessibilityRole::RadioButton => "radio-button",
         }
     }
 
@@ -532,6 +542,7 @@ impl AccessibilityRole {
                 | AccessibilityRole::Checkbox
                 | AccessibilityRole::Switch
                 | AccessibilityRole::RadioGroup
+                | AccessibilityRole::RadioButton
                 | AccessibilityRole::Slider
                 | AccessibilityRole::PopUpButton
                 | AccessibilityRole::TextField
