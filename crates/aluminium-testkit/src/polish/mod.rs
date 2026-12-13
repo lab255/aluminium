@@ -1250,6 +1250,9 @@ pub fn command_reachability(layout: &Layout) -> Vec<Violation> {
             ));
         }
         if let Some(shortcut) = command.shortcut {
+            // Declared in the host's convention (`Shortcut::primary`), as
+            // app code writes it; the core sends it in the idiom's.
+            let shortcut = shortcut.for_platform(Platform::current(), idiom);
             let bound = menu_items
                 .iter()
                 .chain(&context_items)
