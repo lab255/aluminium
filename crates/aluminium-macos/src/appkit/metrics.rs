@@ -330,18 +330,16 @@ pub(crate) fn measured_spacing(mtm: MainThreadMarker) -> MeasuredSpacing {
 }
 
 /// The height of a sidebar (source list) row at the user's "Sidebar icon
-/// size" (System Settings → Appearance), which AppKit keeps as
-/// `NSTableViewDefaultSizeMode`: small 24, medium 28, large 32 points.
-/// Reported as `LayoutMetrics::sidebar_row_height` once the core has it
-/// (WS-9D).
-pub(crate) fn sidebar_row_height() -> f32 {
-    let mode = objc2_foundation::NSUserDefaults::standardUserDefaults()
-        .integerForKey(ns_string!("NSTableViewDefaultSizeMode"));
-    match mode {
-        1 => 24.0,
-        3 => 32.0,
-        _ => 28.0,
-    }
+/// size" (System Settings → Appearance): measured from a source-list
+/// `NSOutlineView` at the default row size style, which AppKit resolves
+/// to that setting (24, 32 or 40 points on macOS 27). Reported as
+/// `LayoutMetrics::sidebar_row_height` once the core has it (WS-9D).
+pub(crate) fn sidebar_row_height(mtm: MainThreadMarker) -> f32 {
+    use objc2_app_kit::{NSOutlineView, NSTableViewRowSizeStyle, NSTableViewStyle};
+    let outline = NSOutlineView::new(mtm);
+    outline.setStyle(NSTableViewStyle::SourceList);
+    outline.setRowSizeStyle(NSTableViewRowSizeStyle::Default);
+    (outline.rowHeight() + outline.intercellSpacing().height) as f32
 }
 
 /// The scroll bar's claim on a viewport: `(gutter, overlay)`. Overlay

@@ -1923,7 +1923,7 @@ impl MacosTestDriver {
 
     /// The sidebar row height for the user's sidebar icon size.
     pub fn sidebar_row_height(&self) -> f32 {
-        super::metrics::sidebar_row_height()
+        super::metrics::sidebar_row_height(self.mtm)
     }
 
     /// The scroll bar's `(gutter, overlay)` for the user's scroller style.

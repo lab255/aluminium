@@ -1285,19 +1285,90 @@ fn an_explicit_zero_beats_the_role_and_the_role_leaves_nothing_behind() {
     assert_eq!(layer.borderWidth(), 0.0, "the role's outline went with it");
 }
 
+use objc2_app_kit::NSOutlineViewDataSource;
+
+objc2::define_class!(
+    // SAFETY: NSObject has no subclassing requirements; no `Drop` impl.
+    #[unsafe(super = objc2_foundation::NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AluminiumTestOneRowSource"]
+    /// An outline data source with one leaf row.
+    struct OneRow;
+
+    // SAFETY: `NSObjectProtocol` has no safety requirements.
+    unsafe impl NSObjectProtocol for OneRow {}
+
+    // SAFETY: the signatures match the protocol's methods.
+    unsafe impl NSOutlineViewDataSource for OneRow {
+        #[unsafe(method(outlineView:numberOfChildrenOfItem:))]
+        fn children(
+            &self,
+            _outline: &objc2_app_kit::NSOutlineView,
+            item: Option<&objc2::runtime::AnyObject>,
+        ) -> isize {
+            if item.is_none() {
+                1
+            } else {
+                0
+            }
+        }
+
+        #[unsafe(method_id(outlineView:child:ofItem:))]
+        fn child(
+            &self,
+            _outline: &objc2_app_kit::NSOutlineView,
+            _index: isize,
+            _item: Option<&objc2::runtime::AnyObject>,
+        ) -> Retained<objc2::runtime::AnyObject> {
+            NSString::from_str("Inbox").into_super().into_super()
+        }
+
+        #[unsafe(method(outlineView:isItemExpandable:))]
+        fn expandable(
+            &self,
+            _outline: &objc2_app_kit::NSOutlineView,
+            _item: &objc2::runtime::AnyObject,
+        ) -> bool {
+            false
+        }
+    }
+);
+
+impl OneRow {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        // SAFETY: NSObject's `init` on an allocated instance.
+        unsafe { objc2::msg_send![super(this), init] }
+    }
+}
+
 fn sidebar_rows_and_the_scroll_gutter_follow_the_user_settings() {
     use objc2_app_kit::{NSScroller, NSScrollerStyle};
-    use objc2_foundation::NSUserDefaults;
     let mtm = MainThreadMarker::new().unwrap();
     let driver = driver(App::new().window(Window::new("M", || Text::new("m").into())));
-    let mode = NSUserDefaults::standardUserDefaults()
-        .integerForKey(ns_string!("NSTableViewDefaultSizeMode"));
-    let expected = match mode {
-        1 => 24.0,
-        3 => 32.0,
-        _ => 28.0,
-    };
-    assert_eq!(driver.sidebar_row_height(), expected);
+    // A real source list's first row, at the user's setting (a sidebar's
+    // rows take the default row size style, as Interface Builder's
+    // source lists do).
+    let outline = objc2_app_kit::NSOutlineView::initWithFrame(
+        objc2_app_kit::NSOutlineView::alloc(mtm),
+        NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(200.0, 200.0)),
+    );
+    outline.setStyle(objc2_app_kit::NSTableViewStyle::SourceList);
+    outline.setRowSizeStyle(objc2_app_kit::NSTableViewRowSizeStyle::Default);
+    let column = objc2_app_kit::NSTableColumn::initWithIdentifier(
+        objc2_app_kit::NSTableColumn::alloc(mtm),
+        ns_string!("name"),
+    );
+    outline.addTableColumn(&column);
+    // SAFETY: the column was added to this outline and outlives it here.
+    unsafe { outline.setOutlineTableColumn(Some(&column)) };
+    let source = OneRow::new(mtm);
+    // SAFETY: `source` outlives every use of the outline in this test.
+    unsafe { outline.setDataSource(Some(objc2::runtime::ProtocolObject::from_ref(&*source))) };
+    outline.reloadData();
+    assert_eq!(outline.numberOfRows(), 1);
+    let row = outline.rectOfRow(0).size.height;
+    assert_eq!(f64::from(driver.sidebar_row_height()), row);
 
     let (gutter, overlay) = driver.scroll_gutter();
     let style = NSScroller::preferredScrollerStyle(mtm);
