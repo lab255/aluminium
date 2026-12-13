@@ -392,9 +392,8 @@ and no text is clipped. `tests/a11y.rs` replays every capture scene under
 each preset: every interactive widget has an accessible name, and each
 scene's accessibility tree matches `tests/a11y/<scene>.txt`. The capture
 scenes are in `tests/visual/scenes/theme.scenes`: `aluminium`,
-`graphite`, `sorbet`, `paper`, `fluent`, `custom`, `tokens`, `type`,
-`contrast-warning`, and `compact` and `compact-tokens` at the minimum
-size.
+`graphite`, `sorbet`, `paper`, `fluent`, `custom`, `tokens`, `type` and
+`contrast-warning`.
 
 Rows of `DESIGN_SYSTEM.md` §5.2 it covers: App and Window, Tabs, Toolbar,
 Form, Section and Field, Banner, Toast, StatusBar, Progress, and Dialog
