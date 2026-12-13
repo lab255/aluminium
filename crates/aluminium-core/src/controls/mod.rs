@@ -144,6 +144,18 @@ impl ControlKind {
     pub const fn swaps_tier(self) -> bool {
         self.has_native() && !matches!(self, ControlKind::Divider)
     }
+
+    /// Whether a control of this kind is a text editor (it has a
+    /// selection and takes input-method composition).
+    pub const fn edits_text(self) -> bool {
+        matches!(
+            self,
+            ControlKind::TextInput
+                | ControlKind::SecureInput
+                | ControlKind::NumberInput
+                | ControlKind::SearchField
+        )
+    }
 }
 
 /// A control's resolved rendering.

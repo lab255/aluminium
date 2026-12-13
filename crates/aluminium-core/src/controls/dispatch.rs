@@ -67,11 +67,36 @@ fn swapping(kind: ControlKind, mut el: Element) -> View {
         .focus_handle
         .get_or_insert_with(crate::view::FocusHandle::new)
         .clone();
+    // A text editor with focus holds an editing session the other tier's
+    // widget would not have (its selection, an input method's
+    // composition, its undo): it keeps its tier until it loses focus, and
+    // changes then. Both tiers report the editor's focus through
+    // `on_focus` (the themed chrome forwards it).
+    let focused = crate::reactive::signal(false);
+    if kind.edits_text() {
+        let next = el.handlers.on_focus.take();
+        el.handlers.on_focus = Some(Rc::new(move |f| {
+            focused.set(f);
+            if let Some(next) = &next {
+                next(f);
+            }
+        }));
+    }
+    let mounted: Rc<Cell<Option<Tier>>> = Rc::default();
+    let m = mounted.clone();
+    let tier = crate::reactive::memo(move || {
+        let wanted = tier.get();
+        match m.get() {
+            Some(current) if focused.get() => current,
+            _ => wanted,
+        }
+    });
     let first = std::cell::Cell::new(true);
     View {
         node: ViewNode::Dyn(DynView {
             builder: Rc::new(move || {
                 let tier = tier.get();
+                mounted.set(Some(tier));
                 crate::reactive::untrack(|| {
                     let mut el = clone_control(&el);
                     if !first.replace(false) {

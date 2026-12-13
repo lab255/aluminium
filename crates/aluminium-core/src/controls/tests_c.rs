@@ -566,11 +566,12 @@ fn a_theme_switch_swaps_the_tier_and_keeps_values_and_focus() {
     assert_eq!(tier_of(&ui, "notify"), WidgetKind::Checkbox, "native first");
     assert_eq!(tier_of(&ui, "name"), WidgetKind::TextInput);
     assert_eq!(tier_of(&ui, "level"), WidgetKind::Slider);
-    // The user checks the unbound checkbox and focuses the text field.
+    // The user checks the unbound checkbox and focuses the slider. (A
+    // focused text editor keeps its tier until it loses focus:
+    // `a_focused_text_editor_keeps_its_tier_until_it_loses_focus`.)
     let notify = ui.find_by_test_id("notify").unwrap();
     ui.perform(notify, &NativeAction::Toggle).unwrap();
-    let field = ui.find_by_test_id("name").unwrap();
-    ui.focus(field);
+    ui.focus(ui.find_by_test_id("level").unwrap());
     level.set(0.75);
     ui.flush();
     let native_tree = ui.a11y_tree();
@@ -586,16 +587,20 @@ fn a_theme_switch_swaps_the_tier_and_keeps_values_and_focus() {
         "{tree}"
     );
     assert!(
-        tree.contains("slider \"Level\" id=\"level\" value=0.75"),
+        tree.contains("slider \"Level\" id=\"level\" value=0.75 focused"),
         "{tree}"
     );
     assert!(
-        tree.contains("text-field \"Name\" id=\"name\" value=\"Ada\" focused"),
+        tree.contains("text-field \"Name\" id=\"name\" value=\"Ada\""),
         "{tree}"
     );
     let focused = ui.focused().expect("focus kept");
-    assert_eq!(ui.widget(focused).kind, WidgetKind::TextInput, "{tree}");
-    assert_eq!(ui.widget(focused).text, "Ada");
+    assert_eq!(focused, ui.find_by_test_id("level").unwrap(), "{tree}");
+    assert_eq!(
+        ui.widget(focused).kind,
+        WidgetKind::Surface,
+        "the themed slider"
+    );
 
     // Back: native widgets, the same values and focus, the same tree.
     theme.set(Theme::macos());
@@ -1211,4 +1216,57 @@ fn a_tier_change_keeps_a_user_edit_under_a_one_way_source() {
         tree.contains("slider \"Level\" id=\"level\" value=0.5"),
         "{tree}"
     );
+}
+
+/// Review finding 1 (#47): a theme change that changes a focused text
+/// editor's tier does not replace the editor mid-session (its selection,
+/// an input method's composition and its undo live in the native widget,
+/// and the core has no way to move them to a new one). It keeps its tier,
+/// the same widget, focus and composition, until it loses focus; then it
+/// changes, keeping its text. Other controls change at once.
+#[test]
+fn a_focused_text_editor_keeps_its_tier_until_it_loses_focus() {
+    use crate::protocol::WidgetKind;
+    use crate::view::Checkbox;
+    let theme = signal(Theme::macos());
+    let name = signal(String::from("Ada"));
+    let mut ui = ui(move || {
+        crate::theme::ThemeScope::new(
+            theme,
+            Column::new()
+                .child(
+                    TextInput::new()
+                        .bind(name)
+                        .a11y_label("Name")
+                        .test_id("name"),
+                )
+                .child(Checkbox::new("Notify").test_id("notify")),
+        )
+        .into()
+    });
+    let field = ui.find_by_test_id("name").unwrap();
+    ui.focus(field);
+    ui.compose_text(field, "Ada か");
+    ui.flush();
+
+    theme.set(Theme::aluminium());
+    ui.flush();
+    assert_eq!(
+        tier_of(&ui, "notify"),
+        WidgetKind::Surface,
+        "others change at once"
+    );
+    assert_eq!(ui.find_by_test_id("name"), Some(field), "the same editor");
+    assert!(!in_chrome(&ui, "name"), "still native while focused");
+    assert_eq!(ui.focused(), Some(field));
+    assert!(ui.widget(field).composing, "the composition goes on");
+
+    ui.commit_text(field, "Ada 火");
+    ui.focus(ui.find_by_test_id("notify").unwrap());
+    ui.flush();
+    assert!(in_chrome(&ui, "name"), "changed once focus left");
+    let editor = ui.find_by_test_id("name").unwrap();
+    assert_ne!(editor, field, "a new editor, in chrome");
+    assert_eq!(ui.widget(editor).text, "Ada 火");
+    assert_eq!(name.get_untracked(), "Ada 火");
 }
