@@ -65,6 +65,7 @@ fn build(props: ProgressProps, common: Common) -> View {
         theme: theme.clone(),
         pick: Rc::new(|t: &Theme| t.components.progress),
         flags: Rc::new(move || m.flags(false)),
+        cap: None,
     };
     let (min, max) = (props.min, props.max.max(props.min));
     let value = reader(props.value);
@@ -153,10 +154,7 @@ fn build(props: ProgressProps, common: Common) -> View {
         Prop::Background,
     );
     let p = painter;
-    el.push_dynamic(Prop::CornerRadius, move || {
-        let style = p.style();
-        p.theme.with(|t| style.radius.map_or(0.0, |r| r.resolve(t)))
-    });
+    el.push_dynamic(Prop::CornerRadius, move || p.radius());
     el.push_static_prop(Prop::Range { min, max });
     el.push_dynamic(Prop::Value, move || value());
     el.push_dynamic(Prop::Indeterminate, move || indeterminate());
@@ -185,10 +183,7 @@ fn fill(painter: &Painter, el: &mut Element, filled: bool) {
         Prop::Background,
     );
     let p = painter.clone();
-    el.push_dynamic(Prop::CornerRadius, move || {
-        let style = p.style();
-        p.theme.with(|t| style.radius.map_or(0.0, |r| r.resolve(t)))
-    });
+    el.push_dynamic(Prop::CornerRadius, move || p.radius());
 }
 
 /// A themed divider from a [`Divider`](crate::view::Divider) builder's
@@ -204,6 +199,7 @@ pub(super) fn divider_from_element(mut el: Element) -> View {
         theme: theme.clone(),
         pick: Rc::new(|t: &Theme| t.components.divider),
         flags: Rc::new(move || m.flags(false)),
+        cap: None,
     };
     // The rule's thickness follows the live theme, along both axes the
     // app left unset.

@@ -884,6 +884,11 @@ fn stretch(mut view: View) -> View {
             let build = std::mem::replace(&mut sv.build, Box::new(unreachable_entry));
             sv.build = Box::new(move || stretch(build()));
         }
+        // A control that swaps its tier on a theme change: every build.
+        ViewNode::Dyn(dv) if dv.transparent => {
+            let build = dv.builder.clone();
+            dv.builder = std::rc::Rc::new(move || stretch(build()));
+        }
         _ => {}
     }
     view

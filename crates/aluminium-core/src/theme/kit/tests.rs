@@ -272,19 +272,22 @@ fn validate_names_the_failing_pair() {
 /// combinations), against its own platform's system colours.
 #[test]
 fn every_built_in_theme_passes_the_contrast_assertion() {
-    let themes = [
-        (Theme::macos(), Platform::MacOS),
-        (Theme::fluent(), Platform::Windows),
-        (Theme::adwaita(), Platform::Linux),
-        (Theme::aluminium(), Platform::MacOS),
-        (DesignKit::aluminium().build(), Platform::Windows),
-        (DesignKit::aluminium().build(), Platform::Linux),
-        (DesignKit::fluent().build(), Platform::MacOS),
-        (DesignKit::fluent().build(), Platform::Windows),
-        (DesignKit::fluent().build(), Platform::Linux),
-        (DesignKit::new("Default").build(), Platform::MacOS),
+    // Built one at a time in the loop: ten themes held at once (with a
+    // debug build's temporaries) overflow a test thread's 2 MB stack.
+    let themes: [(fn() -> Theme, Platform); 10] = [
+        (Theme::macos, Platform::MacOS),
+        (Theme::fluent, Platform::Windows),
+        (Theme::adwaita, Platform::Linux),
+        (Theme::aluminium, Platform::MacOS),
+        (|| DesignKit::aluminium().build(), Platform::Windows),
+        (|| DesignKit::aluminium().build(), Platform::Linux),
+        (|| DesignKit::fluent().build(), Platform::MacOS),
+        (|| DesignKit::fluent().build(), Platform::Windows),
+        (|| DesignKit::fluent().build(), Platform::Linux),
+        (|| DesignKit::new("Default").build(), Platform::MacOS),
     ];
     for (theme, platform) in themes {
+        let theme = theme();
         let issues = theme.contrast_issues(platform);
         assert!(
             issues.is_empty(),

@@ -334,10 +334,20 @@ pub fn mount(preset: Preset, size: (f32, f32), content: impl Fn() -> View + 'sta
 
 /// Mount `content` as `options` say.
 pub fn mount_with(options: MountOptions, content: impl Fn() -> View + 'static) -> Layout {
+    let app = options.app(content);
+    mount_app(options, app)
+}
+
+/// [`mount_with`] for an app already built from `options`
+/// ([`MountOptions::app`]) and then adjusted: a native mount's shadow runs
+/// the app as the driver does ([`TestDriverExt::shadow_app`], a pinned
+/// control tier).
+///
+/// [`TestDriverExt::shadow_app`]: crate::TestDriverExt::shadow_app
+pub fn mount_app(options: MountOptions, app: App) -> Layout {
     let theme = options.resolved_theme();
     let metrics = options.metrics();
     let (width, height) = options.size;
-    let app = options.app(content);
     let core = UiCore::new(app);
     core.set_measurer(HeuristicMeasurer);
     core.set_metrics(metrics);
