@@ -1,6 +1,5 @@
 window "Notes — Work"
   split-group
-    button "Show Sidebar"
     text "Work"
     list "Notes" focusable
       scroll-area

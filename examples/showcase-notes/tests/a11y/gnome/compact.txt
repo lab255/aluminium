@@ -1,6 +1,5 @@
 window "Notes — Work"
   split-group
-    button "Show Sidebar"
     text "Work"
     text "5 notes" id="list.count"
     list "Notes" focusable
