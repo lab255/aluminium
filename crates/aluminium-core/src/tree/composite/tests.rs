@@ -1620,3 +1620,44 @@ fn inserting_a_slot_child_before_itself_changes_nothing() {
         assert_eq!(dump(&ui), before);
     }
 }
+
+/// Reordering a slot moves its adopted nodes: a focused editor keeps its
+/// widget, its text and keyboard focus.
+#[test]
+fn reordering_a_slot_keeps_a_focused_editors_widget_and_focus() {
+    use crate::Prop;
+    let mut ui = client(&[
+        create(1, "VStack"),
+        primitive(2, NodeKind::TextInput),
+        primitive(3, NodeKind::Button),
+        Op::SetProp {
+            id: NodeId(3),
+            prop: Prop::Text("Go".into()),
+        },
+        slot(1, "children", 2),
+        slot(1, "children", 3),
+        open(1),
+    ]);
+    let input = ui.only(WidgetKind::TextInput);
+    ui.focus(input);
+    ui.type_text(input, "draft");
+    assert_eq!(ui.focused(), Some(input));
+
+    ui.core()
+        .apply_ops(&[Op::InsertSlotChild {
+            parent: NodeId(1),
+            slot: "children".into(),
+            child: NodeId(3),
+            before: Some(NodeId(2)),
+        }])
+        .unwrap();
+    ui.flush();
+    assert_eq!(ui.only(WidgetKind::TextInput), input, "the same widget");
+    assert_eq!(ui.focused(), Some(input), "still focused");
+    assert_eq!(ui.widget(input).text, "draft");
+    let go = ui.find_by_text("Go").unwrap();
+    assert!(
+        ui.widget(go).frame.y < ui.widget(input).frame.y,
+        "moved above"
+    );
+}

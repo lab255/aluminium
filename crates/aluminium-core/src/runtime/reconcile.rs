@@ -59,6 +59,7 @@ impl Drop for ReusedText {
 /// remaining old children are unmounted and the remaining views mounted
 /// fresh (positional prefix semantics).
 pub(super) fn reconcile_children(rc: &Rc<RefCell<CoreInner>>, host: NodeId, views: Vec<View>) {
+    move_adopted_into_place(rc, host, &views);
     let old: Vec<NodeId> = rc.borrow().tree.children(host);
     let new_len = views.len();
     let mut fell_back = false;
@@ -136,6 +137,33 @@ fn try_patch(rc: &Rc<RefCell<CoreInner>>, key: NodeId, view: View) -> Result<(),
             Ok(())
         }
         node => Err(Box::new(View { node })),
+    }
+}
+
+/// Move each client node a composite adopted, already a child of `host`,
+/// to the index its view now has, before the positional pass: a slot
+/// reorder then moves its widgets natively (keeping their state and
+/// focus) instead of remounting them. Earlier indices are settled first,
+/// so each move leaves them alone.
+fn move_adopted_into_place(rc: &Rc<RefCell<CoreInner>>, host: NodeId, views: &[View]) {
+    let mut inner = rc.borrow_mut();
+    let Ok(host_key) = inner.tree.key(host) else {
+        return;
+    };
+    for (to, view) in views.iter().enumerate() {
+        let ViewNode::Adopt(adopt) = &view.node else {
+            continue;
+        };
+        let Ok(key) = inner.tree.key(adopt.id) else {
+            continue;
+        };
+        let children = &inner.tree.nodes[host_key].children;
+        let Some(from) = children.iter().position(|c| *c == key) else {
+            continue;
+        };
+        if from != to && to < children.len() {
+            inner.tree.move_child(host_key, from, to);
+        }
     }
 }
 
