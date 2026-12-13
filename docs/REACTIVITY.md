@@ -199,6 +199,12 @@ returns. Explicit `batch` is for handlers that call helper functions doing
 multiple writes (like the preset buttons above), or for effects writing
 several signals.
 
+One exception keeps program order: a handle that sends to its widget
+directly (`WebViewHandle::post_message`, `LogHandle::append`) first runs the
+effects queued by the writes before it. `url.set(next); web.post_message(m)`
+sets the page's address before posting the message, as written; a write
+after the call is still batched.
+
 ## Scopes and ownership
 
 Every signal and effect is owned by the **scope** that was current when it was

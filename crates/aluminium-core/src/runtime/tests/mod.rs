@@ -3,6 +3,7 @@
 
 mod background;
 mod controlled;
+mod emit_order;
 mod handle;
 mod ime;
 mod metrics;

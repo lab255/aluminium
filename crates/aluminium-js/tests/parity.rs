@@ -91,17 +91,29 @@ const UNMOUNTABLE_PROPS: &[(&str, &str)] = &[
 /// coverage check fails when the package gains one (drop the entry) or the
 /// core loses one (a stale entry).
 const EXEMPT_KINDS: &[(&str, &str)] = &[
-    ("Shape", "WS-8C: a Shape() builder (also unblocks Path, Fill, Stroke)"),
-    ("Composite", "WS-8C: composite builders from schema.composites (WS-3B)"),
+    (
+        "Shape",
+        "WS-8C: a Shape() builder (also unblocks Path, Fill, Stroke)",
+    ),
+    (
+        "Composite",
+        "WS-8C: composite builders from schema.composites (WS-3B)",
+    ),
 ];
 const EXEMPT_EVENTS: &[(&str, &str)] = &[
     ("Invoked", "WS-8C: onInvoked, for composites (WS-3B)"),
     ("Selected", "WS-8C: onSelected, for composites (WS-3B)"),
     ("Activated", "WS-8C: onActivated, for composites (WS-3B)"),
     ("Dismissed", "WS-8C: onDismissed, for composites (WS-3B)"),
-    ("SplitChanged", "WS-8C: onSplitChanged, for composites (WS-3B)"),
+    (
+        "SplitChanged",
+        "WS-8C: onSplitChanged, for composites (WS-3B)",
+    ),
     ("Navigated", "WS-8C: onNavigated, for composites (WS-3B)"),
-    ("TitleChanged", "WS-8C: onTitleChanged, for composites (WS-3B)"),
+    (
+        "TitleChanged",
+        "WS-8C: onTitleChanged, for composites (WS-3B)",
+    ),
     ("Message", "WS-8C: onMessage, for composites (WS-3B)"),
 ];
 

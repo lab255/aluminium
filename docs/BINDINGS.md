@@ -55,17 +55,21 @@ any failing op (below).
 | `StartTimer { id, ms, repeat }` / `StopTimer { id }` | Timers in the binding's own id space. |
 | `SetText { id, text, seq }` | A programmatic text write to an input (see below). |
 | `Focus { id }` | Move keyboard focus. |
+| `SetCompositeProp { id, name, value }` | Set a composite's prop by name (see [Composites](#composites)). |
+| `InsertSlotChild { parent, slot, child, before }` | Put `child` in a composite's named slot. |
+| `SetTheme { target, theme }` | Theme the app, a window or a subtree (see [Themes](#themes)). |
 
 A batch applies in order and stops at the first failing op: that op and the
 rest are not applied, and the error says why (`UnknownNode`,
-`CannotInsert`, `IsWindowRoot`, `RootNotDetached`, `ZeroDuration`, ...). Ops
+`CannotInsert`, `IsWindowRoot`, `RootNotDetached`, `ZeroDuration`,
+`UnknownComposite`, `UnknownProp`, `BadPropValue`, `UnknownSlot`, ...). Ops
 never panic, whatever their input.
 
 ## App events
 
 | Event | When |
 |---|---|
-| `Node { id, seq, kind }` | A node reported an event it listens for: `Clicked`, `TextChanged { text, composing }`, `Submitted`, `Toggled`, `ValueChanged`, `SelectionChanged`, `HoverChanged`, `FocusChanged`, `KeyDown`. |
+| `Node { id, seq, kind }` | A node reported an event it listens for: `Clicked`, `TextChanged { text, composing }`, `Submitted`, `Toggled`, `ValueChanged`, `SelectionChanged`, `HoverChanged`, `FocusChanged`, `KeyDown`; and a composite's semantic events: `Invoked`, `Selected(keys)`, `Activated(keys)`, `Dismissed`, `SplitChanged`, `Navigated(url)`, `TitleChanged(title)`, `Message(text)`. |
 | `Window { window, kind }` | A window the binding opened: `CloseRequested`, `Resized`, `AppearanceChanged`, `ScaleChanged`. |
 | `Timer { id }` | A binding timer fired. A one-shot timer is gone afterwards. |
 | `Rejected { error }` | A batch posted through a `UiHandle` failed (see above). |
@@ -116,6 +120,63 @@ as the widget's current value, so a binding that refuses a change by writing
 the old value back (`SetProp { Checked(false) }` after a `Toggled(true)`) is
 heard: the write reaches the widget. Writing the value the user just chose
 sends nothing.
+
+## Composites
+
+The node kinds above are primitives: one native widget each, styled by the
+binding. The design system's themed controls, layout primitives and semantic
+components (`Form`, `Field`, `Button`, `VStack`, `Banner`, `List`, ...) are
+**composite kinds**: `NodeKind::Composite(kind)`, where `kind` is the 32-bit
+FNV-1a hash of the kind's name (`CompositeKind::named("Form")`). The core
+expands each one with the same Rust builder a Rust app calls, so an ops
+client gets the same native tree, themed by the same tokens, as the
+equivalent Rust code.
+
+The schema export (`aluminium_capi::schema`, and `schema.js` in the JS
+package) lists every kind under `composites`: its `name`, `tag`, the Rust
+`builder` it exposes, and its `props`, `slots` and `events`. Generate
+bindings from it.
+
+* **Props** are set by name with `SetCompositeProp`. A value is a `Value`:
+  `Null` (the default), `Bool`, `Int`, `Number`, `Text`, `Color`, `Length`,
+  `List` or `Record`, checked against the prop's type (`Enum` props take
+  one of their `names` as `Text`; `Records` props take a list of records
+  with those text fields). A prop marked `bound` drives a control in place
+  (a switch's `on`, a field's `text`), and the user's changes are kept as
+  its value; any other prop re-renders the composite, and the reconciler
+  patches only what changed.
+* **Slots** are filled with `InsertSlotChild`. A composite in a slot is read
+  by its parent as data (a `Section` in a `Form`'s `sections`, a `Field` in
+  a `Section`'s `rows`, a `Pane` in a `SplitView`'s `panes`); any other node
+  is placed where the component puts the slot and keeps its widgets while
+  it stays there, through its owner's re-renders. `InsertChild` into a
+  composite fills its first slot. `RemoveNode` on a slotted node takes it
+  out of the slot.
+* **Events** come back as `AppEvent::Node` for the composite's id, when the
+  binding listens for them: `INVOKED`, `SELECTION` (for `Selected`),
+  `ACTIVATED`, `DISMISSED`, and `CONTENT` (split, navigation, title and
+  page messages), plus the controls' own (`TOGGLED`, `TEXT`, ...). A bound
+  prop's change made by the binding is not reported back.
+* **Colours and lengths** in props may be theme tokens, by name:
+  `ColorSpec::Token("Accent")`, `LengthSpec::Space("Related", 1.0)`,
+  `LengthSpec::Metric("RowInset", 0.5)`. They resolve against the theme in
+  scope and follow it. An unknown token name is a `BadPropValue`. A
+  `SetStyle` may carry token spacing too (`Style`'s token gap, padding,
+  margin and row gap): it is resolved in the core against the node's theme.
+
+A composite exists only inside a running core (`UiCore::apply_ops` and
+`UiHandle`): a standalone `tree::Ui` refuses composite ops with
+`OpError::NeedsRuntime`.
+
+## Themes
+
+`SetTheme { target, theme }` themes `ThemeTarget::App`, a `Window` the
+binding opened, or a `Node` and its subtree (slots included). `theme` is a
+`ThemeSpec`: `Preset(Macos | Fluent | Adwaita | Aluminium)`, `Kit(DesignKit)`
+(the same design kit a Rust app builds a theme from), `System`, or
+`Inherit` to drop the target's theme. The nearest theme wins (node, then
+window, then app). Re-theming patches props and frames only: no widget is
+created or destroyed.
 
 ## Connecting
 
@@ -276,6 +337,11 @@ of a sample of every message family and the tag of every variant of every
 enum, so a reorder fails the build. CI should build and test with
 `--features wire`.
 
+Version 3 added the composite ops, their values and errors, the semantic
+node events and their `EventMask` bits (9 to 12), `NodeKind::Shape`, and
+`Style`'s font weight, line height, token spacing and grid and alignment
+semantics.
+
 ## Checklist for a binding
 
 * Allocate node ids below `NodeId::RESERVED`; never reuse a removed id.
@@ -287,3 +353,5 @@ enum, so a reorder fails the build. CI should build and test with
 * Handle `Rejected` (log it: it is a bug in the binding).
 * From another thread, use only `UiHandle`; install a waker in the backend.
 * Pin your encoder to `PROTOCOL_VERSION` if you speak the wire format.
+* Prefer composite kinds to hand-styled primitives: they are themed, and
+  generate their props, slots and events from the schema's `composites`.

@@ -957,6 +957,17 @@ pub(crate) fn flush_pending() {
     }
 }
 
+/// Run the effects queued so far now, even inside a batch: for a write
+/// that bypasses effects (a handle's direct mutation), so what the effects
+/// of earlier writes send goes out first, in program order. Does nothing
+/// inside a flush (an effect's own writes are already ordered by it).
+pub(crate) fn flush_queued() {
+    let should_flush = with_rt(|rt| !rt.flushing && !rt.pending.is_empty());
+    if should_flush {
+        flush();
+    }
+}
+
 /// Forget queued effects that have died (their scope was disposed) without
 /// running anything: after a contained panic the core tears down, and the
 /// effects its abandoned flush left queued are dead.
