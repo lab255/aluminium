@@ -361,3 +361,55 @@ fn a_collapsed_sidebar_over_the_content_keeps_the_settings_entry() {
         "opening settings hides the overlay"
     );
 }
+
+#[test]
+fn sidebar_rows_have_test_ids_from_their_keys_or_their_own() {
+    #[derive(Clone, PartialEq, Eq, Hash)]
+    enum Page {
+        Archive,
+    }
+    let words = signal(Some("inbox"));
+    let numbers = signal(Some(3u8));
+    let pages = signal(None::<Page>);
+    let app = App::new().window(Window::new("t", move || {
+        crate::view::Column::new()
+            .child(
+                Sidebar::new(words)
+                    .section(SidebarSection::new("Mail").item(SidebarItem::new("inbox", "Inbox")))
+                    .footer(SidebarItem::new("trash", "Trash").test_id("bin")),
+            )
+            .child(
+                Sidebar::new(numbers)
+                    .section(SidebarSection::untitled().item(SidebarItem::new(3u8, "Three"))),
+            )
+            .child(
+                Sidebar::new(pages).section(
+                    SidebarSection::untitled()
+                        .item(SidebarItem::new(Page::Archive, "Archive").test_id("nav.archive")),
+                ),
+            )
+            .into()
+    }));
+    let mut ui = mount(app, Platform::MacOS, Caps::Full);
+    for (id, title) in [
+        ("nav.inbox", "Inbox"),
+        ("bin", "Trash"),
+        ("nav.3", "Three"),
+        ("nav.archive", "Archive"),
+    ] {
+        let row = ui
+            .find_by_test_id(id)
+            .unwrap_or_else(|| panic!("no row with test id {id}"));
+        assert_eq!(ui.widgets[&row].a11y_label.as_deref(), Some(title));
+    }
+    assert!(ui.find_by_test_id("nav.trash").is_none(), "its own id wins");
+    // The test id is the row: clicking it chooses the destination.
+    let archive = ui.find_by_test_id("nav.archive").expect("archive");
+    let f = ui.absolute_frame(archive);
+    let window = ui.window_of(archive);
+    let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+    let button = crate::protocol::PointerButton::Primary;
+    ui.pointer_down(window, x, y, button);
+    ui.pointer_up(window, x, y, button);
+    assert!(pages.get() == Some(Page::Archive));
+}

@@ -37,6 +37,44 @@ pub const INSPECTOR_WIDTH: f32 = 1000.0;
 // ---------------------------------------------------------------------------
 // Sidebar
 
+/// The prefix of a sidebar row's default test id.
+const TEST_ID_PREFIX: &str = "nav.";
+
+/// A sidebar item's test id: its own, else `nav.<key>` for a string or
+/// integer key.
+fn sidebar_test_id<K: 'static>(item: &SidebarItemProps<K>) -> Option<String> {
+    use std::any::Any;
+    if let Some(id) = &item.test_id {
+        return Some(id.clone());
+    }
+    let key: &dyn Any = &item.key;
+    macro_rules! shown {
+        ($($t:ty),*) => {
+            $(if let Some(k) = key.downcast_ref::<$t>() {
+                return Some(format!("{TEST_ID_PREFIX}{k}"));
+            })*
+        };
+    }
+    shown!(
+        &'static str,
+        String,
+        char,
+        u8,
+        u16,
+        u32,
+        u64,
+        u128,
+        usize,
+        i8,
+        i16,
+        i32,
+        i64,
+        i128,
+        isize
+    );
+    None
+}
+
 /// The props of a [`SidebarItem`].
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -46,6 +84,9 @@ pub struct SidebarItemProps<K> {
     pub icon: Option<Icon>,
     /// A count or status at the trailing edge ("3").
     pub badge: Option<Bound<String>>,
+    /// The row's identifier for UI tests. Without one, a string or integer
+    /// key gives `nav.<key>` (see [`SidebarItem::test_id`]).
+    pub test_id: Option<String>,
 }
 
 /// One destination in a [`Sidebar`]: an icon, a title and a badge.
@@ -62,8 +103,17 @@ impl<K> SidebarItem<K> {
                 title: title.into(),
                 icon: None,
                 badge: None,
+                test_id: None,
             },
         }
+    }
+
+    /// The row's identifier for UI tests. Without one, an item whose key
+    /// is a string or an integer is `nav.<key>` (`nav.inbox`, `nav.3`);
+    /// any other key needs one here to be found.
+    pub fn test_id(mut self, id: impl Into<String>) -> Self {
+        self.props.test_id = Some(id.into());
+        self
     }
 
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -217,8 +267,10 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
                 .items
                 .into_iter()
                 .map(|i| {
+                    let test_id = sidebar_test_id(&i.props);
                     let mut row = ListRowProps::new(i.props.title);
                     row.icon = i.props.icon.map(Into::into);
+                    row.test_id = test_id;
                     ListItem::new(i.props.key, row)
                 })
                 .collect();
@@ -246,8 +298,10 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
             let items: Vec<ListItem<K>> = footer
                 .into_iter()
                 .map(|i| {
+                    let test_id = sidebar_test_id(&i.props);
                     let mut row = ListRowProps::new(i.props.title);
                     row.icon = i.props.icon.map(Into::into);
+                    row.test_id = test_id;
                     ListItem::new(i.props.key, row)
                 })
                 .collect();
