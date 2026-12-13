@@ -22,7 +22,7 @@
 use super::slot::{self, label_control, tagged, tags, Bound, ControlA11y, Slot};
 use super::style::{self, ContentStyles};
 use crate::components::layout::{ColumnWidth, Grid, GridColumn, GridItem};
-use crate::protocol::{ControlSize, TextAlign};
+use crate::protocol::TextAlign;
 use crate::reactive::{memo, Memo, Signal};
 use crate::style::{Align, Dim};
 use crate::theme::{
@@ -381,6 +381,11 @@ struct Presentation {
     columns: Memo<bool>,
     /// A grouped row's minimum height.
     row_height: Memo<f32>,
+    /// Grouped rows apart, each its own card (a non-zero
+    /// [`row_gap`]), rather than joined in one group with separators.
+    cards: Memo<bool>,
+    /// The gap between cards.
+    row_gap: Memo<f32>,
     /// The widest a label in the label column may be, in points: labels
     /// wrap rather than take the controls' width.
     label_cap: Memo<f32>,
@@ -456,10 +461,17 @@ impl From<Form> for View {
                 let theme = theme.clone();
                 memo(move || theme.with(|t| t.idiom.label_alignment == LabelAlignment::Trailing))
             };
+            let grouped = memo(move || presenter.get() == Presenter::Grouped);
+            let row_gap = {
+                let theme = theme.clone();
+                memo(move || theme.with(row_gap))
+            };
             let p = Presentation {
-                grouped: memo(move || presenter.get() == Presenter::Grouped),
+                grouped,
                 columns: memo(move || presenter.get() == Presenter::Columns),
-                row_height: memo(move || theme.with(|t| t.layout.row_height(ControlSize::Regular))),
+                row_height: memo(move || theme.with(form_row_min_height)),
+                cards: memo(move || grouped.get() && row_gap.get() > 0.0),
+                row_gap,
                 label_cap: memo(move || (width.get() * LABEL_COLUMN_SHARE).floor()),
                 trailing,
             };
@@ -534,39 +546,12 @@ fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bo
         .map(|(i, row)| present_row(row, p, i + 1 == count))
         .collect();
     let spanned: usize = cells.iter().map(RowCells::grid_rows).sum();
-    // The group surface's chrome while grouped, none otherwise: behind the
-    // section's rows, not their parent, so the label column runs through
-    // every section.
-    // Decoration only, behind the rows: a backdrop, which assistive
-    // technology skips (the section's header names the section).
-    let surface = Surface::new().backdrop();
-    let grouped = p.grouped;
-    let surface = if native_group_surface() {
-        // The platform's own group box (a System Settings group, a boxed
-        // list, a settings card) while grouped, none otherwise.
-        let mut surface = surface;
-        surface.el_mut().push_dyn_prop(
-            crate::protocol::Prop::SurfaceRole(None),
-            Rc::new(move || {
-                crate::protocol::Prop::SurfaceRole(
-                    grouped.get().then_some(crate::protocol::SurfaceRole::Group),
-                )
-            }),
-        );
-        surface
-    } else {
-        style::paint(
-            surface,
-            move |c: &ContentStyles| {
-                if grouped.get() {
-                    c.group
-                } else {
-                    ComponentStyle::default()
-                }
-            },
-            || ControlState::Rest,
-        )
-    };
+    // The group surface's chrome while grouped in one group, none
+    // otherwise: behind the section's rows, not their parent, so the label
+    // column runs through every section.
+    let (grouped, cards) = (p.grouped, p.cards);
+    let surface =
+        group_surface(memo(move || grouped.get() && !cards.get())).hidden(move || cards.get());
     let mut background = Some(
         GridItem::new(tagged(surface, tags::FORM_GROUP))
             .span(FORM_COLUMNS)
@@ -577,6 +562,19 @@ fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bo
     );
     for row in cells {
         let mut line: Vec<GridItem> = background.take().into_iter().collect();
+        // The row's own card, shown while grouped rows are cards.
+        let card_rows = 1 + usize::from(row.below.is_some());
+        line.push(
+            GridItem::new(tagged(
+                group_surface(cards).hidden(move || !cards.get()),
+                tags::FORM_CARD,
+            ))
+            .span(FORM_COLUMNS)
+            .row_span(u16::try_from(card_rows).unwrap_or(u16::MAX))
+            .behind()
+            .justify(Align::Stretch)
+            .align(Align::Stretch),
+        );
         line.push(GridItem::new(row.label));
         line.push(GridItem::new(row.line));
         grid = grid.row(line);
@@ -605,6 +603,61 @@ fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bo
         )]);
     }
     grid
+}
+
+/// A group surface for a section or a card, painted while `shown` (and
+/// bare otherwise). Decoration only, behind the rows: a backdrop, which
+/// assistive technology skips (the section's header names the section).
+fn group_surface(shown: Memo<bool>) -> Surface {
+    let surface = Surface::new().backdrop();
+    if native_group_surface() {
+        // The platform's own group box (a System Settings group, a boxed
+        // list, a settings card) while shown, none otherwise.
+        let mut surface = surface;
+        surface.el_mut().push_dyn_prop(
+            crate::protocol::Prop::SurfaceRole(None),
+            Rc::new(move || {
+                crate::protocol::Prop::SurfaceRole(
+                    shown.get().then_some(crate::protocol::SurfaceRole::Group),
+                )
+            }),
+        );
+        surface
+    } else {
+        style::paint(
+            surface,
+            move |c: &ContentStyles| {
+                if shown.get() {
+                    c.group
+                } else {
+                    ComponentStyle::default()
+                }
+            },
+            || ControlState::Rest,
+        )
+    }
+}
+
+// TODO(WS-9D): `LayoutMetrics::form_row_min_height` and `row_gap`
+// (docs/design/WAVE4B.md §3); these are its proposed values until then.
+
+/// The minimum height of a grouped form's row: System Settings rows (36),
+/// a WinUI `SettingsCard` (68), an `AdwActionRow` (50).
+fn form_row_min_height(theme: &crate::theme::Theme) -> f32 {
+    match theme.idiom.platform {
+        crate::theme::Platform::MacOS => 36.0,   // System Settings row
+        crate::theme::Platform::Windows => 68.0, // SettingsCard MinHeight
+        _ => 50.0,                               // AdwActionRow min-height
+    }
+}
+
+/// The gap between a grouped form's rows: zero joins them in one group
+/// with separators (macOS, GNOME); WinUI settings cards are 4 apart.
+fn row_gap(theme: &crate::theme::Theme) -> f32 {
+    match theme.idiom.platform {
+        crate::theme::Platform::Windows => 4.0, // SettingsCard spacing
+        _ => 0.0,
+    }
 }
 
 /// Whether a grouped section shows the platform's group surface
@@ -958,13 +1011,22 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: bool) -> R
             grouped,
         ));
 
+    let cards = p.cards;
     let separator = (!last).then(|| {
         Column::new()
             // Inset at the leading edge, like the platforms' grouped lists.
             .child(
                 Divider::new()
                     .margin(edge(Space::RowInsetHorizontal.into(), zero, zero, zero))
-                    .hidden(stacked),
+                    .hidden(move || stacked() || cards.get()),
+            )
+            // Cards apart.
+            .child(
+                Column::new()
+                    .hidden(move || !cards.get())
+                    .child(Dyn::new(move || {
+                        Column::new().min_height(p.row_gap.get()).into()
+                    })),
             )
             .child(
                 inset_spacer(edge(zero, Space::Control.into(), zero, zero), grouped)
