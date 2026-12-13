@@ -1410,3 +1410,606 @@ fn an_explicit_opt_out_beats_a_key_handler_in_either_order() {
         ui.flush();
     }
 }
+
+// ---- WS-1D2: default and cancel roles on themed buttons -------------------
+
+use aluminium_core::Platform;
+
+/// Metrics that report `platform`, so headless follows its keyboard
+/// conventions (`ReturnKey`).
+struct On(Platform);
+impl aluminium_core::PlatformMetrics for On {
+    fn control_metrics(
+        &self,
+        kind: WidgetKind,
+        size: aluminium_core::ControlSize,
+    ) -> aluminium_core::ControlMetrics {
+        aluminium_core::DefaultMetrics.control_metrics(kind, size)
+    }
+    fn body_font(&self) -> aluminium_core::TextStyle {
+        aluminium_core::DefaultMetrics.body_font()
+    }
+    fn system_color(
+        &self,
+        color: aluminium_core::SystemColor,
+        appearance: aluminium_core::Appearance,
+    ) -> aluminium_core::Rgba {
+        aluminium_core::DefaultMetrics.system_color(color, appearance)
+    }
+    fn platform(&self) -> Platform {
+        self.0
+    }
+}
+
+struct Counts {
+    preview: Rc<std::cell::Cell<u32>>,
+    save: Rc<std::cell::Cell<u32>>,
+    cancel: Rc<std::cell::Cell<u32>>,
+    submitted: Rc<std::cell::Cell<u32>>,
+}
+
+/// A themed dialog under `Theme::aluminium`: a field, a plain button, a
+/// default button (enabled while `can_save`) and a cancel button.
+fn themed_dialog(platform: Platform, can_save: Signal<bool>) -> (HeadlessUi, Counts) {
+    let counts = Counts {
+        preview: Rc::default(),
+        save: Rc::default(),
+        cancel: Rc::default(),
+        submitted: Rc::default(),
+    };
+    let (p, s, c, sub) = (
+        counts.preview.clone(),
+        counts.save.clone(),
+        counts.cancel.clone(),
+        counts.submitted.clone(),
+    );
+    let app = App::new()
+        .theme(Theme::aluminium())
+        .window(Window::new("Dialog", move || {
+            let (p, s, c, sub) = (p.clone(), s.clone(), c.clone(), sub.clone());
+            Column::new()
+                .child(
+                    TextInput::new()
+                        .test_id("name")
+                        .on_submit(move || sub.set(sub.get() + 1)),
+                )
+                .child(
+                    Button::new("Preview")
+                        .test_id("preview")
+                        .on_click(move || p.set(p.get() + 1)),
+                )
+                .child(
+                    Button::new("Cancel")
+                        .role(ButtonRole::Cancel)
+                        .test_id("cancel")
+                        .on_click(move || c.set(c.get() + 1)),
+                )
+                .child(
+                    Button::new("Save")
+                        .role(ButtonRole::Default)
+                        .test_id("save")
+                        .enabled(move || can_save.get())
+                        .on_click(move || s.set(s.get() + 1)),
+                )
+                .into()
+        }));
+    (HeadlessUi::with_metrics(app, On(platform)), counts)
+}
+
+fn press(ui: &mut HeadlessUi, key: Key) -> Option<WidgetId> {
+    let window = *ui.windows.keys().next().unwrap();
+    ui.press_key(window, key, Modifiers::NONE)
+}
+
+#[test]
+fn themed_default_and_cancel_buttons_are_surfaces_carrying_their_roles() {
+    let (ui, _) = themed_dialog(Platform::MacOS, signal(true));
+    for (id, role) in [
+        ("save", ButtonRole::Default),
+        ("cancel", ButtonRole::Cancel),
+    ] {
+        let w = ui.widget(ui.find_by_test_id(id).unwrap());
+        assert_eq!(w.kind, WidgetKind::Surface, "{id} is themed");
+        assert_eq!(w.button_role, role, "{id}");
+    }
+    let preview = ui.widget(ui.find_by_test_id("preview").unwrap());
+    assert_eq!(preview.button_role, ButtonRole::Normal);
+}
+
+/// macOS (`ReturnKey::DefaultButton`): Return goes to the themed default
+/// button when nothing focused claims it, even from a focused themed
+/// button; Space presses the focused one.
+#[test]
+fn return_presses_the_themed_default_button_on_macos() {
+    let (mut ui, n) = themed_dialog(Platform::MacOS, signal(true));
+    let save = ui.find_by_test_id("save").unwrap();
+    assert_eq!(press(&mut ui, Key::Enter), Some(save), "nothing focused");
+    let preview = ui.find_by_test_id("preview").unwrap();
+    ui.focus(preview);
+    assert_eq!(press(&mut ui, Key::Enter), Some(save), "focused button");
+    assert_eq!(press(&mut ui, Key::Space), Some(preview));
+    // Return in a text field submits it, then reaches the default button.
+    let name = ui.find_by_test_id("name").unwrap();
+    ui.focus(name);
+    assert_eq!(press(&mut ui, Key::Enter), Some(save));
+    assert_eq!(
+        (n.save.get(), n.preview.get(), n.submitted.get()),
+        (3, 1, 1)
+    );
+}
+
+/// Windows and GNOME (`ReturnKey::FocusedControl`): a focused themed
+/// button takes Return itself and the default button does not fire; the
+/// default fires only when the focused control does not handle Return.
+#[test]
+fn return_goes_to_the_focused_themed_button_first_where_the_platform_says_so() {
+    for platform in [Platform::Windows, Platform::Linux] {
+        let (mut ui, n) = themed_dialog(platform, signal(true));
+        let save = ui.find_by_test_id("save").unwrap();
+        let preview = ui.find_by_test_id("preview").unwrap();
+        ui.focus(preview);
+        assert_eq!(press(&mut ui, Key::Enter), None, "{platform:?}: consumed");
+        assert_eq!((n.preview.get(), n.save.get()), (1, 0), "{platform:?}");
+        // A text input does not handle Return (it submits, and the key
+        // continues), so the default button has it.
+        let name = ui.find_by_test_id("name").unwrap();
+        ui.focus(name);
+        assert_eq!(press(&mut ui, Key::Enter), Some(save), "{platform:?}");
+        ui.blur();
+        assert_eq!(press(&mut ui, Key::Enter), Some(save), "{platform:?}");
+        assert_eq!((n.save.get(), n.submitted.get()), (2, 1), "{platform:?}");
+    }
+}
+
+#[test]
+fn escape_presses_the_themed_cancel_button_on_every_platform() {
+    for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+        let (mut ui, n) = themed_dialog(platform, signal(true));
+        let cancel = ui.find_by_test_id("cancel").unwrap();
+        assert_eq!(press(&mut ui, Key::Escape), Some(cancel), "{platform:?}");
+        let name = ui.find_by_test_id("name").unwrap();
+        ui.focus(name);
+        assert_eq!(press(&mut ui, Key::Escape), Some(cancel), "{platform:?}");
+        assert_eq!(n.cancel.get(), 2, "{platform:?}");
+        // A modified Escape is not the cancel key.
+        assert_eq!(
+            ui.press_key(ui.window_of(cancel), Key::Escape, Modifiers::SHIFT),
+            None
+        );
+    }
+}
+
+#[test]
+fn a_disabled_themed_default_button_ignores_return() {
+    let can_save = signal(false);
+    let (mut ui, n) = themed_dialog(Platform::MacOS, can_save);
+    assert_eq!(press(&mut ui, Key::Enter), None);
+    assert_eq!(n.save.get(), 0, "disabled");
+    can_save.set(true);
+    ui.flush();
+    assert!(press(&mut ui, Key::Enter).is_some());
+    assert_eq!(n.save.get(), 1, "enabled again");
+}
+
+/// A themed default button ahead of a native one: role surfaces come
+/// first, topmost first. A hidden role surface is skipped.
+#[test]
+fn a_role_surface_wins_over_a_native_default_button_unless_hidden() {
+    let shown = signal(true);
+    let hits = Rc::new(RefCell::new(Vec::<&str>::new()));
+    let (h1, h2) = (hits.clone(), hits.clone());
+    let mut ui = app(move || {
+        let (h1, h2) = (h1.clone(), h2.clone());
+        Column::new()
+            .child(
+                Button::new("Native")
+                    .role(ButtonRole::Default)
+                    .on_click(move || h1.borrow_mut().push("native")),
+            )
+            .child(
+                Surface::new()
+                    .button_role(ButtonRole::Default)
+                    .hidden(move || !shown.get())
+                    .on_click(move || h2.borrow_mut().push("surface"))
+                    .child(Text::new("Themed")),
+            )
+            .into()
+    });
+    press(&mut ui, Key::Enter);
+    shown.set(false);
+    ui.flush();
+    press(&mut ui, Key::Enter);
+    assert_eq!(*hits.borrow(), ["surface", "native"]);
+}
+
+/// Without `surface_button_roles` a surface's role is not sent (and the
+/// native button keeps Return).
+#[test]
+fn without_the_capability_a_surface_role_is_not_sent() {
+    let mut caps = aluminium_core::headless::headless_capabilities();
+    caps.surface_button_roles = false;
+    let ui = HeadlessUi::with_capabilities(
+        App::new().window(Window::new("t", || {
+            Surface::new()
+                .button_role(ButtonRole::Default)
+                .test_id("s")
+                .on_click(|| {})
+                .child(Text::new("x"))
+                .into()
+        })),
+        caps,
+    );
+    let s = ui.find_by_test_id("s").unwrap();
+    assert_eq!(ui.widget(s).button_role, ButtonRole::Normal);
+}
+
+/// A surface built before the app started (no core current, where
+/// construction cannot know the backend) is still checked at mount.
+#[test]
+fn a_prebuilt_role_surface_is_checked_against_the_backend_at_mount() {
+    let mut caps = aluminium_core::headless::headless_capabilities();
+    caps.surface_button_roles = false;
+    let prebuilt: View = Surface::new()
+        .button_role(ButtonRole::Default)
+        .test_id("s")
+        .on_click(|| {})
+        .child(Text::new("x"))
+        .into();
+    let slot = RefCell::new(Some(prebuilt));
+    let ui = HeadlessUi::with_capabilities(
+        App::new().window(Window::new("t", move || {
+            slot.borrow_mut().take().expect("built once")
+        })),
+        caps,
+    );
+    let s = ui.find_by_test_id("s").unwrap();
+    assert_eq!(ui.widget(s).button_role, ButtonRole::Normal);
+}
+
+/// The last `button_role` call wins: `Normal` (or `Destructive`) after
+/// `Default` leaves a surface with no keyboard role.
+#[test]
+fn a_later_button_role_replaces_an_earlier_one() {
+    for last in [ButtonRole::Normal, ButtonRole::Destructive] {
+        let mut ui = app(move || {
+            Surface::new()
+                .button_role(ButtonRole::Default)
+                .button_role(last)
+                .test_id("s")
+                .on_click(|| {})
+                .child(Text::new("x"))
+                .into()
+        });
+        let s = ui.find_by_test_id("s").unwrap();
+        assert_eq!(ui.widget(s).button_role, ButtonRole::Normal, "{last:?}");
+        assert_eq!(press(&mut ui, Key::Enter), None, "{last:?}");
+    }
+}
+
+/// A disabled Default or Cancel role surface does not swallow Return or
+/// Escape: the next enabled one (here a native button) still gets it.
+#[test]
+fn a_disabled_role_surface_lets_the_key_through_to_the_enabled_default() {
+    let enabled = signal(false);
+    let hits = Rc::new(RefCell::new(Vec::<&str>::new()));
+    let (h1, h2, h3, h4) = (hits.clone(), hits.clone(), hits.clone(), hits.clone());
+    let mut ui = app(move || {
+        let (h1, h2, h3, h4) = (h1.clone(), h2.clone(), h3.clone(), h4.clone());
+        Column::new()
+            .child(
+                Button::new("Native OK")
+                    .role(ButtonRole::Default)
+                    .on_click(move || h1.borrow_mut().push("native ok")),
+            )
+            .child(
+                Button::new("Native Cancel")
+                    .role(ButtonRole::Cancel)
+                    .on_click(move || h2.borrow_mut().push("native cancel")),
+            )
+            .child(
+                Button::new("Themed OK")
+                    .role(ButtonRole::Default)
+                    .control_style(ControlStyle::Themed)
+                    .enabled(move || enabled.get())
+                    .on_click(move || h3.borrow_mut().push("surface ok")),
+            )
+            .child(
+                Button::new("Themed Cancel")
+                    .role(ButtonRole::Cancel)
+                    .control_style(ControlStyle::Themed)
+                    .enabled(move || enabled.get())
+                    .on_click(move || h4.borrow_mut().push("surface cancel")),
+            )
+            .into()
+    });
+    press(&mut ui, Key::Enter);
+    press(&mut ui, Key::Escape);
+    enabled.set(true);
+    ui.flush();
+    press(&mut ui, Key::Enter);
+    press(&mut ui, Key::Escape);
+    assert_eq!(
+        *hits.borrow(),
+        ["native ok", "native cancel", "surface ok", "surface cancel"]
+    );
+}
+
+/// `AccessibilityRole::RadioButton` (for themed radio options, WS-2C) is
+/// an interactive role with a stable dump name, and a surface carrying it
+/// is dumped as one.
+#[test]
+fn radio_button_is_an_interactive_role_a_surface_can_carry() {
+    assert_eq!(AccessibilityRole::RadioButton.name(), "radio-button");
+    assert!(AccessibilityRole::RadioButton.is_interactive());
+    let ui = app(|| {
+        Surface::new()
+            .a11y_role(AccessibilityRole::RadioButton)
+            .a11y_label("Large")
+            .on_click(|| {})
+            .child(Text::new("Large").a11y_hidden(true))
+            .into()
+    });
+    assert!(
+        ui.a11y_tree().contains("  radio-button \"Large\"\n"),
+        "{}",
+        ui.a11y_tree()
+    );
+}
+
+// ---- WS-1D2: modal overlays (for WS-10B dialogs) --------------------------
+
+/// A window with its own default and cancel buttons and a Shortcut, and a
+/// button that opens a modal dialog with its own default and cancel.
+fn window_with_dialog(
+    caps: Option<aluminium_core::Capabilities>,
+) -> (HeadlessUi, Rc<RefCell<Vec<&'static str>>>) {
+    use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
+    let hits = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+    let h = hits.clone();
+    let view = move || {
+        let h = h.clone();
+        let (h1, h2, h3) = (h.clone(), h.clone(), h.clone());
+        Column::new()
+            .child(
+                Button::new("Window OK")
+                    .role(ButtonRole::Default)
+                    .on_click(move || h1.borrow_mut().push("window ok")),
+            )
+            .child(
+                Button::new("Window Cancel")
+                    .role(ButtonRole::Cancel)
+                    .on_click(move || h2.borrow_mut().push("window cancel")),
+            )
+            .child(
+                Button::new("Find")
+                    .shortcut(aluminium_core::Shortcut::primary('f'))
+                    .on_click(move || h3.borrow_mut().push("find")),
+            )
+            .child(Button::new("Open dialog").on_click(move || {
+                let h = h.clone();
+                let handle: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+                let slot = handle.clone();
+                *handle.borrow_mut() =
+                    Some(show_modal_overlay(OverlayPlacement::Center, move || {
+                        let (h1, h2) = (h.clone(), h.clone());
+                        let (s1, s2) = (slot.clone(), slot.clone());
+                        Column::new()
+                            .child(
+                                Button::new("Dialog OK")
+                                    .role(ButtonRole::Default)
+                                    .control_style(ControlStyle::Themed)
+                                    .on_click(move || {
+                                        h1.borrow_mut().push("dialog ok");
+                                        if let Some(d) = s1.borrow().as_ref() {
+                                            d.close();
+                                        }
+                                    }),
+                            )
+                            .child(
+                                Button::new("Dialog Cancel")
+                                    .role(ButtonRole::Cancel)
+                                    .on_click(move || {
+                                        h2.borrow_mut().push("dialog cancel");
+                                        if let Some(d) = s2.borrow().as_ref() {
+                                            d.close();
+                                        }
+                                    }),
+                            )
+                            .into()
+                    }));
+            }))
+            .into()
+    };
+    let app = App::new().window(Window::new("Main", view).size(400.0, 300.0));
+    let ui = match caps {
+        Some(caps) => HeadlessUi::with_capabilities(app, caps),
+        None => HeadlessUi::new(app),
+    };
+    (ui, hits)
+}
+
+#[test]
+fn a_modal_dialogs_default_and_cancel_beat_the_windows_and_its_shortcuts_go_quiet() {
+    let (mut ui, hits) = window_with_dialog(None);
+    ui.click("Open dialog");
+    let window = *ui.windows.keys().next().unwrap();
+    let modal: Vec<_> = ui
+        .widgets
+        .iter()
+        .filter(|(_, w)| w.chrome.modal)
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(modal.len(), 1, "one modal surface");
+    // Inside the dialog: Return presses its default and closes it.
+    press(&mut ui, Key::Enter);
+    // Closed: the window's own default is back.
+    press(&mut ui, Key::Enter);
+    ui.click("Open dialog");
+    // The window's key equivalent is inert under the dialog.
+    assert_eq!(
+        ui.press_key(window, Key::Character('f'), Modifiers::PRIMARY),
+        None
+    );
+    press(&mut ui, Key::Escape);
+    press(&mut ui, Key::Escape);
+    assert_eq!(
+        *hits.borrow(),
+        ["dialog ok", "window ok", "dialog cancel", "window cancel"]
+    );
+}
+
+#[test]
+fn without_modal_surfaces_a_dialog_leaves_return_to_the_window() {
+    let mut caps = aluminium_core::headless::headless_capabilities();
+    caps.modal_surfaces = false;
+    let (mut ui, hits) = window_with_dialog(Some(caps));
+    ui.click("Open dialog");
+    assert!(ui.widgets.values().all(|w| !w.chrome.modal), "not sent");
+    press(&mut ui, Key::Enter);
+    // Return: the dialog's themed default is a role surface, so it still
+    // comes first (topmost) and closes the dialog. Reopened, Escape
+    // reaches the window's native Cancel, first in document order, as
+    // without modality.
+    ui.click("Open dialog");
+    press(&mut ui, Key::Escape);
+    assert_eq!(*hits.borrow(), ["dialog ok", "window cancel"]);
+    assert_eq!(ui.alerts.len(), 0);
+}
+
+/// Windows conventions (`ReturnKey::FocusedControl`): Return on a focused
+/// "Open" button opens a modal dialog. With the dialog up, the focused
+/// button and a focused text field behind it are inert: Return goes to
+/// the dialog's default instead of opening a second dialog or submitting
+/// the field.
+#[test]
+fn a_focused_control_behind_a_modal_gets_no_key() {
+    use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
+    let hits = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+    let h = hits.clone();
+    let app = App::new().window(Window::new("Main", move || {
+        let (h, hs) = (h.clone(), h.clone());
+        Column::new()
+            .child(
+                TextInput::new()
+                    .test_id("field")
+                    .on_submit(move || hs.borrow_mut().push("submitted")),
+            )
+            .child(Button::new("Open").test_id("open").on_click(move || {
+                h.borrow_mut().push("open");
+                let h = h.clone();
+                let handle: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+                let slot = handle.clone();
+                *handle.borrow_mut() =
+                    Some(show_modal_overlay(OverlayPlacement::Center, move || {
+                        let (h, slot) = (h.clone(), slot.clone());
+                        Button::new("Dialog OK")
+                            .role(ButtonRole::Default)
+                            .on_click(move || {
+                                h.borrow_mut().push("dialog ok");
+                                if let Some(d) = slot.borrow().as_ref() {
+                                    d.close();
+                                }
+                            })
+                            .into()
+                    }));
+            }))
+            .into()
+    }));
+    let mut ui = HeadlessUi::with_metrics(app, On(Platform::Windows));
+    let modals = |ui: &HeadlessUi| ui.widgets.values().filter(|w| w.chrome.modal).count();
+    let open = ui.find_by_test_id("open").unwrap();
+    ui.focus(open);
+    assert_eq!(press(&mut ui, Key::Enter), Some(open), "opens the dialog");
+    assert_eq!(modals(&ui), 1);
+    // Focus stays on "Open", behind the dialog: Return is the dialog's.
+    assert_eq!(ui.focused(), Some(open));
+    press(&mut ui, Key::Enter);
+    assert_eq!(modals(&ui), 0, "the dialog closed; no second one opened");
+    // A focused field behind the dialog does not submit.
+    let field = ui.find_by_test_id("field").unwrap();
+    ui.focus(field);
+    ui.click("Open");
+    press(&mut ui, Key::Enter);
+    assert_eq!(
+        *hits.borrow(),
+        ["open", "dialog ok", "open", "dialog ok"],
+        "nothing behind the dialog took Return"
+    );
+}
+
+/// Opens a modal with a default "Confirm" and records what ran.
+fn open_confirm(hits: &Rc<RefCell<Vec<&'static str>>>) {
+    use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
+    let h = hits.clone();
+    let _ = show_modal_overlay(OverlayPlacement::Center, move || {
+        let h = h.clone();
+        Button::new("Confirm")
+            .role(ButtonRole::Default)
+            .on_click(move || h.borrow_mut().push("confirm"))
+            .into()
+    });
+}
+
+/// One key, one owner: Return in a field whose submit handler opens a
+/// confirmation dialog submits, and the dialog's default does not also
+/// fire on the same press, under either Return convention.
+#[test]
+fn a_submit_that_opens_a_modal_owns_the_return_that_did_it() {
+    for platform in [Platform::MacOS, Platform::Windows] {
+        let hits = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+        let h = hits.clone();
+        let app = App::new().window(Window::new("Main", move || {
+            let h = h.clone();
+            TextInput::new()
+                .test_id("field")
+                .on_submit(move || {
+                    h.borrow_mut().push("submit");
+                    open_confirm(&h);
+                })
+                .into()
+        }));
+        let mut ui = HeadlessUi::with_metrics(app, On(platform));
+        let field = ui.find_by_test_id("field").unwrap();
+        ui.focus(field);
+        assert_eq!(press(&mut ui, Key::Enter), None, "{platform:?}");
+        assert_eq!(*hits.borrow(), ["submit"], "{platform:?}");
+        // The next Return is the dialog's.
+        press(&mut ui, Key::Enter);
+        assert_eq!(*hits.borrow(), ["submit", "confirm"], "{platform:?}");
+    }
+}
+
+/// A focused clickable surface whose key handler opens a dialog is not
+/// then clicked by the same key behind that dialog (Space everywhere,
+/// Return where the focused control owns it), and the dialog's default
+/// does not fire either.
+#[test]
+fn a_key_handler_that_opens_a_modal_owns_the_key_that_did_it() {
+    for (platform, key) in [
+        (Platform::Windows, Key::Enter),
+        (Platform::Windows, Key::Space),
+        (Platform::MacOS, Key::Space),
+        (Platform::MacOS, Key::Enter),
+    ] {
+        let hits = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+        let h = hits.clone();
+        let app = App::new().window(Window::new("Main", move || {
+            let (h, hc) = (h.clone(), h.clone());
+            Surface::new()
+                .test_id("s")
+                .focusable(true)
+                .on_click(move || hc.borrow_mut().push("click"))
+                .on_key_down(move |_, _| {
+                    h.borrow_mut().push("key");
+                    open_confirm(&h);
+                })
+                .child(Text::new("x"))
+                .into()
+        }));
+        let mut ui = HeadlessUi::with_metrics(app, On(platform));
+        let s = ui.find_by_test_id("s").unwrap();
+        ui.focus(s);
+        assert_eq!(press(&mut ui, key), None, "{platform:?} {key:?}");
+        assert_eq!(*hits.borrow(), ["key"], "{platform:?} {key:?}");
+    }
+}
