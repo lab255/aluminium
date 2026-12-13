@@ -652,7 +652,10 @@ impl BackendTestDriver for GtkTestDriver {
             (None, _) => entry.container.frame_of(&root).unwrap_or_default(),
         };
         let mut snapshot = WidgetSnapshot::new(entry.kind, frame);
-        snapshot.enabled = root.is_sensitive();
+        // The widget's own state, as the app set it (the reference's):
+        // a control inside a disabled themed surface is not itself
+        // disabled, though it takes no input (see `perform`).
+        snapshot.enabled = root.get_sensitive();
         snapshot.hidden = hidden_in_window(&root);
         snapshot.focused = focus::current(&self.shared) == Some(id);
         snapshot.a11y_role = Some(format!("{:?}", a11y::node(&entry.native).accessible_role()));
@@ -723,9 +726,14 @@ impl BackendTestDriver for GtkTestDriver {
     fn perform(&mut self, id: WidgetId, action: NativeAction) {
         // A user cannot operate a disabled control, so neither can the
         // driver: every action on one is a no-op. `enabled` is what
-        // `snapshot` reports (insensitive, or a read-only text area).
+        // `snapshot` reports (insensitive, or a read-only text area), and
+        // a control inside an insensitive ancestor (a disabled themed
+        // surface, a window under a sheet) is out of reach too.
         let enabled = self.snapshot(id).map(|snapshot| snapshot.enabled);
-        if enabled == Some(false) {
+        let reachable = self
+            .native_widget(id)
+            .is_none_or(|widget| widget.is_sensitive());
+        if enabled == Some(false) || !reachable {
             return;
         }
         // Clone the handles out first: the action dispatches synchronously
