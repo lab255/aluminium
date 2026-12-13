@@ -972,3 +972,142 @@ fn a_dark_mount_resolves_the_views_colours_dark() {
         assert_eq!(layout.text_color(node), want, "{preset}");
     }
 }
+
+/// A loopback driver that leaves one widget out of the native tree, as a
+/// backend that dropped it.
+struct Dropping {
+    inner: aluminium_testkit::HeadlessDriver,
+    dropped: Option<aluminium_core::WidgetId>,
+}
+
+impl aluminium_core::inspect::BackendTestDriver for Dropping {
+    fn pump(&mut self, max: std::time::Duration) {
+        self.inner.pump(max);
+    }
+    fn snapshot(
+        &self,
+        id: aluminium_core::WidgetId,
+    ) -> Option<aluminium_core::inspect::WidgetSnapshot> {
+        self.inner.snapshot(id)
+    }
+    fn perform(
+        &mut self,
+        id: aluminium_core::WidgetId,
+        action: aluminium_core::inspect::NativeAction,
+    ) {
+        self.inner.perform(id, action);
+    }
+}
+
+impl aluminium_testkit::TestDriverExt for Dropping {
+    fn perform_window(
+        &mut self,
+        window: aluminium_core::WindowId,
+        action: &aluminium_testkit::WindowAction,
+    ) {
+        self.inner.perform_window(window, action);
+    }
+    fn window(&self, window: aluminium_core::WindowId) -> aluminium_testkit::WindowReadback {
+        self.inner.window(window)
+    }
+    fn advance(&mut self, ms: u64) {
+        self.inner.advance(ms);
+    }
+    fn input(&mut self, input: &aluminium_testkit::Input) -> Result<(), String> {
+        self.inner.input(input)
+    }
+    fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
+        self.inner.capabilities()
+    }
+    fn native_tree(
+        &self,
+        windows: &[aluminium_core::WindowId],
+    ) -> Option<
+        Vec<(
+            aluminium_core::WidgetId,
+            Option<aluminium_core::NativeParent>,
+        )>,
+    > {
+        let mut tree = self.inner.native_tree(windows)?;
+        tree.retain(|(id, _)| Some(*id) != self.dropped);
+        Some(tree)
+    }
+}
+
+/// Native polish mounts its shadow with the driver's capabilities: a
+/// backend without native split views composes the split view from
+/// widgets, and the shadow composes it the same way, with the same ids.
+#[test]
+fn native_polish_shadows_the_drivers_capabilities() {
+    use aluminium_core::headless::headless_capabilities;
+    use aluminium_core::prelude::*;
+    use aluminium_testkit::polish::Controls;
+    let content = || -> View {
+        SplitView::new()
+            .pane(Pane::new(Text::new("sidebar")).size(200.0))
+            .pane(Pane::new(Text::new("detail")))
+            .into()
+    };
+    let options =
+        polish::MountOptions::new(Preset::MacOS, (800.0, 400.0)).controls(Controls::CoreDefault);
+    let mut capabilities = headless_capabilities();
+    capabilities.split_views = false;
+    let mut driver =
+        aluminium_testkit::HeadlessDriver::with_capabilities(options.app(content), capabilities);
+    let layout = polish::mount_native(&mut driver, options, content).expect("mounts");
+    assert!(
+        !layout.nodes.iter().any(|n| n.kind == WidgetKind::SplitView),
+        "composed from widgets, as the driver does"
+    );
+    for text in ["sidebar", "detail"] {
+        assert!(
+            layout.nodes.iter().any(|n| n.visible && n.text == text),
+            "{text}"
+        );
+    }
+}
+
+/// Native polish compares the backend with the shadow's tree at each
+/// resize: a label the app shows only below 420pt is gone after the
+/// harness widens the 400pt window, natively and in the shadow alike, and
+/// that is no backend defect. A widget the backend drops at every size
+/// still fails.
+#[test]
+fn native_polish_expects_the_tree_at_each_size() {
+    use aluminium_core::prelude::*;
+    use aluminium_core::use_window_size;
+    use aluminium_testkit::polish::Controls;
+    let content = || -> View {
+        let size = use_window_size();
+        Column::new()
+            .child(Text::new("always"))
+            .child(Dyn::new(move || {
+                if size.get().width < 420.0 {
+                    Text::new("narrow only").into()
+                } else {
+                    Column::new().into()
+                }
+            }))
+            .into()
+    };
+    let options =
+        polish::MountOptions::new(Preset::MacOS, (400.0, 300.0)).controls(Controls::CoreDefault);
+    let mut driver = aluminium_testkit::HeadlessDriver::new(options.app(content));
+    let layout = polish::mount_native(&mut driver, options.clone(), content).expect("mounts");
+    assert!(layout.nodes.iter().any(|n| n.text == "narrow only"));
+
+    let inner = aluminium_testkit::HeadlessDriver::new(options.app(content));
+    let probe = polish::mount_with(options.clone(), content);
+    let always = probe
+        .nodes
+        .iter()
+        .find(|n| n.text == "always")
+        .expect("the label")
+        .id;
+    let mut dropping = Dropping {
+        inner,
+        dropped: Some(always),
+    };
+    let error = polish::mount_native(&mut dropping, options, content).expect_err("dropped");
+    assert!(error.contains("is not in the native tree"), "{error}");
+}

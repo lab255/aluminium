@@ -788,6 +788,14 @@ impl HeadlessDriver {
         }
     }
 
+    /// The loopback driver declaring `capabilities`, as a backend that
+    /// lacks some declares its own.
+    pub fn with_capabilities(app: App, capabilities: aluminium_core::Capabilities) -> Self {
+        HeadlessDriver {
+            target: HeadlessTarget::with_capabilities(app, capabilities),
+        }
+    }
+
     /// The loopback driver for `scenario`, declaring its
     /// [`reference_capabilities`](crate::Scenario::reference_capabilities)
     /// as a backend declares its own.
