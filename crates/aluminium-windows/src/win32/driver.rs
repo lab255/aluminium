@@ -1187,6 +1187,22 @@ impl Win32TestDriver {
             .is_ok_and(|st| st.window_ids.contains_key(&super::util::key(root)))
     }
 
+    /// The insets `window` last reported to its core with
+    /// `WindowInsetsChanged` (its Fluent title band and caption buttons);
+    /// `None` for a window that never reported any (a standard frame).
+    pub fn reported_window_insets(
+        &self,
+        window: WindowId,
+    ) -> Option<aluminium_core::protocol::WindowInsets> {
+        self.session
+            .shared
+            .state
+            .borrow()
+            .windows
+            .get(&window.0)
+            .and_then(|w| w.insets)
+    }
+
     pub fn window_hwnd(&self, window: WindowId) -> Option<HWND> {
         self.session
             .shared
