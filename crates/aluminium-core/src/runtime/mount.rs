@@ -211,6 +211,15 @@ pub(super) fn surface_props(el: &mut Element) -> bool {
     {
         el.props.retain(|p| !matches!(p, Prop::ButtonRole(_)));
     }
+    if el.props.iter().any(|p| matches!(p, Prop::KeyEquivalent(_)))
+        && !crate::view::chrome::supports(
+            |c| c.surface_key_equivalents,
+            "surface_key_equivalents",
+            "a keyboard shortcut on a surface",
+        )
+    {
+        el.props.retain(|p| !matches!(p, Prop::KeyEquivalent(_)));
+    }
     let h = &el.handlers;
     let (click, key, hover) = (
         h.on_click.is_some(),

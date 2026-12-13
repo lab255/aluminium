@@ -3,10 +3,10 @@
 use super::dispatch::{reader, take_value, Common};
 use super::shell::{control_box, Shell};
 use super::state::{Machine, Painter};
-use crate::protocol::{AccessibilityRole, ButtonRole, ButtonStyle, ControlSize, Prop};
+use crate::protocol::{AccessibilityRole, ButtonRole, ButtonStyle, ControlSize, Prop, Shortcut};
 use crate::style::Style;
 use crate::theme::{use_theme, ColorToken, TextRole};
-use crate::view::{Element, Reactive, Text, View};
+use crate::view::{Element, ElementBuilder, Reactive, Text, View};
 use std::rc::Rc;
 
 /// A themed button's props.
@@ -21,6 +21,8 @@ pub struct ButtonProps {
     pub role: ButtonRole,
     pub size: ControlSize,
     pub enabled: Reactive<bool>,
+    /// The keyboard shortcut that clicks it (`Button::shortcut`).
+    pub shortcut: Option<Shortcut>,
 }
 
 impl ButtonProps {
@@ -31,6 +33,7 @@ impl ButtonProps {
             role: ButtonRole::Normal,
             size: ControlSize::Regular,
             enabled: Reactive::Static(true),
+            shortcut: None,
         }
     }
 }
@@ -67,12 +70,24 @@ pub(super) fn from_element(mut el: Element) -> View {
         Prop::Enabled(e) => Some(e),
         _ => None,
     });
+    let shortcut = take_value(
+        &mut el,
+        Prop::KeyEquivalent(Shortcut::primary('a')),
+        |p| match p {
+            Prop::KeyEquivalent(s) => Some(s),
+            _ => None,
+        },
+    );
     let props = ButtonProps {
         label: label.unwrap_or(Reactive::Static(String::new())),
         style: static_or(style, ButtonStyle::Bordered),
         role: static_or(role, ButtonRole::Normal),
         size: common.style.control_size,
         enabled: enabled.unwrap_or(Reactive::Static(true)),
+        shortcut: match shortcut {
+            Some(Reactive::Static(s)) => Some(s),
+            _ => None,
+        },
     };
     build(props, el.handlers.on_click.take(), common)
 }
@@ -157,6 +172,13 @@ fn build(props: ButtonProps, on_click: Option<Rc<dyn Fn()>>, common: Common) -> 
         // WS-1D2: Return and Escape reach a themed default or cancel
         // button as they reach a native one.
         .button_role(props.role);
+    // Its shortcut clicks it as a native button's does
+    // (`surface_key_equivalents`, checked at mount).
+    if let Some(shortcut) = props.shortcut {
+        surface
+            .el_mut()
+            .push_static_prop(Prop::KeyEquivalent(shortcut));
+    }
     let size = props.size;
     control_box(&mut surface, move |t| {
         // A link is as tall as its text.

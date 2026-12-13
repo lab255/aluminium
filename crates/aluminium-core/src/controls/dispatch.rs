@@ -35,7 +35,8 @@ pub(crate) fn dispatch(el: Element, explicit: Option<ControlStyle>, kind: Contro
                     // otherwise make the enclosing `Dyn` rebuild on every
                     // theme change.
                     let theme = crate::reactive::untrack(use_control_style);
-                    return match resolve_tier(kind, explicit, theme, &current_capabilities()) {
+                    let keys = Keyboard::of(kind, &el);
+                    return match resolve(kind, keys, explicit, theme, &current_capabilities()) {
                         Tier::Native => element_view(el),
                         Tier::Themed => themed(kind, el),
                     };
@@ -57,9 +58,10 @@ pub(crate) fn dispatch(el: Element, explicit: Option<ControlStyle>, kind: Contro
 fn swapping(kind: ControlKind, mut el: Element) -> View {
     let caps = current_capabilities();
     let theme = crate::theme::use_theme();
+    let keys = Keyboard::of(kind, &el);
     let tier = crate::reactive::memo(move || {
         let style = theme.with(|t| t.control_style);
-        resolve_tier(kind, None, style, &caps)
+        resolve(kind, keys, None, style, &caps)
     });
     let carried = Carried::install(&mut el);
     let focus = el
@@ -115,6 +117,71 @@ fn swapping(kind: ControlKind, mut el: Element) -> View {
             style: Style::default(),
             transparent: true,
         }),
+    }
+}
+
+/// What of the window's keyboard model a control takes part in that a
+/// themed surface needs a backend capability for: a button's default or
+/// cancel role (`surface_button_roles`) and its shortcut
+/// (`surface_key_equivalents`).
+#[derive(Clone, Copy, Default)]
+struct Keyboard {
+    role: bool,
+    shortcut: bool,
+}
+
+impl Keyboard {
+    fn of(kind: ControlKind, el: &Element) -> Self {
+        if kind != ControlKind::Button {
+            return Self::default();
+        }
+        let has = |sample: &Prop| {
+            let k = discriminant(sample);
+            el.props.iter().any(|p| discriminant(p) == k)
+                || el.dyn_props.iter().any(|d| d.kind() == k)
+        };
+        Keyboard {
+            role: el.props.iter().any(|p| {
+                matches!(
+                    p,
+                    Prop::ButtonRole(crate::protocol::ButtonRole::Default)
+                        | Prop::ButtonRole(crate::protocol::ButtonRole::Cancel)
+                )
+            }),
+            shortcut: has(&Prop::KeyEquivalent(crate::protocol::Shortcut::primary(
+                'a',
+            ))),
+        }
+    }
+
+    /// Whether a backend with `caps` gives a themed surface all of it.
+    fn supported(self, caps: &Capabilities) -> bool {
+        (!self.role || caps.surface_button_roles)
+            && (!self.shortcut || caps.surface_key_equivalents)
+    }
+}
+
+/// [`resolve_tier`], except that `Auto` keeps a control native where the
+/// themed tier would lose its part in the keyboard model (`keys`) on this
+/// backend: Return, Escape and its shortcut keep working. A tier the app
+/// or theme names is kept (the core warns at mount about what the backend
+/// drops).
+fn resolve(
+    kind: ControlKind,
+    keys: Keyboard,
+    explicit: Option<ControlStyle>,
+    theme: ControlStyle,
+    caps: &Capabilities,
+) -> Tier {
+    let tier = resolve_tier(kind, explicit, theme, caps);
+    let auto = !matches!(
+        explicit.unwrap_or(theme),
+        ControlStyle::Native | ControlStyle::Themed
+    );
+    if tier == Tier::Themed && auto && !keys.supported(caps) {
+        Tier::Native
+    } else {
+        tier
     }
 }
 

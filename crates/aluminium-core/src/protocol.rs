@@ -941,6 +941,10 @@ pub struct Capabilities {
     /// scrim the Cancel role, so Escape dismisses it, and themed buttons
     /// their own role, so Return and Escape reach them as native ones.
     pub surface_button_roles: bool,
+    /// Accepts `Prop::KeyEquivalent` on a clickable `Surface`: its shortcut
+    /// clicks it as a button's does (keyboard dispatch step 3, in document
+    /// order with the buttons). Themed buttons carry their shortcut so.
+    pub surface_key_equivalents: bool,
     /// Reads `Mutation::Announce` messages out through assistive
     /// technology (AppKit `NSAccessibilityAnnouncementRequestedNotification`,
     /// UIA `RaiseNotificationEvent`, GTK `gtk_accessible_announce`).

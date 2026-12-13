@@ -1274,3 +1274,106 @@ fn a_focused_text_editor_keeps_its_tier_until_it_loses_focus() {
     assert_eq!(ui.widget(editor).text, "Ada 火");
     assert_eq!(name.get_untracked(), "Ada 火");
 }
+
+/// Review finding 3 (#47): with the Windows flip, `Auto` must not cost a
+/// button its part in the keyboard model. On a backend that cannot give a
+/// themed surface a default or cancel role (`surface_button_roles`) or a
+/// shortcut (`surface_key_equivalents`), as Win32 today, such a button
+/// stays native under `Auto` (a plain button is themed); where the backend
+/// can, it is themed and keeps them. Either way, with focus in a text
+/// field, Return, Escape and the shortcut fire.
+#[test]
+fn auto_keeps_return_escape_and_shortcuts_working_on_every_backend() {
+    use crate::protocol::{Shortcut, WidgetKind};
+    let save_key = Shortcut::primary('s');
+    for surface_keys in [false, true] {
+        let mut caps = super::tests::windows_like();
+        caps.surface_button_roles = surface_keys;
+        caps.surface_key_equivalents = surface_keys;
+        let (ok, on_ok) = counter();
+        let (cancel, on_cancel) = counter();
+        let (saved, on_save) = counter();
+        let mut ui = HeadlessUi::with_capabilities(
+            App::new().window(Window::new("t", move || {
+                Column::new()
+                    .child(TextInput::new().a11y_label("Name").test_id("name"))
+                    .child(Button::new("Plain").test_id("plain"))
+                    .child(
+                        Button::new("Save")
+                            .shortcut(save_key)
+                            .on_click(on_save.clone())
+                            .test_id("save"),
+                    )
+                    .child(
+                        Button::new("Cancel")
+                            .role(ButtonRole::Cancel)
+                            .on_click(on_cancel.clone())
+                            .test_id("cancel"),
+                    )
+                    .child(
+                        Button::new("OK")
+                            .role(ButtonRole::Default)
+                            .on_click(on_ok.clone())
+                            .test_id("ok"),
+                    )
+                    .into()
+            })),
+            caps,
+        );
+        let kind = |t: &str| ui.widget(ui.find_by_test_id(t).unwrap()).kind;
+        assert_eq!(
+            kind("plain"),
+            WidgetKind::Surface,
+            "Auto is themed on this backend"
+        );
+        let keyed = if surface_keys {
+            WidgetKind::Surface
+        } else {
+            WidgetKind::Button
+        };
+        for t in ["save", "cancel", "ok"] {
+            assert_eq!(kind(t), keyed, "surface keys {surface_keys}: {t}");
+        }
+        let name = ui.find_by_test_id("name").unwrap();
+        let editor = ui
+            .native_children(crate::protocol::NativeParent::SurfaceContent(name))
+            .into_iter()
+            .find(|c| ui.widget(*c).kind == WidgetKind::TextInput)
+            .unwrap_or(name);
+        ui.focus(editor);
+        let window = ui.window_of(editor);
+        ui.press_key(window, Key::Enter, Modifiers::NONE);
+        ui.press_key(window, Key::Escape, Modifiers::NONE);
+        ui.press_key(window, save_key.key, save_key.modifiers);
+        assert_eq!(
+            (ok.get(), cancel.get(), saved.get()),
+            (1, 1, 1),
+            "surface keys {surface_keys}: Return, Escape, the shortcut"
+        );
+    }
+}
+
+/// A themed button keeps its shortcut (`Theme::aluminium` names the
+/// themed tier): it fires from anywhere in the window, as a native one.
+#[test]
+fn a_themed_button_keeps_its_shortcut() {
+    use crate::protocol::{Shortcut, WidgetKind};
+    let (saved, on_save) = counter();
+    let mut ui = themed_app(Platform::Windows, Theme::aluminium(), move || {
+        Column::new()
+            .child(TextInput::new().a11y_label("Name"))
+            .child(
+                Button::new("Save")
+                    .shortcut(Shortcut::primary('s'))
+                    .on_click(on_save.clone())
+                    .test_id("save"),
+            )
+            .into()
+    });
+    let save = ui.find_by_test_id("save").unwrap();
+    assert_eq!(ui.widget(save).kind, WidgetKind::Surface, "themed");
+    assert_eq!(ui.widget(save).key_equivalent, Some(Shortcut::primary('s')));
+    let window = ui.window_of(save);
+    ui.press_key(window, Key::Character('s'), Modifiers::PRIMARY);
+    assert_eq!(saved.get(), 1);
+}
