@@ -305,6 +305,14 @@ pub(super) struct State {
     /// Top-level widgets lifted above the earlier siblings they overlap
     /// (`order::stack_overlaps`).
     pub(super) lifted: std::collections::HashSet<u64>,
+    /// Each window's top-level widgets in document (core) order, kept by
+    /// `order::place`; their z-order may differ once overlaps are lifted.
+    pub(super) top_order: HashMap<u32, Vec<WidgetId>>,
+    /// Windows whose top-level geometry, visibility or order changed since
+    /// overlaps were last stacked (`order::stack_overlaps`).
+    pub(super) restack: std::collections::HashSet<u32>,
+    /// How many times a window's overlaps were recomputed (for tests).
+    pub(super) stack_passes: u64,
     /// Requests the backend refused, with the reason, each logged once
     /// (`chrome::note`).
     pub(super) notes: Vec<String>,

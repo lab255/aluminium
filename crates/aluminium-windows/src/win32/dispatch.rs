@@ -545,6 +545,7 @@ pub(super) fn close_window(shared: &Rc<Shared>, id: WindowId) {
             Some(w) => {
                 st.window_ids.remove(&key(w.hwnd));
                 st.closed_windows.insert(id.0);
+                st.top_order.remove(&id.0);
                 w.hwnd
             }
             None => {

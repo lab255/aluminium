@@ -2025,3 +2025,232 @@ fn return_in_a_modal_dialog_field_fires_the_dialogs_default_only() {
     driver.pump(SETTLE);
     assert_eq!(*hits.borrow(), vec!["dialog ok"]);
 }
+
+/// The text of a widget's window.
+fn window_text(driver: &Win32TestDriver, id: WidgetId) -> String {
+    super::widgets::get_window_text(driver.hwnd(id).expect("window"))
+}
+
+/// Click (press and release through the window under the point) the
+/// centre of the button labelled `name`.
+fn pointer_click_named(driver: &mut Win32TestDriver, name: &str) {
+    let window = WindowId(1);
+    let scale = driver.window_scale(window);
+    let top = driver.window_hwnd(window).unwrap();
+    let r = screen_rect(driver.hwnd(button_named(driver, name)).unwrap());
+    let mut origin = windows::Win32::Foundation::POINT::default();
+    // SAFETY: plain coordinate query on a live window.
+    unsafe {
+        let _ = windows::Win32::Graphics::Gdi::ClientToScreen(top, &mut origin);
+    }
+    let at = (
+        ((r.left + r.right) / 2 - origin.x) as f32 / scale,
+        ((r.top + r.bottom) / 2 - origin.y) as f32 / scale,
+    );
+    driver
+        .pointer_down(window, at, PointerButton::Primary, Modifiers::default())
+        .unwrap();
+    driver
+        .pointer_up(window, at, PointerButton::Primary, Modifiers::default())
+        .unwrap();
+    driver.pump(SETTLE);
+}
+
+type Hits = std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>;
+
+/// A modal dialog with a default button that records `name` and closes it.
+fn confirm_dialog(hits: Hits, name: &'static str, extra: Option<View>) -> OverlayHandle {
+    use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let handle: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+    let slot = handle.clone();
+    let extra = Rc::new(RefCell::new(extra));
+    let shown = show_modal_overlay(OverlayPlacement::Center, move || {
+        let (h, s) = (hits.clone(), slot.clone());
+        let mut column = Column::new().padding(16.0).child(
+            Button::new(name)
+                .role(ButtonRole::Default)
+                .width(160.0)
+                .height(60.0)
+                .on_click(move || {
+                    h.borrow_mut().push(name);
+                    if let Some(d) = s.borrow().as_ref() {
+                        d.close();
+                    }
+                }),
+        );
+        if let Some(view) = extra.borrow_mut().take() {
+            column = column.child(view);
+        }
+        column.into()
+    });
+    *handle.borrow_mut() = Some(shown.clone());
+    shown
+}
+
+/// Review round 2, major 1 and 3: Return in a field whose submit handler
+/// opens a confirmation does not also confirm it (the handler owns the
+/// key), and with focus left in the field behind the modal, typed keys do
+/// not reach the field.
+#[test]
+fn a_return_that_opens_a_modal_does_not_confirm_it_and_the_field_behind_gets_no_keys() {
+    use aluminium_core::protocol::Key;
+    let _serial = serial();
+    let hits: Hits = Default::default();
+    let h = hits.clone();
+    let mut driver = start(window(move || {
+        let h = h.clone();
+        Column::new()
+            .child(TextInput::new().a11y_label("Doc").on_submit(move || {
+                confirm_dialog(h.clone(), "Confirm", None);
+            }))
+            .into()
+    }));
+    let field = nth(&driver, WidgetKind::TextInput, 0);
+    driver.perform(field, NativeAction::Focus);
+    driver.pump(SETTLE);
+    driver
+        .key_press(WindowId(1), Key::Enter, Modifiers::NONE)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert!(
+        hits.borrow().is_empty(),
+        "the Return that opened the dialog confirmed it: {:?}",
+        hits.borrow()
+    );
+    assert!(button_named_opt(&driver, "Confirm"), "the dialog is open");
+    assert_eq!(
+        driver.focused(),
+        Some(field),
+        "focus stayed behind (no autofocus)"
+    );
+    driver
+        .key_press(WindowId(1), Key::Character('x'), Modifiers::NONE)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(
+        window_text(&driver, field),
+        "",
+        "a key typed into the field behind the modal"
+    );
+    // The next Return is the dialog's.
+    driver
+        .key_press(WindowId(1), Key::Enter, Modifiers::NONE)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(*hits.borrow(), vec!["Confirm"]);
+}
+
+/// Review round 2, major 2: a modal opened from a modal lies above it:
+/// a click on the second dialog reaches it, and Return is its default's.
+#[test]
+fn a_second_modal_opened_from_the_first_takes_clicks_and_return() {
+    use aluminium_core::protocol::Key;
+    let _serial = serial();
+    let hits: Hits = Default::default();
+    let h = hits.clone();
+    let mut driver = start(
+        App::new().window(
+            Window::new("Modals", move || {
+                let h = h.clone();
+                Column::new()
+                    .child(Button::new("Open first").on_click(move || {
+                        let h2 = h.clone();
+                        let opener = Button::new("Open second")
+                            .width(160.0)
+                            .height(60.0)
+                            .on_click(move || {
+                                confirm_dialog(h2.clone(), "Second OK", None);
+                            })
+                            .into();
+                        confirm_dialog(h.clone(), "First OK", Some(opener));
+                    }))
+                    .into()
+            })
+            .size(480.0, 360.0),
+        ),
+    );
+    let open = button_named(&driver, "Open first");
+    driver.perform(open, NativeAction::Click);
+    driver.pump(SETTLE);
+    // Clicks: open the second through a real click, then click its button.
+    pointer_click_named(&mut driver, "Open second");
+    assert!(
+        button_named_opt(&driver, "Second OK"),
+        "the second dialog opened"
+    );
+    pointer_click_named(&mut driver, "Second OK");
+    assert_eq!(
+        *hits.borrow(),
+        vec!["Second OK"],
+        "the click reached the second dialog"
+    );
+    // Return: open the second again; Return is its default's, then the
+    // first's once it has closed.
+    pointer_click_named(&mut driver, "Open second");
+    driver
+        .key_press(WindowId(1), Key::Enter, Modifiers::NONE)
+        .unwrap();
+    driver.pump(SETTLE);
+    driver
+        .key_press(WindowId(1), Key::Enter, Modifiers::NONE)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(*hits.borrow(), vec!["Second OK", "Second OK", "First OK"]);
+}
+
+fn button_named_opt(driver: &Win32TestDriver, name: &str) -> bool {
+    driver
+        .widgets()
+        .into_iter()
+        .any(|id| driver.snapshot(id).and_then(|s| s.text).as_deref() == Some(name))
+}
+
+/// Review round 2, minor: overlaps are recomputed only for a window whose
+/// top level changed, not after every batch.
+#[test]
+fn overlaps_are_restacked_only_when_the_top_level_changes() {
+    use aluminium_core::protocol::{Mutation, Prop};
+    let _serial = serial();
+    let driver = start(window(|| {
+        Column::new()
+            .child(
+                Surface::new()
+                    .width(80.0)
+                    .height(30.0)
+                    .child(Text::new("Inside")),
+            )
+            .into()
+    }));
+    let shared = &driver.session().shared;
+    let passes = || shared.state.borrow().stack_passes;
+    let label = nth(&driver, WidgetKind::Label, 0);
+    let before = passes();
+    // A batch that changes nothing at the top level.
+    super::dispatch::apply_batch(
+        shared,
+        vec![Mutation::SetProp {
+            id: label,
+            prop: Prop::Text("Changed".into()),
+        }],
+    )
+    .expect("apply");
+    super::dispatch::apply_batch(shared, vec![]).expect("apply");
+    assert_eq!(passes(), before, "an unrelated batch restacked");
+    // Moving a top-level widget does.
+    let surface = nth(&driver, WidgetKind::Surface, 0);
+    let frame = driver.snapshot(surface).unwrap().frame;
+    super::dispatch::apply_batch(
+        shared,
+        vec![Mutation::SetFrame {
+            id: surface,
+            frame: aluminium_core::protocol::Rect {
+                x: frame.x + 4.0,
+                ..frame
+            },
+        }],
+    )
+    .expect("apply");
+    assert_eq!(passes(), before + 1, "a moved top-level widget");
+}

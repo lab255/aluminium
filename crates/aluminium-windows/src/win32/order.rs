@@ -56,6 +56,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// A backdrop goes to the bottom instead, and a widget placed last (or
 /// before a backdrop) goes directly above its siblings' backdrops.
 pub(super) fn place(shared: &Rc<Shared>, id: WidgetId, before: Option<WidgetId>) {
+    record_top_order(&mut shared.state.borrow_mut(), id, before);
     let (hwnd, satellite, anchor, backdrop, backdrops) = {
         let st = shared.state.borrow();
         let Some(w) = st.widgets.get(&id.0) else {
@@ -121,16 +122,53 @@ pub(super) fn place(shared: &Rc<Shared>, id: WidgetId, before: Option<WidgetId>)
     }
 }
 
+/// Keep a window's top-level document order (`State::top_order`) for
+/// widget `id` placed before `before` (or last).
+fn record_top_order(st: &mut State, id: WidgetId, before: Option<WidgetId>) {
+    let Some(NativeParent::Window(window)) = st.widgets.get(&id.0).map(|w| w.parent) else {
+        return;
+    };
+    let order = st.top_order.entry(window.0).or_default();
+    order.retain(|o| *o != id);
+    let at = before
+        .and_then(|b| order.iter().position(|o| *o == b))
+        .unwrap_or(order.len());
+    order.insert(at, id);
+    st.restack.insert(window.0);
+}
+
+/// A widget under `parent` changed geometry, visibility or order: its
+/// window's overlaps are stacked again after the batch.
+pub(super) fn touch(st: &mut State, parent: NativeParent) {
+    if let NativeParent::Window(window) = parent {
+        st.restack.insert(window.0);
+    }
+}
+
+/// Widget `id` under `parent` is being destroyed.
+pub(super) fn forget_top(st: &mut State, parent: NativeParent, id: WidgetId) {
+    if let NativeParent::Window(window) = parent {
+        if let Some(order) = st.top_order.get_mut(&window.0) {
+            order.retain(|o| *o != id);
+        }
+        st.restack.insert(window.0);
+    }
+    st.lifted.remove(&id.0);
+}
+
 /// Lift overlapping top-level siblings above the earlier ones they overlap
-/// (see the module docs). Called after a batch's frames are applied.
+/// (see the module docs). Called after a batch's frames are applied, for
+/// the windows whose top level changed (`touch`).
 pub(super) fn stack_overlaps(shared: &Shared) {
-    let windows: Vec<WindowId> = shared
-        .state
-        .borrow()
-        .windows
-        .keys()
-        .map(|id| WindowId(*id))
-        .collect();
+    let windows: Vec<WindowId> = {
+        let mut st = shared.state.borrow_mut();
+        let dirty = std::mem::take(&mut st.restack);
+        dirty
+            .into_iter()
+            .filter(|w| st.windows.contains_key(w))
+            .map(WindowId)
+            .collect()
+    };
     for window in windows {
         stack_parent(shared, NativeParent::Window(window));
     }
@@ -141,6 +179,7 @@ fn overlaps(a: &Rect, b: &Rect) -> bool {
 }
 
 fn stack_parent(shared: &Shared, parent: NativeParent) {
+    shared.state.borrow_mut().stack_passes += 1;
     let (z, doc, lifted) = {
         let st = shared.state.borrow();
         // Current z-order, top to bottom, of the movable siblings (not
@@ -152,15 +191,12 @@ fn stack_parent(shared: &Shared, parent: NativeParent) {
         if z.len() < 2 {
             return;
         }
-        // Document order: the unlifted siblings top to bottom, then the
-        // lifted ones bottom to top (overlays follow the content).
-        let doc = in_document_order(&st, z.clone());
+        let doc = in_document_order(&st, parent, z.clone());
+        // Shown: not hidden itself (a top-level widget's only ancestor is
+        // the window, which may not be shown yet in its creating batch).
         let shown = |id: &WidgetId| -> Option<Rect> {
             let w = st.widgets.get(&id.0)?;
-            // SAFETY: plain query on a live window.
-            let visible =
-                unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(w.hwnd) };
-            (visible.as_bool() && w.frame.width > 0.0 && w.frame.height > 0.0).then_some(w.frame)
+            (!w.hidden && w.frame.width > 0.0 && w.frame.height > 0.0).then_some(w.frame)
         };
         let frames: Vec<Option<Rect>> = doc.iter().map(shown).collect();
         let lifted: HashSet<u64> = (0..doc.len())
@@ -317,19 +353,30 @@ pub(super) fn parent_hwnd(st: &State, parent: NativeParent) -> Option<HWND> {
     }
 }
 
-/// Siblings listed in z-order (top first) put back in document order: the
-/// unlifted ones top to bottom, then the lifted ones bottom to top
-/// (overlays follow the content they cover).
-fn in_document_order(st: &State, z: Vec<WidgetId>) -> Vec<WidgetId> {
-    let (up, flat): (Vec<WidgetId>, Vec<WidgetId>) =
-        z.into_iter().partition(|id| st.lifted.contains(&id.0));
-    flat.into_iter().chain(up.into_iter().rev()).collect()
+/// Siblings listed in z-order (top first) put back in document order. At a
+/// window's top level that is the recorded order (`State::top_order`);
+/// elsewhere nothing is lifted and z-order is document order.
+fn in_document_order(st: &State, parent: NativeParent, z: Vec<WidgetId>) -> Vec<WidgetId> {
+    let NativeParent::Window(window) = parent else {
+        return z;
+    };
+    let Some(order) = st.top_order.get(&window.0) else {
+        return z;
+    };
+    let present: HashSet<WidgetId> = z.iter().copied().collect();
+    let recorded: HashSet<WidgetId> = order.iter().copied().collect();
+    order
+        .iter()
+        .copied()
+        .filter(|id| present.contains(id))
+        .chain(z.into_iter().filter(|id| !recorded.contains(id)))
+        .collect()
 }
 
 /// The widgets among `parent`'s child windows in document (core) order,
 /// whatever `stack_overlaps` did to their z-order.
 pub(super) fn document_children(st: &State, parent: NativeParent) -> Vec<WidgetId> {
-    in_document_order(st, native_children(st, parent))
+    in_document_order(st, parent, native_children(st, parent))
 }
 
 /// The widgets among `parent`'s child windows, in z-order (top first),

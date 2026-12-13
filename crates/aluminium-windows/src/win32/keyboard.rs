@@ -56,8 +56,9 @@ pub(super) enum KeyRoute {
     Normal,
     /// Handled here: do not process it further.
     Consumed,
-    /// Process it as usual, then call [`after_dispatch`] with this key.
-    ThenButtons(Key, Modifiers),
+    /// Process it as usual, then call [`after_dispatch`] with this key and
+    /// the topmost modal surface shown before it was processed.
+    ThenButtons(Key, Modifiers, Option<WidgetId>),
     /// The focused input is composing: the key belongs to the input method,
     /// so it goes straight to the control (no dialog navigation, no key
     /// dispatch to the core).
@@ -123,13 +124,23 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
         return KeyRoute::Normal;
     };
     let modifiers = modifiers_now();
+    let behind_modal;
     let focused = {
         let Ok(st) = shared.state.try_borrow() else {
             return KeyRoute::Normal;
         };
         // SAFETY: plain query.
         let focus = unsafe { GetFocus() };
-        focus_owner(&st, focus)
+        let owner = focus_owner(&st, focus);
+        // Focus left on a control behind a modal surface: the control
+        // gets no key at all (not even as a native message).
+        behind_modal = owner.is_some_and(|id| {
+            st.widgets.get(&id.0).is_some_and(|w| {
+                root_matches(&st, w.window, root)
+                    && topmost_modal(&st, w.window).is_some_and(|m| !is_inside(&st, id, m))
+            })
+        });
+        owner
             .filter(|id| {
                 st.widgets.get(&id.0).is_some_and(|w| {
                     // A focused control behind a modal surface gets no key:
@@ -144,12 +155,15 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
                     .map(|w| (id, w.kind, w.focusable, w.clickable))
             })
     };
+    // A handler that shows or closes a modal surface while the key is
+    // dispatched owns the key: it goes no further (one key, one owner).
+    let modal_before = root_modal(shared, root);
     match focused {
         Some((id, WidgetKind::Surface, true, clickable)) => {
             dispatch_event(shared, Event::KeyDown { id, key, modifiers });
             // A key the surface's handler consumed goes no further: not a
             // click, key equivalent or button role.
-            if shared.core.key_consumed() {
+            if shared.core.key_consumed() || root_modal(shared, root) != modal_before {
                 return KeyRoute::Consumed;
             }
             // The KeyDown handler ran app code: activate only if the surface
@@ -190,10 +204,15 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
         }
         Some((_, kind, _, _)) => match focused_key(kind, key, modifiers) {
             FocusedKey::Consumed => KeyRoute::Normal,
-            FocusedKey::ThenContinue => KeyRoute::ThenButtons(key, modifiers),
+            FocusedKey::ThenContinue => KeyRoute::ThenButtons(key, modifiers, modal_before),
             FocusedKey::Continue => buttons_or_normal(shared, root, key, modifiers),
         },
-        None => buttons_or_normal(shared, root, key, modifiers),
+        None => match buttons_or_normal(shared, root, key, modifiers) {
+            // Only Tab (which moves focus) still reaches the dialog
+            // manager; anything else would type into the control behind.
+            KeyRoute::Normal if behind_modal && key != Key::Tab => KeyRoute::Consumed,
+            route => route,
+        },
     }
 }
 
@@ -210,9 +229,31 @@ fn buttons_or_normal(shared: &Rc<Shared>, root: HWND, key: Key, modifiers: Modif
     }
 }
 
-/// After a `ThenButtons` key was processed by the focused control.
-pub(super) fn after_dispatch(shared: &Rc<Shared>, root: HWND, key: Key, modifiers: Modifiers) {
+/// After a `ThenButtons` key was processed by the focused control: the
+/// buttons step, unless processing it showed or closed a modal surface
+/// (`modal_before` is the topmost one before), which then owns the key.
+pub(super) fn after_dispatch(
+    shared: &Rc<Shared>,
+    root: HWND,
+    key: Key,
+    modifiers: Modifiers,
+    modal_before: Option<WidgetId>,
+) {
+    if root_modal(shared, root) != modal_before {
+        return;
+    }
     click_matching_button(shared, root, key, modifiers);
+}
+
+/// The topmost modal surface shown in the window whose HWND is `root`.
+fn root_modal(shared: &Shared, root: HWND) -> Option<WidgetId> {
+    let st = shared.state.try_borrow().ok()?;
+    let window = st
+        .windows
+        .iter()
+        .find(|(_, w)| w.hwnd == root)
+        .map(|(id, _)| WindowId(*id))?;
+    topmost_modal(&st, window)
 }
 
 fn root_matches(st: &State, window: WindowId, root: HWND) -> bool {

@@ -1791,7 +1791,7 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
                 if w.backdrop {
                     super::order::forget_backdrop(&mut st, w.parent, id);
                 }
-                st.lifted.remove(&id.0);
+                super::order::forget_top(&mut st, w.parent, id);
                 let updown = w.number.as_ref().map(|n| n.updown);
                 if let Some(u) = updown {
                     st.widget_ids.remove(&key(u));
@@ -1898,6 +1898,9 @@ pub(super) fn set_hidden(shared: &Rc<Shared>, id: WidgetId, hidden: bool) {
             return;
         }
         w.hidden = hidden;
+        let parent = w.parent;
+        super::order::touch(&mut st, parent);
+        let w = st.widgets.get_mut(&id.0).expect("just found");
         let mut windows = vec![w.hwnd];
         if let Some(n) = w.number.as_ref() {
             windows.push(n.updown);

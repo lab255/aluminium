@@ -30,6 +30,8 @@ pub(super) fn apply_frame(shared: &Rc<Shared>, id: WidgetId, frame: Rect) {
     };
     w.frame = frame;
     w.framed = true;
+    let parent = w.parent;
+    super::order::touch(&mut st, parent);
     if !st.pending_frames.contains(&id) {
         st.pending_frames.push(id);
     }
