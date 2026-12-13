@@ -26,12 +26,12 @@ window "Forms"
       pop-up-button "Text size" selected="Medium"
       separator
       text "Open at login"
-      text "Start in the background when you sign in."
       switch "Open at login" checked help="Start in the background when you sign in."
+      text "Start in the background when you sign in."
       separator
       text "Sync over mobile data"
-      text "Needs a signed-in account."
       switch "Sync over mobile data" id="forms.mobile.disabled" help="Needs a signed-in account." disabled
+      text "Needs a signed-in account."
       text "Columns"
       text "Name"
       text-field "Name" value="Ada"

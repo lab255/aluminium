@@ -77,14 +77,7 @@ const KNOWN: &[Known] = &[
     // controls) reads as an off-scale gap between the rows around it; so
     // does an empty state centred in a fixed-height frame.
     Known {
-        pages: &[
-            D::Controls,
-            D::Forms,
-            D::Lists,
-            D::Navigation,
-            D::Feedback,
-            D::Kit,
-        ],
+        pages: &[D::Controls, D::Feedback, D::Kit],
         assertion: "spacing_on_scale",
         contains: "vertical gap",
     },
@@ -94,33 +87,18 @@ const KNOWN: &[Known] = &[
     // button, a centred empty state and a banner's trailing button can
     // have neither inset on the scale.
     Known {
-        pages: &[
-            D::Controls,
-            D::Lists,
-            D::Dialogs,
-            D::Navigation,
-            D::Feedback,
-            D::Layout,
-            D::Kit,
-        ],
+        pages: &[D::Controls, D::Lists, D::Kit],
         assertion: "spacing_on_scale",
         contains: "is inset",
     },
-    // WS-7D: the page's forms (the grouped Profile form, the Columns and
-    // Stacked forms, Validation) are read as one form, so their columns
-    // are compared with each other.
+    // WS-7D: under the Fluent preset the Columns, Stacked and Validation
+    // forms are still read as one form (their columns compared with each
+    // other), and the grouped form's trailing-aligned controls are
+    // compared by their leading edges.
     Known {
         pages: &[D::Forms],
         assertion: "form_columns_align",
-        contains: "form \"\"",
-    },
-    // WS-10A / WS-9D: under the Fluent and GNOME presets a grouped form
-    // row centres its label in the row, 3–4 pt off the control's first
-    // baseline.
-    Known {
-        pages: &[D::Forms],
-        assertion: "baselines_align",
-        contains: "form \"\"",
+        contains: "leading",
     },
     // WS-3: a split view's pane sizes are not snapped to the device pixel
     // grid in the layout pass, so the Navigation page's nested split (and the labels in

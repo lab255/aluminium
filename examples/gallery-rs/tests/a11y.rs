@@ -37,41 +37,12 @@ fn check_snapshot(name: &str, actual: &str) {
     );
 }
 
-/// Unlabelled interactive widgets that another workstream owns: the
-/// composed tab strip of `Tabs` (a radio-group surface) has no accessible
-/// name, and the app cannot give it one (WS-10, requested for WS-10B2).
-/// Each entry must still happen, so it is deleted when the fix lands.
-fn known_unlabeled(ui: &HeadlessUi, page: Destination) -> usize {
-    let tab_strips = ui
-        .unlabeled_interactive()
+/// The page's unlabelled interactive widgets, as `kind "text"`.
+fn unlabeled(ui: &HeadlessUi) -> Vec<String> {
+    ui.unlabeled_interactive()
         .into_iter()
-        .filter(|id| {
-            ui.snapshot(*id)
-                .is_some_and(|s| s.a11y_role.as_deref() == Some("radio-group"))
-        })
-        .count();
-    if page == Destination::Navigation {
-        assert_eq!(
-            tab_strips, 1,
-            "the Tabs strip is labelled now: delete this known exception"
-        );
-    }
-    tab_strips
-}
-
-fn unlabeled(ui: &HeadlessUi, page: Destination) -> Vec<String> {
-    let known = known_unlabeled(ui, page);
-    let all: Vec<String> = ui
-        .unlabeled_interactive()
-        .into_iter()
-        .filter(|id| {
-            ui.snapshot(*id)
-                .is_none_or(|s| s.a11y_role.as_deref() != Some("radio-group"))
-        })
         .map(|id| format!("{:?} {:?}", ui.widget(id).kind, ui.widget(id).text))
-        .collect();
-    assert!(known <= 1, "{page:?}: {known} unlabelled tab strips");
-    all
+        .collect()
 }
 
 #[test]
@@ -79,17 +50,13 @@ fn every_interactive_widget_on_every_page_is_labeled() {
     let mut ui = mount();
     for page in Destination::ALL {
         go(&mut ui, page);
-        assert_eq!(unlabeled(&ui, page), Vec::<String>::new(), "{page:?}");
+        assert_eq!(unlabeled(&ui), Vec::<String>::new(), "{page:?}");
     }
     // At the minimum size the sidebar collapses; the page is still the
     // last one chosen.
     let (w, h) = (480.0, 400.0);
     ui.resize(W, w, h);
-    assert_eq!(
-        unlabeled(&ui, Destination::Kit),
-        Vec::<String>::new(),
-        "compact"
-    );
+    assert_eq!(unlabeled(&ui), Vec::<String>::new(), "compact");
 }
 
 #[test]

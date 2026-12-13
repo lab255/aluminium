@@ -203,16 +203,16 @@ Create { id: WidgetId(197), kind: Surface, parent: SurfaceContent(WidgetId(154))
 Create { id: WidgetId(198), kind: Label, parent: SurfaceContent(WidgetId(154)), props: [Text("Error *"), Align(End), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
 Create { id: WidgetId(199), kind: Label, parent: SurfaceContent(WidgetId(154)), props: [Text("Error *"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(200), kind: Label, parent: SurfaceContent(WidgetId(154)), props: [Text("Error *"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
-Create { id: WidgetId(201), kind: Label, parent: SurfaceContent(WidgetId(154)), props: [Wrap(true), Text("Enter a name."), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
-Create { id: WidgetId(202), kind: TextInput, parent: SurfaceContent(WidgetId(154)), props: [Placeholder("Name"), AccessibilityIdentifier("controls.text-field.error"), AccessibilityLabel("Error"), AccessibilityRequired(true), Text(""), AccessibilityHelp("Enter a name.")], before: None }
+Create { id: WidgetId(201), kind: TextInput, parent: SurfaceContent(WidgetId(154)), props: [Placeholder("Name"), AccessibilityIdentifier("controls.text-field.error"), AccessibilityLabel("Error"), AccessibilityRequired(true), Text(""), AccessibilityHelp("Enter a name.")], before: None }
+Create { id: WidgetId(202), kind: Label, parent: SurfaceContent(WidgetId(154)), props: [Wrap(true), Text("Enter a name."), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 }))), Hidden(true)], before: None }
 Create { id: WidgetId(203), kind: Label, parent: SurfaceContent(WidgetId(154)), props: [Wrap(true), Text("Enter a name."), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 59, b: 48, a: 255 })))], before: None }
 Create { id: WidgetId(204), kind: Label, parent: ScrollContent(WidgetId(36)), props: [Text("* Only one control can have keyboard focus at a time, so the Focused column looks like Rest here; each family is captured focused in a scene of its own (controls-focus-buttons, controls-focus-text)."), Wrap(true), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
 SetMenuBar { menus: Some([NativeMenu { title: "Aluminium Gallery", entries: [Item(NativeMenuItem { id: MenuItemId(1), title: "About Aluminium Gallery", shortcut: None, enabled: true, checked: None, role: Some(About), action: false }), Item(NativeMenuItem { id: MenuItemId(2), title: "Quit Aluminium Gallery", shortcut: Some(Shortcut { key: Character('q'), modifiers: Modifiers(8) }), enabled: true, checked: None, role: Some(Quit), action: false })], role: None }, NativeMenu { title: "File", entries: [Separator, Item(NativeMenuItem { id: MenuItemId(3), title: "Close Window", shortcut: Some(Shortcut { key: Character('w'), modifiers: Modifiers(8) }), enabled: true, checked: None, role: Some(CloseWindow), action: false })], role: None }, NativeMenu { title: "Edit", entries: [Item(NativeMenuItem { id: MenuItemId(4), title: "Undo", shortcut: Some(Shortcut { key: Character('z'), modifiers: Modifiers(8) }), enabled: true, checked: None, role: Some(Undo), action: false }), Item(NativeMenuItem { id: MenuItemId(5), title: "Redo", shortcut: Some(Shortcut { key: Character('z'), modifiers: Modifiers(9) }), enabled: true, checked: None, role: Some(Redo), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(6), title: "Cut", shortcut: Some(Shortcut { key: Character('x'), modifiers: Modifiers(8) }), enabled: true, checked: None, role: Some(Cut), action: false }), Item(NativeMenuItem { id: MenuItemId(7), title: "Copy", shortcut: Some(Shortcut { key: Character('c'), modifiers: Modifiers(8) }), enabled: true, checked: None, role: Some(Copy), action: false }), Item(NativeMenuItem { id: MenuItemId(8), title: "Paste", shortcut: Some(Shortcut { key: Character('v'), modifiers: Modifiers(8) }), enabled: true, checked: None, role: Some(Paste), action: false }), Item(NativeMenuItem { id: MenuItemId(9), title: "Delete", shortcut: None, enabled: true, checked: None, role: Some(Delete), action: false }), Item(NativeMenuItem { id: MenuItemId(10), title: "Select All", shortcut: Some(Shortcut { key: Character('a'), modifiers: Modifiers(8) }), enabled: true, checked: None, role: Some(SelectAll), action: false })], role: None }, NativeMenu { title: "View", entries: [Item(NativeMenuItem { id: MenuItemId(11), title: "Automatic", shortcut: None, enabled: true, checked: Some(true), role: None, action: true }), Item(NativeMenuItem { id: MenuItemId(12), title: "Light", shortcut: None, enabled: true, checked: Some(false), role: None, action: true }), Item(NativeMenuItem { id: MenuItemId(13), title: "Dark", shortcut: None, enabled: true, checked: Some(false), role: None, action: true }), Item(NativeMenuItem { id: MenuItemId(14), title: "Show Metrics Overlay", shortcut: None, enabled: true, checked: Some(false), role: None, action: true })], role: None }, NativeMenu { title: "Item", entries: [Item(NativeMenuItem { id: MenuItemId(15), title: "Duplicate", shortcut: None, enabled: true, checked: None, role: None, action: true }), Item(NativeMenuItem { id: MenuItemId(16), title: "Rename…", shortcut: None, enabled: true, checked: None, role: None, action: true }), Item(NativeMenuItem { id: MenuItemId(17), title: "Move to Trash", shortcut: None, enabled: true, checked: None, role: None, action: true })], role: None }, NativeMenu { title: "Window", entries: [Item(NativeMenuItem { id: MenuItemId(18), title: "Minimize", shortcut: Some(Shortcut { key: Character('m'), modifiers: Modifiers(8) }), enabled: true, checked: None, role: Some(Minimize), action: false }), Item(NativeMenuItem { id: MenuItemId(19), title: "Zoom", shortcut: None, enabled: true, checked: None, role: Some(Zoom), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(20), title: "Bring All to Front", shortcut: None, enabled: true, checked: None, role: Some(BringAllToFront), action: false })], role: Some(Window) }, NativeMenu { title: "Help", entries: [], role: Some(Help) }]) }
-SetFrame { id: WidgetId(1), frame: Rect { x: 0.0, y: 0.0, width: 960.0, height: 1145.0 } }
-SetFrame { id: WidgetId(2), frame: Rect { x: 0.0, y: 0.0, width: 220.0, height: 1145.0 } }
-SetFrame { id: WidgetId(3), frame: Rect { x: 0.0, y: 0.0, width: 220.0, height: 1145.0 } }
-SetFrame { id: WidgetId(4), frame: Rect { x: 0.0, y: 0.0, width: 220.0, height: 1145.0 } }
-SetScrollContentSize { id: WidgetId(4), width: 220.0, height: 1145.0 }
+SetFrame { id: WidgetId(1), frame: Rect { x: 0.0, y: 0.0, width: 960.0, height: 640.0 } }
+SetFrame { id: WidgetId(2), frame: Rect { x: 0.0, y: 0.0, width: 220.0, height: 640.0 } }
+SetFrame { id: WidgetId(3), frame: Rect { x: 0.0, y: 0.0, width: 220.0, height: 640.0 } }
+SetFrame { id: WidgetId(4), frame: Rect { x: 0.0, y: 0.0, width: 220.0, height: 640.0 } }
+SetScrollContentSize { id: WidgetId(4), width: 220.0, height: 640.0 }
 SetFrame { id: WidgetId(5), frame: Rect { x: 4.0, y: 4.0, width: 212.0, height: 14.0 } }
 SetFrame { id: WidgetId(6), frame: Rect { x: 4.0, y: 24.0, width: 212.0, height: 200.0 } }
 SetFrame { id: WidgetId(7), frame: Rect { x: 2.0, y: 2.0, width: 208.0, height: 28.0 } }
@@ -244,7 +244,7 @@ SetFrame { id: WidgetId(32), frame: Rect { x: 32.0, y: 5.0, width: 168.0, height
 SetFrame { id: WidgetId(33), frame: Rect { x: 2.0, y: 30.0, width: 208.0, height: 28.0 } }
 SetFrame { id: WidgetId(34), frame: Rect { x: 8.0, y: 6.0, width: 16.0, height: 16.0 } }
 SetFrame { id: WidgetId(35), frame: Rect { x: 32.0, y: 5.0, width: 168.0, height: 19.0 } }
-SetFrame { id: WidgetId(36), frame: Rect { x: 0.0, y: 0.0, width: 739.0, height: 1145.0 } }
+SetFrame { id: WidgetId(36), frame: Rect { x: 0.0, y: 0.0, width: 739.0, height: 640.0 } }
 SetScrollContentSize { id: WidgetId(36), width: 743.0, height: 1145.0 }
 SetFrame { id: WidgetId(37), frame: Rect { x: 18.0, y: 20.0, width: 703.0, height: 31.0 } }
 SetFrame { id: WidgetId(38), frame: Rect { x: 20.0, y: 59.0, width: 699.0, height: 19.0 } }
@@ -410,8 +410,8 @@ SetFrame { id: WidgetId(197), frame: Rect { x: 12.0, y: 243.0, width: 0.0, heigh
 SetFrame { id: WidgetId(198), frame: Rect { x: 12.0, y: 247.0, width: 57.0, height: 19.0 } }
 SetFrame { id: WidgetId(199), frame: Rect { x: 77.0, y: 243.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(200), frame: Rect { x: 77.0, y: 243.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(201), frame: Rect { x: 77.0, y: 243.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(202), frame: Rect { x: 77.0, y: 243.0, width: 610.0, height: 24.0 } }
+SetFrame { id: WidgetId(201), frame: Rect { x: 77.0, y: 243.0, width: 610.0, height: 24.0 } }
+SetFrame { id: WidgetId(202), frame: Rect { x: 77.0, y: 243.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(203), frame: Rect { x: 77.0, y: 273.0, width: 610.0, height: 16.0 } }
 SetFrame { id: WidgetId(204), frame: Rect { x: 18.0, y: 1093.0, width: 703.0, height: 32.0 } }
 > WindowAppearanceChanged { window: WindowId(1), appearance: Light }
@@ -445,7 +445,7 @@ SetProp { id: WidgetId(171), prop: Background(Rgba(Rgba { r: 255, g: 255, b: 255
 SetProp { id: WidgetId(176), prop: Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 18 })) }
 SetProp { id: WidgetId(181), prop: Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 13 })) }
 SetProp { id: WidgetId(186), prop: Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 18 })) }
-SetProp { id: WidgetId(201), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 69, b: 58, a: 255 }))) }
+SetProp { id: WidgetId(202), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 69, b: 58, a: 255 }))) }
 SetProp { id: WidgetId(203), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 69, b: 58, a: 255 }))) }
 # step 9: snapshot "dark"
 # step 10: Resize { width: 480.0, height: 400.0 } window 1
@@ -750,10 +750,10 @@ Create { id: WidgetId(362), kind: Shape, parent: SurfaceContent(WidgetId(361)), 
 Create { id: WidgetId(363), kind: Label, parent: SurfaceContent(WidgetId(154)), props: [Text("Text area"), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: Some(WidgetId(196)) }
 Create { id: WidgetId(364), kind: TextArea, parent: SurfaceContent(WidgetId(154)), props: [Enabled(false), AccessibilityLabel("Text area, Disabled"), AccessibilityIdentifier("controls.text-area.disabled"), Text("A few lines of notes.")], before: Some(WidgetId(196)) }
 Create { id: WidgetId(365), kind: TextArea, parent: SurfaceContent(WidgetId(154)), props: [Enabled(true), AccessibilityLabel("Text area, Small"), AccessibilityIdentifier("controls.text-area.small"), Text("A few lines of notes.")], before: Some(WidgetId(196)) }
-SetFrame { id: WidgetId(1), frame: Rect { x: 0.0, y: 0.0, width: 480.0, height: 2012.0 } }
+SetFrame { id: WidgetId(1), frame: Rect { x: 0.0, y: 0.0, width: 480.0, height: 400.0 } }
 SetProp { id: WidgetId(2), prop: Hidden(true) }
 SetFrame { id: WidgetId(205), frame: Rect { x: 4.0, y: 4.0, width: 115.0, height: 27.0 } }
-SetFrame { id: WidgetId(36), frame: Rect { x: 0.0, y: 35.0, width: 480.0, height: 1977.0 } }
+SetFrame { id: WidgetId(36), frame: Rect { x: 0.0, y: 35.0, width: 480.0, height: 365.0 } }
 SetScrollContentSize { id: WidgetId(36), width: 484.0, height: 1977.0 }
 SetFrame { id: WidgetId(37), frame: Rect { x: 18.0, y: 20.0, width: 444.0, height: 31.0 } }
 SetFrame { id: WidgetId(38), frame: Rect { x: 20.0, y: 59.0, width: 440.0, height: 19.0 } }
@@ -934,7 +934,7 @@ SetFrame { id: WidgetId(364), frame: Rect { x: 111.0, y: 374.0, width: 240.0, he
 SetFrame { id: WidgetId(365), frame: Rect { x: 274.0, y: 374.0, width: 240.0, height: 96.0 } }
 SetFrame { id: WidgetId(196), frame: Rect { x: 12.0, y: 478.0, width: 416.0, height: 46.0 } }
 SetFrame { id: WidgetId(198), frame: Rect { x: 12.0, y: 482.0, width: 57.0, height: 19.0 } }
-SetFrame { id: WidgetId(202), frame: Rect { x: 77.0, y: 478.0, width: 351.0, height: 24.0 } }
+SetFrame { id: WidgetId(201), frame: Rect { x: 77.0, y: 478.0, width: 351.0, height: 24.0 } }
 SetFrame { id: WidgetId(203), frame: Rect { x: 77.0, y: 508.0, width: 351.0, height: 16.0 } }
 SetFrame { id: WidgetId(204), frame: Rect { x: 18.0, y: 1909.0, width: 444.0, height: 48.0 } }
 # step 11: expect "Show Sidebar" Text("Show Sidebar")

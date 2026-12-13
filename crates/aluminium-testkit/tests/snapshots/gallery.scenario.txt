@@ -1,9 +1,9 @@
 ## controls
 window 1 "Controls" 960x640
-  SplitView #1 [0,0 960x1145]
-    Surface #2 [0,0 220x1145]
-      Surface #3 [0,0 220x1145]
-        Scroll #4 [0,0 220x1145]
+  SplitView #1 [0,0 960x640]
+    Surface #2 [0,0 220x640]
+      Surface #3 [0,0 220x640]
+        Scroll #4 [0,0 220x640]
           Label #5 "Components" [4,4 212x14]
           Surface #6 [4,24 212x200]
             Surface #7 [2,2 208x28]
@@ -35,7 +35,7 @@ window 1 "Controls" 960x640
             Surface #33 [2,30 208x28]
               Shape #34 [8,6 16x16]
               Label #35 "Design kit" [32,5 168x19]
-    Scroll #36 [0,0 739x1145]
+    Scroll #36 [0,0 739x640]
       Label #37 "Controls" [18,20 703x31]
       Label #38 "Buttons" [20,59 699x19]
       Surface #39 [20,84 699x175]
@@ -200,17 +200,17 @@ window 1 "Controls" 960x640
         Label #198 "Error *" [12,247 57x19]
         Label #199 "Error *" [77,243 0x0] hidden
         Label #200 "Error *" [77,243 0x0] hidden
-        Label #201 "Enter a name." [77,243 0x0] hidden
-        TextInput #202 "" [77,243 610x24]
+        TextInput #201 "" [77,243 610x24]
+        Label #202 "Enter a name." [77,243 0x0] hidden
         Label #203 "Enter a name." [77,273 610x16]
       Label #204 "* Only one control can have keyboard focus at a time, so the Focused column looks like Rest here; each family is captured focused in a scene of its own (controls-focus-buttons, controls-focus-text)." [18,1093 703x32]
 
 ## dark
 window 1 "Controls" 960x640
-  SplitView #1 [0,0 960x1145]
-    Surface #2 [0,0 220x1145]
-      Surface #3 [0,0 220x1145]
-        Scroll #4 [0,0 220x1145]
+  SplitView #1 [0,0 960x640]
+    Surface #2 [0,0 220x640]
+      Surface #3 [0,0 220x640]
+        Scroll #4 [0,0 220x640]
           Label #5 "Components" [4,4 212x14]
           Surface #6 [4,24 212x200]
             Surface #7 [2,2 208x28]
@@ -242,7 +242,7 @@ window 1 "Controls" 960x640
             Surface #33 [2,30 208x28]
               Shape #34 [8,6 16x16]
               Label #35 "Design kit" [32,5 168x19]
-    Scroll #36 [0,0 739x1145]
+    Scroll #36 [0,0 739x640]
       Label #37 "Controls" [18,20 703x31]
       Label #38 "Buttons" [20,59 699x19]
       Surface #39 [20,84 699x175]
@@ -407,17 +407,17 @@ window 1 "Controls" 960x640
         Label #198 "Error *" [12,247 57x19]
         Label #199 "Error *" [77,243 0x0] hidden
         Label #200 "Error *" [77,243 0x0] hidden
-        Label #201 "Enter a name." [77,243 0x0] hidden
-        TextInput #202 "" [77,243 610x24]
+        TextInput #201 "" [77,243 610x24]
+        Label #202 "Enter a name." [77,243 0x0] hidden
         Label #203 "Enter a name." [77,273 610x16]
       Label #204 "* Only one control can have keyboard focus at a time, so the Focused column looks like Rest here; each family is captured focused in a scene of its own (controls-focus-buttons, controls-focus-text)." [18,1093 703x32]
 
 ## compact
 window 1 "Controls" 480x400
-  SplitView #1 [0,0 480x2012]
-    Surface #2 [0,0 220x1145] hidden
-      Surface #3 [0,0 220x1145]
-        Scroll #4 [0,0 220x1145]
+  SplitView #1 [0,0 480x400]
+    Surface #2 [0,0 220x640] hidden
+      Surface #3 [0,0 220x640]
+        Scroll #4 [0,0 220x640]
           Label #5 "Components" [4,4 212x14]
           Surface #6 [4,24 212x200]
             Surface #7 [2,2 208x28]
@@ -450,7 +450,7 @@ window 1 "Controls" 480x400
               Shape #34 [8,6 16x16]
               Label #35 "Design kit" [32,5 168x19]
     Button #205 "Show Sidebar" [4,4 115x27]
-    Scroll #36 [0,35 480x1977]
+    Scroll #36 [0,35 480x365]
       Label #37 "Controls" [18,20 444x31]
       Label #38 "Buttons" [20,59 440x19]
       Surface #39 [20,84 440x342]
@@ -637,8 +637,8 @@ window 1 "Controls" 480x400
         Label #198 "Error *" [12,482 57x19]
         Label #199 "Error *" [77,243 0x0] hidden
         Label #200 "Error *" [77,243 0x0] hidden
-        Label #201 "Enter a name." [77,243 0x0] hidden
-        TextInput #202 "" [77,478 351x24]
+        TextInput #201 "" [77,478 351x24]
+        Label #202 "Enter a name." [77,243 0x0] hidden
         Label #203 "Enter a name." [77,508 351x16]
       Label #204 "* Only one control can have keyboard focus at a time, so the Focused column looks like Rest here; each family is captured focused in a scene of its own (controls-focus-buttons, controls-focus-text)." [18,1909 444x48]
 
