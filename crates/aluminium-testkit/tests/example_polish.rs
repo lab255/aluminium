@@ -70,10 +70,6 @@ struct Known {
 
 /// Known failures other than contrast (see [`WAIVERS`]), by owner.
 ///
-/// * `spacing_on_scale` on todo's empty state (WS-7): the `EmptyState`
-///   centres its title and message in the list's surface, and the
-///   assertion's inset rule (one side on the scale) does not allow for
-///   centred content.
 /// * `spacing_on_scale` above crud's empty editor at the compact minimum
 ///   size (WS-7): the editor's `EmptyState` is centred in the height left
 ///   under the list, a flexible gap the assertion does not recognise (the
@@ -103,16 +99,6 @@ struct Known {
 ///   (tictactoe's score line) keeps its frame, not its text, on the edge:
 ///   `window_margin` measures the text.
 const KNOWN: &[Known] = &[
-    Known {
-        example: "todo-rs",
-        assertion: "spacing_on_scale",
-        contains: "Label #7 \"Nothing to Do\"",
-    },
-    Known {
-        example: "todo-rs",
-        assertion: "spacing_on_scale",
-        contains: "Label #8 \"Add a task above to get started.\"",
-    },
     Known {
         example: "crud-rs",
         assertion: "spacing_on_scale",

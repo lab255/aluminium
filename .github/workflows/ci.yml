@@ -383,6 +383,17 @@ jobs:
           name: conformance-${{ runner.os }}
           path: conformance-bin
 
+      # The macos-26 runner's screen is small, and with the Dock showing it
+      # caps a 640 pt window with a toolbar at about 594 pt, sizes no
+      # desktop Mac gives. Hide the Dock before the native runs.
+      - name: Auto-hide the Dock (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          defaults write com.apple.dock autohide -bool true
+          defaults write com.apple.dock autohide-delay -float 1000
+          killall Dock || true
+          sleep 2
+
       # Cantarell is GNOME's interface font; without it fontconfig falls
       # back to DejaVu Sans and the captures stop looking like GNOME. The
       # GTK layouts name the face fontconfig resolved in their header, so

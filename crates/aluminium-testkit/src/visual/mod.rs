@@ -195,17 +195,25 @@ pub fn check_image_name(image: &str) -> Result<(), String> {
 /// The marker [`reset_output_dir`] leaves in a directory it owns.
 const OWNED: &str = ".aluminium-visual-output";
 
-/// Empty `dir` for a run's output and mark it as the harness's. A
-/// directory that exists without the marker is deleted only if it holds
-/// nothing but what the harness writes ([`looks_like_output`]: an earlier
-/// run's output, such as one a CI cache restored without the marker);
-/// any other directory is left alone and is an error, so a wrong path
-/// never loses files.
-pub fn reset_output_dir(dir: &Path) -> Result<(), String> {
+/// Empty `dir` for a run's output and mark it as the harness's.
+///
+/// A directory with the marker is the harness's: it is emptied. One that
+/// exists without it (an earlier run's output that a CI cache restored
+/// before the marker existed, say) is emptied only if everything in it is
+/// output this run writes itself ([`holds_only_outputs`]): a capture of one
+/// of the `known` scenes, the report beside such captures, or the marker.
+/// Anything else, a file of the user's among them, leaves the directory
+/// untouched and is an error, so a wrong path never loses a file.
+///
+/// `known` is every output this run writes, as a path relative to `dir`
+/// without its extension (`gallery.light`, `probe/probe.reduced-motion`,
+/// `run0/tune.settings`).
+pub fn reset_output_dir(dir: &Path, known: &[String]) -> Result<(), String> {
     if dir.exists() {
-        if !dir.join(OWNED).is_file() && !looks_like_output(dir) {
+        if !dir.join(OWNED).is_file() && !holds_only_outputs(dir, known) {
             return Err(format!(
-                "{} exists and is not a visual-report directory; not deleting it",
+                "{} exists, is not marked as a visual-report directory and holds files this \
+                 run does not write; not deleting it",
                 dir.display()
             ));
         }
@@ -215,45 +223,52 @@ pub fn reset_output_dir(dir: &Path) -> Result<(), String> {
     std::fs::write(dir.join(OWNED), "").map_err(|e| format!("{}: {e}", dir.display()))
 }
 
-/// Whether `dir` holds only what the visual harness writes into its
-/// output directories: scene captures (`*.png`, `*.layout.txt`,
-/// `*.no-image.txt`, `*.source.txt`), report files (`index.html`,
-/// `review.md`, `review.json`), the `OWNED` marker, and subdirectories
-/// (the probe's and the calibration runs', at most two levels down) that
-/// hold only the same. A symlink, or any other file, makes it not the
-/// harness's.
-pub fn looks_like_output(dir: &Path) -> bool {
-    fn walk(dir: &Path, depth: usize) -> bool {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return false;
-        };
-        for entry in entries {
-            let Ok(entry) = entry else { return false };
-            let Ok(kind) = entry.file_type() else {
-                return false;
-            };
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else {
-                return false;
-            };
-            let ok = if kind.is_dir() {
-                depth < 2 && walk(&entry.path(), depth + 1)
+/// The extensions of a scene's capture files.
+const CAPTURE_FILES: [&str; 4] = [".png", ".layout.txt", ".no-image.txt", ".source.txt"];
+
+/// The report files, written beside the captures.
+const REPORT_FILES: [&str; 3] = ["index.html", "review.md", "review.json"];
+
+/// Whether everything in `dir` is output the run writes: a capture file of
+/// a `known` scene (an exact name, in a subdirectory only where a known
+/// scene is), the marker, or a report file at the top beside at least one
+/// such capture. A symlink, any other file or directory, or a report with
+/// no captures makes it not the run's.
+pub fn holds_only_outputs(dir: &Path, known: &[String]) -> bool {
+    fn walk(dir: &Path, prefix: &str, known: &[String], captures: &mut usize) -> Option<usize> {
+        let mut reports = 0;
+        for entry in std::fs::read_dir(dir).ok()? {
+            let entry = entry.ok()?;
+            let kind = entry.file_type().ok()?;
+            let name = entry.file_name().into_string().ok()?;
+            let path = format!("{prefix}{name}");
+            if kind.is_dir() {
+                let inner = format!("{path}/");
+                if !known.iter().any(|k| k.starts_with(&inner)) {
+                    return None;
+                }
+                walk(&entry.path(), &inner, known, captures)?;
             } else if kind.is_file() {
-                name == OWNED
-                    || matches!(name, "index.html" | "review.md" | "review.json")
-                    || [".png", ".layout.txt", ".no-image.txt", ".source.txt"]
-                        .iter()
-                        .any(|ext| name.len() > ext.len() && name.ends_with(ext))
+                if prefix.is_empty() && (name == OWNED || REPORT_FILES.contains(&name.as_str())) {
+                    reports += usize::from(name != OWNED);
+                    continue;
+                }
+                let stem = CAPTURE_FILES
+                    .iter()
+                    .find_map(|ext| path.strip_suffix(ext))?;
+                if !known.iter().any(|k| k == stem) {
+                    return None;
+                }
+                *captures += 1;
             } else {
-                false
-            };
-            if !ok {
-                return false;
+                return None;
             }
         }
-        true
+        Some(reports)
     }
-    dir.is_dir() && walk(dir, 0)
+    let mut captures = 0;
+    dir.is_dir()
+        && walk(dir, "", known, &mut captures).is_some_and(|reports| reports == 0 || captures > 0)
 }
 
 /// `tests/visual/baselines/<runner image>` in the repository.
@@ -639,6 +654,18 @@ mod tests {
         }
     }
 
+    /// The outputs the tests' runs write.
+    fn known() -> Vec<String> {
+        [
+            "gallery.light",
+            "theme.dark",
+            "probe/probe.reduced-motion",
+            "run0/tune.settings",
+        ]
+        .map(String::from)
+        .to_vec()
+    }
+
     #[test]
     fn output_cleanup_deletes_only_a_directory_it_owns() {
         let root = std::env::temp_dir().join(format!("alu-visual-own-{}", std::process::id()));
@@ -647,13 +674,13 @@ mod tests {
         let foreign = root.join("foreign");
         std::fs::create_dir_all(&foreign).unwrap();
         std::fs::write(foreign.join("keep.txt"), "x").unwrap();
-        assert!(reset_output_dir(&foreign).is_err());
+        assert!(reset_output_dir(&foreign, &known()).is_err());
         assert!(foreign.join("keep.txt").is_file());
         // The harness's own: emptied and re-marked.
         let own = root.join("own");
-        reset_output_dir(&own).unwrap();
+        reset_output_dir(&own, &known()).unwrap();
         std::fs::write(own.join("old.png"), "x").unwrap();
-        reset_output_dir(&own).unwrap();
+        reset_output_dir(&own, &known()).unwrap();
         assert!(!own.join("old.png").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -661,8 +688,8 @@ mod tests {
     /// CI on PR #35: a pull request restores main's cache, whose
     /// `target/visual/<image>` held an earlier run's captures without the
     /// marker, and the harness refused to start. Such a directory holds
-    /// only what the harness writes, so it is recognised and replaced; a
-    /// directory with anything else in it still is not.
+    /// only this run's outputs, so it is replaced; a directory with
+    /// anything else in it is not.
     #[test]
     fn a_markerless_output_dir_from_a_restored_cache_is_replaced() {
         let root = std::env::temp_dir().join(format!("alu-visual-stale-{}", std::process::id()));
@@ -674,13 +701,14 @@ mod tests {
             "gallery.light.layout.txt",
             "gallery.light.no-image.txt",
             "theme.dark.png",
+            "index.html",
             "probe/probe.reduced-motion.layout.txt",
             "run0/tune.settings.png",
         ] {
             std::fs::write(stale.join(file), "x").unwrap();
         }
         assert!(!stale.join(OWNED).exists());
-        reset_output_dir(&stale).unwrap();
+        reset_output_dir(&stale, &known()).unwrap();
         assert!(stale.join(OWNED).is_file());
         assert!(!stale.join("theme.dark.png").exists());
         assert!(!stale.join("probe").exists());
@@ -691,14 +719,43 @@ mod tests {
             std::fs::create_dir_all(dir.join("probe")).unwrap();
             std::fs::write(dir.join("gallery.light.png"), "x").unwrap();
             std::fs::write(dir.join(stray), "x").unwrap();
-            assert!(reset_output_dir(&dir).is_err(), "{stray} deleted");
+            assert!(reset_output_dir(&dir, &known()).is_err(), "{stray} deleted");
             assert!(dir.join(stray).is_file());
         }
-        // Too deep to be the harness's.
+        // Too deep, or a directory no scene writes into.
         let deep = root.join("deep");
         std::fs::create_dir_all(deep.join("a/b/c")).unwrap();
         std::fs::write(deep.join("a/b/c/x.png"), "x").unwrap();
-        assert!(reset_output_dir(&deep).is_err());
+        assert!(reset_output_dir(&deep, &known()).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Astra's round-1 probe on #42: an unmarked directory holding only
+    /// `family.png` was emptied, and the old allow-list also took an
+    /// `index.html` alone or a directory of any PNGs. Only this run's own
+    /// outputs are recognised now.
+    #[test]
+    fn unmarked_user_files_are_never_deleted() {
+        let root = std::env::temp_dir().join(format!("alu-visual-user-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cases: [&[&str]; 4] = [
+            &["family.png"],
+            &["index.html"],
+            &["holiday/beach.png", "holiday/sunset.png"],
+            &["review.md", "notes.layout.txt"],
+        ];
+        for (i, files) in cases.iter().enumerate() {
+            let dir = root.join(format!("case{i}"));
+            for file in *files {
+                let path = dir.join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, "x").unwrap();
+            }
+            assert!(reset_output_dir(&dir, &known()).is_err(), "{files:?} taken");
+            for file in *files {
+                assert!(dir.join(file).is_file(), "{file} deleted");
+            }
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }
