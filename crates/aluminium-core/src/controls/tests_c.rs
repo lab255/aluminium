@@ -1575,7 +1575,7 @@ fn auto_keeps_stateful_controls_native_where_surfaces_cannot_report_state() {
                     .test_id("select"),
             )
     };
-    let auto = super::tests::ui_with(caps.clone(), move || {
+    let auto = super::tests::ui_with(caps, move || {
         ThemeScope::control_style(ControlStyle::Auto, controls()).into()
     });
     assert_eq!(tier_of(&auto, "plain"), WidgetKind::Surface);
@@ -1588,7 +1588,7 @@ fn auto_keeps_stateful_controls_native_where_surfaces_cannot_report_state() {
             "{t}"
         );
     }
-    let themed = super::tests::ui_with(caps.clone(), move || {
+    let themed = super::tests::ui_with(caps, move || {
         ThemeScope::new(signal(Theme::aluminium()), controls()).into()
     });
     for (t, _, kind) in stateful {

@@ -301,45 +301,46 @@ pub(super) fn windows_like() -> Capabilities {
 /// `capabilities::declared(true, true)`): `surface_button_roles` since
 /// WS-5D, no `surface_key_equivalents` or `surface_accessibility_state`.
 pub(super) fn win32() -> Capabilities {
-    let mut c = Capabilities::default();
-    c.sibling_order = true;
-    c.hidden = true;
-    c.accessibility = true;
-    c.focus = true;
-    c.key_events = true;
-    c.key_equivalents = true;
-    c.button_roles = true;
-    c.tooltips = true;
-    c.text_truncation = true;
-    c.ime_composition = true;
-    c.window_scale = true;
-    c.surface_pointer = true;
-    c.window_appearance_reports = true;
-    c.window_appearance_override = true;
-    c.system_colors = true;
-    c.file_dialogs = true;
-    c.timers = true;
-    c.menu_bar = true;
-    c.context_menus = true;
-    c.alerts = true;
-    c.sheets = true;
-    c.pointer_events = true;
-    c.cursors = true;
-    c.environment = true;
-    c.file_dialog_multiple = true;
-    c.file_dialog_directories = true;
-    c.surface_corner_radii = true;
-    c.surface_shadow = true;
-    c.shapes = true;
-    c.transactions = true;
-    c.surface_opacity = true;
-    c.window_styles = true;
-    c.window_insets = true;
-    c.font_weights = true;
-    c.line_height = true;
-    c.surface_button_roles = true;
-    c.modal_surfaces = true;
-    c
+    Capabilities {
+        sibling_order: true,
+        hidden: true,
+        accessibility: true,
+        focus: true,
+        key_events: true,
+        key_equivalents: true,
+        button_roles: true,
+        tooltips: true,
+        text_truncation: true,
+        ime_composition: true,
+        window_scale: true,
+        surface_pointer: true,
+        window_appearance_reports: true,
+        window_appearance_override: true,
+        system_colors: true,
+        file_dialogs: true,
+        timers: true,
+        menu_bar: true,
+        context_menus: true,
+        alerts: true,
+        sheets: true,
+        pointer_events: true,
+        cursors: true,
+        environment: true,
+        file_dialog_multiple: true,
+        file_dialog_directories: true,
+        surface_corner_radii: true,
+        surface_shadow: true,
+        shapes: true,
+        transactions: true,
+        surface_opacity: true,
+        window_styles: true,
+        window_insets: true,
+        font_weights: true,
+        line_height: true,
+        surface_button_roles: true,
+        modal_surfaces: true,
+        ..Capabilities::default()
+    }
 }
 
 /// What the AppKit backend declares, as far as tiers go: native controls
