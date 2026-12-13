@@ -206,6 +206,52 @@ pub fn unified_signature(input: &crate::Input) -> Option<&'static str> {
         Input::PointerUp { .. } => "pointer_up(&mut self, WindowId, f32, f32, PointerPress)",
         Input::PointerCancel { .. } => "pointer_cancel(&mut self, WindowId)",
         Input::SimulateEnvironment(_) => "simulate_environment(&mut self, Environment)",
+        Input::ClickToolbarItem { .. } => "click_toolbar_item(&mut self, WindowId, ToolbarItemId)",
+        Input::ClickStatusItem { .. } => {
+            "click_status_item(&mut self, StatusItemId, PointerButton)"
+        }
+        Input::DragSplitDivider { .. } => "drag_split_divider(&mut self, WidgetId, usize, f32)",
+        Input::SimulateReopen => "simulate_reopen(&mut self)",
+        Input::SimulateQuitRequest => "simulate_quit_request(&mut self)",
+        // Not in the core trait yet (a request to WS-1): the names a
+        // backend's driver would offer.
+        Input::TypeInToolbarSearch { .. } => {
+            "type_in_toolbar_search(&mut self, WindowId, ToolbarItemId, &str)"
+        }
+        Input::WebNavigate { .. } => "web_navigate(&mut self, WidgetId, &str)",
+        Input::WebSetPageTitle { .. } => "web_set_page_title(&mut self, WidgetId, &str)",
+        Input::WebPostFromPage { .. } => "web_post_from_page(&mut self, WidgetId, &str)",
+        Input::InterceptOpenUrl => "intercept_open_url(&mut self)",
+        _ => return None,
+    })
+}
+
+/// Forward a WS-1 Phase D input to the core's [`BackendTestDriver`]
+/// method for it, for a backend driver that implements the trait (Win32,
+/// GTK). `None` for any other input. A toolbar or status item the
+/// reference has no native item for (the backend does not declare the
+/// capability, so the core composed it from widgets) cannot be clicked
+/// natively, and refuses as the missing method.
+pub fn forward_phase_d<D: aluminium_core::inspect::BackendTestDriver + ?Sized>(
+    driver: &mut D,
+    input: &Input,
+) -> Option<Result<(), String>> {
+    Some(match input {
+        Input::ClickToolbarItem { window, item, .. } => match item {
+            Some(item) => driver.click_toolbar_item(*window, *item),
+            None => refuse_unified(input),
+        },
+        Input::ClickStatusItem { item, button, .. } => match item {
+            Some(item) => driver.click_status_item(*item, *button),
+            None => refuse_unified(input),
+        },
+        Input::DragSplitDivider {
+            id,
+            divider,
+            position,
+        } => driver.drag_split_divider(*id, *divider, *position),
+        Input::SimulateReopen => driver.simulate_reopen(),
+        Input::SimulateQuitRequest => driver.simulate_quit_request().map(drop),
         _ => return None,
     })
 }

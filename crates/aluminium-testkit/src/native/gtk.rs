@@ -27,7 +27,9 @@ impl DriverHooks for GtkTestDriver {
             // `PointerCancel` and `SimulateEnvironment`: GTK's driver has
             // no way to take the pointer away or to report another
             // environment.
-            other => refuse_unified(other),
+            other => {
+                super::hooks::forward_phase_d(self, other).unwrap_or_else(|| refuse_unified(other))
+            }
         }
     }
 }
@@ -107,6 +109,9 @@ impl BackendTestDriver for NativeDriver {
     }
     fn perform(&mut self, id: WidgetId, action: NativeAction) {
         self.driver.perform(id, action);
+    }
+    fn clipboard_text(&self) -> Result<Option<String>, String> {
+        BackendTestDriver::clipboard_text(&self.driver)
     }
 }
 
@@ -297,6 +302,11 @@ impl NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
+    /// What the backend declared to its core, for the shadow.
+    fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
+        Some(self.driver.core().capabilities())
+    }
+
     /// Every widget whose GTK widget is in one of `windows`, parented to
     /// the nearest ancestor that is another widget's (a scroll's content
     /// when that widget is a scroll), or to the window when there is none.

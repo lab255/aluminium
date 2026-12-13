@@ -92,8 +92,22 @@ pub struct HeadlessTarget {
 
 impl HeadlessTarget {
     pub fn new(app: App) -> Self {
+        Self::with_capabilities(app, aluminium_core::headless::headless_capabilities())
+    }
+
+    /// The reference for `scenario`: its app, declaring its
+    /// [`reference_capabilities`](crate::Scenario::reference_capabilities).
+    pub fn for_scenario(scenario: &crate::Scenario) -> Self {
+        Self::with_capabilities(scenario.app(), scenario.reference_capabilities())
+    }
+
+    /// The reference declaring `capabilities` instead of the headless
+    /// ones: a native target's shadow declares the backend's, so the core
+    /// takes the same paths on both sides (the control tier `Auto`
+    /// resolves to, the composed fallbacks for chrome the backend lacks).
+    pub fn with_capabilities(app: App, capabilities: aluminium_core::Capabilities) -> Self {
         let mut target = HeadlessTarget {
-            ui: HeadlessUi::new(app),
+            ui: HeadlessUi::with_capabilities(app, capabilities),
             armed: Armed::default(),
         };
         target
@@ -159,6 +173,69 @@ impl HeadlessTarget {
             .get(&id)
             .ok_or_else(|| format!("no widget {id}"))
     }
+
+    fn web_view(&self, id: WidgetId) -> Result<(), String> {
+        match self.widget(id)?.kind {
+            WidgetKind::WebView => Ok(()),
+            kind => Err(format!("{id} is a {kind:?}, not a web view")),
+        }
+    }
+
+    /// The id of the native toolbar item titled `title` on `window`.
+    pub fn toolbar_item(
+        &self,
+        window: WindowId,
+        title: &str,
+    ) -> Result<aluminium_core::protocol::ToolbarItemId, String> {
+        self.ui
+            .toolbar_item(window, title)
+            .map(|item| item.id)
+            .ok_or_else(|| format!("no native toolbar item {title:?} in window {}", window.0))
+    }
+
+    /// The id of the enabled toolbar search field whose placeholder is
+    /// `placeholder` (a search field has no title).
+    pub fn toolbar_search(
+        &self,
+        window: WindowId,
+        placeholder: &str,
+    ) -> Result<aluminium_core::protocol::ToolbarItemId, String> {
+        self.ui
+            .windows
+            .get(&window)
+            .and_then(|w| w.toolbar.as_ref())
+            .and_then(|t| t.items.iter().find(|i| is_search(i, placeholder)))
+            .filter(|i| i.enabled)
+            .map(|i| i.id)
+            .ok_or_else(|| {
+                format!(
+                    "no enabled native toolbar search field {placeholder:?} in window {}",
+                    window.0
+                )
+            })
+    }
+
+    /// The id of the status item titled `title`.
+    pub fn status_item(
+        &self,
+        title: &str,
+    ) -> Result<aluminium_core::protocol::StatusItemId, String> {
+        self.ui
+            .status_item(title)
+            .map(|(id, _)| id)
+            .ok_or_else(|| format!("no status item {title:?}"))
+    }
+}
+
+/// Whether `item` is a toolbar search field with this placeholder.
+pub(crate) fn is_search(
+    item: &aluminium_core::protocol::NativeToolbarItem,
+    placeholder: &str,
+) -> bool {
+    matches!(
+        &item.kind,
+        aluminium_core::protocol::ToolbarItemKind::Search { placeholder: p } if p == placeholder
+    )
 }
 
 /// Widget `id`'s state in driver terms, including whether it has keyboard
@@ -401,8 +478,75 @@ impl ScenarioTarget for HeadlessTarget {
             Input::Wake => {
                 self.ui.deliver(Event::Wake);
             }
+            Input::ClickToolbarItem { window, title, .. } => {
+                self.open_window(*window)?;
+                let item = self.toolbar_item(*window, title)?;
+                // A disabled item is greyed out: clicking does nothing.
+                aluminium_core::inspect::BackendTestDriver::click_toolbar_item(
+                    &mut self.ui,
+                    *window,
+                    item,
+                )?;
+            }
+            Input::TypeInToolbarSearch {
+                window,
+                title,
+                text,
+                ..
+            } => {
+                self.open_window(*window)?;
+                let item = self.toolbar_search(*window, title)?;
+                self.ui.search_toolbar(*window, item, text);
+            }
+            Input::ClickStatusItem { title, button, .. } => {
+                let item = self.status_item(title)?;
+                aluminium_core::inspect::BackendTestDriver::click_status_item(
+                    &mut self.ui,
+                    item,
+                    *button,
+                )?;
+            }
+            Input::DragSplitDivider {
+                id,
+                divider,
+                position,
+            } => {
+                self.widget(*id)?;
+                self.ui.drag_divider(*id, *divider, *position)?;
+            }
+            Input::SimulateReopen => self.ui.reopen(),
+            Input::SimulateQuitRequest => {
+                self.ui.request_quit();
+            }
+            Input::WebNavigate { id, url } => {
+                self.web_view(*id)?;
+                self.ui.navigate(
+                    *id,
+                    url,
+                    aluminium_core::NavigationKind::LinkActivated,
+                    false,
+                );
+            }
+            Input::WebSetPageTitle { id, title } => {
+                self.web_view(*id)?;
+                self.ui.set_page_title(*id, title);
+            }
+            Input::WebPostFromPage { id, message } => {
+                self.web_view(*id)?;
+                self.ui.post_from_page(*id, message);
+            }
+            // The reference only ever records opened URLs.
+            Input::InterceptOpenUrl => {}
         }
         self.answer_pending()
+    }
+
+    fn clipboard(&self) -> Result<Option<String>, String> {
+        Ok(self.ui.chrome.clipboard.clone())
+    }
+
+    fn opened_urls(&self) -> Result<Vec<String>, String> {
+        Ok(self.ui.chrome.opened_urls.clone())
     }
 
     fn a11y(&self) -> Result<String, String> {

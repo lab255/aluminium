@@ -71,7 +71,9 @@ impl DriverHooks for Win32TestDriver {
             }
             // `SecondaryClick`: Win32's driver has no secondary click on a
             // widget.
-            other => refuse_unified(other),
+            other => {
+                super::hooks::forward_phase_d(self, other).unwrap_or_else(|| refuse_unified(other))
+            }
         }
     }
 }
@@ -139,9 +141,17 @@ impl BackendTestDriver for NativeDriver {
     fn perform(&mut self, id: WidgetId, action: NativeAction) {
         self.driver.perform(id, action);
     }
+    fn clipboard_text(&self) -> Result<Option<String>, String> {
+        BackendTestDriver::clipboard_text(&self.driver)
+    }
 }
 
 impl TestDriverExt for NativeDriver {
+    /// What the backend declared to its core, for the shadow.
+    fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
+        Some(self.driver.core().capabilities())
+    }
+
     /// Every widget the backend holds. `Win32TestDriver` gives no widget's
     /// `HWND`, so the parents are not read back: the reference's stand,
     /// and a widget only the backend has is placed in the first window.

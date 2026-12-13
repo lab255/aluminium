@@ -151,6 +151,11 @@ impl BackendTestDriver for NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
+    /// What the backend declared to its core, for the shadow.
+    fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
+        Some(self.driver.core().capabilities())
+    }
+
     /// Resize with `setContentSize:` (AppKit then sends `windowDidResize:`
     /// to the backend's delegate) and close with `performClose:`, the
     /// close button's action (the delegate's `windowShouldClose:` asks the
