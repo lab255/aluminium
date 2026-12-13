@@ -63,6 +63,53 @@ impl<A: ScenarioTarget, B: ScenarioTarget> ScenarioTarget for Lockstep<A, B> {
             ))
         }
     }
+    fn window_frame(
+        &self,
+        id: WidgetId,
+    ) -> Result<(aluminium_core::WindowId, aluminium_core::Rect), String> {
+        let (a, b) = (self.a.window_frame(id)?, self.b.window_frame(id)?);
+        if a == b {
+            Ok(a)
+        } else {
+            Err(format!("targets place {id} at {a:?} and {b:?}"))
+        }
+    }
+    fn window_insets(
+        &self,
+        window: aluminium_core::WindowId,
+    ) -> Result<aluminium_core::WindowInsets, String> {
+        let (a, b) = (self.a.window_insets(window)?, self.b.window_insets(window)?);
+        if a == b {
+            Ok(a)
+        } else {
+            Err(format!(
+                "targets disagree on {window:?}'s insets: {a:?} and {b:?}"
+            ))
+        }
+    }
+    fn scrolled_into_view(&self, id: WidgetId) -> Result<bool, String> {
+        let (a, b) = (
+            self.a.scrolled_into_view(id)?,
+            self.b.scrolled_into_view(id)?,
+        );
+        if a == b {
+            Ok(a)
+        } else {
+            Err(format!(
+                "targets disagree on {id} scrolled into view: {a} and {b}"
+            ))
+        }
+    }
+    fn web_messages(&self, id: WidgetId) -> Result<Vec<String>, String> {
+        let (a, b) = (self.a.web_messages(id)?, self.b.web_messages(id)?);
+        if a == b {
+            Ok(a)
+        } else {
+            Err(format!(
+                "targets disagree on {id}'s page messages: {a:?} and {b:?}"
+            ))
+        }
+    }
     fn opened_urls(&self) -> Result<Vec<String>, String> {
         let (a, b) = (self.a.opened_urls()?, self.b.opened_urls()?);
         if a == b {
@@ -301,4 +348,30 @@ fn the_pointer_entry_accepts_float_error_but_not_a_dropped_move() {
         "within the tolerance"
     );
     assert_eq!(conformance::pointer_coordinate(49.98_f64), "49.98");
+}
+
+/// The toolbar scenario's search step on a backend that does not declare
+/// `toolbars` (Win32, the composed toolbar) types into the composed search
+/// field through the normal text path, not the native-toolbar driver
+/// method, and the app sees the search; through a driver too.
+#[test]
+fn a_composed_toolbar_search_is_typed_into_as_text() {
+    let toolbar = scenarios()
+        .into_iter()
+        .find(|s| s.name == "toolbar")
+        .expect("the toolbar scenario");
+    let mut caps = toolbar.reference_capabilities();
+    caps.toolbars = false;
+    let app = toolbar.clone();
+    let search = Scenario::new("composed-search", move || app.app())
+        .type_in_toolbar_search("Search", "abc")
+        .expect_shown("toolbar search abc");
+    let mut target = HeadlessTarget::with_capabilities(search.app(), caps);
+    run(&search, &mut target).unwrap_or_else(|e| panic!("{e}"));
+    let driver = HeadlessDriver::with_capabilities(search.app(), caps);
+    let mut target = DriverTarget::new(driver, search.app());
+    run(&search, &mut target).unwrap_or_else(|e| panic!("{e}"));
+    // With native toolbars the step stays the native item's.
+    let mut target = HeadlessTarget::for_scenario(&toolbar);
+    run(&toolbar, &mut target).unwrap_or_else(|e| panic!("{e}"));
 }

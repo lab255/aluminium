@@ -805,10 +805,7 @@ fn subtrees(ui: &HeadlessUi, parent: NativeParent, layout: bool) -> Vec<String> 
 fn block(ui: &HeadlessUi, id: WidgetId, w: &FakeWidget, layout: bool) -> String {
     let mut block = describe(w, layout);
     block.push('\n');
-    for nested in [
-        NativeParent::ScrollContent(id),
-        NativeParent::SurfaceContent(id),
-    ] {
+    for nested in crate::tree::content_parents(id) {
         for child in subtrees(ui, nested, layout) {
             push_indented(&mut block, &child, 1);
         }
