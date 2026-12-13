@@ -17,7 +17,10 @@
       "default": "./reactive.js"
     },
     "./schema.js": "./schema.js",
-    "./host/*": "./host/*",
+    "./host/*.js": {
+      "types": "./host/*.d.ts",
+      "default": "./host/*.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -29,11 +32,12 @@
     "schema.js",
     "wire.d.ts",
     "host/runner.js",
+    "host/runner.d.ts",
     "host/worker.js",
     "host/platform.js"
   ],
   "scripts": {
-    "typecheck": "tsc -p ../../examples/tsconfig.json && tsc -p test/tsconfig.json && tsc -p test/tsconfig.nodenext.json && node test/doc-snippets.mjs",
+    "typecheck": "tsc -p ../../examples/tsconfig.json && tsc -p test/tsconfig.json && tsc -p test/tsconfig.nodenext.json && node test/doc-snippets.mjs && node test/host-types.mjs",
     "test": "node test/reactive.test.mjs",
     "test:node": "node test/reactive.test.mjs",
     "test:bun": "bun test/reactive.test.mjs"

@@ -6,8 +6,12 @@
   "license": "MIT",
   "type": "module",
   "main": "./index.js",
+  "types": "./index.d.ts",
   "exports": {
-    ".": "./index.js",
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
     "./package.json": "./package.json"
   },
   "bin": {
@@ -15,6 +19,7 @@
   },
   "files": [
     "index.js",
+    "index.d.ts",
     "host.js",
     "ffi.js",
     "main-native.js",
