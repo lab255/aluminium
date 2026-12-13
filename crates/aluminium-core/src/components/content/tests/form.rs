@@ -1013,6 +1013,36 @@ fn a_grouped_section_uses_the_platforms_group_surface_where_the_backend_paints_i
         .is_some());
 }
 
+/// A `Group` is the platform's group box too where the backend paints
+/// one (`SurfaceRole::Group`), unless the theme draws its own controls.
+#[test]
+fn a_group_uses_the_platforms_group_surface_where_the_backend_paints_it() {
+    use crate::protocol::SurfaceRole;
+    use crate::theme::ControlStyle;
+    let mount = |theme: Theme, roles: bool| {
+        let mut caps = crate::headless::headless_capabilities();
+        caps.surface_roles = roles;
+        HeadlessUi::with_capabilities(
+            App::new()
+                .window(Window::new("t", || {
+                    Group::new("Network").child(Text::new("Connected")).into()
+                }))
+                .theme(theme),
+            caps,
+        )
+    };
+    let look = |ui: &HeadlessUi| {
+        let w = &ui.widgets[&tagged(ui, tags::GROUP)[0]];
+        (w.chrome.surface_role, w.background.is_some())
+    };
+    let ui = mount(macos(), true);
+    assert_eq!(look(&ui).0, Some(SurfaceRole::Group));
+    let ui = mount(macos().with_control_style(ControlStyle::Themed), true);
+    assert_eq!(look(&ui), (None, true), "themed");
+    let ui = mount(macos(), false);
+    assert_eq!(look(&ui), (None, true), "no surface roles");
+}
+
 /// A checkbox row sits in the control column, its title its own: aligned
 /// with the controls above it in a label column, at the label's edge when
 /// stacked, leading in a grouped row.

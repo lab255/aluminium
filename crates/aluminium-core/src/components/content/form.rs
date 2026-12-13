@@ -681,7 +681,7 @@ fn row_gap(theme: &crate::theme::Theme) -> f32 {
 /// ([`SurfaceRole::Group`](crate::protocol::SurfaceRole::Group)) rather
 /// than the theme's `group` style: when the backend paints surface roles
 /// and the theme does not ask for themed controls everywhere.
-fn native_group_surface() -> bool {
+pub(super) fn native_group_surface() -> bool {
     crate::theme::use_control_style() != crate::theme::ControlStyle::Themed
         && crate::runtime::with_current_host(|host, _, _| host.capabilities().surface_roles)
             .unwrap_or(false)
