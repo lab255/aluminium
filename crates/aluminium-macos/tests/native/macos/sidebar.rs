@@ -66,6 +66,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_window_resize_is_neither_reported_nor_saved,
     ),
     (
+        "sidebar::a_window_resize_keeps_three_panes_dividers",
+        a_window_resize_keeps_three_panes_dividers,
+    ),
+    (
         "sidebar::a_fixed_pane_after_the_sidebar_keeps_its_exact_size",
         a_fixed_pane_after_the_sidebar_keeps_its_exact_size,
     ),
@@ -909,4 +913,54 @@ fn closing_the_window_removes_the_layouts_observer() {
     driver.pump(SETTLE);
     let alive = objc2::rc::autoreleasepool(|_| weak.load().is_some());
     assert!(!alive, "the observer outlives its window");
+}
+
+/// Three panes through a window resize: squeezed as the contract's clamp
+/// shrinks them (in proportion, never below their minimums), unreported,
+/// and back at the core's sizes as the window grows again.
+fn a_window_resize_keeps_three_panes_dividers() {
+    take_changes();
+    let app = App::new().window(
+        Window::new("Mailboxes", || {
+            SplitView::new()
+                .pane(
+                    Pane::new(Text::new("sidebar"))
+                        .size(300.0)
+                        .limits(100.0, f32::INFINITY)
+                        .sidebar(),
+                )
+                .pane(
+                    Pane::new(Text::new("list"))
+                        .size(300.0)
+                        .limits(100.0, f32::INFINITY),
+                )
+                .pane(Pane::new(Text::new("detail")).limits(200.0, f32::INFINITY))
+                .on_change(|c| CHANGES.with(|l| l.borrow_mut().push(c)))
+                .into()
+        })
+        .style(WindowStyle::Unified)
+        .size(902.0, 500.0),
+    );
+    let mut driver = driver(app);
+    let window = WindowId(1);
+    driver.pump(SETTLE);
+    assert!(driver.sidebar_controller(window).is_some(), "hosted");
+    let split = only(&driver, WidgetKind::SplitView);
+    let panes = driver.split_panes(split);
+    let widths = || -> Vec<f64> { panes.iter().map(|p| in_window(p).size.width).collect() };
+    assert_eq!(widths(), vec![300.0, 300.0, 300.0]);
+    take_changes();
+
+    driver.resize_window(window, 602.0, 500.0).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(
+        widths(),
+        vec![200.0, 200.0, 200.0],
+        "shrunk in proportion, the detail at its minimum"
+    );
+    driver.resize_window(window, 902.0, 500.0).unwrap();
+    settle_until(&mut driver, || widths() == vec![300.0, 300.0, 300.0]);
+    assert_eq!(widths(), vec![300.0, 300.0, 300.0], "back as it grows");
+    let changes = take_changes();
+    assert!(changes.is_empty(), "the resize is reported: {changes:?}");
 }

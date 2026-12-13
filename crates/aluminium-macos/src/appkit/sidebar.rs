@@ -757,11 +757,13 @@ fn apply_items(
         limits(item, pane, i);
     }
     split.layoutSubtreeIfNeeded();
-    // Each visible pane but the last at its size, left to right, each
-    // from where its slot starts once the ones before it are placed (a
-    // divider has its own point or overlays the next slot,
-    // `leading_divider`).
+    // Each visible pane but the last at the size it shows at this width
+    // (the contract's clamp, `split_shown_sizes`: the core's size while
+    // every pane fits), left to right, each from where its slot starts
+    // once the ones before it are placed (a divider has its own point or
+    // overlays the next slot, `leading_divider`).
     let last = panes.len() - 1;
+    let shown = split_shown_sizes(panes, split.bounds().size.width as f32);
     let views = split.arrangedSubviews();
     for (i, pane) in panes.iter().enumerate() {
         if pane.collapsed {
@@ -771,7 +773,7 @@ fn apply_items(
             break;
         }
         let frame = views.objectAtIndex(i).frame();
-        let want = f64::from(pane.size) + leading_divider(&split, i);
+        let want = f64::from(shown[i].round()) + leading_divider(&split, i);
         // The first visible slot starts at the edge (an expanding sidebar
         // slides in from before it).
         let start = if panes[..i].iter().all(|p| p.collapsed) {
