@@ -214,41 +214,101 @@ fn an_ops_client_builds_the_same_native_tree_as_the_rust_builders() {
     );
 }
 
+/// The mutations an op batch causes, applied to `ui` as well.
+fn apply_and_take(ui: &mut HeadlessUi, ops: &[Op]) -> Vec<Mutation> {
+    ui.core().apply_ops(ops).unwrap();
+    let batch = ui.core().flush();
+    ui.apply_mutations(batch.clone());
+    batch
+}
+
+fn only_patches(batch: &[Mutation], what: &str) {
+    assert!(!batch.is_empty(), "{what} must change something");
+    for m in batch {
+        assert!(
+            matches!(m, Mutation::SetProp { .. } | Mutation::SetFrame { .. }),
+            "{what} may only patch: {m:?}"
+        );
+    }
+}
+
+/// Kit to kit on a mounted subtree only patches, and so does clearing it:
+/// back to the app's kit, exactly as before.
 #[test]
 fn set_theme_on_a_node_re_themes_its_subtree_with_set_prop_and_set_frame_only() {
-    let core = UiCore::new(App::new());
-    core.init();
-    core.apply_ops(&form_ops()).unwrap();
-    let created = core.flush();
-    assert!(created.iter().any(|m| matches!(m, Mutation::Create { .. })));
+    let mut ui = client(&form_ops());
+    let before = dump(&ui);
 
-    core.apply_ops(&[Op::SetTheme {
-        target: ThemeTarget::Node(NodeId(2)),
-        theme: ThemeSpec::Kit(Box::new(DesignKit::aluminium().control_height(40.0))),
-    }])
-    .unwrap();
-    let batch = core.flush();
-    assert!(!batch.is_empty(), "the new theme must change something");
-    for m in &batch {
-        assert!(
-            matches!(m, Mutation::SetProp { .. } | Mutation::SetFrame { .. }),
-            "re-theming may only patch: {m:?}"
-        );
-    }
+    let batch = apply_and_take(
+        &mut ui,
+        &[Op::SetTheme {
+            target: ThemeTarget::Node(NodeId(2)),
+            theme: ThemeSpec::Kit(Box::new(DesignKit::aluminium().control_height(40.0))),
+        }],
+    );
+    only_patches(&batch, "re-theming");
     assert!(batch.iter().any(|m| matches!(m, Mutation::SetFrame { .. })));
+    assert_ne!(dump(&ui), before);
 
-    // Back to the inherited theme: patches again, nothing created.
-    core.apply_ops(&[Op::SetTheme {
-        target: ThemeTarget::Node(NodeId(2)),
-        theme: ThemeSpec::Inherit,
-    }])
-    .unwrap();
-    for m in &core.flush() {
-        assert!(
-            matches!(m, Mutation::SetProp { .. } | Mutation::SetFrame { .. }),
-            "un-theming may only patch: {m:?}"
-        );
-    }
+    let batch = apply_and_take(
+        &mut ui,
+        &[Op::SetTheme {
+            target: ThemeTarget::Node(NodeId(2)),
+            theme: ThemeSpec::Inherit,
+        }],
+    );
+    only_patches(&batch, "un-theming");
+    assert_eq!(dump(&ui), before, "back to the app's kit");
+}
+
+/// System theme to a kit is a tier swap, approved as for builders
+/// (WS-2C): the platform's button gives way to the kit's drawn one, so
+/// widgets are destroyed and created. Not a patch, by design; back to the
+/// system theme swaps again and restores the native button.
+#[test]
+fn set_theme_from_the_system_theme_to_a_kit_swaps_tiers() {
+    let mut ui = client(&[
+        create(1, "VStack"),
+        create(2, "Button"),
+        prop(2, "label", text("Save")),
+        slot(1, "children", 2),
+        open(1),
+    ]);
+    let before = dump(&ui);
+    assert_eq!(
+        ui.widget(ui.find_by_text("Save").unwrap()).kind,
+        WidgetKind::Button
+    );
+
+    let batch = apply_and_take(
+        &mut ui,
+        &[Op::SetTheme {
+            target: ThemeTarget::Node(NodeId(1)),
+            theme: ThemeSpec::Kit(Box::new(DesignKit::aluminium())),
+        }],
+    );
+    assert!(
+        batch.iter().any(|m| matches!(m, Mutation::Destroy { .. })),
+        "the native button goes: {batch:?}"
+    );
+    assert!(batch.iter().any(|m| matches!(
+        m,
+        Mutation::Create {
+            kind: WidgetKind::Surface,
+            ..
+        }
+    )));
+    let label = ui.find_by_text("Save").unwrap();
+    assert_eq!(ui.widget(label).kind, WidgetKind::Label, "drawn by the kit");
+
+    apply_and_take(
+        &mut ui,
+        &[Op::SetTheme {
+            target: ThemeTarget::Node(NodeId(1)),
+            theme: ThemeSpec::Inherit,
+        }],
+    );
+    assert_eq!(dump(&ui), before, "the native button is back");
 }
 
 // ---------------------------------------------------------------------------
