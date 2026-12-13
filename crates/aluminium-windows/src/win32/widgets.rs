@@ -1018,12 +1018,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             }
         }
         Prop::Backdrop(backdrop) => {
-            let changed = shared
-                .state
-                .borrow_mut()
-                .widgets
-                .get_mut(&id.0)
-                .is_some_and(|w| std::mem::replace(&mut w.backdrop, backdrop) != backdrop);
+            let changed = super::order::set_backdrop(&mut shared.state.borrow_mut(), id, backdrop);
             if changed {
                 super::order::restack(shared, id);
             }
@@ -1765,6 +1760,9 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
         match st.widgets.remove(&id.0) {
             Some(w) => {
                 st.widget_ids.remove(&key(w.hwnd));
+                if w.backdrop {
+                    super::order::forget_backdrop(&mut st, w.parent, id);
+                }
                 let updown = w.number.as_ref().map(|n| n.updown);
                 if let Some(u) = updown {
                     st.widget_ids.remove(&key(u));
