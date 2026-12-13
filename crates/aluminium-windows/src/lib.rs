@@ -154,6 +154,37 @@ mod capability_tests {
         assert!(!c.toolbars);
     }
 
+    /// WS-5D3, after WS-2C (#47): themed surfaces take a shortcut and
+    /// report a control's state, so `Auto` draws the stateful controls and
+    /// buttons with a shortcut themed on Windows too, rather than keeping
+    /// them native for keyboard or accessibility's sake.
+    #[test]
+    fn auto_themes_stateful_controls_and_shortcut_buttons() {
+        use aluminium_core::controls::{resolve_tier_for, ControlKind, ControlNeeds, Tier};
+        use aluminium_core::ControlStyle;
+        let c = super::WindowsBackend::capabilities();
+        assert!(c.surface_key_equivalents && c.surface_accessibility_state);
+        let auto = |kind, needs| resolve_tier_for(kind, needs, None, ControlStyle::Auto, &c);
+        for kind in [
+            ControlKind::Checkbox,
+            ControlKind::Switch,
+            ControlKind::Slider,
+            ControlKind::ProgressBar,
+            ControlKind::Select,
+        ] {
+            assert_eq!(
+                auto(kind, ControlNeeds::default()),
+                Tier::Themed,
+                "{kind:?}"
+            );
+        }
+        let shortcut = ControlNeeds {
+            shortcut: true,
+            default_or_cancel_role: true,
+        };
+        assert_eq!(auto(ControlKind::Button, shortcut), Tier::Themed);
+    }
+
     /// WS-5E: the Appliance kinds. Web views are declared for a system
     /// with the WebView2 runtime (a running backend probes it); reopen
     /// stays off, as Windows has no Dock.
