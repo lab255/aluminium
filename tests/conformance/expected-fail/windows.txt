@@ -21,6 +21,5 @@ scale: step 0 mismatch window1.size — the Windows runner's 1024x768 screen cap
 # (aluminium_testkit::native::hooks); only an input the backend has no
 # method for still fails, until the backend adopts the unified names in
 # wave 4.
-context-menu: step 1 missing-hook secondary_click — Win32TestDriver has no secondary click on a widget (WS-1D's secondary_click; owner WS-5, wave 4)
-visual-props: step 0 missing-readback opacity — Win32TestDriver cannot read a surface's presented opacity back (owner WS-5, wave 4)
+visual-props: step 3 mismatch #1.opacity — the conformance runner's executable declares no Windows 8 manifest, so Win32 has no layered child windows and a surface's opacity stays 1 (Capabilities report surface_opacity false there; an app built from the templates has the manifest)
 crud-rs: step 23 missing-hook respond_to_next_alert_with_key — Win32TestDriver cannot answer an alert with a key (Return must press Cancel on the delete alert; owner WS-5D, wave 4)

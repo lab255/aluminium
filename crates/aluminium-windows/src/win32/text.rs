@@ -14,9 +14,9 @@ use crate::logic::{font_height_px, to_pt};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateFontW, DeleteDC, DeleteObject, DrawTextW, GetTextMetricsW,
-    SelectObject, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
-    DT_CALCRECT, DT_NOPREFIX, DT_WORDBREAK, FF_DONTCARE, FW_BOLD, FW_NORMAL, HDC, HFONT, HGDIOBJ,
+    CreateCompatibleDC, CreateFontW, DeleteDC, DeleteObject, DrawTextW, GetTextFaceW,
+    GetTextMetricsW, SelectObject, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+    DEFAULT_PITCH, DT_CALCRECT, DT_NOPREFIX, DT_WORDBREAK, FF_DONTCARE, HDC, HFONT, HGDIOBJ,
     OUT_DEFAULT_PRECIS, TEXTMETRICW,
 };
 use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
@@ -60,13 +60,14 @@ pub(super) fn message_font_face() -> [u16; 32] {
 /// pixel height is `size × dpi / 96`, exactly like a frame: 13 pt at
 /// 144 DPI is a 20 px em. (The typographic `size × dpi / 72` would draw
 /// text a third larger than the frame the core measured it into.)
-pub(super) fn create_font(face: &[u16; 32], size_pt: f32, bold: bool, dpi: u32) -> HFONT {
+///
+/// `weight` is the CSS-style numeric weight (400 regular, 700 bold), which
+/// is also GDI's `lfWeight` scale; a variable face such as Segoe UI
+/// Variable renders its named instances (Light, Semilight, Semibold) for
+/// the weights between.
+pub(super) fn create_font(face: &[u16; 32], size_pt: f32, weight: u16, dpi: u32) -> HFONT {
     let height = font_height_px(size_pt, dpi);
-    let weight = if bold {
-        FW_BOLD.0 as i32
-    } else {
-        FW_NORMAL.0 as i32
-    };
+    let weight = i32::from(weight.clamp(1, 1000));
     // SAFETY: face is a NUL-terminated buffer that outlives the call.
     unsafe {
         CreateFontW(
@@ -86,6 +87,58 @@ pub(super) fn create_font(face: &[u16; 32], size_pt: f32, bold: bool, dpi: u32) 
             PCWSTR(face.as_ptr()),
         )
     }
+}
+
+/// The face every control and the measurer use: Segoe UI Variable Text
+/// (Windows 11's UI font, the face WinUI's type ramp is drawn in) when the
+/// system message font is the stock Segoe UI and the variable face is
+/// installed; otherwise the message font's face, so a user's own choice of
+/// message font stands.
+pub(super) fn ui_font_face() -> [u16; 32] {
+    let message = message_font_face();
+    if !face_is(&message, "Segoe UI") {
+        return message;
+    }
+    let variable = face_buffer("Segoe UI Variable Text");
+    if face_installed(&variable) {
+        variable
+    } else {
+        message
+    }
+}
+
+pub(super) fn face_buffer(name: &str) -> [u16; 32] {
+    let mut face = [0u16; 32];
+    for (slot, unit) in face.iter_mut().take(31).zip(name.encode_utf16()) {
+        *slot = unit;
+    }
+    face
+}
+
+fn face_is(face: &[u16; 32], name: &str) -> bool {
+    let len = face.iter().position(|&u| u == 0).unwrap_or(face.len());
+    String::from_utf16_lossy(&face[..len]).eq_ignore_ascii_case(name)
+}
+
+/// Whether GDI maps `face` to itself rather than substituting another face.
+pub(super) fn face_installed(face: &[u16; 32]) -> bool {
+    let font = create_font(face, 12.0, 400, 96);
+    if font.0.is_null() {
+        return false;
+    }
+    let mut actual = [0u16; 32];
+    // SAFETY: a temporary memory DC and font, both released below; the
+    // previous font is restored before the font is deleted.
+    let len = unsafe {
+        let hdc = CreateCompatibleDC(None);
+        let prev = SelectObject(hdc, HGDIOBJ::from(font));
+        let len = GetTextFaceW(hdc, Some(&mut actual));
+        SelectObject(hdc, prev);
+        let _ = DeleteDC(hdc);
+        let _ = DeleteObject(font.into());
+        len
+    };
+    len > 0 && actual == *face
 }
 
 /// A font's metrics, read by selecting it into `hdc` (and restoring the
@@ -124,7 +177,7 @@ pub(super) struct Win32Measurer {
     hdc: HDC,
     face: [u16; 32],
     dpi: Rc<Cell<u32>>,
-    /// (size bits, bold, dpi) -> (font, line height in pixels).
+    /// (size bits, weight, dpi) -> (font, line height in pixels).
     fonts: RefCell<FontCache>,
 }
 
@@ -147,11 +200,11 @@ impl Win32Measurer {
     fn font(&self, style: &TextStyle, dpi: u32) -> (HFONT, i32) {
         // TODO: select a tabular-figure face for MonoDigits. Omitting family
         // from this cache/path deliberately falls back to the System face.
-        let cache_key = (style.size.to_bits(), style.is_bold(), dpi);
+        let cache_key = (style.size.to_bits(), style.weight.0, dpi);
         if let Some(entry) = self.fonts.borrow().get(&cache_key) {
             return *entry;
         }
-        let font = create_font(&self.face, style.size, style.is_bold(), dpi);
+        let font = create_font(&self.face, style.size, style.weight.0, dpi);
         let line_px = text_metrics(self.hdc, font)
             .map(|tm| tm.tmHeight)
             .unwrap_or_else(|| (style.size * 1.4 * dpi as f32 / 96.0).ceil() as i32);
@@ -160,13 +213,55 @@ impl Win32Measurer {
     }
 }
 
+impl Win32Measurer {
+    /// Text with a line height: broken into lines exactly as `label_paint`
+    /// breaks them, each line box `factor × line_px` tall.
+    fn measure_spaced(
+        &self,
+        text: &str,
+        font: HFONT,
+        line_px: i32,
+        factor: f32,
+        max_width: Option<f32>,
+        dpi: u32,
+    ) -> Size {
+        let hdc = self.hdc;
+        // SAFETY: hdc is a live memory DC; the previous font is restored
+        // below.
+        let prev = (!font.0.is_null()).then(|| unsafe { SelectObject(hdc, font.into()) });
+        let width = |s: &str| super::label_paint::text_width(hdc, s);
+        let max_px = max_width.map(|w| (w * dpi as f32 / 96.0).floor() as i32);
+        let fits = |s: &str| max_px.is_none_or(|m| width(s) <= m);
+        let lines = super::label_paint::spaced_lines(
+            text,
+            max_px.is_some().then_some(&fits as &dyn Fn(&str) -> bool),
+        );
+        let widest = lines.iter().map(|l| width(l)).max().unwrap_or(0);
+        if let Some(prev) = prev {
+            // SAFETY: restores the font selected before.
+            unsafe { SelectObject(hdc, prev) };
+        }
+        let step = super::label_paint::line_step(line_px, factor);
+        Size::new(
+            to_pt(widest, dpi),
+            to_pt(step * lines.len().max(1) as i32, dpi),
+        )
+    }
+}
+
 impl TextMeasurer for Win32Measurer {
     fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
         let dpi = self.dpi.get().max(1);
         let (font, line_px) = self.font(style, dpi);
-        let line_h = to_pt(line_px, dpi);
+        let line_h = match super::label_paint::spacing(style.line_height) {
+            Some(factor) => to_pt(super::label_paint::line_step(line_px, factor), dpi),
+            None => to_pt(line_px, dpi),
+        };
         if text.is_empty() {
             return Size::new(0.0, line_h);
+        }
+        if let Some(factor) = super::label_paint::spacing(style.line_height) {
+            return self.measure_spaced(text, font, line_px, factor, max_width, dpi);
         }
         let mut buf: Vec<u16> = text.encode_utf16().collect();
         let mut rect = RECT {
