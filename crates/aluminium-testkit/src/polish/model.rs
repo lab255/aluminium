@@ -305,19 +305,10 @@ pub fn mount(preset: Preset, size: (f32, f32), content: impl Fn() -> View + 'sta
 
 /// Mount `content` as `options` say.
 pub fn mount_with(options: MountOptions, content: impl Fn() -> View + 'static) -> Layout {
-    let app = options.app(content);
-    mount_app(options, app)
-}
-
-/// [`mount_with`] for the app `options` build ([`MountOptions::app`]) as a
-/// caller adjusted it: a native mount's shadow takes the adjustments its
-/// driver made to the app it launched (`TestDriverExt::shadow_app`, a
-/// pinned control tier), so both compose the same widgets with the same
-/// ids.
-pub(crate) fn mount_app(options: MountOptions, app: App) -> Layout {
     let theme = options.resolved_theme();
     let metrics = options.metrics();
     let (width, height) = options.size;
+    let app = options.app(content);
     let core = UiCore::new(app);
     core.set_measurer(HeuristicMeasurer);
     core.set_metrics(metrics);
