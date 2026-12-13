@@ -543,22 +543,28 @@ fn sync_field_chrome(shared: &Rc<Shared>, id: WidgetId) {
     }
 }
 
-/// Give an editor its `WS_BORDER` frame, or take it away.
+/// Give an editor its frame, or take it away. An `EDIT` created with
+/// `WS_BORDER` turns it into `WS_EX_CLIENTEDGE` (applications marked for
+/// Windows 4.0 and later), so both bits count; the frame given back is
+/// the client edge such an `EDIT` has.
 fn set_editor_frame(hwnd: HWND, framed: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE,
+        WS_EX_CLIENTEDGE,
+    };
     // SAFETY: plain style changes on a live child window; SWP_FRAMECHANGED
     // recomputes its non-client area.
     unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            GetWindowLongW, SetWindowLongW, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE,
-        };
         let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
-        let wanted = if framed {
-            style | WS_BORDER.0
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let (want_style, want_ex) = if framed {
+            (style, ex | WS_EX_CLIENTEDGE.0)
         } else {
-            style & !WS_BORDER.0
+            (style & !WS_BORDER.0, ex & !WS_EX_CLIENTEDGE.0)
         };
-        if wanted != style {
-            SetWindowLongW(hwnd, GWL_STYLE, wanted as i32);
+        if (want_style, want_ex) != (style, ex) {
+            SetWindowLongW(hwnd, GWL_STYLE, want_style as i32);
+            SetWindowLongW(hwnd, GWL_EXSTYLE, want_ex as i32);
             let _ = SetWindowPos(
                 hwnd,
                 None,

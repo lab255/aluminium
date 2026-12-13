@@ -2351,7 +2351,7 @@ fn a_themed_button_surface_takes_its_shortcut_and_role_from_a_text_field() {
 /// plain surface (a dialog panel).
 #[test]
 fn an_editor_in_themed_field_chrome_has_no_frame() {
-    use windows::Win32::UI::WindowsAndMessaging::WS_BORDER;
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, WS_BORDER, WS_EX_CLIENTEDGE};
     let _serial = serial();
     let driver = start(window(|| {
         Column::new()
@@ -2371,8 +2371,15 @@ fn an_editor_in_themed_field_chrome_has_no_frame() {
     }));
     let framed = |n: usize| {
         let hwnd = driver.hwnd(nth(&driver, WidgetKind::TextInput, n)).unwrap();
-        // SAFETY: plain query.
-        (unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32) & WS_BORDER.0 != 0
+        // SAFETY: plain queries. An EDIT turns WS_BORDER into a client
+        // edge when it is created; either is a frame.
+        let (style, ex) = unsafe {
+            (
+                GetWindowLongW(hwnd, GWL_STYLE) as u32,
+                GetWindowLongW(hwnd, GWL_EXSTYLE) as u32,
+            )
+        };
+        style & WS_BORDER.0 != 0 || ex & WS_EX_CLIENTEDGE.0 != 0
     };
     assert!(framed(0), "a native field keeps its frame");
     assert!(framed(1), "a field in a plain surface keeps its frame");
