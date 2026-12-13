@@ -84,8 +84,10 @@ pub enum GridCollapse {
     /// grid's own width is less than its columns' minimum widths plus the
     /// gaps between them; back to columns when it is wide enough. The
     /// decision uses the grid's width, not the window's, and no widget is
-    /// created or destroyed either way. A cell spanning rows (a section
-    /// background) spans the stacked rows of those rows.
+    /// created or destroyed either way. A cell spanning rows takes a
+    /// stacked row of its own like any other; a [`GridItem::behind`] cell
+    /// (a section background) spans the stacked rows of the rows it
+    /// covers.
     Stack,
 }
 
@@ -370,7 +372,7 @@ impl From<Grid> for View {
             container = container.padding(padding);
         }
         let view = edit_style(aligning_visible_edges(container.into()), move |s| {
-            s.grid_mut().columns = columns;
+            s.grid_mut().columns = columns.clone();
             s.grid_mut().collapse = collapse;
             s.set_row_gap(row_spacing);
         });

@@ -12,7 +12,7 @@ use crate::protocol::{ControlSize, Size, TextMeasurer, TextStyle, WidgetKind};
 use crate::runtime::tree::store::{LKey, Node, TextPolicy};
 use crate::style::{Align, Dim, Edges, Justify, Style};
 use crate::view::{ElementKind, View, ViewNode};
-use slotmap::SlotMap;
+use slotmap::{SecondaryMap, SlotMap};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -675,20 +675,74 @@ pub(crate) struct SemanticState<'a> {
     /// Frame sizes before the coming layout: the root's, and those of the
     /// children of every dirty node.
     sizes: HashMap<LKey, (f32, f32)>,
-    /// Scroll views whose gutter this layout decided from a layout at the
-    /// gutter-less width (see [`SemanticPass::scroll_gutter`]).
+    /// Scroll views whose gutter this layout turned on from a layout at
+    /// the gutter-less width (see [`SemanticPass::scroll_gutter`]).
     gutters_decided: HashSet<LKey>,
+    /// Scroll views whose gutter this layout dropped to decide it again at
+    /// the gutter-less width; once per layout.
+    gutters_redecided: HashSet<LKey>,
+    /// Every node dirty in any round of this layout: what the frame
+    /// emission must walk (see [`Self::touched`]).
+    touched: HashSet<LKey>,
+    /// What the last layout left, kept between layouts.
+    memo: &'a mut SecondaryMap<LKey, NodeMemo>,
 }
 
 impl<'a> SemanticState<'a> {
-    pub(crate) fn new(policies: &'a HashMap<taffy::NodeId, TextPolicy>) -> Self {
+    pub(crate) fn new(
+        policies: &'a HashMap<taffy::NodeId, TextPolicy>,
+        memo: &'a mut SecondaryMap<LKey, NodeMemo>,
+    ) -> Self {
         Self {
             policies,
             dirty: HashSet::new(),
             sizes: HashMap::new(),
             gutters_decided: HashSet::new(),
+            gutters_redecided: HashSet::new(),
+            touched: HashSet::new(),
+            memo,
         }
     }
+
+    /// The nodes dirty in any round of this layout. A node outside it laid
+    /// out from the same style and subtree as before, so if its box is the
+    /// same its subtree's frames are too.
+    pub(crate) fn touched(self) -> HashSet<LKey> {
+        self.touched
+    }
+}
+
+/// What the layout pass knew of a node after the last layout (WS-9 Phase
+/// D), so the next layout looks only at what changed. Kept per node in
+/// `Tree::layout_memo`; a removed node's entry goes with its key.
+#[derive(Default)]
+pub(crate) struct NodeMemo {
+    /// Whether a `Scroll` lives in the subtree (`None` until known), for
+    /// the scroll-ancestor relaxation.
+    pub(crate) contains_scroll: Option<bool>,
+    /// How a column last placed its children (see [`Placed`]).
+    placed: Option<Placed>,
+    /// A scroll view's committed gutter decision (see [`ScrollMemo`]).
+    scroll: Option<ScrollMemo>,
+    /// What the frame emission last sent for the node and its children.
+    pub(crate) emitted: Option<crate::runtime::tree::layout_pass::Emitted>,
+}
+
+/// A column's children as the semantic pass last gave them their
+/// margins: while the column keeps these children and its alignment, a
+/// clean child keeps the margins it has (a column sets no baseline).
+#[derive(PartialEq)]
+struct Placed {
+    alignment_rects: bool,
+    children: Vec<LKey>,
+}
+
+/// A scroll view's viewport size and content height when its gutter was
+/// last looked at.
+#[derive(Clone, Copy)]
+struct ScrollMemo {
+    viewport: (f32, f32),
+    content_height: f32,
 }
 
 /// The part of [`apply_semantics`] that needs no computed layout, applied
@@ -730,6 +784,9 @@ thread_local! {
     /// this thread. Tests compare it to show the passes walk the changed
     /// path, not the tree.
     pub(crate) static SEMANTIC_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Margins the semantic passes looked at (`set_margin` calls), on this
+    /// thread.
+    pub(crate) static MARGINS_SET: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 struct SemanticPass<'a, 's> {
@@ -758,9 +815,10 @@ impl SemanticPass<'_, '_> {
         if node.children.is_empty() {
             return;
         }
-        if node.kind == ElementKind::Scroll {
-            self.scroll_gutter(key);
-        }
+        // Whether this subtree's content changed in this pass: a scroll
+        // view decides its gutter only once its content has settled at the
+        // width it has (a grid inside may change its shape first).
+        let outer = std::mem::take(&mut self.changed);
         for &child in &node.children {
             if self.needs_visit(child) {
                 self.visit(child);
@@ -768,6 +826,11 @@ impl SemanticPass<'_, '_> {
         }
         self.collapse_grid(key);
         self.place_children(key);
+        if node.kind == ElementKind::Scroll {
+            let settled = !self.changed;
+            self.scroll_gutter(key, settled);
+        }
+        self.changed |= outer;
     }
 
     /// Whether the layout just computed may have changed `key`'s
@@ -798,6 +861,7 @@ impl SemanticPass<'_, '_> {
             return;
         }
         self.state.dirty.insert(key);
+        self.state.touched.insert(key);
         for &child in &node.children {
             let size = self.size(child);
             self.state.sizes.insert(child, size);
@@ -855,16 +919,17 @@ impl SemanticPass<'_, '_> {
                 .expect("taffy set_style");
             changed = true;
         }
-        // Stacked rows: each visible cell its own, in row-major order. A
-        // cell behind others (a section's background, one row or several)
-        // or spanning rows covers the stacked rows of the rows it covered
-        // instead of taking one; a hidden cell takes none, so it leaves no
-        // gap. A stacked grid is placed again whenever it is visited, since
-        // a cell may have been shown or hidden.
+        // Stacked rows: each visible cell its own, in row-major order (a
+        // control spanning rows too). Only a cell marked behind the others
+        // (a section's background, one row or several) covers the stacked
+        // rows of the rows it covered instead of taking one; a hidden cell
+        // takes none, so it leaves no gap. A stacked grid is placed again
+        // whenever it is visited, since a cell may have been shown or
+        // hidden.
         let through: Vec<LKey> = node.children.iter().map(|&c| self.through(c)).collect();
         let cell_of = |i: usize| nodes[through[i]].style.semantics().and_then(|s| s.cell);
         let hidden = |i: usize| nodes[node.children[i]].hidden || nodes[through[i]].hidden;
-        let covers = |cell: &crate::style::GridCell| cell.behind || cell.row_span > 1;
+        let covers = |cell: &crate::style::GridCell| cell.behind;
         let mut order: Vec<(u16, u16, usize)> = Vec::new();
         for i in 0..node.children.len() {
             if let Some(cell) = cell_of(i) {
@@ -934,7 +999,8 @@ impl SemanticPass<'_, '_> {
 
     /// The narrowest a grid's columns go: per column the widest of its
     /// one-column cells at their minimum width (fixed columns their
-    /// width), plus the gaps between columns and the grid's padding.
+    /// width), plus the gaps between columns and the grid's padding. A cell
+    /// spanning rows counts in its column; a backdrop does not.
     fn grid_min_width(&self, key: LKey) -> f32 {
         let nodes = self.nodes;
         let node = &nodes[key];
@@ -955,7 +1021,7 @@ impl SemanticPass<'_, '_> {
                 continue;
             };
             let column = usize::from(cell.column);
-            if cell.span != 1 || cell.row_span != 1 || column >= columns.len() || child.hidden {
+            if cell.span != 1 || cell.behind || column >= columns.len() || child.hidden {
                 continue;
             }
             if matches!(grid.columns[column].width, ColumnWidth::Points(_)) {
@@ -1034,53 +1100,63 @@ impl SemanticPass<'_, '_> {
     /// [`scrollbar_inset`](crate::protocol::TextMeasurer::scrollbar_inset)
     /// is kept in every case.
     ///
-    /// Whether the content overflows is decided from a layout at the
-    /// gutter-less width, never one narrowed by an earlier gutter (narrower
-    /// content is taller, so a scroll bar could otherwise keep itself on
-    /// screen after the viewport grew or the content shrank). A gutter
-    /// left from an earlier layout is dropped for another round
-    /// ([`Self::drop_gutter_for_layout`] does so before the layout when the
-    /// scroll view changed); a gutter this layout added from a gutter-less
-    /// layout stays for the rest of it, so the decision cannot oscillate.
+    /// The gutter is decided at the gutter-less width, with the content
+    /// settled there (`settled`: this pass changed nothing below the scroll
+    /// view, so a grid inside has its shape for that width), so a window
+    /// opened at a size and one resized to it lay out the same, and a
+    /// scroll bar cannot keep itself on screen. A gutter, once on, is
+    /// kept while the content still overflows the narrowed viewport,
+    /// unless the viewport changed size or the content got shorter since:
+    /// then it is dropped for a round to decide again at the full width.
+    /// So an edit that keeps the content's height (a changed row) lays
+    /// nothing out at another width. Content that fits the narrowed
+    /// viewport fits the wider one too, so its gutter goes at once.
     ///
     /// [`ScrollMetrics::reserved`]: crate::metrics::ScrollMetrics::reserved
-    fn scroll_gutter(&mut self, key: LKey) {
+    fn scroll_gutter(&mut self, key: LKey, settled: bool) {
         let (permanent, gutter) = self.gutters();
+        if gutter <= permanent + MARGIN_EPSILON || !settled {
+            return;
+        }
         let taffy_node = self.nodes[key].taffy;
         let current = self.scrollbar_width(taffy_node);
-        let want = if current > permanent + MARGIN_EPSILON {
-            if self.state.gutters_decided.contains(&key) {
-                return;
-            }
-            // Laid out narrowed by an earlier layout's gutter: decide again
-            // at the full width.
-            permanent
-        } else {
-            let layout = self.layout(key);
-            if layout.content_size.height <= layout.size.height + MARGIN_EPSILON {
+        let layout = self.layout(key);
+        let now = ScrollMemo {
+            viewport: (layout.size.width, layout.size.height),
+            content_height: layout.content_size.height,
+        };
+        let before = self.state.memo.get(key).and_then(|m| m.scroll);
+        if let Some(memo) = self.state.memo.entry(key).map(|e| e.or_default()) {
+            memo.scroll = Some(now);
+        }
+        if self.state.gutters_decided.contains(&key) {
+            return;
+        }
+        let overflows = now.content_height > now.viewport.1 + MARGIN_EPSILON;
+        let on = current > permanent + MARGIN_EPSILON;
+        let want = if !on {
+            // At the full width: exact.
+            if !overflows {
                 return;
             }
             self.state.gutters_decided.insert(key);
             gutter
+        } else if !overflows {
+            permanent
+        } else {
+            let resized = before.is_none_or(|b| b.viewport != now.viewport);
+            let shorter =
+                before.is_some_and(|b| now.content_height < b.content_height - MARGIN_EPSILON);
+            if !(resized || shorter) || !self.state.gutters_redecided.insert(key) {
+                return;
+            }
+            permanent
         };
         if (want - current).abs() < MARGIN_EPSILON {
             return;
         }
         self.set_scrollbar_width(taffy_node, want);
         self.changed = true;
-    }
-
-    /// Before a layout of a scroll view that changed: drop a gutter left
-    /// from an earlier layout, so this one decides it at the gutter-less
-    /// width (see [`Self::scroll_gutter`]) without spending a round on it.
-    fn drop_gutter_for_layout(&mut self, key: LKey) {
-        let (permanent, _) = self.gutters();
-        let taffy_node = self.nodes[key].taffy;
-        if self.scrollbar_width(taffy_node) > permanent + MARGIN_EPSILON
-            && !self.state.gutters_decided.contains(&key)
-        {
-            self.set_scrollbar_width(taffy_node, permanent);
-        }
     }
 
     /// The measurer's permanent gutter and the gutter an overflowing scroll
@@ -1164,6 +1240,9 @@ impl SemanticPass<'_, '_> {
         // A transparent host's child fills it (its margins went to the
         // host), so there is nothing to place inside it.
         if parent.layout_transparent && parent.children.len() == 1 {
+            return;
+        }
+        if self.place_column(key, |pass, c| pass.state.dirty.contains(&c)) {
             return;
         }
         let mut margins = self.static_margins(key);
@@ -1257,10 +1336,69 @@ impl SemanticPass<'_, '_> {
         Some(())
     }
 
+    /// A column's margins (it aligns no baselines, so they are its
+    /// [static margins](Self::static_margins)), given only to the children
+    /// `changed` names while the column keeps the children and alignment
+    /// it had when it last placed them all: a clean child of an unchanged
+    /// column keeps its margins, so a changed row of a long list sets one.
+    /// Returns `false`, changing nothing, when `key` is not laid out as a
+    /// column (rows and grids align baselines, which involve every child).
+    fn place_column(&mut self, key: LKey, changed: impl Fn(&Self, LKey) -> bool) -> bool {
+        let nodes = self.nodes;
+        let node = &nodes[key];
+        if self.axis(node) != Axis::Column {
+            if let Some(memo) = self.state.memo.get_mut(key) {
+                memo.placed = None;
+            }
+            return false;
+        }
+        let placed = Placed {
+            alignment_rects: node.style.semantics().is_some_and(|s| s.alignment_rects),
+            children: Vec::new(),
+        };
+        let same = self
+            .state
+            .memo
+            .get(key)
+            .and_then(|m| m.placed.as_ref())
+            .is_some_and(|p| {
+                p.alignment_rects == placed.alignment_rects && p.children == node.children
+            });
+        let margins = self.static_margins_where(key, |pass, c| !same || changed(pass, c));
+        for (&c, m) in node.children.iter().zip(margins) {
+            if let Some(m) = m {
+                self.set_margin(nodes[c].taffy, m);
+            }
+        }
+        if !same {
+            let placed = Placed {
+                children: node.children.clone(),
+                ..placed
+            };
+            if let Some(memo) = self.state.memo.entry(key).map(|e| e.or_default()) {
+                memo.placed = Some(placed);
+            }
+        }
+        true
+    }
+
     /// Each child's margins as its style sets them, pushed out to its
     /// alignment rect: everything the pass sets that needs no computed
     /// layout. Only a baseline participant's top margin is added to later.
     fn static_margins(&self, key: LKey) -> Vec<Edges> {
+        self.static_margins_where(key, |_, _| true)
+            .into_iter()
+            .map(|m| m.unwrap_or_default())
+            .collect()
+    }
+
+    /// [`Self::static_margins`] of the children `wanted` names, `None` for
+    /// the others.
+    fn static_margins_where(
+        &self,
+        key: LKey,
+        wanted: impl Fn(&Self, LKey) -> bool,
+    ) -> Vec<Option<Edges>> {
         let nodes = self.nodes;
         let parent = &nodes[key];
         let axis = self.axis(parent);
@@ -1269,6 +1407,9 @@ impl SemanticPass<'_, '_> {
             .children
             .iter()
             .map(|&c| {
+                if !wanted(self, c) {
+                    return None;
+                }
                 let child = &nodes[self.through(c)];
                 let mut m = child.style.margin;
                 if alignment_rects {
@@ -1284,7 +1425,7 @@ impl SemanticPass<'_, '_> {
                         }
                     }
                 }
-                m
+                Some(m)
             })
             .collect()
     }
@@ -1306,15 +1447,13 @@ impl SemanticPass<'_, '_> {
         #[cfg(test)]
         SEMANTIC_VISITS.with(|n| n.set(n.get() + 1));
         self.state.dirty.insert(key);
+        self.state.touched.insert(key);
         if node.children.is_empty() {
             return;
         }
         for &child in &node.children {
             let size = self.size(child);
             self.state.sizes.insert(child, size);
-        }
-        if node.kind == ElementKind::Scroll {
-            self.drop_gutter_for_layout(key);
         }
         for &child in &node.children {
             self.place_statically(child);
@@ -1323,6 +1462,11 @@ impl SemanticPass<'_, '_> {
             return;
         }
         let axis = self.axis(node);
+        if self.place_column(key, |pass, c| {
+            pass.taffy.dirty(nodes[c].taffy).unwrap_or(true)
+        }) {
+            return;
+        }
         if let Some(margins) = self.predict_tops(key) {
             for (&c, m) in node.children.iter().zip(margins) {
                 self.set_margin(nodes[c].taffy, m);
@@ -1402,12 +1546,15 @@ impl SemanticPass<'_, '_> {
         if node.hidden {
             return Some(None);
         }
-        if node.children.is_empty() {
-            if self.leaf_baseline(key, 0.0, 0.0).is_none() {
+        // A leaf, or a transparent host around one (one box: its frame is
+        // the host's, its text the leaf's).
+        let leaf = self.through(key);
+        if nodes[leaf].children.is_empty() {
+            if nodes[leaf].hidden || self.leaf_baseline(leaf, 0.0, 0.0).is_none() {
                 return Some(None);
             }
             let size = self.predicted_size(key)?;
-            return Some(self.leaf_baseline(key, size.width, size.height));
+            return Some(self.leaf_baseline(leaf, size.width, size.height));
         }
         if node.kind == ElementKind::Scroll {
             return Some(None);
@@ -1460,8 +1607,15 @@ impl SemanticPass<'_, '_> {
 
     /// A leaf's frame size before a layout: its natural (one-line) size
     /// within its style's fixed and minimum sizes. `None` for a container.
+    ///
+    /// A transparent host around a leaf (a control that rebuilds itself on
+    /// a theme change, WS-2C) is that leaf's box: the store gave the host
+    /// the leaf's outer sizes and left the leaf filling it (`fill_host`), so
+    /// the fixed, minimum and maximum sizes are read from the host and the
+    /// content, padding and border from the leaf.
     fn predicted_size(&self, key: LKey) -> Option<taffy::Size<f32>> {
-        let node = &self.nodes[key];
+        let leaf_key = self.through(key);
+        let node = &self.nodes[leaf_key];
         if !node.children.is_empty() {
             return None;
         }
@@ -1471,11 +1625,12 @@ impl SemanticPass<'_, '_> {
             let size = self.layout(key).size;
             return Some(size);
         }
+        let outer = self.taffy.style(self.nodes[key].taffy).ok()?;
         let style = self.taffy.style(node.taffy).ok()?;
         let fixed = |d: taffy::Dimension| d.into_option();
         let known = taffy::Size {
-            width: fixed(style.size.width),
-            height: fixed(style.size.height),
+            width: fixed(outer.size.width),
+            height: fixed(outer.size.height),
         };
         let ctx = self.taffy.get_node_context(node.taffy);
         // Without a measure context the style sizes it; only the height
@@ -1504,8 +1659,8 @@ impl SemanticPass<'_, '_> {
             + edges(style.padding.top, style.padding.bottom)?
             + edges(style.border.top, style.border.bottom)?;
         Some(taffy::Size {
-            width: clamp(width, style.min_size.width, style.max_size.width),
-            height: clamp(height, style.min_size.height, style.max_size.height),
+            width: clamp(width, outer.min_size.width, outer.max_size.width),
+            height: clamp(height, outer.min_size.height, outer.max_size.height),
         })
     }
 
@@ -1676,6 +1831,8 @@ impl SemanticPass<'_, '_> {
 
     /// Give a taffy node these margins, if it does not have them already.
     fn set_margin(&mut self, node: taffy::NodeId, m: Edges) {
+        #[cfg(test)]
+        MARGINS_SET.with(|n| n.set(n.get() + 1));
         let style = self.taffy.style(node).expect("taffy style");
         let want = margin_rect(m);
         // Margins are always lengths here (never percentages or auto).

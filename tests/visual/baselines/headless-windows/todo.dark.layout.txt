@@ -1,0 +1,11 @@
+window 1 "Todos" 400x520
+  Scroll #1 [0,0 400x520]
+    TextInput #2 "" [20,20 305x24]
+    Button #3 "Add" [333,20 47x27] disabled
+    Surface #4 [20,55 360x410]
+      Scroll #5 [0,0 0x0] hidden
+      Image #6 [154,152 52x52]
+      Label #7 "Nothing to Do" [114,210 133x24]
+      Label #8 "Add a task above to get started." [57,240 246x19]
+    Label #9 "0 todos left" [20,477 95x19]
+    Button #10 "Clear Completed" [242,473 138x27] disabled

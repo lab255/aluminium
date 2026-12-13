@@ -493,13 +493,9 @@ window 1 "Theme" 720x520
     Label #8 "Theme engine" [20,20 531x31]
     Label #9 "Pick a theme or an appearance: token colours update in place, with no widget rebuilt." [20,59 531x38]
     Label #10 "Theme" [20,109 42x19]
-    Surface #11 [74,105 93x27] focused
-      Label #12 "System" [12,4 50x19]
-      Shape #13 [68,7 13x13]
-    Label #14 "Appearance" [179,109 80x19]
-    Surface #15 [271,105 78x27]
-      Label #16 "Dark" [12,4 35x19]
-      Shape #17 [53,7 13x13]
+    Select #159 [74,105 146x27] selected=0 focused
+    Label #14 "Appearance" [232,109 80x19]
+    Select #160 [324,105 131x27] selected=2
     Surface #18 [20,148 531x1]
     Label #19 "Colour tokens" [20,165 531x19]
     Surface #20 [20,192 98x86]

@@ -8,8 +8,9 @@
 //! default text at [`DEFAULT_FONT_SIZE`] with the system family, so the
 //! widget must draw it that way too, not at the theme's size.
 
-use aluminium_core::protocol::{FontFamily, Rgba, TextStyle};
+use aluminium_core::protocol::{FontFamily, FontWeight, Rgba, TextStyle};
 use aluminium_core::style::DEFAULT_FONT_SIZE;
+use gtk4::glib::translate::FromGlib;
 use gtk4::pango;
 
 /// The Pango family `FontFamily::Mono` renders with: fontconfig's generic
@@ -25,8 +26,11 @@ pub(crate) const TABULAR_FIGURES: &str = "tnum 1";
 pub(crate) struct FontState {
     /// Logical pixels.
     pub size: f32,
-    pub bold: bool,
+    /// Numeric (`Prop::FontWeight`); `Prop::Bold` sets 700 or 400.
+    pub weight: FontWeight,
     pub family: FontFamily,
+    /// A multiple of the font's natural line height (`Prop::LineHeight`).
+    pub line_height: Option<f32>,
     /// Labels only; `None` keeps the theme's colour.
     pub color: Option<Rgba>,
 }
@@ -35,8 +39,9 @@ impl Default for FontState {
     fn default() -> Self {
         Self {
             size: DEFAULT_FONT_SIZE,
-            bold: false,
+            weight: FontWeight::REGULAR,
             family: FontFamily::System,
+            line_height: None,
             color: None,
         }
     }
@@ -46,8 +51,9 @@ impl FontState {
     /// The measurement style this font corresponds to.
     pub(crate) fn text_style(&self) -> TextStyle {
         TextStyle::new(self.size)
-            .bold(self.bold)
+            .weight(self.weight)
             .family(self.family)
+            .line_height(self.line_height)
     }
 
     /// Pango attributes selecting this font (and colour). Size, weight and
@@ -78,8 +84,11 @@ impl FontState {
         let mut css = format!(
             "font-size: {}px; font-weight: {};",
             css_number(self.size),
-            if self.bold { 700 } else { 400 }
+            self.weight.0
         );
+        if let Some(factor) = self.line_height {
+            css.push_str(&format!(" line-height: {};", css_number(factor)));
+        }
         match self.family {
             FontFamily::Mono => css.push_str(" font-family: monospace;"),
             FontFamily::MonoDigits => css.push_str(" font-feature-settings: \"tnum\" 1;"),
@@ -97,10 +106,18 @@ impl FontState {
             FontFamily::MonoDigits => "tnum",
             _ => "sys",
         };
+        let weight = match self.weight {
+            FontWeight::REGULAR => "r".to_string(),
+            FontWeight::BOLD => "b".to_string(),
+            other => format!("w{}", other.0),
+        };
+        let line_height = self
+            .line_height
+            .map(|f| format!("-lh{}", css_number(f).replace('.', "_")))
+            .unwrap_or_default();
         format!(
-            "alu-font-{}-{}-{family}",
+            "alu-font-{}-{weight}-{family}{line_height}",
             css_number(self.size).replace('.', "_"),
-            if self.bold { "b" } else { "r" }
         )
     }
 }
@@ -113,11 +130,16 @@ pub(crate) fn style_attrs(style: &TextStyle) -> pango::AttrList {
     list.insert(pango::AttrSize::new_size_absolute(
         (style.size * pango::SCALE as f32).round() as i32,
     ));
-    list.insert(pango::AttrInt::new_weight(if style.is_bold() {
-        pango::Weight::Bold
-    } else {
-        pango::Weight::Normal
+    // Pango weights are the CSS numbers (100 to 1000).
+    let weight = i32::from(style.weight.0.clamp(1, 1000));
+    // SAFETY: `PangoWeight` is an int; any value is valid, and gtk-rs
+    // maps the named ones to their variants.
+    list.insert(pango::AttrInt::new_weight(unsafe {
+        pango::Weight::from_glib(weight)
     }));
+    if let Some(factor) = style.line_height.filter(|f| f.is_finite() && *f > 0.0) {
+        list.insert(pango::AttrFloat::new_line_height(f64::from(factor)));
+    }
     match style.family {
         FontFamily::Mono => list.insert(pango::AttrString::new_family(MONO_FAMILY)),
         FontFamily::MonoDigits => list.insert(pango::AttrFontFeatures::new(TABULAR_FIGURES)),
@@ -163,8 +185,9 @@ mod tests {
     fn css_names_are_stable_per_font() {
         let font = FontState {
             size: 12.5,
-            bold: true,
+            weight: FontWeight::BOLD,
             family: FontFamily::Mono,
+            line_height: None,
             color: Some(Rgba::rgb(1, 2, 3)),
         };
         assert_eq!(font.css_class(), "alu-font-12_5-b-mono");
@@ -172,5 +195,32 @@ mod tests {
             font.css_declarations(),
             "font-size: 12.5px; font-weight: 700; font-family: monospace;"
         );
+    }
+
+    #[test]
+    fn intermediate_weights_and_line_heights_have_their_own_rules() {
+        let font = FontState {
+            weight: FontWeight::SEMIBOLD,
+            line_height: Some(1.5),
+            ..FontState::default()
+        };
+        assert_eq!(font.css_class(), "alu-font-13-w600-sys-lh1_5");
+        assert_eq!(
+            font.css_declarations(),
+            "font-size: 13px; font-weight: 600; line-height: 1.5;"
+        );
+        let attrs = style_attrs(&font.text_style());
+        let weight = attrs
+            .attributes()
+            .into_iter()
+            .find(|a| a.type_() == pango::AttrType::Weight)
+            .and_then(|a| a.downcast_ref::<pango::AttrInt>().map(|i| i.value()));
+        assert_eq!(weight, Some(600));
+        let line = attrs
+            .attributes()
+            .into_iter()
+            .find(|a| a.type_() == pango::AttrType::LineHeight)
+            .and_then(|a| a.downcast_ref::<pango::AttrFloat>().map(|f| f.value()));
+        assert_eq!(line, Some(1.5));
     }
 }

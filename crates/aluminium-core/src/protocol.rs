@@ -941,6 +941,17 @@ pub struct Capabilities {
     /// scrim the Cancel role, so Escape dismisses it, and themed buttons
     /// their own role, so Return and Escape reach them as native ones.
     pub surface_button_roles: bool,
+    /// Accepts `Prop::KeyEquivalent` on a clickable `Surface`: its shortcut
+    /// clicks it as a button's does (keyboard dispatch step 3, in document
+    /// order with the buttons). Themed buttons carry their shortcut so.
+    pub surface_key_equivalents: bool,
+    /// Reports a clickable `Surface`'s accessibility state from the props a
+    /// themed control sets on it, as for its native twin: `Checked` and
+    /// `Indeterminate`, `Value` and `Range`, `Items` and `Selected`, and
+    /// `Enabled`. Without it, `Auto` keeps controls with such state
+    /// (checkbox, switch, radio group, slider, progress bar, select)
+    /// native.
+    pub surface_accessibility_state: bool,
     /// Reads `Mutation::Announce` messages out through assistive
     /// technology (AppKit `NSAccessibilityAnnouncementRequestedNotification`,
     /// UIA `RaiseNotificationEvent`, GTK `gtk_accessible_announce`).
@@ -2932,6 +2943,26 @@ impl NativeToolbar {
 /// thicker draws it over the panes' edges; its hit area may be larger.
 pub const SPLIT_DIVIDER_THICKNESS: f32 = 1.0;
 
+/// What a pane of a `SplitView` holds, so that a backend with a native
+/// sidebar or inspector layout can give the pane that treatment: AppKit
+/// hosts a window-root split with a sidebar in an `NSSplitViewController`,
+/// with the sidebar running the window's full height under the title bar
+/// and the toolbar's sidebar toggle and tracking separator bound to it.
+/// A backend without such a layout ignores the role; the pane behaves as
+/// [`PaneRole::Content`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum PaneRole {
+    /// An ordinary pane.
+    #[default]
+    Content,
+    /// The leading source list or navigation pane.
+    Sidebar,
+    /// The trailing pane showing details of the selection.
+    Inspector,
+}
+
 /// One pane of a `SplitView`, carried by [`Prop::SplitPanes`].
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[non_exhaustive]
@@ -2947,6 +2978,9 @@ pub struct SplitPane {
     /// collapse gesture).
     pub collapsible: bool,
     pub collapsed: bool,
+    /// What the pane holds (protocol version 4); backends without a
+    /// native sidebar or inspector layout ignore it.
+    pub role: PaneRole,
 }
 
 impl SplitPane {
@@ -2957,7 +2991,13 @@ impl SplitPane {
             max: f32::INFINITY,
             collapsible: false,
             collapsed: false,
+            role: PaneRole::Content,
         }
+    }
+
+    pub fn role(mut self, role: PaneRole) -> Self {
+        self.role = role;
+        self
     }
 
     pub fn limits(mut self, min: f32, max: f32) -> Self {

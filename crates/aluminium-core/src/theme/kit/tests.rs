@@ -302,29 +302,22 @@ fn validate_names_the_failing_pair() {
 /// combinations), against its own platform's system colours.
 #[test]
 fn every_built_in_theme_passes_the_contrast_assertion() {
-    // Built one at a time: nineteen themes at once overflow a test thread's
-    // stack in a debug build.
-    type Make = Box<dyn Fn() -> Theme>;
-    let themes: Vec<(Make, Platform)> = vec![
-        (Box::new(Theme::macos), Platform::MacOS),
-        (Box::new(Theme::fluent), Platform::Windows),
-        (Box::new(Theme::adwaita), Platform::Linux),
-        (Box::new(Theme::aluminium), Platform::MacOS),
-        (
-            Box::new(|| DesignKit::aluminium().build()),
-            Platform::Windows,
-        ),
-        (Box::new(|| DesignKit::aluminium().build()), Platform::Linux),
-        (Box::new(|| DesignKit::fluent().build()), Platform::MacOS),
-        (Box::new(|| DesignKit::fluent().build()), Platform::Windows),
-        (Box::new(|| DesignKit::fluent().build()), Platform::Linux),
-        (
-            Box::new(|| DesignKit::new("Default").build()),
-            Platform::MacOS,
-        ),
+    // Built one at a time in the loop: ten themes held at once (with a
+    // debug build's temporaries) overflow a test thread's 2 MB stack.
+    let themes: [(fn() -> Theme, Platform); 10] = [
+        (Theme::macos, Platform::MacOS),
+        (Theme::fluent, Platform::Windows),
+        (Theme::adwaita, Platform::Linux),
+        (Theme::aluminium, Platform::MacOS),
+        (|| DesignKit::aluminium().build(), Platform::Windows),
+        (|| DesignKit::aluminium().build(), Platform::Linux),
+        (|| DesignKit::fluent().build(), Platform::MacOS),
+        (|| DesignKit::fluent().build(), Platform::Windows),
+        (|| DesignKit::fluent().build(), Platform::Linux),
+        (|| DesignKit::new("Default").build(), Platform::MacOS),
     ];
-    for (make, platform) in themes {
-        let theme = make();
+    for (theme, platform) in themes {
+        let theme = theme();
         let issues = theme.contrast_issues(platform);
         assert!(
             issues.is_empty(),

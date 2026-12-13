@@ -275,11 +275,23 @@ fn walk(
         let Some(entry) = state.widgets.get(&id) else {
             continue;
         };
-        for parent in [
+        let mut parents = vec![
             NativeParent::ScrollContent(id),
             NativeParent::SurfaceContent(id),
-        ] {
+        ];
+        if let super::native::Native::Split(split) = &entry.native {
+            parents.extend(
+                (0..split.panes().len()).map(|pane| NativeParent::SplitPane {
+                    split: id,
+                    pane: pane as u32,
+                }),
+            );
+        }
+        for parent in parents {
             if let Some(content) = entry.native.child_canvas(parent) {
+                if visible_only && !content.is_visible() {
+                    continue;
+                }
                 walk(state, &content, visible_only, out);
             }
         }

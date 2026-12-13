@@ -695,7 +695,7 @@ impl Theme {
             type_scale: fluent_type_scale(),
             metrics: fluent_metrics(),
             motion: FLUENT_MOTION,
-            components: components(),
+            components: Components::fluent(),
             control_style: ControlStyle::Auto,
             layout: LayoutMetrics::windows(),
             idiom: Idiom::windows(),

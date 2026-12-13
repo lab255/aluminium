@@ -1,7 +1,7 @@
 //! Native tests for the drawing and interaction primitives: images,
 //! surfaces drawn with Direct2D, shapes, pointer events and cursors.
 
-use aluminium_core::inspect::BackendTestDriver;
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
     CornerRadii, CursorKind, Event, Modifiers, PathCommand, PointerButton, PointerEvent,
@@ -1225,4 +1225,202 @@ fn a_window_snapshot_tells_closed_from_never_existed() {
         driver.window_snapshot(WindowId(99)).is_none(),
         "an unknown id"
     );
+}
+
+// ---- Fluent polish --------------------------------------------------------------
+
+/// `hwnd`'s client origin in `window`'s client pixels.
+fn origin_in_window(driver: &super::driver::Win32TestDriver, hwnd: HWND) -> (i32, i32) {
+    let top = driver.window_hwnd(W).unwrap();
+    let mut origin = windows::Win32::Foundation::POINT::default();
+    // SAFETY: plain coordinate query on a live window.
+    unsafe {
+        let _ = windows::Win32::Graphics::Gdi::ClientToScreen(top, &mut origin);
+    }
+    let r = screen_rect(hwnd);
+    (r.left - origin.x, r.top - origin.y)
+}
+
+/// Rec. 601 luma of a 0x00RRGGBB pixel.
+fn luma(p: u32) -> i32 {
+    let (r, g, b) = ((p >> 16) & 0xff, (p >> 8) & 0xff, p & 0xff);
+    ((299 * r + 587 * g + 114 * b) / 1000) as i32
+}
+
+/// Show or hide `window`'s keyboard focus cues, as Tab or a click would.
+fn focus_cues(driver: &mut super::driver::Win32TestDriver, shown: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_CHANGEUISTATE};
+    const UIS_SET: usize = 1;
+    const UIS_CLEAR: usize = 2;
+    const UISF_HIDEFOCUS: usize = 1;
+    let top = driver.window_hwnd(W).unwrap();
+    let action = if shown { UIS_CLEAR } else { UIS_SET };
+    // SAFETY: a plain notification to a live window of this thread.
+    unsafe {
+        SendMessageW(
+            top,
+            WM_CHANGEUISTATE,
+            Some(WPARAM(action | (UISF_HIDEFOCUS << 16))),
+            None,
+        );
+    }
+    driver.pump(SETTLE);
+}
+
+/// A focused surface shows Fluent's focus visual, not GDI's dotted
+/// rectangle: a solid 2-point outer stroke and a 1-point inner stroke of
+/// the opposite tone along its edge, square or rounded, for keyboard focus
+/// only (hidden with the window's focus cues).
+#[test]
+fn a_focused_surface_shows_the_fluent_focus_visual_for_keyboard_focus() {
+    let _serial = serial();
+    let grey = Rgba::rgb(128, 128, 128);
+    let mut driver = start(window(move || {
+        Column::new()
+            .padding(20.0)
+            .gap(20.0)
+            .child(
+                Surface::new()
+                    .focusable(true)
+                    .background(grey)
+                    .width(120.0)
+                    .height(40.0),
+            )
+            .child(
+                Surface::new()
+                    .focusable(true)
+                    .background(grey)
+                    .corner_radius(8.0)
+                    .width(120.0)
+                    .height(40.0),
+            )
+            .into()
+    }));
+    let top = driver.window_hwnd(W).unwrap();
+    for n in 0..2 {
+        let surface = nth(&driver, WidgetKind::Surface, n);
+        let hwnd = driver.hwnd(surface).unwrap();
+        let (x0, y0) = origin_in_window(&driver, hwnd);
+        let r = screen_rect(hwnd);
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        driver.perform(surface, NativeAction::Focus);
+        driver.pump(SETTLE);
+        let read = |dx: i32, dy: i32| {
+            let (cw, _, pixels) = capture(top);
+            pixels[((y0 + dy) * cw + x0 + dx) as usize]
+        };
+        // Along the left edge, halfway down: the outer stroke covers the
+        // first two pixels (at 100%), the inner one the third.
+        let scale = driver.window_scale(W);
+        let outer_px = (2.0 * scale).round() as i32;
+        let (mid, centre) = (h / 2, read(w / 2, h / 2));
+        focus_cues(&mut driver, true);
+        let (outer, inner) = (read(0, mid), read(outer_px, mid));
+        assert!(
+            (luma(outer) - luma(inner)).abs() > 128,
+            "surface {n}: strokes of opposite tone: outer {outer:06x}, inner {inner:06x}"
+        );
+        assert!(
+            (luma(outer) - luma(centre)).abs() > 64,
+            "surface {n}: the outer stroke {outer:06x} stands out from the fill {centre:06x}"
+        );
+        // Solid, not dotted: the outer stroke is one tone along the edge.
+        let along: Vec<u32> = (h / 4..3 * h / 4).map(|y| read(0, y)).collect();
+        assert!(
+            along.iter().all(|p| (luma(*p) - luma(outer)).abs() < 16),
+            "surface {n}: a dotted edge: {along:06x?}"
+        );
+        focus_cues(&mut driver, false);
+        let hidden = read(0, mid);
+        assert!(
+            (luma(hidden) - luma(centre)).abs() < 16,
+            "surface {n}: no focus visual without keyboard cues: {hidden:06x} vs {centre:06x}"
+        );
+    }
+}
+
+/// A Switch is a Fluent toggle switch: a 40 by 20 track (plus room for
+/// the focus visual) filled with the accent colour when on, an outlined
+/// track with the thumb at the left when off; toggling moves between them.
+#[test]
+fn a_switch_draws_as_a_fluent_toggle_switch() {
+    use super::appearance::{Palette, ACCENT_OVERRIDE};
+    let _serial = serial();
+    let accent = Rgba::rgb(200, 30, 30);
+    ACCENT_OVERRIDE.with(|a| a.set(Some(accent)));
+    let mut driver = start(window(|| {
+        Column::new()
+            .padding(20.0)
+            .gap(20.0)
+            .child(Switch::new().checked(|| true).a11y_label("On"))
+            .child(Switch::new().a11y_label("Off"))
+            .into()
+    }));
+    let palette = {
+        let st = driver.session().shared.state.borrow();
+        Palette::of(&st, W)
+    };
+    let on_fill = if palette == Palette::Dark {
+        super::widgets::composite(Rgba::new(255, 255, 255, 102), accent)
+    } else {
+        accent
+    };
+    let near = |p: u32, c: Rgba| {
+        let (r, g, b) = ((p >> 16) & 0xff, (p >> 8) & 0xff, p & 0xff);
+        (r as i32 - c.r as i32).abs() < 24
+            && (g as i32 - c.g as i32).abs() < 24
+            && (b as i32 - c.b as i32).abs() < 24
+    };
+    let top = driver.window_hwnd(W).unwrap();
+    let scale = driver.window_scale(W);
+    // A point `(x, y)` in points from the track's top-left corner.
+    let probe = |driver: &super::driver::Win32TestDriver, n: usize, x: f32, y: f32| {
+        let hwnd = driver.hwnd(nth(driver, WidgetKind::Switch, n)).unwrap();
+        let (x0, y0) = origin_in_window(driver, hwnd);
+        let (cw, _, pixels) = capture(top);
+        let px = x0 + ((3.0 + x) * scale) as i32;
+        let py = y0 + ((3.0 + y) * scale) as i32;
+        pixels[(py * cw + px) as usize]
+    };
+    for n in 0..2 {
+        let frame = driver
+            .snapshot(nth(&driver, WidgetKind::Switch, n))
+            .unwrap()
+            .frame;
+        assert_eq!((frame.width, frame.height), (46.0, 26.0), "switch {n}");
+    }
+    if palette == Palette::HighContrast {
+        // System colours: the shape checks below assume the Fluent ones.
+        ACCENT_OVERRIDE.with(|a| a.set(None));
+        return;
+    }
+    let behind = probe(&driver, 1, -2.0, 10.0);
+    // On: accent at the track's left, under no thumb; the thumb at the right.
+    let on_left = probe(&driver, 0, 6.0, 10.0);
+    assert!(
+        near(on_left, on_fill),
+        "on: the track is the accent: {on_left:06x}"
+    );
+    let on_thumb = probe(&driver, 0, 30.0, 10.0);
+    assert!(
+        !near(on_thumb, on_fill),
+        "on: the thumb at the right: {on_thumb:06x}"
+    );
+    // Off: the thumb at the left, the track's right nearly the background.
+    let off_thumb = probe(&driver, 1, 9.0, 10.0);
+    assert!(
+        (luma(off_thumb) - luma(behind)).abs() > 64,
+        "off: the thumb at the left: {off_thumb:06x} on {behind:06x}"
+    );
+    let off_right = probe(&driver, 1, 30.0, 10.0);
+    assert!(
+        (luma(off_right) - luma(behind)).abs() < 24 && !near(off_right, on_fill),
+        "off: an empty track at the right: {off_right:06x} on {behind:06x}"
+    );
+    // Toggling the off switch draws it on.
+    driver.perform(nth(&driver, WidgetKind::Switch, 1), NativeAction::Toggle);
+    driver.pump(SETTLE);
+    let toggled = probe(&driver, 1, 6.0, 10.0);
+    assert!(near(toggled, on_fill), "toggled on: {toggled:06x}");
+    ACCENT_OVERRIDE.with(|a| a.set(None));
 }
