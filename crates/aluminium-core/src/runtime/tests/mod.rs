@@ -6,6 +6,7 @@ mod controlled;
 mod handle;
 mod ime;
 mod panic_safety;
+mod quit;
 mod rereview;
 mod review;
 mod scale;
