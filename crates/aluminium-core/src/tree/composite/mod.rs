@@ -343,7 +343,7 @@ pub struct PropSpec {
     pub bound: bool,
     /// Each write is an event into the control (text a log appends), not
     /// state: writes queue in order, none replaces another, and the kind
-    /// takes them with [`Composite::stream`](super::Composite::stream).
+    /// takes them with [`Composite::stream`].
     pub stream: bool,
     pub doc: &'static str,
 }

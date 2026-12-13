@@ -663,12 +663,20 @@ fn insert_slot_child(
                 return Err(OpError::NotAChild { parent, child: b });
             }
         }
+        // Before itself: where it is, as for a primitive `InsertChild`.
+        if in_this_slot && before == Some(child) {
+            return Ok(());
+        }
+        let old = children.clone();
         children.retain(|c| *c != child);
         let at = match before {
             Some(b) if b != child => children.iter().position(|c| *c == b).expect("checked"),
             _ => children.len(),
         };
         children.insert(at, child);
+        if in_this_slot && *children == old {
+            return Ok(()); // already there
+        }
         drop(slots);
         inner.tree.nodes[child_key].slot_owner = Some(parent);
         if let Some(child_state) = inner.composite.composites.get(&child) {

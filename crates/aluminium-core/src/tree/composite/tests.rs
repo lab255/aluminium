@@ -653,6 +653,7 @@ const NOT_COMPOSITES: &[(&str, &str)] = &[
     ("Scroll", "NodeKind::Scroll"),
     ("Image", "NodeKind::Image"),
     ("TextArea", "NodeKind::TextArea"),
+    ("Shape", "NodeKind::Shape"),
     ("Text", "NodeKind::Label"),
     ("str", "NodeKind::Label"),
     ("String", "NodeKind::Label"),
@@ -684,7 +685,18 @@ fn every_public_component_has_a_composite_kind() {
             while let Some(line) = lines.next() {
                 if let Some(rest) = line.strip_prefix("impl") {
                     if let Some((_, after)) = rest.split_once("From<") {
-                        if let Some((ty, tail)) = after.split_once("> for View") {
+                        // `for View`, `for crate::view::View`, ...
+                        let target = after.split_once("> for ").and_then(|(ty, tail)| {
+                            let (path, rest) =
+                                tail.split_once(|c: char| c.is_whitespace() || c == '{')?;
+                            let rest = if tail[path.len()..].starts_with('{') {
+                                "{"
+                            } else {
+                                rest
+                            };
+                            (path.rsplit("::").next() == Some("View")).then_some((ty, rest))
+                        });
+                        if let Some((ty, tail)) = target {
                             if tail.trim_start().starts_with('{') && !ty.contains('$') {
                                 let ty = ty.trim_start_matches('&').trim_start_matches("'static ");
                                 let ty = ty.split('<').next().unwrap();
@@ -1569,4 +1581,42 @@ fn a_web_view_sends_every_message_written() {
     ui.flush();
     let web = ui.only(WidgetKind::WebView);
     assert_eq!(ui.widget(web).chrome.posted_messages, ["one", "two"]);
+}
+
+// ---------------------------------------------------------------------------
+// Round two
+
+/// Inserting a slot child before itself leaves it where it is, as a
+/// primitive `InsertChild` does; so does inserting it where it already is.
+#[test]
+fn inserting_a_slot_child_before_itself_changes_nothing() {
+    let ops = [
+        vec![create(1, "VStack")],
+        label(2, "A"),
+        label(3, "B"),
+        vec![slot(1, "children", 2), slot(1, "children", 3), open(1)],
+    ]
+    .concat();
+    let mut ui = client(&ops);
+    let before = dump(&ui);
+    for op in [
+        Op::InsertSlotChild {
+            parent: NodeId(1),
+            slot: "children".into(),
+            child: NodeId(2),
+            before: Some(NodeId(2)),
+        },
+        Op::InsertSlotChild {
+            parent: NodeId(1),
+            slot: "children".into(),
+            child: NodeId(2),
+            before: Some(NodeId(3)),
+        },
+    ] {
+        ui.core().apply_ops(&[op]).unwrap();
+        let batch = ui.core().flush();
+        assert_eq!(batch, [], "nothing changes");
+        ui.apply_mutations(batch);
+        assert_eq!(dump(&ui), before);
+    }
 }
