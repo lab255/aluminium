@@ -1049,3 +1049,89 @@ fn an_identity_map_theme_keeps_a_computed_themes_appearance() {
         "an identity map changes nothing"
     );
 }
+
+/// Review finding 4 (#47): the accessibility state an app puts on a
+/// control (selected, required) reaches the themed tier's element as it
+/// reaches the native widget, static or reactive, for each control kind
+/// with a themed composite.
+#[test]
+fn a11y_selected_and_required_reach_the_themed_element() {
+    use crate::theme::ControlStyle;
+    use crate::view::{Checkbox, RadioGroup, Select, Slider, Switch};
+    let required = signal(true);
+    let form = move |tier: ControlStyle| -> View {
+        Column::new()
+            .child(
+                Checkbox::new("Agree")
+                    .a11y_selected(true)
+                    .a11y_required(true)
+                    .control_style(tier)
+                    .test_id("agree"),
+            )
+            .child(
+                Switch::new()
+                    .a11y_label("Sw")
+                    .a11y_required(move || required.get())
+                    .control_style(tier)
+                    .test_id("switch"),
+            )
+            .child(
+                Select::new(["A", "B"])
+                    .a11y_label("Pick")
+                    .a11y_required(true)
+                    .control_style(tier)
+                    .test_id("pick"),
+            )
+            .child(
+                Slider::new(0.0, 1.0)
+                    .a11y_label("Level")
+                    .a11y_selected(true)
+                    .control_style(tier)
+                    .test_id("level"),
+            )
+            .child(
+                RadioGroup::new(["X", "Y"])
+                    .a11y_label("R")
+                    .a11y_required(true)
+                    .control_style(tier)
+                    .test_id("radio"),
+            )
+            .child(
+                Button::new("Go")
+                    .a11y_selected(true)
+                    .control_style(tier)
+                    .test_id("go"),
+            )
+            .into()
+    };
+    let native = ui(move || form(ControlStyle::Native)).a11y_tree();
+    let themed = ui(move || form(ControlStyle::Themed)).a11y_tree();
+    for line in [
+        "checkbox \"Agree\" id=\"agree\"",
+        "switch \"Sw\" id=\"switch\"",
+        "pop-up-button \"Pick\" id=\"pick\"",
+        "slider \"Level\" id=\"level\"",
+        "radio-group \"R\" id=\"radio\"",
+        "button \"Go\" id=\"go\"",
+    ] {
+        let state = |tree: &str| -> Vec<&'static str> {
+            let l = tree
+                .lines()
+                .find(|l| l.contains(line))
+                .unwrap_or_else(|| panic!("{line} in {tree}"));
+            ["selected", "required"]
+                .into_iter()
+                .filter(|s| l.split_whitespace().any(|w| w == *s))
+                .collect()
+        };
+        assert!(
+            !state(&native).is_empty(),
+            "{line}: the native widget has state\n{native}"
+        );
+        assert_eq!(
+            state(&themed),
+            state(&native),
+            "{line}\nnative:\n{native}\nthemed:\n{themed}"
+        );
+    }
+}

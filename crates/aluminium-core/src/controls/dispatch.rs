@@ -291,7 +291,8 @@ pub(super) fn reader<T: Clone + 'static>(value: Reactive<T>) -> Rc<dyn Fn() -> T
 /// The parts of a control's element the themed composite carries over to
 /// its outer surface unchanged: layout, visibility and focus behaviour,
 /// focus and hover handlers, the context menu, and the props every widget
-/// takes (help, test identifier, tooltip, cursor and so on).
+/// takes (help, selected and required state, test identifier, tooltip,
+/// cursor and so on).
 pub(super) struct Common {
     pub style: Style,
     pub interaction: Interaction,
@@ -305,9 +306,11 @@ pub(super) struct Common {
 }
 
 /// Props every widget takes that the outer surface takes over as they are.
-fn carried() -> [Discriminant<Prop>; 6] {
+fn carried() -> [Discriminant<Prop>; 8] {
     [
         discriminant(&Prop::AccessibilityHelp(String::new())),
+        discriminant(&Prop::AccessibilitySelected(false)),
+        discriminant(&Prop::AccessibilityRequired(false)),
         discriminant(&Prop::AccessibilityIdentifier(String::new())),
         discriminant(&Prop::AccessibilityHidden(false)),
         discriminant(&Prop::Tooltip(String::new())),
