@@ -328,6 +328,51 @@ Text::dynamic(move || {
 })
 ```
 
+## Shipping on Windows: the application manifest
+
+A Windows executable without an application manifest is run as if it were
+written for Windows Vista or 7: compatibility shims stay on, and layered
+child windows — which Aluminium uses for surface opacity — fail. The seven
+small examples each embed one, and your app should too. Copy two files
+next to your crate's `Cargo.toml`:
+
+`app.manifest` declares the Windows versions the app supports:
+
+```xml
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38}"/> <!-- Windows 8 -->
+      <supportedOS Id="{1f676c76-80e1-4239-95bb-83d0f6d0da78}"/> <!-- Windows 8.1 -->
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/> <!-- Windows 10 and 11 -->
+    </application>
+  </compatibility>
+</assembly>
+```
+
+`build.rs` asks the MSVC linker to embed it in your binaries, and does
+nothing on other targets:
+
+```rust
+fn main() {
+    println!("cargo:rerun-if-changed=app.manifest");
+    let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
+    let msvc = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
+    if windows && msvc {
+        let dir = std::env::var("CARGO_MANIFEST_DIR").expect("set by cargo");
+        let manifest = std::path::Path::new(&dir).join("app.manifest");
+        println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}", manifest.display());
+    }
+}
+```
+
+You don't need to declare Common Controls v6 or per-monitor DPI awareness:
+the Windows backend turns both on at run time. Each example's
+`tests/windows_manifest.rs` checks, on Windows, that its executable
+carries the manifest.
+
 ## Running everything in CI
 
 All nine Rust examples and the seven TypeScript ones smoke-test without a
