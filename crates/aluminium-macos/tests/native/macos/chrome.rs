@@ -67,6 +67,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_symbol_keeps_its_fit_outside_list_rows,
     ),
     (
+        "chrome::a_label_and_its_controls_share_a_baseline_in_a_row",
+        a_label_and_its_controls_share_a_baseline_in_a_row,
+    ),
+    (
         "chrome::a_toolbar_click_runs_its_handler_and_a_disabled_item_does_not",
         a_toolbar_click_runs_its_handler_and_a_disabled_item_does_not,
     ),
@@ -1154,6 +1158,58 @@ fn a_label_with_a_line_height_sits_on_the_shared_baseline() {
     let (plain, big, tall) = (baseline("plain"), baseline("big"), baseline("tall"));
     assert!((plain - big).abs() <= 1.0, "plain {plain}, big {big}");
     assert!((plain - tall).abs() <= 1.0, "plain {plain}, tall {tall}");
+}
+
+/// In a baseline-aligned row, a form label lines up with each kind of
+/// control beside it where AppKit draws them: the measured text insets and
+/// font metrics put the core's baselines where AppKit's are.
+fn a_label_and_its_controls_share_a_baseline_in_a_row() {
+    let row = |control: View, id: &'static str| -> View {
+        Row::new()
+            .align(Align::Baseline)
+            .gap(8.0)
+            .child(Text::new("Name").test_id(format!("{id}.label")))
+            .child(control)
+            .into()
+    };
+    let app = App::new().window(
+        Window::new("Rows", move || {
+            Column::new()
+                .padding(20.0)
+                .gap(12.0)
+                .child(row(TextInput::new().test_id("field").into(), "field"))
+                .child(row(
+                    Select::new(vec!["Small".to_string(), "Large".to_string()])
+                        .test_id("select")
+                        .into(),
+                    "select",
+                ))
+                .child(row(
+                    Checkbox::new("Open at login").test_id("check").into(),
+                    "check",
+                ))
+                .child(row(
+                    Button::new("Choose").test_id("button").into(),
+                    "button",
+                ))
+                .into()
+        })
+        .size(400.0, 300.0),
+    );
+    let driver = driver(app);
+    let drawn = |id: &str| {
+        let view = driver.view(by_test_id(&driver, id)).unwrap();
+        let rect = in_window(&view);
+        rect.origin.y + rect.size.height - view.firstBaselineOffsetFromTop()
+    };
+    let mut off = Vec::new();
+    for id in ["field", "select", "check", "button"] {
+        let (label, control) = (drawn(&format!("{id}.label")), drawn(id));
+        if (label - control).abs() > 1.0 {
+            off.push(format!("{id}: label at {label}, control at {control}"));
+        }
+    }
+    assert!(off.is_empty(), "{off:?}");
 }
 
 // ---- surface roles -------------------------------------------------------------
