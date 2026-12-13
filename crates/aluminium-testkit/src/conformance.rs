@@ -1966,20 +1966,13 @@ fn log_view() -> Scenario {
 }
 
 /// `WindowInsetsChanged`: a full-size-content window reports the title
-/// bar it draws its content under, and padded content clears it. The
-/// title bar is the platform's (AppKit's is 32pt on macOS 27), so the
-/// label says only that it is at least the reference's 28pt; natively the
-/// shadow takes the platform's insets (`TestDriverExt::window_insets`), so
-/// frames still compare exactly.
+/// bar it draws its content under, and padded content clears it.
 fn window_insets() -> Scenario {
     Scenario::new("window-insets", || {
         App::new().window(
             Window::new("Insets", || {
                 SafeArea::new(
-                    Text::dynamic(|| {
-                        format!("clears the title bar {}", use_window_insets().top >= 28.0)
-                    })
-                    .test_id("label"),
+                    Text::dynamic(|| format!("top {}", use_window_insets().top)).test_id("label"),
                 )
                 .into()
             })
@@ -2203,10 +2196,7 @@ fn backdrop() -> Scenario {
                                         clicks.update(|n| *n += 1);
                                     }
                                 }),
-                        )
-                        // Pinned to the cell's top, so the press below
-                        // finds it wherever a row aligns by default.
-                        .align(aluminium_core::style::Align::Start),
+                        ),
                     ]),
                 )
                 .child(Text::dynamic(move || {
@@ -2216,7 +2206,8 @@ fn backdrop() -> Scenario {
         })
     })
     .snapshot("backdrop below the card")
-    // The card's centre (16 + 120 / 2, 16 + 40 / 2), over the section.
+    // The card's centre, over the section: the card sits at the top of
+    // its cell (a backdrop takes no part in the row's baseline).
     .pointer_down(76.0, 36.0, primary)
     .pointer_up(76.0, 36.0, primary)
     .expect_shown("card presses 1")

@@ -26,6 +26,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::marker::PhantomData;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -702,9 +703,18 @@ pub fn dispose_scope(scope: Scope) {
     // alive, so reads and writes inside cleanups work. Untracked: disposal
     // often happens inside a running effect (a `Dyn` rebuild), and a
     // cleanup's reads must not subscribe that effect to dying signals.
+    //
+    // A panicking cleanup must not skip the others, nor phase 3: the
+    // subtree would stay flagged `disposing` forever (every later dispose
+    // skips it) with its signals alive. Each cleanup runs under its own
+    // `catch_unwind`; the first panic is raised again once the subtree is
+    // gone.
+    let mut panicked: Option<Box<dyn Any + Send>> = None;
     untrack(|| {
         for cleanup in cleanups {
-            cleanup();
+            if let Err(payload) = catch_unwind(AssertUnwindSafe(cleanup)) {
+                panicked.get_or_insert(payload);
+            }
         }
     });
 
@@ -745,6 +755,9 @@ pub fn dispose_scope(scope: Scope) {
         }
     });
     drop_retired(retired);
+    if let Some(payload) = panicked {
+        resume_unwind(payload);
+    }
 }
 
 /// Drop values a scope or context no longer holds. Their destructors may
@@ -933,6 +946,47 @@ fn flush() {
     }
 }
 
+/// Run effects a flush abandoned. A panicking effect unwinds out of the
+/// flush that ran it and leaves the effects queued after it pending; they
+/// would otherwise wait for some unrelated write. The core calls this when
+/// it is next entered (H10). Does nothing inside a batch or a flush.
+pub(crate) fn flush_pending() {
+    let should_flush = with_rt(|rt| rt.batch_depth == 0 && !rt.flushing && !rt.pending.is_empty());
+    if should_flush {
+        flush();
+    }
+}
+
+/// Run the effects queued so far now, even inside a batch: for a write
+/// that bypasses effects (a handle's direct mutation), so what the effects
+/// of earlier writes send goes out first, in program order. Does nothing
+/// inside a flush (an effect's own writes are already ordered by it).
+pub(crate) fn flush_queued() {
+    let should_flush = with_rt(|rt| !rt.flushing && !rt.pending.is_empty());
+    if should_flush {
+        flush();
+    }
+}
+
+/// Forget queued effects that have died (their scope was disposed) without
+/// running anything: after a contained panic the core tears down, and the
+/// effects its abandoned flush left queued are dead.
+pub(crate) fn discard_dead_pending() {
+    with_rt(|rt| {
+        let Runtime {
+            effects, pending, ..
+        } = rt;
+        pending.retain(|_, ekey| match effects.get_mut(*ekey) {
+            Some(eff) if eff.alive => true,
+            Some(eff) => {
+                eff.queued = false;
+                false
+            }
+            None => false,
+        });
+    });
+}
+
 /// Test/embedding hook: true when nothing is scheduled.
 pub fn is_quiescent() -> bool {
     with_rt(|rt| rt.pending.is_empty() && !rt.flushing)
@@ -951,6 +1005,13 @@ pub(crate) fn call_state() -> (u32, bool, bool, Option<Scope>) {
             rt.current_scope.map(Scope),
         )
     })
+}
+
+/// How many signals, effects and scopes are alive on this thread, for
+/// tests that check nothing accumulates.
+#[cfg(test)]
+pub(crate) fn live_counts() -> (usize, usize, usize) {
+    with_rt(|rt| (rt.signals.len(), rt.effects.len(), rt.scopes.len()))
 }
 
 /// The scope new signals/effects would currently be owned by.
@@ -1446,5 +1507,19 @@ mod tests {
         assert_eq!(drops.get(), 0);
         dispose_scope(scope);
         assert_eq!(drops.get(), 3, "context, signal value and effect closure");
+    }
+
+    /// A popover shown with no current window (a windowless status-item
+    /// app) is a logged no-op whose closed handle owns no signal: showing
+    /// and dropping many leaves the runtime as it was.
+    #[test]
+    fn a_windowless_popover_no_op_allocates_no_signal() {
+        let before = with_rt(|rt| rt.signals.len());
+        for _ in 0..100 {
+            let handle = crate::Popover::new(|| crate::Text::new("contents").into()).show();
+            assert!(!handle.is_open());
+        }
+        let after = with_rt(|rt| rt.signals.len());
+        assert_eq!(after, before, "live signal slots after 100 closed handles");
     }
 }

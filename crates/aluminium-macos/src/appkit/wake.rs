@@ -22,16 +22,16 @@
 //!
 //! **No windows.** Zero windows is a running state (see "Lifecycle and
 //! quit policy" in `docs/BACKEND_CONTRACT.md`). A quit request from the
-//! platform asks the core to close every window; when none is left and
-//! none refused, but the app's policy kept the core running, the backend
-//! asks the core to quit ([`Shared::quit_without_windows`]).
+//! platform is reported as `QuitRequested` ([`Shared::request_app_quit`]):
+//! the core closes every window and quits unless one refuses, whatever
+//! the app's policy for running without windows.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use aluminium_core::protocol::{Event, WindowId};
+use aluminium_core::protocol::Event;
 use block2::RcBlock;
 use objc2_core_foundation::{kCFRunLoopCommonModes, CFRunLoop};
 
@@ -109,50 +109,20 @@ impl Shared {
     }
 
     /// The platform asked the whole app to quit (the Quit item, Command-Q,
-    /// `applicationShouldTerminate:`). Ask the core to close every open
-    /// window, in ascending id order, applying each reply before the next,
-    /// until a `Quit` has been applied. If no window is left open (none
-    /// refused) and the core is still running, because its policy keeps
-    /// it running without windows, ask it to quit. Returns whether it quit.
+    /// `applicationShouldTerminate:`): report `QuitRequested`. The core
+    /// asks every open window to close, in ascending id order, and ends
+    /// the batch with `Quit` unless one refused, whether or not the app
+    /// keeps running without windows. Windows of an ops client (a script)
+    /// answer from posted work, so that work is drained once before the
+    /// answer is read. Returns whether the app quit.
     pub(super) fn request_app_quit(self: &Rc<Self>) -> bool {
+        if self.state.borrow().quit {
+            return true;
+        }
+        self.dispatch(Event::QuitRequested);
         if !self.state.borrow().quit {
-            let mut ids: Vec<WindowId> = self.state.borrow().windows.keys().copied().collect();
-            ids.sort();
-            for window in ids {
-                if self.state.borrow().quit {
-                    break;
-                }
-                if !self.state.borrow().windows.contains_key(&window) {
-                    continue; // closed by an earlier reply
-                }
-                self.dispatch(Event::WindowCloseRequested { window });
-            }
-        }
-        let (quit, open) = {
-            let st = self.state.borrow();
-            (st.quit, !st.windows.is_empty())
-        };
-        if !quit && !open {
-            self.quit_without_windows();
-        }
-        self.state.borrow().quit
-    }
-
-    /// Ask the running core to quit although no window closed into it. The
-    /// core has no event for this; [`quit`](aluminium_core::runtime::quit)
-    /// called from posted work does it, so post that and dispatch the wake
-    /// that runs it, at once.
-    fn quit_without_windows(self: &Rc<Self>) {
-        if self.state.borrow().applying {
-            return;
-        }
-        if self
-            .core
-            .handle()
-            .run_on_ui(aluminium_core::runtime::quit)
-            .is_ok()
-        {
             self.dispatch(Event::Wake);
         }
+        self.state.borrow().quit
     }
 }

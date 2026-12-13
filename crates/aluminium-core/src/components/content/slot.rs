@@ -283,6 +283,32 @@ fn walk(
             });
             false
         }
+        // A client node a composite adopts: the core labels its first
+        // control when placing it, unless the client labelled it.
+        ViewNode::Adopt(adopt) => {
+            use crate::view::AdoptDefault;
+            adopt
+                .defaults
+                .push(AdoptDefault::Control(Prop::AccessibilityLabel(
+                    a11y.label.clone(),
+                )));
+            if let Some(description) = &a11y.description {
+                adopt
+                    .defaults
+                    .push(AdoptDefault::Description(description.clone()));
+            }
+            if a11y.required {
+                adopt
+                    .defaults
+                    .push(AdoptDefault::Control(Prop::AccessibilityRequired(true)));
+            }
+            let mut c = claim.borrow_mut();
+            match holder {
+                None => c.fixed = true,
+                Some(i) => c.deferred = Some(i),
+            }
+            true
+        }
         ViewNode::Keyed(_) => false,
     }
 }
