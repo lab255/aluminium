@@ -1067,9 +1067,11 @@ impl RecordingTarget {
                     self.event(Event::FileDialogCompleted { id, path });
                 }
             } else if self.mirror.context_menu.is_some() {
-                match self.armed.context_menus.pop_front().flatten() {
-                    Some(path) => self.choose_context_menu_item(&path)?,
-                    None => self.dismiss_context_menu(),
+                match self.armed.answer_context_menu() {
+                    Some(Some(path)) => self.choose_context_menu_item(&path)?,
+                    Some(None) => self.dismiss_context_menu(),
+                    // Held: it stays up for the next armed answer.
+                    None => return Ok(()),
                 }
             } else if let Some((&id, (_, roles))) = self.mirror.alerts.iter().next() {
                 // The lowest id is the front alert of its window.
@@ -2007,6 +2009,7 @@ impl ScenarioTarget for RecordingTarget {
             Input::RespondToNextFileDialog(_)
             | Input::RespondToNextFilePanel(_)
             | Input::RespondToNextContextMenu(_)
+            | Input::HoldNextContextMenu
             | Input::RespondToNextAlert(_) => {
                 self.armed.arm(input);
             }
