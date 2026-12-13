@@ -998,3 +998,54 @@ fn no_mutation_carries_a_radius_past_half_the_box() {
         );
     }
 }
+
+/// Review finding 6 (#47): an identity `App::map_theme` changes nothing,
+/// even for a computed theme that reads the window's appearance. The
+/// wrapped source is read with the window's environment, captured when
+/// the window's theme is put in place, so a theme handle kept by the view
+/// follows a switch to dark exactly as the unwrapped app's does.
+#[test]
+fn an_identity_map_theme_keeps_a_computed_themes_appearance() {
+    use crate::protocol::Appearance;
+    use crate::theme::{use_theme, ThemeHandle, ThemeSource};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let height = |mapped: bool| -> (f32, f32) {
+        let kept: Rc<RefCell<Option<ThemeHandle>>> = Rc::default();
+        let k = kept.clone();
+        let mut app = App::new()
+            .theme(ThemeSource::computed(|| {
+                let mut t = Theme::for_platform(Platform::MacOS);
+                t.metrics.control_height_regular = if use_theme().appearance() == Appearance::Dark {
+                    51.0
+                } else {
+                    31.0
+                };
+                t
+            }))
+            .window(Window::new("t", move || {
+                *k.borrow_mut() = Some(use_theme());
+                Column::new().into()
+            }));
+        if mapped {
+            app = app.map_theme(|t| t);
+        }
+        let mut ui = HeadlessUi::new(app);
+        let read = || {
+            kept.borrow()
+                .as_ref()
+                .expect("the view kept a handle")
+                .with(|t| t.metrics.control_height_regular)
+        };
+        let light = read();
+        ui.set_appearance(Appearance::Dark);
+        ui.flush();
+        (light, read())
+    };
+    assert_eq!(height(false), (31.0, 51.0), "the computed theme itself");
+    assert_eq!(
+        height(true),
+        height(false),
+        "an identity map changes nothing"
+    );
+}
