@@ -1564,7 +1564,7 @@ fn at_200_percent(mut theme: Theme) -> Theme {
     use crate::metrics::PlatformMetrics as _;
     use crate::theme::TextRole;
     let body = crate::metrics::DefaultMetrics.body_font();
-    let scale = theme.type_scale.clone();
+    let scale = theme.type_scale;
     for (role, slot) in [
         (TextRole::LargeTitle, &mut theme.type_scale.large_title),
         (TextRole::Title1, &mut theme.type_scale.title1),
@@ -1622,7 +1622,8 @@ fn stacked_above(ui: &HeadlessUi, label: &str, control: crate::protocol::WidgetI
 /// compound does at 100%. A label that fits keeps the presenter's layout.
 #[test]
 fn a_label_word_too_wide_for_its_room_stacks_and_is_never_clipped() {
-    let cases: [(&str, fn(Theme) -> Theme, &str); 2] = [
+    type Case = (&'static str, fn(Theme) -> Theme, &'static str);
+    let cases: [Case; 2] = [
         ("Fahrenheit", at_200_percent, "200%"),
         ("Datenschutzeinstellungen", |t| t, "100%"),
     ];
