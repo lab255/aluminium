@@ -4,4 +4,3 @@
 # linux.txt; a scenario may not be in both. Remove an entry in the PR that
 # makes the scenario pass with libadwaita off.
 
-toolbar: step 0 missing-hook click_toolbar_item — without libadwaita GTK does not declare `toolbars` (D1), so the core composes the toolbar from widgets and there is no native item to click (owner WS-6)

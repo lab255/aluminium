@@ -355,8 +355,9 @@ fn capabilities() -> Capabilities {
     // Phase D: see `chrome`, `split`, `icons`, `font`, `adw`.
     caps.window_styles = true;
     caps.window_insets = true;
-    // Without libadwaita the core composes toolbars (D1).
-    caps.toolbars = adw::enabled();
+    // In the header bar, an `AdwHeaderBar` or a `GtkHeaderBar` (see
+    // `chrome`): a native search field either way.
+    caps.toolbars = true;
     // libadwaita's style classes paint the roles; without it the core
     // sends the theme's colours as ordinary props.
     caps.surface_roles = adw::enabled();

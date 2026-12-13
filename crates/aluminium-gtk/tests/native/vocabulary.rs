@@ -1285,11 +1285,6 @@ fn a_driver_click_leaves_the_pointer_where_it_was() {
 /// focus: modal scope comes before native chrome (Astra round 2).
 fn a_toolbar_button_that_opens_a_modal_overlay_hands_return_to_it() {
     use aluminium_core::view::{Toolbar, ToolbarItem};
-    if !GtkTestDriver::uses_libadwaita() {
-        // Without libadwaita the core composes the toolbar (D1): it is
-        // content, covered by the other modal-overlay cases.
-        return;
-    }
     let hits = Hits::default();
     let h = hits.clone();
     let app = App::new().window(
