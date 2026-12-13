@@ -316,7 +316,9 @@ impl Components {
                     ..ComponentStyle::default()
                 },
                 link: ComponentStyle {
-                    rest: StateStyle::default().foreground(T::Accent),
+                    // Text, so the accent's text variant (WS-9 Phase D): the
+                    // Accent fill only reaches 3:1 against the window.
+                    rest: StateStyle::default().foreground(T::AccentText),
                     pressed: StateStyle::default().foreground(T::SecondaryLabel),
                     disabled: StateStyle::default().foreground(T::TertiaryLabel),
                     ..ComponentStyle::default()

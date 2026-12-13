@@ -382,12 +382,17 @@ fn side(kit: &DesignKit, p: &Params, dark: bool) -> Side {
     let mut text_bgs = vec![window, control, elevated, group, sidebar];
     text_bgs.extend(status_bgs);
     let content_bgs = [window, control, elevated, group];
+    // Every background a label can sit on: content and the sidebar.
+    let label_bgs = [window, control, elevated, group, sidebar];
 
     // Labels: each is pushed away from every background it is checked on,
-    // aiming above the minimum.
+    // aiming above the minimum. Every label is body text, so even the
+    // tertiary one (and placeholders) reaches 4.5:1 on all of them; it stays
+    // below the secondary label by starting from a weaker seed. 4.6, not
+    // 4.5: 8-bit rounding can land just under the target.
     let label = passing(n.oklch(1.0), &text_bgs, 7.0);
-    let secondary = passing(n.oklch(0.62 + 0.15 * k), &content_bgs, 4.5);
-    let tertiary = passing(n.oklch(0.45 + 0.10 * k), &content_bgs, 2.5);
+    let secondary = passing(n.oklch(0.62 + 0.15 * k), &label_bgs, 4.6);
+    let tertiary = passing(n.oklch(0.45 + 0.10 * k), &label_bgs, 4.6);
     let strong_border = passing(n.oklch(0.50), &[control, window], 3.0);
     let ink = if dark { n.at(0.0) } else { n.at(1.0) };
 
@@ -428,16 +433,10 @@ fn side(kit: &DesignKit, p: &Params, dark: bool) -> Side {
     set(T::SelectedLabel, on_accent);
     // 4.6, not 4.5: the accent's chroma keeps 8-bit rounding from landing
     // exactly on the target, so aim a little above it.
-    set(
-        T::Link,
-        passing(accent_seed, &[window, control, elevated], 4.6),
-    );
+    set(T::Link, passing(accent_seed, &label_bgs, 4.6));
     // The accent as text (WAVE4B §2.2): the seed moved to 4.5:1 against
     // every background accent text sits on, the way `Link` is.
-    set(
-        T::AccentText,
-        passing(accent_seed, &[window, control, elevated, group], 4.6),
-    );
+    set(T::AccentText, passing(accent_seed, &label_bgs, 4.6));
     // The hairline around a group is the kit's separator.
     set(T::GroupBorder, n.ink(0.08 + 0.12 * s));
     let focus_seed = kit.focus_ring.color.map(to_oklch).unwrap_or(accent_seed);
@@ -473,9 +472,9 @@ fn side(kit: &DesignKit, p: &Params, dark: bool) -> Side {
                 12.0,
             ),
         ),
-        (T::SecondaryLabel, passing(n.oklch(0.85), &content_bgs, 7.0)),
-        (T::TertiaryLabel, passing(n.oklch(0.70), &content_bgs, 4.5)),
-        (T::Placeholder, passing(n.oklch(0.70), &content_bgs, 4.5)),
+        (T::SecondaryLabel, passing(n.oklch(0.85), &label_bgs, 7.0)),
+        (T::TertiaryLabel, passing(n.oklch(0.70), &label_bgs, 4.6)),
+        (T::Placeholder, passing(n.oklch(0.70), &label_bgs, 4.6)),
         (T::Separator, n.ink(0.35 + 0.15 * s)),
         (T::GroupBorder, n.ink(0.35 + 0.15 * s)),
         (T::Border, n.ink(0.45 + 0.15 * s)),
@@ -485,14 +484,8 @@ fn side(kit: &DesignKit, p: &Params, dark: bool) -> Side {
         ),
         (T::FillHover, n.ink(hover * 2.0)),
         (T::FillPressed, n.ink(pressed * 2.0)),
-        (
-            T::Link,
-            passing(accent_seed, &[window, control, elevated], 7.0),
-        ),
-        (
-            T::AccentText,
-            passing(accent_seed, &[window, control, elevated, group], 7.0),
-        ),
+        (T::Link, passing(accent_seed, &label_bgs, 7.0)),
+        (T::AccentText, passing(accent_seed, &label_bgs, 7.0)),
         (
             T::FocusRing,
             passing(focus_seed, &[window, control, elevated, sidebar], 4.5),

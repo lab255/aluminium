@@ -104,8 +104,7 @@ fn macos_preset_matches_wave4b_2_3() {
         adaptive(rgba(0, 0, 0, 15), rgba(255, 255, 255, 15))
     );
     assert_eq!(c.accent, Color::System(SystemColor::Accent));
-    // TODO(WS-1D2): the protocol's text-on-accent colour once on `main`.
-    assert_eq!(c.on_accent, Color::Rgba(rgb(255, 255, 255)));
+    assert_eq!(c.on_accent, Color::System(SystemColor::TextOnAccent));
     assert_eq!(c.accent_text, Color::System(SystemColor::Accent));
     // Focus ring: 3pt, offset 0, outline, accent (unchanged).
     assert_eq!(t.metrics.focus_ring_width, 3.0);
@@ -177,8 +176,7 @@ fn fluent_preset_matches_wave4b_2_4() {
         adaptive(rgba(0, 0, 0, 114), rgba(255, 255, 255, 139))
     );
     assert_eq!(c.accent, Color::System(SystemColor::Accent));
-    // TODO(WS-1D2): white until the protocol's text-on-accent colour lands.
-    assert_eq!(c.on_accent, Color::Rgba(rgb(255, 255, 255)));
+    assert_eq!(c.on_accent, Color::System(SystemColor::TextOnAccent));
     assert_eq!(c.accent_text, Color::System(SystemColor::Link));
     // Focus ring: 2px outer, offset 1, two-tone (unchanged).
     assert_eq!(t.metrics.focus_ring_width, 2.0);
@@ -535,4 +533,94 @@ fn the_new_tokens_are_appended_and_resolve() {
         Length::from(Space::WindowMarginBlock).resolve(&Theme::adwaita()),
         24.0
     );
+}
+
+/// Every kit's text tokens read as body text (4.5:1) on every background
+/// a label sits on, the sidebar included, in both appearances and in high
+/// contrast: what the testkit's layout `contrast` check holds every
+/// enabled label to, so a gallery or app in a kit has no contrast issues.
+/// The tertiary label and placeholder included (the presets follow the
+/// platform there, which may go below 4.5:1; see `CONTRAST_PAIRS`).
+#[test]
+fn every_kit_text_token_is_readable_on_every_label_background() {
+    use super::kit::color_space::{composite, contrast_ratio};
+    const TEXT: [ColorToken; 6] = [
+        ColorToken::Label,
+        ColorToken::SecondaryLabel,
+        ColorToken::TertiaryLabel,
+        ColorToken::Placeholder,
+        ColorToken::Link,
+        ColorToken::AccentText,
+    ];
+    const BACKGROUNDS: [ColorToken; 5] = [
+        ColorToken::WindowBackground,
+        ColorToken::ControlBackground,
+        ColorToken::ElevatedBackground,
+        ColorToken::GroupBackground,
+        ColorToken::SidebarBackground,
+    ];
+    let mut failures = Vec::new();
+    for row in &KITS {
+        for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+            let theme = (row.kit)().build_for(platform);
+            for appearance in [Appearance::Light, Appearance::Dark] {
+                for high_contrast in [false, true] {
+                    let rgba = |token: ColorToken| match theme.resolve_with(
+                        token,
+                        appearance,
+                        high_contrast,
+                    ) {
+                        ColorValue::Rgba(c) => Some(c),
+                        _ => None,
+                    };
+                    let window =
+                        rgba(ColorToken::WindowBackground).expect("a kit paints its window");
+                    for bg in BACKGROUNDS {
+                        let behind = composite(rgba(bg).expect("kit colour"), window);
+                        for text in TEXT {
+                            // A system colour (a system-accent kit's link)
+                            // is the platform's to keep readable.
+                            let Some(fg) = rgba(text) else { continue };
+                            let ratio = contrast_ratio(composite(fg, behind), behind);
+                            if ratio < 4.5 {
+                                failures.push(format!(
+                                    "{} {platform:?} {appearance:?} high contrast {high_contrast}: \
+                                     {text:?} on {bg:?} is {ratio:.2}:1",
+                                    row.name
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// A link-style button's text is the accent's text variant, so it reads
+/// at 4.5:1 on the window in every kit; the `Accent` fill it used only
+/// reaches 3:1 there (2.8:1 to 3.6:1 in graphite and sorbet).
+#[test]
+fn a_link_button_reads_as_text_in_every_kit() {
+    use super::kit::color_space::contrast_ratio;
+    for row in &KITS {
+        let theme = (row.kit)().build_for(Platform::MacOS);
+        let text = theme
+            .components
+            .button
+            .link
+            .rest
+            .foreground
+            .expect("a colour");
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let rgba = |color: Color| match theme.resolve(color, appearance) {
+                ColorValue::Rgba(c) => c,
+                other => panic!("{other:?}"),
+            };
+            let ratio =
+                contrast_ratio(rgba(text), rgba(Color::Token(ColorToken::WindowBackground)));
+            assert!(ratio >= 4.5, "{} {appearance:?}: {ratio:.2}:1", row.name);
+        }
+    }
 }

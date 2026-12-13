@@ -440,7 +440,7 @@ mod tests {
     #[test]
     fn golden_bytes() {
         let cases: Vec<(Vec<u8>, &str)> = vec![
-            // version 3, Vec len 3, CreateNode(0) id 1 kind Label(3),
+            // version 4, Vec len 3, CreateNode(0) id 1 kind Label(3),
             // InsertChild(3) 1 2 None, RemoveNode(4) 300 (varint ac 02).
             (
                 encode(&vec![
@@ -456,7 +456,7 @@ mod tests {
                     Op::RemoveNode { id: NodeId(300) },
                 ])
                 .unwrap(),
-                "03030001030301020004ac02",
+                "04030001030301020004ac02",
             ),
             // SetProp(1) id 2, Prop::Text(0) "hi"; Listen(5) mask 1.
             (
@@ -471,7 +471,7 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "0302010200026869050201",
+                "0402010200026869050201",
             ),
             // SetText(10) id 7 "a" seq 3.
             (
@@ -481,7 +481,7 @@ mod tests {
                     seq: 3,
                 })
                 .unwrap(),
-                "030a07016103",
+                "040a07016103",
             ),
             // AppEvent::Node(0) id 3 seq 0 Clicked(0); Timer(2) 9.
             (
@@ -494,7 +494,7 @@ mod tests {
                     AppEvent::Timer { id: 9 },
                 ])
                 .unwrap(),
-                "0302000300000209",
+                "0402000300000209",
             ),
             // AppEvent::Rejected(3), OpError::UnknownNode(0) 4.
             (
@@ -502,16 +502,16 @@ mod tests {
                     error: OpError::UnknownNode(NodeId(4)),
                 })
                 .unwrap(),
-                "03030004",
+                "04030004",
             ),
             // Mutation::Destroy(6) 5; Event::Clicked(2) 5.
             (
                 encode(&Mutation::Destroy { id: WidgetId(5) }).unwrap(),
-                "030605",
+                "040605",
             ),
             (
                 encode(&Event::Clicked { id: WidgetId(5) }).unwrap(),
-                "030205",
+                "040205",
             ),
         ];
         for (bytes, want) in cases {
@@ -575,7 +575,7 @@ mod tests {
         // Small.
         assert_eq!(
             hex(&encode(&full_style()).unwrap()),
-            "030100002041020000484200010000803f020000c84201000000400000803f\
+            "040100002041020000484200010000803f020000c84201000000400000803f\
              00000000020000c8410000803f0000004000004040000080400000a0400000\
              c0400000e04000000041000010410103010501010100005041010101ff0080\
              ff010100"
@@ -599,7 +599,7 @@ mod tests {
         let want: Vec<String> = (0..6)
             .map(|tag| {
                 format!(
-                    "03000000000000000000000000803f00000000000000000000000000000000\
+                    "04000000000000000000000000803f00000000000000000000000000000000\
                      0000000000000000000000000000000000000000000001{tag:02x}0000000000000001"
                 )
             })
@@ -658,11 +658,11 @@ mod tests {
             root: NodeId(1),
         }])
         .unwrap();
-        assert_eq!(v1[0], 3, "the version varint");
+        assert_eq!(v1[0], 4, "the version varint");
         v1[0] = 1;
         let err = decode::<Vec<Op>>(&v1).unwrap_err();
         assert_eq!(err, WireError::Version { found: 1 });
-        assert!(err.to_string().contains("protocol version 1, expected 3"));
+        assert!(err.to_string().contains("protocol version 1, expected 4"));
     }
 
     #[test]
