@@ -9,11 +9,11 @@
 //! the label column's width is computed from the widest label, as a grid
 //! would.
 
-use super::{measure, tag};
+use super::{measure, tag, Command, MountOptions};
 use aluminium_core::components::PageProps;
 use aluminium_core::prelude::*;
-use aluminium_core::theme::{ButtonOrder, LabelAlignment};
-use aluminium_core::{ButtonRole, TextAlign, TextStyle};
+use aluminium_core::theme::{ButtonOrder, FormStyle, LabelAlignment};
+use aluminium_core::{ButtonRole, Icon, TextAlign, TextStyle};
 
 /// The window size every scene is checked at.
 pub const SIZE: (f32, f32) = (480.0, 360.0);
@@ -56,6 +56,35 @@ pub enum Fault {
     /// The grouped section's row insets replaced by a literal 7pt
     /// (`spacing_on_scale`, inset in a tagged container).
     OffScaleInset,
+    /// One stacked field's label pushed 2pt in from its control's edge
+    /// (`form_columns_align`, stacked style; WS-10A's
+    /// `a_misaligned_label_fails_form_columns_align`).
+    StackedLabelOffset,
+    /// The title one point narrower than its text (`no_clipped_text`;
+    /// WS-10A's `a_squeezed_label_fails_no_clipped_text`).
+    SqueezedLabel,
+    /// Every label-to-field gap a literal 7pt (`spacing_on_scale`,
+    /// horizontal; WS-10A's
+    /// `an_off_scale_horizontal_gap_fails_spacing_on_scale`).
+    OffScaleHorizontalGap,
+    /// The wrapping help text given a fixed width narrower than its longest
+    /// word (`no_clipped_text`; WS-10A's
+    /// `a_word_wider_than_its_wrapped_frame_fails_no_clipped_text`).
+    WordWiderThanWrap,
+    /// One column label moved 2pt off the label column's edges while its
+    /// field stays (`form_columns_align`; WS-10A's
+    /// `a_misaligned_column_label_fails_form_columns_align`).
+    ShiftedColumnLabel,
+    /// One field's row aligned to the top instead of first baselines
+    /// (`baselines_align`).
+    MisalignedBaseline,
+    /// The metric probe's stack laid out with an off-platform control gap
+    /// (the group spacing, on the scale but not the platform's
+    /// `Space::Control`) (`metric_matches_platform`).
+    OffPlatformMetric,
+    /// The rename command's only entry point, its context menu item,
+    /// dropped (`command_reachability`).
+    UnreachableCommand,
 }
 
 /// The fields of the settings form: `(label, placeholder)`.
@@ -97,24 +126,53 @@ pub fn settings(fault: Fault) -> impl Fn() -> View + Clone + 'static {
                 })
                 .width(if narrow { column - 2.0 } else { column })
                 .test_id(format!("page.content {}", tag("form.label", "prefs")));
+            // The seeded defects, literals on purpose.
+            let label = if fault == Fault::ShiftedColumnLabel && i == 2 {
+                label.margin(Insets {
+                    left: 2.0.into(),
+                    right: (-2.0).into(),
+                    ..Insets::all(0.0)
+                })
+            } else {
+                label
+            };
             let field = TextInput::new()
                 .placeholder(*placeholder)
                 .grow()
                 .test_id(format!("page.content {}", tag("form.control", "prefs")));
-            form = form.child(
-                HStack::new()
-                    .spacing(Space::Related)
-                    .child(label)
-                    .child(field),
-            );
+            let mut row = HStack::new();
+            row = if fault == Fault::OffScaleHorizontalGap {
+                row.spacing(7.0)
+            } else {
+                row.spacing(Space::Related)
+            };
+            if fault == Fault::MisalignedBaseline && i == 1 {
+                row = row.align(Align::Start);
+            }
+            form = form.child(row.child(label).child(field));
         }
         let help = Text::new("Your address is never shown to other people.")
             .wrap()
             .test_id("page.content form.help:prefs");
         let help = help.color(ColorToken::SecondaryLabel);
+        let help = if fault == Fault::WordWiderThanWrap {
+            // Narrower than "address" (a literal on purpose).
+            help.width(30.0)
+        } else {
+            help
+        };
         let title = Text::new("Account")
             .text_style(TextRole::Title2)
             .test_id("page.content page.title");
+        let title = if fault == Fault::SqueezedLabel {
+            let role = handle.type_style(TextRole::Title2);
+            let mut style = TextStyle::new(role.size);
+            style.weight = role.weight;
+            style.family = role.family;
+            title.width(measure("Account", &style, None).width + LABEL_CHROME - 1.0)
+        } else {
+            title
+        };
         let title = if fault == Fault::FaintText {
             title.color(aluminium_core::Rgba::rgb(200, 200, 200))
         } else {
@@ -280,11 +338,20 @@ pub fn content_stacked(fault: Fault) -> impl Fn() -> View + Clone + 'static {
             } else {
                 control
             };
+            let text = Text::new(label).test_id("form.label");
+            let text = if fault == Fault::StackedLabelOffset && i == 1 {
+                text.margin(Insets {
+                    left: 2.0.into(),
+                    ..Insets::all(0.0)
+                })
+            } else {
+                text
+            };
             form = form.child(
                 VStack::new()
                     .spacing(Space::Xxs)
                     .align(Align::Stretch)
-                    .child(Text::new(label).test_id("form.label"))
+                    .child(text)
                     .child(control),
             );
         }
@@ -323,4 +390,102 @@ pub fn content_grouped(fault: Fault) -> impl Fn() -> View + Clone + 'static {
             )
             .into()
     }
+}
+
+/// A form built from the real content component (`Form` with
+/// `FormStyle::Columns`, WS-10A), tagged by the component itself through
+/// `.polish_tag`: a label column and a column of fields.
+pub fn content_columns(_fault: Fault) -> impl Fn() -> View + Clone + 'static {
+    move || {
+        let mut form = Form::new().style(FormStyle::Columns);
+        for (label, placeholder) in FIELDS {
+            form = form.field(Field::new(label, move || {
+                TextInput::new().placeholder(placeholder)
+            }));
+        }
+        Page::new().child(form).into()
+    }
+}
+
+/// Metric probes for `metric_matches_platform`: three labels in a `VStack`
+/// left at its default gap (`Space::Control`, tagged `metric.control`)
+/// and a text field left at its default height (`metric.control_height`).
+pub fn metrics(fault: Fault) -> impl Fn() -> View + Clone + 'static {
+    move || {
+        let probe = VStack::new()
+            .align(Align::Start)
+            .child(Text::new("Sidebar").test_id("page.content metric.control:stack"))
+            .child(Text::new("Toolbar").test_id("page.content metric.control:stack"))
+            .child(Text::new("Status bar").test_id("page.content metric.control:stack"));
+        let probe: View = if fault == Fault::OffPlatformMetric {
+            // The seeded defect: a theme whose control gap is not the
+            // platform's (the group spacing, still on the scale).
+            ThemeScope::modify(|t| t.layout.control = t.layout.group, probe).into()
+        } else {
+            probe.into()
+        };
+        Page::new()
+            .child(probe)
+            .child(
+                TextInput::new()
+                    .placeholder("Search")
+                    .test_id("page.content metric.control_height"),
+            )
+            .into()
+    }
+}
+
+/// A drafts window whose commands are spread over the menu bar, the
+/// toolbar and a context menu: the view. Mount it with
+/// [`commands_options`], which adds the chrome and declares the commands.
+pub fn commands(fault: Fault) -> impl Fn() -> View + Clone + 'static {
+    move || {
+        let draft = Text::new("Quarterly report")
+            .test_id("page.content")
+            .context_menu(move || {
+                let menu = Menu::new("").item(MenuItem::new("Duplicate", || {}));
+                if fault == Fault::UnreachableCommand {
+                    menu
+                } else {
+                    menu.item(MenuItem::new("Rename", || {}))
+                }
+            });
+        Page::new()
+            .child(
+                Text::new("Drafts")
+                    .text_style(TextRole::Title2)
+                    .test_id("page.content page.title"),
+            )
+            .child(draft)
+            .into()
+    }
+}
+
+/// [`commands`]' chrome and declared commands: New Draft (in the Draft
+/// menu, with its shortcut, and the toolbar), Share (toolbar only), Delete
+/// Draft (menu only), Rename (context menu only) and Copy (the standard
+/// Edit menu's role).
+pub fn commands_options(_fault: Fault, options: MountOptions) -> MountOptions {
+    let new_draft = Shortcut::primary('n');
+    options
+        .menu_bar(move || {
+            MenuBar::new().menu(Menu::standard_edit()).menu(
+                Menu::new("Draft")
+                    .item(MenuItem::new("New Draft", || {}).shortcut(new_draft))
+                    .item(MenuItem::new("Delete Draft", || {})),
+            )
+        })
+        .toolbar(|| {
+            Toolbar::new()
+                .item(ToolbarItem::button("New Draft").icon(Icon::Add))
+                .item(ToolbarItem::flexible_space())
+                .item(ToolbarItem::button("Share").icon(Icon::Share))
+        })
+        .commands([
+            Command::new("New Draft").shortcut(new_draft),
+            Command::new("Share"),
+            Command::new("Delete Draft"),
+            Command::new("Rename"),
+            Command::role(MenuRole::Copy),
+        ])
 }
