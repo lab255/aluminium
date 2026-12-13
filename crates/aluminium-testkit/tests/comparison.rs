@@ -567,3 +567,46 @@ fn a_missing_input_hook_leaves_the_shadow_alone() {
         "{error}"
     );
 }
+
+fn hidden_label() -> App {
+    App::new().window(
+        Window::new("Hidden", || {
+            let shown = signal(true);
+            Column::new()
+                .child(Text::new("ghost").hidden(move || !shown.get()))
+                .child(Button::new("Hide").on_click(move || shown.set(false)))
+                .into()
+        })
+        .size(300.0, 200.0),
+    )
+}
+
+/// The core does not lay a hidden widget out again, so a platform keeps the
+/// frame it had when shown while the reference has another. Hidden on both
+/// sides, the frames are not compared; hidden on one side only, they are.
+#[test]
+fn a_widget_hidden_on_both_sides_has_no_frame_compared() {
+    let mut reference = HeadlessTarget::new(hidden_label());
+    let label = Locator::text("ghost").resolve(&reference.tree()).unwrap();
+    let hide = Locator::text("Hide").resolve(&reference.tree()).unwrap();
+    reference.perform(hide, &NativeAction::Click).unwrap();
+    let want = reference.tree();
+    assert!(want.effectively_hidden(label));
+
+    let mut native = want.clone();
+    let node = native.nodes.iter_mut().find(|n| n.id == label).unwrap();
+    let state = node.state.as_mut().unwrap();
+    state.frame.x += 37.0;
+    state.frame.width += 11.0;
+    let differences = compare_trees(&native, &want);
+    assert!(differences.is_empty(), "{differences:?}");
+
+    // Shown natively, the moved frame is a difference again.
+    let node = native.nodes.iter_mut().find(|n| n.id == label).unwrap();
+    node.state.as_mut().unwrap().hidden = false;
+    let differences = compare_trees(&native, &want);
+    assert!(
+        differences.iter().any(|d| d.contains("frame is")),
+        "{differences:?}"
+    );
+}

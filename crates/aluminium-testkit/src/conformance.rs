@@ -456,6 +456,9 @@ pub fn scenarios() -> Vec<Scenario> {
         tab_order_after_reorder(),
         insert_before(),
         key_equivalents_and_roles(),
+        modal_dialog(),
+        alert_held(),
+        context_menu_held(),
         button_styles(),
         control_sizes(),
         tooltips(),
@@ -1065,6 +1068,77 @@ fn key_equivalents_and_roles() -> Scenario {
     .expect_shown("pressed SCD")
 }
 
+/// `Modal`: while an app-drawn dialog (`show_modal_overlay`) is shown,
+/// Return presses the dialog's default button, not the window's, Escape its
+/// cancel button, and a key equivalent behind it does nothing. Once it
+/// closes, Return is the window's again.
+fn modal_dialog() -> Scenario {
+    use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
+    Scenario::new("modal-dialog", || {
+        window("Modal dialog", || {
+            let log = signal(String::new());
+            let open: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+            let close = move |slot: &Rc<RefCell<Option<OverlayHandle>>>| {
+                if let Some(dialog) = slot.borrow_mut().take() {
+                    dialog.close();
+                }
+            };
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Text::dynamic(move || format!("pressed {}", log.get())).test_id("log"))
+                .child(
+                    Button::new("Window OK")
+                        .role(ButtonRole::Default)
+                        .on_click(move || log.update(|l| l.push('W'))),
+                )
+                .child(
+                    Button::new("Find")
+                        .shortcut(Shortcut::primary('f'))
+                        .on_click(move || log.update(|l| l.push('F'))),
+                )
+                .child(Button::new("Open dialog").on_click(move || {
+                    let slot = open.clone();
+                    let dialog = show_modal_overlay(OverlayPlacement::Center, move || {
+                        let (ok, cancel) = (slot.clone(), slot.clone());
+                        Column::new()
+                            .padding(16.0)
+                            .gap(8.0)
+                            .child(Text::new("Dialog"))
+                            .child(
+                                Button::new("Dialog Cancel")
+                                    .role(ButtonRole::Cancel)
+                                    .on_click(move || {
+                                        log.update(|l| l.push('X'));
+                                        close(&cancel);
+                                    }),
+                            )
+                            .child(Button::new("Dialog OK").role(ButtonRole::Default).on_click(
+                                move || {
+                                    log.update(|l| l.push('D'));
+                                    close(&ok);
+                                },
+                            ))
+                            .into()
+                    });
+                    *open.borrow_mut() = Some(dialog);
+                }))
+                .into()
+        })
+    })
+    .click("Open dialog")
+    .expect_shown("Dialog OK")
+    .key_with(Key::Character('f'), Modifiers::PRIMARY)
+    .key(Key::Enter)
+    .expect_text(Locator::test_id("log"), "pressed D")
+    .click("Open dialog")
+    .expect_shown("Dialog Cancel")
+    .key(Key::Escape)
+    .expect_text(Locator::test_id("log"), "pressed DX")
+    .key(Key::Enter)
+    .expect_text(Locator::test_id("log"), "pressed DXW")
+}
+
 /// `ButtonStyle`, read back from each native button.
 fn button_styles() -> Scenario {
     Scenario::new("button-styles", || {
@@ -1523,6 +1597,39 @@ fn context_menu() -> Scenario {
     .expect_shown("renamed 1")
 }
 
+/// A held context menu: it stays up unanswered and the platform reads its
+/// items back (a submenu by its title, no separator). This is what a
+/// native visual scene captures with `context-menu L hold`.
+fn context_menu_held() -> Scenario {
+    Scenario::new("context-menu-held", || {
+        window("Held context menu", || {
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(
+                    Surface::new()
+                        .height(40.0)
+                        .test_id("card")
+                        .a11y_label("Card")
+                        .context_menu(|| {
+                            Menu::new("")
+                                .item(MenuItem::new("Rename", || {}))
+                                .separator()
+                                .submenu(
+                                    Menu::new("Move to")
+                                        .item(MenuItem::new("Inbox", || {}))
+                                        .item(MenuItem::new("Archive", || {})),
+                                )
+                        }),
+                )
+                .into()
+        })
+    })
+    .hold_next_context_menu()
+    .secondary_click(Locator::test_id("card"), 10.0, 12.0)
+    .expect_context_menu(&["Rename", "Move to ▸"])
+}
+
 /// `ShowAlert` and `AlertCompleted`: a chosen button, and an alert the
 /// user dismisses, which (Escape) answers with its Cancel-role button on
 /// every backend.
@@ -1553,6 +1660,35 @@ fn alert() -> Scenario {
     .respond_to_next_alert(AlertResponse::Dismiss)
     .click("Ask")
     .expect_shown("answer Some(1)")
+}
+
+/// A held alert: the shell's alert (a sheet on macOS) stays up unanswered,
+/// the platform reads its title back, and the app has had no answer. This
+/// is what a native visual scene captures with `alert hold`.
+fn alert_held() -> Scenario {
+    use aluminium_core::components::shell::{Alert, AlertAction};
+    Scenario::new("alert-held", || {
+        window("Held alert", || {
+            let answer = signal(String::from("none yet"));
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Button::new("Ask").on_click(move || {
+                    Alert::new("Discard your changes?")
+                        .message("This cannot be undone.")
+                        .action(AlertAction::destructive("Discard"))
+                        .action(AlertAction::cancel())
+                        .on_choose(move |chosen| answer.set(format!("{chosen:?}")))
+                        .show();
+                }))
+                .child(Text::dynamic(move || format!("answer {}", answer.get())))
+                .into()
+        })
+    })
+    .respond_to_next_alert(AlertResponse::Hold)
+    .click("Ask")
+    .expect_alert("Discard your changes?")
+    .expect_shown("answer none yet")
 }
 
 /// `PointerEvents`, `Cursor` and `Pointer`: a hover move, a press that

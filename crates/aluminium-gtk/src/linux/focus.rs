@@ -153,6 +153,7 @@ fn focus_target(entry: &WidgetEntry) -> Option<gtk4::Widget> {
         Native::Switch { switch, .. } => switch.clone().upcast(),
         Native::Scale { scale, .. } => scale.clone().upcast(),
         Native::TextArea { view, .. } => view.clone().upcast(),
+        Native::Log(log) => log.view.clone().upcast(),
         Native::Spin(field) => field.widget().clone().upcast(),
         Native::Radio { rows, .. } => {
             let row = rows
@@ -296,4 +297,20 @@ fn walk(
             }
         }
     }
+}
+
+/// The web or log view GTK's focus is in, in `window`. Neither is among
+/// the contract's focusable kinds, so focus there is never reported, but
+/// it keeps the focus it takes (a click into a page or a log) and the keys
+/// it owns (see `keys`).
+pub(super) fn focused_content_view(
+    shared: &Shared,
+    window: WindowId,
+) -> Option<(WidgetId, WidgetKind)> {
+    let state = shared.state.borrow();
+    let gtk_window = state.windows.get(&window)?.window.clone();
+    let focus = gtk4::prelude::RootExt::focus(&gtk_window)?;
+    let id = widget_for(&state, &focus)?;
+    let entry = state.widgets.get(&id)?;
+    matches!(entry.kind, WidgetKind::WebView | WidgetKind::LogView).then_some((id, entry.kind))
 }

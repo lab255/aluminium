@@ -73,6 +73,9 @@ impl GtkTestDriver {
             Rc::new(FrameCheck::default()),
         );
         shared.event_log.replace(Some(Vec::new()));
+        // Clipboard writes and opened URLs never leave the process.
+        shared.services.borrow_mut().stub = Some(super::services::Stub::default());
+        shared.services.borrow_mut().under_test = true;
         shared.boot();
         Ok(GtkTestDriver {
             shared,
@@ -649,7 +652,10 @@ impl BackendTestDriver for GtkTestDriver {
             (None, _) => entry.container.frame_of(&root).unwrap_or_default(),
         };
         let mut snapshot = WidgetSnapshot::new(entry.kind, frame);
-        snapshot.enabled = root.is_sensitive();
+        // The widget's own state, as the app set it (the reference's):
+        // a control inside a disabled themed surface is not itself
+        // disabled, though it takes no input (see `perform`).
+        snapshot.enabled = root.get_sensitive();
         snapshot.hidden = hidden_in_window(&root);
         snapshot.focused = focus::current(&self.shared) == Some(id);
         snapshot.a11y_role = Some(format!("{:?}", a11y::node(&entry.native).accessible_role()));
@@ -711,6 +717,7 @@ impl BackendTestDriver for GtkTestDriver {
             Native::Radio { rows, .. } => {
                 snapshot.selected = rows.iter().position(|(row, _)| row.is_active());
             }
+            Native::Log(log) => snapshot.text = Some(log.text()),
             _ => {}
         }
         Some(snapshot)
@@ -719,9 +726,14 @@ impl BackendTestDriver for GtkTestDriver {
     fn perform(&mut self, id: WidgetId, action: NativeAction) {
         // A user cannot operate a disabled control, so neither can the
         // driver: every action on one is a no-op. `enabled` is what
-        // `snapshot` reports (insensitive, or a read-only text area).
+        // `snapshot` reports (insensitive, or a read-only text area), and
+        // a control inside an insensitive ancestor (a disabled themed
+        // surface, a window under a sheet) is out of reach too.
         let enabled = self.snapshot(id).map(|snapshot| snapshot.enabled);
-        if enabled == Some(false) {
+        let reachable = self
+            .native_widget(id)
+            .is_none_or(|widget| widget.is_sensitive());
+        if enabled == Some(false) || !reachable {
             return;
         }
         // Clone the handles out first: the action dispatches synchronously
@@ -905,6 +917,23 @@ impl BackendTestDriver for GtkTestDriver {
         position: f32,
     ) -> aluminium_core::inspect::DriverResult {
         self.drag_divider(id, divider, position)
+    }
+
+    // WS-6E (`driver_e`).
+    fn click_status_item(
+        &mut self,
+        id: aluminium_core::protocol::StatusItemId,
+        button: aluminium_core::protocol::PointerButton,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.click_status_item_e(id, button)
+    }
+
+    fn simulate_quit_request(&mut self) -> aluminium_core::inspect::DriverResult<bool> {
+        self.simulate_quit_request_e()
+    }
+
+    fn clipboard_text(&self) -> aluminium_core::inspect::DriverResult<Option<String>> {
+        self.clipboard_text_e()
     }
 
     fn click_toolbar_item(

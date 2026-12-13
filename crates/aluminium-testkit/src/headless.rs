@@ -664,22 +664,7 @@ impl ScenarioTarget for HeadlessTarget {
             .context_menu
             .as_ref()
             .filter(|shown| self.ui.window_of(shown.widget) == window)
-            .map(|shown| {
-                shown
-                    .menu
-                    .entries
-                    .iter()
-                    .filter_map(|entry| match entry {
-                        aluminium_core::protocol::NativeMenuEntry::Item(item) => {
-                            Some(item.title.clone())
-                        }
-                        aluminium_core::protocol::NativeMenuEntry::Submenu(menu) => {
-                            Some(format!("{} ▸", menu.title))
-                        }
-                        _ => None,
-                    })
-                    .collect()
-            }))
+            .map(|shown| crate::scenario::menu_items(&shown.menu)))
     }
 
     fn alert_titles(&self, window: WindowId) -> Result<Vec<String>, String> {

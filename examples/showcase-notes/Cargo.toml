@@ -1,0 +1,18 @@
+[package]
+name = "showcase-notes"
+description = "Aluminium showcase: a three-column notes app on the shell components"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "showcase-notes"
+path = "src/main.rs"
+
+[dependencies]
+aluminium = { workspace = true }
+
+[dev-dependencies]
+aluminium-testkit = { path = "../../crates/aluminium-testkit" }

@@ -99,7 +99,7 @@ impl Tree {
             // ancestor stack of a Scroll from shrinking, so scrolling would
             // never activate for nested viewports. Relax auto min-heights to 0
             // on exactly those ancestors (explicit user minimums are kept).
-            relax_scroll_ancestors(nodes, taffy, layout_memo, root);
+            relax_scroll_ancestors(nodes, taffy, layout_memo, root, true);
             // WS-9 Phase D: margins that need no layout first, so the
             // semantic rounds below only run when a baseline moves.
             let mut semantics = layout::SemanticState::new(text_policies, layout_memo);
@@ -225,31 +225,50 @@ pub(crate) fn invalidate_measurements(tree: &mut Tree, key: LKey) {
 
 /// Returns whether the subtree at `key` contains a `Scroll`, and relaxes the
 /// implicit min-content minimum height (auto → 0) on every `Column`/`Row`
-/// ancestor of one. Only `auto` minimums are touched — an explicit
-/// `min_height` from the user survives — and `set_style` is only called on
-/// an actual change, so already-relaxed nodes don't re-dirty the tree.
+/// ancestor of one that lies in a height-bounded region. Only `auto`
+/// minimums are touched — an explicit `min_height` from the user survives —
+/// and `set_style` is only called on an actual change, so already-relaxed
+/// nodes don't re-dirty the tree.
+///
+/// `bounded`: whether the height `key` gets is limited from above (the
+/// window's at the root). A scroll view's content is not: it may grow to
+/// whatever it needs, so a column there is never relaxed (its minimum is
+/// what keeps a fixed-height block inside it from being overlapped by the
+/// content after it). A node with a fixed height bounds its subtree again.
 ///
 /// A subtree taffy has not marked dirty since the last layout is as it
 /// was (a change of children or style marks a node and its ancestors), so
-/// its answer from then stands and it is not walked.
+/// its answer from then stands and it is not walked, as long as it was
+/// walked with the same `bounded`.
 fn relax_scroll_ancestors(
     nodes: &SlotMap<LKey, Node>,
     taffy: &mut taffy::TaffyTree<MeasureCtx>,
     memo: &mut SecondaryMap<LKey, layout::NodeMemo>,
     key: LKey,
+    bounded: bool,
 ) -> bool {
     let node = &nodes[key];
     let (kind, taffy_node, eligible) = (node.kind, node.taffy, node.relax_min_height);
     if !taffy.dirty(taffy_node).unwrap_or(true) {
         if let Some(known) = memo.get(key).and_then(|m| m.contains_scroll) {
-            return known;
+            if known.bounded == bounded {
+                return known.contains;
+            }
         }
     }
     #[cfg(test)]
     RELAX_VISITS.with(|n| n.set(n.get() + 1));
     let mut contains = kind == ElementKind::Scroll;
+    let children_bounded = if kind == ElementKind::Scroll {
+        false
+    } else {
+        // A height in points (not auto, not a percentage of a parent that
+        // may itself be unbounded).
+        let height = taffy.style(taffy_node).expect("taffy style").size.height;
+        bounded || height.into_option().is_some()
+    };
     for &child in &node.children {
-        contains |= relax_scroll_ancestors(nodes, taffy, memo, child);
+        contains |= relax_scroll_ancestors(nodes, taffy, memo, child, children_bounded);
     }
     // Two-way: relax while a Scroll lives below, restore min-content when it
     // no longer does (a Dyn may swap the Scroll out; its host node — and any
@@ -259,7 +278,7 @@ fn relax_scroll_ancestors(
     // `min_height(0.0)` is indistinguishable-proof.
     if eligible && matches!(kind, ElementKind::Column | ElementKind::Row) {
         let auto_min: taffy::Dimension = taffy::prelude::auto();
-        let desired = if contains {
+        let desired = if contains && bounded {
             taffy::prelude::length(0.0_f32)
         } else {
             auto_min
@@ -272,7 +291,7 @@ fn relax_scroll_ancestors(
         }
     }
     if let Some(m) = memo.entry(key).map(|e| e.or_default()) {
-        m.contains_scroll = Some(contains);
+        m.contains_scroll = Some(layout::ScrollWalk { contains, bounded });
     }
     contains
 }
@@ -556,5 +575,67 @@ impl FrameEmitter<'_> {
             }
         }
         self.mutations.push(Mutation::SetProp { id, prop });
+    }
+}
+
+#[cfg(test)]
+mod relax_tests {
+    use super::*;
+    use crate::style::Style;
+    use crate::tree::NodeId;
+
+    /// The relaxation's memo answers for the bound it was walked with: a
+    /// column a clean subtree relaxed while bounded gets its minimum back
+    /// when the same subtree is walked unbounded (an ancestor lost its fixed
+    /// height, which dirties the ancestor, not the subtree), and is relaxed
+    /// again when bounded once more.
+    #[test]
+    fn a_clean_subtree_is_walked_again_when_its_bound_changes() {
+        let mut tree = Tree::new();
+        let style = Style::default();
+        let node = |tree: &mut Tree, id: u64, kind: ElementKind| {
+            tree.create(NodeId(id), kind, &style, Vec::new(), false, 0)
+                .expect("create")
+        };
+        let column = node(&mut tree, 1, ElementKind::Column);
+        let scroll = node(&mut tree, 2, ElementKind::Scroll);
+        tree.insert(column, scroll, None);
+        let min = |tree: &Tree| {
+            tree.taffy
+                .style(tree.nodes[column].taffy)
+                .expect("style")
+                .min_size
+                .height
+        };
+        let walk = |tree: &mut Tree, bounded: bool| {
+            let Tree {
+                nodes,
+                taffy,
+                layout_memo,
+                ..
+            } = tree;
+            let contains = relax_scroll_ancestors(nodes, taffy, layout_memo, column, bounded);
+            // A layout clears taffy's dirty marks: the subtree is clean for
+            // the next walk.
+            taffy
+                .compute_layout(
+                    nodes[column].taffy,
+                    taffy::Size {
+                        width: taffy::AvailableSpace::MaxContent,
+                        height: taffy::AvailableSpace::MaxContent,
+                    },
+                )
+                .expect("layout");
+            assert!(contains);
+        };
+        let relaxed: taffy::Dimension = taffy::prelude::length(0.0_f32);
+        let auto: taffy::Dimension = taffy::prelude::auto();
+        walk(&mut tree, true);
+        assert_eq!(min(&tree), relaxed, "bounded: relaxed");
+        assert!(!tree.taffy.dirty(tree.nodes[column].taffy).unwrap());
+        walk(&mut tree, false);
+        assert_eq!(min(&tree), auto, "unbounded: its minimum back");
+        walk(&mut tree, true);
+        assert_eq!(min(&tree), relaxed, "bounded again: relaxed");
     }
 }

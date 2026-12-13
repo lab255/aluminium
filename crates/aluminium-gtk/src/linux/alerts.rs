@@ -54,6 +54,8 @@ pub(crate) struct ShownAlert {
     pub order: Vec<usize>,
     /// The titles on screen, in order.
     pub titles: Vec<String>,
+    /// The alert's own title (its message).
+    pub title: String,
     /// The dialog's own window, once GTK created it (`GtkAlertDialog`).
     pub dialog: Option<gtk4::Window>,
     /// libadwaita's dialog, drawn inside the alert's window.
@@ -170,7 +172,17 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
         let build = || build_dialog(&title, &message, &buttons, &order, &titles);
         if fits_inside(build, &parent) {
             let dialog = build();
-            present_adw(shared, id, window, &parent, dialog, order, titles, sheet);
+            present_adw(
+                shared,
+                id,
+                window,
+                &parent,
+                dialog,
+                order,
+                titles,
+                title.clone(),
+                sheet,
+            );
             return;
         }
     }
@@ -250,6 +262,7 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
         cancellable,
         order,
         titles,
+        title: title.clone(),
         dialog: dialog_window,
         #[cfg(feature = "libadwaita")]
         adw_dialog: None,
@@ -277,6 +290,7 @@ fn present_adw(
     dialog: libadwaita::AlertDialog,
     order: Vec<usize>,
     titles: Vec<String>,
+    title: String,
     sheet: bool,
 ) {
     let modality = if sheet {
@@ -301,6 +315,7 @@ fn present_adw(
         cancellable,
         order,
         titles,
+        title,
         dialog: None,
         adw_dialog: Some(dialog),
         modality,
