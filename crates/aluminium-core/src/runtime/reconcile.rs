@@ -84,6 +84,7 @@ fn try_patch(rc: &Rc<RefCell<CoreInner>>, key: NodeId, view: View) -> Result<(),
             // host's existing children on its first run, so reuse cascades
             // through nested Dyns.
             patch_style(rc, key, ElementKind::Column, &dv.style);
+            super::mount::set_transparent(rc, key, dv.transparent);
             spawn_dyn_effect(rc, key, dv.builder);
             Ok(())
         }

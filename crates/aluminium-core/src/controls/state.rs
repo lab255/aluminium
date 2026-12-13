@@ -147,12 +147,15 @@ pub(super) struct Painter {
     pub flags: Rc<dyn Fn() -> Flags>,
     /// The part's height when the style does not fix it (a control's
     /// outer surface: its control height), which bounds its corner radius.
-    pub cap: Option<Rc<dyn Fn(&Theme) -> f32>>,
+    pub cap: Option<Cap>,
 }
+
+/// A part's height under a theme (see [`Painter::cap`]).
+pub(super) type Cap = Rc<dyn Fn(&Theme) -> f32>;
 
 /// A painter's `cap` for a control's outer surface at `size`: half its
 /// control height bounds the radius.
-pub(super) fn control_cap(size: crate::protocol::ControlSize) -> Option<Rc<dyn Fn(&Theme) -> f32>> {
+pub(super) fn control_cap(size: crate::protocol::ControlSize) -> Option<Cap> {
     Some(Rc::new(move |t: &Theme| t.metrics.control_height(size)))
 }
 

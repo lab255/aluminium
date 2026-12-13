@@ -36,9 +36,13 @@
 //! The tier is resolved when the control is mounted, where the theme in
 //! scope and the backend are known, so a control inside
 //! `ThemeScope::control_style(..)` follows the scope even though it was
-//! built before the scope existed. Switching a theme's `control_style`
-//! later does not re-mount controls already on screen; rebuild them (a
-//! `Dyn`) to change tier.
+//! built before the scope existed. A control whose tier the theme decides
+//! (no `.control_style(..)` of its own) keeps following it: when a theme
+//! change changes how it resolves, the control is remounted at the new
+//! tier inside a layout-transparent rebuild boundary, keeping the value
+//! the user gave it and keyboard focus. A theme change that leaves the
+//! tier alone rebuilds nothing. Dividers, and controls that pin their
+//! tier, never swap.
 //!
 //! # Accessibility
 //!
@@ -132,6 +136,14 @@ impl ControlKind {
     /// stay native: a native separator already matches.
     pub const fn themed_by_auto(self) -> bool {
         !matches!(self, ControlKind::Divider)
+    }
+
+    /// Whether a control of this kind whose tier the theme decides is
+    /// remounted when a theme change changes that tier. A divider is not:
+    /// it looks the same in both tiers, and its layout depends on its
+    /// parent's axis.
+    pub const fn swaps_tier(self) -> bool {
+        self.has_native() && !matches!(self, ControlKind::Divider)
     }
 }
 

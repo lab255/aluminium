@@ -1395,7 +1395,11 @@ fn fill_host(child: &mut taffy::Style) {
         width: taffy::Dimension::percent(1.0),
         height: taffy::Dimension::percent(1.0),
     };
-    child.min_size = defaults.min_size;
+    // The child keeps its minimum (the host has the same one): its
+    // percentage size resolves against a host whose height is auto, which
+    // CSS treats as no height at all, so without it a child with a minimum
+    // height (a themed control's control height) would shrink to its
+    // content inside a host that honours the minimum.
     child.max_size = defaults.max_size;
     child.aspect_ratio = None;
     child.margin = defaults.margin;

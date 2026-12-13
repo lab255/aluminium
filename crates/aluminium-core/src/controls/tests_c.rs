@@ -333,7 +333,7 @@ fn a_themed_button_casts_the_themes_raised_shadow() {
         )
     };
     let got = |ui: &HeadlessUi| {
-        let s = ui.widget(id).shadow.clone().expect("a shadow");
+        let s = ui.widget(id).shadow.expect("a shadow");
         (s.color, s.offset_y, s.blur)
     };
     assert_eq!(got(&ui), expected(&Theme::aluminium()));
@@ -417,4 +417,236 @@ fn a_pill_kit_never_sends_a_radius_past_half_the_box() {
     let select = ui.find_by_test_id("select").unwrap();
     let f = ui.absolute_frame(select);
     assert_eq!(ui.widget(select).corner_radius, f.height / 2.0);
+}
+
+// ---- Task 4: the tier swap on a theme change ----
+
+/// The kind of the widget `test_id` names, or of the native editor inside
+/// it (a themed text field is chrome around one).
+fn tier_of(ui: &HeadlessUi, test_id: &str) -> crate::protocol::WidgetKind {
+    ui.widget(ui.find_by_test_id(test_id).expect(test_id)).kind
+}
+
+/// Whether the widget `test_id` names sits inside a surface (themed
+/// chrome around a native editor).
+fn in_chrome(ui: &HeadlessUi, test_id: &str) -> bool {
+    let id = ui.find_by_test_id(test_id).expect(test_id);
+    ui.widgets.keys().any(|s| {
+        ui.native_children(crate::protocol::NativeParent::SurfaceContent(*s))
+            .contains(&id)
+    })
+}
+
+/// A switch between a theme that resolves `Auto` native (`Theme::macos`)
+/// and one that resolves it themed (`Theme::aluminium`) remounts a text
+/// field, a checkbox and a slider at the new tier, keeping their values,
+/// bound or not, and keyboard focus; switching back restores the native
+/// widgets.
+#[test]
+fn a_theme_switch_swaps_the_tier_and_keeps_values_and_focus() {
+    use crate::inspect::NativeAction;
+    use crate::protocol::WidgetKind;
+    use crate::view::{Checkbox, Slider};
+    let theme = signal(Theme::macos());
+    let name = signal(String::from("Ada"));
+    let level = signal(0.25);
+    let mut ui = ui(move || {
+        crate::theme::ThemeScope::new(
+            theme,
+            Column::new()
+                .child(
+                    TextInput::new()
+                        .bind(name)
+                        .a11y_label("Name")
+                        .test_id("name"),
+                )
+                // Unbound: only the widget knows the user's value.
+                .child(Checkbox::new("Notify").test_id("notify"))
+                .child(
+                    Slider::new(0.0, 1.0)
+                        .bind(level)
+                        .a11y_label("Level")
+                        .test_id("level"),
+                ),
+        )
+        .into()
+    });
+    assert_eq!(tier_of(&ui, "notify"), WidgetKind::Checkbox, "native first");
+    assert_eq!(tier_of(&ui, "name"), WidgetKind::TextInput);
+    assert_eq!(tier_of(&ui, "level"), WidgetKind::Slider);
+    // The user checks the unbound checkbox and focuses the text field.
+    let notify = ui.find_by_test_id("notify").unwrap();
+    ui.perform(notify, &NativeAction::Toggle).unwrap();
+    let field = ui.find_by_test_id("name").unwrap();
+    ui.focus(field);
+    level.set(0.75);
+    ui.flush();
+    let native_tree = ui.a11y_tree();
+
+    theme.set(Theme::aluminium());
+    ui.flush();
+    assert_eq!(tier_of(&ui, "notify"), WidgetKind::Surface, "themed now");
+    assert_eq!(tier_of(&ui, "level"), WidgetKind::Surface);
+    assert!(in_chrome(&ui, "name"), "the editor sits in themed chrome");
+    let tree = ui.a11y_tree();
+    assert!(
+        tree.contains("checkbox \"Notify\" id=\"notify\" checked"),
+        "{tree}"
+    );
+    assert!(
+        tree.contains("slider \"Level\" id=\"level\" value=0.75"),
+        "{tree}"
+    );
+    assert!(
+        tree.contains("text-field \"Name\" id=\"name\" value=\"Ada\" focused"),
+        "{tree}"
+    );
+    let focused = ui.focused().expect("focus kept");
+    assert_eq!(ui.widget(focused).kind, WidgetKind::TextInput, "{tree}");
+    assert_eq!(ui.widget(focused).text, "Ada");
+
+    // Back: native widgets, the same values and focus, the same tree.
+    theme.set(Theme::macos());
+    ui.flush();
+    assert_eq!(tier_of(&ui, "notify"), WidgetKind::Checkbox);
+    assert_eq!(tier_of(&ui, "level"), WidgetKind::Slider);
+    assert!(!in_chrome(&ui, "name"), "a bare native editor again");
+    assert!(ui.widget(ui.find_by_test_id("notify").unwrap()).checked);
+    assert_eq!(ui.a11y_tree(), native_tree);
+
+    // A value the user gives the themed control carries back too.
+    theme.set(Theme::aluminium());
+    ui.flush();
+    let themed = ui.find_by_test_id("notify").unwrap();
+    ui.click_id(themed);
+    theme.set(Theme::macos());
+    ui.flush();
+    assert!(
+        !ui.widget(ui.find_by_test_id("notify").unwrap()).checked,
+        "unchecked while themed"
+    );
+}
+
+/// A theme change that does not change the tier rebuilds nothing: no
+/// widget is created or destroyed, whatever else changes.
+#[test]
+fn a_theme_change_that_keeps_the_tier_rebuilds_nothing() {
+    use crate::view::{Checkbox, Slider};
+    let theme = signal(Theme::aluminium());
+    let mut ui = ui(move || {
+        crate::theme::ThemeScope::new(
+            theme,
+            Column::new()
+                .child(TextInput::new().a11y_label("Name"))
+                .child(Checkbox::new("Notify"))
+                .child(Slider::new(0.0, 1.0).a11y_label("Level")),
+        )
+        .into()
+    });
+    let mut before: Vec<_> = ui.widgets.keys().copied().collect();
+    let mut kit = Theme::aluminium();
+    kit.metrics.control_height_regular = 40.0;
+    kit.colors.set(
+        crate::theme::ColorToken::Accent,
+        crate::protocol::Rgba::rgb(200, 0, 0),
+    );
+    theme.set(kit);
+    ui.flush();
+    // And a native-resolving theme to another one.
+    theme.set(Theme::macos());
+    ui.flush();
+    let mut mid: Vec<_> = ui.widgets.keys().copied().collect();
+    theme.set(Theme::fluent());
+    ui.flush();
+    let mut after: Vec<_> = ui.widgets.keys().copied().collect();
+    before.sort_unstable();
+    mid.sort_unstable();
+    after.sort_unstable();
+    assert_ne!(before, mid, "themed to native swapped");
+    assert_eq!(
+        mid, after,
+        "native to native (headless: Auto is native) kept every widget"
+    );
+}
+
+/// A control that swaps its tier lays out exactly as one whose tier is
+/// fixed: its rebuild boundary is layout-transparent, in a row, a stack
+/// that stretches it, a form and a grid.
+#[test]
+fn a_swapping_control_lays_out_as_a_fixed_one() {
+    use crate::components::content::{Field, Form};
+    use crate::theme::ControlStyle;
+    use crate::view::{Checkbox, Row, Select, Slider};
+    fn scene(fixed: Option<ControlStyle>) -> View {
+        let pin = move |v: View| -> View { v };
+        let style = move |b: Button| match fixed {
+            Some(s) => b.control_style(s),
+            None => b,
+        };
+        let _ = pin;
+        let sel = |s: Select| match fixed {
+            Some(f) => s.control_style(f),
+            None => s,
+        };
+        let input = move || match fixed {
+            Some(f) => TextInput::new().control_style(f),
+            None => TextInput::new(),
+        };
+        Column::new()
+            .child(
+                Row::new()
+                    .child(style(Button::new("One")))
+                    .child(sel(Select::new(["A", "B"]).a11y_label("S")).grow())
+                    .child(match fixed {
+                        Some(f) => Slider::new(0.0, 1.0).a11y_label("L").control_style(f),
+                        None => Slider::new(0.0, 1.0).a11y_label("L"),
+                    }),
+            )
+            .child(match fixed {
+                Some(f) => Checkbox::new("C").control_style(f),
+                None => Checkbox::new("C"),
+            })
+            .child(Form::new().field(Field::new("Name", input)))
+            .into()
+    }
+    let frames = |fixed| {
+        let ui = themed_app(Platform::MacOS, Theme::aluminium(), move || scene(fixed));
+        let mut out: Vec<_> = ui
+            .widgets
+            .iter()
+            .map(|(id, w)| {
+                (
+                    format!("{:?} {:?}", w.kind, w.accessible_name()),
+                    ui.absolute_frame(*id),
+                )
+            })
+            .map(|(k, f)| format!("{k} {:.1},{:.1} {:.1}x{:.1}", f.x, f.y, f.width, f.height))
+            .collect();
+        out.sort();
+        out
+    };
+    assert_eq!(frames(None), frames(Some(ControlStyle::Themed)));
+}
+
+/// The headless tier table is native for `Auto`, so under `Theme::macos`
+/// a swapping control is native and lays out as a pinned native one.
+#[test]
+fn a_swapping_native_control_lays_out_as_a_pinned_native_one() {
+    use crate::theme::ControlStyle;
+    use crate::view::Checkbox;
+    let frames = |fixed: Option<ControlStyle>| {
+        let ui = themed_app(Platform::MacOS, Theme::macos(), move || {
+            let c = Checkbox::new("C").test_id("c");
+            let t = TextInput::new().test_id("t");
+            match fixed {
+                Some(f) => Column::new()
+                    .child(c.control_style(f))
+                    .child(t.control_style(f)),
+                None => Column::new().child(c).child(t),
+            }
+            .into()
+        });
+        ["c", "t"].map(|id| ui.absolute_frame(ui.find_by_test_id(id).unwrap()))
+    };
+    assert_eq!(frames(None), frames(Some(ControlStyle::Native)));
 }

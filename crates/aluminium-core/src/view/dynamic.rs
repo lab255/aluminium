@@ -25,6 +25,7 @@ impl Dyn {
             view: DynView {
                 builder: Rc::new(builder),
                 style: Style::default(),
+                transparent: false,
             },
         }
     }

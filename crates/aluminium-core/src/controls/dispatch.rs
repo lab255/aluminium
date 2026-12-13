@@ -5,13 +5,20 @@ use super::{resolve_tier, ControlKind, Tier};
 use crate::protocol::{Capabilities, Prop};
 use crate::style::Style;
 use crate::theme::{use_control_style, ControlStyle};
-use crate::view::{DynProp, Element, Handlers, Interaction, Reactive, ScopedView, View, ViewNode};
+use crate::view::{
+    DynProp, DynView, Element, Handlers, Interaction, Reactive, ScopedView, View, ViewNode,
+};
+use std::cell::Cell;
 use std::mem::{discriminant, Discriminant};
 use std::rc::Rc;
 
 /// The view for a control builder's element: the native widget when the
 /// control asked for it, else a view that resolves the tier at mount,
 /// inside the theme scopes around it and with the backend known.
+///
+/// A control whose tier the theme decides (no `.control_style(..)` of its
+/// own) follows the theme afterwards too: when a theme change changes how
+/// it resolves, it is remounted at the new tier ([`swapping`]).
 pub(crate) fn dispatch(el: Element, explicit: Option<ControlStyle>, kind: ControlKind) -> View {
     if explicit == Some(ControlStyle::Native) && kind.has_native() {
         return element_view(el);
@@ -21,17 +28,192 @@ pub(crate) fn dispatch(el: Element, explicit: Option<ControlStyle>, kind: Contro
         node: ViewNode::Scoped(ScopedView {
             control,
             build: Box::new(move || {
-                // Untracked: a rebuild that reads the theme would otherwise
-                // make the enclosing `Dyn` rebuild on every theme change.
-                let theme = crate::reactive::untrack(use_control_style);
-                match resolve_tier(kind, explicit, theme, &current_capabilities()) {
-                    Tier::Native => element_view(el),
-                    Tier::Themed => themed(kind, el),
+                // A tier the control fixes itself, or a kind with no
+                // native widget, never changes.
+                if explicit.is_some() || !kind.swaps_tier() || !el.children.is_empty() {
+                    // Untracked: a rebuild that reads the theme would
+                    // otherwise make the enclosing `Dyn` rebuild on every
+                    // theme change.
+                    let theme = crate::reactive::untrack(use_control_style);
+                    return match resolve_tier(kind, explicit, theme, &current_capabilities()) {
+                        Tier::Native => element_view(el),
+                        Tier::Themed => themed(kind, el),
+                    };
                 }
+                swapping(kind, el)
             }),
             scope: None,
         }),
     }
+}
+
+/// A control whose tier follows the theme: a layout-transparent rebuild
+/// boundary (it lays out exactly as the control alone) that remounts the
+/// control when the tier the theme resolves to changes, and only then.
+///
+/// The remounted control keeps what the user did to the old one: an
+/// unbound control's value (a bound one reads its signal anyway) and
+/// keyboard focus.
+fn swapping(kind: ControlKind, mut el: Element) -> View {
+    let caps = current_capabilities();
+    let theme = crate::theme::use_theme();
+    let tier = crate::reactive::memo(move || {
+        let style = theme.with(|t| t.control_style);
+        resolve_tier(kind, None, style, &caps)
+    });
+    let carried = Carried::install(&mut el);
+    let focus = el
+        .interaction
+        .focus_handle
+        .get_or_insert_with(crate::view::FocusHandle::new)
+        .clone();
+    let first = std::cell::Cell::new(true);
+    View {
+        node: ViewNode::Dyn(DynView {
+            builder: Rc::new(move || {
+                let tier = tier.get();
+                crate::reactive::untrack(|| {
+                    let mut el = clone_control(&el);
+                    if !first.replace(false) {
+                        carried.apply(&mut el);
+                        // Focus moves to the new widget if the old one had
+                        // it, and only then (an app's `.autofocus()` was
+                        // for the first mount).
+                        el.interaction.autofocus = focus.is_focused();
+                    }
+                    match tier {
+                        Tier::Native => element_view(el),
+                        Tier::Themed => themed(kind, el),
+                    }
+                })
+            }),
+            style: Style::default(),
+            transparent: true,
+        }),
+    }
+}
+
+/// The value the user last gave a control, so a remount at the other tier
+/// starts from it: the write-back slot (which both tiers call before the
+/// app's handler) records it.
+#[derive(Clone, Default)]
+struct Carried {
+    checked: Rc<Cell<Option<bool>>>,
+    value: Rc<Cell<Option<f64>>>,
+    selected: Rc<Cell<Option<usize>>>,
+    text: Rc<std::cell::RefCell<Option<String>>>,
+}
+
+impl Carried {
+    fn install(el: &mut Element) -> Self {
+        let carried = Carried::default();
+        let h = &mut el.handlers;
+        let c = carried.checked.clone();
+        let next = h.toggle_writeback.take();
+        h.toggle_writeback = Some(Rc::new(move |v| {
+            c.set(Some(v));
+            if let Some(f) = &next {
+                f(v);
+            }
+        }));
+        let c = carried.value.clone();
+        let next = h.change_writeback.take();
+        h.change_writeback = Some(Rc::new(move |v| {
+            c.set(Some(v));
+            if let Some(f) = &next {
+                f(v);
+            }
+        }));
+        let c = carried.selected.clone();
+        let next = h.select_writeback.take();
+        h.select_writeback = Some(Rc::new(move |v| {
+            c.set(Some(v));
+            if let Some(f) = &next {
+                f(v);
+            }
+        }));
+        let c = carried.text.clone();
+        let next = h.input_writeback.take();
+        h.input_writeback = Some(Rc::new(move |v: String| {
+            *c.borrow_mut() = Some(v.clone());
+            if let Some(f) = &next {
+                f(v);
+            }
+        }));
+        carried
+    }
+
+    /// Give `el` the carried values, except for props it sets reactively
+    /// (those follow their source, which a bound control updated). A value
+    /// is carried only for an event the control reported, so only for a
+    /// prop of its kind.
+    fn apply(&self, el: &mut Element) {
+        let mut set = |prop: Prop| {
+            let kind = discriminant(&prop);
+            if !el.dyn_props.iter().any(|d| d.kind() == kind) {
+                el.push_static_prop(prop);
+            }
+        };
+        if let Some(v) = self.checked.get() {
+            set(Prop::Checked(v));
+        }
+        if let Some(v) = self.value.get() {
+            set(Prop::Value(v));
+        }
+        if let Some(v) = self.selected.get() {
+            set(Prop::Selected(v));
+        }
+        if let Some(v) = self.text.borrow().clone() {
+            set(Prop::Text(v));
+        }
+    }
+}
+
+/// A copy of a control's element (a control has no children), to build
+/// again at the other tier.
+fn clone_control(el: &Element) -> Element {
+    let mut copy = Element::new(el.kind);
+    copy.style = el.style.clone();
+    copy.props = el.props.clone();
+    copy.dyn_props = el.dyn_props.clone();
+    copy.reserve_bold = el.reserve_bold;
+    copy.min_lines = el.min_lines;
+    let h = &el.handlers;
+    copy.handlers = Handlers {
+        on_click: h.on_click.clone(),
+        on_input: h.on_input.clone(),
+        on_submit: h.on_submit.clone(),
+        on_toggle: h.on_toggle.clone(),
+        on_change: h.on_change.clone(),
+        on_select: h.on_select.clone(),
+        on_hover: h.on_hover.clone(),
+        on_focus: h.on_focus.clone(),
+        on_key_down: h.on_key_down.clone(),
+        on_pointer: h.on_pointer.clone(),
+        context_menu: h.context_menu.clone(),
+        input_writeback: h.input_writeback.clone(),
+        toggle_writeback: h.toggle_writeback.clone(),
+        change_writeback: h.change_writeback.clone(),
+        select_writeback: h.select_writeback.clone(),
+        split_writeback: h.split_writeback.clone(),
+        on_split: h.on_split.clone(),
+        on_navigation: h.on_navigation.clone(),
+        on_navigated: h.on_navigated.clone(),
+        on_title_changed: h.on_title_changed.clone(),
+        on_message: h.on_message.clone(),
+        polish_tag: h.polish_tag,
+    };
+    let i = &el.interaction;
+    copy.interaction = Interaction {
+        hidden: i.hidden.as_ref().map(|h| match h {
+            Reactive::Static(v) => Reactive::Static(*v),
+            Reactive::Dynamic(f) => Reactive::Dynamic(f.clone()),
+        }),
+        autofocus: i.autofocus,
+        focus_handle: i.focus_handle.clone(),
+        restyle: i.restyle.clone(),
+    };
+    copy
 }
 
 /// The themed composite for `el`, built in the scope being mounted.
