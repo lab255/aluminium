@@ -398,14 +398,32 @@ fn the_caption_buttons_hover_and_act_on_release() {
         unsafe { SendMessageW(caption, msg, Some(WPARAM(hit as usize)), Some(lparam(p))) };
     };
 
-    // The caption window is shown over the buttons' rectangle, above
-    // every widget (the test's surface runs under it).
+    // The caption window is shown over the buttons' rectangle, less the
+    // restored window's top resize strip, above every widget (the test's
+    // surface runs under it).
     let rect = screen_rect(caption);
     assert_eq!(
-        (rect.left, rect.top, rect.right, rect.bottom),
-        (buttons.left, buttons.top, buttons.right, buttons.bottom),
+        (rect.left, rect.right, rect.bottom),
+        (buttons.left, buttons.right, buttons.bottom),
         "caption window placement"
     );
+    assert!(
+        rect.top > buttons.top,
+        "the top strip is left to the window"
+    );
+    // Review finding 2: one pixel below the top edge, over Close, the
+    // window under the pointer is the top-level window, which resizes.
+    let edge = POINT {
+        x: at(2).x,
+        y: screen_rect(hwnd).top + 1,
+    };
+    // SAFETY: plain query.
+    let under = unsafe { windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(edge) };
+    assert_eq!(
+        under, hwnd,
+        "the top strip over Close belongs to the window"
+    );
+    assert_eq!(hit(hwnd, edge), HTTOP, "and resizes it");
     // SAFETY: plain queries on live windows.
     unsafe {
         assert!(windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(caption).as_bool());
@@ -452,7 +470,7 @@ fn the_caption_buttons_hover_and_act_on_release() {
         [196, 43, 28],
         "hovered close button"
     );
-    let plain = printed(3, 3);
+    let plain = printed(3, h / 2 - 2);
     assert_ne!(plain, [196, 43, 28], "the minimise button stays plain");
 
     send(WM_NCLBUTTONDOWN, HTMAXBUTTON, at(1));

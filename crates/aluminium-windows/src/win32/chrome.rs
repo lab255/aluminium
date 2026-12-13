@@ -462,7 +462,7 @@ fn caption_message(
             // SAFETY: plain query.
             let active = unsafe { GetActiveWindow() } == top;
             let glyph = super::appearance::title_text_color(palette, active);
-            let all = buttons(top, dpi);
+            let all = caption_rect(top, dpi);
             let hdc = HDC(wparam.0 as *mut c_void);
             // SAFETY: the caller's DC for this message; its origin is
             // restored before returning.
@@ -478,7 +478,7 @@ fn caption_message(
             // SAFETY: plain query.
             let active = unsafe { GetActiveWindow() } == top;
             let glyph = super::appearance::title_text_color(palette, active);
-            let all = buttons(top, dpi);
+            let all = caption_rect(top, dpi);
             let mut ps = PAINTSTRUCT::default();
             // SAFETY: this is the window's WM_PAINT; the DC is released by
             // EndPaint. The origin shift maps the top-level's client
@@ -493,6 +493,18 @@ fn caption_message(
         }
         _ => None,
     }
+}
+
+/// The caption window's rectangle in client pixels: the buttons, less
+/// the top resize strip of a restored window, which stays the top-level
+/// window's (`HTTOP`), so a press there resizes rather than closes.
+fn caption_rect(hwnd: HWND, dpi: u32) -> RECT {
+    let mut r = buttons(hwnd, dpi);
+    // SAFETY: plain query on a live window.
+    if !unsafe { IsZoomed(hwnd) }.as_bool() {
+        r.top += frame_px(dpi);
+    }
+    r
 }
 
 /// Create, place or hide window `hwnd`'s caption window to match its band.
@@ -512,7 +524,7 @@ fn place_caption(shared: &Rc<Shared>, id: WindowId, hwnd: HWND, dpi: u32, custom
         }
         return;
     }
-    let r = buttons(hwnd, dpi);
+    let r = caption_rect(hwnd, dpi);
     let caption = if existing.0.is_null() {
         let raw = Rc::into_raw(shared.clone());
         // SAFETY: a child of a live window; `raw` is released by the
