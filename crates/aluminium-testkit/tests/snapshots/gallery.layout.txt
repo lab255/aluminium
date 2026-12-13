@@ -132,14 +132,14 @@ window 1 "Controls" 480x400
           Surface #282 [74,2 36x23]
             Label #283 "C" [12,2 12x19]
         Label #284 "Slider" [10,108 50x19]
-        Slider #285 [88,105 180x24] value=0.4
-        Slider #286 [262,105 180x24] value=0.4
+        Slider #285 [88,105 166x24] value=0.4
+        Slider #286 [262,105 166x24] value=0.4
         Label #287 "Number" [10,140 50x19]
-        NumberInput #288 [88,137 200x24] value=1
-        NumberInput #289 [262,137 200x24] value=1
+        NumberInput #288 [88,137 166x24] value=1
+        NumberInput #289 [262,137 166x24] value=1
         Label #290 "Progress" [10,169 65x19]
-        ProgressBar #291 [88,173 180x12] value=0.6
-        Label #292 "" [260,169 4x19]
+        ProgressBar #291 [88,173 166x12] value=0.6
+        Label #292 "" [260,169 170x19]
         Label #293 "" [10,196 4x19]
         Label #294 "Disabled" [86,199 170x14]
         Label #295 "Small" [260,199 170x14]
@@ -162,62 +162,62 @@ window 1 "Controls" 480x400
           Surface #312 [72,2 35x21]
             Label #313 "C" [12,2 11x17]
         Label #314 "Slider" [10,296 50x19]
-        Slider #315 [88,293 180x24] disabled value=0.4
-        Slider #316 [262,293 180x24] value=0.4
+        Slider #315 [88,293 166x24] disabled value=0.4
+        Slider #316 [262,293 166x24] value=0.4
         Label #317 "Number" [10,328 50x19]
-        NumberInput #318 [88,325 200x24] disabled value=1
-        NumberInput #319 [262,325 200x24] value=1
+        NumberInput #318 [88,325 166x24] disabled value=1
+        NumberInput #319 [262,325 166x24] value=1
         Label #320 "Progress" [10,357 65x19]
-        Label #321 "" [86,357 4x19]
-        ProgressBar #322 [262,361 180x12] value=0
+        Label #321 "" [86,357 170x19]
+        ProgressBar #322 [262,361 166x12] value=0
       Label #153 "Text entry" [20,1344 440x19]
       Surface #154 [20,1369 440x532]
         Label #155 "" [10,8 4x19]
         Label #156 "Rest" [109,11 159x14]
         Label #157 "Focused*" [272,11 158x14]
         Label #323 "Text field" [10,38 80x19]
-        TextInput #324 "" [111,35 180x24]
-        TextInput #325 "" [274,35 180x24]
+        TextInput #324 "" [111,35 155x24]
+        TextInput #325 "" [274,35 154x24]
         Label #326 "Secure field" [10,70 95x19]
-        SecureInput #327 "hunter2" [111,67 180x24]
-        SecureInput #328 "hunter2" [274,67 180x24]
+        SecureInput #327 "hunter2" [111,67 155x24]
+        SecureInput #328 "hunter2" [274,67 154x24]
         Label #329 "Search field" [10,106 95x19]
-        Surface #330 [111,99 180x32]
+        Surface #330 [111,99 155x32]
           Shape #331 [8,10 13x13]
-          TextInput #332 "" [27,4 145x24]
+          TextInput #332 "" [27,4 120x24]
           Surface #333 [8,4 0x0] hidden
             Shape #334 [0,0 0x0]
-        Surface #335 [274,99 180x32]
+        Surface #335 [274,99 154x32]
           Shape #336 [8,10 13x13]
-          TextInput #337 "" [27,4 145x24]
+          TextInput #337 "" [27,4 119x24]
           Surface #338 [8,4 0x0] hidden
             Shape #339 [0,0 0x0]
         Label #340 "Text area" [10,178 72x19]
-        TextArea #341 "A few lines of notes." [111,139 240x96]
-        TextArea #342 "A few lines of notes." [274,139 240x96]
+        TextArea #341 "A few lines of notes." [111,139 155x96]
+        TextArea #342 "A few lines of notes." [274,139 154x96]
         Label #343 "" [10,243 4x19]
         Label #344 "Disabled" [109,246 159x14]
         Label #345 "Small" [272,246 158x14]
         Label #346 "Text field" [10,273 80x19]
-        TextInput #347 "" [111,270 180x24] disabled
-        TextInput #348 "" [274,270 180x24]
+        TextInput #347 "" [111,270 155x24] disabled
+        TextInput #348 "" [274,270 154x24]
         Label #349 "Secure field" [10,305 95x19]
-        SecureInput #350 "hunter2" [111,302 180x24] disabled
-        SecureInput #351 "hunter2" [274,302 180x24]
+        SecureInput #350 "hunter2" [111,302 155x24] disabled
+        SecureInput #351 "hunter2" [274,302 154x24]
         Label #352 "Search field" [10,341 95x19]
-        Surface #353 [111,334 180x32]
+        Surface #353 [111,334 155x32]
           Shape #354 [8,10 13x13]
-          TextInput #355 "" [27,4 145x24] disabled
+          TextInput #355 "" [27,4 120x24] disabled
           Surface #356 [8,4 0x0] hidden
             Shape #357 [0,0 0x0]
-        Surface #358 [274,334 180x32]
+        Surface #358 [274,334 154x32]
           Shape #359 [8,10 13x13]
-          TextInput #360 "" [27,4 145x24]
+          TextInput #360 "" [27,4 119x24]
           Surface #361 [8,4 0x0] hidden
             Shape #362 [0,0 0x0]
         Label #363 "Text area" [10,413 72x19]
-        TextArea #364 "A few lines of notes." [111,374 240x96] disabled
-        TextArea #365 "A few lines of notes." [274,374 240x96]
+        TextArea #364 "A few lines of notes." [111,374 155x96] disabled
+        TextArea #365 "A few lines of notes." [274,374 154x96]
         Surface #196 [12,478 416x46]
         Surface #197 [12,243 0x0] hidden
         Label #198 "Error *" [12,482 57x19]
@@ -368,20 +368,20 @@ window 1 "Controls" 960x640
           Surface #136 [72,2 35x21]
             Label #137 "C" [12,2 11x17]
         Label #138 "Slider" [10,108 50x19]
-        Slider #139 [88,105 180x24] value=0.4
-        Slider #140 [240,105 180x24] value=0.4
-        Slider #141 [392,105 180x24] disabled value=0.4
-        Slider #142 [543,105 180x24] value=0.4
+        Slider #139 [88,105 144x24] value=0.4
+        Slider #140 [240,105 144x24] value=0.4
+        Slider #141 [392,105 143x24] disabled value=0.4
+        Slider #142 [543,105 144x24] value=0.4
         Label #143 "Number" [10,140 50x19]
-        NumberInput #144 [88,137 200x24] value=1
-        NumberInput #145 [240,137 200x24] value=1
-        NumberInput #146 [392,137 200x24] disabled value=1
-        NumberInput #147 [543,137 200x24] value=1
+        NumberInput #144 [88,137 144x24] value=1
+        NumberInput #145 [240,137 144x24] value=1
+        NumberInput #146 [392,137 143x24] disabled value=1
+        NumberInput #147 [543,137 144x24] value=1
         Label #148 "Progress" [10,169 65x19]
-        ProgressBar #149 [88,173 180x12] value=0.6
-        Label #150 "" [238,169 4x19]
-        Label #151 "" [390,169 4x19]
-        ProgressBar #152 [543,173 180x12] value=0
+        ProgressBar #149 [88,173 144x12] value=0.6
+        Label #150 "" [238,169 148x19]
+        Label #151 "" [390,169 147x19]
+        ProgressBar #152 [543,173 144x12] value=0
       Label #153 "Text entry" [20,763 699x19]
       Surface #154 [20,788 699x297]
         Label #155 "" [10,8 4x19]
@@ -390,41 +390,41 @@ window 1 "Controls" 960x640
         Label #158 "Disabled" [401,11 142x14]
         Label #159 "Small" [547,11 142x14]
         Label #160 "Text field" [10,38 80x19]
-        TextInput #161 "" [111,35 180x24]
-        TextInput #162 "" [257,35 180x24]
-        TextInput #163 "" [403,35 180x24] disabled
-        TextInput #164 "" [549,35 180x24]
+        TextInput #161 "" [111,35 138x24]
+        TextInput #162 "" [257,35 138x24]
+        TextInput #163 "" [403,35 138x24] disabled
+        TextInput #164 "" [549,35 138x24]
         Label #165 "Secure field" [10,70 95x19]
-        SecureInput #166 "hunter2" [111,67 180x24]
-        SecureInput #167 "hunter2" [257,67 180x24]
-        SecureInput #168 "hunter2" [403,67 180x24] disabled
-        SecureInput #169 "hunter2" [549,67 180x24]
+        SecureInput #166 "hunter2" [111,67 138x24]
+        SecureInput #167 "hunter2" [257,67 138x24]
+        SecureInput #168 "hunter2" [403,67 138x24] disabled
+        SecureInput #169 "hunter2" [549,67 138x24]
         Label #170 "Search field" [10,106 95x19]
-        Surface #171 [111,99 180x32]
+        Surface #171 [111,99 138x32]
           Shape #172 [8,10 13x13]
-          TextInput #173 "" [27,4 145x24]
+          TextInput #173 "" [27,4 103x24]
           Surface #174 [8,4 0x0] hidden
             Shape #175 [0,0 0x0]
-        Surface #176 [257,99 180x32]
+        Surface #176 [257,99 138x32]
           Shape #177 [8,10 13x13]
-          TextInput #178 "" [27,4 145x24]
+          TextInput #178 "" [27,4 103x24]
           Surface #179 [8,4 0x0] hidden
             Shape #180 [0,0 0x0]
-        Surface #181 [403,99 180x32]
+        Surface #181 [403,99 138x32]
           Shape #182 [8,10 13x13]
-          TextInput #183 "" [27,4 145x24] disabled
+          TextInput #183 "" [27,4 103x24] disabled
           Surface #184 [8,4 0x0] hidden
             Shape #185 [0,0 0x0]
-        Surface #186 [549,99 180x32]
+        Surface #186 [549,99 138x32]
           Shape #187 [8,10 13x13]
-          TextInput #188 "" [27,4 145x24]
+          TextInput #188 "" [27,4 103x24]
           Surface #189 [8,4 0x0] hidden
             Shape #190 [0,0 0x0]
         Label #191 "Text area" [10,178 72x19]
-        TextArea #192 "A few lines of notes." [111,139 240x96]
-        TextArea #193 "A few lines of notes." [257,139 240x96]
-        TextArea #194 "A few lines of notes." [403,139 240x96] disabled
-        TextArea #195 "A few lines of notes." [549,139 240x96]
+        TextArea #192 "A few lines of notes." [111,139 138x96]
+        TextArea #193 "A few lines of notes." [257,139 138x96]
+        TextArea #194 "A few lines of notes." [403,139 138x96] disabled
+        TextArea #195 "A few lines of notes." [549,139 138x96]
         Surface #196 [12,243 675x46]
         Surface #197 [12,243 0x0] hidden
         Label #198 "Error *" [12,247 57x19]
@@ -575,20 +575,20 @@ window 1 "Controls" 1280x900
           Surface #136 [72,2 35x21]
             Label #137 "C" [12,2 11x17]
         Label #138 "Slider" [10,108 50x19]
-        Slider #139 [88,105 180x24] value=0.4
-        Slider #140 [320,105 180x24] value=0.4
-        Slider #141 [552,105 180x24] disabled value=0.4
-        Slider #142 [783,105 180x24] value=0.4
+        Slider #139 [88,105 224x24] value=0.4
+        Slider #140 [320,105 224x24] value=0.4
+        Slider #141 [552,105 223x24] disabled value=0.4
+        Slider #142 [783,105 224x24] value=0.4
         Label #143 "Number" [10,140 50x19]
-        NumberInput #144 [88,137 200x24] value=1
-        NumberInput #145 [320,137 200x24] value=1
-        NumberInput #146 [552,137 200x24] disabled value=1
-        NumberInput #147 [783,137 200x24] value=1
+        NumberInput #144 [88,137 224x24] value=1
+        NumberInput #145 [320,137 224x24] value=1
+        NumberInput #146 [552,137 223x24] disabled value=1
+        NumberInput #147 [783,137 224x24] value=1
         Label #148 "Progress" [10,169 65x19]
-        ProgressBar #149 [88,173 180x12] value=0.6
-        Label #150 "" [318,169 4x19]
-        Label #151 "" [550,169 4x19]
-        ProgressBar #152 [783,173 180x12] value=0
+        ProgressBar #149 [88,173 224x12] value=0.6
+        Label #150 "" [318,169 228x19]
+        Label #151 "" [550,169 227x19]
+        ProgressBar #152 [783,173 224x12] value=0
       Label #153 "Text entry" [20,763 1019x19]
       Surface #154 [20,788 1019x297]
         Label #155 "" [10,8 4x19]
@@ -597,41 +597,41 @@ window 1 "Controls" 1280x900
         Label #158 "Disabled" [561,11 222x14]
         Label #159 "Small" [787,11 222x14]
         Label #160 "Text field" [10,38 80x19]
-        TextInput #161 "" [111,35 180x24]
-        TextInput #162 "" [337,35 180x24]
-        TextInput #163 "" [563,35 180x24] disabled
-        TextInput #164 "" [789,35 180x24]
+        TextInput #161 "" [111,35 218x24]
+        TextInput #162 "" [337,35 218x24]
+        TextInput #163 "" [563,35 218x24] disabled
+        TextInput #164 "" [789,35 218x24]
         Label #165 "Secure field" [10,70 95x19]
-        SecureInput #166 "hunter2" [111,67 180x24]
-        SecureInput #167 "hunter2" [337,67 180x24]
-        SecureInput #168 "hunter2" [563,67 180x24] disabled
-        SecureInput #169 "hunter2" [789,67 180x24]
+        SecureInput #166 "hunter2" [111,67 218x24]
+        SecureInput #167 "hunter2" [337,67 218x24]
+        SecureInput #168 "hunter2" [563,67 218x24] disabled
+        SecureInput #169 "hunter2" [789,67 218x24]
         Label #170 "Search field" [10,106 95x19]
-        Surface #171 [111,99 180x32]
+        Surface #171 [111,99 218x32]
           Shape #172 [8,10 13x13]
-          TextInput #173 "" [27,4 145x24]
+          TextInput #173 "" [27,4 183x24]
           Surface #174 [8,4 0x0] hidden
             Shape #175 [0,0 0x0]
-        Surface #176 [337,99 180x32]
+        Surface #176 [337,99 218x32]
           Shape #177 [8,10 13x13]
-          TextInput #178 "" [27,4 145x24]
+          TextInput #178 "" [27,4 183x24]
           Surface #179 [8,4 0x0] hidden
             Shape #180 [0,0 0x0]
-        Surface #181 [563,99 180x32]
+        Surface #181 [563,99 218x32]
           Shape #182 [8,10 13x13]
-          TextInput #183 "" [27,4 145x24] disabled
+          TextInput #183 "" [27,4 183x24] disabled
           Surface #184 [8,4 0x0] hidden
             Shape #185 [0,0 0x0]
-        Surface #186 [789,99 180x32]
+        Surface #186 [789,99 218x32]
           Shape #187 [8,10 13x13]
-          TextInput #188 "" [27,4 145x24]
+          TextInput #188 "" [27,4 183x24]
           Surface #189 [8,4 0x0] hidden
             Shape #190 [0,0 0x0]
         Label #191 "Text area" [10,178 72x19]
-        TextArea #192 "A few lines of notes." [111,139 240x96]
-        TextArea #193 "A few lines of notes." [337,139 240x96]
-        TextArea #194 "A few lines of notes." [563,139 240x96] disabled
-        TextArea #195 "A few lines of notes." [789,139 240x96]
+        TextArea #192 "A few lines of notes." [111,139 218x96]
+        TextArea #193 "A few lines of notes." [337,139 218x96]
+        TextArea #194 "A few lines of notes." [563,139 218x96] disabled
+        TextArea #195 "A few lines of notes." [789,139 218x96]
         Surface #196 [12,243 995x46]
         Surface #197 [12,243 0x0] hidden
         Label #198 "Error *" [12,247 57x19]

@@ -220,3 +220,64 @@ fn the_window_opens_with_nothing_focused_and_a_sidebar_choice_focuses_the_list()
         Some("Components")
     );
 }
+
+/// No page lays anything out past the content pane's right edge: a state
+/// matrix's fields and bars fill their columns rather than keep their
+/// natural width (four 180pt text fields overflowed a 539pt pane and
+/// overlapped each other). Checked beside the sidebar at 760pt and at the
+/// default width; widgets inside a nested scroll view are its business.
+#[test]
+fn no_page_runs_past_the_content_pane() {
+    use aluminium::metrics::{DefaultMetrics, PlatformMetrics};
+    use aluminium::protocol::{NativeParent, WidgetKind};
+    for width in [760.0, gallery::DEFAULT_SIZE.0] {
+        let mut ui = mount();
+        ui.resize(W, width, 560.0);
+        for destination in Destination::ALL {
+            go(&mut ui, destination);
+            // The content pane: the widest visible scroll view.
+            let (pane, pane_width) = ui
+                .widgets
+                .iter()
+                .filter(|(id, w)| w.kind == WidgetKind::Scroll && !ui.is_hidden(**id))
+                .map(|(id, w)| (*id, w.frame.width))
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .expect("a scroll view");
+            for (&id, widget) in &ui.widgets {
+                if ui.is_hidden(id) {
+                    continue;
+                }
+                // The widget's frame in the pane's content, if it is there
+                // and not inside a nested scroll view.
+                let mut frame = widget.frame;
+                let mut parent = widget.parent;
+                let inside = loop {
+                    match parent {
+                        NativeParent::ScrollContent(p) if p == pane => break true,
+                        NativeParent::SurfaceContent(p) => {
+                            let up = ui.widget(p);
+                            frame.x += up.frame.x;
+                            parent = up.parent;
+                        }
+                        _ => break false,
+                    }
+                };
+                if !inside {
+                    continue;
+                }
+                // A label's frame stands out by its text inset.
+                let inset = DefaultMetrics
+                    .control_metrics(widget.kind, widget.control_size)
+                    .alignment_insets
+                    .right;
+                let right = frame.x + frame.width - inset;
+                assert!(
+                    right <= pane_width + 0.5,
+                    "{destination:?} at {width}: {:?} {id:?} ends at {right}, past the \
+                     {pane_width}pt pane",
+                    widget.kind
+                );
+            }
+        }
+    }
+}

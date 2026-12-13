@@ -485,7 +485,10 @@ fn pair(left: impl Fn() -> View + 'static, right: impl Fn() -> View + 'static) -
 
 /// A state matrix: a header row naming the states, then one row per
 /// variant, its name in a leading column. Every cell's view is built by
-/// `cell(variant, state)`; `None` leaves the cell empty.
+/// `cell(variant, state)`; `None` leaves the cell empty. The cells of a
+/// variant for which `stretch(variant)` holds fill their column (the
+/// control needs a zero minimum width and a 100% width); the others keep
+/// their natural width at the column's leading edge.
 ///
 /// At compact width the states are shown two at a time: a header row and
 /// the variants for the first two states, then for the next two, so no
@@ -494,6 +497,7 @@ fn pair(left: impl Fn() -> View + 'static, right: impl Fn() -> View + 'static) -
 fn matrix(
     states: &'static [&'static str],
     variants: &'static [&'static str],
+    stretch: impl Fn(usize) -> bool + 'static,
     cell: impl Fn(usize, usize) -> Option<View> + 'static,
 ) -> View {
     let breakpoint = use_breakpoint();
@@ -538,7 +542,12 @@ fn matrix(
                         .then(|| cell(v, s))
                         .flatten()
                         .unwrap_or_else(|| Text::new("").into());
-                    row.push(GridItem::new(view).justify(Align::Start));
+                    let justify = if stretch(v) {
+                        Align::Stretch
+                    } else {
+                        Align::Start
+                    };
+                    row.push(GridItem::new(view).justify(justify));
                 }
                 grid = grid.row(row);
             }
@@ -615,8 +624,11 @@ fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
     const BUTTONS: [&str; 4] = ["Bordered", "Prominent", "Plain", "Destructive"];
     let buttons = BUTTONS;
     let id_page = page.to_string();
-    let button_group =
-        Group::new("Buttons").child(matrix(&CONTROL_STATES, &BUTTONS, move |v, s| {
+    let button_group = Group::new("Buttons").child(matrix(
+        &CONTROL_STATES,
+        &BUTTONS,
+        |_| false,
+        move |v, s| {
             let page = id_page.as_str();
             let (enabled, size) = state_props(s);
             let (title, style, role) = match v {
@@ -639,7 +651,8 @@ fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
                     ))
                     .into(),
             )
-        }));
+        },
+    ));
 
     const TOGGLES: [&str; 5] = [
         "Checkbox off",
@@ -650,8 +663,11 @@ fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
     ];
     let toggles = TOGGLES;
     let id_page = page.to_string();
-    let toggle_group =
-        Group::new("Toggles").child(matrix(&CONTROL_STATES, &TOGGLES, move |v, s| {
+    let toggle_group = Group::new("Toggles").child(matrix(
+        &CONTROL_STATES,
+        &TOGGLES,
+        |_| false,
+        move |v, s| {
             let page = id_page.as_str();
             let (enabled, size) = state_props(s);
             let id = cell_id(page, toggles[v], CONTROL_STATES[s]);
@@ -692,7 +708,8 @@ fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
                 .into(),
             };
             Some(view)
-        }));
+        },
+    ));
 
     const SELECTION: [&str; 5] = ["Select", "Segmented", "Slider", "Number", "Progress"];
     let selection = SELECTION;
@@ -700,6 +717,9 @@ fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
     let selection_group = Group::new("Selection and range").child(matrix(
         &CONTROL_STATES,
         &SELECTION,
+        // Sliders, number fields and progress bars fill their column
+        // (their natural width overflows a narrow content pane).
+        |v| v >= 2,
         move |v, s| {
             let page = id_page.as_str();
             let (enabled, size) = state_props(s);
@@ -728,7 +748,9 @@ fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
                         .bind(state.values[s])
                         .enabled(enabled)
                         .a11y_label(label)
-                        .test_id(id),
+                        .test_id(id)
+                        .width_percent(100.0)
+                        .min_width(0.0),
                 )
                 .into(),
                 3 => ControlSizeScope::new(
@@ -737,7 +759,9 @@ fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
                         .bind(state.values[4 + s])
                         .enabled(enabled)
                         .a11y_label(label)
-                        .test_id(id),
+                        .test_id(id)
+                        .width_percent(100.0)
+                        .min_width(0.0),
                 )
                 .into(),
                 // A progress bar has no focused or disabled state: the
@@ -748,13 +772,17 @@ fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
                         .value(|| 0.6)
                         .a11y_label(label)
                         .test_id(id)
+                        .width_percent(100.0)
+                        .min_width(0.0)
                         .into(),
                     3 => ControlSizeScope::new(
                         size,
                         ProgressBar::new()
                             .indeterminate(|| true)
                             .a11y_label(label)
-                            .test_id(id),
+                            .test_id(id)
+                            .width_percent(100.0)
+                            .min_width(0.0),
                     )
                     .into(),
                     _ => return None,
@@ -767,43 +795,65 @@ fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
     const ENTRIES: [&str; 4] = ["Text field", "Secure field", "Search field", "Text area"];
     let entries = ENTRIES;
     let id_page = page.to_string();
-    let entry_matrix = matrix(&CONTROL_STATES, &ENTRIES, move |v, s| {
-        let page = id_page.as_str();
-        let (enabled, size) = state_props(s);
-        let text = state.texts[v * 4 + s];
-        let id = cell_id(page, entries[v], CONTROL_STATES[s]);
-        let label = format!("{}, {}", entries[v], CONTROL_STATES[s]);
-        let control: View = match v {
-            0 => TextInput::new()
-                .placeholder("Name")
-                .bind(text)
-                .enabled(enabled)
-                .a11y_label(label)
-                .test_id(id)
-                .into(),
-            1 => SecureInput::new()
-                .placeholder("Password")
-                .bind(text)
-                .enabled(enabled)
-                .a11y_label(label)
-                .test_id(id)
-                .into(),
-            2 => SearchField::new()
-                .placeholder("Find")
-                .bind(text)
-                .enabled(enabled)
-                .a11y_label(label)
-                .test_id(id)
-                .into(),
-            _ => TextArea::new()
-                .bind(text)
-                .enabled(enabled)
-                .a11y_label(label)
-                .test_id(id)
-                .into(),
-        };
-        Some(ControlSizeScope::new(size, control).into())
-    });
+    // Text entries fill their column: at their natural width (180pt) four
+    // of them overflow the content pane and overlap.
+    let entry_matrix = matrix(
+        &CONTROL_STATES,
+        &ENTRIES,
+        |_| true,
+        move |v, s| {
+            let page = id_page.as_str();
+            let (enabled, size) = state_props(s);
+            let text = state.texts[v * 4 + s];
+            let id = cell_id(page, entries[v], CONTROL_STATES[s]);
+            let label = format!("{}, {}", entries[v], CONTROL_STATES[s]);
+            let control: View = match v {
+                0 => TextInput::new()
+                    .placeholder("Name")
+                    .bind(text)
+                    .enabled(enabled)
+                    .a11y_label(label)
+                    .test_id(id)
+                    .width_percent(100.0)
+                    .min_width(0.0)
+                    .into(),
+                1 => SecureInput::new()
+                    .placeholder("Password")
+                    .bind(text)
+                    .enabled(enabled)
+                    .a11y_label(label)
+                    .test_id(id)
+                    .width_percent(100.0)
+                    .min_width(0.0)
+                    .into(),
+                // A search field composes a field and its clear button and
+                // has no width builders: a full-width row that may shrink
+                // lets it grow to the column.
+                2 => Row::new()
+                    .width_percent(100.0)
+                    .min_width(0.0)
+                    .child(
+                        SearchField::new()
+                            .placeholder("Find")
+                            .bind(text)
+                            .enabled(enabled)
+                            .a11y_label(label)
+                            .test_id(id)
+                            .grow(),
+                    )
+                    .into(),
+                _ => TextArea::new()
+                    .bind(text)
+                    .enabled(enabled)
+                    .a11y_label(label)
+                    .test_id(id)
+                    .width_percent(100.0)
+                    .min_width(0.0)
+                    .into(),
+            };
+            Some(ControlSizeScope::new(size, control).into())
+        },
+    );
     // The error state: a field with its error under it, as the idiom
     // presents a form's errors (the Forms page has more).
     let error_text = state.texts[16];

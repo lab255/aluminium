@@ -104,9 +104,7 @@ scene compact
   resize 480 400
   expect-shown "Show Sidebar"
 
-# The toolbar's search field. Where the backend shows the toolbar
-# natively the field is not a widget a locator finds; this scene then
-# needs a toolbar-search step (requested from WS-7).
+# The toolbar's search field filters the sidebar.
 scene search
-  type placeholder "Search" "li"
+  toolbar-search "li"
   expect-absent "Forms"
