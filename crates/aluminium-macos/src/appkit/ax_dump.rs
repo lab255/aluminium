@@ -53,7 +53,6 @@ fn role_name(role: &str, subrole: Option<&str>) -> Option<&'static str> {
         ("AXSplitter", _) => "separator",
         ("AXSplitGroup", _) => "split-group",
         ("AXList", _) => "list",
-        ("AXSplitGroup", _) => "split-group",
         _ => return None,
     })
 }
@@ -175,10 +174,7 @@ impl Shared {
             match by_element.get(&view_ptr(&child)) {
                 Some(&(id, kind)) => {
                     self.dump_element(&child, id, depth, out);
-                    if matches!(
-                        kind,
-                        WidgetKind::Surface | WidgetKind::Scroll | WidgetKind::SplitView
-                    ) {
+                    if matches!(kind, WidgetKind::Surface | WidgetKind::Scroll) {
                         self.dump_children(&child, depth + 1, by_element, out);
                     }
                     // A split view's panes, in order: in the split view, or
@@ -356,9 +352,7 @@ impl Shared {
                 msg_send![element, isAccessibilityFocused],
             )
         };
-        // A split view is a container AppKit reports as not enabled; it has
-        // no enabled state of its own in the reference.
-        if !enabled && name != "split-group" {
+        if !enabled {
             let _ = write!(out, " disabled");
         }
         // SAFETY: BOOL accessibility getters with no arguments.

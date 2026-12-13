@@ -3,7 +3,7 @@
 CreateWindow { window: WindowId(1), title: "Controls", width: 960.0, height: 640.0, min_width: 480.0, min_height: 400.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "" }
 SetWindowTitle { window: WindowId(1), title: "Controls" }
 SetToolbar { window: WindowId(1), toolbar: Some(NativeToolbar { items: [NativeToolbarItem { id: ToolbarItemId(1), title: "", icon: None, placement: Primary, kind: FlexibleSpace, enabled: true, checked: None, tooltip: "" }, NativeToolbarItem { id: ToolbarItemId(2), title: "Automatic", icon: Some(Fullscreen), placement: Secondary, kind: Button, enabled: true, checked: Some(true), tooltip: "Show the gallery in the Automatic appearance" }, NativeToolbarItem { id: ToolbarItemId(3), title: "Light", icon: Some(Sun), placement: Secondary, kind: Button, enabled: true, checked: Some(false), tooltip: "Show the gallery in the Light appearance" }, NativeToolbarItem { id: ToolbarItemId(4), title: "Dark", icon: Some(Moon), placement: Secondary, kind: Button, enabled: true, checked: Some(false), tooltip: "Show the gallery in the Dark appearance" }, NativeToolbarItem { id: ToolbarItemId(5), title: "", icon: None, placement: Search, kind: Search { placeholder: "Search" }, enabled: true, checked: None, tooltip: "" }] }) }
-Create { id: WidgetId(1), kind: SplitView, parent: Window(WindowId(1)), props: [SplitAutosave("gallery.sidebar"), SplitPanes([SplitPane { size: 220.0, min: 180.0, max: 320.0, collapsible: true, collapsed: false }, SplitPane { size: 240.0, min: 180.0, max: inf, collapsible: false, collapsed: false }])], before: None }
+Create { id: WidgetId(1), kind: SplitView, parent: Window(WindowId(1)), props: [SplitAutosave("gallery.sidebar"), SplitPanes([SplitPane { size: 220.0, min: 180.0, max: 320.0, collapsible: true, collapsed: false, role: Content }, SplitPane { size: 240.0, min: 180.0, max: inf, collapsible: false, collapsed: false, role: Content }])], before: None }
 Create { id: WidgetId(2), kind: Surface, parent: SplitPane { split: WidgetId(1), pane: 0 }, props: [AccessibilityLabel("Gallery"), Background(Rgba(Rgba { r: 226, g: 226, b: 226, a: 255 })), CornerRadius(0.0)], before: None }
 Create { id: WidgetId(3), kind: Scroll, parent: SurfaceContent(WidgetId(2)), props: [], before: None }
 Create { id: WidgetId(4), kind: Label, parent: ScrollContent(WidgetId(3)), props: [Text("Components"), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
@@ -464,7 +464,7 @@ SetProp { id: WidgetId(202), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 69, b: 
 # step 9: snapshot "dark"
 # step 10: Resize { width: 480.0, height: 400.0 } window 1
 > WindowResized { window: WindowId(1), width: 480.0, height: 400.0 }
-SetProp { id: WidgetId(1), prop: SplitPanes([SplitPane { size: 0.0, min: 180.0, max: 320.0, collapsible: true, collapsed: true }, SplitPane { size: 240.0, min: 180.0, max: inf, collapsible: false, collapsed: false }]) }
+SetProp { id: WidgetId(1), prop: SplitPanes([SplitPane { size: 0.0, min: 180.0, max: 320.0, collapsible: true, collapsed: true, role: Content }, SplitPane { size: 240.0, min: 180.0, max: inf, collapsible: false, collapsed: false, role: Content }]) }
 Create { id: WidgetId(204), kind: Button, parent: SplitPane { split: WidgetId(1), pane: 1 }, props: [Text("Show Sidebar"), ButtonStyle(Plain)], before: Some(WidgetId(35)) }
 Destroy { id: WidgetId(42) }
 Destroy { id: WidgetId(43) }
