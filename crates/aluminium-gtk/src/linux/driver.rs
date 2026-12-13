@@ -64,6 +64,7 @@ impl GtkTestDriver {
 
     fn build(app: App, measurer: Option<Rc<dyn TextMeasurer>>) -> Result<Self, AluError> {
         gtk4::init().map_err(|e| AluError::Backend(format!("GTK could not start: {e}")))?;
+        super::adw::init().map_err(AluError::Backend)?;
         test_im::install();
         let shared = Shared::new(
             UiCore::new(app),
@@ -255,8 +256,9 @@ impl GtkTestDriver {
         Ok(())
     }
 
-    /// The announcements recorded so far, as `("add" | "remove", object
-    /// path)`. Pump first to receive them.
+    /// The tree changes recorded so far, as `("add" | "remove", object
+    /// path)`, and the announcements (`Mutation::Announce`) as
+    /// `("announcement", message)`. Pump first to receive them.
     pub fn a11y_tree_changes(&self) -> Vec<(String, String)> {
         self.a11y_recorder
             .as_ref()
@@ -274,6 +276,19 @@ impl GtkTestDriver {
     /// afterwards to see the events it caused.
     pub fn a11y_do_action(&mut self, id: WidgetId, index: i32) -> Result<bool, String> {
         a11y::atspi::do_action(&self.shared, id, index)
+    }
+
+    /// The layout metrics this backend gives the core.
+    pub fn layout_metrics(&self) -> aluminium_core::theme::LayoutMetrics {
+        use aluminium_core::metrics::PlatformMetrics;
+        self.shared.metrics.layout_metrics()
+    }
+
+    /// Each libadwaita layout metric's raw measurement, taken afresh from
+    /// its source widget (see `layout`'s docs).
+    #[cfg(feature = "libadwaita")]
+    pub fn layout_metric_sources() -> super::LayoutSources {
+        super::layout::adw::sources()
     }
 
     /// The control metrics this backend gave the core, per kind and
@@ -584,9 +599,12 @@ impl GtkTestDriver {
         sync_appearance(&self.shared);
     }
 
-    /// Whether GTK is currently asked to render its dark variant.
+    /// Whether GTK is currently asked to render its dark variant (with
+    /// libadwaita, whether its style manager renders dark).
     pub fn renders_dark(&self) -> bool {
-        gtk4::Settings::default().is_some_and(|s| s.is_gtk_application_prefer_dark_theme())
+        super::adw::is_dark().unwrap_or_else(|| {
+            gtk4::Settings::default().is_some_and(|s| s.is_gtk_application_prefer_dark_theme())
+        })
     }
 }
 
@@ -813,6 +831,88 @@ impl BackendTestDriver for GtkTestDriver {
             }
             (action, _) => panic!("{action:?} is not supported on widget {id}"),
         }
+    }
+
+    // WS-1D's unified inputs, in window coordinates (see `driver_d`).
+
+    fn pointer_down(
+        &mut self,
+        window: WindowId,
+        x: f32,
+        y: f32,
+        press: aluminium_core::inspect::PointerPress,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.button_in_window(window, x, y, press, true)
+    }
+
+    fn pointer_move(
+        &mut self,
+        window: WindowId,
+        x: f32,
+        y: f32,
+        modifiers: Modifiers,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.move_with(window, x, y, modifiers)
+    }
+
+    fn pointer_up(
+        &mut self,
+        window: WindowId,
+        x: f32,
+        y: f32,
+        press: aluminium_core::inspect::PointerPress,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.button_in_window(window, x, y, press, false)
+    }
+
+    fn pointer_cancel(&mut self, window: WindowId) -> aluminium_core::inspect::DriverResult {
+        self.take_pointer(window)
+    }
+
+    fn secondary_click(
+        &mut self,
+        id: WidgetId,
+        x: f32,
+        y: f32,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.secondary_click_at(id, x, y)
+    }
+
+    fn simulate_environment(
+        &mut self,
+        environment: Option<aluminium_core::protocol::Environment>,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.hold_environment(environment)
+    }
+
+    fn capture(&self, window: WindowId) -> Option<aluminium_core::inspect::WindowCapture> {
+        self.window_capture(window)
+    }
+
+    fn resize_window(
+        &mut self,
+        window: WindowId,
+        width: f32,
+        height: f32,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.resize_content(window, width, height)
+    }
+
+    fn drag_split_divider(
+        &mut self,
+        id: WidgetId,
+        divider: usize,
+        position: f32,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.drag_divider(id, divider, position)
+    }
+
+    fn click_toolbar_item(
+        &mut self,
+        window: WindowId,
+        item: aluminium_core::protocol::ToolbarItemId,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.click_toolbar(window, item)
     }
 }
 

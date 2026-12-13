@@ -24,9 +24,11 @@ impl DriverHooks for GtkTestDriver {
                 let path: Vec<&str> = path.iter().map(String::as_str).collect();
                 self.choose_menu_item(*window, &path)
             }
-            // `PointerCancel` and `SimulateEnvironment`: GTK's driver has
-            // no way to take the pointer away or to report another
-            // environment.
+            // WS-6D: the unified `BackendTestDriver` methods.
+            Input::PointerCancel { window } => BackendTestDriver::pointer_cancel(self, *window),
+            Input::SimulateEnvironment(environment) => {
+                BackendTestDriver::simulate_environment(self, Some(*environment))
+            }
             other => super::hooks::by_name!(self, other)
                 .or_else(|| super::hooks::forward_phase_d(self, other))
                 .unwrap_or_else(|| refuse_unified(other)),
@@ -402,6 +404,14 @@ impl TestDriverExt for NativeDriver {
         )))
     }
 
+    /// The insets GTK reported to its core (a full-size window's header
+    /// bar band), from the driver's `reported_window_insets` by name.
+    fn window_insets(&self, window: WindowId) -> Option<aluminium_core::WindowInsets> {
+        #[allow(unused_imports)]
+        use super::hooks::DriverHooks as _;
+        self.driver.reported_window_insets(window)
+    }
+
     /// The messages the page received, from the driver's
     /// `page_messages(&self, WidgetId) -> Option<Vec<String>>` by name: not
     /// read back until the backend's bridge logs them.
@@ -466,26 +476,20 @@ impl TestDriverExt for NativeDriver {
     /// answer to reach the core as `WindowResized`; close through
     /// `close-request`, as the window manager does.
     fn perform_window(&mut self, window: WindowId, action: &WindowAction) {
-        let Some(native) = self.driver.window(window) else {
+        if self.driver.window(window).is_none() {
             return;
-        };
+        }
         match action {
             WindowAction::Resize { width, height } => {
                 self.driver.clear_events();
-                // The default size includes whatever sits above the canvas
-                // (a menu bar since WS-6C), so add it: the content area is
-                // what the core lays out and what the scenario asked for.
-                let (extra_w, extra_h) = match native.child() {
-                    Some(child) => {
-                        let (cw, ch) = Self::content_size(&native);
-                        (child.width() as f32 - cw, child.height() as f32 - ch)
-                    }
-                    None => (0.0, 0.0),
-                };
-                native.set_default_size(
-                    (*width + extra_w.max(0.0)).round() as i32,
-                    (*height + extra_h.max(0.0)).round() as i32,
-                );
+                // The driver resizes by the content's difference: the
+                // default size also counts the header bar, the menu bar
+                // and the client-side frame (WS-6D).
+                if BackendTestDriver::resize_window(&mut self.driver, window, *width, *height)
+                    .is_err()
+                {
+                    return;
+                }
                 let want = (*width, *height);
                 let deadline = Instant::now() + RESIZE_TIMEOUT;
                 while Instant::now() < deadline {
@@ -538,7 +542,7 @@ impl TestDriverExt for NativeDriver {
             .ok_or_else(|| format!("no window {}", window.0))?;
         let display = gtk4::prelude::WidgetExt::display(&native);
         let caret = gtk4::CssProvider::new();
-        caret.load_from_data("* { caret-color: transparent; }");
+        caret.load_from_string("* { caret-color: transparent; }");
         gtk4::style_context_add_provider_for_display(
             &display,
             &caret,

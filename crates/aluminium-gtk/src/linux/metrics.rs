@@ -79,6 +79,7 @@ enum Table {
     CoreDefault,
     Measured {
         controls: Vec<(WidgetKind, ControlSize, ControlMetrics)>,
+        layout: LayoutMetrics,
         palette: Palette,
     },
 }
@@ -102,6 +103,7 @@ impl Metrics {
         lab.close();
         Metrics(Rc::new(Table::Measured {
             controls: table,
+            layout: super::layout::measured(),
             palette,
         }))
     }
@@ -154,10 +156,9 @@ impl PlatformMetrics for Metrics {
     }
 
     fn layout_metrics(&self) -> LayoutMetrics {
-        if matches!(&*self.0, Table::CoreDefault) {
-            DefaultMetrics.layout_metrics()
-        } else {
-            LayoutMetrics::for_platform(Platform::Linux)
+        match &*self.0 {
+            Table::CoreDefault => DefaultMetrics.layout_metrics(),
+            Table::Measured { layout, .. } => *layout,
         }
     }
 
