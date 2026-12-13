@@ -14,7 +14,14 @@ aluminium-core = { workspace = true }
 aluminium-macos = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-aluminium-gtk = { workspace = true }
+aluminium-gtk = { path = "../aluminium-gtk", version = "0.1.0", default-features = false }
+
+[features]
+default = ["adwaita"]
+# Linux: the GTK backend with libadwaita (D1). Without it
+# (`default-features = false`) the backend is plain GTK and libadwaita is
+# not needed to build or run.
+adwaita = ["aluminium-gtk/libadwaita"]
 
 [target.'cfg(target_os = "windows")'.dependencies]
 aluminium-windows = { workspace = true }

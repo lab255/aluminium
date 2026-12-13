@@ -14,6 +14,10 @@ use std::time::{Duration, Instant};
 
 pub const CASES: &[Case] = &[
     (
+        "a_heading_only_alert_in_a_small_window_is_not_squeezed",
+        a_heading_only_alert_in_a_small_window_is_not_squeezed,
+    ),
+    (
         "a_native_child_owns_its_press_inside_a_pointer_surface",
         a_native_child_owns_its_press_inside_a_pointer_surface,
     ),
@@ -44,6 +48,10 @@ pub const CASES: &[Case] = &[
     (
         "a_modal_alert_blocks_every_window",
         a_modal_alert_blocks_every_window,
+    ),
+    (
+        "a_modal_alert_blocks_a_window_opened_while_it_is_up",
+        a_modal_alert_blocks_a_window_opened_while_it_is_up,
     ),
     (
         "the_frame_check_catches_a_displaced_widget",
@@ -462,6 +470,70 @@ fn a_modal_alert_blocks_every_window() {
     driver.pump(SETTLE);
 }
 
+/// libadwaita's app-modal alert, drawn inside its window, blocks a window
+/// opened while it is up (posted from elsewhere, as a timer or worker
+/// would), not only the windows that were open when it went up; and gives
+/// it back when answered.
+fn a_modal_alert_blocks_a_window_opened_while_it_is_up() {
+    if !GtkTestDriver::uses_libadwaita() {
+        // GTK's own modal alert window blocks its whole window group.
+        return;
+    }
+    let handle: Rc<RefCell<Option<aluminium_core::UiHandle>>> = Rc::default();
+    let h = handle.clone();
+    let mut driver = boot(
+        App::new().window(
+            Window::new("Owner", move || {
+                let h = h.clone();
+                Button::new("Ask")
+                    .on_click(move || {
+                        *h.borrow_mut() = aluminium_core::runtime::ui_handle();
+                        show_alert(
+                            AlertOptions::new("Sure?").presentation(DialogPresentation::Modal),
+                            |_| {},
+                        );
+                    })
+                    .into()
+            })
+            // Above libadwaita 1.6+'s compact dialog height, so the alert
+            // is drawn inside (a small window gets it in a window of its
+            // own: a_heading_only_alert_in_a_small_window_is_not_squeezed).
+            .size(640.0, 480.0),
+        ),
+    );
+    driver.perform(find_text(&driver, "Ask"), NativeAction::Click);
+    driver.pump(SETTLE);
+    let alerts = driver.alerts();
+    assert_eq!(alerts.len(), 1);
+    assert!(driver.alert_window(alerts[0].0).is_none(), "drawn inside");
+    let ui = handle.borrow().clone().expect("a UI handle");
+    ui.run_on_ui(|| {
+        open_window(Window::new("Later", || Text::new("later").into()).size(300.0, 200.0));
+    })
+    .unwrap();
+    driver.pump(SETTLE);
+    let later = (1..10)
+        .map(WindowId)
+        .filter_map(|id| driver.window(id))
+        .find(|w| w.title().as_deref() == Some("Later"))
+        .expect("the window opened later");
+    assert!(later.is_visible());
+    assert!(!later.is_sensitive(), "blocked by the app-modal alert");
+    // Without a window manager it opened on top of the alert: move it off
+    // before the alert's button is clicked.
+    driver
+        .place_native_window(later.upcast_ref(), 700, 500)
+        .unwrap();
+    driver.respond_to_alert(alerts[0].0, Some(0)).unwrap();
+    driver.pump(SETTLE);
+    assert!(driver.alerts().is_empty(), "answered");
+    assert!(
+        driver.window(MAIN).unwrap().is_sensitive(),
+        "owner sensitive"
+    );
+    assert!(later.is_sensitive(), "given back");
+}
+
 // ---- frame check -----------------------------------------------------------
 
 /// A widget presented a point away from its frame (as a canvas bug would
@@ -510,6 +582,14 @@ fn theme_label_color() -> Rgba {
 /// Switching the GTK theme while running (Adwaita to HighContrast, both
 /// light) repaints system colours with the new theme's.
 fn system_colors_follow_a_live_theme_change() {
+    if GtkTestDriver::uses_libadwaita() {
+        // libadwaita draws its own stylesheet whatever `gtk-theme-name`
+        // says (its high contrast follows the portal): this is the plain
+        // GTK configuration's behaviour, which the suite also runs
+        // (ALUMINIUM_GTK_ADWAITA=0, and --no-default-features).
+        eprintln!("plain GTK only: libadwaita ignores gtk-theme-name");
+        return;
+    }
     let settings = gtk4::Settings::default().unwrap();
     let was = settings.gtk_theme_name();
     let app = || {
@@ -624,7 +704,12 @@ fn a_modal_alert_blocks_an_open_sheet() {
     let sheet = alerts.iter().find(|a| a.1 == MAIN).unwrap().0;
     let modal = alerts.iter().find(|a| a.1 != MAIN).unwrap().0;
     // Apart, so the click on the sheet lands on the sheet.
-    let modal_window = driver.alert_window(modal).unwrap();
+    // (With libadwaita the alert may be drawn inside its window: move that.)
+    let in_window = driver.alert_window(modal).is_none();
+    let modal_window = driver.alert_window(modal).unwrap_or_else(|| {
+        let root = driver.alert_widget(modal).unwrap().root().unwrap();
+        root.downcast::<gtk4::Window>().unwrap()
+    });
     driver.place_native_window(&modal_window, 600, 400).unwrap();
     driver.pump(SETTLE);
 
@@ -645,6 +730,12 @@ fn a_modal_alert_blocks_an_open_sheet() {
         driver.alerts().iter().map(|a| a.0).collect::<Vec<_>>(),
         [sheet]
     );
+    if in_window {
+        // The alert was drawn in its owner window, still open over the
+        // sheet's window: apart again.
+        driver.place_native_window(&modal_window, 600, 400).unwrap();
+        driver.pump(SETTLE);
+    }
     driver.respond_to_alert(sheet, Some(0)).unwrap();
     assert!(
         pump_until(&mut driver, Duration::from_secs(2), |d| d
@@ -887,4 +978,34 @@ fn ordinary_updates_do_not_reread_the_palette() {
         before,
         "ten text updates re-read the palette"
     );
+}
+
+/// A heading-only alert in a small window (400 x 260): drawn inside only
+/// if libadwaita can give it its full size there (libadwaita 1.9 would
+/// allocate it 9 px below its minimum, and warn: the harness fails on
+/// that), else in a window of its own (Astra round 2).
+fn a_heading_only_alert_in_a_small_window_is_not_squeezed() {
+    for presentation in [DialogPresentation::Modal, DialogPresentation::Sheet] {
+        let mut driver = boot(
+            App::new().window(
+                Window::new("Small", move || {
+                    Button::new("Ask")
+                        .on_click(move || {
+                            show_alert(
+                                AlertOptions::new("Sure?").presentation(presentation),
+                                |_| {},
+                            );
+                        })
+                        .into()
+                })
+                .size(400.0, 260.0),
+            ),
+        );
+        driver.perform(find_text(&driver, "Ask"), NativeAction::Click);
+        driver.pump(SETTLE);
+        let alerts = driver.alerts();
+        assert_eq!(alerts.len(), 1, "{presentation:?}");
+        driver.respond_to_alert(alerts[0].0, Some(0)).unwrap();
+        driver.pump(SETTLE);
+    }
 }

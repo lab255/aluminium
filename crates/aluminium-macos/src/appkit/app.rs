@@ -181,6 +181,9 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.key_equivalents = true;
     capabilities.button_roles = true;
     capabilities.surface_button_roles = true;
+    // A clickable surface's `KeyEquivalent` takes its turn in document
+    // order with the native buttons (see `keyboard.rs`).
+    capabilities.surface_key_equivalents = true;
     capabilities.button_styles = true;
     capabilities.control_sizes = true;
     capabilities.tooltips = true;
@@ -306,6 +309,10 @@ pub(super) struct State {
     /// A widget was created, destroyed or reordered in the current batch,
     /// so the key-view loops are rebuilt after it (`rebuild_key_loops`).
     pub(super) key_loop_dirty: bool,
+    /// Surfaces whose field-chrome props changed while a prop was set:
+    /// their editors' native frames are decided again right after
+    /// (`refresh_field_chrome`).
+    pub(super) field_chrome_dirty: Vec<WidgetId>,
     /// The focused widget as last reported to the core (see `focus.rs`).
     pub(super) focused: Option<WidgetId>,
     /// The key window, or the last of ours that was key.
@@ -458,6 +465,7 @@ impl Shared {
                 cascade_from: None,
                 dispatches: 0,
                 key_loop_dirty: false,
+                field_chrome_dirty: Vec::new(),
                 focused: None,
                 focus_window: None,
                 focus_requests: Vec::new(),
@@ -557,6 +565,9 @@ impl Shared {
         // A removed or blurred composing child releases its parent's
         // held material.
         self.apply_pending_materials();
+        // Before the windows show, so a sidebar layout is in the first
+        // paint.
+        self.refresh_sidebar_hosts();
         if std::mem::take(&mut self.state.borrow_mut().key_loop_dirty) {
             self.rebuild_key_loops();
         }
@@ -598,7 +609,7 @@ impl Shared {
             self.sync_focus();
             // Contract: report the actual content size if the OS granted a
             // different one (e.g. clamped by the minimum content size).
-            let actual = window.contentRectForFrameRect(window.frame()).size;
+            let actual = super::window::content_size(&window);
             let (w, h) = (actual.width as f32, actual.height as f32);
             if (w - requested.0).abs() > 0.5 || (h - requested.1).abs() > 0.5 {
                 self.dispatch(Event::WindowResized {
@@ -731,6 +742,19 @@ impl Shared {
                                 entry.deferred_text = Some(text);
                             }
                             prop => {
+                                // Whether a surface stops or starts being
+                                // field chrome around its editors.
+                                let chrome = matches!(entry.widget, NativeWidget::Surface(_))
+                                    && matches!(
+                                        prop,
+                                        aluminium_core::protocol::Prop::Background(_)
+                                            | aluminium_core::protocol::Prop::BorderColor(_)
+                                            | aluminium_core::protocol::Prop::SurfaceRole(_)
+                                            | aluminium_core::protocol::Prop::AccessibilityRole(_)
+                                    );
+                                if chrome {
+                                    self.state.borrow_mut().field_chrome_dirty.push(id);
+                                }
                                 // A radio group's rows are rebuilt: new
                                 // key views.
                                 let rebuilds = matches!(
@@ -748,6 +772,10 @@ impl Shared {
                             }
                         }
                         self.state.borrow_mut().widgets.insert(id, entry);
+                        let dirty = std::mem::take(&mut self.state.borrow_mut().field_chrome_dirty);
+                        for surface in dirty {
+                            self.refresh_field_chrome(surface);
+                        }
                     }
                     None => violation(format_args!("SetProp for unknown widget {id}")),
                 }

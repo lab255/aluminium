@@ -105,7 +105,8 @@ fn cache_key(text: &str, style: &TextStyle, max_width: Option<f32>) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut hasher);
     style.size.to_bits().hash(&mut hasher);
-    style.is_bold().hash(&mut hasher);
+    style.weight.0.hash(&mut hasher);
+    style.line_height.map(f32::to_bits).hash(&mut hasher);
     style.family.hash(&mut hasher);
     max_width.map(f32::to_bits).hash(&mut hasher);
     hasher.finish()

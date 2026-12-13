@@ -21,6 +21,9 @@ mod apps;
 #[path = "native/cases.rs"]
 mod cases;
 #[cfg(target_os = "linux")]
+#[path = "native/chrome_d.rs"]
+mod chrome_d;
+#[cfg(target_os = "linux")]
 #[path = "native/composition.rs"]
 mod composition;
 #[cfg(target_os = "linux")]
@@ -29,6 +32,9 @@ mod conformance;
 #[cfg(target_os = "linux")]
 #[path = "native/harness.rs"]
 mod harness;
+#[cfg(target_os = "linux")]
+#[path = "native/phase_d.rs"]
+mod phase_d;
 #[cfg(target_os = "linux")]
 #[path = "native/primitives.rs"]
 mod primitives;
@@ -53,6 +59,8 @@ fn main() {
             conformance::CASES,
             primitives::CASES,
             review_c::CASES,
+            phase_d::CASES,
+            chrome_d::CASES,
         ]
         .concat(),
     ));

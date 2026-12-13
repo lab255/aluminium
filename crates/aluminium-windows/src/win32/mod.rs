@@ -72,6 +72,7 @@ mod services;
 mod state;
 mod subclass;
 mod surface_acc;
+mod switch;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
