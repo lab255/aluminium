@@ -26,9 +26,17 @@ seven small apps. Commands live in the menu bar with keyboard shortcuts
 TypeScript ports keep the earlier structure and literal values; they
 follow when the design system reaches the bindings.
 
-Every example passes the polish assertions (`tests/example_polish.rs`)
-headlessly under the macOS, Windows and GNOME presets, light and dark, at
-its default and minimum window sizes, and each has capture scenes
+The seven small apps are checked against the polish assertions
+(`crates/aluminium-testkit/tests/example_polish.rs`) headlessly under the
+macOS, Windows and GNOME presets, light and dark, at their default and
+minimum window sizes: clipped text (also at 200% text), hit targets, the
+pixel grid, button order, contrast, the window margin and form columns.
+The margin and form checks read the components' polish tags back from the
+core; stack spacing and leading edges are not checked yet (the core sets
+no stack tags). Failures that belong to another workstream are listed
+there, each with its owner. A contrast waiver names the exact preset,
+appearance, colour pair and text, so any other low-contrast text fails.
+Each app also has capture scenes
 (`aluminium_testkit::examples::capture_scenes`) for the visual harness.
 
 Every example runs on real native widgets, and every one also runs
