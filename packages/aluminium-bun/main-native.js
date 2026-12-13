@@ -15,64 +15,79 @@
 // the same address to the next app while the first still runs.
 
 import { JSCallback } from 'bun:ffi';
-import { capi, readUtf8 } from './ffi.js';
+import { capi as realCapi, readUtf8 } from './ffi.js';
 
 const BACKEND_PLATFORM = 0;
 const BACKEND_HEADLESS = 1;
 
-export default {
-  workerAdapter: new URL('./worker-native.js', import.meta.url).href,
-  createApp() {
-    const { app, handle } = capi.newApp();
-    return { app: { pointer: app, callback: null, delivered: 0 }, handle };
-  },
-  applyOps: (app, json) => capi.apply(app.pointer, json),
-  forward(app, send) {
-    const callback = new JSCallback(
-      (_userData, pointer, len) => {
-        try {
-          app.delivered += 1;
-          send(readUtf8(pointer, len));
-        } catch (e) {
-          // Never unwind into the library.
-          process.stderr.write(`aluminium: cannot forward an event batch: ${e}\n`);
-        }
-      },
-      { args: ['ptr', 'ptr', 'usize'], returns: 'void' },
-    );
-    app.callback = callback;
-    capi.setEventCallback(app.pointer, callback.ptr);
-  },
-  run(app, headless) {
-    try {
-      capi.run(app.pointer, headless ? BACKEND_HEADLESS : BACKEND_PLATFORM);
-    } finally {
-      release(app);
-    }
-  },
-  drive(app) {
-    const driver = capi.driveHeadless(app.pointer);
-    return {
-      command: (json) => capi.driverCommand(driver, json),
-      free() {
-        try {
-          capi.driverFree(driver);
-        } finally {
-          release(app);
-        }
-      },
-    };
-  },
-  delivered: (app) => app.delivered,
-  free(app) {
-    try {
-      capi.free(app.pointer);
-    } finally {
-      release(app);
-    }
-  },
-  closeHandle: (handle) => capi.handleFree(handle),
-};
+/**
+ * The adapter over `capi` (ffi.js's bindings; a test passes a stand-in,
+ * for instance one that hands every app the same address).
+ */
+export function createMainNative(capi) {
+  return {
+    workerAdapter: new URL('./worker-native.js', import.meta.url).href,
+    createApp() {
+      const { app, handle } = capi.newApp();
+      return { app: { pointer: app, callback: null, delivered: 0 }, handle };
+    },
+    applyOps: (app, json) => capi.apply(app.pointer, json),
+    forward(app, send) {
+      const callback = new JSCallback(
+        (_userData, pointer, len) => {
+          try {
+            app.delivered += 1;
+            send(readUtf8(pointer, len));
+          } catch (e) {
+            // Never unwind into the library.
+            process.stderr.write(`aluminium: cannot forward an event batch: ${e}\n`);
+          }
+        },
+        { args: ['ptr', 'ptr', 'usize'], returns: 'void' },
+      );
+      app.callback = callback;
+      capi.setEventCallback(app.pointer, callback.ptr);
+    },
+    run(app, headless) {
+      try {
+        capi.run(app.pointer, headless ? BACKEND_HEADLESS : BACKEND_PLATFORM);
+      } finally {
+        release(app);
+      }
+    },
+    drive(app) {
+      let driver;
+      try {
+        driver = capi.driveHeadless(app.pointer);
+      } catch (e) {
+        // The C ABI consumed the app even so.
+        release(app);
+        throw e;
+      }
+      return {
+        command: (json) => capi.driverCommand(driver, json),
+        free() {
+          try {
+            capi.driverFree(driver);
+          } finally {
+            release(app);
+          }
+        },
+      };
+    },
+    delivered: (app) => app.delivered,
+    free(app) {
+      try {
+        capi.free(app.pointer);
+      } finally {
+        release(app);
+      }
+    },
+    closeHandle: (handle) => capi.handleFree(handle),
+  };
+}
+
+export default createMainNative(realCapi);
 
 /** The app is over: its callback is no longer called. */
 function release(app) {

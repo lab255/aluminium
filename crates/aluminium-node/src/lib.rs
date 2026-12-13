@@ -238,6 +238,14 @@ pub fn quit(handle: u32) -> Result<bool> {
     })
 }
 
+/// Test hook: how many apps (and so handles) the addon still holds, in
+/// any state. A host's lifecycle tests check it returns to where it was.
+#[doc(hidden)]
+#[napi(js_name = "__liveApps")]
+pub fn live_apps() -> u32 {
+    registry().len() as u32
+}
+
 /// Whether the app still accepts posts.
 #[napi]
 pub fn is_open(handle: u32) -> Result<bool> {
