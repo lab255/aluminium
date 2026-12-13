@@ -60,6 +60,14 @@ fn system_colours_are_appkits_dynamic_colours() {
             SystemColor::SelectedContentBackground,
             NSColor::selectedContentBackgroundColor(),
         ),
+        (
+            SystemColor::TextOnAccent,
+            NSColor::alternateSelectedControlTextColor(),
+        ),
+        (
+            SystemColor::SelectedContentText,
+            NSColor::alternateSelectedControlTextColor(),
+        ),
     ];
     for (system, expected) in cases {
         set(

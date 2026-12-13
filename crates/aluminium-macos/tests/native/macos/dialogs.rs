@@ -207,19 +207,25 @@ fn a_sheet_alert_attaches_to_its_window() {
     );
 }
 
-/// An alert ended with no button (here, by the driver; an unarmed alert
-/// too) reports `None`.
+/// Dismissing an alert presses Escape, which answers with its Cancel-role
+/// button (the contract); an alert without one, and an unarmed alert, end
+/// with no button and report `None`.
 fn an_alert_ended_without_a_button_reports_none() {
     let mut driver = driver(asking(|| {
         vec![
             delete_alert(DialogPresentation::Modal),
+            AlertOptions::new("Saved.").button(AlertButton::new("OK")),
             delete_alert(DialogPresentation::Sheet),
         ]
     }));
     driver.respond_to_next_alert(None);
+    driver.respond_to_next_alert(None);
     ask(&mut driver);
-    pump_for(&mut driver, 2);
-    assert_eq!(logged(), ["alert 0: None", "alert 1: None"]);
+    pump_for(&mut driver, 3);
+    assert_eq!(
+        logged(),
+        ["alert 0: Some(1)", "alert 1: None", "alert 2: None"]
+    );
 }
 
 /// Two sheets for one window: the second waits until the first ends and

@@ -136,8 +136,11 @@ export interface View {
 /** A view child: a view, or a bare string (becomes `Text`). */
 export type Child = View | string;
 
-/** Padding or margin: all edges, or `[horizontal, vertical]`. */
-export type Edges = number | [number, number];
+/** Padding or margin: all edges, `[horizontal, vertical]`, or per edge (missing edges are 0). */
+export type Edges =
+  | number
+  | [horizontal: number, vertical: number]
+  | { left?: number; top?: number; right?: number; bottom?: number };
 
 /** A hex colour, `'#rrggbb'` or `'#rrggbbaa'`. */
 export type HexColor = `#${string}`;
