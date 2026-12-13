@@ -1249,6 +1249,48 @@ const LAYOUT_FIELDS: [&str; 8] = [
     "row_inset_vertical",
 ];
 
+/// A criterion an assertion could not judge on this layout: reported, never
+/// passed silently (see [`pending_criteria`]).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Pending {
+    /// The assertion and the part of it left unjudged.
+    pub criterion: &'static str,
+    /// Why, and who owns what would close it.
+    pub reason: String,
+}
+
+impl std::fmt::Display for Pending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "pending {}: {}", self.criterion, self.reason)
+    }
+}
+
+/// The criterion name of [`metric_matches_platform`]'s reported-table
+/// comparison when it is [`Pending`].
+pub const REPORTED_TABLE: &str = "metric_matches_platform (reported table)";
+
+/// What [`check_layout`] could not judge on `layout`. Today: the reported
+/// half of [`metric_matches_platform`] when the metrics laid out with are
+/// the core's defaults ([`Controls::CoreDefault`], a native driver in
+/// heuristic mode): the backend has no `PlatformMetrics` getter the
+/// testkit can read, so its reported table is not compared. A suite prints
+/// these beside its pass/fail count, so the gap stays visible until the
+/// getter lands.
+pub fn pending_criteria(layout: &Layout) -> Vec<Pending> {
+    let mut out = Vec::new();
+    if layout.metrics.controls != Controls::Preset {
+        out.push(Pending {
+            criterion: REPORTED_TABLE,
+            reason: format!(
+                "the backend's PlatformMetrics table is not read back (no getter on the native \
+                 test driver; WS-1 request), so it is not compared with {}",
+                layout.reference.source
+            ),
+        });
+    }
+    out
+}
+
 /// **`metric_matches_platform`**: the layout metrics in use are the
 /// platform's.
 ///
@@ -1257,7 +1299,8 @@ const LAYOUT_FIELDS: [&str; 8] = [
 ///   equals the [`PlatformReference`]'s, field by field, unless the
 ///   metrics are the core's defaults ([`Controls::CoreDefault`]: a test
 ///   driver in heuristic mode reports macOS's table whatever the host,
-///   which says nothing about the platform).
+///   which says nothing about the platform). That case is not a pass:
+///   [`pending_criteria`] reports it as [`REPORTED_TABLE`].
 /// * **Produced.** Each metric probe produces the reference value: the
 ///   gaps between consecutive `metric.<space>:g` siblings (along the axis
 ///   they are stacked on) equal that space, and each `metric.control_height`

@@ -715,6 +715,44 @@ fn metric_matches_platform_compares_the_reported_table() {
     );
 }
 
+/// Without a `PlatformMetrics` getter (a native driver in heuristic mode
+/// lays out with the core's defaults), the reported-table comparison is
+/// not run, and that is reported as a pending criterion, not passed
+/// silently: the mismatched table that fails above passes
+/// `metric_matches_platform` here only with the pending line beside it.
+#[test]
+fn a_missing_metrics_getter_is_a_pending_criterion() {
+    use aluminium_testkit::polish::Controls;
+    let reported = polish::MountOptions::new(Preset::Windows, scenes::SIZE)
+        .reference(polish::PlatformReference::of(Preset::MacOS));
+    let layout = polish::mount_with(reported.clone(), scenes::stack(Fault::None));
+    assert_eq!(
+        polish::pending_criteria(&layout),
+        vec![],
+        "a read table is judged"
+    );
+    let unread = reported.controls(Controls::CoreDefault);
+    let layout = polish::mount_with(unread, scenes::stack(Fault::None));
+    assert!(
+        !polish::metric_matches_platform(&layout)
+            .iter()
+            .any(|v| v.message.contains("the backend reports")),
+        "the core's defaults are not the backend's table"
+    );
+    let pending = polish::pending_criteria(&layout);
+    assert_eq!(pending.len(), 1, "{pending:#?}");
+    assert_eq!(pending[0].criterion, polish::REPORTED_TABLE);
+    assert!(
+        pending[0].reason.contains("PlatformMetrics"),
+        "{pending:#?}"
+    );
+    assert!(
+        pending[0].to_string().starts_with("pending "),
+        "{}",
+        pending[0]
+    );
+}
+
 /// `polish::mount_native` reads a layout back from a driver the caller
 /// started, as `mount_on` does from one it launches: the same readback
 /// finds the 2pt label misalignment on either path.
