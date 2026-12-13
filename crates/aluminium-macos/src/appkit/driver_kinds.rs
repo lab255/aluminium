@@ -182,12 +182,12 @@ impl MacosTestDriver {
 
     /// Whether the running system can draw `icon` as an SF Symbol.
     pub fn has_sf_symbol(icon: Icon) -> bool {
-        super::icons::has_symbol(icon)
+        super::status_item::icons::has_symbol(icon)
     }
 
     /// The SF Symbol name this backend maps `icon` to.
     pub fn sf_symbol_name(icon: Icon) -> Option<&'static str> {
-        super::icons::sf_symbol(icon)
+        super::status_item::icons::sf_symbol(icon)
     }
 
     /// Whether LaunchServices has an app to open `url` with, resolved for

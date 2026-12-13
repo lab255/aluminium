@@ -29,9 +29,8 @@
 //! * [`animation`] — transactions; [`environment`] — the user's
 //!   accessibility and display settings.
 //! * The app-level kinds (WS-4 Phase E): [`web_view`] (`WKWebView`),
-//!   [`log_view`], [`status_item`] (`NSStatusItem`), [`services`] (the
-//!   clipboard, opening URLs, the activation policy) and [`icons`] (the
-//!   semantic icons as SF Symbols).
+//!   [`log_view`], [`status_item`] (`NSStatusItem`), and [`services`]
+//!   (the clipboard, opening URLs, the activation policy).
 
 use std::fmt;
 
@@ -54,7 +53,6 @@ mod driver;
 mod driver_kinds;
 mod environment;
 mod focus;
-mod icons;
 mod image;
 mod keyboard;
 mod log_view;
