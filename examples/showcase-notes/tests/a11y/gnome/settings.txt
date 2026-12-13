@@ -35,18 +35,19 @@ window "Notes — Work"
       text "12 December 2026" id="editor.date"
       text-field "Title" id="editor.title" value="Design review" placeholder="Title"
       text-area "Note" id="editor.body" value="Agenda for Thursday\n- Wave 4 captures\n- Fluent flip\n- Open questions"
-  group "Preferences"
-    text "Preferences"
-    button "General" selected focusable
-      text "General"
-    button "Editor" focusable
-      text "Editor"
-    text "Default folder"
-    pop-up-button "Default folder" id="settings.default-folder" selected="Work"
-    separator
-    text "Sort notes by"
-    pop-up-button "Sort notes by" id="settings.sort" selected="Date Edited"
-    separator
-    text "Confirm before deleting"
-    switch "Confirm before deleting" checked
-    button "Close"
+  group
+    group "Preferences" focusable focused
+      text "Preferences"
+      button "General" selected focusable
+        text "General"
+      button "Editor" focusable
+        text "Editor"
+      text "Default folder"
+      pop-up-button "Default folder" id="settings.default-folder" selected="Work"
+      separator
+      text "Sort notes by"
+      pop-up-button "Sort notes by" id="settings.sort" selected="Date Edited"
+      separator
+      text "Confirm before deleting"
+      switch "Confirm before deleting" checked
+      button "Close"

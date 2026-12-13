@@ -36,6 +36,6 @@ window "Notes — Work"
   group
     text "4 notes" id="status.count"
     text "Edited 7 December 2026" id="status.edited"
-  group "Note moved to Trash"
+  status "Note moved to Trash"
     text "Note moved to Trash"
     button "Undo"
