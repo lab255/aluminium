@@ -309,9 +309,20 @@ impl Shared {
             Flipped(Retained<FlippedView>),
             Detached,
         }
-        // Themed chrome draws a text field's frame: the field draws none.
-        if matches!(parent, NativeParent::SurfaceContent(_)) {
-            super::text::drop_native_frame(&entry.widget);
+        // Field chrome draws an editor's frame: the editor draws none
+        // (`SurfaceView::paints_field_chrome`; decided again as the
+        // surface's props change, `refresh_field_chrome`).
+        if let NativeParent::SurfaceContent(surface_id) = parent {
+            let chrome = match self.state.borrow().widgets.get(&surface_id).map(|e| &e.widget) {
+                Some(NativeWidget::Surface(surface)) => surface.paints_field_chrome(),
+                _ => false,
+            };
+            if let Some(editor) = chrome
+                .then(|| super::text::EditorFrame::of(&entry.widget))
+                .flatten()
+            {
+                editor.set_framed(false);
+            }
         }
         let parent_view = {
             let st = self.state.borrow();

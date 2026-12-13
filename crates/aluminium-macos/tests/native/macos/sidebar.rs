@@ -25,6 +25,7 @@ use objc2_foundation::{NSPoint, NSRect};
 use super::common::{driver, make_key, only, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
+    ("sidebar::zz_probe", zz_probe),
     (
         "sidebar::a_root_split_with_a_sidebar_gets_the_native_sidebar_layout",
         a_root_split_with_a_sidebar_gets_the_native_sidebar_layout,
@@ -488,4 +489,18 @@ fn an_inspector_pane_is_an_inspector_item() {
         })
         .collect();
     assert_eq!(panes, [(0.0, 200.0), (201.0, 400.0), (602.0, 298.0)]);
+}
+
+fn zz_probe() {
+    for roles in [false, true] {
+        let app = || {
+            App::new().window(
+                Window::new("Mailboxes", move || sidebar_split(roles).into()).size(800.0, 500.0),
+            )
+        };
+        let mut native = driver(app());
+        native.pump(SETTLE);
+        let headless = aluminium_core::headless::HeadlessUi::new(app());
+        eprintln!("PROBE roles={roles}\n--- native ---\n{}\n--- headless ---\n{}", native.a11y_tree(), headless.a11y_tree());
+    }
 }

@@ -86,8 +86,8 @@ pub const TESTS: &[(&str, fn())] = &[
         selected_and_required_reach_a_themed_controls_accessibility,
     ),
     (
-        "surface::a_text_field_in_themed_chrome_draws_no_native_frame",
-        a_text_field_in_themed_chrome_draws_no_native_frame,
+        "surface::an_editor_draws_no_native_frame_only_inside_field_chrome",
+        an_editor_draws_no_native_frame_only_inside_field_chrome,
     ),
 ];
 
@@ -989,22 +989,34 @@ fn selected_and_required_reach_a_themed_controls_accessibility() {
     assert!(!view.isAccessibilitySelected());
 }
 
-/// A text field inside a surface's content (themed chrome around a native
-/// editor) draws no bezel or background of its own; one outside keeps
-/// them. A text area loses its scroll view's border likewise.
-fn a_text_field_in_themed_chrome_draws_no_native_frame() {
-    let driver = driver(App::new().window(Window::new("Chrome", || {
+/// An editor inside field chrome, a Group-role surface that paints a
+/// fill or border (how `controls::field` builds it), draws no bezel or
+/// background of its own; a text area there loses its scroll view's
+/// border likewise. An editor in a plain surface (a panel, a card, a
+/// popover) or outside any keeps its native frame, until the surface
+/// becomes field chrome, and gets it back when the surface stops being so.
+fn an_editor_draws_no_native_frame_only_inside_field_chrome() {
+    let mut driver = driver(App::new().window(Window::new("Chrome", || {
         Column::new()
             .child(
                 Surface::new()
-                    .child(TextInput::new().test_id("inside"))
+                    .a11y_role(AccessibilityRole::Group)
+                    .background(SystemColor::ControlBackground)
+                    .border_color(SystemColor::Separator)
+                    .border_width(1.0)
+                    .child(TextInput::new().test_id("chrome"))
                     .child(TextArea::new().test_id("area")),
+            )
+            .child(
+                Surface::new()
+                    .test_id("panel")
+                    .child(TextInput::new().test_id("panel-field")),
             )
             .child(TextInput::new().test_id("outside"))
             .into()
     })));
-    let field = |test_id: &str| -> Retained<objc2_app_kit::NSTextField> {
-        let id = driver
+    let by_id = |driver: &MacosTestDriver, test_id: &str| {
+        driver
             .widget_ids()
             .into_iter()
             .find(|&id| {
@@ -1013,17 +1025,18 @@ fn a_text_field_in_themed_chrome_draws_no_native_frame() {
                     .and_then(|v| v.accessibilityIdentifier())
                     .is_some_and(|i| i.to_string() == test_id)
             })
-            .unwrap_or_else(|| panic!("no {test_id}"));
+            .unwrap_or_else(|| panic!("no {test_id}"))
+    };
+    let field = |driver: &MacosTestDriver, test_id: &str| {
         driver
-            .view(id)
+            .view(by_id(driver, test_id))
             .unwrap()
             .downcast::<objc2_app_kit::NSTextField>()
             .expect("a text field")
     };
-    let inside = field("inside");
-    assert!(!inside.isBezeled() && !inside.isBordered() && !inside.drawsBackground());
-    let outside = field("outside");
-    assert!(outside.isBezeled() && outside.drawsBackground());
+    let framed = |f: &objc2_app_kit::NSTextField| f.isBezeled() && f.drawsBackground();
+    let chrome = field(&driver, "chrome");
+    assert!(!chrome.isBezeled() && !chrome.isBordered() && !chrome.drawsBackground());
     let area = driver
         .view(only(&driver, WidgetKind::TextArea))
         .unwrap()
@@ -1031,4 +1044,25 @@ fn a_text_field_in_themed_chrome_draws_no_native_frame() {
         .expect("a text area's scroll view");
     assert_eq!(area.borderType(), objc2_app_kit::NSBorderType::NoBorder);
     assert!(!area.drawsBackground());
+    assert!(framed(&field(&driver, "panel-field")), "a plain panel keeps it");
+    assert!(framed(&field(&driver, "outside")));
+
+    // The panel becomes field chrome, and stops being so.
+    let panel = by_id(&driver, "panel");
+    driver.apply(vec![
+        Mutation::SetProp {
+            id: panel,
+            prop: Prop::AccessibilityRole(AccessibilityRole::Group),
+        },
+        Mutation::SetProp {
+            id: panel,
+            prop: Prop::Background(SystemColor::ControlBackground.into()),
+        },
+    ]);
+    assert!(!framed(&field(&driver, "panel-field")), "now field chrome");
+    driver.apply(vec![Mutation::SetProp {
+        id: panel,
+        prop: Prop::AccessibilityRole(AccessibilityRole::Button),
+    }]);
+    assert!(framed(&field(&driver, "panel-field")), "not field chrome again");
 }

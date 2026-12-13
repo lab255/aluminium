@@ -303,6 +303,10 @@ pub(super) struct State {
     /// A widget was created, destroyed or reordered in the current batch,
     /// so the key-view loops are rebuilt after it (`rebuild_key_loops`).
     pub(super) key_loop_dirty: bool,
+    /// Surfaces whose field-chrome props changed while a prop was set:
+    /// their editors' native frames are decided again right after
+    /// (`refresh_field_chrome`).
+    pub(super) field_chrome_dirty: Vec<WidgetId>,
     /// The focused widget as last reported to the core (see `focus.rs`).
     pub(super) focused: Option<WidgetId>,
     /// The key window, or the last of ours that was key.
@@ -455,6 +459,7 @@ impl Shared {
                 cascade_from: None,
                 dispatches: 0,
                 key_loop_dirty: false,
+                field_chrome_dirty: Vec::new(),
                 focused: None,
                 focus_window: None,
                 focus_requests: Vec::new(),
@@ -731,6 +736,19 @@ impl Shared {
                                 entry.deferred_text = Some(text);
                             }
                             prop => {
+                                // Whether a surface stops or starts being
+                                // field chrome around its editors.
+                                let chrome = matches!(entry.widget, NativeWidget::Surface(_))
+                                    && matches!(
+                                        prop,
+                                        aluminium_core::protocol::Prop::Background(_)
+                                            | aluminium_core::protocol::Prop::BorderColor(_)
+                                            | aluminium_core::protocol::Prop::SurfaceRole(_)
+                                            | aluminium_core::protocol::Prop::AccessibilityRole(_)
+                                    );
+                                if chrome {
+                                    self.state.borrow_mut().field_chrome_dirty.push(id);
+                                }
                                 // A radio group's rows are rebuilt: new
                                 // key views.
                                 let rebuilds = matches!(
@@ -748,6 +766,10 @@ impl Shared {
                             }
                         }
                         self.state.borrow_mut().widgets.insert(id, entry);
+                        let dirty = std::mem::take(&mut self.state.borrow_mut().field_chrome_dirty);
+                        for surface in dirty {
+                            self.refresh_field_chrome(surface);
+                        }
                     }
                     None => violation(format_args!("SetProp for unknown widget {id}")),
                 }
