@@ -746,3 +746,48 @@ fn moving_the_window_tells_the_web_view() {
     let after = p.driver.web_view_position_notices(p.id).unwrap();
     assert!(after > before, "not told of the move ({before} -> {after})");
 }
+
+#[test]
+fn a_message_queued_for_a_fragment_precedes_one_from_on_navigated() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let dir = pages();
+    let url = file_url(&dir, "a.html");
+    let section = format!("{url}#section");
+    let seen: Rc<RefCell<Vec<String>>> = Rc::default();
+    let received = seen.clone();
+    let handle = WebViewHandle::new();
+    let mut driver = start(App::new().window(Window::new("Fragment order", move || {
+        let received = received.clone();
+        let sender = handle.clone();
+        WebView::new(url.clone())
+            .handle(&handle)
+            .on_navigated(move |url| {
+                if url.ends_with("#section") {
+                    assert!(sender.post_message("from callback"));
+                }
+            })
+            .on_message(move |message| received.borrow_mut().push(message))
+            .into()
+    })));
+    let id = nth(&driver, WidgetKind::WebView, 0);
+    assert!(driver.pump_until(WAIT, |d| d.web_view_idle(id)));
+    driver
+        .apply_mutations(vec![
+            Mutation::SetProp {
+                id,
+                prop: Prop::Url(section),
+            },
+            Mutation::PostWebMessage {
+                id,
+                message: "before callback".into(),
+            },
+        ])
+        .unwrap();
+    assert!(driver.pump_until(WAIT, |_| seen.borrow().len() >= 2));
+    assert_eq!(*seen.borrow(), ["a:before callback", "a:from callback"]);
+    drop(driver);
+    let _ = std::fs::remove_dir_all(&dir);
+}
