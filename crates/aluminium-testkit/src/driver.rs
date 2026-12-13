@@ -226,6 +226,26 @@ pub trait TestDriverExt: BackendTestDriver {
         None
     }
 
+    /// [`BackendTestDriver::perform`], for a driver that refuses an
+    /// action the widget does not take (or a widget it does not have)
+    /// with an error instead of panicking. The default performs it.
+    fn try_perform(&mut self, id: WidgetId, action: NativeAction) -> Result<(), String> {
+        self.perform(id, action);
+        Ok(())
+    }
+
+    /// The platform (and its spacing table) the shadow's core runs as,
+    /// where the backend's core runs as its own platform rather than the
+    /// core's defaults (a driver launched with production metrics). The
+    /// idiom follows the platform (a GNOME app presents its settings as a
+    /// dialog, a macOS app as a window), so a shadow on the defaults
+    /// composes another tree. The shadow keeps the default control sizes:
+    /// a production target does not compare frames. `None` (the default):
+    /// the core's defaults.
+    fn shadow_platform(&self) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
+        None
+    }
+
     /// The app the shadow runs, from the one the scenario builds: the
     /// same adjustments the driver made to the app it launched (a pinned
     /// control tier), so both resolve the same tier with the same
@@ -334,9 +354,14 @@ impl<D: TestDriverExt> DriverTarget<D> {
     /// core does.
     pub fn new(driver: D, shadow_app: App) -> Self {
         let shadow_app = driver.shadow_app(shadow_app);
-        let shadow = match driver.capabilities() {
-            Some(capabilities) => HeadlessTarget::with_capabilities(shadow_app, capabilities),
-            None => HeadlessTarget::new(shadow_app),
+        let capabilities = driver
+            .capabilities()
+            .unwrap_or_else(aluminium_core::headless::headless_capabilities);
+        let shadow = match driver.shadow_platform() {
+            Some((platform, layout)) => {
+                HeadlessTarget::on_platform(shadow_app, capabilities, platform, layout)
+            }
+            None => HeadlessTarget::with_capabilities(shadow_app, capabilities),
         };
         let live = shadow.ui.widgets.keys().copied().collect();
         let core_live = driver.core_widgets();
@@ -663,7 +688,9 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
 
     fn perform(&mut self, id: WidgetId, action: &NativeAction) -> Result<(), String> {
         self.shadow.perform(id, action)?;
-        self.driver.perform(id, action.clone());
+        self.driver
+            .try_perform(id, action.clone())
+            .map_err(|refused| format!("{REFUSED}{refused}"))?;
         self.driver.pump(self.settle);
         self.retire();
         Ok(())

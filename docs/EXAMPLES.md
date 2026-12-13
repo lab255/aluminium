@@ -344,7 +344,62 @@ Text::dynamic(move || {
 })
 ```
 
-## 9. showcase-settings — a preferences app with every field type (Rust only)
+## 9. theme — the kit playground (Rust only)
+
+`examples/theme-rs` puts every `DesignKit` parameter on screen, live, with
+the platform's own controls beside the kit's (`WAVE4B.md` §3.5). The window
+runs under `Theme::system()`, so the parameter form on the leading side is
+native; the kit applies inside a `ThemeScope` over the preview.
+
+* **Presets.** Aluminium, Graphite, Sorbet, Paper and Fluent load a
+  built-in kit into every control; moving any control makes the kit
+  *Custom* (a name you gave it stays), and **Reset** returns to the preset
+  it started from. Erasing an optional colour (Danger, the focus ring)
+  removes its override; a colour field that cannot parse its text says so
+  until the text parses or a preset loads. The
+  presets are also checkable commands in the Kit menu. (The spec puts the
+  picker in the toolbar's `Principal` placement; it heads the parameter
+  pane until WS-10B2 adds `ToolbarItem::choice`.)
+* **Preview.** The same sample (a form, buttons, choices, progress, a
+  banner, a list) under `Theme::system()` with native controls, and under
+  the kit with themed controls. Both columns have a fixed tier, so a
+  kit-to-kit switch patches props and frames only: nothing in the preview
+  is created or destroyed. Below 1000 pt (the expanded breakpoint) the kit
+  column stacks under the platform's, so nothing clips at the 720×520
+  minimum.
+* **Tokens, Type, Contrast.** Every colour token as a swatch in an
+  equal-column grid, the spacing steps drawn with the kit's own metric
+  tokens, the metrics, the type ramp, and every pair of `CONTRAST_PAIRS`
+  in light, dark and high contrast, with the cells `Theme::contrast_issues`
+  reports marked ✗. The swatch grid takes two to four columns, as the pane
+  fits whole token names, and a narrow Contrast table puts each pair's
+  name on its own row. The View menu opens each tab (⌘1 to ⌘4, Ctrl
+  elsewhere).
+* **Status bar.** `DesignKit::validate()`, live: contrast issues leading,
+  the other warnings (hit target, out-of-range parameters) trailing.
+* **Copy TOML.** Writes `DesignKit::to_toml()` to the clipboard with a
+  toast, or shows it in a dialog where the backend cannot write the
+  clipboard. The TOML loads back to an equal kit.
+
+Its tests (`examples/theme-rs/tests/playground.rs`) check that every
+serialised key of the kit has a `kit.<key>` control, that moving any
+control creates and destroys nothing, that presets and the TOML round trip
+are exact, that the status bar and the Contrast tab agree with
+`validate()` and `contrast_issues`, that the kit column passes `polish`
+under every built-in kit, and that at the minimum window, under every
+platform preset, no control on any tab is cut off or drawn over another
+and no text is clipped. `tests/a11y.rs` replays every capture scene under
+each preset: every interactive widget has an accessible name, and each
+scene's accessibility tree matches `tests/a11y/<scene>.txt`. The capture
+scenes are in `tests/visual/scenes/theme.scenes`: `aluminium`,
+`graphite`, `sorbet`, `paper`, `fluent`, `custom`, `tokens`, `type` and
+`contrast-warning`.
+
+Rows of `DESIGN_SYSTEM.md` §5.2 it covers: App and Window, Tabs, Toolbar,
+Form, Section and Field, Banner, Toast, StatusBar, Progress, and Dialog
+(the fallback for Copy TOML).
+
+## 10. showcase-settings — a preferences app with every field type (Rust only)
 
 `examples/showcase-settings` (spec: `docs/design/WAVE4B.md` §3.4) is the
 direct comparison against System Settings, Windows Settings and GNOME
