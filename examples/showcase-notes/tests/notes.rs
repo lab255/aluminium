@@ -926,34 +926,84 @@ fn deleting_from_the_trash_cannot_be_undone_and_offers_no_undo() {
 }
 
 #[test]
+fn undo_cannot_bring_back_a_note_deleted_for_good_while_its_toast_is_up() {
+    let (state, app) = notes_app();
+    let mut ui = mount(app, Preset::MacOS);
+    toolbar_click(&mut ui, "Delete");
+    click_button(&mut ui, "Delete");
+    // The first toast stays up: no timer runs out in this test.
+    click_row(&mut ui, "Trash");
+    click_row(&mut ui, "Design review");
+    toolbar_click(&mut ui, "Delete");
+    click_button(&mut ui, "Delete");
+    assert_eq!(folder_of(&state, "Design review"), None, "deleted for good");
+    assert!(visible(&ui, "Note moved to Trash"), "the first toast is up");
+    click_button(&mut ui, "Undo");
+    assert_eq!(
+        folder_of(&state, "Design review"),
+        None,
+        "Undo does not bring it back"
+    );
+}
+
+#[test]
 fn every_dialog_disposes_its_draft_state_when_it_closes() {
     let (state, app) = notes_app();
     let mut ui = mount(app, Preset::MacOS);
     let open = || state.dialogs_open.get();
+    // Every draft signal a dialog made, alive or not: one allocated
+    // outside its dialog's scope outlives the dialog.
+    let drafts_alive = || {
+        state
+            .dialog_drafts
+            .borrow()
+            .iter()
+            .filter(|alive| alive())
+            .count()
+    };
     // New Folder, cancelled with a name typed.
     press(
         &mut ui,
         Key::Character('n'),
         Modifiers::PRIMARY | Modifiers::SHIFT,
     );
-    assert_eq!(open(), 1, "New Folder has its scope");
+    assert_eq!((open(), drafts_alive()), (1, 1), "New Folder has its scope");
     ui.type_text(by_id(&ui, "folder.name"), "Draft");
     click_button(&mut ui, "Cancel");
-    assert_eq!(open(), 0, "Cancel disposes it");
+    assert_eq!((open(), drafts_alive()), (0, 0), "Cancel disposes it");
     // Move to Folder, dismissed with Escape.
     ui.choose_menu_item(&["Note", "Move to Folder…"])
         .expect("Move");
-    assert_eq!(open(), 1);
+    assert_eq!((open(), drafts_alive()), (1, 1));
     press(&mut ui, Key::Escape, Modifiers::NONE);
-    assert_eq!(open(), 0, "Escape disposes it");
+    assert_eq!((open(), drafts_alive()), (0, 0), "Escape disposes it");
     // The delete alert, cancelled and confirmed.
     toolbar_click(&mut ui, "Delete");
-    assert_eq!(open(), 1);
+    assert_eq!((open(), drafts_alive()), (1, 1));
     press(&mut ui, Key::Escape, Modifiers::NONE);
-    assert_eq!(open(), 0);
+    assert_eq!((open(), drafts_alive()), (0, 0));
     toolbar_click(&mut ui, "Delete");
     click_button(&mut ui, "Delete");
-    assert_eq!(open(), 0, "a confirmed alert disposes it");
+    assert_eq!(
+        (open(), drafts_alive()),
+        (0, 0),
+        "a confirmed alert disposes it"
+    );
+    // New Folder left open with a name typed, then the window closes.
+    press(
+        &mut ui,
+        Key::Character('n'),
+        Modifiers::PRIMARY | Modifiers::SHIFT,
+    );
+    ui.type_text(by_id(&ui, "folder.name"), "Draft");
+    assert_eq!((open(), drafts_alive()), (1, 1));
+    ui.request_close(WINDOW);
+    ui.flush();
+    assert_eq!(
+        (open(), drafts_alive()),
+        (0, 0),
+        "closing the window disposes the open dialog's state"
+    );
 }
 
 #[test]

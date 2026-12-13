@@ -98,23 +98,51 @@ const KNOWN: &[Known] = &[
         contains: &["text Rgba { r: 0, g: 0, b: 0, a: 112 }", "(Light)"],
         why: SINCE_9D_MERGE,
     },
-    // In dark, the polish model draws the boxed list's last row on #404040,
-    // where macOS's secondary label (white at 55%) is 4.41:1. The app
+    // In dark, the polish model draws the boxed list's last row on #404040
+    // (macOS) or #424242 (GNOME), where the secondary label (white at 55%)
+    // is 4.41:1 or 4.33:1. Only those two subtitles (the last row of the
+    // Work list and of the search results) on those colours. The app
     // colours text only with tokens; the boxed style goes with
     // ListStyle::Pane (TODO(WS-10B2) in main.rs).
     Known {
         preset: Some("macos"),
         assertion: "contrast",
-        contains: &["a: 140 } on Rgba { r: 64, g: 64, b: 64", "(Dark)"],
-        why: "WS-7 / WS-9D: the boxed list's last row in the polish model's macOS dark",
+        contains: &[
+            "\"2 Nov · Ship wave 4. ",
+            "text Rgba { r: 255, g: 255, b: 255, a: 140 } on Rgba { r: 64, g: 64, b: 64, a: 255 }",
+            "(Dark)",
+        ],
+        why: "WS-9D: the boxed list's last row in the polish model's macOS dark",
     },
-    // In dark, the polish model resolves GNOME's text to light-mode
-    // values. The app colours text only with tokens.
+    Known {
+        preset: Some("macos"),
+        assertion: "contrast",
+        contains: &[
+            "\"Mon · Draft of the 0.4 notes: ",
+            "text Rgba { r: 255, g: 255, b: 255, a: 140 } on Rgba { r: 64, g: 64, b: 64, a: 255 }",
+            "(Dark)",
+        ],
+        why: "WS-9D: the boxed list's last row in the polish model's macOS dark",
+    },
     Known {
         preset: Some("gnome"),
         assertion: "contrast",
-        contains: &["(Dark)"],
-        why: "WS-7: light-mode text colours in the polish model's GNOME dark",
+        contains: &[
+            "\"2 Nov · Ship wave 4. ",
+            "text Rgba { r: 255, g: 255, b: 255, a: 140 } on Rgba { r: 66, g: 66, b: 66, a: 255 }",
+            "(Dark)",
+        ],
+        why: "WS-9D: the boxed list's last row in the polish model's GNOME dark",
+    },
+    Known {
+        preset: Some("gnome"),
+        assertion: "contrast",
+        contains: &[
+            "\"Mon · Draft of the 0.4 notes: ",
+            "text Rgba { r: 255, g: 255, b: 255, a: 140 } on Rgba { r: 66, g: 66, b: 66, a: 255 }",
+            "(Dark)",
+        ],
+        why: "WS-9D: the boxed list's last row in the polish model's GNOME dark",
     },
     // The delete alert, composed in the window by `Alert`.
     Known {
@@ -165,6 +193,9 @@ struct Case {
     name: String,
     size: (f32, f32),
     content: std::rc::Rc<dyn Fn() -> aluminium::View>,
+    /// Text the case must show, so a scene that stops reaching its state
+    /// (the toast gone, say) fails here rather than passing on less.
+    shows: Option<&'static str>,
 }
 
 /// The window in every scene (the dialogs and the toast draw in it), at
@@ -195,6 +226,10 @@ fn cases() -> Vec<Case> {
                 name: format!("{} {which}", scene.as_deref().unwrap_or("main")),
                 size: *size,
                 content: std::rc::Rc::new(move || notes::window(notes::Notes::new(), s.clone())),
+                shows: match scene.as_deref() {
+                    Some("delete-toast") => Some("Note moved to Trash"),
+                    _ => None,
+                },
             });
         }
     }
@@ -211,6 +246,7 @@ fn cases() -> Vec<Case> {
                 let pane = notes::settings(&notes::Notes::new()).panes.swap_remove(i);
                 (pane.content)()
             }),
+            shows: None,
         });
     }
     cases
@@ -220,6 +256,7 @@ fn cases() -> Vec<Case> {
 fn notes_passes_polish_under_every_preset() {
     let mut failures = Vec::new();
     let mut matched = vec![false; KNOWN.len()];
+    let mut missing = Vec::new();
     let mut check =
         |what: String, v: Violation| match KNOWN.iter().position(|k| k.matches(&what, &v)) {
             Some(i) => matched[i] = true,
@@ -241,8 +278,14 @@ fn notes_passes_polish_under_every_preset() {
             for v in check_layout(&dark) {
                 check(format!("{preset} {} dark", case.name), v);
             }
+            if let Some(text) = case.shows {
+                if !dark.nodes.iter().any(|n| n.visible && n.text == text) {
+                    missing.push(format!("{preset} {}: {text:?} is not shown", case.name));
+                }
+            }
         }
     }
+    failures.extend(missing);
     for (k, m) in KNOWN.iter().zip(matched) {
         if !m {
             failures.push(format!(

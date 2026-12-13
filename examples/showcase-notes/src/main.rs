@@ -41,7 +41,7 @@ use aluminium::components::shell::{
     SidebarSection, StatusBar, Toast, Toasts, Toolbar as ShellToolbar, ToolbarItem as ShellItem,
 };
 use aluminium::prelude::*;
-use aluminium::reactive::{create_scope, dispose_scope, Scope};
+use aluminium::reactive::{create_scope, dispose_scope, run_in_scope, Scope};
 use aluminium::theme::Platform;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -348,6 +348,12 @@ pub struct Notes {
     /// dialog's scope is disposed, so a test can see that none outlives its
     /// dialog.
     pub dialogs_open: Rc<Cell<usize>>,
+    /// Whether each dialog's draft signal is still alive, in the order the
+    /// dialogs opened: a test checks that none outlives its dialog.
+    pub dialog_drafts: Rc<RefCell<Vec<DraftAlive>>>,
+    /// A scope owned by the window, set when the window is built: dialog
+    /// scopes are its children, so closing the window disposes them.
+    window_scope: Rc<Cell<Option<Scope>>>,
     next_id: Signal<u64>,
     next_folder: Signal<FolderId>,
     next_seq: Signal<u64>,
@@ -383,6 +389,8 @@ impl Notes {
             text_size: signal(TEXT_SIZE_DEFAULT),
             clipboard_works: signal(true),
             dialogs_open: Rc::default(),
+            dialog_drafts: Rc::default(),
+            window_scope: Rc::default(),
             next_id: signal(next_id),
             next_folder: signal(4),
             next_seq: signal(1),
@@ -394,14 +402,28 @@ impl Notes {
     /// Run `f` in a reactive scope of its own, for a dialog's draft state
     /// (a text field's contents, a checkbox), and return the handle that
     /// disposes it when the dialog closes.
-    fn dialog_scope<R>(&self, f: impl FnOnce() -> R) -> (DialogScope, R) {
+    fn dialog_scope<T: Clone + 'static>(
+        &self,
+        f: impl FnOnce() -> Signal<T>,
+    ) -> (DialogScope, Signal<T>) {
         let open = self.dialogs_open.clone();
-        let (scope, value) = create_scope(move || {
-            open.set(open.get() + 1);
-            on_cleanup(move || open.set(open.get() - 1));
-            f()
-        });
-        (DialogScope(Rc::new(Cell::new(Some(scope)))), value)
+        let make = move || {
+            create_scope(move || {
+                open.set(open.get() + 1);
+                on_cleanup(move || open.set(open.get() - 1));
+                f()
+            })
+        };
+        // Commands run outside the window's scope: put the dialog's under
+        // it, so closing the window disposes an open dialog's state.
+        let (scope, draft) = match self.window_scope.get() {
+            Some(window) => run_in_scope(window, make),
+            None => make(),
+        };
+        self.dialog_drafts
+            .borrow_mut()
+            .push(Rc::new(move || draft.try_get().is_some()));
+        (DialogScope(Rc::new(Cell::new(Some(scope)))), draft)
     }
 
     /// The folders a note can be in (all but the Trash), in order.
@@ -617,16 +639,19 @@ impl Notes {
 
     /// Undo a move to the Trash: put `note` back in its folder and select
     /// it, showing that folder if the list does not show the note.
+    /// Only a note still in the Trash comes back: one deleted for good
+    /// since (from the Trash, while this Undo was still offered) stays gone.
     pub fn restore(&self, note: Note) {
+        if !untrack(|| self.note(note.id)).is_some_and(|n| n.folder == TRASH) {
+            return;
+        }
         batch(|| {
-            self.notes
-                .update(|ns| match ns.iter_mut().find(|n| n.id == note.id) {
-                    Some(n) => {
-                        n.folder = note.folder;
-                        n.was_in = note.was_in;
-                    }
-                    None => ns.push(note.clone()),
-                });
+            self.notes.update(|ns| {
+                if let Some(n) = ns.iter_mut().find(|n| n.id == note.id) {
+                    n.folder = note.folder;
+                    n.was_in = note.was_in;
+                }
+            });
             let shown = |s: &Self| untrack(|| s.visible()).iter().any(|n| n.id == note.id);
             if !shown(self) && !self.search.get_untracked().is_empty() {
                 self.search.set(String::new());
@@ -943,6 +968,9 @@ trait IntoViewExt: Sized + Into<View> {
 }
 impl<T: Into<View>> IntoViewExt for T {}
 
+/// Whether one dialog's draft signal is still alive.
+pub type DraftAlive = Rc<dyn Fn() -> bool>;
+
 /// The reactive scope of an open dialog's draft state (see
 /// [`Notes::dialog_scope`]); closing the dialog disposes it, once.
 #[derive(Clone)]
@@ -1007,6 +1035,7 @@ fn toolbar(state: &Notes) -> aluminium::Toolbar {
 
 pub fn window(state: Notes, scene: Option<String>) -> View {
     *state.toasts.borrow_mut() = Some(use_toasts());
+    state.window_scope.set(Some(create_scope(|| ()).0));
 
     // The window title names the destination: "Notes — Work".
     if let Some(handle) = WindowHandle::current() {
