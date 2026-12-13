@@ -1,0 +1,48 @@
+# Visual scenes for examples/showcase-notes (docs/TESTING.md, "Visual
+# snapshots"; WAVE4B.md §3.3). The initial window is notes.main
+# (showcase-notes.light, showcase-notes.dark).
+#
+# Every scene is also reached through input, under all three presets, by
+# examples/showcase-notes/tests/notes.rs (`scene`), and `NOTES_SCENE=<name>`
+# opens the app in it for screenshots.
+
+# TODO(WS-6, WS-5): compact (`resize 400 480`, `expect-shown "Release
+# notes"`) passes headless and on AppKit, but on GTK and Win32 the capture
+# fails: NavigationSplit's collapse unmounts the sidebar, the core sends a
+# Destroy for each of its widgets, and the backend still reports the last
+# one ("#37 was destroyed by the app, but the backend still has it").
+# Restore the scene when that is fixed.
+
+# Delete (the Delete key) asks first; the suppression checkbox makes it an
+# in-window dialog.
+scene delete-alert
+  key Delete
+  expect-shown "Don’t ask again"
+
+# The Trash starts empty.
+scene empty-folder
+  click-row "Trash"
+  expect-shown "No Notes"
+
+# View > Toggle Sidebar: the list and the editor keep the window.
+scene sidebar-collapsed
+  menu "View" "Toggle Sidebar"
+  expect-shown "Design review"
+
+# These pass headless but cannot be captured natively yet (each line:
+# the scene's steps, then why). Restore each when its owner fixes it.
+#
+# TODO(WS-6): delete-toast (`key Delete`, `click role destructive`,
+#   `expect-shown "Note moved to Trash"`): GTK panics "perform Click on
+#   unknown widget" on the composed alert's Delete.
+# TODO(WS-4D, WS-6): search and search-empty (`toolbar-search "release"`
+#   and `"zzz"`): AppKit's driver has no type_in_toolbar_search; GTK's
+#   composed toolbar search has no native widget.
+# TODO(WS-5): no-selection (`click-row "Recipes"`, `expect-shown "No Note
+#   Selected"`): Win32 keeps widgets the app destroyed when the list is
+#   rebuilt ("#45 was destroyed by the app, but the backend still has it"),
+#   the same as compact.
+# TODO(WS-7D): context-menu (`context-menu label "Release notes" hold`):
+#   the native adapters do not hold a context menu.
+# TODO(WS-6): settings (`key primary+,`): GTK reports the Settings window
+#   closed natively while the app keeps it open.

@@ -163,6 +163,10 @@ pub struct MountOptions {
     /// ([`mount_native`](super::mount_native)) gives the driver's, so the
     /// shadow composes what the backend composes, with the same ids.
     pub capabilities: Option<aluminium_core::Capabilities>,
+    /// Applied to the app last ([`MountOptions::app_with`]): what the app
+    /// declares beside its window, such as [`App::commands`],
+    /// [`App::settings`] and [`App::name`].
+    pub app_builder: Option<Rc<dyn Fn(App) -> App>>,
 }
 
 impl std::fmt::Debug for MountOptions {
@@ -180,6 +184,7 @@ impl std::fmt::Debug for MountOptions {
             .field("commands", &self.commands)
             .field("reference", &self.reference)
             .field("capabilities", &self.capabilities)
+            .field("app_builder", &self.app_builder.is_some())
             .finish()
     }
 }
@@ -199,7 +204,28 @@ impl MountOptions {
             commands: Vec::new(),
             reference: None,
             capabilities: None,
+            app_builder: None,
         }
+    }
+
+    /// Build the app on: `build` gets the mounted app (its one window,
+    /// theme, menu bar) and returns it with what the app declares beside
+    /// its window, as the real app's `main` does: its commands, so a
+    /// `Button::command` shows the command's title and runs it, its
+    /// settings, its name.
+    ///
+    /// ```no_run
+    /// # use aluminium_core::components::shell::{Command, CommandGroup, Commands};
+    /// # use aluminium_testkit::polish::{MountOptions, Preset};
+    /// let options = MountOptions::new(Preset::MacOS, (480.0, 320.0)).app_with(|app| {
+    ///     app.commands(|| {
+    ///         Commands::new().command(CommandGroup::File, Command::new("doc.save", "Save"))
+    ///     })
+    /// });
+    /// ```
+    pub fn app_with(mut self, build: impl Fn(App) -> App + 'static) -> Self {
+        self.app_builder = Some(Rc::new(build));
+        self
     }
 
     /// Mount with the core told the backend has `capabilities`
@@ -274,7 +300,10 @@ impl MountOptions {
         if let Some(menu_bar) = self.menu_bar.clone() {
             app = app.menu_bar(move || menu_bar());
         }
-        app
+        match &self.app_builder {
+            Some(build) => build(app),
+            None => app,
+        }
     }
 
     pub fn scale(mut self, scale: f32) -> Self {

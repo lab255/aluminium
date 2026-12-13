@@ -293,6 +293,13 @@ impl GtkTestDriver {
             .map(|c| (c.widget, c.opening))
     }
 
+    /// The context menu's popover, while it is on screen.
+    pub fn context_menu_popover(&self) -> Option<gtk4::PopoverMenu> {
+        menu::shown_context(&self.shared)
+            .filter(|c| c.popover().is_visible())
+            .map(|c| c.popover().clone())
+    }
+
     /// The context menu's lines (see `model_lines`).
     pub fn context_menu_lines(&self) -> Vec<String> {
         let Some(context) = menu::shown_context(&self.shared) else {
@@ -352,6 +359,17 @@ impl GtkTestDriver {
             .iter()
             .map(|a| (a.id, a.window, a.titles.clone()))
             .collect()
+    }
+
+    /// The title of alert `id`, while it is on screen.
+    pub fn alert_title(&self, id: u64) -> Option<String> {
+        self.shared
+            .alerts
+            .borrow()
+            .shown
+            .iter()
+            .find(|a| a.id == id)
+            .map(|a| a.title.clone())
     }
 
     /// The window of alert `id` (GTK's dialog), while it is on screen.

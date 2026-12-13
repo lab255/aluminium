@@ -538,87 +538,173 @@ fn bands(nodes: &[&Node], span: impl Fn(&Rect) -> (f32, f32)) -> Vec<Band> {
 /// the edges of its scrollable content, which may run past the window). It measures visible
 /// edges ([`Node::alignment_rect`]): a label's frame stands out by its
 /// text inset so its glyphs align with the margin.
+///
+/// A window filled by a split view (a `NavigationSplit`) is checked pane
+/// by pane: each pane holding a `page.*` tag is a page of its own, its
+/// content measured from the pane's edges (a sidebar holds no page).
 pub fn window_margin(layout: &Layout) -> Vec<Violation> {
-    let margin = layout.theme.space(Space::WindowMargin);
-    // WS-9 Phase D: a page's top and bottom margin is its own token.
-    let block = layout.theme.space(Space::WindowMarginBlock);
     let mut out = Vec::new();
     for window in &layout.windows {
-        let is_page = layout
-            .nodes
-            .iter()
-            .any(|n| n.window == window.id && n.tags.iter().any(|t| t.component() == "page"));
-        if !is_page {
-            continue;
-        }
-        let fills_window = |n: &Node| {
-            n.frame.x.abs() < EPSILON
-                && n.frame.y.abs() < EPSILON
-                && (n.frame.width - window.width).abs() < EPSILON
-                && (n.frame.height - window.height).abs() < EPSILON
-        };
-        // A scrolling page is a scroll view filling the window with the
-        // margin inside it: its content stands in for it.
-        let page_scroll: Vec<WidgetId> = layout
-            .nodes
-            .iter()
-            .filter(|n| n.window == window.id && n.top_level && n.visible)
-            .filter(|n| n.kind == WidgetKind::Scroll && fills_window(n))
-            .map(|n| n.id)
-            .collect();
-        let top: Vec<&Node> = layout
-            .nodes
-            .iter()
-            .filter(|n| n.window == window.id && n.visible)
-            .filter(|n| match n.parent {
-                NativeParent::Window(_) => !page_scroll.contains(&n.id),
-                NativeParent::ScrollContent(p) => page_scroll.contains(&p),
-                _ => false,
-            })
-            .collect();
-        let Some(bounds) = union(top.iter().map(|n| n.alignment_rect())) else {
-            continue;
-        };
-        let (right, bottom) = (bounds.x + bounds.width, bounds.y + bounds.height);
-        // The trailing and bottom edges: the window's, or for a scrolling
-        // page the scrollable content's, which the margin ends.
-        let (width, height) = page_scroll.first().and_then(|id| layout.by_id(*id)).map_or(
-            (window.width, window.height),
-            |scroll| {
-                let (w, h) = scroll.content_size.unwrap_or((0.0, 0.0));
-                (
-                    scroll.frame.x + w.max(scroll.frame.width),
-                    scroll.frame.y + h.max(scroll.frame.height),
-                )
-            },
-        );
-        let checks = [
-            ("leading", bounds.x, true, margin),
-            ("top", bounds.y, true, block),
-            ("trailing", width - right, false, margin),
-            ("bottom", height - bottom, false, block),
-        ];
-        for (edge, inset, exact, margin) in checks {
-            let ok = if exact {
-                (inset - margin).abs() < EPSILON
-            } else {
-                inset > margin - EPSILON
-            };
-            if !ok {
-                let want = if exact { "exactly" } else { "at least" };
-                out.push(violation(
-                    "window_margin",
-                    format!(
-                        "window {}: the content's {edge} inset is {inset}, not {want} the \
-                         window margin {margin} (content {})",
-                        window.id.0,
-                        crate::tree::frame(bounds)
-                    ),
-                ));
-            }
+        for region in page_regions(layout, window) {
+            margin_of(layout, &region, &mut out);
         }
     }
     out
+}
+
+/// Where a page lies: a window, or one pane of a split view filling it.
+struct PageRegion {
+    /// What the violations name: `window 1`, `window 1 pane 1`.
+    name: String,
+    window: WindowId,
+    /// The region, in window coordinates.
+    rect: Rect,
+    /// The native parent of the region's direct content.
+    parent: NativeParent,
+}
+
+/// The pages of `window`: the window itself when it holds a `page.*` tag,
+/// or, when a split view fills it, each of its panes that holds one.
+fn page_regions(layout: &Layout, window: &WindowLayout) -> Vec<PageRegion> {
+    let is_page = |n: &Node| n.tags.iter().any(|t| t.component() == "page");
+    let fills = |n: &Node| {
+        n.frame.x.abs() < EPSILON
+            && n.frame.y.abs() < EPSILON
+            && (n.frame.width - window.width).abs() < EPSILON
+            && (n.frame.height - window.height).abs() < EPSILON
+    };
+    let split = layout.nodes.iter().find(|n| {
+        n.window == window.id
+            && n.top_level
+            && n.visible
+            && n.kind == WidgetKind::SplitView
+            && fills(n)
+    });
+    let Some(split) = split else {
+        let any_page = layout
+            .nodes
+            .iter()
+            .any(|n| n.window == window.id && is_page(n));
+        return if any_page {
+            vec![PageRegion {
+                name: format!("window {}", window.id.0),
+                window: window.id,
+                rect: Rect::new(0.0, 0.0, window.width, window.height),
+                parent: NativeParent::Window(window.id),
+            }]
+        } else {
+            Vec::new()
+        };
+    };
+    let offsets =
+        aluminium_core::protocol::split_pane_offsets_in(&split.split_panes, split.frame.width);
+    let sizes = aluminium_core::protocol::split_shown_sizes(&split.split_panes, split.frame.width);
+    let pane_of = |n: &Node| -> Option<u32> {
+        let mut parent = n.parent;
+        loop {
+            match parent {
+                NativeParent::SplitPane { split: s, pane } if s == split.id => return Some(pane),
+                NativeParent::Window(_) => return None,
+                other => parent = layout.by_id(crate::tree::container_of(other)?)?.parent,
+            }
+        }
+    };
+    (0..split.split_panes.len() as u32)
+        .filter(|&pane| !split.split_panes[pane as usize].collapsed)
+        .filter(|&pane| {
+            layout
+                .nodes
+                .iter()
+                .any(|n| n.window == window.id && is_page(n) && pane_of(n) == Some(pane))
+        })
+        .map(|pane| PageRegion {
+            name: format!("window {} pane {pane}", window.id.0),
+            window: window.id,
+            rect: Rect::new(
+                split.frame.x + offsets[pane as usize],
+                split.frame.y,
+                sizes[pane as usize],
+                split.frame.height,
+            ),
+            parent: NativeParent::SplitPane {
+                split: split.id,
+                pane,
+            },
+        })
+        .collect()
+}
+
+/// [`window_margin`] for one page region.
+fn margin_of(layout: &Layout, region: &PageRegion, out: &mut Vec<Violation>) {
+    let margin = layout.theme.space(Space::WindowMargin);
+    // WS-9 Phase D: a page's top and bottom margin is its own token.
+    let block = layout.theme.space(Space::WindowMarginBlock);
+    let r = region.rect;
+    let fills_region = |n: &Node| {
+        (n.frame.x - r.x).abs() < EPSILON
+            && (n.frame.y - r.y).abs() < EPSILON
+            && (n.frame.width - r.width).abs() < EPSILON
+            && (n.frame.height - r.height).abs() < EPSILON
+    };
+    let direct = |n: &Node| n.window == region.window && n.visible && n.parent == region.parent;
+    // A scrolling page is a scroll view filling the region with the
+    // margin inside it: its content stands in for it.
+    let page_scroll: Vec<WidgetId> = layout
+        .nodes
+        .iter()
+        .filter(|n| direct(n) && n.kind == WidgetKind::Scroll && fills_region(n))
+        .map(|n| n.id)
+        .collect();
+    let top: Vec<&Node> = layout
+        .nodes
+        .iter()
+        .filter(|n| n.window == region.window && n.visible)
+        .filter(|n| match n.parent {
+            NativeParent::ScrollContent(p) if page_scroll.contains(&p) => true,
+            _ => direct(n) && !page_scroll.contains(&n.id),
+        })
+        .collect();
+    let Some(bounds) = union(top.iter().map(|n| n.alignment_rect())) else {
+        return;
+    };
+    let (right, bottom) = (bounds.x + bounds.width, bounds.y + bounds.height);
+    // The trailing and bottom edges: the region's, or for a scrolling
+    // page the scrollable content's, which the margin ends.
+    let (end_x, end_y) = page_scroll.first().and_then(|id| layout.by_id(*id)).map_or(
+        (r.x + r.width, r.y + r.height),
+        |scroll| {
+            let (w, h) = scroll.content_size.unwrap_or((0.0, 0.0));
+            (
+                scroll.frame.x + w.max(scroll.frame.width),
+                scroll.frame.y + h.max(scroll.frame.height),
+            )
+        },
+    );
+    let checks = [
+        ("leading", bounds.x - r.x, true, margin),
+        ("top", bounds.y - r.y, true, block),
+        ("trailing", end_x - right, false, margin),
+        ("bottom", end_y - bottom, false, block),
+    ];
+    for (edge, inset, exact, margin) in checks {
+        let ok = if exact {
+            (inset - margin).abs() < EPSILON
+        } else {
+            inset > margin - EPSILON
+        };
+        if !ok {
+            let want = if exact { "exactly" } else { "at least" };
+            out.push(violation(
+                "window_margin",
+                format!(
+                    "{}: the content's {edge} inset is {inset}, not {want} the \
+                     window margin {margin} (content {})",
+                    region.name,
+                    crate::tree::frame(bounds)
+                ),
+            ));
+        }
+    }
 }
 
 fn union(frames: impl Iterator<Item = Rect>) -> Option<Rect> {
@@ -640,7 +726,9 @@ fn union(frames: impl Iterator<Item = Rect>) -> Option<Rect> {
 /// * **Grouped** (it has `form.row`s, or a painted `form.group` surface,
 ///   the content components' grouped style): every row container insets
 ///   its labels from its leading edge by the same amount, and its controls
-///   from its trailing edge by the same amount.
+///   from its trailing edge by the same amount. A control's trailing edge
+///   is its slot's: what follows the control on its line (a value, a
+///   unit) ends the slot.
 /// * **Stacked** (each label sits above its control): labels and controls
 ///   share one leading alignment edge.
 /// * **Column** (labels beside controls): the labels' alignment edges
@@ -679,11 +767,8 @@ pub fn form_columns_align(layout: &Layout) -> Vec<Violation> {
                     leading.push((label.text_box().x - row.frame.x, *label));
                 }
                 for control in controls.iter().filter(inside) {
-                    let edge = control.alignment_rect();
-                    trailing.push((
-                        row.frame.x + row.frame.width - (edge.x + edge.width),
-                        *control,
-                    ));
+                    let slot = control_slot_trailing(layout, row, control);
+                    trailing.push((row.frame.x + row.frame.width - slot, *control));
                 }
             }
             out.extend(all_equal(
@@ -845,6 +930,41 @@ pub fn forms(layout: &Layout) -> Vec<(String, Vec<&Node>)> {
         }
     }
     out
+}
+
+/// The trailing edge of a grouped row's control slot: the control's
+/// alignment edge, or past it the trailing edge of whatever the app put
+/// after the control on its line (a slider's "14 pt", a number's
+/// "minutes", a row of swatches). Those are visible nodes in the row that
+/// start at or after the control's trailing edge and overlap it
+/// vertically, and are not the row's label, help or error text.
+fn control_slot_trailing(layout: &Layout, row: &Node, control: &Node) -> f32 {
+    let edge = control.alignment_rect();
+    let end = edge.x + edge.width;
+    let on_line = |n: &&Node| {
+        n.visible
+            && n.window == control.window
+            && n.frame.width > 0.0
+            && contains(&row.frame, &n.frame)
+            && n.frame.x >= end - EPSILON
+            && n.frame.y < control.frame.y + control.frame.height - EPSILON
+            && control.frame.y < n.frame.y + n.frame.height - EPSILON
+            && !n.tags.iter().any(|t| {
+                matches!(
+                    t.name.as_str(),
+                    "form.label" | "form.help" | "form.error" | "form.control"
+                )
+            })
+    };
+    layout
+        .nodes
+        .iter()
+        .filter(on_line)
+        .map(|n| {
+            let r = n.alignment_rect();
+            r.x + r.width
+        })
+        .fold(end, f32::max)
 }
 
 /// The members carrying a tag named `name` (of any group).

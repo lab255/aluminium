@@ -11,9 +11,7 @@ Event::AppearanceChanged: the legacy process-wide event; the headless reference 
 # subtitle (a window's title and subtitle are fixed at CreateWindow). They
 # exist for the wire and the backends. A scenario follows the core API that
 # sends them (requested from WS-1).
-Mutation::SetWindowTitle: the core has no API that retitles an open window, so nothing sends it (WS-1 request; then a scenario from WS-7)
 Mutation::SetWindowSubtitle: the core has no API that changes a subtitle after the window opens, so nothing sends it (WS-1 request; then a scenario from WS-7)
 
-Prop::Modal: new in WS-1D2 (for WS-10B dialogs); modal-dialog scenario pending (Return in a show_modal_overlay dialog presses its default, not the window's), needs Capabilities::modal_surfaces on a backend (WS-7 Phase D)
 Mutation::SetToolbarSearchText: new in WS-10B2 (#57); toolbar search scenario pending with the other toolbar scenarios (needs a BackendTestDriver read of a toolbar search field's text; backends implement it in #55/#56/WS-6D)
 Mutation::FocusToolbarItem: new in WS-10B2 (#57); toolbar search focus scenario pending with the other toolbar scenarios (needs a BackendTestDriver read of the focused toolbar item; backends implement it in #55/#56/WS-6D)
