@@ -1,0 +1,656 @@
+//! `Alert` and `Dialog`: questions with actions by role
+//! (`DESIGN_SYSTEM.md` §5.1, contract 2). The presenter orders the
+//! actions by the idiom and binds Return and Escape; a destructive action
+//! is never the default.
+
+use super::tags;
+use crate::components::content::{slot_tagged, Slot};
+use crate::protocol::{
+    AlertButton, AlertOptions, AlertStyle, ButtonRole, DialogPresentation, Prop,
+};
+use crate::style::{Align, Justify};
+use crate::theme::{use_theme, ColorToken, Idiom, Platform, Space, TextRole};
+use crate::view::{
+    show_overlay, Button, Column, ElementBuilder, OverlayHandle, OverlayPlacement, Row, Surface,
+    Text, View,
+};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// What an action of an [`Alert`] or [`Dialog`] does.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub enum ActionRole {
+    /// The action Return chooses: the one the user most likely wants.
+    Default,
+    /// Dismisses without acting: Escape chooses it.
+    Cancel,
+    /// Destroys data. Drawn in the platform's destructive style, and never
+    /// the default, so Return never chooses it.
+    Destructive,
+    /// Any other action.
+    #[default]
+    Alternate,
+}
+
+impl ActionRole {
+    /// Whether choosing this action goes ahead with what was asked.
+    pub fn confirms(self) -> bool {
+        matches!(self, ActionRole::Default | ActionRole::Destructive)
+    }
+
+    /// The protocol role: the keyboard binding and style.
+    pub fn button_role(self) -> ButtonRole {
+        match self {
+            ActionRole::Default => ButtonRole::Default,
+            ActionRole::Cancel => ButtonRole::Cancel,
+            ActionRole::Destructive => ButtonRole::Destructive,
+            ActionRole::Alternate => ButtonRole::Normal,
+        }
+    }
+}
+
+/// One action of an [`Alert`] or [`Dialog`]: a title and a role.
+#[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct AlertAction {
+    pub title: String,
+    pub role: ActionRole,
+}
+
+impl AlertAction {
+    pub fn new(title: impl Into<String>, role: ActionRole) -> Self {
+        Self {
+            title: title.into(),
+            role,
+        }
+    }
+
+    /// The default action: Return chooses it.
+    pub fn default(title: impl Into<String>) -> Self {
+        Self::new(title, ActionRole::Default)
+    }
+
+    /// "Cancel": Escape chooses it. Use [`AlertAction::new`] with
+    /// [`ActionRole::Cancel`] for another title (apps localise it).
+    pub fn cancel() -> Self {
+        Self::new("Cancel", ActionRole::Cancel)
+    }
+
+    /// A destructive action ("Delete"), never the default.
+    pub fn destructive(title: impl Into<String>) -> Self {
+        Self::new(title, ActionRole::Destructive)
+    }
+
+    /// Any other action ("Don't Save").
+    pub fn alternate(title: impl Into<String>) -> Self {
+        Self::new(title, ActionRole::Alternate)
+    }
+}
+
+/// The display order (leading to trailing) of actions with `roles` under
+/// `idiom`, as indices into `roles` (`DESIGN_SYSTEM.md` §5.2):
+///
+/// | Idiom | Order |
+/// |---|---|
+/// | macOS | the others, Cancel, then the primary action (the default, else the destructive one) rightmost |
+/// | Windows | the primary action leftmost, the others, Cancel rightmost |
+/// | GNOME | Cancel first, the others, the primary action last |
+///
+/// "The others" keep their declaration order.
+pub fn alert_order(idiom: &Idiom, roles: &[ActionRole]) -> Vec<usize> {
+    let primary = roles
+        .iter()
+        .position(|r| *r == ActionRole::Default)
+        .or_else(|| roles.iter().position(|r| *r == ActionRole::Destructive));
+    let cancel = roles.iter().position(|r| *r == ActionRole::Cancel);
+    let others: Vec<usize> = (0..roles.len())
+        .filter(|i| Some(*i) != primary && Some(*i) != cancel)
+        .collect();
+    let mut order = Vec::with_capacity(roles.len());
+    match idiom.platform {
+        Platform::Windows => {
+            order.extend(primary);
+            order.extend(others);
+            order.extend(cancel);
+        }
+        Platform::Linux => {
+            order.extend(cancel);
+            order.extend(others);
+            order.extend(primary);
+        }
+        _ => {
+            order.extend(others);
+            order.extend(cancel);
+            order.extend(primary);
+        }
+    }
+    order
+}
+
+/// The idiom in scope: the theme's (a kit keeps the platform's
+/// behavioural conventions, `DESIGN_SYSTEM.md` §2.4).
+pub(crate) fn current_idiom() -> Idiom {
+    use_theme().with(|t| t.idiom)
+}
+
+/// The action Return chooses in a composed dialog: the default action,
+/// else the cancel action, which keeps Escape too. Never a destructive
+/// one.
+fn return_action(roles: &[ActionRole]) -> Option<usize> {
+    roles
+        .iter()
+        .position(|r| *r == ActionRole::Default)
+        .or_else(|| roles.iter().position(|r| *r == ActionRole::Cancel))
+}
+
+/// At most one action of each of the Default and Cancel roles: a second
+/// one keeps its title and becomes an alternate.
+fn normalise(actions: &[AlertAction]) -> Vec<ActionRole> {
+    let mut seen_default = false;
+    let mut seen_cancel = false;
+    actions
+        .iter()
+        .map(|a| match a.role {
+            ActionRole::Default if seen_default => ActionRole::Alternate,
+            ActionRole::Default => {
+                seen_default = true;
+                ActionRole::Default
+            }
+            ActionRole::Cancel if seen_cancel => ActionRole::Alternate,
+            ActionRole::Cancel => {
+                seen_cancel = true;
+                ActionRole::Cancel
+            }
+            other => other,
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Alert
+
+/// The props of an [`Alert`].
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
+pub struct AlertProps {
+    pub title: String,
+    pub message: Option<String>,
+    pub style: AlertStyle,
+    /// In declaration order; the idiom decides the display order. Empty
+    /// means one "OK" default action.
+    pub actions: Vec<AlertAction>,
+    /// The title of a "Don't ask again" checkbox (`NSAlert`'s suppression
+    /// button), if the alert has one.
+    pub suppression: Option<String>,
+}
+
+/// A native alert with actions by role (on the platform's own alert:
+/// `NSAlert` as a sheet on macOS, the themed in-window dialog on Windows,
+/// `AdwAlertDialog` on GNOME).
+///
+/// The idiom orders the actions ([`alert_order`]); Return chooses the
+/// [`ActionRole::Default`] action and Escape the [`ActionRole::Cancel`]
+/// one. A destructive action is never the default: with no default action,
+/// Return chooses nothing and the alert stays up (a native alert button
+/// has one role, and the cancel button keeps Escape). A [`Dialog`],
+/// drawn by the core, gives Return to the cancel action instead, which
+/// keeps Escape too.
+///
+/// ```no_run
+/// use aluminium_core::components::shell::{Alert, AlertAction};
+/// Alert::new("Delete this contact?")
+///     .message("You can’t undo this action.")
+///     .action(AlertAction::destructive("Delete"))
+///     .action(AlertAction::cancel())
+///     .on_choose(|chosen| { /* `Some(0)`: Delete */ })
+///     .show();
+/// ```
+#[derive(Clone, Default)]
+pub struct Alert {
+    pub props: AlertProps,
+    /// The `choose` event: the chosen action's index in
+    /// [`AlertProps::actions`], or `None` when the alert closed without
+    /// one.
+    pub on_choose: Option<Rc<dyn Fn(Option<usize>)>>,
+    /// Written with the suppression checkbox's state when the alert closes.
+    pub suppressed: Option<crate::reactive::Signal<bool>>,
+}
+
+impl Alert {
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            props: AlertProps {
+                title: title.into(),
+                ..AlertProps::default()
+            },
+            on_choose: None,
+            suppressed: None,
+        }
+    }
+
+    pub fn message(mut self, message: impl Into<String>) -> Self {
+        self.props.message = Some(message.into());
+        self
+    }
+
+    pub fn style(mut self, style: AlertStyle) -> Self {
+        self.props.style = style;
+        self
+    }
+
+    /// Append an action.
+    pub fn action(mut self, action: AlertAction) -> Self {
+        self.props.actions.push(action);
+        self
+    }
+
+    pub fn on_choose(mut self, f: impl Fn(Option<usize>) + 'static) -> Self {
+        self.on_choose = Some(Rc::new(f));
+        self
+    }
+
+    /// A "Don't ask again" checkbox titled `title`; `suppressed` is set to
+    /// its state when the alert closes. Skip showing the alert yourself
+    /// while it is true.
+    ///
+    /// No backend's native alert has the checkbox yet, so an alert with one
+    /// is shown as a [`Dialog`] with the same title, message, actions,
+    /// order, Return and Escape.
+    // TODO(wave 5): `AlertOptions` suppression, for the native alert.
+    pub fn suppression(
+        mut self,
+        title: impl Into<String>,
+        suppressed: crate::reactive::Signal<bool>,
+    ) -> Self {
+        self.props.suppression = Some(title.into());
+        self.suppressed = Some(suppressed);
+        self
+    }
+
+    /// The protocol alert under `idiom`, and the declaration index of each
+    /// displayed button.
+    pub fn options(&self, idiom: &Idiom) -> (AlertOptions, Vec<usize>) {
+        let actions = if self.props.actions.is_empty() {
+            vec![AlertAction::default("OK")]
+        } else {
+            self.props.actions.clone()
+        };
+        let roles = normalise(&actions);
+        let order = alert_order(idiom, &roles);
+        let mut options = AlertOptions::new(self.props.title.clone())
+            .style(self.props.style)
+            .presentation(match idiom.platform {
+                Platform::MacOS => DialogPresentation::Sheet,
+                _ => DialogPresentation::Modal,
+            });
+        if let Some(message) = &self.props.message {
+            options = options.message(message.clone());
+        }
+        for &i in &order {
+            // The roles as declared: a cancel button keeps Escape, and with
+            // no default button the platform leaves Return unbound (one
+            // role a button: it cannot answer both).
+            options = options
+                .button(AlertButton::new(actions[i].title.clone()).role(roles[i].button_role()));
+        }
+        (options, order)
+    }
+
+    /// Show the alert for the current window. Call it while building a
+    /// window or handling one of its events.
+    pub fn show(self) {
+        let on_choose = self.on_choose.clone();
+        self.present(move |index, _| {
+            if let Some(f) = &on_choose {
+                f(index);
+            }
+        });
+    }
+
+    /// Show, then call `then` with the chosen action's role.
+    pub(crate) fn show_then(self, then: impl FnOnce(Option<ActionRole>) + 'static) {
+        let on_choose = self.on_choose.clone();
+        self.present(move |index, role| {
+            if let Some(f) = &on_choose {
+                f(index);
+            }
+            then(role);
+        });
+    }
+
+    fn present(self, done: impl FnOnce(Option<usize>, Option<ActionRole>) + 'static) {
+        if let (Some(title), Some(suppressed)) = (self.props.suppression.clone(), self.suppressed) {
+            self.present_dialog(title, suppressed, done);
+            return;
+        }
+        let idiom = current_idiom();
+        let (options, order) = self.options(&idiom);
+        let actions = if self.props.actions.is_empty() {
+            vec![AlertAction::default("OK")]
+        } else {
+            self.props.actions.clone()
+        };
+        let roles = normalise(&actions);
+        // Closed without a button (Escape where the cancel button also
+        // answers Return): the cancel action.
+        let cancel = roles.iter().position(|r| *r == ActionRole::Cancel);
+        crate::show_alert(options, move |shown| {
+            let index = match shown {
+                Some(s) => order.get(s).copied(),
+                None => cancel,
+            };
+            done(index, index.map(|i| roles[i]));
+        });
+    }
+
+    /// The alert as a [`Dialog`]: its message over the suppression
+    /// checkbox, which writes `suppressed` when the dialog closes.
+    fn present_dialog(
+        self,
+        title: String,
+        suppressed: crate::reactive::Signal<bool>,
+        done: impl FnOnce(Option<usize>, Option<ActionRole>) + 'static,
+    ) {
+        let actions = if self.props.actions.is_empty() {
+            vec![AlertAction::default("OK")]
+        } else {
+            self.props.actions.clone()
+        };
+        let roles = normalise(&actions);
+        // The checkbox's signal lives in the dialog's scope and goes with
+        // it; the state it last held outlives it here.
+        let checked = Rc::new(std::cell::Cell::new(suppressed.get_untracked()));
+        let message = self.props.message.clone();
+        let state = checked.clone();
+        let content = move || {
+            let mut column = crate::view::Column::new().gap(Space::Related);
+            if let Some(message) = &message {
+                column = column.child(Text::new(message.clone()).wrap());
+            }
+            let local = crate::reactive::signal(state.get());
+            #[cfg(test)]
+            LAST_SUPPRESSION.with(|l| l.set(Some(local)));
+            let state = state.clone();
+            column.child(
+                crate::view::Checkbox::new(title.clone())
+                    .bind(local)
+                    .on_toggle(move |v| state.set(v)),
+            )
+        };
+        let done = RefCell::new(Some(done));
+        let mut dialog = Dialog::new(self.props.title.clone(), content).on_action(move |index| {
+            suppressed.set(checked.get());
+            if let Some(done) = done.borrow_mut().take() {
+                done(index, index.map(|i| roles[i]));
+            }
+        });
+        for action in actions {
+            dialog = dialog.action(action);
+        }
+        dialog.show();
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The signal of the suppression checkbox last built, for the test
+    /// that it is disposed with its dialog.
+    pub(crate) static LAST_SUPPRESSION: std::cell::Cell<Option<crate::reactive::Signal<bool>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+// ---------------------------------------------------------------------------
+// Dialog
+
+/// The props of a [`Dialog`].
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
+pub struct DialogProps {
+    pub title: String,
+    /// In declaration order; the idiom decides the display order.
+    pub actions: Vec<AlertAction>,
+}
+
+/// A dialog with custom content and actions by role, in the window's
+/// overlay layer above a scrim: a sheet-like panel on macOS, an in-window
+/// dialog on Windows, an `AdwDialog`-like panel on GNOME.
+///
+/// The actions are ordered as an [`Alert`]'s ([`alert_order`]). The
+/// default action is the window's default button (Return), the cancel
+/// action its cancel button (Escape, and a click outside the panel).
+/// Choosing any action closes the dialog. On Windows the buttons share the
+/// row's width equally.
+///
+/// ```no_run
+/// use aluminium_core::prelude::*;
+/// use aluminium_core::components::shell::{AlertAction, Dialog};
+/// let name = signal(String::new());
+/// let handle = Dialog::new("Rename", move || TextInput::new().bind(name))
+///     .action(AlertAction::default("Rename"))
+///     .action(AlertAction::cancel())
+///     .on_action(|i| { /* 0: Rename, 1: Cancel */ })
+///     .show();
+/// # let _ = handle;
+/// ```
+#[derive(Clone)]
+pub struct Dialog {
+    pub props: DialogProps,
+    /// The `content` slot.
+    pub content: Slot,
+    /// The `action` event: the chosen action's index in
+    /// [`DialogProps::actions`] (`None`: dismissed without one, by a click
+    /// outside with no cancel action).
+    pub on_action: Option<Rc<dyn Fn(Option<usize>)>>,
+}
+
+/// A shown [`Dialog`].
+#[derive(Clone)]
+pub struct DialogHandle(OverlayHandle);
+
+impl DialogHandle {
+    /// Close the dialog without an action.
+    pub fn close(&self) {
+        self.0.close();
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.0.is_open()
+    }
+}
+
+impl Dialog {
+    pub fn new<V: Into<View>>(title: impl Into<String>, content: impl Fn() -> V + 'static) -> Self {
+        Self {
+            props: DialogProps {
+                title: title.into(),
+                actions: Vec::new(),
+            },
+            content: crate::components::content::slot(content),
+            on_action: None,
+        }
+    }
+
+    /// Append an action.
+    pub fn action(mut self, action: AlertAction) -> Self {
+        self.props.actions.push(action);
+        self
+    }
+
+    pub fn on_action(mut self, f: impl Fn(Option<usize>) + 'static) -> Self {
+        self.on_action = Some(Rc::new(f));
+        self
+    }
+
+    /// Show the dialog on the current window's overlay layer. Call it while
+    /// building a window or handling one of its events.
+    pub fn show(self) -> DialogHandle {
+        let Dialog {
+            props,
+            content,
+            on_action,
+        } = self;
+        let idiom = current_idiom();
+        let roles = normalise(&props.actions);
+        let order = alert_order(&idiom, &roles);
+        // A modal surface sends Return, Escape and key equivalents only to
+        // the dialog's buttons, so they keep their keyboard roles. Without
+        // one, role surfaces stand in where the backend takes them, and
+        // the panel claims the keys while it has focus.
+        let modal =
+            crate::runtime::with_current_host(|host, _, _| host.capabilities().modal_surfaces)
+                .unwrap_or(false);
+        let roles_cap = !modal
+            && crate::view::chrome::supports(
+                |c| c.surface_button_roles,
+                "surface_button_roles",
+                "Escape cancelling a dialog from any control in it",
+            );
+        let slot: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+        // Choose action `i` (or none) and close, once.
+        let choose: Rc<dyn Fn(Option<usize>)> = {
+            let slot = slot.clone();
+            Rc::new(move |i| {
+                let handle = slot.borrow().clone();
+                if let Some(h) = handle {
+                    if !h.is_open() {
+                        return;
+                    }
+                    h.close();
+                }
+                if let Some(f) = &on_action {
+                    f(i);
+                }
+            })
+        };
+        let cancel = roles.iter().position(|r| *r == ActionRole::Cancel);
+        let default = return_action(&roles);
+        let declared_default = roles.contains(&ActionRole::Default);
+        // With no default action Return goes to the cancel action, whose
+        // button keeps Escape: a role surface takes Return where the
+        // backend has them (inside the modal surface, or ahead of the
+        // content beneath without one), the panel's handler otherwise.
+        let surface_roles = crate::runtime::with_current_host(|host, _, _| {
+            host.capabilities().surface_button_roles
+        })
+        .unwrap_or(false);
+        let return_surface = match default {
+            Some(i) if roles_cap || (modal && surface_roles && !declared_default) => Some(i),
+            _ => None,
+        };
+        let title = props.title.clone();
+        let focus = crate::runtime::FocusHandle::default();
+        let focus_after = focus.clone();
+        let build = move || -> View {
+            let mut buttons = Row::new().gap(Space::Button).justify(match idiom.platform {
+                Platform::Windows => Justify::Start,
+                _ => Justify::End,
+            });
+            for &i in &order {
+                let choose = choose.clone();
+                // The cancel action's keyboard binding is the scrim's when
+                // the backend takes roles on surfaces: it comes before any
+                // button of the content beneath.
+                let role = match roles[i].button_role() {
+                    // Return and Escape are the role surfaces' below.
+                    ButtonRole::Default | ButtonRole::Cancel if roles_cap => ButtonRole::Normal,
+                    role => role,
+                };
+                let mut button = Button::new(props.actions[i].title.clone())
+                    .role(role)
+                    .on_click(move || choose(Some(i)));
+                if idiom.platform == Platform::Windows {
+                    // Equal widths: every button grows from the same basis.
+                    button = button.grow();
+                    button.el_mut().style.flex_basis = crate::style::Dim::Px(0.0);
+                }
+                buttons = buttons.child(slot_tagged(button, tags::DIALOG_BUTTON));
+            }
+            // The panel takes focus as the dialog opens and claims Return
+            // and Escape, so the window's default button beneath does not
+            // answer them.
+            let (choose_return, choose_escape) = (choose.clone(), choose.clone());
+            let panel = slot_tagged(
+                crate::components::content::paint_component(
+                    Surface::new()
+                        .focusable(true)
+                        .focus_handle(&focus)
+                        .on_key_press(move |key, modifiers| {
+                            if !modifiers.is_empty() {
+                                return false;
+                            }
+                            match key {
+                                crate::protocol::Key::Enter if default.is_some() => {
+                                    choose_return(default);
+                                    true
+                                }
+                                crate::protocol::Key::Escape => {
+                                    choose_escape(cancel);
+                                    true
+                                }
+                                _ => false,
+                            }
+                        })
+                        .padding(Space::Group)
+                        .gap(Space::Group)
+                        .a11y_label(title.clone())
+                        .child(slot_tagged(
+                            Text::new(title.clone()).text_style(TextRole::Headline),
+                            tags::DIALOG_TITLE,
+                        ))
+                        .child(crate::components::content::build_slot(&content))
+                        .child(buttons),
+                    |c| c.dialog,
+                ),
+                tags::DIALOG,
+            );
+            let choose_outside = choose.clone();
+            let mut scrim = Surface::new()
+                .background(ColorToken::Scrim)
+                .focusable(false)
+                .a11y_hidden(true)
+                .on_click(move || choose_outside(cancel));
+            scrim.el_mut().style = crate::style::Style {
+                absolute: Some([Some(0.0); 4]), // pinned on all four edges
+                ..crate::style::Style::default()
+            };
+            if roles_cap && cancel.is_some() {
+                scrim
+                    .el_mut()
+                    .push_static_prop(Prop::ButtonRole(ButtonRole::Cancel));
+            }
+            // Return's binding, from any control in the dialog, ahead of
+            // the buttons beneath: a role surface, like the scrim's Escape
+            // (without a modal surface only).
+            let mut column = Column::new()
+                .grow()
+                .justify(Justify::Center)
+                .align(Align::Center)
+                .child(scrim);
+            if let Some(i) = return_surface {
+                let choose_default = choose.clone();
+                let mut default_surface = Surface::new()
+                    .focusable(false)
+                    .a11y_hidden(true)
+                    .on_click(move || choose_default(Some(i)));
+                default_surface.el_mut().style = crate::style::Style {
+                    absolute: Some([None; 4]), // out of the layout, no size
+                    ..crate::style::Style::default()
+                };
+                default_surface
+                    .el_mut()
+                    .push_static_prop(Prop::ButtonRole(ButtonRole::Default));
+                column = column.child(default_surface);
+            }
+            column.child(panel).into()
+        };
+        let handle = if modal {
+            crate::view::show_modal_overlay(OverlayPlacement::Fill, build)
+        } else {
+            show_overlay(OverlayPlacement::Fill, build)
+        };
+        focus_after.focus();
+        *slot.borrow_mut() = Some(handle.clone());
+        DialogHandle(handle)
+    }
+}
