@@ -1,0 +1,141 @@
+window "Controls"
+  split-group
+    group "Gallery"
+      scroll-area
+        text "Components"
+        list "Components" focusable focused
+          list-item "Controls" selected
+          list-item "Text"
+          list-item "Forms"
+          list-item "Lists"
+          list-item "Dialogs"
+          list-item "Navigation"
+          list-item "Feedback"
+        text "System"
+        list "System" focusable
+          list-item "Layout"
+          list-item "Design kit"
+    scroll-area
+      text "Controls" id="nav.controls"
+      text "Buttons"
+      group "Buttons"
+        text
+        text "Rest"
+        text "Focused"
+        text "Disabled"
+        text "Small"
+        text "Bordered"
+        button "Bordered button, Rest" id="controls.button-bordered.rest"
+        button "Bordered button, Focused" id="controls.button-bordered.focused"
+        button "Bordered button, Disabled" id="controls.button-bordered.disabled" disabled
+        button "Bordered button, Small" id="controls.button-bordered.small"
+        text "Prominent"
+        button "Prominent button, Rest" id="controls.button-prominent.rest"
+        button "Prominent button, Focused" id="controls.button-prominent.focused"
+        button "Prominent button, Disabled" id="controls.button-prominent.disabled" disabled
+        button "Prominent button, Small" id="controls.button-prominent.small"
+        text "Plain"
+        button "Plain button, Rest" id="controls.button-plain.rest"
+        button "Plain button, Focused" id="controls.button-plain.focused"
+        button "Plain button, Disabled" id="controls.button-plain.disabled" disabled
+        button "Plain button, Small" id="controls.button-plain.small"
+        text "Destructive"
+        button "Destructive button, Rest" id="controls.button-destructive.rest"
+        button "Destructive button, Focused" id="controls.button-destructive.focused"
+        button "Destructive button, Disabled" id="controls.button-destructive.disabled" disabled
+        button "Destructive button, Small" id="controls.button-destructive.small"
+      text "Toggles"
+      group "Toggles"
+        text
+        text "Rest"
+        text "Focused"
+        text "Disabled"
+        text "Small"
+        text "Checkbox off"
+        checkbox "Checkbox off, Rest" id="controls.checkbox-off.rest"
+        checkbox "Checkbox off, Focused" id="controls.checkbox-off.focused"
+        checkbox "Checkbox off, Disabled" id="controls.checkbox-off.disabled" disabled
+        checkbox "Checkbox off, Small" id="controls.checkbox-off.small"
+        text "Checkbox on"
+        checkbox "Checkbox on, Rest" id="controls.checkbox-on.rest" checked
+        checkbox "Checkbox on, Focused" id="controls.checkbox-on.focused" checked
+        checkbox "Checkbox on, Disabled" id="controls.checkbox-on.disabled" checked disabled
+        checkbox "Checkbox on, Small" id="controls.checkbox-on.small" checked
+        text "Switch off"
+        switch "Switch off, Rest" id="controls.switch-off.rest"
+        switch "Switch off, Focused" id="controls.switch-off.focused"
+        switch "Switch off, Disabled" id="controls.switch-off.disabled" disabled
+        switch "Switch off, Small" id="controls.switch-off.small"
+        text "Switch on"
+        switch "Switch on, Rest" id="controls.switch-on.rest" checked
+        switch "Switch on, Focused" id="controls.switch-on.focused" checked
+        switch "Switch on, Disabled" id="controls.switch-on.disabled" checked disabled
+        switch "Switch on, Small" id="controls.switch-on.small" checked
+        text "Radio"
+        radio-group "Radio, Rest" id="controls.radio.rest" selected="One"
+        radio-group "Radio, Focused" id="controls.radio.focused" selected="One"
+        radio-group "Radio, Disabled" id="controls.radio.disabled" selected="One" disabled
+        radio-group "Radio, Small" id="controls.radio.small" selected="One"
+      text "Selection and range"
+      group "Selection and range"
+        text
+        text "Rest"
+        text "Focused"
+        text "Disabled"
+        text "Small"
+        text "Select"
+        pop-up-button "Select, Rest" id="controls.select.rest" selected="Apple"
+        pop-up-button "Select, Focused" id="controls.select.focused" selected="Apple"
+        pop-up-button "Select, Disabled" id="controls.select.disabled" selected="Apple" disabled
+        pop-up-button "Select, Small" id="controls.select.small" selected="Apple"
+        text "Segmented"
+        radio-group "Segmented, Rest" id="controls.segmented.rest" selected="A"
+        radio-group "Segmented, Focused" id="controls.segmented.focused" selected="A"
+        radio-group "Segmented, Disabled" id="controls.segmented.disabled" selected="A" disabled
+        radio-group "Segmented, Small" id="controls.segmented.small" selected="A"
+        text "Slider"
+        slider "Slider, Rest" id="controls.slider.rest" value=0.4
+        slider "Slider, Focused" id="controls.slider.focused" value=0.4
+        slider "Slider, Disabled" id="controls.slider.disabled" value=0.4 disabled
+        slider "Slider, Small" id="controls.slider.small" value=0.4
+        text "Number"
+        spin-button "Number, Rest" id="controls.number.rest" value=1
+        spin-button "Number, Focused" id="controls.number.focused" value=1
+        spin-button "Number, Disabled" id="controls.number.disabled" value=1 disabled
+        spin-button "Number, Small" id="controls.number.small" value=1
+        text "Progress"
+        progress "Progress, Rest" id="controls.progress.rest" value=0.6
+        text
+        text
+        progress "Progress, Small" id="controls.progress.small" value=indeterminate
+      text "Text entry"
+      group "Text entry"
+        text
+        text "Rest"
+        text "Focused"
+        text "Disabled"
+        text "Small"
+        text "Text field"
+        text-field "Text field, Rest" id="controls.text-field.rest" value="" placeholder="Name"
+        text-field "Text field, Focused" id="controls.text-field.focused" value="" placeholder="Name"
+        text-field "Text field, Disabled" id="controls.text-field.disabled" value="" placeholder="Name" disabled
+        text-field "Text field, Small" id="controls.text-field.small" value="" placeholder="Name"
+        text "Secure field"
+        secure-text-field "Secure field, Rest" id="controls.secure-field.rest" value="•••••••" placeholder="Password"
+        secure-text-field "Secure field, Focused" id="controls.secure-field.focused" value="•••••••" placeholder="Password"
+        secure-text-field "Secure field, Disabled" id="controls.secure-field.disabled" value="•••••••" placeholder="Password" disabled
+        secure-text-field "Secure field, Small" id="controls.secure-field.small" value="•••••••" placeholder="Password"
+        text "Search field"
+        text-field "Search field, Rest" id="controls.search-field.rest" value="" placeholder="Find"
+        text-field "Search field, Focused" id="controls.search-field.focused" value="" placeholder="Find"
+        text-field "Search field, Disabled" id="controls.search-field.disabled" value="" placeholder="Find" disabled
+        text-field "Search field, Small" id="controls.search-field.small" value="" placeholder="Find"
+        text "Text area"
+        text-area "Text area, Rest" id="controls.text-area.rest" value="A few lines of notes."
+        text-area "Text area, Focused" id="controls.text-area.focused" value="A few lines of notes."
+        text-area "Text area, Disabled" id="controls.text-area.disabled" value="A few lines of notes." disabled
+        text-area "Text area, Small" id="controls.text-area.small" value="A few lines of notes."
+        text "Error *"
+        text-field "Error" id="controls.text-field.error" value="" placeholder="Name" help="Enter a name." required
+        text "Enter a name."
+      text "The Focused column holds the same controls as Rest. Only one control can have keyboard focus, so each family is captured focused in a scene of its own (controls.focus-buttons, controls.focus-text)."

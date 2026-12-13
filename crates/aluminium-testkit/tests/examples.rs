@@ -204,27 +204,37 @@ fn driver_runner_matches_headless_runner() {
 }
 
 /// The examples' free-running clocks are frozen unless a test asks
-/// otherwise, so a replay cannot depend on when the gallery's one-second
-/// clock first ticks (a native replay runs wall-clock time, its shadow
-/// virtual time). The timer still starts; only its callback is inert.
+/// otherwise, so a replay cannot depend on when an example's clock first
+/// ticks (a native replay runs wall-clock time, its shadow virtual time).
+/// The timer still starts; only its callback is inert. No example has a
+/// clock since the gallery was rebuilt (WS-11 C1), so this drives the
+/// examples' `interval` (the shim's) from a window of its own.
 #[test]
 fn example_clocks_are_frozen_by_default() {
-    let gallery = ALL.iter().find(|e| e.name == "gallery-rs").unwrap();
-    let clock = |ui: &aluminium_core::headless::HeadlessUi| {
+    use aluminium_core::{signal, App, Text, Window};
+    use aluminium_testkit::examples::shim::interval;
+    let ticks = |ui: &aluminium_core::headless::HeadlessUi| {
         ui.widgets
             .values()
             .map(|w| w.text.clone())
-            .find(|t| t.starts_with("1-second clock: "))
-            .expect("the gallery shows its clock")
+            .find(|t| t.starts_with("ticks: "))
+            .expect("the clock is shown")
+    };
+    let app = || {
+        App::new().window(Window::new("Clock", || {
+            let count = signal(0u32);
+            interval(1_000, move || count.update(|c| *c += 1)).detach();
+            Text::dynamic(move || format!("ticks: {}", count.get())).into()
+        }))
     };
 
-    let mut frozen = aluminium_core::headless::HeadlessUi::new(gallery.app());
+    let mut frozen = aluminium_core::headless::HeadlessUi::new(app());
     frozen.advance_timers(2_500);
-    assert_eq!(clock(&frozen), "1-second clock: 0");
+    assert_eq!(ticks(&frozen), "ticks: 0");
 
     aluminium_testkit::examples::unfreeze_timers();
-    let mut running = aluminium_core::headless::HeadlessUi::new(gallery.app());
+    let mut running = aluminium_core::headless::HeadlessUi::new(app());
     aluminium_testkit::examples::freeze_timers();
     running.advance_timers(2_500);
-    assert_ne!(clock(&running), "1-second clock: 0");
+    assert_ne!(ticks(&running), "ticks: 0");
 }

@@ -1,0 +1,94 @@
+# Visual scenes for examples/gallery-rs (docs/TESTING.md, "Visual
+# snapshots"; docs/design/WAVE4B.md §3.2). The initial window
+# (gallery.light, gallery.dark) is the Controls page; `controls` below is
+# the same page, named for the spec's scene list.
+#
+# Pages are chosen by clicking their sidebar row. Each scene starts from a
+# fresh window at the default size (960 × 640).
+
+scene controls
+  expect-shown "Buttons"
+
+# Only one control can be focused: each family is captured focused in a
+# scene of its own (the page's footnote says so).
+scene controls-focus-buttons
+  focus id controls.button-bordered.focused
+  expect-shown "Buttons"
+
+scene controls-focus-text
+  focus id controls.text-field.focused
+  expect-shown "Text entry"
+
+scene text
+  click "Text"
+  expect-shown "Type ramp"
+
+scene forms
+  click "Forms"
+  expect-shown "Grouped"
+
+scene forms-error
+  click "Forms"
+  type id forms.email.error "not-an-email"
+  expect-shown "Enter a valid email address."
+
+scene lists
+  click "Lists"
+  expect-shown "Single selection"
+
+scene dialogs-alert
+  click "Dialogs"
+  click id dialogs.alert
+
+scene dialogs-alert-destructive
+  click "Dialogs"
+  click id dialogs.alert-destructive
+
+scene dialogs-dialog
+  click "Dialogs"
+  click id dialogs.dialog
+  expect-shown "New Project"
+
+scene navigation
+  click "Navigation"
+  expect-shown "Tabs"
+
+# The inspector needs an expanded window (1000 points or more).
+scene navigation-inspector
+  resize 1200 640
+  click "Navigation"
+  expect-shown "Inspector"
+
+scene feedback
+  click "Feedback"
+  expect-shown "Banners"
+
+scene feedback-toast
+  click "Feedback"
+  click id feedback.toast-undo
+  expect-shown "Note deleted"
+
+scene layout
+  click "Layout"
+  expect-shown "Metrics overlay"
+
+scene layout-metrics
+  click "Layout"
+  toggle id layout.metrics.toggle
+
+scene kit
+  click "Design kit"
+  expect-shown "Sorbet"
+
+# The minimum size: the sidebar collapses and the page is kept.
+scene compact
+  click "Lists"
+  resize 480 400
+  expect-shown "Show Sidebar"
+
+# The toolbar's search field. Where the backend shows the toolbar
+# natively the field is not a widget a locator finds; this scene then
+# needs a toolbar-search step (requested from WS-7).
+scene search
+  type placeholder "Search" "li"
+  expect-absent "Forms"

@@ -26,7 +26,7 @@
 //! Run natively:            cargo run -p gallery-rs
 //! Validate without a GUI:  ALUMINIUM_HEADLESS=1 cargo run -p gallery-rs
 
-use aluminium::components::layout::{ControlSizeScope, Grid, GridColumn, GridItem};
+use aluminium::components::layout::{ControlSizeScope, Grid, GridColumn, GridItem, PageWidth};
 use aluminium::components::shell::{
     Alert, AlertAction, Command, CommandButton, CommandGroup, CommandMenu, Commands,
     Dialog, Inspector, NavigationSplit, Sidebar, SidebarItem, SidebarSection, StatusBar, Tab,
@@ -325,7 +325,11 @@ pub fn window(gallery: Gallery) -> View {
 /// The sidebar: Components and System, filtered by the toolbar search
 /// (case-insensitive). A filtered-out destination stays selected.
 pub fn sidebar(gallery: Gallery) -> View {
-    Dyn::new(move || {
+    // The `Dyn` sits in a surface of its own: rebuilt straight inside the
+    // split view's pane, its new widgets were placed against a widget
+    // outside the pane (reported to WS-3/WS-10B).
+    // TODO(WS-3): drop the wrapper when the placement bug is fixed.
+    let rebuilt = Dyn::new(move || {
         let query = gallery.filter.with(|f| f.trim().to_lowercase());
         let shown = |d: &Destination| query.is_empty() || d.title().to_lowercase().contains(&query);
         let section = |title: &str, system: bool| {
@@ -354,8 +358,8 @@ pub fn sidebar(gallery: Gallery) -> View {
             }
         }
         sidebar.into()
-    })
-    .into()
+    });
+    Surface::new().grow().child(rebuilt).into()
 }
 
 /// The detail pane: the selected destination's page.
@@ -380,9 +384,16 @@ pub fn page(gallery: Gallery, destination: Destination) -> View {
         Destination::Layout => layout_page(gallery.overlay),
         Destination::Kit => kit_page(),
     };
-    // TODO(WS-9D): `Page::title(destination.title())` and
-    // `Page::width(PageWidth::Full)` once WS-9 Phase D lands.
-    let mut page = Page::new().child(
+    // The state matrices use the page's whole width; the rest keep a
+    // readable column.
+    let width = match destination {
+        Destination::Controls | Destination::Kit | Destination::Navigation => PageWidth::Full,
+        _ => PageWidth::Readable,
+    };
+    // The heading is what `Page::title` builds (a `Title1` text first in the
+    // column), written out so it can carry the destination's test id.
+    // TODO(WS-9): `Page::title` with a test id, or `Page::test_id`.
+    let mut page = Page::new().width(width).child(
         Text::new(destination.title())
             .text_style(TextRole::Title1)
             .test_id(format!("nav.{}", destination.id())),
@@ -401,7 +412,7 @@ pub fn page(gallery: Gallery, destination: Destination) -> View {
 fn specimen(title: &str, content: impl Into<View>) -> VStack {
     VStack::new()
         .spacing(Space::SectionHeader)
-        .child(Text::new(title).text_style(TextRole::Headline))
+        .child(Text::new(title).wrap().text_style(TextRole::Headline))
         .child(content)
 }
 
@@ -451,42 +462,66 @@ fn pair(
 /// A state matrix: a header row naming the states, then one row per
 /// variant, its name in a leading column. Every cell's view is built by
 /// `cell(variant, state)`; `None` leaves the cell empty.
+///
+/// At compact width the states are shown two at a time: a header row and
+/// the variants for the first two states, then for the next two, so no
+/// column is narrower than its controls. The cells are built again when
+/// the breakpoint changes; their values live in signals created outside.
 fn matrix(
-    states: &[&str],
-    variants: &[&str],
-    cell: impl Fn(usize, usize) -> Option<View>,
-) -> Grid {
-    let columns = std::iter::once(GridColumn::fit())
-        .chain(states.iter().map(|_| GridColumn::fill()))
-        .collect::<Vec<_>>();
-    let header = std::iter::once(GridItem::new(Text::new("")))
-        .chain(states.iter().map(|s| {
-            GridItem::new(
-                Text::new(*s)
-                    .text_style(TextRole::Caption)
-                    .color(ColorToken::SecondaryLabel),
-            )
-        }))
-        .collect::<Vec<_>>();
-    let mut grid = Grid::new()
-        .columns(columns)
-        .row_spacing(Space::Control)
-        .column_spacing(Space::Control)
-        .align(Align::Center)
-        .row(header);
-    for (v, variant) in variants.iter().enumerate() {
-        let mut row = vec![GridItem::new(
-            Text::new(*variant).color(ColorToken::SecondaryLabel),
-        )];
-        for s in 0..states.len() {
-            row.push(GridItem::new(
-                cell(v, s).unwrap_or_else(|| Text::new("").into()),
-            ).justify(Align::Start));
+    states: &'static [&'static str],
+    variants: &'static [&'static str],
+    cell: impl Fn(usize, usize) -> Option<View> + 'static,
+) -> View {
+    let breakpoint = use_breakpoint();
+    Dyn::new(move || {
+        let per_row = if breakpoint.get() == Breakpoint::Compact {
+            COMPACT_STATES
+        } else {
+            states.len()
+        };
+        let columns = std::iter::once(GridColumn::fit())
+            .chain((0..per_row).map(|_| GridColumn::fill()))
+            .collect::<Vec<_>>();
+        let mut grid = Grid::new()
+            .columns(columns)
+            .row_spacing(Space::Control)
+            .column_spacing(Space::Control)
+            .align(Align::Center);
+        for (chunk, names) in states.chunks(per_row).enumerate() {
+            let first = chunk * per_row;
+            let mut header = vec![GridItem::new(Text::new(""))];
+            for name in names {
+                // A state's name is one word: in a column too narrow for
+                // it (large text at the minimum width) it truncates.
+                header.push(GridItem::new(
+                    Text::new(*name)
+                        .truncation(Truncation::End)
+                        .text_style(TextRole::Caption)
+                        .color(ColorToken::SecondaryLabel),
+                ));
+            }
+            grid = grid.row(header);
+            for (v, variant) in variants.iter().enumerate() {
+                let mut row = vec![GridItem::new(
+                    Text::new(*variant).wrap().color(ColorToken::SecondaryLabel),
+                )];
+                for s in first..first + per_row {
+                    let view = (s < states.len())
+                        .then(|| cell(v, s))
+                        .flatten()
+                        .unwrap_or_else(|| Text::new("").into());
+                    row.push(GridItem::new(view).justify(Align::Start));
+                }
+                grid = grid.row(row);
+            }
         }
-        grid = grid.row(row);
-    }
-    grid
+        grid.into()
+    })
+    .into()
 }
+
+/// How many states a matrix shows side by side at compact width.
+const COMPACT_STATES: usize = 2;
 
 /// The `test_id` of a state-matrix cell: `<page>.<control>.<state>`, the
 /// names lower-cased with spaces as hyphens.
@@ -550,8 +585,11 @@ fn state_props(state: usize) -> (bool, ControlSize) {
 /// Controls page's id, or the Design kit page's and the kit's name, so ids
 /// stay unique where the kit page repeats the groups.
 fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
-    let buttons = ["Bordered", "Prominent", "Plain", "Destructive"];
-    let button_group = Group::new("Buttons").child(matrix(&CONTROL_STATES, &buttons, |v, s| {
+    const BUTTONS: [&str; 4] = ["Bordered", "Prominent", "Plain", "Destructive"];
+    let buttons = BUTTONS;
+    let id_page = page.to_string();
+    let button_group = Group::new("Buttons").child(matrix(&CONTROL_STATES, &BUTTONS, move |v, s| {
+        let page = id_page.as_str();
         let (enabled, size) = state_props(s);
         let (title, style, role) = match v {
             0 => ("Button", ButtonStyle::Bordered, ButtonRole::Normal),
@@ -571,8 +609,11 @@ fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
         )
     }));
 
-    let toggles = ["Checkbox off", "Checkbox on", "Switch off", "Switch on", "Radio"];
-    let toggle_group = Group::new("Toggles").child(matrix(&CONTROL_STATES, &toggles, |v, s| {
+    const TOGGLES: [&str; 5] = ["Checkbox off", "Checkbox on", "Switch off", "Switch on", "Radio"];
+    let toggles = TOGGLES;
+    let id_page = page.to_string();
+    let toggle_group = Group::new("Toggles").child(matrix(&CONTROL_STATES, &TOGGLES, move |v, s| {
+        let page = id_page.as_str();
         let (enabled, size) = state_props(s);
         let id = cell_id(page, toggles[v], CONTROL_STATES[s]);
         let label = format!("{}, {}", toggles[v], CONTROL_STATES[s]);
@@ -614,9 +655,12 @@ fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
         Some(view)
     }));
 
-    let selection = ["Select", "Segmented", "Slider", "Number", "Progress"];
+    const SELECTION: [&str; 5] = ["Select", "Segmented", "Slider", "Number", "Progress"];
+    let selection = SELECTION;
+    let id_page = page.to_string();
     let selection_group =
-        Group::new("Selection and range").child(matrix(&CONTROL_STATES, &selection, |v, s| {
+        Group::new("Selection and range").child(matrix(&CONTROL_STATES, &SELECTION, move |v, s| {
+            let page = id_page.as_str();
             let (enabled, size) = state_props(s);
             let id = cell_id(page, selection[v], CONTROL_STATES[s]);
             let label = format!("{}, {}", selection[v], CONTROL_STATES[s]);
@@ -678,8 +722,11 @@ fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
             Some(view)
         }));
 
-    let entries = ["Text field", "Secure field", "Search field", "Text area"];
-    let entry_matrix = matrix(&CONTROL_STATES, &entries, |v, s| {
+    const ENTRIES: [&str; 4] = ["Text field", "Secure field", "Search field", "Text area"];
+    let entries = ENTRIES;
+    let id_page = page.to_string();
+    let entry_matrix = matrix(&CONTROL_STATES, &ENTRIES, move |v, s| {
+        let page = id_page.as_str();
         let (enabled, size) = state_props(s);
         let text = state.texts[v * 4 + s];
         let id = cell_id(page, entries[v], CONTROL_STATES[s]);
@@ -700,7 +747,7 @@ fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
                 .test_id(id)
                 .into(),
             2 => SearchField::new()
-                .placeholder("Search")
+                .placeholder("Find")
                 .bind(text)
                 .enabled(enabled)
                 .a11y_label(label)
@@ -770,15 +817,13 @@ fn text_page() -> Vec<View> {
     let ramp = roles
         .iter()
         .fold(Group::new("Type ramp"), |group, (role, name)| {
-            group.child(Text::new(*name).text_style(*role))
+            group.child(Text::new(*name).wrap().text_style(*role))
         });
-    // TODO(WS-9D): `ColorToken::AccentText` for the accent row: `Accent` is
-    // a fill colour, which need not reach 4.5:1 as text.
     let colours = [
         (ColorToken::Label, "Label"),
         (ColorToken::SecondaryLabel, "Secondary label"),
         (ColorToken::TertiaryLabel, "Tertiary label"),
-        (ColorToken::Accent, "Accent text"),
+        (ColorToken::AccentText, "Accent text"),
         (ColorToken::Link, "Link"),
         (ColorToken::Info, "Information"),
         (ColorToken::Success, "Success"),
@@ -788,7 +833,7 @@ fn text_page() -> Vec<View> {
     let colour_group = colours
         .iter()
         .fold(Group::new("Colour roles"), |group, (token, name)| {
-            group.child(Text::new(*name).color(*token))
+            group.child(Text::new(*name).wrap().color(*token))
         });
     let wrapping = Group::new("Wrapping and truncation")
         .child(Text::new(PARAGRAPH).wrap())
@@ -800,7 +845,9 @@ fn text_page() -> Vec<View> {
             .truncation(Truncation::End),
         );
     let selectable = Group::new("Selectable text").child(
-        Text::new("This text can be selected and copied: ID 7F3A-21C9.").selectable(true),
+        Text::new("This text can be selected and copied: ID 7F3A-21C9.")
+            .wrap()
+            .selectable(true),
     );
     vec![
         ramp.into(),
@@ -1031,6 +1078,7 @@ fn lists_page(state: ListsState) -> Vec<View> {
         let items = state.items;
         Column::new()
             .height(FRAME_HEIGHT)
+            .min_height(FRAME_HEIGHT)
             .child(
                 List::new(
                     move || items.get(),
@@ -1277,7 +1325,8 @@ fn navigation_page(gallery: Gallery) -> Vec<View> {
         });
 
     let folder = state.folder;
-    let split = Column::new().height(FRAME_HEIGHT).child(
+    let split = Column::new().height(FRAME_HEIGHT)
+            .min_height(FRAME_HEIGHT).child(
         NavigationSplit::new(
             move || {
                 Sidebar::new(folder).label("Folders").section(
@@ -1336,7 +1385,7 @@ fn navigation_page(gallery: Gallery) -> Vec<View> {
                         .command("item.trash")
                         .into()
                 })
-                .child(Text::new("Secondary-click Report.pdf for its menu")),
+                .child(Text::new("Secondary-click Report.pdf for its menu").wrap()),
         )
         .child(trigger(
             Button::command("item.duplicate"),
@@ -1439,7 +1488,8 @@ fn feedback_page(state: FeedbackState) -> Vec<View> {
         || {
             specimen(
                 "Empty state with an action",
-                Column::new().height(FRAME_HEIGHT).child(
+                Column::new().height(FRAME_HEIGHT)
+            .min_height(FRAME_HEIGHT).child(
                     EmptyState::new("No Documents")
                         .icon("doc")
                         .message("Documents you create appear here.")
@@ -1451,7 +1501,8 @@ fn feedback_page(state: FeedbackState) -> Vec<View> {
         || {
             specimen(
                 "Empty state",
-                Column::new().height(FRAME_HEIGHT).child(
+                Column::new().height(FRAME_HEIGHT)
+            .min_height(FRAME_HEIGHT).child(
                     EmptyState::new("No Selection")
                         .icon("square.dashed")
                         .message("Select an item to see its details."),
@@ -1488,7 +1539,7 @@ fn layout_page(overlay: Signal<bool>) -> Vec<View> {
         VStack::new()
             .spacing(Space::Related)
             .child(Text::new("First"))
-            .child(Text::new("Second, Space::Related below the first"))
+            .child(Text::new("Second, Space::Related below the first").wrap())
             .child(Text::new("Third")),
     );
     let hstack = Group::new("HStack, baseline alignment").child(
@@ -1526,7 +1577,7 @@ fn layout_page(overlay: Signal<bool>) -> Vec<View> {
         Surface::new()
             .padding(Space::Md)
             .background(ColorToken::ControlBackground)
-            .child(Text::new("Inset by the window margin")),
+            .child(Text::new("Inset by the window margin").wrap()),
     ).insets(Space::WindowMargin));
 
     let metrics = Group::new("Metrics overlay")
@@ -1663,14 +1714,14 @@ fn metrics_reference(overlay: Signal<bool>) -> View {
 // ---------------------------------------------------------------------------
 // Design kit
 
-/// The kits the Design kit page shows, by name, beside the platform's own
-/// controls.
-// TODO(WS-9D): add `DesignKit::graphite()`, `sorbet()` and `paper()` when
-// WS-9 Phase D lands them (WAVE4B §2.6).
+/// The built-in kits the Design kit page shows (WAVE4B §2.6), by name,
+/// beside the platform's own controls.
 fn kits() -> Vec<(&'static str, Theme)> {
     vec![
         ("Aluminium", DesignKit::aluminium().build()),
-        ("Fluent", DesignKit::fluent().build()),
+        ("Graphite", DesignKit::graphite().build()),
+        ("Sorbet", DesignKit::sorbet().build()),
+        ("Paper", DesignKit::paper().build()),
     ]
 }
 

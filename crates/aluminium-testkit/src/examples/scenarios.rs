@@ -78,26 +78,39 @@ pub fn bespoke_scenario(example: Example) -> Option<Scenario> {
             .click("Delete")
             .expect_absent("   Doe, John")
             .snapshot("deleted"),
+        // The rebuilt gallery (WS-11 C1): a sidebar app. Pages are chosen
+        // by clicking their sidebar row; cells are found by test id.
         "gallery-rs" => s
-            .click("Click me")
-            .expect_shown("1 clicks")
-            .toggle("I have read the fine print")
-            .expect("Continue", Expect::Enabled(true))
-            .type_text(Locator::placeholder("Type your name…"), "Ada")
-            .submit(Locator::placeholder("Type your name…"))
-            .expect_shown("Hello, Ada!")
-            .expect_shown("Enter pressed 1 time(s)")
-            .set_value(Locator::nth(K::Slider, 0), 80.0)
-            .select(Locator::nth(K::Select, 0), 1)
-            .toggle(Locator::nth(K::Switch, 0))
-            .select(Locator::nth(K::RadioGroup, 0), 2)
-            .spin(Locator::nth(K::NumberInput, 0), true)
-            .snapshot("interacted")
-            // Below 600 pt the sections stack. 640 pt tall fits a
-            // 1024x768 CI display (macOS runners clamp a 700 pt window to
-            // 677 pt of content).
-            .resize(480.0, 640.0)
-            .snapshot("stacked"),
+            .expect_shown("Buttons")
+            .toggle(Locator::test_id("controls.checkbox-off.rest"))
+            .expect(
+                Locator::test_id("controls.checkbox-off.rest"),
+                Expect::Checked(true),
+            )
+            .type_text(Locator::test_id("controls.text-field.rest"), "Ada")
+            .expect_text(Locator::test_id("controls.text-field.rest"), "Ada")
+            .set_value(Locator::test_id("controls.slider.rest"), 0.8)
+            .select(Locator::test_id("controls.select.rest"), 2)
+            .snapshot("controls")
+            .click("Forms")
+            .type_text(Locator::test_id("forms.email.error"), "not-an-email")
+            .expect_shown("Enter a valid email address.")
+            .snapshot("forms-error")
+            .click("Dialogs")
+            .click(Locator::test_id("dialogs.dialog"))
+            .expect_shown("New Project")
+            .type_text(Locator::placeholder("Untitled"), "Atlas")
+            .click("Create")
+            .expect_text(Locator::test_id("dialogs.dialog.result"), "Created “Atlas”")
+            .choose_menu_item(&["View", "Dark"])
+            .click("Layout")
+            .toggle(Locator::test_id("layout.metrics.toggle"))
+            .snapshot("layout-metrics")
+            // Below 600 pt the sidebar collapses and the page is kept.
+            // 400 pt tall is the gallery's minimum.
+            .resize(480.0, 400.0)
+            .expect_shown("Show Sidebar")
+            .snapshot("compact"),
         "temperature-rs" => s
             .type_text(input(0), "100")
             .expect_text(input(1), "212")

@@ -1,0 +1,45 @@
+window "Navigation"
+  split-group
+    group "Gallery"
+      scroll-area
+        text "Components"
+        list "Components" focusable focused
+          list-item "Controls"
+          list-item "Text"
+          list-item "Forms"
+          list-item "Lists"
+          list-item "Dialogs"
+          list-item "Navigation" selected
+          list-item "Feedback"
+        text "System"
+        list "System" focusable
+          list-item "Layout"
+          list-item "Design kit"
+    scroll-area
+      text "Navigation" id="nav.navigation"
+      text "Tabs"
+      radio-group selected="General"
+      text "The General tab’s content."
+      text "Sidebar, content and inspector"
+      split-group
+        group "Folders"
+          scroll-area
+            text "Library"
+            list "Library" focusable
+              list-item "All Notes" selected
+                group
+                  text "8"
+              list-item "Shared"
+              list-item "Trash"
+        split-group
+          text "All Notes"
+          text "The content follows the sidebar's selection."
+      text "Toolbar placements"
+      group "Toolbar placements"
+        text "This window's toolbar holds the three appearance commands (secondary placement) and a search field (search placement). The platform decides where they go: the unified toolbar on macOS, the command bar and its overflow on Windows, the header bar and its primary menu on GNOME."
+      text "Context menu"
+      group "Context menu"
+        group "Report.pdf"
+          text "Secondary-click Report.pdf for its menu"
+        button "Duplicate"
+        text "No command yet" id="navigation.menu.result"

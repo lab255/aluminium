@@ -89,9 +89,11 @@ fn todo_scroll_has_room_and_the_footer_sits_at_the_bottom() {
 }
 
 #[test]
-fn no_gallery_control_is_below_its_min_size_at_320_by_400() {
+fn no_gallery_control_is_below_its_min_size_at_its_minimum_window() {
+    // The gallery's minimum window (WS-11 C1); its first page is the
+    // state matrix of every control.
     let mut ui = HeadlessUi::new(Example::named("gallery-rs").app());
-    ui.resize(WINDOW, 320.0, 400.0);
+    ui.resize(WINDOW, 480.0, 400.0);
     let tree = tree_of(&ui);
     let mut checked = 0;
     for node in &tree.nodes {
