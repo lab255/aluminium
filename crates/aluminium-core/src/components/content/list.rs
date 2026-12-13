@@ -1650,7 +1650,15 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
     }
     if let Some(menu) = context_menu {
         let (state, key) = (state.clone(), key.clone());
-        surface = surface.context_menu(move || menu(state.targets_for(&key)));
+        surface = surface.context_menu(move || {
+            // A disabled row has no menu: the app's builder is not asked
+            // (an empty menu is not shown).
+            let targets = state.targets_for(&key);
+            if targets.is_empty() {
+                return Menu::new("");
+            }
+            menu(targets)
+        });
     }
     let mut surface = row_prop(
         surface,
