@@ -2203,7 +2203,10 @@ fn backdrop() -> Scenario {
                                         clicks.update(|n| *n += 1);
                                     }
                                 }),
-                        ),
+                        )
+                        // Pinned to the cell's top, so the press below
+                        // finds it wherever a row aligns by default.
+                        .align(aluminium_core::style::Align::Start),
                     ]),
                 )
                 .child(Text::dynamic(move || {
@@ -2213,9 +2216,9 @@ fn backdrop() -> Scenario {
         })
     })
     .snapshot("backdrop below the card")
-    // The card's centre, over the section.
-    .pointer_down(76.0, 76.0, primary)
-    .pointer_up(76.0, 76.0, primary)
+    // The card's centre (16 + 120 / 2, 16 + 40 / 2), over the section.
+    .pointer_down(76.0, 36.0, primary)
+    .pointer_up(76.0, 36.0, primary)
     .expect_shown("card presses 1")
 }
 
