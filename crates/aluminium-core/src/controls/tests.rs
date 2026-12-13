@@ -306,8 +306,8 @@ fn auto_resolves_per_the_tier_table() {
     use super::{resolve_auto, AUTO_RESOLVES_THEMED};
     use ControlKind::*;
     let auto = ControlStyle::Auto;
-    // The switch is off in this wave: `Auto` is native everywhere.
-    const { assert!(!AUTO_RESOLVES_THEMED) };
+    // The switch is on since wave 4: `Auto` follows the section 3.1 table.
+    const { assert!(AUTO_RESOLVES_THEMED) };
     for kind in [
         Button,
         Checkbox,
@@ -317,10 +317,17 @@ fn auto_resolves_per_the_tier_table() {
         TextInput,
         ProgressBar,
     ] {
+        assert_eq!(resolve_tier(kind, None, auto, &mac_like()), Tier::Native);
+        assert_eq!(
+            resolve_tier(kind, None, auto, &windows_like()),
+            Tier::Themed
+        );
+        assert_eq!(resolve_tier(kind, None, auto, &minimal()), Tier::Native);
+        // With the switch off, native everywhere.
         for caps in [mac_like(), windows_like(), minimal()] {
-            assert_eq!(resolve_tier(kind, None, auto, &caps), Tier::Native);
+            assert_eq!(resolve_auto(kind, &caps, false), Tier::Native);
         }
-        // With the switch on, the section 3.1 table: themed only where the
+        // The section 3.1 table: themed only where the
         // native controls fall short and the themed primitives exist.
         assert_eq!(resolve_auto(kind, &mac_like(), true), Tier::Native);
         assert_eq!(resolve_auto(kind, &windows_like(), true), Tier::Themed);
@@ -357,13 +364,19 @@ fn auto_resolves_per_the_tier_table() {
     );
 }
 
+/// With the switch on, `Auto` mounts a themed button on a Windows-like
+/// backend and a native one on the other two capability sets.
 #[test]
-fn auto_mounts_native_for_all_three_capability_sets_while_the_switch_is_off() {
+fn auto_mounts_per_the_tier_table_for_three_capability_sets() {
     let view = || Button::new("Save").test_id("b").into();
-    for caps in [mac_like(), windows_like(), minimal()] {
+    for (caps, expected) in [
+        (mac_like(), WidgetKind::Button),
+        (windows_like(), WidgetKind::Surface),
+        (minimal(), WidgetKind::Button),
+    ] {
         let ui = ui_with(caps, view);
         let kind = ui.widget(ui.find_by_test_id("b").unwrap()).kind;
-        assert_eq!(kind, WidgetKind::Button);
+        assert_eq!(kind, expected);
     }
 }
 

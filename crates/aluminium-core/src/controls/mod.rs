@@ -22,11 +22,10 @@
 //!    theme's button styles and control sizes:
 //!    [`native_controls_meet_the_bar`]) **and** the backend implements the
 //!    primitive contract the themed tier is built on
-//!    ([`themed_tier_supported`]). Otherwise it is native. Until
-//!    [`AUTO_RESOLVES_THEMED`] is switched on (wave 4), `Auto` is native
-//!    everywhere; with it on, that is native on macOS and GTK, themed on
-//!    Win32, and native headless (which draws nothing, so claims no
-//!    shapes).
+//!    ([`themed_tier_supported`]). Otherwise it is native. With
+//!    [`AUTO_RESOLVES_THEMED`] on (since wave 4), that is native on macOS
+//!    and GTK, themed on Win32, and native headless (which draws nothing,
+//!    so claims no shapes).
 //!
 //! Labels, images, scroll views, text areas, menus, dialogs and tooltips
 //! are always native. Text inputs keep their native editor (and so the
@@ -175,16 +174,14 @@ pub const fn themed_tier_supported(caps: &Capabilities) -> bool {
 
 /// Whether `Auto` may resolve to the themed tier at all.
 ///
-/// Off for now: `Auto` is native on every backend, so a backend that
-/// claims the themed tier's primitives (Win32 does) still shows native
-/// controls unless the app asks for `Themed`. Section 3.1 of
-/// `docs/design/DESIGN_REVIEW.md` makes Windows themed by default; that
-/// switch-on lands in wave 4 (WS-5D), together with the Win32 test harness
-/// pinning `Native` where it tests native widgets and the conformance
-/// reference resolving tiers with the backend's capabilities. Whether
-/// themed-on-Windows should be the default at all is still an open
-/// question in the design review.
-pub const AUTO_RESOLVES_THEMED: bool = false;
+/// On since wave 4 (WS-2C, after WS-5D pinned `ControlStyle::Native` in
+/// the Win32 tests that test native widgets): `Auto` is themed where the
+/// native controls fall short and the backend implements the themed
+/// primitives, which is Win32 (review §3.1, decision D2), and native on
+/// AppKit, GTK and headless. Windows conformance scenarios, which compare
+/// against the headless reference, pin `Native` too; the Windows visual
+/// captures show the themed default.
+pub const AUTO_RESOLVES_THEMED: bool = true;
 
 /// The tier a control of `kind` uses: its own choice (`explicit`), else
 /// the theme's (`theme`), with `Auto` decided by `caps` as the module
