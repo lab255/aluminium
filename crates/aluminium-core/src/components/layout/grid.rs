@@ -84,8 +84,10 @@ pub enum GridCollapse {
     /// grid's own width is less than its columns' minimum widths plus the
     /// gaps between them; back to columns when it is wide enough. The
     /// decision uses the grid's width, not the window's, and no widget is
-    /// created or destroyed either way. A cell spanning rows (a section
-    /// background) spans the stacked rows of those rows.
+    /// created or destroyed either way. A cell spanning rows takes a
+    /// stacked row of its own like any other; a [`GridItem::behind`] cell
+    /// (a section background) spans the stacked rows of the rows it
+    /// covers.
     Stack,
 }
 

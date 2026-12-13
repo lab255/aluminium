@@ -855,16 +855,17 @@ impl SemanticPass<'_, '_> {
                 .expect("taffy set_style");
             changed = true;
         }
-        // Stacked rows: each visible cell its own, in row-major order. A
-        // cell behind others (a section's background, one row or several)
-        // or spanning rows covers the stacked rows of the rows it covered
-        // instead of taking one; a hidden cell takes none, so it leaves no
-        // gap. A stacked grid is placed again whenever it is visited, since
-        // a cell may have been shown or hidden.
+        // Stacked rows: each visible cell its own, in row-major order (a
+        // control spanning rows too). Only a cell marked behind the others
+        // (a section's background, one row or several) covers the stacked
+        // rows of the rows it covered instead of taking one; a hidden cell
+        // takes none, so it leaves no gap. A stacked grid is placed again
+        // whenever it is visited, since a cell may have been shown or
+        // hidden.
         let through: Vec<LKey> = node.children.iter().map(|&c| self.through(c)).collect();
         let cell_of = |i: usize| nodes[through[i]].style.semantics().and_then(|s| s.cell);
         let hidden = |i: usize| nodes[node.children[i]].hidden || nodes[through[i]].hidden;
-        let covers = |cell: &crate::style::GridCell| cell.behind || cell.row_span > 1;
+        let covers = |cell: &crate::style::GridCell| cell.behind;
         let mut order: Vec<(u16, u16, usize)> = Vec::new();
         for i in 0..node.children.len() {
             if let Some(cell) = cell_of(i) {
@@ -934,7 +935,8 @@ impl SemanticPass<'_, '_> {
 
     /// The narrowest a grid's columns go: per column the widest of its
     /// one-column cells at their minimum width (fixed columns their
-    /// width), plus the gaps between columns and the grid's padding.
+    /// width), plus the gaps between columns and the grid's padding. A cell
+    /// spanning rows counts in its column; a backdrop does not.
     fn grid_min_width(&self, key: LKey) -> f32 {
         let nodes = self.nodes;
         let node = &nodes[key];
@@ -955,7 +957,7 @@ impl SemanticPass<'_, '_> {
                 continue;
             };
             let column = usize::from(cell.column);
-            if cell.span != 1 || cell.row_span != 1 || column >= columns.len() || child.hidden {
+            if cell.span != 1 || cell.behind || column >= columns.len() || child.hidden {
                 continue;
             }
             if matches!(grid.columns[column].width, ColumnWidth::Points(_)) {
