@@ -73,6 +73,11 @@ fn pages() -> PathBuf {
     for name in ["a", "b", "c"] {
         std::fs::write(dir.join(format!("{name}.html")), page(name)).expect("page");
     }
+    std::fs::write(
+        dir.join("untitled.html"),
+        "<!doctype html><html><body>No title</body></html>",
+    )
+    .expect("page");
     dir
 }
 
@@ -795,4 +800,36 @@ fn a_message_queued_for_a_fragment_precedes_one_from_on_navigated() {
     assert_eq!(*seen.borrow(), ["a:before callback", "a:from callback"]);
     drop(driver);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// WebView2 reports a page with no `<title>` as titled with its URL;
+/// that is no title change (as on AppKit and in the reference), and a
+/// title the page sets afterwards is.
+#[test]
+fn a_page_without_a_title_reports_no_title_change() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(None);
+    let (url, untitled) = (p.url, file_url(&p.dir, "untitled.html"));
+    p.seen.titles.borrow_mut().clear();
+    p.run(move || url.set(untitled.clone()));
+    p.wait_loaded("untitled.html");
+    p.driver.pump(Duration::from_millis(300));
+    assert!(
+        p.seen.titles.borrow().is_empty(),
+        "titles: {:?}",
+        p.seen.titles.borrow()
+    );
+    p.driver
+        .web_set_page_title(p.id, "Named")
+        .expect("set the title");
+    let seen = p.seen.clone();
+    assert!(
+        p.driver
+            .pump_until(WAIT, |_| seen.titles.borrow().iter().any(|t| t == "Named")),
+        "titles: {:?}",
+        p.seen.titles.borrow()
+    );
 }

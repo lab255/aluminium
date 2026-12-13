@@ -1164,7 +1164,26 @@ fn title_changed(shared: &Rc<Shared>, id: WidgetId) {
     // SAFETY: an out-parameter WebView2 fills with a CoTaskMem string.
     let _ = unsafe { webview.DocumentTitle(&mut title) };
     let title = take_string(title);
+    let mut source = PWSTR::null();
+    // SAFETY: as above.
+    let _ = unsafe { webview.Source(&mut source) };
+    let source = take_string(source);
+    if !is_page_title(&title, &source) {
+        return;
+    }
     dispatch_event(shared, Event::WebViewTitleChanged { id, title });
+}
+
+/// Whether WebView2's `title` for a page at `url` is the page's own: for
+/// a page with no (or an empty) `<title>` it reports the URL instead,
+/// which AppKit and the headless reference do not report as a title.
+fn is_page_title(title: &str, url: &str) -> bool {
+    fn bare(s: &str) -> &str {
+        s.split_once("://")
+            .map_or(s, |(_, rest)| rest)
+            .trim_start_matches('/')
+    }
+    !title.is_empty() && title != url && bare(title) != bare(url)
 }
 
 fn message_received(
@@ -1437,6 +1456,22 @@ mod tests {
             let _ = canonical(text);
         }
         assert_eq!(canonical("not a url"), "not a url");
+    }
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::is_page_title;
+
+    #[test]
+    fn a_url_standing_in_for_a_missing_title_is_no_title() {
+        let url = "file:///C:/Temp/pages/untitled.html";
+        assert!(!is_page_title(url, url));
+        assert!(!is_page_title("C:/Temp/pages/untitled.html", url));
+        assert!(!is_page_title("", url));
+        assert!(!is_page_title("example.com/a", "https://example.com/a"));
+        assert!(is_page_title("Untitled", url));
+        assert!(is_page_title("Example", "https://example.com/a"));
     }
 }
 
