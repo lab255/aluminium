@@ -22,9 +22,7 @@ use std::path::{Path, PathBuf};
 /// Examples discovered but not yet held to the lint, each with the phase
 /// that rebuilds it on the design system. Each must still fail the lint:
 /// once it passes, remove it here.
-pub const PENDING: [(&str, &str); 1] = [
-    ("theme-rs", "WS-11 Phase C4 rebuilds the kit playground"),
-];
+pub const PENDING: [(&str, &str); 1] = [("theme-rs", "WS-11 Phase C4 rebuilds the kit playground")];
 
 /// The seven small examples of `DESIGN_SYSTEM.md` §8.1, rebuilt by WS-11
 /// Phase B: discovery must find them, and none may be pending.
