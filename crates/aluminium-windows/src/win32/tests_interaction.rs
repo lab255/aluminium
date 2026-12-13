@@ -762,8 +762,7 @@ fn without_clock(tree: &str) -> String {
 #[test]
 fn the_gallery_ui_automation_tree_equals_the_headless_a11y_tree() {
     let _serial = serial();
-    let app =
-        || App::new().window(Window::new("Aluminium Gallery", gallery::ui).size(760.0, 560.0));
+    let app = gallery::app;
     let headless = HeadlessUi::new(native(app()));
     // The gallery loads its image relative to the workspace root, where the
     // example runs from.

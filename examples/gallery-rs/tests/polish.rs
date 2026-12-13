@@ -122,8 +122,8 @@ const KNOWN: &[Known] = &[
         assertion: "baselines_align",
         contains: "form \"\"",
     },
-    // WS-1D2: a split view's pane sizes are not rounded to the device
-    // pixel grid, so the Navigation page's nested split (and the labels in
+    // WS-3: a split view's pane sizes are not snapped to the device pixel
+    // grid in the layout pass, so the Navigation page's nested split (and the labels in
     // its panes) end between device pixels at 1.25x and 1.5x.
     Known {
         pages: &[D::Navigation],

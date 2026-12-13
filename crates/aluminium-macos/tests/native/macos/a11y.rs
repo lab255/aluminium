@@ -30,15 +30,14 @@ pub const TESTS: &[(&str, fn())] = &[
     ),
 ];
 
-/// The gallery window, as its accessibility snapshot test builds it, in
-/// the light appearance so its "Effective appearance" label reads the same
-/// on any system setting.
+/// The gallery as `main` runs it, in the light appearance so the tree
+/// reads the same on any system setting.
 fn gallery_app() -> App {
-    App::new().window(
-        Window::new("Aluminium Gallery", gallery::ui)
-            .size(760.0, 560.0)
-            .appearance(WindowAppearance::Light),
-    )
+    let mut app = gallery::app();
+    for window in &mut app.windows {
+        window.appearance = WindowAppearance::Light;
+    }
+    app
 }
 
 /// Every widget of the gallery appears in the platform accessibility tree
