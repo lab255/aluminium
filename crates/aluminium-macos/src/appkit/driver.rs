@@ -13,7 +13,7 @@ use aluminium_core::inspect::{
 };
 use aluminium_core::protocol::{
     Appearance, ButtonStyle, ControlSize, CursorKind, Event, Key, Modifiers, Mutation,
-    PointerButton, Rect, TextMeasurer, ToolbarItemId, Truncation, WidgetId, WindowId,
+    PointerButton, Rect, TextMeasurer, ToolbarItemId, Truncation, WidgetId, WindowId, WindowInsets,
 };
 use aluminium_core::{AluError, App, UiCore};
 
@@ -23,7 +23,7 @@ use objc2::{msg_send, MainThreadMarker, Message};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSControl,
     NSControlSize, NSControlStateValueOn, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
-    NSLineBreakMode, NSResponder, NSTextView, NSView, NSWindow,
+    NSLineBreakMode, NSResponder, NSSearchToolbarItem, NSTextView, NSView, NSWindow,
 };
 use objc2_foundation::{
     NSDate, NSDefaultRunLoopMode, NSObjectProtocol, NSRange, NSRunLoop, NSRunLoopCommonModes,
@@ -1406,9 +1406,7 @@ impl BackendTestDriver for MacosTestDriver {
         snapshot.scale = native.backingScaleFactor() as f32;
         // What the title bar covers, read from AppKit; zero for a window
         // whose content starts below it.
-        if entry.style == aluminium_core::WindowStyle::FullSizeContent {
-            snapshot.insets = super::window::content_insets(native);
-        }
+        snapshot.insets = self.window_insets(window).unwrap_or(WindowInsets::ZERO);
         Some(snapshot)
     }
 
@@ -2018,6 +2016,61 @@ impl MacosTestDriver {
             };
         }
         Ok(())
+    }
+
+    /// Type `text` into the native search field of the toolbar's search
+    /// item (an `NSSearchToolbarItem`), as a user does: the field takes
+    /// focus and `text` replaces what it holds, after which AppKit sends
+    /// the field's action, reported as `ToolbarSearchChanged`. A disabled
+    /// item ignores it, as for a user. Errors when the item is not a
+    /// search item or its field is not on screen (in the overflow menu).
+    pub fn type_in_toolbar_search(
+        &mut self,
+        window: WindowId,
+        item: ToolbarItemId,
+        text: &str,
+    ) -> Result<(), String> {
+        let native = self
+            .toolbar_item(window, item)
+            .ok_or_else(|| format!("window {} has no toolbar item {}", window.0, item.0))?;
+        let search = native
+            .downcast::<NSSearchToolbarItem>()
+            .map_err(|_| format!("toolbar item {} is not a search field", item.0))?;
+        if !search.isEnabled() {
+            return Ok(());
+        }
+        let field = search.searchField();
+        if field.window().is_none() || field.isHiddenOrHasHiddenAncestor() {
+            return Err(format!(
+                "the search field of toolbar item {} is not on screen",
+                item.0
+            ));
+        }
+        if !self.type_into(&field, text) {
+            return Err(format!(
+                "the search field of toolbar item {} did not take focus",
+                item.0
+            ));
+        }
+        Ok(())
+    }
+
+    /// The insets `window`'s title bar and toolbar cover, read from AppKit
+    /// now (the content view less `contentLayoutRect`, 32pt at the top on
+    /// macOS 27): what the backend reports with `WindowInsetsChanged`.
+    /// Zero for a window whose content starts below its title bar (any
+    /// style but `FullSizeContent`), as the backend reports none for it.
+    /// `None` for a window that is not open.
+    pub fn window_insets(&self, window: WindowId) -> Option<WindowInsets> {
+        let state = self.shared.state.borrow();
+        let entry = state.windows.get(&window)?;
+        Some(
+            if entry.style == aluminium_core::WindowStyle::FullSizeContent {
+                super::window::content_insets(&entry.window)
+            } else {
+                WindowInsets::ZERO
+            },
+        )
     }
 
     /// A left click at `point` (window coordinates, y-up) in `window`.

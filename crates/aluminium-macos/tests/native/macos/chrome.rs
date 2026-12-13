@@ -83,6 +83,14 @@ pub const TESTS: &[(&str, fn())] = &[
         typing_in_the_toolbar_search_field_reports_its_text,
     ),
     (
+        "chrome::the_driver_types_in_the_toolbar_search_field",
+        the_driver_types_in_the_toolbar_search_field,
+    ),
+    (
+        "chrome::the_driver_reads_the_native_insets_the_core_hears",
+        the_driver_reads_the_native_insets_the_core_hears,
+    ),
+    (
         "chrome::split_panes_are_laid_out_side_by_side",
         split_panes_are_laid_out_side_by_side,
     ),
@@ -231,6 +239,44 @@ fn a_full_size_content_window_reports_the_title_bar_as_insets() {
     );
 }
 
+/// `MacosTestDriver::window_insets` reads the title bar AppKit draws
+/// (32pt at the top on macOS 27, not the headless 28), the same insets
+/// the snapshot and the core hold; zero for a window whose content starts
+/// below its title bar, `None` for no window.
+fn the_driver_reads_the_native_insets_the_core_hears() {
+    let app = App::new()
+        .window(
+            Window::new("Inset", || {
+                Text::dynamic(|| format!("top {}", use_window_insets().top))
+                    .test_id("label")
+                    .into()
+            })
+            .style(WindowStyle::FullSizeContent)
+            .size(400.0, 300.0),
+        )
+        .window(Window::new("Titled", || Text::new("b").into()));
+    let mut driver = driver(app);
+    driver.pump(SETTLE);
+    let window = WindowId(1);
+    let native = driver.window(window).expect("window");
+    let content = native.contentView().expect("content").frame();
+    let layout = native.contentLayoutRect();
+    let title_bar = content.size.height - (layout.origin.y + layout.size.height);
+    let insets = driver.window_insets(window).expect("open");
+    assert!(
+        (f64::from(insets.top) - title_bar).abs() <= 0.5 && insets.top >= 28.0,
+        "insets {insets:?}, AppKit's title bar is {title_bar}"
+    );
+    assert_eq!(driver.window_snapshot(window).unwrap().insets, insets);
+    let label = driver.snapshot(by_test_id(&driver, "label")).unwrap();
+    assert_eq!(label.text.as_deref(), Some(&*format!("top {}", insets.top)));
+    assert_eq!(
+        driver.window_insets(WindowId(2)),
+        Some(aluminium_core::WindowInsets::ZERO)
+    );
+    assert_eq!(driver.window_insets(WindowId(9)), None);
+}
+
 fn window_styles_set_the_toolbar_style() {
     use objc2_app_kit::NSWindowToolbarStyle;
     let app = App::new()
@@ -359,6 +405,33 @@ fn typing_in_the_toolbar_search_field_reports_its_text() {
     unsafe { editor.insertText(&NSString::from_str("abc")) };
     driver.pump(SETTLE);
     assert_eq!(take_log().last().map(String::as_str), Some("search abc"));
+}
+
+/// `MacosTestDriver::type_in_toolbar_search` types into the native
+/// `NSSearchToolbarItem`'s field: each call replaces the text and reaches
+/// the item's `on_change`. Any other item is refused.
+fn the_driver_types_in_the_toolbar_search_field() {
+    let mut driver = driver(toolbar_app());
+    let window = WindowId(1);
+    driver.pump(SETTLE);
+    let search = item_id(&driver, "Search");
+    driver
+        .type_in_toolbar_search(window, search, "abc")
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(take_log().last().map(String::as_str), Some("search abc"));
+    driver.type_in_toolbar_search(window, search, "xy").unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(take_log().last().map(String::as_str), Some("search xy"));
+    let field = driver
+        .toolbar_item(window, search)
+        .unwrap()
+        .downcast::<NSSearchToolbarItem>()
+        .unwrap()
+        .searchField();
+    assert_eq!(field.stringValue().to_string(), "xy");
+    let add = item_id(&driver, "Add");
+    assert!(driver.type_in_toolbar_search(window, add, "abc").is_err());
 }
 
 // ---- split views ---------------------------------------------------------------
