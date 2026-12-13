@@ -580,6 +580,12 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
     }
 
     /// The driver's clipboard, if it equals the shadow's.
+    /// Placed by the shadow: frames match the backend's after every step
+    /// (they are compared), so the point is where the platform shows it.
+    fn window_point(&self, id: WidgetId) -> Result<(WindowId, f32, f32), String> {
+        self.shadow.window_point(id)
+    }
+
     fn clipboard(&self) -> Result<Option<String>, String> {
         let want = self.shadow.clipboard()?;
         // WS-1D's `BackendTestDriver::clipboard_text`.

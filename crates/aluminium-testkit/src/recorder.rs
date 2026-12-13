@@ -778,6 +778,8 @@ impl Mirror {
                     placeholder: w.placeholder.clone(),
                     test_id: w.test_id.clone(),
                     clickable: w.clickable,
+                    context_menu: w.context_menu,
+                    button_role: w.button_role,
                     state: Some(self.snapshot(*id, w)),
                 })
                 .collect(),

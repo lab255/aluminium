@@ -47,6 +47,18 @@ pub struct NodeInfo {
     ///
     /// [`Locator::resolve_click`]: crate::Locator::resolve_click
     pub clickable: bool,
+    /// `Prop::ContextMenu`, as the reference applied it. A secondary click
+    /// located on a widget without one goes to the nearest container that
+    /// has one (see [`Locator::resolve_context_menu`]): a list row, by its
+    /// title.
+    ///
+    /// [`Locator::resolve_context_menu`]: crate::Locator::resolve_context_menu
+    pub context_menu: bool,
+    /// `Prop::ButtonRole`, as the reference applied it, to locate a
+    /// dialog's default or cancel button ([`Locator::Role`]).
+    ///
+    /// [`Locator::Role`]: crate::Locator::Role
+    pub button_role: aluminium_core::ButtonRole,
     /// The widget's state; `None` when a native driver has no widget for an
     /// id the reference tree contains.
     pub state: Option<WidgetSnapshot>,
@@ -188,6 +200,8 @@ impl Tree {
                 placeholder: String::new(),
                 test_id: None,
                 clickable: false,
+                context_menu: false,
+                button_role: aluminium_core::ButtonRole::Normal,
                 state: Some(state),
             });
         }
