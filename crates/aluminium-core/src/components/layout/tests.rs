@@ -4,7 +4,7 @@ use super::*;
 use crate::headless::HeadlessUi;
 use crate::protocol::Rect;
 use crate::style::{Align, Justify};
-use crate::theme::{Insets, LayoutMetrics, Length, Space, Theme};
+use crate::theme::{Insets, LayoutMetrics, Length, Space, TextRole, Theme};
 use crate::view::{Button, Column, Scroll, Text, View};
 use crate::{App, ThemeScope, Window};
 
@@ -137,13 +137,15 @@ fn a_page_fills_and_keeps_the_window_margin() {
                 .into()
         });
         let m = layout.window_margin;
+        // WS-9 Phase D: the block margin above and below.
+        let block = layout.window_margin_block;
         // The label's text, not its frame, is the margin from the edge
         // (its frame hangs 2pt outside on each side since Phase B).
         let first = alignment_rect(&ui, "first");
-        assert_eq!((first.x, first.y), (m, m), "{name}");
+        assert_eq!((first.x, first.y), (m, block), "{name}");
         assert_eq!(first.width, 500.0 - 2.0 * m, "{name}");
         let last = frame(&ui, "last");
-        assert_eq!(last.y + last.height, 400.0 - m, "{name}: at the bottom");
+        assert_eq!(last.y + last.height, 400.0 - block, "{name}: at the bottom");
         // The page's own scroll view holds the list's.
         let scroll = ui.widget(ui.find_by_test_id("list").expect("list")).frame;
         assert!(scroll.height > 0.0, "{name}: the scroll gets the room");
@@ -177,8 +179,9 @@ fn a_page_inside_a_container_fills_it_and_follows_a_theme_scope() {
     assert_eq!(next.y - (inside.y + inside.height), 4.0);
     assert_eq!(
         PageProps::default().margin,
-        Insets::all(Space::WindowMargin)
+        Insets::symmetric(Space::WindowMargin, Space::WindowMarginBlock)
     );
+    assert_eq!(PageProps::default().margin, Insets::PAGE);
 }
 
 /// First baselines from the Phase A API: a control's text inset plus its
@@ -695,8 +698,64 @@ fn a_wide_page_centres_its_content_at_the_maximum_width() {
                 assert_eq!(content.x, m, "{name}");
             }
         }
-        assert_eq!(content.y, m, "{name}");
+        assert_eq!(content.y, layout.window_margin_block, "{name}");
     }
+}
+
+/// WS-9 Phase D: a `Full` page does not clamp its content; a `Readable`
+/// one (the default) does, and both keep the block margin.
+#[test]
+fn a_full_page_does_not_clamp_its_content() {
+    for (name, table) in TABLES {
+        let layout = table();
+        let ui = run(layout, 1400.0, 400.0, || {
+            Page::new()
+                .width(PageWidth::Full)
+                .child(Text::new("content"))
+                .into()
+        });
+        let content = alignment_rect(&ui, "content");
+        let m = layout.window_margin;
+        assert_eq!(content.width, 1400.0 - 2.0 * m, "{name}");
+        assert_eq!(content.x, m, "{name}");
+        assert_eq!(content.y, layout.window_margin_block, "{name}");
+    }
+    assert_eq!(PageProps::default().width, PageWidth::Readable);
+}
+
+/// WS-9 Phase D (requested by WS-10 Phase B): a page's title is a
+/// `Title1` heading above its content, at the block margin, one page gap
+/// above the first child.
+#[test]
+fn a_page_title_is_a_title1_heading_above_its_content() {
+    for (name, table) in TABLES {
+        let layout = table();
+        let ui = run(layout, 500.0, 400.0, || {
+            Page::new()
+                .title("Appearance")
+                .child(Text::new("first"))
+                .into()
+        });
+        let title = alignment_rect(&ui, "Appearance");
+        assert_eq!(
+            (title.x, title.y),
+            (layout.window_margin, layout.window_margin_block),
+            "{name}"
+        );
+        let size = ui
+            .widget(ui.find_by_text("Appearance").expect("title"))
+            .font_size;
+        assert_eq!(
+            size,
+            Some(Theme::system().type_scale.get(TextRole::Title1).size),
+            "{name}"
+        );
+        let first = alignment_rect(&ui, "first");
+        assert_eq!(first.y - (title.y + title.height), layout.control, "{name}");
+    }
+    let page = Page::new().title("A");
+    assert_eq!(page.props.title.as_deref(), Some("A"));
+    assert_eq!(PageProps::default().title, None);
 }
 
 /// Acceptance: a `Page` scrolls when it is shorter than its content, and

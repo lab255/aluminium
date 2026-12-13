@@ -329,6 +329,15 @@ impl Insets {
         bottom: Length::Space(Space::RowInsetVertical, 1.0),
     };
 
+    /// A page's margin: [`Space::WindowMargin`] at the leading and
+    /// trailing edges, [`Space::WindowMarginBlock`] at the top and bottom.
+    pub const PAGE: Insets = Insets {
+        left: Length::Space(Space::WindowMargin, 1.0),
+        top: Length::Space(Space::WindowMarginBlock, 1.0),
+        right: Length::Space(Space::WindowMargin, 1.0),
+        bottom: Length::Space(Space::WindowMarginBlock, 1.0),
+    };
+
     /// The insets in logical points under `theme`.
     pub fn resolve(self, theme: &Theme) -> Edges {
         Edges {
