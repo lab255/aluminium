@@ -479,8 +479,40 @@ fn clipboard_text_goes_to_the_drivers_own_clipboard() {
     );
 }
 
+/// `on_start` runs in the initial batch: its clipboard write and URL go to
+/// the driver's stubs too, never the user's clipboard or browser.
+#[test]
+fn clipboard_and_urls_from_on_start_are_stubbed() {
+    let _serial = serial();
+    let driver = start(
+        App::new()
+            .on_start(|_| {
+                assert!(set_clipboard_text("from on_start"));
+                assert!(open_url("https://example.invalid/from-on-start"));
+            })
+            .window(Window::new("Start", || Text::new("started").into())),
+    );
+    assert_eq!(
+        driver.clipboard_text().expect("readback").as_deref(),
+        Some("from on_start"),
+        "the initial batch's write went to the stub"
+    );
+    assert_eq!(
+        driver.opened_urls(),
+        ["https://example.invalid/from-on-start"],
+        "the initial batch's URL was recorded, not opened"
+    );
+}
+
+/// The real clipboard (CF_UNICODETEXT), only with
+/// `ALUMINIUM_TEST_SYSTEM_CLIPBOARD=1`: it replaces what the clipboard
+/// holds, so it runs only where that is wanted (a disposable runner).
 #[test]
 fn clipboard_text_reaches_the_system_clipboard() {
+    if std::env::var("ALUMINIUM_TEST_SYSTEM_CLIPBOARD").as_deref() != Ok("1") {
+        eprintln!("skipped: set ALUMINIUM_TEST_SYSTEM_CLIPBOARD=1 to write the real clipboard");
+        return;
+    }
     let _serial = serial();
     let text = format!("aluminium clipboard {}", std::process::id());
     let t = text.clone();
@@ -822,4 +854,62 @@ fn a_popover_shown_from_a_status_item_click_is_a_no_op() {
         driver.take_error().is_none(),
         "no panic reached the backend"
     );
+}
+
+/// The highest signal slot 200 fresh signals reach (they are disposed at
+/// once): with no leak, the same before and after any amount of work; each
+/// signal leaked in between raises it by one. (The runtime keeps no public
+/// count; a key prints as `SignalKey(<index>v<version>)`.)
+fn signal_high_water() -> usize {
+    use aluminium_core::reactive::{create_scope, dispose_scope};
+    let (scope, keys) = create_scope(|| {
+        (0..200)
+            .map(|_| format!("{:?}", signal(0u8)))
+            .collect::<Vec<_>>()
+    });
+    dispose_scope(scope);
+    keys.iter()
+        .filter_map(|k| {
+            let digits: String = k
+                .chars()
+                .skip_while(|c| !c.is_ascii_digit())
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            digits.parse().ok()
+        })
+        .max()
+        .expect("signal keys")
+}
+
+/// 100 windowless `Popover::show()` calls from a status item's handler
+/// leave no signal behind (the no-op's closed handle owns none).
+#[test]
+fn a_hundred_windowless_popovers_leave_no_live_signal() {
+    let _serial = serial();
+    let mut driver = start(app_with(|| {
+        StatusItem::new("Pop").on_click(|_| {
+            let handle = Popover::new(|| Text::new("Details").into()).show();
+            handle.close();
+        })
+    }));
+    let id = only_item(&driver);
+    // One round first, so whatever a click allocates for good is counted
+    // before the baseline.
+    driver
+        .click_status_item(id, PointerButton::Primary)
+        .unwrap();
+    driver.pump(SETTLE);
+    let before = signal_high_water();
+    for _ in 0..100 {
+        driver
+            .click_status_item(id, PointerButton::Primary)
+            .unwrap();
+    }
+    driver.pump(SETTLE);
+    let after = signal_high_water();
+    assert!(
+        after < before + 20,
+        "100 windowless popovers raised the signal high-water mark from {before} to {after}"
+    );
+    assert!(details(&driver).is_none());
 }

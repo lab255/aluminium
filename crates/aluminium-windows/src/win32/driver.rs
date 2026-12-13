@@ -118,7 +118,8 @@ impl Win32TestDriver {
     }
 
     fn start(core: UiCore, platform_measurer: bool) -> Result<Self, AluError> {
-        let session = Session::start(core, platform_measurer, true)?;
+        // Stubs the clipboard and URLs before the initial batch (WS-5E).
+        let session = Session::start(core, platform_measurer, true, true)?;
         // A file dialog nobody armed an answer for is cancelled (through
         // its own Cancel button), never left blocking the pump. Dialogs
         // open from the message loop, which has not run yet.
@@ -127,10 +128,6 @@ impl Win32TestDriver {
         *session.shared.context_responses.borrow_mut() = Some(Default::default());
         // And an alert nobody armed an answer for is dismissed.
         *session.shared.alert_responses.borrow_mut() = Some(Default::default());
-        // WS-5E: a status menu nobody armed an answer for is dismissed, and
-        // the clipboard and URLs are stubbed at the boundary
-        // (`services.rs`, `driver_kinds.rs`).
-        super::driver_kinds::arm(&session.shared);
         let driver = Win32TestDriver {
             session,
             composition_base: HashMap::new(),

@@ -189,7 +189,7 @@ pub(super) const DEFAULT_WHEEL_LINES: u32 = 3;
 
 /// Drive `core` with the Win32 event loop until the core sends `Quit`.
 pub fn run(core: UiCore) -> Result<(), AluError> {
-    Session::start(core, true, false)?.run_loop()
+    Session::start(core, true, false, false)?.run_loop()
 }
 
 /// What this backend supports beyond the base protocol, on this system:
@@ -221,7 +221,12 @@ impl Session {
     /// passes `false` after installing its own.
     /// `log_events` records every event delivered to the core in
     /// `Shared::event_log`, from the first one on.
-    fn start(core: UiCore, platform_measurer: bool, log_events: bool) -> Result<Self, AluError> {
+    fn start(
+        core: UiCore,
+        platform_measurer: bool,
+        log_events: bool,
+        test_boundaries: bool,
+    ) -> Result<Self, AluError> {
         // Per-monitor DPI awareness must be set before any window is
         // created. It fails when awareness was already set (by a manifest,
         // or an earlier session in this process) — fine.
@@ -346,6 +351,13 @@ impl Session {
         // Logoff and shutdown requests, even with no app window open.
         if let Some(hwnd) = lifecycle::create_broadcast_window(&session.shared) {
             session.shared.state.borrow_mut().broadcast_hwnd = hwnd;
+        }
+
+        // A test driver's session stubs the clipboard and URLs (and answers
+        // status menus) from the start: the initial batch can already
+        // carry `SetClipboardText` or `OpenUrl` (from `App::on_start`).
+        if test_boundaries {
+            driver_kinds::arm(&session.shared);
         }
 
         // Initial batch; `show_created_windows` reveals the windows only
