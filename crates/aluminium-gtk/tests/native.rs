@@ -20,6 +20,7 @@ mod apps;
 #[cfg(target_os = "linux")]
 #[path = "native/cases.rs"]
 mod cases;
+#[cfg(target_os = "linux")]
 #[path = "native/chrome_d.rs"]
 mod chrome_d;
 #[cfg(target_os = "linux")]
