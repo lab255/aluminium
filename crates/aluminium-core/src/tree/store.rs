@@ -52,6 +52,11 @@ pub(crate) struct Node {
     pub listen: EventMask,
     /// Text edits so far (see `AppEvent::Node::seq`).
     pub text_seq: u64,
+    /// An editable node whose text a build or the ops client set (at
+    /// creation or since), as opposed to text only the user typed. A
+    /// reused node keeps typed text; text a build set and no longer sets
+    /// remounts it (see the reconciler's `patch_element`).
+    pub text_from_build: bool,
     /// The node is a window's root.
     pub is_root: bool,
     /// `Focusable` as the ops client set it; `None` lets its listeners
@@ -573,6 +578,7 @@ impl Tree {
             create_props: Vec::new(),
             listen: EventMask::NONE,
             text_seq: 0,
+            text_from_build: is_editable(kind) && props.iter().any(|p| matches!(p, Prop::Text(_))),
             is_root: false,
             explicit_focusable: None,
             layout_transparent: false,
@@ -903,6 +909,9 @@ impl Tree {
         }
         let widget = self.nodes[key].widget;
         let editable_text = is_editable(kind) && matches!(prop, Prop::Text(_));
+        if editable_text {
+            self.nodes[key].text_from_build = true;
+        }
 
         // Controlled-input echo suppression: don't push a text value the
         // native widget already has (it would reset the caret).
