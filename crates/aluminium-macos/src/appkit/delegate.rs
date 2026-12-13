@@ -535,6 +535,23 @@ define_class!(
         fn window_did_end_live_resize(&self, notification: &NSNotification) {
             self.notify_resized(notification);
         }
+
+        // Full screen hides the title bar: the insets change.
+        // SAFETY: the signature matches the protocol method.
+        #[unsafe(method(windowDidEnterFullScreen:))]
+        fn window_did_enter_full_screen(&self, _notification: &NSNotification) {
+            if let Some(shared) = self.ivars().shared.upgrade() {
+                shared.report_chrome();
+            }
+        }
+
+        // SAFETY: the signature matches the protocol method.
+        #[unsafe(method(windowDidExitFullScreen:))]
+        fn window_did_exit_full_screen(&self, _notification: &NSNotification) {
+            if let Some(shared) = self.ivars().shared.upgrade() {
+                shared.report_chrome();
+            }
+        }
     }
 
     // SAFETY: `NSApplicationDelegate` has no safety requirements.
@@ -658,5 +675,8 @@ impl AluDelegate {
             }
         };
         shared.dispatch(event);
+        // A resize can change what the title bar covers (a toolbar that
+        // wraps, full screen).
+        shared.report_chrome();
     }
 }
