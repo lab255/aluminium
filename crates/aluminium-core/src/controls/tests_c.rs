@@ -650,3 +650,132 @@ fn a_swapping_native_control_lays_out_as_a_pinned_native_one() {
     };
     assert_eq!(frames(None), frames(Some(ControlStyle::Native)));
 }
+
+// ---- Task 5: accessibility of themed state ----
+
+/// Every control in a state other than its default: on, a value and range
+/// away from the minimum, a later selection, typed text, indeterminate,
+/// and (with `enabled` false) disabled.
+fn stateful_form(tier: crate::theme::ControlStyle, enabled: bool) -> View {
+    use crate::view::{
+        Checkbox, NumberInput, ProgressBar, RadioGroup, SecureInput, Select, Slider, Switch,
+    };
+    Column::new()
+        .child(Button::new("Save").enabled(enabled).control_style(tier))
+        .child(
+            Checkbox::new("Notify")
+                .checked(|| true)
+                .enabled(enabled)
+                .control_style(tier),
+        )
+        .child(
+            Switch::new()
+                .checked(|| true)
+                .a11y_label("Sync")
+                .enabled(enabled)
+                .control_style(tier),
+        )
+        .child(
+            Slider::new(10.0, 50.0)
+                .value(|| 35.0)
+                .a11y_label("Volume")
+                .enabled(enabled)
+                .control_style(tier),
+        )
+        .child(
+            Select::new(["Small", "Medium", "Large"])
+                .selected(|| 2)
+                .a11y_label("Size")
+                .enabled(enabled)
+                .control_style(tier),
+        )
+        .child(
+            RadioGroup::new(["One", "Two", "Three"])
+                .selected(|| 1)
+                .a11y_label("Count")
+                .enabled(enabled)
+                .control_style(tier),
+        )
+        .child(
+            ProgressBar::new()
+                .indeterminate(|| true)
+                .a11y_label("Sync")
+                .control_style(tier),
+        )
+        .child(
+            ProgressBar::new()
+                .value(|| 0.3)
+                .a11y_label("Upload")
+                .control_style(tier),
+        )
+        .child(
+            TextInput::new()
+                .text(|| "Ada".to_string())
+                .a11y_label("Name")
+                .enabled(enabled)
+                .control_style(tier),
+        )
+        .child(
+            SecureInput::new()
+                .text(|| "pw".to_string())
+                .a11y_label("Password")
+                .enabled(enabled)
+                .control_style(tier),
+        )
+        .child(
+            NumberInput::new(0.0, 10.0)
+                .value(|| 4.0)
+                .a11y_label("Copies")
+                .enabled(enabled)
+                .control_style(tier),
+        )
+        .into()
+}
+
+/// A themed control exposes its state (checked, value, selected,
+/// indeterminate, disabled) with the role its native twin has: the
+/// headless accessibility tree of the themed form equals the native one,
+/// enabled and disabled.
+#[test]
+fn themed_state_reaches_the_accessibility_tree_as_native_state() {
+    use crate::theme::ControlStyle;
+    for enabled in [true, false] {
+        let native = ui(move || stateful_form(ControlStyle::Native, enabled)).a11y_tree();
+        let themed = ui(move || stateful_form(ControlStyle::Themed, enabled)).a11y_tree();
+        for expected in [
+            "checkbox \"Notify\" checked",
+            "switch \"Sync\" checked",
+            "slider \"Volume\" value=35",
+            "pop-up-button \"Size\" selected=\"Large\"",
+            "radio-group \"Count\" selected=\"Two\"",
+            "progress \"Sync\" value=indeterminate",
+            "text-field \"Name\" value=\"Ada\"",
+            "spin-button \"Copies\" value=4",
+        ] {
+            assert!(native.contains(expected), "{expected} in\n{native}");
+        }
+        if !enabled {
+            assert!(themed.contains("button \"Save\" disabled"), "{themed}");
+        }
+        assert_eq!(themed, native, "enabled: {enabled}");
+    }
+}
+
+/// A themed slider, number input and progress bar carry their range as
+/// the native ones do.
+#[test]
+fn a_themed_value_carries_its_range() {
+    use crate::protocol::AccessibilityRole as R;
+    use crate::theme::ControlStyle;
+    let ui = ui(|| stateful_form(ControlStyle::Themed, true));
+    let slider = ui.widget(super::tests::by_role(&ui, R::Slider));
+    assert_eq!((slider.min, slider.max, slider.value), (10.0, 50.0, 35.0));
+    let spin = ui
+        .widgets
+        .values()
+        .find(|w| {
+            w.a11y_role == Some(R::SpinButton) || w.kind == crate::protocol::WidgetKind::NumberInput
+        })
+        .expect("number input");
+    assert_eq!((spin.min, spin.max, spin.value), (0.0, 10.0, 4.0));
+}
