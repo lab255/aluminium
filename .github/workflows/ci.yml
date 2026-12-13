@@ -495,7 +495,8 @@ jobs:
       # Sans (GNOME 48 on) where the image has it, else Cantarell. Each
       # capture's header names the face fontconfig resolved.
       - name: Select GNOME's interface font for the GTK captures (Linux)
-        if: runner.os == 'Linux'
+        # Runs when an earlier step failed, as the visual steps do.
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
         shell: bash
         run: |
           sudo apt-get install -y --no-install-recommends fonts-adwaita || true
