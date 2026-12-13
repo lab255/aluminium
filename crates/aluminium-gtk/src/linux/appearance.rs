@@ -202,17 +202,20 @@ impl SystemAppearance {
             Some(2) => return Appearance::Light,
             _ => {}
         }
-        if let Some(appearance) = self.interface_color_scheme() {
-            return appearance;
-        }
-        // libadwaita ignores the theme name: its style manager's own
-        // preference stands.
+        // libadwaita's style manager reads the portal itself and writes
+        // the scheme it renders into `gtk-interface-color-scheme`, so with
+        // it that setting says what the app forced, not what the system
+        // prefers: the manager's own preference stands (it also ignores
+        // the theme name).
         if let Some(dark) = super::adw::system_dark() {
             return if dark {
                 Appearance::Dark
             } else {
                 Appearance::Light
             };
+        }
+        if let Some(appearance) = self.interface_color_scheme() {
+            return appearance;
         }
         if self.theme_is_dark_only() || self.initial_prefer_dark {
             Appearance::Dark

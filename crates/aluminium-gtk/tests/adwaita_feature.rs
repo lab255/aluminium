@@ -3,7 +3,10 @@
 //! `libadwaita` feature, so an app built with `default-features = false`
 //! does not need libadwaita at all.
 //!
-//! Asked of Cargo itself, for the Linux target from any host.
+//! Asked of Cargo itself (offline), on Linux, where the Linux-only
+//! dependencies' sources are there to resolve.
+
+#![cfg(target_os = "linux")]
 
 use std::process::Command;
 
