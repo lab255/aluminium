@@ -196,14 +196,17 @@ fn next(state: &Rc<RefCell<QueueState>>) {
             Surface::new()
                 .padding(crate::theme::Insets::ROW)
                 .margin(Space::WindowMargin)
-                // TODO(WS-1D2): `AccessibilityRole::Status` and `announce()`.
-                .a11y_role(AccessibilityRole::Group)
+                // A status message: read out politely (below), without
+                // taking focus.
+                .a11y_role(AccessibilityRole::Status)
                 .a11y_label(message.clone())
                 .child(row),
             |c| c.toast,
         );
         slot_tagged(surface, tags::TOAST).into()
     });
+    // Assistive technology would not notice it otherwise.
+    crate::view::chrome::announce(props.message.clone());
     // Owned by the queue, not the scope of whoever showed the toast (which
     // may be gone before it fires): cancelled when the toast is dismissed.
     let weak = Rc::downgrade(state);
