@@ -340,8 +340,11 @@ NOTES_SCENE=delete-alert NOTES_APPEARANCE=dark cargo run -p showcase-notes  # op
 
 - **Commands, declared once** (`App::commands`): New Note (primary+N), New
   Folder (primary+shift+N), Delete (the Delete key; asks with an `Alert`
-  that has "Don't ask again", then offers Undo in a `Toast`), Move to
-  Folder…, Share (copies the note to the clipboard), Find (primary+F),
+  that names the note and deletes that note whatever is selected by then,
+  and whose "Don't ask again" counts only when Delete is confirmed; then
+  offers Undo in a `Toast`, except for a permanent delete from the Trash),
+  Move to Folder…, Share (copies the note to the clipboard; it turns itself
+  off once the system refuses a copy), Find (primary+F),
   Toggle Sidebar, Settings (from `App::settings`), and the standard Edit,
   Window and Help commands. The menu bar, the toolbar, the note list's
   context menu and the buttons are derived from them; `tests/notes.rs`
@@ -349,13 +352,19 @@ NOTES_SCENE=delete-alert NOTES_APPEARANCE=dark cargo run -p showcase-notes  # op
   each idiom.
 - **State** is plain signals in one `Notes` value shared by the window, the
   commands and the settings. Sample data and "today" are fixed, so every
-  scene is deterministic.
+  scene is deterministic. A dialog's draft state (a folder name, a choice,
+  the "Don't ask again" box) lives in a reactive scope of its own, disposed
+  when the dialog closes.
 - **Compact width** (below `Breakpoint::COMPACT_MAX`): the sidebar
-  collapses, and the list and the editor become a stack; Back returns to
-  the list with the selection kept.
+  collapses, and the list and the editor become a stack; a click on a row
+  opens its note (the selected one too), and Back returns to the list with
+  the selection kept.
 
-Scenes (`tests/visual/scenes/showcase-notes.scenes`; all eleven are also
-reached through input under the three presets in `tests/notes.rs`) and the
+Scenes (`tests/visual/scenes/showcase-notes.scenes`, where `compact`,
+`delete-alert` and `delete-toast` run today and the rest wait for WS-7D's
+scene steps; all eleven are also reached through input under the three
+presets in `tests/notes.rs`, and `tests/polish.rs` checks each of them and
+the settings panes) and the
 `DESIGN_SYSTEM.md` §5.2 rows each covers:
 
 | §5.2 row | Scene |
