@@ -705,6 +705,15 @@ impl SurfaceView {
         self.ivars().role.get().map(super::surface_role::role_look)
     }
 
+    /// The `Shadow` prop, or the role's shadow when the app set none.
+    fn effective_shadow(&self) -> Option<(Retained<NSColor>, Shadow)> {
+        self.ivars()
+            .shadow
+            .borrow()
+            .clone()
+            .or_else(|| self.role_look()?.shadow)
+    }
+
     /// The `SurfaceRole` prop, for the test driver.
     pub(super) fn surface_role(&self) -> Option<aluminium_core::SurfaceRole> {
         self.ivars().role.get()
@@ -777,7 +786,7 @@ impl SurfaceView {
         // With a material, the background tints the effect; with a shadow,
         // this view's layer cannot clip, so the content's layer, which
         // does, carries the background.
-        let tinted = self.effective_material().is_some() || self.ivars().shadow.borrow().is_some();
+        let tinted = self.effective_material().is_some() || self.effective_shadow().is_some();
         let (own, tint) = if tinted {
             (None, background.as_deref())
         } else {
@@ -798,12 +807,7 @@ impl SurfaceView {
                 }
             }
         }
-        let shadow = self
-            .ivars()
-            .shadow
-            .borrow()
-            .as_ref()
-            .map(|(c, _)| c.clone());
+        let shadow = self.effective_shadow().map(|(c, _)| c);
         set_layer_color(self, self, LayerColor::Shadow, shadow.as_deref());
     }
 
@@ -860,7 +864,7 @@ impl SurfaceView {
         let Some(host) = self.layer() else {
             return;
         };
-        let shadow = self.ivars().shadow.borrow().as_ref().map(|(_, s)| *s);
+        let shadow = self.effective_shadow().map(|(_, s)| s);
         let radii = self.effective_radii();
         let bounds = self.bounds();
         // Whether the layer's minimum y is the view's top edge, by AppKit's

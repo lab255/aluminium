@@ -12,9 +12,11 @@ use std::rc::Rc;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Mutation, Prop};
+use aluminium_core::SurfaceRole;
 use aluminium_core::{Edge, Key, Modifiers, WidgetId, WidgetKind, WindowId};
 use aluminium_macos::MacosTestDriver;
-use objc2_foundation::NSRect;
+use objc2_app_kit::{NSVisualEffectMaterial, NSVisualEffectView};
+use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo, NSRect};
 
 use super::common::{driver, find_text, only, SETTLE};
 
@@ -22,6 +24,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "popover::a_popover_shows_on_its_preferred_edge_and_a_click_outside_dismisses_it",
         a_popover_shows_on_its_preferred_edge_and_a_click_outside_dismisses_it,
+    ),
+    (
+        "popover::the_popover_panel_has_appkits_popover_look",
+        the_popover_panel_has_appkits_popover_look,
     ),
     (
         "popover::a_popover_without_room_below_flips_above_its_anchor",
@@ -306,4 +312,44 @@ fn an_open_popover_follows_its_anchor_when_the_window_resizes() {
         "the popover kept its place next to the anchor: {} vs {before}",
         offset(&driver)
     );
+}
+
+fn the_popover_panel_has_appkits_popover_look() {
+    let mut driver = driver(popover_app(Edge::Bottom, Rc::default(), false));
+    let info = find_text(&driver, "Info");
+    driver.perform(info, NativeAction::Click);
+    driver.pump(SETTLE);
+    let panel = driver
+        .widget_ids()
+        .into_iter()
+        .find(|&id| driver.surface_role(id) == Some(SurfaceRole::Popover))
+        .expect("the panel carries the popover role");
+    let view = driver.view(panel).expect("view");
+    let effect = view
+        .subviews()
+        .iter()
+        .find_map(|v| v.downcast::<NSVisualEffectView>().ok())
+        .expect("a visual-effect view behind the panel");
+    assert_eq!(effect.material(), NSVisualEffectMaterial::Popover);
+    let layer = view.layer().expect("layer-backed");
+    let modern =
+        NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion {
+            majorVersion: 26,
+            minorVersion: 0,
+            patchVersion: 0,
+        });
+    // The shadow is on this view's layer, so the rounding and outline
+    // are on the clipping content layer (see `update_shape`).
+    assert!(layer.shadowOpacity() > 0.0, "a shadow");
+    assert!(layer.shadowRadius() >= 8.0, "a soft shadow");
+    assert!(layer.shadowColor().is_some());
+    let radius = if modern { 16.0 } else { 10.0 };
+    let rounded = std::iter::once(layer.clone())
+        .chain(view.subviews().iter().filter_map(|v| v.layer()))
+        .any(|l| l.cornerRadius() == radius);
+    assert!(rounded, "rounded to the system's {radius} pt");
+    let outlined = std::iter::once(layer)
+        .chain(view.subviews().iter().filter_map(|v| v.layer()))
+        .any(|l| l.borderWidth() == 1.0);
+    assert!(outlined, "a hairline outline");
 }
