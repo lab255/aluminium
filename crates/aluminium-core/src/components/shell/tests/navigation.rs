@@ -186,3 +186,178 @@ fn tabs_keep_each_tabs_content_and_present_by_idiom() {
         }
     }
 }
+
+#[test]
+fn an_untitled_sidebar_section_is_named_by_the_sidebar() {
+    let current = signal(Some(1u8));
+    let app = App::new().window(Window::new("t", move || {
+        Sidebar::new(current)
+            .label("Pages")
+            .section(SidebarSection::untitled().item(SidebarItem::new(1, "One")))
+            .section(SidebarSection::new("More").item(SidebarItem::new(2, "Two")))
+            .into()
+    }));
+    let ui = mount(app, Platform::MacOS, Caps::Full);
+    let lists: Vec<Option<String>> = tagged(&ui, crate::components::content::tags::LIST)
+        .into_iter()
+        .map(|id| ui.widgets[&id].a11y_label.clone())
+        .collect();
+    assert_eq!(
+        lists,
+        vec![Some("Pages".to_string()), Some("More".to_string())]
+    );
+}
+
+#[test]
+fn a_segmented_tab_strip_has_an_accessible_name() {
+    use crate::theme::{ControlStyle, ThemeScope};
+    for (label, want, style) in [
+        (None, "Tabs", ControlStyle::Auto),
+        (Some("Sections"), "Sections", ControlStyle::Auto),
+        (None, "Tabs", ControlStyle::Themed),
+    ] {
+        let current = signal(0u8);
+        let app = App::new().window(Window::new("t", move || {
+            let mut tabs = Tabs::new(current)
+                .style(crate::components::shell::TabsStyle::Segmented)
+                .tab(Tab::new(0, "One", || Text::new("one")))
+                .tab(Tab::new(1, "Two", || Text::new("two")));
+            if let Some(label) = label {
+                tabs = tabs.label(label);
+            }
+            ThemeScope::control_style(style, tabs).into()
+        }));
+        let ui = mount(app, Platform::MacOS, Caps::Full);
+        assert!(
+            ui.widgets
+                .values()
+                .any(|w| w.a11y_label.as_deref() == Some(want)),
+            "{want} {style:?}\n{}",
+            ui.a11y_tree()
+        );
+    }
+}
+
+#[test]
+fn a_collapsed_sidebar_shown_over_the_content_closes_with_its_split() {
+    let current = signal(Some("inbox"));
+    let split_shown = signal(true);
+    let app = App::new().window(
+        Window::new("Mail", move || {
+            Dyn::new(move || {
+                if split_shown.get() {
+                    NavigationSplit::new(
+                        move || {
+                            Sidebar::new(current).section(
+                                SidebarSection::new("Mail")
+                                    .item(SidebarItem::new("inbox", "Inbox")),
+                            )
+                        },
+                        || Text::new("body"),
+                    )
+                    .into()
+                } else {
+                    Text::new("elsewhere").into()
+                }
+            })
+            .into()
+        })
+        .size(500.0, 500.0),
+    );
+    let mut ui = mount(app, Platform::Windows, Caps::Full);
+    ui.click_id(tagged(&ui, tags::SIDEBAR_SHOW)[0]);
+    assert_eq!(visible(&ui, "Inbox"), 1, "shown over the content");
+    split_shown.set(false);
+    ui.flush();
+    assert_eq!(visible(&ui, "Inbox"), 0, "closed with the split");
+    assert!(ui.has_text("elsewhere"));
+}
+
+#[test]
+fn an_inspector_keeps_its_width_and_the_content_takes_the_rest() {
+    use crate::theme::WidthRange;
+    for caps in CAPS {
+        let app = App::new().window(
+            Window::new("Mail", move || {
+                NavigationSplit::new(
+                    move || {
+                        Sidebar::new(signal(None::<u8>))
+                            .section(SidebarSection::new("Mail").item(SidebarItem::new(1, "Inbox")))
+                    },
+                    || Text::new("document"),
+                )
+                .inspector(
+                    Inspector::new(|| Text::new("details"))
+                        .width(WidthRange::new(200.0, 220.0, 300.0)),
+                )
+                .into()
+            })
+            .size(1400.0, 600.0),
+        );
+        let mut ui = mount(app, Platform::MacOS, caps);
+        let frame = |ui: &HeadlessUi, text: &str| {
+            let id = ui
+                .widgets
+                .iter()
+                .find(|(id, w)| w.text == text && !ui.is_hidden(**id))
+                .map(|(id, _)| *id)
+                .unwrap_or_else(|| panic!("{text} not shown"));
+            ui.absolute_frame(id)
+        };
+        let details = frame(&ui, "details");
+        assert!(
+            (details.x - (1400.0 - 220.0)).abs() <= 1.0,
+            "{caps:?}: the inspector is 220 wide at the trailing edge: {details:?}"
+        );
+        let document = frame(&ui, "document");
+        assert!(
+            details.x - document.x > 800.0,
+            "{caps:?}: the content takes the rest"
+        );
+
+        ui.resize(W, 900.0, 600.0);
+        assert_eq!(visible(&ui, "details"), 0, "{caps:?}");
+        let document = frame(&ui, "document");
+        assert!(document.x < 300.0, "{caps:?}: {document:?}");
+    }
+}
+
+#[test]
+fn a_collapsed_sidebar_over_the_content_keeps_the_settings_entry() {
+    use crate::components::shell::{Settings, SettingsPane};
+    let app = App::new()
+        .settings(|| {
+            Settings::new().pane(SettingsPane::new(
+                "General",
+                crate::protocol::Icon::Settings,
+                || Text::new("general pane"),
+            ))
+        })
+        .window(
+            Window::new("Mail", move || {
+                NavigationSplit::new(
+                    move || {
+                        Sidebar::new(signal(Some(1u8)))
+                            .section(SidebarSection::new("Mail").item(SidebarItem::new(1, "Inbox")))
+                    },
+                    || Text::new("document"),
+                )
+                .into()
+            })
+            .size(480.0, 500.0),
+        );
+    let mut ui = mount(app, Platform::Windows, Caps::Full);
+    ui.click_id(tagged(&ui, tags::SIDEBAR_SHOW)[0]);
+    assert_eq!(
+        visible(&ui, "Settings"),
+        1,
+        "the entry is over the content too"
+    );
+    ui.click("Settings");
+    assert_eq!(visible(&ui, "general pane"), 1);
+    assert_eq!(
+        visible(&ui, "Inbox"),
+        0,
+        "opening settings hides the overlay"
+    );
+}

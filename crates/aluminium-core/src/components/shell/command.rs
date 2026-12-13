@@ -143,6 +143,8 @@ pub struct Command {
     pub(crate) enabled_with: Option<Rc<dyn Fn() -> bool>>,
     /// Rust adapter: `checked` derived from app state.
     pub(crate) checked_with: Option<Rc<dyn Fn() -> bool>>,
+    /// The confirmation's "Don't ask again" state, if it has one.
+    pub(crate) confirm_suppressed: Option<crate::reactive::Signal<bool>>,
 }
 
 impl Command {
@@ -153,6 +155,7 @@ impl Command {
             on_invoke: None,
             enabled_with: None,
             checked_with: None,
+            confirm_suppressed: None,
         }
     }
 
@@ -207,8 +210,13 @@ impl Command {
 
     /// Ask with `alert` before invoking: the command runs only if the user
     /// chooses the alert's default or destructive action.
+    ///
+    /// With [`Alert::suppression`], the command runs without asking while
+    /// its signal is true. Checking the box takes effect only when the user
+    /// confirms: a cancelled alert asks again next time.
     pub fn confirm(mut self, alert: Alert) -> Self {
         self.props.confirm = Some(alert.props);
+        self.confirm_suppressed = alert.suppressed;
         self
     }
 
@@ -370,15 +378,32 @@ pub(crate) fn invoke(command: &Command) -> bool {
     };
     match &command.props.confirm {
         None => crate::reactive::batch(|| run()),
+        Some(_)
+            if command
+                .confirm_suppressed
+                .is_some_and(|s| s.get_untracked()) =>
+        {
+            // "Don't ask again" was confirmed.
+            crate::reactive::batch(|| run());
+        }
         Some(alert) => {
+            let suppressed = command.confirm_suppressed;
             let alert = Alert {
                 props: alert.clone(),
                 on_choose: None,
-                suppressed: None,
+                suppressed,
             };
+            let recheck = command.clone();
             alert.show_then(move |role| {
                 if role.is_some_and(|r| r.confirms()) {
-                    run();
+                    // The command may have been disabled while the user
+                    // was answering.
+                    if crate::reactive::untrack(|| recheck.is_enabled()) {
+                        crate::reactive::batch(|| run());
+                    }
+                } else if let Some(s) = suppressed {
+                    // Only a confirmed choice stops the asking.
+                    s.set(false);
                 }
             });
         }
@@ -781,6 +806,10 @@ impl CommandButton for Button {
             }
         });
         crate::components::content::slot_tag(button.el_mut(), super::tags::COMMAND_BUTTON);
-        button
+        // Reachability matches the button by command id; a focus handle
+        // the app binds later replaces this one.
+        let handle = crate::runtime::FocusHandle::new();
+        super::reachability::register_surface(&command.props.id, &handle);
+        button.focus_handle(&handle)
     }
 }

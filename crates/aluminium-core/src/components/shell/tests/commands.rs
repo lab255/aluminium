@@ -155,6 +155,33 @@ fn reachability_reports_a_command_no_surface_shows() {
     );
 }
 
+/// A plain button titled like a command is not the command: reachability
+/// matches surfaces by command id, so `doc.save`, which no surface
+/// shows, is reported though a "Save" button is on screen.
+#[test]
+fn reachability_matches_by_id_not_title() {
+    let mut ui = mount(
+        App::new()
+            .commands(|| {
+                Commands::new().group(
+                    CommandGroup::Custom("Document".into()),
+                    [Command::new("doc.save", "Save")],
+                )
+            })
+            .window(Window::new("Doc", || {
+                Column::new().child(Button::new("Save")).into()
+            })),
+        Platform::Windows,
+        Caps::Full,
+    );
+    ui.menu_bar = None;
+    let declared = vec![("doc.save".to_string(), "Save".to_string())];
+    assert_eq!(
+        command_reachability(&mut ui, W, &declared),
+        vec!["Save".to_string()]
+    );
+}
+
 #[test]
 fn the_menu_bar_follows_the_idiom() {
     for (name, platform) in PLATFORMS {
@@ -308,4 +335,161 @@ fn a_toggle_command_shows_its_checked_state() {
         Some(true)
     );
     assert_eq!(ui.toolbar_item(W, "Sidebar").unwrap().checked, Some(true));
+}
+
+#[test]
+fn a_confirmation_with_suppression_stops_asking_once_confirmed_with_the_box_checked() {
+    let ran = signal(0u32);
+    let suppressed = signal(false);
+    let app = App::new()
+        .commands(move || {
+            Commands::new().command(
+                CommandGroup::Edit,
+                Command::new("note.erase", "Erase Note")
+                    .role(CommandRole::Destructive)
+                    .confirm(
+                        Alert::new("Erase the note?")
+                            .action(AlertAction::destructive("Erase"))
+                            .action(AlertAction::cancel())
+                            .suppression("Don't ask again", suppressed),
+                    )
+                    .on_invoke(move || ran.update(|n| *n += 1)),
+            )
+        })
+        .window(Window::new("Notes", || Column::new().into()));
+    let mut ui = mount(app, Platform::MacOS, Caps::Full);
+    let dialogs = |ui: &crate::headless::HeadlessUi| {
+        super::tagged(ui, crate::components::shell::tags::DIALOG).len()
+    };
+
+    // Checked, then cancelled: nothing runs and it asks again.
+    ui.choose_menu_item(&["Edit", "Erase Note"]).unwrap();
+    assert_eq!(dialogs(&ui), 1, "asks, with the checkbox");
+    ui.toggle("Don't ask again");
+    ui.press_key(W, Key::Escape, Modifiers::NONE);
+    assert_eq!(ran.get(), 0);
+    assert!(!suppressed.get(), "a cancelled alert keeps asking");
+
+    // Checked, then confirmed: it runs, and stops asking.
+    ui.choose_menu_item(&["Edit", "Erase Note"]).unwrap();
+    assert_eq!(dialogs(&ui), 1, "asks again");
+    ui.toggle("Don't ask again");
+    ui.click("Erase");
+    assert_eq!(ran.get(), 1);
+    assert!(suppressed.get());
+    ui.choose_menu_item(&["Edit", "Erase Note"]).unwrap();
+    assert_eq!(dialogs(&ui), 0, "no longer asks");
+    assert_eq!(ran.get(), 2);
+}
+
+#[test]
+fn a_command_disabled_while_its_confirmation_is_open_does_not_run() {
+    let ran = signal(0u32);
+    let enabled = signal(true);
+    let app = App::new()
+        .commands(move || {
+            Commands::new().command(
+                CommandGroup::Edit,
+                Command::new("note.erase", "Erase Note")
+                    .enabled(enabled)
+                    .confirm(
+                        Alert::new("Erase the note?")
+                            .action(AlertAction::destructive("Erase"))
+                            .action(AlertAction::cancel()),
+                    )
+                    .on_invoke(move || ran.update(|n| *n += 1)),
+            )
+        })
+        .window(Window::new("Notes", || Column::new().into()));
+    let mut ui = mount(app, Platform::MacOS, Caps::Full);
+    ui.choose_menu_item(&["Edit", "Erase Note"]).unwrap();
+    let (id, alert) = ui.only_alert();
+    let erase = alert
+        .buttons
+        .iter()
+        .position(|b| b.title == "Erase")
+        .unwrap();
+    enabled.set(false);
+    ui.flush();
+    ui.complete_alert(id, Some(erase));
+    assert_eq!(ran.get(), 0, "disabled before the user confirmed");
+}
+
+#[test]
+fn a_composed_toolbar_keeps_command_state_and_placement() {
+    use crate::protocol::ButtonStyle;
+    let shown = signal(false);
+    let app = App::new()
+        .commands(move || {
+            Commands::new()
+                .command(
+                    CommandGroup::View,
+                    Command::new("view.inspector", "Inspector")
+                        .checked(shown)
+                        .on_invoke(move || shown.update(|v| *v = !*v)),
+                )
+                .command(
+                    CommandGroup::File,
+                    Command::new("file.back", "Back").on_invoke(|| {}),
+                )
+                .command(
+                    CommandGroup::View,
+                    Command::new("view.mode", "Mode").on_invoke(|| {}),
+                )
+        })
+        .window(
+            Window::new("Doc", || Column::new().into())
+                .toolbar(|| {
+                    Toolbar::new()
+                        .item(ToolbarItem::command("view.inspector"))
+                        .item(ToolbarItem::search("Search"))
+                        .item(
+                            ToolbarItem::command("view.mode")
+                                .placement(ToolbarPlacement::Principal),
+                        )
+                        .item(
+                            ToolbarItem::command("file.back")
+                                .placement(ToolbarPlacement::Navigation),
+                        )
+                        .into()
+                })
+                .size(900.0, 400.0),
+        );
+    let mut ui = mount(app, Platform::MacOS, Caps::NoToolbars);
+    let button = |ui: &crate::headless::HeadlessUi, title: &str| {
+        ui.widgets
+            .iter()
+            .find(|(id, w)| {
+                w.text == title
+                    && w.kind == crate::protocol::WidgetKind::Button
+                    && !ui.is_hidden(**id)
+            })
+            .map(|(id, _)| *id)
+            .unwrap_or_else(|| panic!("no {title}"))
+    };
+    let inspector = button(&ui, "Inspector");
+    assert_ne!(ui.widgets[&inspector].button_style, ButtonStyle::Prominent);
+    assert!(!ui.widgets[&inspector].chrome.a11y_selected);
+    shown.set(true);
+    ui.flush();
+    let inspector = button(&ui, "Inspector");
+    assert_eq!(
+        ui.widgets[&inspector].button_style,
+        ButtonStyle::Prominent,
+        "checked"
+    );
+    assert!(ui.widgets[&inspector].chrome.a11y_selected);
+
+    let x = |ui: &crate::headless::HeadlessUi, title: &str| ui.absolute_frame(button(ui, title)).x;
+    let search = ui.only(crate::protocol::WidgetKind::TextInput);
+    let search_x = ui.absolute_frame(search).x;
+    assert!(x(&ui, "Back") < x(&ui, "Mode"), "navigation leads");
+    assert!(
+        x(&ui, "Mode") < x(&ui, "Inspector"),
+        "principal in the centre"
+    );
+    assert!(x(&ui, "Inspector") < search_x, "search last");
+    let mode = ui.absolute_frame(button(&ui, "Mode"));
+    let centre = mode.x + mode.width / 2.0;
+    assert!((centre - 450.0).abs() < 150.0, "near the centre: {centre}");
 }

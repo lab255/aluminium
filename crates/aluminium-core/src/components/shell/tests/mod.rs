@@ -64,15 +64,27 @@ pub(super) enum Caps {
     NoToolbars,
     /// No native toolbar nor split view.
     NoToolbarsOrSplits,
+    /// No modal surfaces nor button roles on surfaces, as the native
+    /// backends today: a dialog's panel claims Return and Escape itself.
+    NoModalSurfaces,
 }
 
-pub(super) const CAPS: [Caps; 3] = [Caps::Full, Caps::NoToolbars, Caps::NoToolbarsOrSplits];
+pub(super) const CAPS: [Caps; 4] = [
+    Caps::Full,
+    Caps::NoToolbars,
+    Caps::NoToolbarsOrSplits,
+    Caps::NoModalSurfaces,
+];
 
 impl Caps {
     pub(super) fn capabilities(self) -> Capabilities {
         let mut c = headless_capabilities();
-        if self != Caps::Full {
+        if matches!(self, Caps::NoToolbars | Caps::NoToolbarsOrSplits) {
             c.toolbars = false;
+        }
+        if self == Caps::NoModalSurfaces {
+            c.modal_surfaces = false;
+            c.surface_button_roles = false;
         }
         if self == Caps::NoToolbarsOrSplits {
             c.split_views = false;

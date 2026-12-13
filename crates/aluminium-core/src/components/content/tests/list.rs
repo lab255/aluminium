@@ -379,6 +379,31 @@ fn rows_are_at_least_the_idioms_row_height() {
     }
 }
 
+/// Sidebar rows read the sidebar row height (`sidebar_row_height`, the
+/// stand-in for WS-9D's metric), not the list row height.
+#[test]
+fn sidebar_rows_are_at_least_the_sidebar_row_height() {
+    for (name, theme) in IDIOMS {
+        let theme = theme();
+        let height = crate::components::content::sidebar_row_height(&theme);
+        let items = signal(vms(3));
+        let ui = ui_for(theme, move || {
+            List::new(
+                move || items.get(),
+                |vm| vm.id,
+                |vm| ListRow::new(vm.name.clone()),
+            )
+            .style(crate::components::content::ListStyle::Sidebar)
+            .into()
+        });
+        let rows = tagged(&ui, tags::LIST_ROW);
+        assert_eq!(rows.len(), 3, "{name}");
+        for id in rows {
+            assert!(ui.widgets[&id].frame.height >= height, "{name}");
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Operation counts
 

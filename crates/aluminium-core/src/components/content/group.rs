@@ -104,10 +104,14 @@ impl From<Group> for View {
         if let Some(title) = &title {
             surface = surface.a11y_label(title.clone());
         }
-        let surface = tagged(
-            style::paint(surface, |c| c.group, || ControlState::Rest),
-            tags::GROUP,
-        );
+        // The platform's own group box where the backend paints one and
+        // the theme does not draw its own; the theme's group style else.
+        let surface = if super::form::native_group_surface() {
+            surface.role(crate::protocol::SurfaceRole::Group)
+        } else {
+            style::paint(surface, |c| c.group, || ControlState::Rest)
+        };
+        let surface = tagged(surface, tags::GROUP);
         match title {
             None => surface.into(),
             Some(title) => Column::new()

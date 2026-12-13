@@ -261,7 +261,7 @@ impl App {
         });
         let shell = app.shell.get_or_init();
         let window = super::settings::settings_window(
-            build,
+            Rc::new(crate::reactive::untrack(|| build())),
             platform_idiom().platform,
             Some(Rc::downgrade(&shell)),
         );

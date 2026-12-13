@@ -1290,6 +1290,15 @@ struct RowPaint {
     radius: f32,
 }
 
+// TODO(WS-9D): `LayoutMetrics::sidebar_row_height` (docs/design/WAVE4B.md
+// §4 item 2; macOS reports it from the sidebar icon size, item 9). Until
+// it lands, today's value: the regular row height.
+
+/// The height of a sidebar row.
+pub(crate) fn sidebar_row_height(theme: &crate::theme::Theme) -> f32 {
+    theme.layout.row_height(ControlSize::Regular)
+}
+
 impl RowLook {
     fn resolve(theme: &ThemeHandle, list_style: ListStyle) -> Self {
         let (style, height, spaces) = theme.with(|t| {
@@ -1304,7 +1313,10 @@ impl RowLook {
                     ListStyle::Plain => styles.list_row,
                     ListStyle::Sidebar => styles.sidebar_row,
                 },
-                t.layout.row_height(ControlSize::Regular),
+                match list_style {
+                    ListStyle::Plain => t.layout.row_height(ControlSize::Regular),
+                    ListStyle::Sidebar => sidebar_row_height(t),
+                },
                 spaces,
             )
         });

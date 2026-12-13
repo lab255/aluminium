@@ -226,7 +226,8 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
                 .selection(selection)
                 .style(ListStyle::Sidebar)
                 .sizing(ListSizing::FitContent);
-            if let Some(title) = section.title {
+            // An untitled section's list is named by the sidebar.
+            if let Some(title) = section.title.or_else(|| label.clone()) {
                 list = list.label(title);
             }
             if !badges.is_empty() {
@@ -385,9 +386,8 @@ impl Default for NavigationSplitProps {
 /// let current = signal(Some(1u32));
 /// let view: View = NavigationSplit::new(
 ///     move || Sidebar::new(current)
-///         .section(SidebarSection::untitled().item(SidebarItem::new(1, "One")))
-///         .into(),
-///     move || Dyn::new(move || Text::new(format!("{:?}", current.get())).into()).into(),
+///         .section(SidebarSection::untitled().item(SidebarItem::new(1, "One"))),
+///     move || Dyn::new(move || Text::new(format!("{:?}", current.get())).into()),
 /// )
 /// .into();
 /// ```
@@ -472,26 +472,35 @@ fn build_split(split: NavigationSplit) -> View {
         Some(shell) => {
             shell.settings.add_page_host();
             let shell = shell.clone();
-            crate::reactive::on_cleanup(move || shell.settings.remove_page_host());
+            let window = crate::runtime::WindowHandle::current().map(|w| w.id());
+            crate::reactive::on_cleanup(move || shell.settings.remove_page_host(window));
             Some(shell_page(&page_settings))
         }
         None => None,
     };
 
+    // The Settings entry at the sidebar's foot, in its pane and over the
+    // content at compact width.
+    let settings_entry: Option<Rc<dyn Fn() -> View>> = settings_open.map(|open| {
+        let title = super::command::settings_title(&idiom);
+        Rc::new(move || {
+            Row::new()
+                .padding(Space::Xs)
+                .child(
+                    Button::new(title)
+                        .button_style(ButtonStyle::Plain)
+                        .on_click(move || open.set(true)),
+                )
+                .into()
+        }) as Rc<dyn Fn() -> View>
+    });
+
     // The sidebar pane.
     let mut sidebar_column = Column::new()
         .grow()
         .child(crate::components::content::build_slot(&sidebar));
-    if let Some(shell) = &page_settings {
-        let open = shell.settings.page();
-        let title = super::command::settings_title(&idiom);
-        sidebar_column = sidebar_column.child(
-            Row::new().padding(Space::Xs).child(
-                Button::new(title)
-                    .button_style(ButtonStyle::Plain)
-                    .on_click(move || open.set(true)),
-            ),
-        );
+    if let Some(entry) = &settings_entry {
+        sidebar_column = sidebar_column.child(entry());
     }
 
     // The content pane, with the button that shows a collapsed sidebar.
@@ -505,22 +514,35 @@ fn build_split(split: NavigationSplit) -> View {
             let close: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
             let sidebar = sidebar.clone();
             let close_inner = close.clone();
+            let entry = settings_entry.clone();
             let handle = show_overlay(OverlayPlacement::Fill, move || {
-                overlay_sidebar(&sidebar, close_inner.clone(), width.ideal)
+                overlay_sidebar(&sidebar, entry.as_deref(), close_inner.clone(), width.ideal)
             });
             *close.borrow_mut() = Some(handle.clone());
             *overlay.borrow_mut() = Some(handle);
         }
     };
-    // A widened window takes the sidebar back into its pane.
+    // A widened window takes the sidebar back into its pane, and opening
+    // the settings page hides it; it never outlives the split (the overlay
+    // belongs to the window).
     {
         let overlay = overlay.clone();
         effect(move || {
-            if !compact.get() {
+            let settings = settings_open.is_some_and(|open| open.get());
+            if !compact.get() || settings {
                 let handle = overlay.borrow_mut().take();
                 if let Some(h) = handle {
-                    h.close();
+                    untrack(|| h.close());
                 }
+            }
+        });
+    }
+    {
+        let overlay = overlay.clone();
+        crate::reactive::on_cleanup(move || {
+            let handle = overlay.borrow_mut().take();
+            if let Some(h) = handle {
+                h.close();
             }
         });
     }
@@ -562,23 +584,33 @@ fn build_split(split: NavigationSplit) -> View {
         ));
     }
 
+    // The inspector: at its ideal width (within its limits) at the
+    // trailing edge, the content taking the rest; hidden below its width.
+    // Not a nested `SplitView`, whose last pane takes the remaining space
+    // and ignores its maximum.
+    // TODO(wave 5): a draggable inspector divider needs a `SplitView`
+    // whose flexible pane is not the last.
     let content_pane: View = match inspector {
         None => content_column.into(),
         Some(inspector) => {
             let iw = inspector.props.width.unwrap_or(sidebar_width);
-            SplitView::new()
-                .pane(Pane::new(content_column).limits(width.min, f32::INFINITY))
-                .pane(
-                    Pane::new(
-                        Column::new()
-                            .grow()
-                            .child(crate::components::content::build_slot(&inspector.content)),
-                    )
-                    .size(iw.ideal)
-                    .limits(iw.min, iw.max)
-                    .collapsible(),
-                )
-                .collapse_below(inspector.props.collapse_below)
+            let below = inspector.props.collapse_below;
+            let hidden = memo(move || size.get().width < below);
+            let mut content = content_column;
+            content.el_mut().style.flex_basis = crate::style::Dim::Px(0.0);
+            content.el_mut().style.min_width = crate::style::Dim::Px(width.min);
+            let mut side = Column::new()
+                .width(iw.ideal.clamp(iw.min, iw.max.max(iw.min)))
+                .hidden(move || hidden.get())
+                .child(crate::components::content::build_slot(&inspector.content));
+            side.el_mut().style.flex_shrink = 0.0;
+            side.el_mut().style.align_self = Some(Align::Stretch);
+            Row::new()
+                .grow()
+                .align(Align::Stretch)
+                .child(content)
+                .child(crate::view::Divider::new().hidden(move || hidden.get()))
+                .child(side)
                 .into()
         }
     };
@@ -610,7 +642,12 @@ struct TransientSidebar(Rc<RefCell<Option<OverlayHandle>>>);
 /// The sidebar shown over the content at compact width: the sidebar slot
 /// built again on the sidebar surface at the leading edge, above a scrim
 /// that hides it when clicked (or on Escape).
-fn overlay_sidebar(sidebar: &Slot, close: Rc<RefCell<Option<OverlayHandle>>>, width: f32) -> View {
+fn overlay_sidebar(
+    sidebar: &Slot,
+    settings_entry: Option<&dyn Fn() -> View>,
+    close: Rc<RefCell<Option<OverlayHandle>>>,
+    width: f32,
+) -> View {
     let dismiss = {
         let close = close.clone();
         move || {
@@ -641,7 +678,8 @@ fn overlay_sidebar(sidebar: &Slot, close: Rc<RefCell<Option<OverlayHandle>>>, wi
         .child({
             crate::reactive::provide_context(TransientSidebar(close));
             crate::components::content::build_slot(sidebar)
-        });
+        })
+        .children(settings_entry.map(|entry| entry()));
     Row::new()
         .grow()
         .align(Align::Stretch)
@@ -723,6 +761,8 @@ pub struct Tabs<K: 'static> {
     pub selection: Signal<K>,
     pub tabs: Vec<Tab<K>>,
     pub style: TabsStyle,
+    /// The tab strip's accessible name ("Tabs" by default).
+    pub label: String,
 }
 
 impl<K: PartialEq + Clone + 'static> Tabs<K> {
@@ -731,6 +771,7 @@ impl<K: PartialEq + Clone + 'static> Tabs<K> {
             selection,
             tabs: Vec::new(),
             style: TabsStyle::Automatic,
+            label: "Tabs".to_string(),
         }
     }
 
@@ -741,6 +782,12 @@ impl<K: PartialEq + Clone + 'static> Tabs<K> {
 
     pub fn style(mut self, style: TabsStyle) -> Self {
         self.style = style;
+        self
+    }
+
+    /// The tab strip's accessible name.
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.label = label.into();
         self
     }
 }
@@ -756,6 +803,7 @@ fn build_tabs<K: PartialEq + Clone + 'static>(tabs: Tabs<K>) -> View {
         selection,
         tabs,
         style,
+        label,
     } = tabs;
     let idiom = use_theme().with(|t| t.idiom);
     let style = match style {
@@ -772,6 +820,7 @@ fn build_tabs<K: PartialEq + Clone + 'static>(tabs: Tabs<K>) -> View {
                 .justify(Justify::Center)
                 .child(
                     Segmented::new(tabs.iter().map(|t| t.props.title.clone()))
+                        .a11y_label(label.clone())
                         .selected(move || {
                             let k = selection.get();
                             keys_sel.iter().position(|x| *x == k).unwrap_or(0)
