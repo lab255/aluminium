@@ -30,13 +30,63 @@ pub(crate) fn enabled() -> bool {
     })
 }
 
-/// Initialise libadwaita (after `gtk4::init`), when [`enabled`].
+/// Initialise libadwaita (after `gtk4::init`), when [`enabled`], and add
+/// the surface-role rules to the display.
 pub(crate) fn init() -> Result<(), String> {
     #[cfg(feature = "libadwaita")]
     if enabled() {
         libadwaita::init().map_err(|e| format!("libadwaita could not start: {e}"))?;
+        install_role_css();
     }
     Ok(())
+}
+
+/// The style classes `Prop::SurfaceRole` adds, by role: libadwaita's own
+/// where one paints a plain widget without changing its size (`card`,
+/// `sidebar-pane`), else a rule of the backend's on libadwaita's named
+/// colours (classes such as `toolbar` and `navigation-sidebar` add
+/// padding, which would fight the core's frames).
+pub(crate) fn role_class(role: aluminium_core::protocol::SurfaceRole) -> Option<&'static str> {
+    use aluminium_core::protocol::SurfaceRole as R;
+    Some(match role {
+        R::Group | R::Card => "card",
+        R::Sidebar => "sidebar-pane",
+        R::Toolbar => "alu-role-toolbar",
+        R::Banner => "alu-role-banner",
+        R::Popover => "alu-role-popover",
+        _ => return None,
+    })
+}
+
+/// Every class [`role_class`] may add (removed before another is added).
+pub(crate) const ROLE_CLASSES: [&str; 5] = [
+    "card",
+    "sidebar-pane",
+    "alu-role-toolbar",
+    "alu-role-banner",
+    "alu-role-popover",
+];
+
+/// The backend's role rules (libadwaita 1.5+ names every colour used).
+#[cfg(feature = "libadwaita")]
+const ROLE_CSS: &str = "\
+.alu-role-toolbar { background-color: @headerbar_bg_color; color: @headerbar_fg_color; }
+.alu-role-banner { background-color: alpha(@accent_bg_color, 0.3); }
+.alu-role-popover { background-color: @popover_bg_color; color: @popover_fg_color; \
+border-radius: 12px; box-shadow: 0 1px 5px 1px alpha(black, 0.09), 0 2px 14px 3px alpha(black, 0.05); }
+";
+
+#[cfg(feature = "libadwaita")]
+fn install_role_css() {
+    if let Some(display) = gtk4::gdk::Display::default() {
+        let provider = gtk4::CssProvider::new();
+        provider.load_from_data(ROLE_CSS);
+        gtk4::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
 }
 
 /// The application: an `AdwApplication` when [`enabled`].

@@ -8,8 +8,8 @@ use super::native::{self, Native};
 use super::shape::StrokeStyle;
 use super::{dispatch, pointer, Shared, WidgetEntry};
 use aluminium_core::protocol::{
-    ButtonRole, ButtonStyle, ColorValue, ControlSize, Event, ImageFit, PointerMask, Prop, Rect,
-    Rgba, TextAlign, Truncation, WidgetId, WidgetKind,
+    ButtonRole, ButtonStyle, ColorValue, ControlSize, Event, FontWeight, ImageFit, PointerMask,
+    Prop, Rect, Rgba, TextAlign, Truncation, WidgetId, WidgetKind,
 };
 use gtk4::gdk;
 use gtk4::glib;
@@ -224,7 +224,19 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             refresh_font(shared, entry);
         }
         Prop::Bold(bold) => {
-            entry.font.bold = bold;
+            entry.font.weight = if bold {
+                FontWeight::BOLD
+            } else {
+                FontWeight::REGULAR
+            };
+            refresh_font(shared, entry);
+        }
+        Prop::FontWeight(weight) => {
+            entry.font.weight = weight;
+            refresh_font(shared, entry);
+        }
+        Prop::LineHeight(factor) => {
+            entry.font.line_height = factor;
             refresh_font(shared, entry);
         }
         Prop::FontFamily(family) => {
@@ -463,6 +475,17 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
         // Sibling order already draws a backdrop below the later siblings
         // over it (GTK draws children in order).
         Prop::Backdrop(_) => {}
+        Prop::SurfaceRole(role) => {
+            // Declared with libadwaita only, whose stylesheet paints them.
+            if let Native::Surface { canvas, .. } = &entry.native {
+                for class in super::adw::ROLE_CLASSES {
+                    canvas.remove_css_class(class);
+                }
+                if let Some(class) = role.and_then(super::adw::role_class) {
+                    canvas.add_css_class(class);
+                }
+            }
+        }
         Prop::SplitPanes(panes) => {
             if let Native::Split(split) = &entry.native {
                 split.set_panes(shared, id, panes);

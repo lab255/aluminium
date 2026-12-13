@@ -8,7 +8,7 @@ use crate::harness::Case;
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::Rect;
+use aluminium_core::protocol::{FontWeight, Rect, SurfaceRole};
 use aluminium_core::protocol::{
     Icon, ToolbarItemId, ToolbarItemKind, ToolbarPlacement, WindowInsets, WindowStyle,
 };
@@ -44,6 +44,14 @@ pub const CASES: &[Case] = &[
     (
         "every_icon_is_in_the_symbolic_icon_theme",
         every_icon_is_in_the_symbolic_icon_theme,
+    ),
+    (
+        "surface_roles_paint_libadwaitas_surfaces",
+        surface_roles_paint_libadwaitas_surfaces,
+    ),
+    (
+        "font_weights_and_line_heights_are_drawn_as_measured",
+        font_weights_and_line_heights_are_drawn_as_measured,
     ),
     (
         "split_view_dividers_drag_clamp_and_collapse_as_headless_does",
@@ -491,4 +499,163 @@ fn split_view_dividers_drag_clamp_and_collapse_as_headless_does() {
         "shrunk for display: {shown}"
     );
     assert!(log.borrow().is_empty(), "not reported: {:?}", log.borrow());
+}
+
+/// A label's numeric weight and line height reach Pango, and the frame the
+/// core measured with the same attributes is the height GTK lays the
+/// label out at (the production measurer, not the heuristic one).
+fn font_weights_and_line_heights_are_drawn_as_measured() {
+    let app = || {
+        App::new().window(
+            Window::new("Type", || {
+                Column::new()
+                    .padding(12.0)
+                    .gap(8.0)
+                    .child(Text::new("Regular\nlines").test_id("plain"))
+                    .child(
+                        Text::new("Semibold\nlines")
+                            .weight(FontWeight::SEMIBOLD)
+                            .line_height(1.5)
+                            .test_id("styled"),
+                    )
+                    .into()
+            })
+            .size(300.0, 240.0),
+        )
+    };
+    let mut driver = GtkTestDriver::new(app()).expect("GTK driver");
+    driver.pump(SETTLE);
+    let caps = driver.capabilities();
+    assert!(caps.font_weights && caps.line_height);
+    let plain = by_test_id(app(), "plain");
+    let styled = by_test_id(app(), "styled");
+    let label = |id| {
+        driver
+            .native_widget(id)
+            .unwrap()
+            .downcast::<gtk4::Label>()
+            .expect("a label")
+    };
+    let attr = |id, kind: gtk4::pango::AttrType| {
+        label(id)
+            .attributes()
+            .unwrap()
+            .attributes()
+            .into_iter()
+            .find(|a| a.type_() == kind)
+    };
+    let weight = attr(styled, gtk4::pango::AttrType::Weight)
+        .and_then(|a| a.downcast_ref::<gtk4::pango::AttrInt>().map(|i| i.value()));
+    assert_eq!(weight, Some(600));
+    let line = attr(styled, gtk4::pango::AttrType::LineHeight).and_then(|a| {
+        a.downcast_ref::<gtk4::pango::AttrFloat>()
+            .map(|f| f.value())
+    });
+    assert_eq!(line, Some(1.5));
+    assert!(attr(plain, gtk4::pango::AttrType::LineHeight).is_none());
+    for id in [plain, styled] {
+        let frame = driver.snapshot(id).unwrap().frame;
+        let (_, natural, _, _) = label(id).measure(gtk4::Orientation::Vertical, frame.width as i32);
+        assert_eq!(frame.height, natural as f32, "{id}: measured as drawn");
+    }
+    let height = |id| driver.snapshot(id).unwrap().frame.height;
+    assert!(
+        height(styled) > height(plain) * 1.3,
+        "1.5x lines are taller: {} vs {}",
+        height(styled),
+        height(plain)
+    );
+}
+
+/// A named colour of the theme as GTK resolves it now.
+fn theme_color(name: &str) -> Option<Rgba> {
+    let label = gtk4::Label::new(None);
+    #[allow(deprecated)]
+    let c = label.style_context().lookup_color(name)?;
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Some(Rgba::new(
+        byte(c.red()),
+        byte(c.green()),
+        byte(c.blue()),
+        byte(c.alpha()),
+    ))
+}
+
+const ROLES: [(SurfaceRole, &str); 6] = [
+    (SurfaceRole::Group, "card_bg_color"),
+    (SurfaceRole::Card, "card_bg_color"),
+    (SurfaceRole::Sidebar, "sidebar_bg_color"),
+    (SurfaceRole::Toolbar, "headerbar_bg_color"),
+    (SurfaceRole::Popover, "popover_bg_color"),
+    (SurfaceRole::Banner, ""),
+];
+
+/// With libadwaita each role is libadwaita's surface: its style class, and
+/// the colour it paints in both appearances is the stylesheet's own for
+/// that surface (a banner is a translucent accent). Without it the
+/// capability is off and the core sends the theme's colours as props.
+fn surface_roles_paint_libadwaitas_surfaces() {
+    let app = || {
+        App::new().window(
+            Window::new("Roles", || {
+                let mut row = Row::new().padding(10.0).gap(10.0);
+                for (i, (role, _)) in ROLES.iter().enumerate() {
+                    row = row.child(
+                        Surface::new()
+                            .role(*role)
+                            .width(40.0)
+                            .height(40.0)
+                            .test_id(format!("role{i}")),
+                    );
+                }
+                row.into()
+            })
+            .size(360.0, 80.0),
+        )
+    };
+    let mut driver = boot(app());
+    let ids: Vec<WidgetId> = (0..ROLES.len())
+        .map(|i| by_test_id(app(), &format!("role{i}")))
+        .collect();
+    if !GtkTestDriver::uses_libadwaita() {
+        assert!(!driver.capabilities().surface_roles, "plain GTK: off");
+        let paint = driver.surface_paint(ids[0]).unwrap();
+        assert!(
+            paint.background.is_some(),
+            "the core sent the theme's colours"
+        );
+        return;
+    }
+    assert!(driver.capabilities().surface_roles);
+    for (id, class) in ids.iter().zip(["card", "card", "sidebar-pane"]) {
+        assert!(
+            driver.native_widget(*id).unwrap().has_css_class(class),
+            "{class}"
+        );
+    }
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        driver.simulate_system_appearance(Some(appearance));
+        driver.pump(SETTLE);
+        let capture = driver.capture(MAIN).unwrap();
+        for (i, (role, color)) in ROLES.iter().enumerate() {
+            let x = 10 + i * 50 + 20;
+            let pixel = capture.pixel(x, 30).unwrap();
+            if color.is_empty() {
+                assert!(pixel.a > 0, "{role:?} paints: {pixel:?}");
+                continue;
+            }
+            let want = theme_color(color).unwrap_or_else(|| panic!("libadwaita names {color}"));
+            // A translucent colour (dark cards) is premultiplied in the
+            // capture: compare its alpha, and opaque colours exactly.
+            if want.a == 255 {
+                assert_eq!(pixel, want, "{role:?} in {appearance:?}");
+            } else {
+                assert!(
+                    pixel.a.abs_diff(want.a) <= 2,
+                    "{role:?}: {pixel:?} vs {want:?}"
+                );
+            }
+        }
+    }
+    driver.simulate_system_appearance(None);
 }

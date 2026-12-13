@@ -344,8 +344,15 @@ fn capabilities() -> Capabilities {
     caps.window_insets = true;
     // Without libadwaita the core composes toolbars (D1).
     caps.toolbars = adw::enabled();
+    // libadwaita's style classes paint the roles; without it the core
+    // sends the theme's colours as ordinary props.
+    caps.surface_roles = adw::enabled();
     caps.icons = true;
     caps.split_views = true;
+    // Pango takes numeric weights and a line-height factor; the measurer
+    // uses the same attributes (see `font`).
+    caps.font_weights = true;
+    caps.line_height = true;
     caps
 }
 
