@@ -144,6 +144,12 @@ pub struct ThemeMetrics {
     pub focus_ring_offset: f32,
     /// How the focus ring is drawn.
     pub focus_ring_style: FocusRingStyle,
+    /// The corner radius of a group, card or boxed list
+    /// ([`MetricToken::RadiusGroup`]). One name for one decision: a
+    /// platform's group radius is not the same step of its radius scale
+    /// everywhere (Fluent's settings card is its control radius, 4;
+    /// System Settings' grouped box is 10; libadwaita's card is 12).
+    pub radius_group: f32,
 }
 
 /// How a themed control draws its focus ring.
@@ -201,6 +207,8 @@ pub enum MetricToken {
     ControlHeightLarge,
     FocusRingWidth,
     FocusRingOffset,
+    /// [`ThemeMetrics::radius_group`].
+    RadiusGroup,
 }
 
 impl MetricToken {
@@ -236,6 +244,7 @@ impl ThemeMetrics {
             M::ControlHeightLarge => self.control_height_large,
             M::FocusRingWidth => self.focus_ring_width,
             M::FocusRingOffset => self.focus_ring_offset,
+            M::RadiusGroup => self.radius_group,
         }
     }
 }

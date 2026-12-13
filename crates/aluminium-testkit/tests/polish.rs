@@ -256,13 +256,15 @@ fn window_margin_matches_each_preset_exactly() {
     for preset in Preset::ALL {
         let layout = mount(preset, scenes::SIZE, scenes::settings(Fault::None));
         let margin = preset.layout_metrics().window_margin;
+        // WS-9 Phase D: the top is the block margin.
+        let block = preset.layout_metrics().window_margin_block;
         let title = layout
             .nodes
             .iter()
             .find(|n| n.text == "Account")
             .expect("the title");
         let edge = title.alignment_rect();
-        assert_eq!((edge.x, edge.y), (margin, margin), "{preset}");
+        assert_eq!((edge.x, edge.y), (margin, block), "{preset}");
         assert_eq!(polish::window_margin(&layout), [], "{preset}");
     }
 }

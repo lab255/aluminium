@@ -176,7 +176,10 @@ fn a_page_inside_a_container_fills_it_and_follows_a_theme_scope() {
     assert_eq!(inside.x, 24.0);
     assert_eq!(inside.y, header.y + header.height + 24.0);
     let next = alignment_rect(&ui, "next");
-    assert_eq!(next.y - (inside.y + inside.height), 4.0);
+    assert_eq!(
+        next.y - (inside.y + inside.height),
+        LayoutMetrics::windows().related
+    );
     assert_eq!(
         PageProps::default().margin,
         Insets::symmetric(Space::WindowMargin, Space::WindowMarginBlock)

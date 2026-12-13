@@ -185,12 +185,18 @@ impl LayoutMetrics {
         Self {
             window_margin: 24.0,
             control: 8.0,
-            related: 4.0,
-            group: 24.0,
-            section_header: 8.0,
+            // WAVE4B §2.4: `TextBoxTopHeaderMargin` is 0,0,0,8 in the
+            // Windows 11 styles (a header sits 8px above its control).
+            related: 8.0,
+            // WAVE4B §2.4: settings section header top margin
+            // (`SettingsPageStyles`: 1,30,0,6).
+            group: 30.0,
+            // WAVE4B §2.4: the same style's bottom margin.
+            section_header: 6.0,
             button: 8.0,
+            // WAVE4B §2.4: `SettingsCard` padding is 16 on every side.
             row_inset_horizontal: 16.0,
-            row_inset_vertical: 12.0,
+            row_inset_vertical: 16.0,
             row_height_small: 40.0,
             row_height_regular: 40.0,
             row_height_large: 40.0,
@@ -212,7 +218,8 @@ impl LayoutMetrics {
     }
 
     /// GNOME (libadwaita and the GNOME HIG). Starting values, not measured.
-    /// `window_margin` is the general value; preference pages use 24.
+    /// `window_margin` is the side margin; `window_margin_block` the 24
+    /// above and below a preferences page.
     pub const fn gnome() -> Self {
         Self {
             window_margin: 12.0,
@@ -227,7 +234,9 @@ impl LayoutMetrics {
             row_height_regular: 50.0,
             row_height_large: 50.0,
             content_max_width: Some(600.0),
-            sidebar_width: WidthRange::new(180.0, 240.0, 320.0),
+            // WAVE4B §2.5: `AdwNavigationSplitView` min-sidebar-width 180,
+            // max-sidebar-width 280.
+            sidebar_width: WidthRange::new(180.0, 240.0, 280.0),
             min_hit_target: 34.0,
             // `AdwPreferencesPage`: 24 above and below (12 at the sides).
             window_margin_block: 24.0,
