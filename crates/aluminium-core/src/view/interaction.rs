@@ -215,7 +215,9 @@ impl Button {
     /// active, for example `Shortcut::primary('s')`.
     pub fn shortcut(mut self, shortcut: Shortcut) -> Self {
         self.el_mut()
-            .push_static_prop(Prop::KeyEquivalent(shortcut));
+            .push_static_prop(Prop::KeyEquivalent(crate::runtime::platform_shortcut(
+                shortcut,
+            )));
         self
     }
 }

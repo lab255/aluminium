@@ -785,7 +785,11 @@ fn button_variants_reach_the_backend() {
         Prop::ButtonRole(ButtonRole::Destructive),
         Prop::ButtonStyle(ButtonStyle::Prominent),
         Prop::ControlSize(ControlSize::Large),
-        Prop::KeyEquivalent(Shortcut::new(Key::Delete, Modifiers::PRIMARY)),
+        // The default metrics are macOS': the host's primary arrives as ⌘.
+        Prop::KeyEquivalent(Shortcut::new(
+            Key::Delete,
+            Modifiers::primary_for(Platform::MacOS),
+        )),
         Prop::Tooltip("Deletes everything".into()),
     ] {
         assert!(

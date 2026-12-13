@@ -1314,6 +1314,12 @@ impl RecordingTarget {
     }
 
     /// Keyboard dispatch, as `HeadlessUi::press_key`.
+    /// `modifiers` in the scenario's (the host's) convention, in the
+    /// core's platform's, as `HeadlessUi::platform_modifiers`.
+    fn platform_modifiers(&self, modifiers: Modifiers) -> Modifiers {
+        modifiers.for_platform(aluminium_core::Platform::current(), self.core.platform())
+    }
+
     fn press_key(&mut self, window: WindowId, key: Key, modifiers: Modifiers) {
         let plain = modifiers.is_empty();
         let focused = self
@@ -1334,7 +1340,7 @@ impl RecordingTarget {
                     | WidgetKind::TextArea
                     | WidgetKind::NumberInput
             );
-            if text_entry && is_editing_key(key, modifiers) {
+            if text_entry && is_editing_key(key, modifiers, self.core.platform()) {
                 return;
             }
             match kind {
@@ -1532,9 +1538,10 @@ impl ScenarioTarget for RecordingTarget {
                 }
                 // The input method has first refusal on every key, Tab
                 // included (see the headless reference).
-                match tab_direction(*key, *modifiers) {
+                let modifiers = self.platform_modifiers(*modifiers);
+                match tab_direction(*key, modifiers) {
                     Some(forward) if !self.composing_in(*window) => self.tab(*window, forward),
-                    _ => self.press_key(*window, *key, *modifiers),
+                    _ => self.press_key(*window, *key, modifiers),
                 }
             }
             Input::Compose { id, text } => {
@@ -1597,11 +1604,12 @@ impl ScenarioTarget for RecordingTarget {
                 press,
             } => {
                 self.open_window(*window)?;
+                let modifiers = self.platform_modifiers(press.modifiers);
                 self.pointer_down(
                     *window,
                     (*x, *y),
                     press.button,
-                    press.modifiers,
+                    modifiers,
                     press.click_count,
                 );
             }
@@ -1704,10 +1712,10 @@ impl ScenarioTarget for RecordingTarget {
 
 /// Keys a focused text-entry control consumes; the same table as the
 /// headless reference's (`is_editing_key` in `aluminium-core/src/headless.rs`).
-fn is_editing_key(key: Key, modifiers: Modifiers) -> bool {
+fn is_editing_key(key: Key, modifiers: Modifiers, platform: aluminium_core::Platform) -> bool {
     let shift_only = (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT;
-    let primary = Modifiers::PRIMARY;
-    let apple = cfg!(any(target_os = "macos", target_os = "ios"));
+    let primary = Modifiers::primary_for(platform);
+    let apple = platform == aluminium_core::Platform::MacOS;
     match key {
         Key::Character(_) if shift_only => true,
         Key::Character(c) => {

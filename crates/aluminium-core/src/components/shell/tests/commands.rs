@@ -335,8 +335,8 @@ fn the_menu_bar_follows_the_idiom() {
         };
         assert_eq!(
             settings.unwrap().shortcut,
-            Some(Shortcut::new(Key::Character(','), Modifiers::PRIMARY)),
-            "{name}"
+            Some(Shortcut::primary_for(',', platform)),
+            "{name}: the backend platform's ⌘, or Ctrl+, whatever the host"
         );
     }
 }
@@ -862,4 +862,63 @@ fn a_toolbar_search_is_bound_both_ways_and_focused_by_find() {
             assert_eq!(ui.focused(), Some(field), "focused by Find");
         }
     }
+}
+
+/// Coordinator (WS-11C1's goldens): the shortcuts the core sends follow
+/// the backend's platform, not the host's. The same app, with the standard
+/// menu bar, its own `Shortcut::primary` command and a shortcut button,
+/// sends identical mutations to a headless backend reporting macOS whether
+/// the host is macOS, Linux or Windows, and the host's primary modifier
+/// presses it everywhere.
+#[test]
+fn the_shortcuts_sent_follow_the_backend_platform_not_the_host() {
+    use crate::runtime::with_host_platform;
+    // What `Shortcut::primary` gives on `host`.
+    let app = |host: Platform, log: Signal<Vec<&'static str>>| {
+        App::new()
+            .name("Notes")
+            .commands(move || {
+                Commands::standard().command(
+                    CommandGroup::File,
+                    Command::new("note.new", "New Note")
+                        .shortcut(Shortcut::primary_for('n', host))
+                        .on_invoke(move || log.update(|l| l.push("new"))),
+                )
+            })
+            .window(Window::new("Notes", move || {
+                Button::new("Save")
+                    .shortcut(Shortcut::primary_for('s', host))
+                    .on_click(move || log.update(|l| l.push("save")))
+                    .into()
+            }))
+    };
+    let run = |host: Platform| {
+        with_host_platform(host, || {
+            let log = signal(Vec::new());
+            let core =
+                crate::runtime::UiCore::new(app(host, log).theme(super::theme(Platform::MacOS)));
+            core.set_metrics(super::On(Platform::MacOS));
+            let mut ui = crate::headless::HeadlessUi::from_core(core, Caps::Full.capabilities());
+            let batch = ui.core().init();
+            let sent = format!("{batch:?}");
+            ui.apply_mutations(batch);
+            let primary = Modifiers::primary_for(host);
+            ui.press_key(W, Key::Character('n'), primary);
+            ui.press_key(W, Key::Character('s'), primary);
+            (sent, log.get())
+        })
+    };
+    let (mac, mac_log) = run(Platform::MacOS);
+    let meta = format!("modifiers: {:?}", Modifiers::META);
+    assert!(mac.contains(&meta), "⌘ shortcuts for a macOS backend");
+    for host in [Platform::Linux, Platform::Windows] {
+        let (sent, log) = run(host);
+        assert_eq!(sent, mac, "{host:?} host: the same mutations");
+        assert_eq!(
+            log,
+            vec!["new", "save"],
+            "{host:?} host: its primary presses them"
+        );
+    }
+    assert_eq!(mac_log, vec!["new", "save"]);
 }

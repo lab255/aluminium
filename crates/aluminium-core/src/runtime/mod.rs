@@ -358,6 +358,13 @@ impl UiCore {
     /// already (an ops client's first batch, or a running UI after `init`,
     /// on a theme change) are re-derived: the next flush re-lays out every
     /// window and moves what changed with `SetFrame` only.
+    /// The platform of this core's backend ([`PlatformMetrics::platform`]),
+    /// whose conventions (idiom, shortcuts, primary modifier) the core
+    /// follows.
+    pub fn platform(&self) -> crate::theme::Platform {
+        self.inner.borrow().tree.metrics.platform()
+    }
+
     pub fn set_metrics(&self, metrics: impl PlatformMetrics + 'static) {
         let mut inner = self.inner.borrow_mut();
         inner.tree.metrics = Rc::new(metrics);
@@ -684,6 +691,49 @@ pub(crate) fn current_metrics() -> Option<Rc<dyn PlatformMetrics>> {
 /// convention of the backend's platform ([`PlatformMetrics::platform`]).
 /// Themed controls built from surfaces read this to decide whether to
 /// take Return. Outside a core, the platform this binary was built for.
+/// The platform of the backend the current core runs on
+/// ([`PlatformMetrics::platform`]); outside a core, the host's
+/// ([`host_platform`]). Shortcuts and the primary modifier the core
+/// chooses follow it, as themes do.
+pub(crate) fn backend_platform() -> crate::theme::Platform {
+    current_metrics()
+        .map(|m| m.platform())
+        .unwrap_or_else(host_platform)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A host platform a test stands in for the one the binary runs on.
+    static HOST_OVERRIDE: std::cell::Cell<Option<crate::theme::Platform>> = const { std::cell::Cell::new(None) };
+}
+
+/// The platform the binary runs on, whose convention
+/// [`Modifiers::PRIMARY`](crate::protocol::Modifiers::PRIMARY) and
+/// [`Shortcut::primary`](crate::protocol::Shortcut::primary) follow.
+/// Tests may stand in another ([`with_host_platform`]).
+pub(crate) fn host_platform() -> crate::theme::Platform {
+    #[cfg(test)]
+    if let Some(p) = HOST_OVERRIDE.with(std::cell::Cell::get) {
+        return p;
+    }
+    crate::theme::Platform::current()
+}
+
+/// Run `f` as if the binary ran on `host`.
+#[cfg(test)]
+pub(crate) fn with_host_platform<R>(host: crate::theme::Platform, f: impl FnOnce() -> R) -> R {
+    let before = HOST_OVERRIDE.with(|h| h.replace(Some(host)));
+    let out = f();
+    HOST_OVERRIDE.with(|h| h.set(before));
+    out
+}
+
+/// A shortcut written in the host's convention, for the current backend's
+/// platform (see [`Modifiers::for_platform`](crate::protocol::Modifiers::for_platform)).
+pub(crate) fn platform_shortcut(shortcut: crate::protocol::Shortcut) -> crate::protocol::Shortcut {
+    shortcut.for_platform(host_platform(), backend_platform())
+}
+
 pub fn return_key() -> crate::theme::ReturnKey {
     let platform = current_metrics()
         .map(|m| m.platform())

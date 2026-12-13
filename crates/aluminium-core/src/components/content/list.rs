@@ -609,6 +609,9 @@ struct State<K: 'static> {
     /// sidebar, whose selection is the window's destination (a source
     /// list's context click outlines the row and leaves the selection).
     context_selects: bool,
+    /// The primary modifier of the backend's platform, which the events
+    /// carry (Command on macOS, Control elsewhere).
+    primary: Modifiers,
 }
 
 /// How long a pause in typing ends a type-to-select search, in
@@ -738,7 +741,7 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
         // On macOS a Control-click is the context-menu click, which the
         // platform reports separately; elsewhere Control is the primary
         // modifier and toggles.
-        if Modifiers::PRIMARY != Modifiers::CONTROL && modifiers.contains(Modifiers::CONTROL) {
+        if self.primary != Modifiers::CONTROL && modifiers.contains(Modifiers::CONTROL) {
             return;
         }
         // A disabled row takes no click.
@@ -747,7 +750,7 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
         }
         self.focus.focus();
         match self.mode() {
-            SelectionMode::Multiple if modifiers.contains(Modifiers::PRIMARY) => {
+            SelectionMode::Multiple if modifiers.contains(self.primary) => {
                 let mut keys = self.selected_keys();
                 if let Some(at) = keys.iter().position(|k| k == key) {
                     keys.remove(at);
@@ -775,8 +778,7 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
             _ => self.select_only(key),
         }
         // A modified click edits the selection only.
-        let modified =
-            modifiers.contains(Modifiers::SHIFT) || modifiers.contains(Modifiers::PRIMARY);
+        let modified = modifiers.contains(Modifiers::SHIFT) || modifiers.contains(self.primary);
         // The second press of a double click (or a later one).
         if clicks >= 2 && !modified {
             let targets = match self.mode() {
@@ -827,7 +829,7 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
                 };
                 self.activate(targets)
             }
-            Key::Character('a') if modifiers == Modifiers::PRIMARY => {
+            Key::Character('a') if modifiers == self.primary => {
                 let multiple = mode == SelectionMode::Multiple;
                 if multiple {
                     self.select(untrack(|| self.keys.get()));
@@ -1225,6 +1227,7 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
         typeahead_timer: RefCell::new(None),
         on_activate,
         context_selects: list_style != ListStyle::Sidebar,
+        primary: Modifiers::primary_for(crate::runtime::backend_platform()),
     });
 
     {

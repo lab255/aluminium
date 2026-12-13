@@ -492,8 +492,16 @@ so the two can be compared.
   letters are lower case; Shift is in `modifiers`.
 * `KeyEquivalent(shortcut)` on a button and `ButtonRole` (Default, Cancel)
   are resolved by [keyboard dispatch](#keyboard-dispatch). Modifiers are the
-  physical flags; `Modifiers::PRIMARY` is resolved at compile time to Command
-  on Apple platforms and Control elsewhere. Backends draw the default button
+  physical flags. `Modifiers::PRIMARY` is resolved at compile time to Command
+  on Apple platforms and Control elsewhere. The core sends every shortcut in
+  the convention of the platform the backend's metrics report: role items
+  get that platform's standard shortcut (`MenuRole::shortcut_for`), and an
+  app's shortcut written with `PRIMARY` has Command and Control traded where
+  that platform's primary modifier differs from the host's
+  (`Modifiers::for_platform`). Only a headless backend reporting another
+  platform than the host's sees the difference: its goldens are the same on
+  every host, and its test input (`press_key`, `pointer_down_with`) reads
+  `PRIMARY` as that platform's. Backends draw the default button
   with the platform's emphasis (AppKit key equivalent `\r`, Win32
   `BS_DEFPUSHBUTTON`, GTK `suggested-action` plus `set_default_widget`).
   `Destructive` uses the platform's destructive style where one exists
@@ -1010,7 +1018,7 @@ are `NativeMenuEntry::Item(NativeMenuItem)`, `Submenu(NativeMenu)` or
 |------------|---------|
 | `id`       | Core-allocated `MenuItemId`, unique across every menu ever sent. |
 | `title`    | The visible title. For a role item the core fills in the role's standard English title (`MenuRole::title`); a backend may substitute the platform's localized title. |
-| `shortcut` | `Option<Shortcut>`, shown in the menu and matched by [keyboard dispatch](#menu-shortcuts-in-keyboard-dispatch). `Modifiers::PRIMARY` is Command on Apple platforms and Control elsewhere. For a role item the core fills in the role's standard shortcut. |
+| `shortcut` | `Option<Shortcut>`, shown in the menu and matched by [keyboard dispatch](#menu-shortcuts-in-keyboard-dispatch). `Modifiers::PRIMARY` is Command on Apple platforms and Control elsewhere. For a role item the core fills in the role's standard shortcut on the backend's platform. |
 | `enabled`  | Whether the item can be chosen. A disabled item is drawn disabled and reports nothing. |
 | `checked`  | `None`: not a checkable item. `Some(state)`: show a check mark when `true`. |
 | `role`     | `Option<MenuRole>`: a standard item. See below. |

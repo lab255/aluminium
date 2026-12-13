@@ -1507,6 +1507,16 @@ impl HeadlessUi {
         self.focused
     }
 
+    /// `modifiers`, pressed in the test's (the host's) convention, as the
+    /// platform the metrics report has them: a test's
+    /// [`Modifiers::PRIMARY`] is Command where the metrics report macOS
+    /// and Control elsewhere, whatever the host, so the same test passes
+    /// on every host (see [`Modifiers::for_platform`]). Every input method
+    /// that takes modifiers applies it once.
+    pub fn platform_modifiers(&self, modifiers: Modifiers) -> Modifiers {
+        modifiers.for_platform(crate::runtime::host_platform(), self.core.platform())
+    }
+
     /// The capabilities this backend declared: [`headless_capabilities`].
     pub fn capabilities(&self) -> Capabilities {
         self.core.capabilities()
@@ -1715,12 +1725,17 @@ impl HeadlessUi {
     /// control behind it gets no key, which goes on to step 3. A handler
     /// that shows or closes a modal while the key is dispatched ends the
     /// dispatch: one key has one owner.
+    ///
+    /// `modifiers` are in the test's (the host's) convention:
+    /// [`Modifiers::PRIMARY`] presses the primary modifier of the platform
+    /// the metrics report (see [`HeadlessUi::platform_modifiers`]).
     pub fn press_key(
         &mut self,
         window: WindowId,
         key: Key,
         modifiers: Modifiers,
     ) -> Option<WidgetId> {
+        let modifiers = self.platform_modifiers(modifiers);
         let plain = modifiers.is_empty();
         // While a modal surface is shown, the widgets behind it are inert:
         // a focused control outside it gets no key (it falls through to
@@ -1745,7 +1760,7 @@ impl HeadlessUi {
                     | WidgetKind::TextArea
                     | WidgetKind::NumberInput
             );
-            if text_entry && is_editing_key(key, modifiers) {
+            if text_entry && is_editing_key(key, modifiers, self.core.platform()) {
                 return None;
             }
             match kind {
@@ -2521,6 +2536,7 @@ impl HeadlessUi {
         modifiers: Modifiers,
         click_count: u32,
     ) -> Option<WidgetId> {
+        let modifiers = self.platform_modifiers(modifiers);
         if !self.buttons_down.contains(&button) {
             self.buttons_down.push(button);
         }
@@ -2664,10 +2680,10 @@ impl HeadlessUi {
 ///   platforms);
 /// * on Apple platforms, the Control (Emacs-style) text bindings: A, B, D,
 ///   E, F, H, K, N, O, P, T, V and Y.
-fn is_editing_key(key: Key, modifiers: Modifiers) -> bool {
+fn is_editing_key(key: Key, modifiers: Modifiers, platform: crate::theme::Platform) -> bool {
     let shift_only = (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT;
-    let primary = Modifiers::PRIMARY;
-    let apple = cfg!(any(target_os = "macos", target_os = "ios"));
+    let primary = Modifiers::primary_for(platform);
+    let apple = platform == crate::theme::Platform::MacOS;
     match key {
         Key::Character(_) if shift_only => true,
         Key::Character(c) => {

@@ -673,6 +673,8 @@ fn quit_title(idiom: &Idiom, name: &str) -> String {
 /// GNOME convention; Windows has none of its own, and Ctrl+, is what
 /// Windows apps with settings use).
 pub(crate) fn settings_shortcut() -> Shortcut {
+    // In this binary's convention, like an app's own shortcuts: menus and
+    // buttons send it in the backend's.
     Shortcut::new(Key::Character(','), Modifiers::PRIMARY)
 }
 

@@ -167,7 +167,7 @@ impl MenuItem {
     pub fn role(role: MenuRole) -> Self {
         Self {
             title: role.title().to_string(),
-            shortcut: role.shortcut(),
+            shortcut: role.shortcut_for(crate::runtime::backend_platform()),
             role: Some(role),
             enabled: Reactive::Static(true),
             checked: None,
@@ -184,7 +184,7 @@ impl MenuItem {
     /// The keyboard shortcut that chooses this item while the app is
     /// active, for example `Shortcut::primary('s')`.
     pub fn shortcut(mut self, shortcut: Shortcut) -> Self {
-        self.shortcut = Some(shortcut);
+        self.shortcut = Some(crate::runtime::platform_shortcut(shortcut));
         self
     }
 

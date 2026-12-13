@@ -638,12 +638,46 @@ impl Modifiers {
     /// The platform's primary shortcut modifier: [`Modifiers::META`]
     /// (Command) on Apple platforms, [`Modifiers::CONTROL`] elsewhere.
     /// Resolved at compile time, so events and shortcuts only ever carry the
-    /// four physical flags.
+    /// four physical flags. The core reads it as this binary's convention:
+    /// a shortcut built with it is sent to a backend of another platform
+    /// (a headless backend reporting macOS on a Linux host) with that
+    /// platform's primary modifier instead ([`Modifiers::for_platform`]).
     pub const PRIMARY: Modifiers = if cfg!(any(target_os = "macos", target_os = "ios")) {
         Modifiers::META
     } else {
         Modifiers::CONTROL
     };
+
+    /// The primary shortcut modifier of `platform`: Command on macOS,
+    /// Control elsewhere.
+    pub const fn primary_for(platform: crate::theme::Platform) -> Modifiers {
+        match platform {
+            crate::theme::Platform::MacOS => Modifiers::META,
+            _ => Modifiers::CONTROL,
+        }
+    }
+
+    /// `self`, written in `host`'s convention, in `platform`'s: where their
+    /// primary modifiers differ, Command and Control trade places. Only a
+    /// backend reporting another platform than the one the binary runs on
+    /// (a headless one) sees a difference.
+    pub const fn for_platform(
+        self,
+        host: crate::theme::Platform,
+        platform: crate::theme::Platform,
+    ) -> Modifiers {
+        if Modifiers::primary_for(host).0 == Modifiers::primary_for(platform).0 {
+            return self;
+        }
+        let swap = Modifiers::META.0 | Modifiers::CONTROL.0;
+        let both = self.0 & swap;
+        let traded = if both == swap || both == 0 {
+            both
+        } else {
+            both ^ swap
+        };
+        Modifiers((self.0 & !swap) | traded)
+    }
 
     /// Whether every flag in `other` is set in `self`.
     pub const fn contains(self, other: Modifiers) -> bool {
@@ -711,6 +745,21 @@ impl Shortcut {
     /// (Command-`c` on macOS, Control-`c` elsewhere).
     pub const fn primary(c: char) -> Self {
         Self::new(Key::Character(c), Modifiers::PRIMARY)
+    }
+
+    /// The character key `c` with `platform`'s primary modifier.
+    pub const fn primary_for(c: char, platform: crate::theme::Platform) -> Self {
+        Self::new(Key::Character(c), Modifiers::primary_for(platform))
+    }
+
+    /// `self`, written in `host`'s convention, in `platform`'s (see
+    /// [`Modifiers::for_platform`]).
+    pub const fn for_platform(
+        self,
+        host: crate::theme::Platform,
+        platform: crate::theme::Platform,
+    ) -> Self {
+        Self::new(self.key, self.modifiers.for_platform(host, platform))
     }
 }
 
@@ -2053,27 +2102,36 @@ impl MenuRole {
         }
     }
 
-    /// The standard shortcut, with the platform's primary modifier.
+    /// The standard shortcut on the platform this binary was built for
+    /// ([`MenuRole::shortcut_for`]).
     pub const fn shortcut(self) -> Option<Shortcut> {
-        let primary_shift = Modifiers(Modifiers::PRIMARY.0 | Modifiers::SHIFT.0);
-        let apple = cfg!(any(target_os = "macos", target_os = "ios"));
+        self.shortcut_for(crate::theme::Platform::current())
+    }
+
+    /// The standard shortcut on `platform`, with its primary modifier. The
+    /// core gives a [`MenuItem::role`](crate::view::MenuItem::role) the
+    /// shortcut of its backend's platform.
+    pub const fn shortcut_for(self, platform: crate::theme::Platform) -> Option<Shortcut> {
+        let primary = Modifiers::primary_for(platform);
+        let primary_shift = Modifiers(primary.0 | Modifiers::SHIFT.0);
+        let apple = matches!(platform, crate::theme::Platform::MacOS);
         Some(match self {
-            MenuRole::Settings if apple => Shortcut::primary(','),
-            MenuRole::Quit if apple => Shortcut::primary('q'),
-            MenuRole::Hide if apple => Shortcut::primary('h'),
+            MenuRole::Settings if apple => Shortcut::primary_for(',', platform),
+            MenuRole::Quit if apple => Shortcut::primary_for('q', platform),
+            MenuRole::Hide if apple => Shortcut::primary_for('h', platform),
             MenuRole::HideOthers if apple => Shortcut::new(
                 Key::Character('h'),
                 Modifiers(Modifiers::META.0 | Modifiers::ALT.0),
             ),
-            MenuRole::Undo => Shortcut::primary('z'),
+            MenuRole::Undo => Shortcut::primary_for('z', platform),
             MenuRole::Redo if apple => Shortcut::new(Key::Character('z'), primary_shift),
-            MenuRole::Redo => Shortcut::primary('y'),
-            MenuRole::Cut => Shortcut::primary('x'),
-            MenuRole::Copy => Shortcut::primary('c'),
-            MenuRole::Paste => Shortcut::primary('v'),
-            MenuRole::SelectAll => Shortcut::primary('a'),
-            MenuRole::CloseWindow => Shortcut::primary('w'),
-            MenuRole::Minimize if apple => Shortcut::primary('m'),
+            MenuRole::Redo => Shortcut::primary_for('y', platform),
+            MenuRole::Cut => Shortcut::primary_for('x', platform),
+            MenuRole::Copy => Shortcut::primary_for('c', platform),
+            MenuRole::Paste => Shortcut::primary_for('v', platform),
+            MenuRole::SelectAll => Shortcut::primary_for('a', platform),
+            MenuRole::CloseWindow => Shortcut::primary_for('w', platform),
+            MenuRole::Minimize if apple => Shortcut::primary_for('m', platform),
             _ => return None,
         })
     }
