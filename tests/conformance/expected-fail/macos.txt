@@ -19,9 +19,3 @@ crud-rs: step 36 mismatch #95.enabled — the core leaves an alert with no Defau
 # (WS-4D, #40) and Appliance kinds (WS-4E, #48).
 web-view: step 8 missing-readback web_messages — AppKit (WS-4E, #48) delivers `PostWebMessage` to the page's `window.aluminium.onmessage`, but nothing logs what the page received, so the test kit cannot read it back (the adapter calls `MacosTestDriver::page_messages(&self, WidgetId) -> Option<Vec<String>>` by name, which it lacks; owner WS-4D, wave 4)
 toolbar: step 6 missing-hook type_in_toolbar_search — the native NSToolbar (WS-4D, #40) takes clicks through BackendTestDriver::click_toolbar_item, and the test kit's adapter (native::hooks::by_name!) calls `MacosTestDriver::type_in_toolbar_search(&mut self, WindowId, ToolbarItemId, &str) -> Result<(), String>` by name, but MacosTestDriver has no such method yet (owner WS-4D, wave 4)
-
-# The gallery (WS-11 C1, #54). TEMPORARY, macOS 26 only: these pass on
-# macOS 27, where they are unexpected passes; settle before #54 merges
-# (#55 fixes it, or WS-7 adds an OS-version qualifier).
-gallery-accessibility: step 0 mismatch #1.frame,#2.frame,#3.frame,#35.frame,window1.size — on macOS 26 (the CI runner) a window with a sidebar split and an NSToolbar takes the toolbar's 46 pt out of its content, so the gallery's 960x640 content is 960x594 natively and the split view and its panes are 46 pt short; macOS 27 keeps 640 (owner WS-4D, #55)
-gallery-rs: step 0 mismatch #1.frame,#2.frame,#3.frame,#35.frame,window1.size — the same macOS 26 toolbar inset as gallery-accessibility (owner WS-4D, #55)
