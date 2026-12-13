@@ -726,15 +726,16 @@ fn a_full_page_does_not_clamp_its_content() {
     assert_eq!(PageProps::default().width, PageWidth::Readable);
 }
 
-/// WS-9 Phase D (requested by WS-10 Phase B): a page's title is a
-/// `Title1` heading above its content, at the block margin, one page gap
-/// above the first child.
+/// WS-9 Phase D (requested by WS-10 Phase B): on Windows, a page's title
+/// is a `Title1` heading above its content, at the block margin, one page
+/// gap above the first child (macOS and GNOME title the window instead:
+/// `a_page_title_titles_the_window_where_the_idiom_has_no_in_content_title`).
 #[test]
 fn a_page_title_is_a_title1_heading_above_its_content() {
     for (name, table) in TABLES {
         let layout = table();
         // A fixed preset, not the host's `Theme::system()`: the heading's
-        // type style differs between platforms.
+        // type style differs between platforms, and only Windows shows it.
         let ui = HeadlessUi::new(
             App::new()
                 .window(
@@ -746,7 +747,7 @@ fn a_page_title_is_a_title1_heading_above_its_content() {
                     })
                     .size(500.0, 400.0),
                 )
-                .theme(Theme::macos().with_layout(layout)),
+                .theme(Theme::fluent().with_layout(layout)),
         );
         let title = alignment_rect(&ui, "Appearance");
         assert_eq!(
@@ -759,7 +760,12 @@ fn a_page_title_is_a_title1_heading_above_its_content() {
             .font_size;
         assert_eq!(
             size,
-            Some(Theme::macos().type_scale.get(TextRole::Title1).size),
+            Some(
+                Theme::fluent()
+                    .type_scale
+                    .resolve(TextRole::Title1, &DefaultMetrics.body_font())
+                    .size
+            ),
             "{name}"
         );
         let first = alignment_rect(&ui, "first");
@@ -768,6 +774,54 @@ fn a_page_title_is_a_title1_heading_above_its_content() {
     let page = Page::new().title("A");
     assert_eq!(page.props.title.as_deref(), Some("A"));
     assert_eq!(PageProps::default().title, None);
+}
+
+/// WS-10B2 batch 4: a window has one title (`DESIGN_SYSTEM.md` §6.4). On
+/// macOS and GNOME a page's title becomes the window's title and draws no
+/// heading (nor the gap after one); Windows draws the large in-content
+/// heading and leaves the window's title alone. An idiom switch moves it.
+#[test]
+fn a_page_title_titles_the_window_where_the_idiom_has_no_in_content_title() {
+    let theme = crate::reactive::signal(Theme::macos());
+    let mut ui = HeadlessUi::new(
+        App::new()
+            .window(
+                Window::new("Settings", || {
+                    Page::new()
+                        .title("Appearance")
+                        .child(Text::new("first"))
+                        .into()
+                })
+                .size(500.0, 400.0),
+            )
+            .theme(theme),
+    );
+    let window_title = |ui: &HeadlessUi| ui.windows.values().next().expect("window").title.clone();
+    let heading_shown = |ui: &HeadlessUi| {
+        ui.find_by_text("Appearance")
+            .is_some_and(|id| !ui.is_hidden(id))
+    };
+    for (name, next, in_content) in [
+        ("macos", Theme::macos(), false),
+        ("windows", Theme::fluent(), true),
+        ("gnome", Theme::adwaita(), false),
+    ] {
+        theme.set(next.clone());
+        ui.flush();
+        assert_eq!(heading_shown(&ui), in_content, "{name}: the heading");
+        let margin = next.layout.window_margin_block;
+        let first = alignment_rect(&ui, "first");
+        if in_content {
+            assert!(first.y > margin, "{name}: below the heading");
+        } else {
+            assert_eq!(first.y, margin, "{name}: no heading, no gap");
+            assert_eq!(
+                window_title(&ui),
+                "Appearance",
+                "{name}: the window's title"
+            );
+        }
+    }
 }
 
 #[test]

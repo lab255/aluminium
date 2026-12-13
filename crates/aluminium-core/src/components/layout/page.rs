@@ -45,8 +45,9 @@ pub enum PageWidth {
 #[derive(Clone, PartialEq, Debug)]
 #[non_exhaustive]
 pub struct PageProps {
-    /// The page's title, shown above its content as a
-    /// [`TextRole::Title1`] heading; `None` for no heading.
+    /// The page's title: a large [`TextRole::Title1`] heading above its
+    /// content on Windows, the window's title on macOS and GNOME; `None`
+    /// for none.
     pub title: Option<String>,
     /// The margin between the page's content and its edges. The default is
     /// [`Insets::PAGE`]: [`Space::WindowMargin`] at the sides and
@@ -93,7 +94,8 @@ impl Default for PageProps {
 ///   (none on macOS, 1000 on Windows, 600 on GNOME), centred. A page that
 ///   holds a split view, an editor or a multi-column layout uses
 ///   [`PageWidth::Full`];
-/// - shows an optional [`title`](Page::title) above its content;
+/// - shows an optional [`title`](Page::title): above its content on
+///   Windows, in the window's title bar on macOS and GNOME;
 /// - scrolls when its content is taller than it, a growing list inside it
 ///   filling the room the rest leaves (see [`PageScroll`]);
 /// - pads by the window's insets (zero until the window reports them; WS-1
@@ -127,8 +129,10 @@ impl Page {
         }
     }
 
-    /// The page's title, shown above its content as a
-    /// [`TextRole::Title1`] heading.
+    /// The page's title. Windows shows it as a large in-content
+    /// [`TextRole::Title1`] heading above the content; macOS and GNOME put
+    /// it in the window's title bar instead (a window has one title,
+    /// `DESIGN_SYSTEM.md` §6.4).
     pub fn title(mut self, title: impl Into<String>) -> Self {
         self.props.title = Some(title.into());
         self
@@ -233,6 +237,45 @@ fn window_insets() -> Edges {
     Edges::default()
 }
 
+/// Whether the idiom shows a page's title in its content (Windows: a large
+/// in-content title) rather than in the window's title bar (macOS, GNOME;
+/// `DESIGN_SYSTEM.md` §6.4).
+fn title_in_content(theme: &crate::theme::Theme) -> bool {
+    theme.idiom.platform == crate::theme::Platform::Windows
+}
+
+/// A page's title: a [`TextRole::Title1`] heading above its content where
+/// the idiom puts it there, and the window's title otherwise (the heading
+/// is then hidden, so it leaves no gap). Follows an idiom switch.
+fn page_title(title: String, test_id: Option<&str>) -> View {
+    let test_id = test_id.map(|id| format!("{id}.title"));
+    View {
+        node: ViewNode::Scoped(ScopedView {
+            build: Box::new(move || {
+                let theme = crate::theme::use_theme();
+                let in_content = crate::reactive::memo(move || theme.with(title_in_content));
+                if let Some(window) = crate::runtime::WindowHandle::current() {
+                    let title = title.clone();
+                    crate::reactive::effect(move || {
+                        if !in_content.get() {
+                            window.set_title(title.clone());
+                        }
+                    });
+                }
+                let mut heading = Text::new(title)
+                    .text_style(TextRole::Title1)
+                    .hidden(move || !in_content.get());
+                if let Some(id) = test_id {
+                    heading = heading.test_id(id);
+                }
+                heading.into()
+            }),
+            scope: None,
+            control: None,
+        }),
+    }
+}
+
 impl From<Page> for View {
     fn from(page: Page) -> View {
         let PageProps {
@@ -251,11 +294,7 @@ impl From<Page> for View {
             page.content
         };
         if let Some(title) = title {
-            let mut heading = Text::new(title).text_style(TextRole::Title1);
-            if let Some(id) = &test_id {
-                heading = heading.test_id(format!("{id}.title"));
-            }
-            content.insert(0, heading.into());
+            content.insert(0, page_title(title, test_id.as_deref()));
         }
         // The readable column: as wide as the page up to the theme's
         // maximum, and as tall as the page, so a growing child gets the
