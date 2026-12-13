@@ -7,6 +7,11 @@
 // Run natively:            cargo run -p alu -- run examples/tictactoe.ts
 // Validate without a GUI:  cargo run -p alu -- run examples/tictactoe.ts --headless
 
+// Layout values are the default macOS theme's, as the Rust twin gets them
+// from tokens (window margin 20, control spacing 8, button spacing 12; text
+// roles as point sizes) until the design kit reaches TypeScript (WS-8
+// Phase D).
+
 import { signal, computed, Column, Row, Text, Button, run } from 'aluminium';
 
 type Player = 'X' | 'O';
@@ -89,31 +94,35 @@ run({ title: 'Tic-Tac-Toe', width: 340, height: 460, minWidth: 300, minHeight: 4
   // disables itself once taken — or once the round is over.
   const cell = (i: number) =>
     Button(() => board.get()[i])
-      .fontSize(24)
+      .controlSize('large')
       .width(72)
       .height(72)
       .onClick(() => play(i))
       .enabled(() => outcome.get().kind === 'playing' && board.get()[i] === '');
 
   return Column(
+    Column(
     Text(() => {
       const o = outcome.get();
       if (o.kind === 'win') return `${o.player} wins — ${o.line}`;
       if (o.kind === 'draw') return 'Draw';
       return `${turn.get()} to move`;
     })
-      .fontSize(20)
-      .bold(),
+      // The title 2 role: 17 pt.
+      .fontSize(17),
     Column(
       Row(cell(0), cell(1), cell(2)).gap(8),
       Row(cell(3), cell(4), cell(5)).gap(8),
       Row(cell(6), cell(7), cell(8)).gap(8),
     ).gap(8),
     Button('New round').onClick(newRound),
-    Text(() => `X ${xWins.get()} · O ${oWins.get()} · draws ${draws.get()}`).color('#828282'),
+    Text(() => `X ${xWins.get()} · O ${oWins.get()} · draws ${draws.get()}`).color({ system: 'secondaryLabel' }),
+    )
+      .grow()
+      .gap(8)
+      .align('center')
+      .justify('center'),
   )
-    .padding(16)
-    .gap(14)
-    .align('center')
-    .justify('center');
+    .padding(20)
+    .gap(8);
 });
