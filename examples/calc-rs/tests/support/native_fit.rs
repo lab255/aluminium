@@ -74,17 +74,36 @@ mod gtk {
             other => problems.push(format!("content area is {other:?}, not {w}x{h}")),
         }
         let mut checked = 0;
-        // Every widget of calc and the colour mixer is placed in the page's
-        // scroll view, which fills the window and starts unscrolled (the
-        // swatch surface has no children), so window coordinates apply to
-        // all of them.
+        // Each widget's bounds in the content area's coordinates, so a
+        // widget nested in a themed control or a form's surface is placed
+        // where it is drawn. Widgets that are not drawn (unmapped, as a
+        // form's cells for presenters it is not using are) or have no
+        // area are skipped.
+        let Some(root) = driver.window(window).and_then(|win| win.child()) else {
+            problems.push("the window has no content".into());
+            return report(name, w, h, margin, checked, problems);
+        };
         for (id, kind) in driver.widgets() {
-            let Some(f) = driver.allocation(id).or_else(|| driver.frame(id)) else {
+            let Some(native) = driver.native_widget(id) else {
                 continue;
             };
+            if !native.is_drawable() {
+                continue;
+            }
+            let Some(b) = native.compute_bounds(&root) else {
+                continue;
+            };
+            let f = aluminium::Rect {
+                x: b.x(),
+                y: b.y(),
+                width: b.width(),
+                height: b.height(),
+            };
+            if f.width <= 0.0 || f.height <= 0.0 {
+                continue;
+            }
             // The page's own scroll view fills the content area; what it
-            // holds is what keeps the margin. (The driver exposes no
-            // parent, and neither example has another scroll view.)
+            // holds is what keeps the margin.
             if kind == aluminium::WidgetKind::Scroll
                 && (f.x, f.y, f.width, f.height) == (0.0, 0.0, w, h)
             {
@@ -101,6 +120,17 @@ mod gtk {
                 ));
             }
         }
+        report(name, w, h, margin, checked, problems)
+    }
+
+    fn report(
+        name: &str,
+        w: f32,
+        h: f32,
+        margin: f32,
+        checked: usize,
+        mut problems: Vec<String>,
+    ) -> i32 {
         if checked == 0 {
             problems.push("no widget was laid out".into());
         }

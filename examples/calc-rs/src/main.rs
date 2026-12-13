@@ -1,17 +1,18 @@
 //! A four-function calculator — a classic immediate-execution state machine
-//! behind a native button grid:
+//! behind a keypad that fills the window:
 //!
 //! * The whole calculator lives in ONE `signal` holding plain data; plain
 //!   helper functions implement every key, and the UI only dispatches
 //!   button labels to them.
 //! * `Text::dynamic` + `align_text(TextAlign::End)` — the display
-//!   re-renders from state and right-aligns like a real calculator.
-//! * The keypad is one compact group of large native push buttons that
-//!   share each row's width. A native bezel has a fixed height, so the rows
-//!   don't stretch to fill the window: the display's area grows instead and
-//!   holds the readout just above the keys, like a desk calculator.
+//!   re-renders from state and right-aligns like a real calculator, with
+//!   the pending operation above it in the secondary colour.
+//! * The keypad is drawn in the themed tier (`ThemeScope::control_style`),
+//!   whose buttons stretch: five rows share the height the display leaves
+//!   and four keys share each row's width, so the keypad fills the window
+//!   at any size. Operators are prominent (the accent), the rest bordered.
 //! * Spacing comes from the theme (`Page`, `VStack`, `HStack`), the display
-//!   from a text role and the keys from `ControlSize::Large`. No numbers.
+//!   from text roles and the keys from `ControlSize::Large`. No numbers.
 //!
 //! Run natively:            cargo run -p calc-rs
 //! Validate without a GUI:  ALUMINIUM_HEADLESS=1 cargo run -p calc-rs
@@ -66,41 +67,73 @@ fn main() -> Result<(), aluminium::AluError> {
 pub fn app() -> App {
     App::new().window(
         Window::new("Calculator", ui)
-            .size(280.0, 400.0)
-            // Tall enough for the keypad at the tallest platform's large
-            // buttons (GTK's are 48pt, AppKit's 30pt) with the page's
-            // margins kept (`tests/native_fit.rs`).
-            .min_size(240.0, 360.0),
+            // Window sizes are the app's choice; no token describes them.
+            .size(300.0, 420.0)
+            // Tall enough for five rows of large keys at the tallest
+            // platform's control height (GNOME's) under the display, with
+            // the page's margins kept (`tests/native_fit.rs`).
+            .min_size(260.0, 380.0),
     )
+}
+
+/// Whether `key` is an operator, drawn prominent.
+fn is_operator(key: &str) -> bool {
+    matches!(key, "÷" | "×" | "−" | "+" | "=")
 }
 
 fn ui() -> View {
     // All state in one signal: every key press is a pure state transition,
-    // and the display label re-renders from whatever the state says.
+    // and the display re-renders from whatever the state says.
     let calc = signal(Calc::default());
 
     Page::new()
-        // The display's area takes the free height and keeps the readout at
-        // its bottom edge, next to the keypad, at any window size.
         .child(
-            VStack::new().grow().justify(Justify::End).child(
-                Text::dynamic(move || calc.with(display))
-                    .text_style(TextRole::LargeTitle)
-                    .align_text(TextAlign::End),
-            ),
+            VStack::new()
+                .spacing(Space::Related)
+                .child(
+                    Text::dynamic(move || calc.with(pending))
+                        .color(ColorToken::SecondaryLabel)
+                        .align_text(TextAlign::End)
+                        .a11y_hidden(true)
+                        .test_id("pending"),
+                )
+                .child(
+                    Text::dynamic(move || calc.with(display))
+                        .text_style(TextRole::LargeTitle)
+                        .align_text(TextAlign::End)
+                        .a11y_label("Display")
+                        .test_id("display"),
+                ),
         )
-        .child(VStack::new().children(KEYS.iter().map(|row| key_row(calc, row))))
+        .child(ThemeScope::control_style(
+            ControlStyle::Themed,
+            VStack::new()
+                .grow()
+                .control_size(ControlSize::Large)
+                .children(KEYS.iter().map(|row| key_row(calc, row))),
+        ))
         .into()
 }
 
-/// One keyboard row: four large buttons that each dispatch their label and
-/// grow to share the row's width.
+/// One keypad row: four keys that share its width and stretch to its
+/// height, each dispatching its label.
 fn key_row(calc: Signal<Calc>, keys: &[&'static str; 4]) -> View {
     HStack::new()
+        .grow()
+        .align(Align::Stretch)
         .children(keys.iter().map(|&key| {
+            let style = if is_operator(key) {
+                ButtonStyle::Prominent
+            } else {
+                ButtonStyle::Bordered
+            };
             Button::new(key)
-                .control_size(ControlSize::Large)
+                .button_style(style)
                 .on_click(move || calc.update(|c| press(c, key)))
+                .test_id(format!("key-{key}"))
+                // No width of its own, so the keys share the row equally
+                // whatever their labels' widths.
+                .width(0.0)
                 .grow()
         }))
         .into()
@@ -285,6 +318,23 @@ fn fail(c: &mut Calc) {
         error: true,
         ..Calc::default()
     };
+}
+
+/// The operation waiting for its right-hand side ("12 ×"), shown above
+/// the display; empty when there is none.
+fn pending(c: &Calc) -> String {
+    match c.pending {
+        Some(op) if !c.error => {
+            let symbol = match op {
+                Op::Add => "+",
+                Op::Sub => "−",
+                Op::Mul => "×",
+                Op::Div => "÷",
+            };
+            format!("{} {symbol}", format_num(c.acc))
+        }
+        _ => String::new(),
+    }
 }
 
 /// What the display shows: the entry being typed, or the accumulator.
