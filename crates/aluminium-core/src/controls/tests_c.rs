@@ -1371,7 +1371,7 @@ fn a_focused_text_editor_keeps_its_tier_until_it_loses_focus() {
 /// Review finding 3 (#47): with the Windows flip, `Auto` must not cost a
 /// button its part in the keyboard model. On a backend that cannot give a
 /// themed surface a default or cancel role (`surface_button_roles`) or a
-/// shortcut (`surface_key_equivalents`), as Win32 today, such a button
+/// shortcut (`surface_key_equivalents`), as AppKit and Win32 today, such a button
 /// stays native under `Auto` (a plain button is themed); where the backend
 /// can, it is themed and keeps them. Either way, with focus in a text
 /// field, Return, Escape and the shortcut fire.
@@ -1448,7 +1448,8 @@ fn auto_keeps_return_escape_and_shortcuts_working_on_every_backend() {
 
 /// Review round 2, finding 3 (#47): keyboard beats appearance. On a
 /// backend whose themed surfaces cannot take Return, Escape or a shortcut
-/// (AppKit today), a default, cancel or shortcut button stays native even
+/// (AppKit today; Win32 takes roles but not shortcuts), a default, cancel
+/// or shortcut button stays native even
 /// under a theme that names the themed tier (`Theme::aluminium`) or its
 /// own explicit `Themed`; a plain button is themed. Return and Escape from
 /// a text field click OK and Cancel once each, the shortcut Save.
@@ -1456,52 +1457,68 @@ fn auto_keeps_return_escape_and_shortcuts_working_on_every_backend() {
 fn an_explicit_themed_theme_keeps_keyboard_buttons_native_where_surfaces_lack_keys() {
     use crate::protocol::{Shortcut, WidgetKind};
     use crate::theme::ControlStyle;
+    use WidgetKind::{Button as Native, Surface as Themed};
     let save_key = Shortcut::primary('s');
-    let (ok, on_ok) = counter();
-    let (cancel, on_cancel) = counter();
-    let (saved, on_save) = counter();
-    let mut ui = HeadlessUi::with_capabilities(
-        App::new().window(Window::new("t", move || {
-            crate::theme::ThemeScope::new(
-                signal(Theme::aluminium()),
-                Column::new()
-                    .child(TextInput::new().a11y_label("Name").test_id("name"))
-                    .child(Button::new("Plain").test_id("plain"))
-                    .child(
-                        Button::new("Save")
-                            .shortcut(save_key)
-                            .on_click(on_save.clone())
-                            .test_id("save"),
-                    )
-                    .child(
-                        Button::new("Cancel")
-                            .role(ButtonRole::Cancel)
-                            .on_click(on_cancel.clone())
-                            .test_id("cancel"),
-                    )
-                    .child(
-                        Button::new("OK")
-                            .role(ButtonRole::Default)
-                            .control_style(ControlStyle::Themed)
-                            .on_click(on_ok.clone())
-                            .test_id("ok"),
-                    ),
-            )
-            .into()
-        })),
-        super::tests::appkit_like(),
-    );
-    assert_eq!(tier_of(&ui, "plain"), WidgetKind::Surface, "themed");
-    for t in ["save", "cancel", "ok"] {
-        assert_eq!(tier_of(&ui, t), WidgetKind::Button, "{t} stays native");
+    // AppKit: no surface roles or shortcuts. Win32: roles, no shortcuts.
+    for (backend, caps, roles) in [
+        ("appkit", super::tests::appkit_like(), Native),
+        ("win32", super::tests::win32(), Themed),
+    ] {
+        let (ok, on_ok) = counter();
+        let (cancel, on_cancel) = counter();
+        let (saved, on_save) = counter();
+        let mut ui = HeadlessUi::with_capabilities(
+            App::new().window(Window::new("t", move || {
+                crate::theme::ThemeScope::new(
+                    signal(Theme::aluminium()),
+                    Column::new()
+                        .child(TextInput::new().a11y_label("Name").test_id("name"))
+                        .child(Button::new("Plain").test_id("plain"))
+                        .child(
+                            Button::new("Save")
+                                .shortcut(save_key)
+                                .on_click(on_save.clone())
+                                .test_id("save"),
+                        )
+                        .child(
+                            Button::new("Cancel")
+                                .role(ButtonRole::Cancel)
+                                .on_click(on_cancel.clone())
+                                .test_id("cancel"),
+                        )
+                        .child(
+                            Button::new("OK")
+                                .role(ButtonRole::Default)
+                                .control_style(ControlStyle::Themed)
+                                .on_click(on_ok.clone())
+                                .test_id("ok"),
+                        ),
+                )
+                .into()
+            })),
+            caps,
+        );
+        assert_eq!(tier_of(&ui, "plain"), Themed, "{backend}: plain");
+        assert_eq!(tier_of(&ui, "save"), Native, "{backend}: shortcut");
+        assert_eq!(tier_of(&ui, "cancel"), roles, "{backend}: cancel");
+        assert_eq!(tier_of(&ui, "ok"), roles, "{backend}: default");
+        let name = ui.find_by_test_id("name").unwrap();
+        let editor = ui
+            .native_children(crate::protocol::NativeParent::SurfaceContent(name))
+            .into_iter()
+            .find(|c| ui.widget(*c).kind == WidgetKind::TextInput)
+            .unwrap_or(name);
+        ui.focus(editor);
+        let window = ui.window_of(editor);
+        ui.press_key(window, Key::Enter, Modifiers::NONE);
+        ui.press_key(window, Key::Escape, Modifiers::NONE);
+        ui.press_key(window, save_key.key, save_key.modifiers);
+        assert_eq!(
+            (ok.get(), cancel.get(), saved.get()),
+            (1, 1, 1),
+            "{backend}: Return, Escape, the shortcut"
+        );
     }
-    let name = ui.find_by_test_id("name").unwrap();
-    ui.focus(name);
-    let window = ui.window_of(name);
-    ui.press_key(window, Key::Enter, Modifiers::NONE);
-    ui.press_key(window, Key::Escape, Modifiers::NONE);
-    ui.press_key(window, save_key.key, save_key.modifiers);
-    assert_eq!((ok.get(), cancel.get(), saved.get()), (1, 1, 1));
 }
 
 /// Review round 2, finding 4 (#47): accessibility beats appearance. On

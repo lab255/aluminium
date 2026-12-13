@@ -298,9 +298,8 @@ pub(super) fn windows_like() -> Capabilities {
 }
 
 /// What the Win32 backend declares (`aluminium-windows`'s
-/// `capabilities()`, with its comctl32 and layered-window checks passing):
-/// no `surface_button_roles`, `surface_key_equivalents` or
-/// `surface_accessibility_state`.
+/// `capabilities::declared(true, true)`): `surface_button_roles` since
+/// WS-5D, no `surface_key_equivalents` or `surface_accessibility_state`.
 pub(super) fn win32() -> Capabilities {
     let mut c = Capabilities::default();
     c.sibling_order = true;
@@ -334,6 +333,12 @@ pub(super) fn win32() -> Capabilities {
     c.shapes = true;
     c.transactions = true;
     c.surface_opacity = true;
+    c.window_styles = true;
+    c.window_insets = true;
+    c.font_weights = true;
+    c.line_height = true;
+    c.surface_button_roles = true;
+    c.modal_surfaces = true;
     c
 }
 
