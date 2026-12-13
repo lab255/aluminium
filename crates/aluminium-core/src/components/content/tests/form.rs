@@ -134,11 +134,15 @@ fn grouped_rows_use_the_row_insets_and_row_height() {
         let group = ui.absolute_frame(group_surfaces(&ui)[0]);
         let label = frame_of(&ui, "Name");
         assert_eq!(label.x - group.x, layout.row_inset_horizontal, "{name}");
+        // The line's top: the label centres on its control, so whichever
+        // of the two is taller.
+        let input = ui.absolute_frame(ui.only(WidgetKind::TextInput));
+        let top = label.y.min(input.y);
         if cards {
             // A card taller than its content centres it.
-            assert!(label.y - group.y >= layout.row_inset_vertical, "{name}");
+            assert!(top - group.y >= layout.row_inset_vertical, "{name}");
         } else {
-            assert_eq!(label.y - group.y, layout.row_inset_vertical, "{name}");
+            assert_eq!(top - group.y, layout.row_inset_vertical, "{name}");
         }
         let select = ui.absolute_frame(ui.only(WidgetKind::Select));
         assert_eq!(
@@ -815,6 +819,123 @@ fn a_label_shares_its_controls_first_baseline_whatever_its_help() {
     }
 }
 
+/// In a grouped row too the label meets its control's first baseline
+/// whatever help it has: the help is in a row under the line, not beside
+/// the control with the label, which would lift the label by half the
+/// help's height (found by WS-4D on AppKit: "Name" 8 points above).
+#[test]
+fn a_grouped_label_meets_its_controls_baseline_whatever_its_help() {
+    use crate::style::Align;
+    use crate::view::Row;
+    // Frames are whole points: a fractional baseline offset (a Windows
+    // card centres its line on a half point) rounds either way.
+    const ROUNDING: f32 = 1.0;
+    for (name, theme) in IDIOMS {
+        let row = run(theme(), 560.0, 400.0, || {
+            Row::new()
+                .align(Align::Baseline)
+                .child(Text::new("Name"))
+                .child(TextInput::new())
+                .into()
+        });
+        let expected = frame_of(&row, "Name").y - ui_input(&row).y;
+        for help in [None, Some("Shown in the sidebar.")] {
+            let ui = run(theme(), 560.0, 400.0, move || {
+                let mut field = Field::new("Name", TextInput::new);
+                if let Some(help) = help {
+                    field = field.help(help);
+                }
+                Page::new()
+                    .child(
+                        Form::new()
+                            .style(FormStyle::Grouped)
+                            .section(Section::new("Account").field(field)),
+                    )
+                    .into()
+            });
+            let (label, input) = (frame_of(&ui, "Name"), ui_input(&ui));
+            let offset = label.y - input.y;
+            assert!(
+                (offset - expected).abs() <= ROUNDING,
+                "{name} help {help:?}: label {offset} from the control, expected {expected}"
+            );
+            if let Some(help) = help {
+                let h = frame_of(&ui, help);
+                assert!(
+                    h.y >= (label.y + label.height).max(input.y + input.height),
+                    "{name}: the help is under the line"
+                );
+                assert!((h.x - label.x).abs() < 0.5, "{name}: at the label's edge");
+            }
+        }
+        // A large field: centring would put the label well off its
+        // baseline.
+        let big = || TextInput::new().font_size(28.0);
+        let row = run(theme(), 560.0, 400.0, move || {
+            Row::new()
+                .align(Align::Baseline)
+                .child(Text::new("Name"))
+                .child(big())
+                .into()
+        });
+        let expected = frame_of(&row, "Name").y - ui_input(&row).y;
+        let ui = run(theme(), 560.0, 400.0, move || {
+            Page::new()
+                .child(
+                    Form::new()
+                        .style(FormStyle::Grouped)
+                        .section(Section::new("Account").field(Field::new("Name", big))),
+                )
+                .into()
+        });
+        let offset = frame_of(&ui, "Name").y - ui_input(&ui).y;
+        assert!(
+            (offset - expected).abs() <= ROUNDING,
+            "{name}: large field label {offset}, expected {expected}"
+        );
+        // A pop-up meets the label's baseline too; a switch, which draws
+        // no text, centres on it.
+        let row = run(theme(), 560.0, 400.0, || {
+            Row::new()
+                .align(Align::Baseline)
+                .child(Text::new("Size"))
+                .child(Select::new(["Small", "Large"]))
+                .into()
+        });
+        let select = |ui: &HeadlessUi| ui.absolute_frame(ui.only(WidgetKind::Select));
+        let expected = frame_of(&row, "Size").y - select(&row).y;
+        let on = signal(false);
+        let ui = run(theme(), 560.0, 400.0, move || {
+            Page::new()
+                .child(
+                    Form::new().style(FormStyle::Grouped).section(
+                        Section::new("Account")
+                            .field(
+                                Field::new("Size", || Select::new(["Small", "Large"]))
+                                    .help("Shown in the sidebar."),
+                            )
+                            .field(Field::toggle("Sync", on).help("Over mobile data.")),
+                    ),
+                )
+                .into()
+        });
+        let offset = frame_of(&ui, "Size").y - select(&ui).y;
+        assert!(
+            (offset - expected).abs() <= ROUNDING,
+            "{name}: select label {offset}, expected {expected}"
+        );
+        let (label, switch) = (
+            frame_of(&ui, "Sync"),
+            ui.absolute_frame(ui.only(WidgetKind::Switch)),
+        );
+        let centre = |r: crate::protocol::Rect| r.y + r.height / 2.0;
+        assert!(
+            (centre(label) - centre(switch)).abs() <= ROUNDING,
+            "{name}: the switch centres on its label"
+        );
+    }
+}
+
 /// The label finds the first baseline of a control with its own font
 /// size, not that of an empty spacer beside it.
 #[test]
@@ -1011,6 +1132,36 @@ fn a_grouped_section_uses_the_platforms_group_surface_where_the_backend_paints_i
     assert!(ui.widgets[&tagged(&ui, tags::FORM_GROUP)[0]]
         .background
         .is_some());
+}
+
+/// A `Group` is the platform's group box too where the backend paints
+/// one (`SurfaceRole::Group`), unless the theme draws its own controls.
+#[test]
+fn a_group_uses_the_platforms_group_surface_where_the_backend_paints_it() {
+    use crate::protocol::SurfaceRole;
+    use crate::theme::ControlStyle;
+    let mount = |theme: Theme, roles: bool| {
+        let mut caps = crate::headless::headless_capabilities();
+        caps.surface_roles = roles;
+        HeadlessUi::with_capabilities(
+            App::new()
+                .window(Window::new("t", || {
+                    Group::new("Network").child(Text::new("Connected")).into()
+                }))
+                .theme(theme),
+            caps,
+        )
+    };
+    let look = |ui: &HeadlessUi| {
+        let w = &ui.widgets[&tagged(ui, tags::GROUP)[0]];
+        (w.chrome.surface_role, w.background.is_some())
+    };
+    let ui = mount(macos(), true);
+    assert_eq!(look(&ui).0, Some(SurfaceRole::Group));
+    let ui = mount(macos().with_control_style(ControlStyle::Themed), true);
+    assert_eq!(look(&ui), (None, true), "themed");
+    let ui = mount(macos(), false);
+    assert_eq!(look(&ui), (None, true), "no surface roles");
 }
 
 /// A checkbox row sits in the control column, its title its own: aligned

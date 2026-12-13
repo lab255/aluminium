@@ -24,7 +24,7 @@ mod app;
 mod command;
 mod dialog;
 mod navigation;
-mod reachability;
+pub(crate) mod reachability;
 mod settings;
 mod status;
 mod toast;
@@ -81,6 +81,8 @@ pub mod tags {
     pub const SIDEBAR_SHOW: &str = "sidebar.show";
     /// The primary menu's items, where the idiom has one.
     pub const PRIMARY_MENU_ITEM: &str = "primary.menu.item";
-    /// A button made from a command ([`CommandButton`](super::CommandButton)).
+    /// A button made from a command ([`CommandButton`](super::CommandButton))
+    /// is tagged this, then `:` and the command's id
+    /// (`command.button:doc.save`).
     pub const COMMAND_BUTTON: &str = "command.button";
 }

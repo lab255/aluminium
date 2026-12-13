@@ -393,9 +393,14 @@ pub(crate) fn invoke(command: &Command) -> bool {
                 on_choose: None,
                 suppressed,
             };
+            let recheck = command.clone();
             alert.show_then(move |role| {
                 if role.is_some_and(|r| r.confirms()) {
-                    run();
+                    // The command may have been disabled while the user
+                    // was answering.
+                    if crate::reactive::untrack(|| recheck.is_enabled()) {
+                        crate::reactive::batch(|| run());
+                    }
                 } else if let Some(s) = suppressed {
                     // Only a confirmed choice stops the asking.
                     s.set(false);
@@ -435,6 +440,14 @@ pub(crate) fn warn_unknown(id: &str) {
 /// Every declared command is in it, so every command is reachable and its
 /// shortcut works wherever the platform has a menu bar.
 pub(crate) fn menu_bar(shell: &Rc<ShellShared>, idiom: &Idiom) -> MenuBar {
+    // The ids the items below carry are the menu bar's, as built now.
+    shell.reach.borrow_mut().begin_menu();
+    let bar = build_menu_bar(shell, idiom);
+    shell.reach.borrow_mut().end_menu();
+    bar
+}
+
+fn build_menu_bar(shell: &Rc<ShellShared>, idiom: &Idiom) -> MenuBar {
     let set = shell.commands();
     let name = shell.name();
     let commands = set.as_ref().map(|s| &s.commands);
@@ -685,6 +698,7 @@ pub(crate) fn item(command: &Command, shell: &Rc<ShellShared>) -> MenuItem {
 /// Give `it` the command's reactive state and make it invoke the command.
 fn with_state(mut it: MenuItem, command: &Command, shell: &Rc<ShellShared>) -> MenuItem {
     let id = command.props.id.clone();
+    shell.reach.borrow_mut().menu_item(&id);
     {
         let c = command.clone();
         it = it.enabled(move || c.is_enabled());
@@ -800,7 +814,11 @@ impl CommandButton for Button {
                 invoke(&command);
             }
         });
-        crate::components::content::slot_tag(button.el_mut(), super::tags::COMMAND_BUTTON);
+        // The command's id rides on the widget, for reachability.
+        crate::components::content::slot_tag(
+            button.el_mut(),
+            super::reachability::command_button_tag(&command.props.id),
+        );
         button
     }
 }

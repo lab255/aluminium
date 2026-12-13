@@ -197,8 +197,16 @@ impl From<Toolbar> for view::Toolbar {
         }
         if let Some(shell) = shell {
             let menu = primary_menu_commands(&shell, &shown);
+            let in_menu: Vec<String> = menu.iter().map(|c| c.props.id.clone()).collect();
             if !menu.is_empty() {
                 out = out.item(primary_menu_item(&shell, menu));
+            }
+            // This window's toolbar, as lowered now (a rebuild replaces it).
+            if let Some(window) = crate::runtime::WindowHandle::current() {
+                shell
+                    .reach
+                    .borrow_mut()
+                    .set_toolbar(window.id(), shown, in_menu);
             }
         }
         out
