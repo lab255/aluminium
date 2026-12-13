@@ -476,11 +476,8 @@ fn set_text(
             name: "text".to_string(),
         });
     };
-    let current = {
-        let inner = rc.borrow();
-        editor(&inner, &state).map_or(0, |(_, key)| inner.tree.nodes[key].text_seq)
-    };
-    if seq < current {
+    let current = public_seq(&rc.borrow(), &state);
+    if seq < current.unwrap_or(0) {
         return Ok(());
     }
     let value = Value::Text(text);
@@ -488,6 +485,27 @@ fn set_text(
         batch(|| signal.set(value));
     }
     Ok(())
+}
+
+/// A text kind's public edit count, following its editor across
+/// replacements (see [`EditCount`]); `None` with no editor mounted.
+fn public_seq(inner: &CoreInner, state: &CompositeState) -> Option<u64> {
+    let (widget, key) = editor(inner, state)?;
+    let own = inner.tree.nodes[key].text_seq;
+    let mut count = state.edits.get();
+    if count.widget != Some(widget) {
+        // A new editor's own count started at 0 when it was mounted;
+        // this may be its first edit seen.
+        count = super::build::EditCount {
+            widget: Some(widget),
+            at_bind: 0,
+            base: count.last,
+            last: count.last,
+        };
+    }
+    count.last = count.base + own.saturating_sub(count.at_bind);
+    state.edits.set(count);
+    Some(count.last)
 }
 
 /// The key of a node the client owns.
@@ -553,6 +571,7 @@ fn create(rc: &Rc<RefCell<CoreInner>>, id: NodeId, kind: CompositeKind) -> Resul
         scope,
         style: RefCell::new(None),
         focus: FocusHandle::new(),
+        edits: Cell::new(Default::default()),
         queue: RefCell::new(Vec::new()),
         streamed,
         kept: RefCell::new(HashMap::new()),
@@ -1260,29 +1279,26 @@ pub(crate) fn emit(core: &Weak<RefCell<CoreInner>>, id: NodeId, kind: NodeEventK
     let Ok(key) = inner.tree.key(id) else {
         return;
     };
+    // A text kind's events carry its public edit count (what the
+    // client's `SetText` answers) and its editor's composition state.
+    // Counted whether or not the client listens, so the count follows
+    // every edit of an editor about to be replaced.
+    let state = inner.composite.composites.get(&id).cloned();
+    let seq = state.as_ref().and_then(|state| public_seq(&inner, state));
     if !inner.tree.nodes[key].listen.contains(mask_of(&kind)) {
         return;
     }
-    // A text kind's events carry its editor's edit count (what the
-    // client's `SetText` answers) and composition state.
-    let editor = inner
-        .composite
-        .composites
-        .get(&id)
-        .and_then(|state| editor(&inner, state));
-    let (seq, kind) = match editor {
-        Some((widget, editor)) => {
-            let kind = match kind {
-                NodeEventKind::TextChanged { text, .. } => NodeEventKind::TextChanged {
-                    text,
-                    composing: inner.tree.composition.contains_key(&widget),
-                },
-                other => other,
-            };
-            (inner.tree.nodes[editor].text_seq, kind)
+    let editor = state.as_ref().and_then(|state| editor(&inner, state));
+    let kind = match (kind, editor) {
+        (NodeEventKind::TextChanged { text, .. }, Some((widget, _))) => {
+            NodeEventKind::TextChanged {
+                text,
+                composing: inner.tree.composition.contains_key(&widget),
+            }
         }
-        None => (inner.tree.nodes[key].text_seq, kind),
+        (kind, _) => kind,
     };
+    let seq = seq.unwrap_or(inner.tree.nodes[key].text_seq);
     inner.app_events.push(AppEvent::Node { id, seq, kind });
 }
 

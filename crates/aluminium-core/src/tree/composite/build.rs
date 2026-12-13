@@ -37,12 +37,30 @@ pub(crate) struct CompositeState {
     /// `Focus` reaches it, and its events carry the editor's edit count
     /// and composition state.
     pub focus: crate::view::FocusHandle,
+    /// The public edit count of a text kind (see [`EditCount`]).
+    pub edits: Cell<EditCount>,
     /// Writes to stream props not taken yet, in order.
     pub queue: RefCell<Vec<(&'static str, Value)>>,
     /// Bumped by each stream write.
     pub streamed: Signal<u64>,
     /// Objects the kind keeps across renders ([`Composite::keep`]).
     pub kept: RefCell<HashMap<std::any::TypeId, Rc<dyn std::any::Any>>>,
+}
+
+/// A text kind's edit count as the client sees it: it outlives the native
+/// editor, which a tier change (native to themed) replaces with one whose
+/// own count starts again. The public count continues from where the old
+/// editor's left off.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct EditCount {
+    /// The editor the count follows.
+    pub widget: Option<crate::protocol::WidgetId>,
+    /// That editor's own count when it took over (0: from its mount).
+    pub at_bind: u64,
+    /// The public count then.
+    pub base: u64,
+    /// The public count last seen.
+    pub last: u64,
 }
 
 impl CompositeState {

@@ -1661,3 +1661,54 @@ fn reordering_a_slot_keeps_a_focused_editors_widget_and_focus() {
         "moved above"
     );
 }
+
+/// A text composite's edit count is the binding's, not the native
+/// editor's: a tier change that replaces the editor continues it, so a
+/// late answer to an old edit stays stale.
+#[test]
+fn a_text_composites_edit_count_survives_a_tier_change() {
+    let mut ui = client(&[
+        create(1, "TextInput"),
+        Op::Listen {
+            id: NodeId(1),
+            events: EventMask::TEXT,
+        },
+        open(1),
+    ]);
+    let input = ui.only(WidgetKind::TextInput);
+    for text in ["o", "on", "one"] {
+        ui.type_text(input, text);
+    }
+    let seqs = |events: Vec<AppEvent>| -> Vec<u64> {
+        events
+            .into_iter()
+            .filter_map(|e| match e {
+                AppEvent::Node { seq, .. } => Some(seq),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(seqs(ui.core().take_app_events()), [1, 2, 3]);
+
+    // System to a kit: the editor is replaced (an approved tier swap).
+    ui.core()
+        .apply_ops(&[Op::SetTheme {
+            target: ThemeTarget::Node(NodeId(1)),
+            theme: ThemeSpec::Kit(Box::new(DesignKit::aluminium())),
+        }])
+        .unwrap();
+    ui.flush();
+    let editor = ui.only(WidgetKind::TextInput);
+    assert_ne!(editor, input, "a new editor");
+    ui.core().take_app_events();
+    ui.type_text(editor, "four");
+    assert_eq!(seqs(ui.core().take_app_events()), [4]);
+
+    // The answer to edit 1 arrives late: stale.
+    ui.core().apply_ops(&[set_text(1, "stale", 1)]).unwrap();
+    ui.flush();
+    assert_eq!(ui.widget(editor).text, "four");
+    ui.core().apply_ops(&[set_text(1, "fresh", 4)]).unwrap();
+    ui.flush();
+    assert_eq!(ui.widget(editor).text, "fresh");
+}
