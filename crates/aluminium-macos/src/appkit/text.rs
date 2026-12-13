@@ -7,13 +7,17 @@ use aluminium_core::protocol::{Event, Prop, TextAlign, TextEdit, Truncation, Wid
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
-use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSColor, NSLineBreakMode, NSScrollView, NSSecureTextField,
+    NSAutoresizingMaskOptions, NSColor, NSFontAttributeName, NSForegroundColorAttributeName,
+    NSLineBreakMode, NSParagraphStyleAttributeName, NSScrollView, NSSecureTextField,
     NSSecureTextFieldCell, NSTextAlignment, NSTextField, NSTextFieldCell, NSTextInputClient,
     NSTextView,
 };
-use objc2_foundation::{ns_string, NSObjectProtocol, NSRange, NSRect, NSSize, NSString};
+use objc2_foundation::{
+    ns_string, NSAttributedString, NSDictionary, NSObjectProtocol, NSRange, NSRect, NSSize,
+    NSString,
+};
 
 use super::app::Shared;
 use super::color::ns_color;
@@ -136,7 +140,10 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             }
             entry.deferred_text = None;
             match &entry.widget {
-                NativeWidget::Label(field) => field.setStringValue(&NSString::from_str(&text)),
+                NativeWidget::Label(field) => {
+                    field.setStringValue(&NSString::from_str(&text));
+                    apply_line_height(entry);
+                }
                 // Controlled-input rule: writing a value the field already
                 // has would reset the caret/selection, so only unequal text
                 // lands.
@@ -169,6 +176,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                 // its appearance.
                 let color = color.map_or_else(NSColor::labelColor, ns_color);
                 field.setTextColor(Some(&color));
+                apply_line_height(entry);
             }
         }
         Prop::Wrap(wrap) => {
@@ -195,6 +203,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                     TextAlign::Center => NSTextAlignment::Center,
                     TextAlign::End => NSTextAlignment::Right,
                 });
+                apply_line_height(entry);
             }
         }
         _ => {}
@@ -245,6 +254,56 @@ pub(super) fn apply_lines(entry: &WidgetEntry) {
     if let Some(cell) = field.cell() {
         cell.setTruncatesLastVisibleLine(wrap && truncates);
     }
+    apply_line_height(entry);
+}
+
+/// `LineHeight` on a label changed from `was`: back to plain text when it
+/// is removed, otherwise drawn with it ([`apply_line_height`]).
+pub(super) fn set_line_height(entry: &WidgetEntry, was: Option<f32>) {
+    if let (NativeWidget::Label(field), None, Some(_)) = (&entry.widget, entry.line_height, was) {
+        // A plain string takes the field's own font, colour, alignment
+        // and line-break mode again.
+        let text = field.stringValue();
+        field.setStringValue(&text);
+    }
+    apply_line_height(entry);
+}
+
+/// Draw a label with its `LineHeight` multiple: its text as an attributed
+/// string whose paragraph style has that `lineHeightMultiple`, and the
+/// field's own font, colour, alignment and line-break mode, which an
+/// attributed value would otherwise replace. The measurer measures with
+/// the same paragraph style. A label without one is left alone.
+pub(super) fn apply_line_height(entry: &WidgetEntry) {
+    let (NativeWidget::Label(field), Some(multiple)) = (&entry.widget, entry.line_height) else {
+        return;
+    };
+    let paragraph = crate::measure::line_height_style(multiple);
+    paragraph.setAlignment(field.alignment());
+    paragraph.setLineBreakMode(field.lineBreakMode());
+    let font = field.font().unwrap_or_else(|| {
+        crate::measure::system_font(entry.font_size, entry.weight, entry.family)
+    });
+    let color = field.textColor().unwrap_or_else(NSColor::labelColor);
+    // SAFETY: AppKit's attribute-name constants.
+    let keys: [&NSString; 3] = unsafe {
+        [
+            NSFontAttributeName,
+            NSForegroundColorAttributeName,
+            NSParagraphStyleAttributeName,
+        ]
+    };
+    let values: [&AnyObject; 3] = [&font, &color, &paragraph];
+    let attributes = NSDictionary::from_slices(&keys, &values);
+    // SAFETY: the dictionary maps attribute names to values of their types.
+    let string = unsafe {
+        NSAttributedString::initWithString_attributes(
+            NSAttributedString::alloc(),
+            &field.stringValue(),
+            Some(&attributes),
+        )
+    };
+    field.setAttributedStringValue(&string);
 }
 
 /// Whether an input method is composing (holding marked text) in this

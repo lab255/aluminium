@@ -24,6 +24,7 @@ use aluminium_core::protocol::{
     Appearance, ControlSize, Rgba, SystemColor, TextMeasurer, TextStyle, WidgetKind,
 };
 
+use aluminium_core::theme::LayoutMetrics;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSButton, NSColorSpace,
@@ -97,6 +98,25 @@ impl MacMetrics {
                 (fit.height as f32 - text.height).max(0.0).ceil(),
             )
         };
+        // AppKit's own alignment-rect insets and text inset for a control
+        // at its fitting size: the insets from `alignmentRectInsets`, and
+        // the inset from `firstBaselineOffsetFromTop` less the font's
+        // ascent (kept only for kinds that report a text inset).
+        let measured = |view: &NSView, metrics: ControlMetrics| -> ControlMetrics {
+            view.setFrameSize(view.fittingSize());
+            let i = view.alignmentRectInsets();
+            let mut metrics = metrics.with_alignment_insets(aluminium_core::Edges {
+                left: i.left as f32,
+                top: i.top as f32,
+                right: i.right as f32,
+                bottom: i.bottom as f32,
+            });
+            if metrics.text_inset.is_some() {
+                let inset = view.firstBaselineOffsetFromTop() - font.ascender();
+                metrics = metrics.with_text_inset((inset as f32).max(0.0));
+            }
+            metrics
+        };
         // The fitting height of a fixed-size control.
         let height = |view: &NSView| -> Option<f32> {
             let h = view.fittingSize().height as f32;
@@ -107,14 +127,14 @@ impl MacMetrics {
                 let label = NSTextField::labelWithString(&title, mtm);
                 let (w, _) = chrome(&label);
                 // A label is one line box tall: no vertical chrome.
-                default.with_chrome(w, 0.0)
+                measured(&label, default.with_chrome(w, 0.0))
             }
             WidgetKind::Button => {
                 // SAFETY: a nil target and action are valid.
                 let button =
                     unsafe { NSButton::buttonWithTitle_target_action(&title, None, None, mtm) };
                 let (w, h) = chrome(&button);
-                default.with_chrome(w, h)
+                measured(&button, default.with_chrome(w, h))
             }
             WidgetKind::Checkbox | WidgetKind::RadioGroup => {
                 // SAFETY: a nil target and action are valid.
@@ -126,7 +146,7 @@ impl MacMetrics {
                     }
                 };
                 let (w, h) = chrome(&button);
-                default.with_chrome(w, h)
+                measured(&button, default.with_chrome(w, h))
             }
             WidgetKind::Select => {
                 let popup = NSPopUpButton::initWithFrame_pullsDown(
@@ -136,7 +156,7 @@ impl MacMetrics {
                 );
                 popup.addItemWithTitle(&title);
                 let (w, h) = chrome(&popup);
-                default.with_chrome(w, h)
+                measured(&popup, default.with_chrome(w, h))
             }
             WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::NumberInput => {
                 let field = NSTextField::textFieldWithString(ns_string!("0"), mtm);
@@ -151,7 +171,10 @@ impl MacMetrics {
                         (a, b) => a.or(b),
                     };
                 }
-                default.with_default_size(default.default_width, h.or(default.default_height))
+                measured(
+                    &field,
+                    default.with_default_size(default.default_width, h.or(default.default_height)),
+                )
             }
             WidgetKind::Slider => {
                 let slider = NSSlider::new(mtm);
@@ -244,4 +267,150 @@ impl PlatformMetrics for MacMetrics {
             byte(c.alphaComponent()),
         )
     }
+
+    fn layout_metrics(&self) -> LayoutMetrics {
+        let measured = measured_spacing(self.mtm);
+        let mut metrics = LayoutMetrics::for_platform(self.platform());
+        metrics.window_margin = measured.window_margin;
+        metrics.control = measured.stack_spacing;
+        metrics.related = measured.grid_spacing;
+        metrics
+    }
+}
+
+/// The spacings AppKit's own containers use, read back from them.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct MeasuredSpacing {
+    /// The standard distance from a view to its window's edge: the space
+    /// Auto Layout's standard superview constraint (`|-[view]-|`) leaves.
+    pub window_margin: f32,
+    /// A new `NSStackView`'s spacing between its views.
+    pub stack_spacing: f32,
+    /// A new `NSGridView`'s row spacing (`Space::Related`: the rows of a
+    /// form).
+    pub grid_spacing: f32,
+}
+
+/// Measure [`MeasuredSpacing`] from real AppKit containers.
+pub(crate) fn measured_spacing(mtm: MainThreadMarker) -> MeasuredSpacing {
+    use objc2_app_kit::{NSGridView, NSLayoutConstraint, NSStackView};
+    use objc2_foundation::{NSArray, NSDictionary};
+    // The standard superview spacing: lay a view out with `|-[v]-|` and
+    // read where Auto Layout put it.
+    let container = NSView::initWithFrame(
+        NSView::alloc(mtm),
+        NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(400.0, 400.0)),
+    );
+    let child = NSView::new(mtm);
+    child.setTranslatesAutoresizingMaskIntoConstraints(false);
+    container.addSubview(&child);
+    let any: &objc2::runtime::AnyObject = &child;
+    let views = NSDictionary::from_slices(&[ns_string!("v")], &[any]);
+    for format in [ns_string!("H:|-[v]-|"), ns_string!("V:|-[v]-|")] {
+        // SAFETY: the views dictionary maps the format's names to views.
+        let constraints = unsafe {
+            NSLayoutConstraint::constraintsWithVisualFormat_options_metrics_views(
+                format,
+                objc2_app_kit::NSLayoutFormatOptions::empty(),
+                None,
+                &views,
+            )
+        };
+        NSLayoutConstraint::activateConstraints(&constraints);
+    }
+    container.layoutSubtreeIfNeeded();
+    let window_margin = child.frame().origin.x as f32;
+    let stack_spacing = NSStackView::stackViewWithViews(&NSArray::new(), mtm).spacing() as f32;
+    let grid_spacing = NSGridView::new(mtm).rowSpacing() as f32;
+    MeasuredSpacing {
+        window_margin,
+        stack_spacing,
+        grid_spacing,
+    }
+}
+
+/// The height of a sidebar (source list) row at the user's "Sidebar icon
+/// size" (System Settings → Appearance): measured from a source-list
+/// `NSOutlineView` at the default row size style, which AppKit resolves
+/// to that setting (24, 32 or 40 points on macOS 27). Reported as
+/// `LayoutMetrics::sidebar_row_height` once the core has it (WS-9D).
+pub(crate) fn sidebar_row_height(mtm: MainThreadMarker) -> f32 {
+    use objc2_app_kit::{NSOutlineView, NSTableViewRowSizeStyle, NSTableViewStyle};
+    let outline = NSOutlineView::new(mtm);
+    outline.setStyle(NSTableViewStyle::SourceList);
+    outline.setRowSizeStyle(NSTableViewRowSizeStyle::Default);
+    (outline.rowHeight() + outline.intercellSpacing().height) as f32
+}
+
+/// The scroll bar's claim on a viewport: `(gutter, overlay)`. Overlay
+/// scrollers (the default with a trackpad) take nothing; legacy ones
+/// ("Show scroll bars: Always", or a mouse) take their width. Reported as
+/// `ScrollMetrics` once the core has it (WS-9D).
+pub(crate) fn scroll_gutter(mtm: MainThreadMarker) -> (f32, bool) {
+    use objc2_app_kit::{NSScroller, NSScrollerStyle};
+    if NSScroller::preferredScrollerStyle(mtm) == NSScrollerStyle::Overlay {
+        return (0.0, true);
+    }
+    let width = NSScroller::scrollerWidthForControlSize_scrollerStyle(
+        NSControlSize::Regular,
+        NSScrollerStyle::Legacy,
+        mtm,
+    );
+    (width as f32, false)
+}
+
+/// The text kinds whose first baseline the driver reads back.
+fn has_baseline(kind: WidgetKind) -> bool {
+    matches!(
+        kind,
+        WidgetKind::Label
+            | WidgetKind::Button
+            | WidgetKind::Checkbox
+            | WidgetKind::TextInput
+            | WidgetKind::SecureInput
+            | WidgetKind::NumberInput
+            | WidgetKind::Select
+    )
+}
+
+/// A control's alignment rect in its parent's (flipped) coordinates: its
+/// frame less AppKit's `alignmentRectInsets`, whose top is the visual top.
+pub(crate) fn alignment_rect_of(view: &NSView) -> aluminium_core::Rect {
+    let frame = view.frame();
+    let insets = view.alignmentRectInsets();
+    aluminium_core::Rect::new(
+        (frame.origin.x + insets.left) as f32,
+        (frame.origin.y + insets.top) as f32,
+        (frame.size.width - insets.left - insets.right) as f32,
+        (frame.size.height - insets.top - insets.bottom) as f32,
+    )
+}
+
+/// The driver's `first_baseline` and `alignment_rect` readbacks for a
+/// widget, in its frame's coordinate space (y down): AppKit's
+/// `firstBaselineOffsetFromTop` and `alignmentRectInsets`.
+pub(super) fn readbacks(
+    entry: &super::widget::WidgetEntry,
+) -> (Option<f32>, Option<aluminium_core::Rect>) {
+    use super::widget::NativeWidget;
+    let view = entry.view();
+    // A composite's baseline is its text-bearing child's: the number
+    // field's (beside its stepper), the first radio row's.
+    let text: Option<&NSView> = match &entry.widget {
+        NativeWidget::NumberInput { field, .. } => Some(field),
+        NativeWidget::RadioGroup { buttons, .. } => buttons.first().map(|b| -> &NSView { b }),
+        _ if has_baseline(entry.kind) => Some(view),
+        _ => None,
+    };
+    let baseline = text.map(|text| {
+        // The child's top in the widget's frame (the container is flipped,
+        // the child need not be), then AppKit's offset from it.
+        let top = if std::ptr::eq(text, view) {
+            0.0
+        } else {
+            text.convertRect_toView(text.bounds(), Some(view)).origin.y
+        };
+        (view.frame().origin.y + top + text.firstBaselineOffsetFromTop()) as f32
+    });
+    (baseline, Some(alignment_rect_of(view)))
 }

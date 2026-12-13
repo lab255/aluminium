@@ -29,6 +29,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_shadow_moves_clipping_to_the_content,
     ),
     (
+        "primitives::a_border_follows_unequal_corners",
+        a_border_follows_unequal_corners,
+    ),
+    (
         "primitives::corner_radii_round_the_corners_they_name",
         corner_radii_round_the_corners_they_name,
     ),
@@ -402,4 +406,44 @@ fn a_hidden_labelled_shape_is_not_an_element() {
         }]);
         assert_eq!(view.isAccessibilityElement(), element, "hidden: {hidden}");
     }
+}
+
+/// With unequal corners the border follows each corner's curve: a point on
+/// the 20 pt corner's arc, inside the 2 pt border band, is the border's
+/// red (the layer's own border, cut off by the corner mask, has nothing
+/// there).
+fn a_border_follows_unequal_corners() {
+    let driver = driver(App::new().window(Window::new("Border", || {
+        Column::new()
+            .padding(20.0)
+            .child(
+                Surface::new()
+                    .width(80.0)
+                    .height(60.0)
+                    .border_color(Rgba::rgb(255, 0, 0))
+                    .border_width(2.0)
+                    .corner_radii(CornerRadii::new(20.0, 4.0, 0.0, 0.0)),
+            )
+            .into()
+    })));
+    let surface = only_kind(&driver, WidgetKind::Surface)[0];
+    let view = driver.view(surface).expect("view");
+    let rep = super::common::render_layer(&view);
+    let scale = rep.pixelsWide() as f64 / view.bounds().size.width;
+    let height = view.bounds().size.height;
+    // 19 pt from the arc's centre (20, 20), at 45°: inside the band.
+    let offset = 20.0 - 19.0 * std::f64::consts::FRAC_1_SQRT_2;
+    let red_at = |x: f64, y: f64| {
+        rep.colorAtX_y((x * scale) as isize, (y * scale) as isize)
+            .and_then(|c| c.colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace()))
+            .is_some_and(|c| c.alphaComponent() > 0.5 && c.redComponent() > 0.8)
+    };
+    // The rendering may be flipped; the 20 pt corner is at the top-left of
+    // the view, so at the top-left or bottom-left of the bitmap.
+    assert!(
+        red_at(offset, offset) || red_at(offset, height - offset),
+        "no border on the rounded corner's arc"
+    );
+    // Straight edges still have it.
+    assert!(red_at(1.0, height / 2.0), "no border on the left edge");
 }
