@@ -45,7 +45,8 @@ pub(crate) mod adw {
     /// margin alone).
     const PAGE_WIDTH: i32 = 360;
 
-    /// Each metric's raw measurement, for [`measure`] and the tests.
+    /// Each metric's raw measurement: what the layout metrics are made of,
+    /// and what the tests compare them with.
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub struct Sources {
         pub window_margin: f32,

@@ -118,6 +118,10 @@ pub const CASES: &[Case] = &[
         a_surface_shadow_is_drawn_outside_its_frame,
     ),
     (
+        "a_pill_radius_draws_a_pill_wide_or_tall",
+        a_pill_radius_draws_a_pill_wide_or_tall,
+    ),
+    (
         "corner_radii_and_opacity_are_drawn",
         corner_radii_and_opacity_are_drawn,
     ),
@@ -1234,6 +1238,66 @@ fn a_surface_shadow_is_drawn_outside_its_frame() {
     let (x, y) = content_point(&driver, MAIN, card, 50.0, 56.0);
     let clear = capture.pixel(x, y).unwrap();
     assert!(!close(clear, BLACK), "past the shadow's offset: {clear:?}");
+}
+
+/// A pill radius (`RadiusStyle::Pill` sends 999) is drawn as a pill, wide
+/// or tall: the radius is scaled to the frame the CSS way when it is
+/// drawn, from the frame it has then (AppKit drew nothing for an unclamped
+/// layer radius, WS-11C4).
+fn a_pill_radius_draws_a_pill_wide_or_tall() {
+    let app = || {
+        App::new().window(
+            Window::new("Pill", || {
+                Row::new()
+                    .padding(20.0)
+                    .gap(20.0)
+                    .child(
+                        Surface::new()
+                            .width(120.0)
+                            .height(40.0)
+                            .background(BLACK)
+                            .corner_radius(999.0)
+                            .test_id("wide"),
+                    )
+                    .child(
+                        Surface::new()
+                            .width(40.0)
+                            .height(100.0)
+                            .background(BLACK)
+                            .corner_radius(999.0)
+                            .test_id("tall"),
+                    )
+                    .into()
+            })
+            .size(260.0, 160.0),
+        )
+    };
+    let driver = boot(app());
+    let capture = driver.capture(MAIN).unwrap();
+    for (name, w, h) in [("wide", 120.0, 40.0), ("tall", 40.0, 100.0)] {
+        let id = by_test_id(app(), name);
+        assert_eq!(driver.surface_paint(id).unwrap().radii, [999.0; 4]);
+        let at = |x, y| {
+            let (px, py) = content_point(&driver, MAIN, id, x, y);
+            capture.pixel(px, py).unwrap()
+        };
+        let r = f32::min(w, h) / 2.0;
+        assert!(close(at(w / 2.0, h / 2.0), BLACK), "{name}: drawn");
+        assert!(close(at(r, r), BLACK), "{name}: a cap's centre");
+        assert!(
+            close(at(w / 2.0, 2.0), BLACK) || h > w,
+            "{name}: the straight top edge"
+        );
+        assert!(
+            close(at(2.0, h / 2.0), BLACK) || w > h,
+            "{name}: the straight side"
+        );
+        assert!(!close(at(2.0, 2.0), BLACK), "{name}: the corner is cut");
+        assert!(
+            !close(at(w - 2.0, h - 2.0), BLACK),
+            "{name}: so is the opposite"
+        );
+    }
 }
 
 fn corner_radii_and_opacity_are_drawn() {
