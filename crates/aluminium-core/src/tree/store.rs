@@ -988,6 +988,9 @@ impl Tree {
         self.apply_taffy_style(key, new_style, keep_relaxed);
         if semantics_changed {
             self.layout_dirty = true;
+            // The semantic passes walk only what taffy marks dirty.
+            let taffy_node = self.nodes[key].taffy;
+            self.taffy.mark_dirty(taffy_node).expect("taffy mark_dirty");
         }
         self.refresh_transparent_parent(key);
     }

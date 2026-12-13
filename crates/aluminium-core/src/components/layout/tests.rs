@@ -1045,7 +1045,15 @@ fn a_settled_tree_takes_no_extra_layout_round() {
             }))
             .into()
     })));
-    assert!(rounds() > start, "the first layout moved children");
+    // The rows need baseline margins (the 17pt button's text sits lower
+    // than the label's), and even the first layout places them without a
+    // second round: they are predicted before it.
+    assert_ne!(
+        frame(&ui, "label 3").y,
+        frame(&ui, "button 3").y,
+        "the rows align baselines, not tops"
+    );
+    assert_eq!(rounds(), start, "the first layout needed no second round");
     let settled = rounds();
     ui.resize(crate::WindowId(1), 700.0, 500.0);
     assert_eq!(rounds(), settled, "a resize that keeps row heights");
@@ -1677,4 +1685,106 @@ fn a_collapsing_grid_stacks_when_narrow_and_restores_its_columns() {
     // The grid's width, not the window's: a 400pt sidebar leaves it too
     // little of the same 600pt window.
     assert!(Probe::new(400.0, 600.0).stacked());
+}
+
+/// Astra, #45 round 1: a collapsed grid keeps a backdrop behind the cells
+/// it lay behind. A one-row form section (a `span(2).behind()` surface,
+/// then a label and a field) stacks the label over the field with the
+/// surface behind both, rather than in a stacked row of its own.
+#[test]
+fn a_collapsed_grid_keeps_a_one_row_backdrop_behind_its_cells() {
+    use crate::view::{Surface, TextInput};
+    for width in [150.0, 600.0] {
+        let ui = run(LayoutMetrics::macos(), width, 300.0, || {
+            Grid::new()
+                .collapse(GridCollapse::Stack)
+                .row([
+                    GridItem::new(Surface::new().test_id("backdrop"))
+                        .span(2)
+                        .behind(),
+                    GridItem::new(Text::new("Display name:")),
+                    GridItem::new(TextInput::new().width(220.0).test_id("field")),
+                ])
+                .into()
+        });
+        let label = frame(&ui, "Display name:");
+        let field = ui.widget(ui.find_by_test_id("field").expect("field")).frame;
+        let backdrop = ui
+            .widget(ui.find_by_test_id("backdrop").expect("backdrop"))
+            .frame;
+        if width < 200.0 {
+            assert!(
+                field.y >= label.y + label.height,
+                "stacked: {label:?} {field:?}"
+            );
+        }
+        let bottom = (label.y + label.height).max(field.y + field.height);
+        assert!(
+            backdrop.y <= label.y.min(field.y) && backdrop.y + backdrop.height >= bottom,
+            "{width}: the backdrop is behind both cells: {backdrop:?}, {label:?}, {field:?}"
+        );
+        assert_eq!(
+            backdrop.width, width,
+            "{width}: it spans the grid: {backdrop:?}"
+        );
+    }
+}
+
+/// A hidden cell takes no stacked row, so it leaves no extra gap.
+#[test]
+fn a_collapsed_grid_leaves_no_gap_for_a_hidden_cell() {
+    let ui = run(LayoutMetrics::macos(), 120.0, 300.0, || {
+        Grid::new()
+            .collapse(GridCollapse::Stack)
+            .row_spacing(10.0)
+            .row([
+                GridItem::new(Text::new("first label")),
+                GridItem::new(Text::new("gone").hidden(true)),
+            ])
+            .row([
+                GridItem::new(Text::new("second label")),
+                GridItem::new(Text::new("third label")),
+            ])
+            .into()
+    });
+    let first = frame(&ui, "first label");
+    let second = frame(&ui, "second label");
+    let third = frame(&ui, "third label");
+    assert!(third.y > second.y, "stacked: {second:?} {third:?}");
+    assert_eq!(
+        second.y - (first.y + first.height),
+        10.0,
+        "{first:?} {second:?}"
+    );
+}
+
+/// The width a grid needs before it stacks counts a truncating label at
+/// the width it can shrink to, as the layout does: a long file name that
+/// truncates sits beside its tag in a narrow grid, and fits its column
+/// rather than pushing the tag over.
+#[test]
+fn a_truncating_label_does_not_make_a_grid_collapse() {
+    use crate::protocol::Truncation;
+    let ui = run(LayoutMetrics::macos(), 190.0, 300.0, || {
+        Grid::new()
+            .collapse(GridCollapse::Stack)
+            .columns([GridColumn::fill(), GridColumn::fit()])
+            .row([
+                GridItem::new(
+                    Text::new("a-very-long-file-name-from-the-camera-0001.jpeg")
+                        .truncation(Truncation::End),
+                ),
+                GridItem::new(Text::new("tag")),
+            ])
+            .into()
+    });
+    let name = frame(&ui, "a-very-long-file-name-from-the-camera-0001.jpeg");
+    let tag = frame(&ui, "tag");
+    assert_eq!(tag.y, name.y, "side by side: {name:?} {tag:?}");
+    assert!(tag.x >= name.x + name.width, "{name:?} {tag:?}");
+    assert!(
+        tag.x + tag.width <= 190.0 + 2.0,
+        "the tag is in the window: {tag:?}"
+    );
+    assert!(tag.width >= 20.0, "the tag keeps its width: {tag:?}");
 }
