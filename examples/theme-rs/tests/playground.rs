@@ -481,16 +481,40 @@ const KNOWN: &[Known] = &[
         },
     },
     Known {
-        owner: "WS-7 (polish model)",
-        what: "spacing_on_scale measures between the controls of consecutive rows, \
-               not the rows: centring a 24pt switch in a 30pt form row, or a \
-               44pt radio group beside 30pt buttons, and Windows' labels above \
-               fields, put the control-to-control gap off the scale though the \
-               rows are spaced by Space tokens",
+        owner: "WS-2",
+        what: "the themed search field is taller than a button of the same size \
+               (32 against 30 on macOS, 44 against 39 under Sorbet) and its test id \
+               is on the inner text input, so the gaps above and below the search \
+               and buttons row are measured to the centred buttons, a point or two \
+               off the Space::Group the row is placed at",
         matches: |s| {
             s.assertion == "spacing_on_scale"
                 && s.vertical
-                && s.only(&["size", "sync", "cancel", "save", "check", "radio", "level"])
+                && s.controls.iter().any(|c| c == "cancel")
+                && s.only(&[
+                    "form.group",
+                    "form.card",
+                    "form.label",
+                    "size",
+                    "sync",
+                    "cancel",
+                    "save",
+                    "check",
+                    "radio",
+                    "level",
+                ])
+        },
+    },
+    Known {
+        owner: "WS-10 (forms)",
+        what: "Windows form cards are a fixed 4pt apart, which is not on the scale of \
+               a kit whose spacing differs (Graphite, Sorbet)",
+        matches: |s| {
+            s.assertion == "spacing_on_scale"
+                && s.vertical
+                && s.preset == aluminium_testkit::polish::Preset::Windows
+                && s.controls.iter().any(|c| c == "form.card")
+                && s.only(&["form.card", "form.label", "name", "size", "sync"])
         },
     },
 ];

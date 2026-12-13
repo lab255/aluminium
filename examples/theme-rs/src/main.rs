@@ -943,7 +943,8 @@ fn parameters(state: State) -> View {
         }
         form = form.section(section);
     }
-    Scroll::new(Page::new().child(form)).grow().into()
+    // A Page scrolls its own content.
+    Page::new().child(form).into()
 }
 
 // ---------------------------------------------------------------------------
