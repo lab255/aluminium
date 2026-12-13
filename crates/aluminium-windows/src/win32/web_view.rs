@@ -174,7 +174,8 @@ struct View {
     failed: bool,
     /// Messages waiting for a load, each with the load it waits for.
     queue: Vec<(Target, String)>,
-    /// `NotifyParentWindowPositionChanged` calls, for the test driver.
+    /// `NotifyParentWindowPositionChanged` calls WebView2 accepted, for
+    /// the test driver.
     position_notices: usize,
     /// Answers the core gave while its event was being handled.
     decisions: HashMap<u64, bool>,
@@ -383,27 +384,36 @@ fn fit(shared: &Shared, host: HWND) {
 /// accessibility bounds and dialogs follow (`NotifyParentWindowPosition-
 /// Changed`).
 pub(super) fn moved(shared: &Shared, moved: HWND) {
-    let controllers: Vec<ICoreWebView2Controller> = {
-        let Ok(mut web) = shared.appliance.web.try_borrow_mut() else {
+    let controllers: Vec<(u64, ICoreWebView2Controller)> = {
+        let Ok(web) = shared.appliance.web.try_borrow() else {
             return;
         };
         web.views
-            .values_mut()
-            .filter(|v| {
+            .iter()
+            .filter(|(_, v)| {
                 // SAFETY: plain window-manager queries on live windows.
                 v.host == moved || unsafe { IsChild(moved, v.host) }.as_bool()
             })
-            .filter_map(|v| {
-                let c = v.controller.clone()?;
-                v.position_notices += 1;
-                Some(c)
-            })
+            .filter_map(|(&id, v)| Some((id, v.controller.clone()?)))
             .collect()
     };
-    for controller in controllers {
-        // SAFETY: a controller of this thread.
-        let _ = unsafe { controller.NotifyParentWindowPositionChanged() };
+    for (id, controller) in controllers {
+        // Counted only when the call itself succeeds, so the test driver
+        // sees the call WebView2 received, not the intent to make it.
+        if notify_parent_moved(&controller) {
+            if let Ok(mut web) = shared.appliance.web.try_borrow_mut() {
+                if let Some(v) = web.views.get_mut(&id) {
+                    v.position_notices += 1;
+                }
+            }
+        }
     }
+}
+
+/// Tell `controller` its parent window moved; whether WebView2 took it.
+fn notify_parent_moved(controller: &ICoreWebView2Controller) -> bool {
+    // SAFETY: a controller of this thread.
+    unsafe { controller.NotifyParentWindowPositionChanged() }.is_ok()
 }
 
 fn show(shared: &Shared, host: HWND, visible: bool) {
