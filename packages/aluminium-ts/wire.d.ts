@@ -29,7 +29,9 @@ export type AccessibilityRole =
   | 'ListItem'
   | 'WebArea'
   | 'Log'
-  | 'SplitGroup';
+  | 'SplitGroup'
+  | 'RadioButton'
+  | 'Status';
 
 export type AppEvent =
   | { Node: {
@@ -570,7 +572,8 @@ export type Prop =
   | { FollowTail: boolean }
   | { AccessibilitySelected: boolean }
   | { AccessibilityRequired: boolean }
-  | { Backdrop: boolean };
+  | { Backdrop: boolean }
+  | { Modal: boolean };
 
 export interface RadiusScale {
   base: number;
@@ -658,7 +661,9 @@ export type SystemColor =
   | 'WindowBackground'
   | 'ControlBackground'
   | 'Separator'
-  | 'SelectedContentBackground';
+  | 'SelectedContentBackground'
+  | 'TextOnAccent'
+  | 'SelectedContentText';
 
 export type TextAlign =
   | 'Start'

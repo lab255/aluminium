@@ -353,7 +353,9 @@ of a sample of every message family and the tag of every variant of every
 enum, so a reorder fails the build. CI should build and test with
 `--features wire`.
 
-Version 3 added the composite ops, their values and errors, the semantic
+Version 3 added the WS-1 D2 accessibility and presentation vocabulary
+(`Mutation::Announce`, `Prop::Modal`, new system colours and roles).
+Version 4 added the composite ops, their values and errors, the semantic
 node events and their `EventMask` bits (9 to 12), `NodeKind::Shape`, and
 `Style`'s font weight, line height, token spacing and grid and alignment
 semantics.

@@ -158,6 +158,7 @@ fn index_mutation(value: &Mutation) -> u8 {
         Mutation::SetClipboardText { .. } => 29,
         Mutation::OpenUrl { .. } => 30,
         Mutation::ScrollToVisible { .. } => 31,
+        Mutation::Announce { .. } => 32,
     }
 }
 
@@ -267,6 +268,7 @@ fn index_prop(value: &Prop) -> u8 {
         Prop::AccessibilitySelected(..) => 60,
         Prop::AccessibilityRequired(..) => 61,
         Prop::Backdrop(..) => 62,
+        Prop::Modal(..) => 63,
     }
 }
 
@@ -344,6 +346,8 @@ fn index_system_color(value: &SystemColor) -> u8 {
         SystemColor::ControlBackground => 7,
         SystemColor::Separator => 8,
         SystemColor::SelectedContentBackground => 9,
+        SystemColor::TextOnAccent => 10,
+        SystemColor::SelectedContentText => 11,
     }
 }
 
@@ -468,6 +472,8 @@ fn index_accessibility_role(value: &AccessibilityRole) -> u8 {
         AccessibilityRole::WebArea => 20,
         AccessibilityRole::Log => 21,
         AccessibilityRole::SplitGroup => 22,
+        AccessibilityRole::RadioButton => 23,
+        AccessibilityRole::Status => 24,
     }
 }
 
@@ -1040,8 +1046,12 @@ fn every_variant_encodes_as_its_declaration_index() {
         },
         Mutation::OpenUrl { url: String::new() },
         Mutation::ScrollToVisible { id: WidgetId(1) },
+        Mutation::Announce {
+            window: None,
+            message: String::new(),
+        },
     ];
-    assert_eq!(samples.len(), 32, "one sample per variant of Mutation");
+    assert_eq!(samples.len(), 33, "one sample per variant of Mutation");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_mutation(value) as usize,
@@ -1242,8 +1252,9 @@ fn every_variant_encodes_as_its_declaration_index() {
         Prop::AccessibilitySelected(false),
         Prop::AccessibilityRequired(false),
         Prop::Backdrop(false),
+        Prop::Modal(false),
     ];
-    assert_eq!(samples.len(), 63, "one sample per variant of Prop");
+    assert_eq!(samples.len(), 64, "one sample per variant of Prop");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_prop(value) as usize,
@@ -1369,8 +1380,10 @@ fn every_variant_encodes_as_its_declaration_index() {
         SystemColor::ControlBackground,
         SystemColor::Separator,
         SystemColor::SelectedContentBackground,
+        SystemColor::TextOnAccent,
+        SystemColor::SelectedContentText,
     ];
-    assert_eq!(samples.len(), 10, "one sample per variant of SystemColor");
+    assert_eq!(samples.len(), 12, "one sample per variant of SystemColor");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_system_color(value) as usize,
@@ -1603,10 +1616,12 @@ fn every_variant_encodes_as_its_declaration_index() {
         AccessibilityRole::WebArea,
         AccessibilityRole::Log,
         AccessibilityRole::SplitGroup,
+        AccessibilityRole::RadioButton,
+        AccessibilityRole::Status,
     ];
     assert_eq!(
         samples.len(),
-        23,
+        25,
         "one sample per variant of AccessibilityRole"
     );
     for (i, value) in samples.iter().enumerate() {

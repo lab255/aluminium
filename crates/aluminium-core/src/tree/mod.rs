@@ -71,7 +71,12 @@ pub(crate) use store::{TextOutcome, Tree};
 /// gained `style` and `subtitle`, and the vocabulary gained the Phase D
 /// props, mutations and events.
 ///
-/// Version 3 (WS-3 Phase B): composites below the seam. `NodeKind` gained
+/// Version 3 (WS-1 Phase D2): `SystemColor` gained `TextOnAccent` and
+/// `SelectedContentText`; `AccessibilityRole` gained `RadioButton` and
+/// `Status`; `Mutation::Announce`, `Prop::Modal` and the capabilities
+/// `announcements` and `modal_surfaces` are new.
+///
+/// Version 4 (WS-3 Phase B): composites below the seam. `NodeKind` gained
 /// `Shape` and `Composite`; `Op` gained `SetCompositeProp`,
 /// `InsertSlotChild` and `SetTheme`; `NodeEventKind` gained the semantic
 /// events (`Invoked`, `Selected`, `Activated`, `Dismissed`) and the split
@@ -79,7 +84,7 @@ pub(crate) use store::{TextOutcome, Tree};
 /// the composite errors; and `Style` carries numeric weight, line height,
 /// token lengths and the layout primitives' semantics (alignment rects,
 /// grid tracks and cells).
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust

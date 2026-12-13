@@ -529,6 +529,10 @@ impl UiCore {
 
     fn init_windows(&self) -> Vec<Mutation> {
         let _dispatch = self.inner.borrow_mut().presentation.enter_dispatch();
+        // WS-1 D2: the core is current for all of startup (start hooks, the
+        // menu bar and status items too), with no window current.
+        let _current_core = context::CurrentCoreGuard::enter(&self.inner);
+        let _no_window = context::CurrentWindowGuard::enter(None);
         tree::composite::host::ready(&self.inner, false);
         let app = self.app.clone();
         crate::view::presentation::init_app(&mut *self.inner.borrow_mut(), app.on_reopen.clone());
@@ -536,6 +540,8 @@ impl UiCore {
             &mut *self.inner.borrow_mut(),
             app.activation_policy,
         );
+        let app_scope = crate::view::presentation::app_scope(&mut *self.inner.borrow_mut());
+        crate::app::run_start_hooks(&app, app_scope);
         for spec in &app.windows {
             self.build_window(spec);
         }

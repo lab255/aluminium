@@ -71,6 +71,12 @@ const EXEMPT_PROPS: &[(&str, &str)] = &[
         "Backdrop",
         "only the builder-layer grid sets it (Surface::backdrop is crate-private)",
     ),
+    // WS-1D2: set by `show_modal_overlay`, a builder-layer overlay, until
+    // overlays move below the seam (WS-3 Phase B).
+    (
+        "Modal",
+        "only show_modal_overlay sets it (builder-layer overlays)",
+    ),
 ];
 
 /// Props the package has a method for whose sample cannot be mounted,
