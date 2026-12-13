@@ -429,6 +429,7 @@ pub fn scenarios() -> Vec<Scenario> {
         tab_order_after_reorder(),
         insert_before(),
         key_equivalents_and_roles(),
+        modal_dialog(),
         button_styles(),
         control_sizes(),
         tooltips(),
@@ -1034,6 +1035,77 @@ fn key_equivalents_and_roles() -> Scenario {
     .expect_shown("pressed SC")
     .key_with(Key::Character('d'), Modifiers::PRIMARY)
     .expect_shown("pressed SCD")
+}
+
+/// `Modal`: while an app-drawn dialog (`show_modal_overlay`) is shown,
+/// Return presses the dialog's default button, not the window's, Escape its
+/// cancel button, and a key equivalent behind it does nothing. Once it
+/// closes, Return is the window's again.
+fn modal_dialog() -> Scenario {
+    use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
+    Scenario::new("modal-dialog", || {
+        window("Modal dialog", || {
+            let log = signal(String::new());
+            let open: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+            let close = move |slot: &Rc<RefCell<Option<OverlayHandle>>>| {
+                if let Some(dialog) = slot.borrow_mut().take() {
+                    dialog.close();
+                }
+            };
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Text::dynamic(move || format!("pressed {}", log.get())))
+                .child(
+                    Button::new("Window OK")
+                        .role(ButtonRole::Default)
+                        .on_click(move || log.update(|l| l.push('W'))),
+                )
+                .child(
+                    Button::new("Find")
+                        .shortcut(Shortcut::primary('f'))
+                        .on_click(move || log.update(|l| l.push('F'))),
+                )
+                .child(Button::new("Open dialog").on_click(move || {
+                    let slot = open.clone();
+                    let dialog = show_modal_overlay(OverlayPlacement::Center, move || {
+                        let (ok, cancel) = (slot.clone(), slot.clone());
+                        Column::new()
+                            .padding(16.0)
+                            .gap(8.0)
+                            .child(Text::new("Dialog"))
+                            .child(
+                                Button::new("Dialog Cancel")
+                                    .role(ButtonRole::Cancel)
+                                    .on_click(move || {
+                                        log.update(|l| l.push('X'));
+                                        close(&cancel);
+                                    }),
+                            )
+                            .child(Button::new("Dialog OK").role(ButtonRole::Default).on_click(
+                                move || {
+                                    log.update(|l| l.push('D'));
+                                    close(&ok);
+                                },
+                            ))
+                            .into()
+                    });
+                    *open.borrow_mut() = Some(dialog);
+                }))
+                .into()
+        })
+    })
+    .click("Open dialog")
+    .expect_shown("Dialog OK")
+    .key_with(Key::Character('f'), Modifiers::PRIMARY)
+    .key(Key::Enter)
+    .expect_shown("pressed D")
+    .click("Open dialog")
+    .expect_shown("Dialog Cancel")
+    .key(Key::Escape)
+    .expect_shown("pressed DX")
+    .key(Key::Enter)
+    .expect_shown("pressed DXW")
 }
 
 /// `ButtonStyle`, read back from each native button.
