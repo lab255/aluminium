@@ -1,0 +1,8 @@
+# Visual scenes for examples/calc-rs (docs/TESTING.md, "Visual snapshots").
+
+scene sum
+  click "7"
+  click "+"
+  click "5"
+  click "="
+  expect-shown "12"

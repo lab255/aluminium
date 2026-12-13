@@ -1,0 +1,9 @@
+# Visual scenes for examples/tictactoe-rs (docs/TESTING.md, "Visual snapshots").
+
+# X takes the top row: the result shows.
+scene x-wins
+  click Button#0
+  click Button#3
+  click Button#1
+  click Button#4
+  click Button#2

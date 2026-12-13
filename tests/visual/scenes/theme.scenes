@@ -1,0 +1,10 @@
+# Visual scenes for examples/theme-rs (docs/TESTING.md, "Visual snapshots").
+# The initial window (theme.light, theme.dark) is the Aluminium theme.
+
+# Theme::system(), the platform-default design system. The picker is a
+# themed pop-up under Aluminium, so it is driven with the keyboard; it
+# keeps focus for the capture.
+scene system
+  focus id theme-picker
+  key Home
+  expect-shown "System"

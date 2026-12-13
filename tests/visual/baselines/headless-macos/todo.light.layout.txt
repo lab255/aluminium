@@ -1,0 +1,8 @@
+window 1 "Todos" 380x520
+  Scroll #1 [0,0 380x520]
+    TextInput #2 "" [16,16 293x24]
+    Button #3 "Add" [317,16 47x27] disabled
+    Label #4 "Nothing to do yet — type above and press Enter." [16,51 348x38]
+    Scroll #5 [16,97 348x372]
+    Label #6 "0 left · 0 done" [16,481 118x19]
+    Button #7 "Clear completed" [226,477 138x27] disabled
