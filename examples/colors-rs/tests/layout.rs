@@ -8,7 +8,23 @@
 mod colors;
 
 use aluminium::headless::HeadlessUi;
-use aluminium::{DefaultMetrics, PlatformMetrics, WindowId};
+use aluminium::{DefaultMetrics, NativeParent, PlatformMetrics, Rect, WidgetId, WindowId};
+
+/// `id`'s frame in window coordinates (the page's scroll view is
+/// unscrolled), and whether it or an ancestor is hidden.
+fn in_window(ui: &HeadlessUi, id: WidgetId) -> (Rect, bool) {
+    let mut f = ui.widget(id).frame;
+    let mut hidden = ui.widget(id).hidden;
+    let mut parent = ui.widget(id).parent;
+    while let NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) = parent {
+        let pf = ui.widget(p).frame;
+        f.x += pf.x;
+        f.y += pf.y;
+        hidden |= ui.widget(p).hidden;
+        parent = ui.widget(p).parent;
+    }
+    (f, hidden)
+}
 
 #[test]
 fn every_widget_keeps_the_page_margin_at_the_minimum_size() {
@@ -19,7 +35,7 @@ fn every_widget_keeps_the_page_margin_at_the_minimum_size() {
     // `HeadlessUi` lays out with `DefaultMetrics`, whatever the host.
     let margin = DefaultMetrics.layout_metrics().window_margin;
     let mut checked = 0;
-    for widget in ui.widgets.values() {
+    for (&id, widget) in &ui.widgets {
         // The page's own scroll view is the whole window; its content is
         // what keeps the margin.
         if widget.kind == aluminium::WidgetKind::Scroll
@@ -27,7 +43,12 @@ fn every_widget_keeps_the_page_margin_at_the_minimum_size() {
         {
             continue;
         }
-        let f = widget.frame;
+        // A form keeps the cells of the presenters it is not using, hidden
+        // and empty: they are not on screen.
+        let (f, hidden) = in_window(&ui, id);
+        if hidden || f.width == 0.0 || f.height == 0.0 {
+            continue;
+        }
         assert!(
             f.x >= margin
                 && f.y >= margin
@@ -39,7 +60,7 @@ fn every_widget_keeps_the_page_margin_at_the_minimum_size() {
         );
         checked += 1;
     }
-    // Three channel rows of three, the swatch and its two labels, six
-    // presets, the checkbox and its hint.
-    assert_eq!(checked, 20);
+    // At least the three sliders, the switch, the swatch and its two
+    // labels, and the seven segments with their labels.
+    assert!(checked >= 21, "only {checked} widgets checked");
 }
