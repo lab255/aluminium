@@ -231,15 +231,16 @@ fn return_clicks_an_enabled_default_role_surface_before_the_default_button() {
                         .width(80.0)
                         .height(30.0)
                         .hidden(move || !show.get())
-                        .on_click(move || s.set(s.get() + 1)),
+                        .on_click(move || s.set(s.get() + 1))
+                        .button_role(ButtonRole::Default),
                 )
                 .into()
         })
         .size(300.0, 200.0),
     );
     let mut driver = driver(app);
-    // Only the core's popover scrim takes a role through the public API
-    // (Cancel); the Default role is sent here as the core would send it.
+    // Surface has no `enabled` setter; the disabled case below sends the
+    // prop as the core would.
     let target = driver
         .widget_ids()
         .into_iter()
@@ -249,10 +250,6 @@ fn return_clicks_an_enabled_default_role_surface_before_the_default_button() {
             })
         })
         .expect("the clickable surface");
-    driver.apply(vec![Mutation::SetProp {
-        id: target,
-        prop: Prop::ButtonRole(ButtonRole::Default),
-    }]);
     driver
         .key_press(WINDOW, Key::Enter, Modifiers::NONE)
         .expect("Return");
