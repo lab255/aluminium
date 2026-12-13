@@ -898,17 +898,22 @@ impl MacosTestDriver {
     /// Arm the answer to the next alert the app shows: `Some(index)`
     /// clicks the button at `index` in the alert's buttons as the app gave
     /// them (`performClick:` on the native button, which ends the alert as
-    /// a click does), and `None` ends it with no button. Each call arms one
-    /// alert, in order; an alert shown with no answer armed is ended with
-    /// no button, so it cannot block the test. An index out of range also
-    /// ends it with no button.
+    /// a click does), and `None` dismisses it as a user does: Escape,
+    /// which answers with its Cancel-role button, or, with none, ends it
+    /// with no button. Each call arms one alert, in order; an alert shown
+    /// with no answer armed is ended with no button, so it cannot block the
+    /// test. An index out of range also ends it with no button.
     pub fn respond_to_next_alert(&mut self, button: Option<usize>) {
+        let answer = match button {
+            Some(index) => super::dialog::AlertAnswer::Button(Some(index)),
+            None => super::dialog::AlertAnswer::Dismiss,
+        };
         self.shared
             .state
             .borrow_mut()
             .alert_responses
             .get_or_insert_with(VecDeque::new)
-            .push_back(super::dialog::AlertAnswer::Button(button));
+            .push_back(answer);
     }
 
     /// Arm the answer to the next alert as a key pressed in it: a key-down
@@ -1868,9 +1873,30 @@ impl MacosTestDriver {
         self.shared.toolbar_delegate(window)?.native_item(item)
     }
 
+    /// The toolbar model items `window`'s toolbar shows, with their
+    /// current state.
+    pub fn toolbar_model(
+        &self,
+        window: WindowId,
+    ) -> Vec<aluminium_core::protocol::NativeToolbarItem> {
+        self.shared
+            .toolbar_delegate(window)
+            .map(|d| d.model())
+            .unwrap_or_default()
+    }
+
     /// The `NSToolbar` built for `window`'s toolbar model.
     pub fn native_toolbar(&self, window: WindowId) -> Option<Retained<objc2_app_kit::NSToolbar>> {
         self.shared.native_toolbar(window)
+    }
+
+    /// The `SurfaceRole` surface `id` paints.
+    pub fn surface_role(&self, id: WidgetId) -> Option<aluminium_core::SurfaceRole> {
+        let st = self.shared.state.borrow();
+        match st.widgets.get(&id).map(|e| &e.widget) {
+            Some(NativeWidget::Surface(view)) => view.surface_role(),
+            _ => None,
+        }
     }
 
     /// The SF Symbol image `id` shows, if it shows an icon.
@@ -1885,6 +1911,42 @@ impl MacosTestDriver {
     /// Forget the positions saved under split autosave name `name`.
     pub fn forget_split_positions(name: &str) {
         super::split::forget_state(name);
+    }
+
+    /// The frame, in `window`'s coordinates (y up), of the view AppKit
+    /// shows for the toolbar item with identifier `identifier` (see
+    /// [`MacosTestDriver::toolbar_order`]), when it is on screen.
+    pub fn toolbar_item_frame(
+        &self,
+        window: WindowId,
+        identifier: &str,
+    ) -> Option<objc2_foundation::NSRect> {
+        let host = self.window(window)?;
+        let toolbar = self.shared.native_toolbar(window)?;
+        let item = toolbar
+            .items()
+            .iter()
+            .find(|i| i.itemIdentifier().to_string() == identifier)?;
+        let view = item.view().or_else(|| item_viewer(&host, &item))?;
+        Some(view.convertRect_toView(view.bounds(), None))
+    }
+
+    /// The layout metrics this backend reports to the core
+    /// (`PlatformMetrics::layout_metrics`), measured from AppKit's
+    /// containers.
+    pub fn layout_metrics(&self) -> aluminium_core::theme::LayoutMetrics {
+        use aluminium_core::metrics::PlatformMetrics;
+        let metrics = super::metrics::MacMetrics::new(
+            self.mtm,
+            super::metrics::MetricsCache::default(),
+            crate::measure::MacTextMeasurer::new(),
+        );
+        metrics.layout_metrics()
+    }
+
+    /// The SF Symbol this backend shows for `icon`.
+    pub fn sf_symbol(icon: aluminium_core::Icon) -> Option<&'static str> {
+        super::icons::sf_symbol(icon)
     }
 
     /// The identifiers of `window`'s toolbar items, in display order
@@ -1902,7 +1964,7 @@ impl MacosTestDriver {
     /// `-[NSApplication sendEvent:]`. An item with no view on screen (in
     /// the overflow menu, or a toolbar AppKit has not laid out) is
     /// activated through its menu form, as choosing it from the overflow
-    /// menu does. A disabled item does nothing (an error).
+    /// menu does. A disabled item does nothing.
     pub fn click_toolbar_item(
         &mut self,
         window: WindowId,
@@ -1911,8 +1973,9 @@ impl MacosTestDriver {
         let native = self
             .toolbar_item(window, item)
             .ok_or_else(|| format!("window {} has no toolbar item {}", window.0, item.0))?;
+        // A disabled item ignores the click, as for a user.
         if !native.isEnabled() {
-            return Err(format!("toolbar item {} is disabled", item.0));
+            return Ok(());
         }
         let host = self
             .window(window)

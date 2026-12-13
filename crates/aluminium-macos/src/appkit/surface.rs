@@ -121,6 +121,12 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             view.update_visual();
             view.update_shape();
         }
+        Prop::SurfaceRole(role) => {
+            view.ivars().role.set(role);
+            view.update_visual();
+            view.update_shape();
+            view.refresh_colors();
+        }
         Prop::Clickable(enabled) => view.set_clickable(enabled),
         Prop::Focusable(enabled) => view.set_focusable(enabled),
         Prop::Hoverable(enabled) => view.set_hoverable(enabled),
@@ -228,6 +234,9 @@ pub(super) struct SurfaceViewIvars {
     /// The state a surface with a control's role (a themed control)
     /// reports to assistive technology.
     control: RefCell<ControlState>,
+    /// `SurfaceRole`: the look painted where the app set none
+    /// (`surface_role.rs`).
+    role: Cell<Option<aluminium_core::SurfaceRole>>,
 }
 
 /// What a surface given a control's role reports as that control, from the
@@ -527,6 +536,7 @@ impl SurfaceView {
             a11y_hidden: Cell::new(false),
             explicit_help: Cell::new(false),
             control: RefCell::new(ControlState::default()),
+            role: Cell::new(None),
         });
         unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
     }
@@ -683,7 +693,32 @@ impl SurfaceView {
     /// The material drawn: none under `opaque_materials`, where the
     /// surface draws its background like a surface without one.
     fn effective_material(&self) -> Option<aluminium_core::Material> {
-        self.ivars().material.get().filter(|_| !opaque_materials())
+        self.ivars()
+            .material
+            .get()
+            .or_else(|| self.role_look()?.material)
+            .filter(|_| !opaque_materials())
+    }
+
+    /// The look of the surface's `SurfaceRole`, if it has one.
+    fn role_look(&self) -> Option<super::surface_role::RoleLook> {
+        self.ivars().role.get().map(super::surface_role::role_look)
+    }
+
+    /// The `SurfaceRole` prop, for the test driver.
+    pub(super) fn surface_role(&self) -> Option<aluminium_core::SurfaceRole> {
+        self.ivars().role.get()
+    }
+
+    /// `CornerRadius`/`CornerRadii`, or the role's radius when the app set
+    /// none.
+    fn effective_radii(&self) -> CornerRadii {
+        let radii = self.ivars().radii.get();
+        if radii != CornerRadii::all(0.0) {
+            return radii;
+        }
+        self.role_look()
+            .map_or(radii, |look| CornerRadii::all(look.radius))
     }
 
     fn update_visual(&self) {
@@ -728,8 +763,16 @@ impl SurfaceView {
     /// the layers: the background on this view's layer, or with a material
     /// on the content's, as a tint over the effect.
     fn refresh_colors(&self) {
-        let background = self.ivars().background.borrow().clone();
-        let border = self.ivars().border.borrow().clone();
+        let look = self.role_look();
+        let background = self
+            .ivars()
+            .background
+            .borrow()
+            .clone()
+            .or_else(|| look.as_ref()?.background.clone());
+        let explicit_border = self.ivars().border.borrow().clone();
+        let role_border = look.as_ref().and_then(|l| l.border.clone());
+        let border = explicit_border.clone().or_else(|| role_border.clone());
         let content = self.content();
         // With a material, the background tints the effect; with a shadow,
         // this view's layer cannot clip, so the content's layer, which
@@ -745,6 +788,15 @@ impl SurfaceView {
         // Without a BorderColor prop, keep Core Animation's default.
         if let Some(border) = &border {
             set_layer_color(self, self, LayerColor::Border, Some(border));
+        }
+        // A role's outline is 1 pt (a BorderWidth prop sets its own width).
+        if explicit_border.is_none() && role_border.is_some() {
+            if let Some(layer) = backing_layer(self) {
+                let width: f64 = unsafe { msg_send![&*layer, borderWidth] };
+                if width == 0.0 {
+                    let _: () = unsafe { msg_send![&*layer, setBorderWidth: 1.0f64] };
+                }
+            }
         }
         let shadow = self
             .ivars()
@@ -809,7 +861,7 @@ impl SurfaceView {
             return;
         };
         let shadow = self.ivars().shadow.borrow().as_ref().map(|(_, s)| *s);
-        let radii = self.ivars().radii.get();
+        let radii = self.effective_radii();
         let bounds = self.bounds();
         // Whether the layer's minimum y is the view's top edge, by AppKit's
         // own view-to-layer mapping (the layer's geometry flag alone does

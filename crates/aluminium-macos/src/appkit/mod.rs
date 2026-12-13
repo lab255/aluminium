@@ -66,6 +66,7 @@ mod shape;
 mod split;
 mod status_item;
 mod surface;
+mod surface_role;
 mod text;
 mod toolbar;
 mod wake;

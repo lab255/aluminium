@@ -205,6 +205,11 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.window_styles = true;
     capabilities.window_insets = true;
     capabilities.toolbars = true;
+    capabilities.split_views = true;
+    capabilities.icons = true;
+    capabilities.font_weights = true;
+    capabilities.line_height = true;
+    capabilities.surface_roles = true;
     capabilities
 }
 

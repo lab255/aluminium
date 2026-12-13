@@ -36,8 +36,8 @@ use objc2_app_kit::{
     NSSplitViewDidResizeSubviewsNotification, NSSplitViewDividerStyle, NSView,
 };
 use objc2_foundation::{
-    NSArray, NSDate, NSDefaultRunLoopMode, NSNotificationCenter, NSNumber, NSObjectProtocol,
-    NSPoint, NSRect, NSSize, NSString, NSUserDefaults,
+    ns_string, NSArray, NSDate, NSDefaultRunLoopMode, NSNotificationCenter, NSNumber,
+    NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSUserDefaults,
 };
 
 use super::app::Shared;
@@ -106,7 +106,7 @@ define_class!(
         fn mouse_down(&self, event: &NSEvent) {
             let point = self.convertPoint_fromView(event.locationInWindow(), None);
             match self.divider_at(point.x as f32) {
-                Some(divider) => self.track_divider(divider),
+                Some(divider) => self.track_divider(divider, point.x as f32),
                 // SAFETY: the superclass implementation, same argument.
                 None => unsafe { msg_send![super(self), mouseDown: event] },
             }
@@ -239,14 +239,27 @@ impl AluSplitView {
             ));
         }
         self.setNeedsDisplay(true);
-        // AppKit's own placement posts this, and a tracking separator in
-        // the toolbar follows its divider by it.
-        // SAFETY: an AppKit notification name constant, posted on the main
-        // thread with this view as its object.
-        unsafe {
-            NSNotificationCenter::defaultCenter()
-                .postNotificationName_object(NSSplitViewDidResizeSubviewsNotification, Some(self))
-        };
+        // AppKit's own divider tracking posts this for each divider, with
+        // the divider's index; a tracking separator in the toolbar follows
+        // its divider by it (without the index it stays where it was
+        // bound).
+        let key = ns_string!("NSSplitViewDividerIndex");
+        for divider in 0..model.len().saturating_sub(1).max(1) {
+            let index = NSNumber::new_usize(divider);
+            let info: Retained<objc2_foundation::NSDictionary<NSString, AnyObject>> =
+                objc2_foundation::NSDictionary::from_slices(&[key], &[&*index as &AnyObject]);
+            // SAFETY: an AppKit notification name constant, posted on the
+            // main thread with this view as its object and AppKit's own
+            // userInfo shape; the dictionary is only erased to its untyped
+            // form.
+            unsafe {
+                NSNotificationCenter::defaultCenter().postNotificationName_object_userInfo(
+                    NSSplitViewDidResizeSubviewsNotification,
+                    Some(self),
+                    Some(&*(Retained::as_ptr(&info) as *const objc2_foundation::NSDictionary)),
+                )
+            };
+        }
         if let Some(window) = self.window() {
             window.invalidateCursorRectsForView(self);
         }
@@ -316,21 +329,18 @@ impl AluSplitView {
     /// The tracking loop of a divider drag: each drag event reports the
     /// panes the reference rule gives for the pointer's position, until
     /// the button is released. The core's replies move the panes.
-    fn track_divider(&self, divider: usize) {
+    /// `start` is where the press landed, in this view's coordinates (the
+    /// press itself, not `-[NSApplication currentEvent]`, which a press
+    /// delivered with `sendEvent:` does not set).
+    fn track_divider(&self, divider: usize, start: f32) {
         let mtm = self.mtm();
         let app = NSApplication::sharedApplication(mtm);
         // Where the divider was grabbed, so it does not jump to the
         // pointer.
-        let grab = {
-            let Some(at) = self.divider_x(divider) else {
-                return;
-            };
-            let start = app
-                .currentEvent()
-                .map(|e| self.convertPoint_fromView(e.locationInWindow(), None).x as f32)
-                .unwrap_or(at);
-            start - at
+        let Some(at) = self.divider_x(divider) else {
+            return;
         };
+        let grab = start - at;
         let mask = NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp;
         loop {
             // SAFETY: the run-loop mode is a Foundation constant; the

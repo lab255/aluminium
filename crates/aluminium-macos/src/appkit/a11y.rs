@@ -354,6 +354,20 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: &Prop) -> bool {
                 other => expose(element(other), !*hidden),
             }
         }
+        // `AXSelected` and `AXRequired`, on the view and its cell (which
+        // AppKit asks for a control's attributes).
+        Prop::AccessibilitySelected(selected) => {
+            for target in targets(view) {
+                // SAFETY: an NSAccessibility BOOL setter.
+                let _: () = unsafe { msg_send![&*target, setAccessibilitySelected: *selected] };
+            }
+        }
+        Prop::AccessibilityRequired(required) => {
+            for target in targets(view) {
+                // SAFETY: an NSAccessibility BOOL setter.
+                let _: () = unsafe { msg_send![&*target, setAccessibilityRequired: *required] };
+            }
+        }
         Prop::Tooltip(tooltip) => {
             entry.tooltip = (!tooltip.is_empty()).then(|| tooltip.clone());
             refresh_inner(entry);

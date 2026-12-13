@@ -16,6 +16,7 @@ mod macos {
     mod animation;
     mod app_menu;
     mod appearance;
+    mod chrome;
     mod colors;
     mod common;
     mod conformance;
@@ -52,6 +53,7 @@ mod macos {
         tests.extend_from_slice(animation::TESTS);
         tests.extend_from_slice(app_menu::TESTS);
         tests.extend_from_slice(appearance::TESTS);
+        tests.extend_from_slice(chrome::TESTS);
         tests.extend_from_slice(colors::TESTS);
         tests.extend_from_slice(conformance::TESTS);
         tests.extend_from_slice(context_menu::TESTS);

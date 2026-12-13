@@ -43,7 +43,7 @@ use objc2_app_kit::{
     NSSearchFieldDelegate, NSSearchToolbarItem, NSSplitView, NSTextFieldDelegate, NSToolbar,
     NSToolbarDelegate, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem,
     NSToolbarItemIdentifier, NSToolbarItemVisibilityPriorityLow, NSToolbarSpaceItemIdentifier,
-    NSTrackingSeparatorToolbarItem,
+    NSTrackingSeparatorToolbarItem, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSSet, NSString};
 
@@ -254,6 +254,11 @@ impl ToolbarDelegate {
                 });
             }
         }
+    }
+
+    /// The model items, with their current state.
+    pub(super) fn model(&self) -> Vec<NativeToolbarItem> {
+        self.ivars().model.borrow().clone()
     }
 
     /// The native item for model item `id`.
@@ -560,6 +565,7 @@ impl Shared {
             .and_then(|entry| entry.toolbar.take());
         let Some(model) = toolbar else {
             native.setToolbar(None);
+            native.setTitleVisibility(NSWindowTitleVisibility::Visible);
             drop(old);
             return;
         };
@@ -577,6 +583,18 @@ impl Shared {
             let refs: Vec<&NSString> = centred.iter().map(|s| &**s).collect();
             toolbar.setCenteredItemIdentifiers(&NSSet::from_slice(&refs));
         }
+        // A unified toolbar puts the title at its leading edge, before the
+        // items; AppKit moves it past the tracking separator only for a
+        // sidebar owned by an `NSSplitViewController`. With a split view of
+        // our own the title would push the sidebar items past the divider,
+        // so the toolbar hides it, as sidebar windows do. The window keeps
+        // its title (the Window menu, assistive technology).
+        let tracking = delegate.order().iter().any(|i| i == TRACKING_IDENTIFIER);
+        native.setTitleVisibility(if tracking {
+            NSWindowTitleVisibility::Hidden
+        } else {
+            NSWindowTitleVisibility::Visible
+        });
         native.setToolbar(Some(&toolbar));
         if let Some(entry) = self.state.borrow_mut().windows.get_mut(&window) {
             entry.toolbar = Some(Toolbar { toolbar, delegate });
