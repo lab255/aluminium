@@ -83,6 +83,10 @@ pub const TESTS: &[(&str, fn())] = &[
         alignment_rects_and_baselines_are_appkits,
     ),
     (
+        "chrome::selected_and_required_reach_appkit_accessibility",
+        selected_and_required_reach_appkit_accessibility,
+    ),
+    (
         "chrome::the_middle_button_is_reported",
         the_middle_button_is_reported,
     ),
@@ -716,4 +720,46 @@ fn the_middle_button_is_reported() {
             .collect::<Vec<_>>(),
         ["down Some(Middle)", "up Some(Middle)"]
     );
+}
+
+// ---- accessibility states ----------------------------------------------------
+
+/// `AccessibilitySelected` and `AccessibilityRequired` are AppKit's
+/// `AXSelected` and `AXRequired`, and the tree dump reports them as the
+/// reference does.
+fn selected_and_required_reach_appkit_accessibility() {
+    let app = App::new().window(
+        Window::new("AX", || {
+            Column::new()
+                .padding(20.0)
+                .child(Button::new("Row").a11y_selected(true))
+                .child(TextInput::new().a11y_label("Name").a11y_required(true))
+                .child(Button::new("Plain"))
+                .into()
+        })
+        .size(300.0, 200.0),
+    );
+    let driver = driver(app);
+    let row = super::common::find_text(&driver, "Row");
+    let field = only(&driver, WidgetKind::TextInput);
+    let plain = super::common::find_text(&driver, "Plain");
+    let selected = |id| -> bool {
+        let view = driver.view(id).unwrap();
+        unsafe { objc2::msg_send![&*view, isAccessibilitySelected] }
+    };
+    let required = |id| -> bool {
+        let view = driver.view(id).unwrap();
+        unsafe { objc2::msg_send![&*view, isAccessibilityRequired] }
+    };
+    assert!(selected(row));
+    assert!(!selected(plain));
+    assert!(required(field));
+    assert!(!required(plain));
+    let tree = driver.a11y_tree();
+    assert!(tree.contains("button \"Row\" selected"), "{tree}");
+    assert!(
+        tree.contains("\"Name\"") && tree.contains(" required"),
+        "{tree}"
+    );
+    assert!(!tree.contains("\"Plain\" selected"), "{tree}");
 }
