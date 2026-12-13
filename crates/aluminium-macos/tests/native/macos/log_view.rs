@@ -256,20 +256,31 @@ fn trimming_keeps_the_line_the_user_is_reading_in_view() {
 }
 
 fn ten_thousand_lines_cost_only_what_is_appended() {
-    let (mut driver, action, log, id) = setup(|h| LogView::new(h).max_lines(5_000));
-    let start = Instant::now();
+    let (mut driver, action, log, id) = setup(|h| LogView::new(h).max_lines(10_000));
+    let button = find_text(&driver, "Run");
     let mut appended = 0u64;
     let mut batches = 0u64;
-    for chunk in 0..100 {
+    // The time each batch takes to dispatch and apply (not the loop
+    // pumping between batches, which depends on the machine's load).
+    let mut costs = Vec::new();
+    for chunk in 0..120 {
         let text = numbered(chunk * 100, chunk * 100 + 100);
         appended += text.len() as u64;
         batches += 1;
-        append(&mut driver, &action, &log, text);
+        let (log, mut text) = (log.clone(), Some(text));
+        *action.borrow_mut() = Some(Box::new(move || {
+            if let Some(text) = text.take() {
+                log.append(text);
+            }
+        }));
+        let start = Instant::now();
+        driver.perform(button, NativeAction::Click);
+        costs.push(start.elapsed());
+        driver.pump(Duration::from_millis(5));
     }
-    let elapsed = start.elapsed();
-    assert_eq!(driver.log_line_count(id), Some(5_000));
+    assert_eq!(driver.log_line_count(id), Some(10_000));
     let text = driver.log_text(id).expect("text");
-    assert!(text.starts_with("line 5000\n") && text.ends_with("line 9999\n"));
+    assert!(text.starts_with("line 2000\n") && text.ends_with("line 11999\n"));
     let LogStats {
         inserted_units,
         deleted_units,
@@ -283,11 +294,17 @@ fn ten_thousand_lines_cost_only_what_is_appended() {
     // The initial (empty) text, one append per batch, and one trim per
     // batch once the cap is reached: never a rewrite of the whole text.
     assert!(edits <= 1 + 2 * batches, "{edits} storage edits");
-    // Generous: each batch also pumps the loop for 60ms.
+    // Responsive at 10,000 lines: a batch at the cap (trimming as well as
+    // appending) costs about what one did on an almost empty log, with
+    // generous room for a loaded machine, and none takes long.
+    let mean = |c: &[Duration]| c.iter().sum::<Duration>() / c.len() as u32;
+    let (early, late) = (mean(&costs[5..25]), mean(&costs[100..120]));
     assert!(
-        elapsed < Duration::from_secs(30),
-        "10,000 lines took {elapsed:?}"
+        late < early * 5 + Duration::from_millis(50),
+        "batches slowed from {early:?} to {late:?} as the log grew"
     );
+    let worst = costs.iter().max().copied().unwrap_or_default();
+    assert!(worst < Duration::from_secs(2), "one batch took {worst:?}");
     driver.pump(SETTLE);
 }
 
