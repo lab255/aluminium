@@ -539,7 +539,7 @@ fn controller_ready(
             &mut token,
         );
         let _ = webview.add_DocumentTitleChanged(
-            &DocumentTitleChangedEventHandler::create(handler(&weak, id, title_changed)),
+            &DocumentTitleChangedEventHandler::create(bare_handler(&weak, id, title_changed)),
             &mut token,
         );
         let _ = webview.add_WebMessageReceived(
@@ -557,11 +557,11 @@ fn controller_ready(
         // Focus moving in or out of the page happens in the browser
         // process: report it now rather than at the next message.
         let _ = controller.add_GotFocus(
-            &FocusChangedEventHandler::create(handler(&weak, id, focus_changed)),
+            &FocusChangedEventHandler::create(bare_handler(&weak, id, focus_changed)),
             &mut token,
         );
         let _ = controller.add_LostFocus(
-            &FocusChangedEventHandler::create(handler(&weak, id, focus_changed)),
+            &FocusChangedEventHandler::create(bare_handler(&weak, id, focus_changed)),
             &mut token,
         );
         let mut rect = RECT::default();
@@ -614,6 +614,24 @@ fn handler<S: 'static, A: 'static>(
     Box::new(move |_sender, args| {
         if let (Some(shared), Some(args)) = (weak.upgrade(), args) {
             protect(&shared, || body(&shared, id, args));
+        }
+        Ok(())
+    })
+}
+
+/// A handler for an event whose args WebView2 passes as null (an
+/// `IUnknown` that is always `None`: `DocumentTitleChanged`, `GotFocus`,
+/// `LostFocus`), which [`handler`] would drop.
+#[allow(clippy::type_complexity)]
+fn bare_handler<S: 'static, A: 'static>(
+    weak: &Weak<Shared>,
+    id: WidgetId,
+    body: fn(&Rc<Shared>, WidgetId),
+) -> Box<dyn FnMut(Option<S>, Option<A>) -> windows::core::Result<()>> {
+    let weak = weak.clone();
+    Box::new(move |_sender, _args| {
+        if let Some(shared) = weak.upgrade() {
+            protect(&shared, || body(&shared, id));
         }
         Ok(())
     })
@@ -987,7 +1005,7 @@ fn navigation_completed(
     }
 }
 
-fn title_changed(shared: &Rc<Shared>, id: WidgetId, _args: windows::core::IUnknown) {
+fn title_changed(shared: &Rc<Shared>, id: WidgetId) {
     let webview = shared
         .appliance
         .web
@@ -1103,7 +1121,7 @@ fn move_focus_requested(
     }
 }
 
-fn focus_changed(shared: &Rc<Shared>, _id: WidgetId, _args: windows::core::IUnknown) {
+fn focus_changed(shared: &Rc<Shared>, _id: WidgetId) {
     super::dispatch::pump(shared);
 }
 

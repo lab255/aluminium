@@ -69,7 +69,8 @@ pub struct LogStats {
     pub inserted_units: usize,
     /// UTF-16 units removed by the line cap.
     pub removed_units: usize,
-    /// Times the whole text was replaced (`Prop::Text` only).
+    /// Times text the log showed was replaced wholesale (`Prop::Text`
+    /// over a non-empty log; the text a log opens with is not counted).
     pub replacements: usize,
 }
 
@@ -290,10 +291,12 @@ pub(super) fn set_text(shared: &Shared, id: WidgetId, text: &str) {
         let cut = utf16_to_byte_offset(&converted, units);
         converted.drain(..cut);
     }
+    if log.total > 0 || log.partial {
+        log.stats.replacements += 1;
+    }
     log.total = lines.iter().sum();
     log.lines = lines;
     log.partial = partial;
-    log.stats.replacements += 1;
     let text_w = wide(&converted);
     // SAFETY: hwnd is live; the buffer outlives the call.
     unsafe {
