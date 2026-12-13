@@ -95,6 +95,9 @@ impl Tree {
             // never activate for nested viewports. Relax auto min-heights to 0
             // on exactly those ancestors (explicit user minimums are kept).
             relax_scroll_ancestors(nodes, taffy, root);
+            // WS-9 Phase D: margins that need no layout first, so the
+            // semantic rounds below only run when a baseline moves.
+            layout::apply_static_semantics(nodes, taffy, root, measurer.as_ref(), metrics.as_ref());
 
             let compute = |taffy: &mut taffy::TaffyTree<MeasureCtx>| {
                 taffy

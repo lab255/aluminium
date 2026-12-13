@@ -645,6 +645,27 @@ pub(crate) fn apply_semantics(
     pass.changed
 }
 
+/// The part of [`apply_semantics`] that needs no computed layout, applied
+/// before the layout is computed so the semantic pass after it finds
+/// nothing to change unless a baseline moved (WS-9 Phase D: a rebuilt
+/// subtree otherwise cost a second layout every time).
+pub(crate) fn apply_static_semantics(
+    nodes: &SlotMap<LKey, Node>,
+    taffy: &mut TaffyTree<MeasureCtx>,
+    root: LKey,
+    measurer: &dyn TextMeasurer,
+    metrics: &dyn PlatformMetrics,
+) {
+    SemanticPass {
+        nodes,
+        taffy,
+        measurer,
+        metrics,
+        changed: false,
+    }
+    .place_statically(root);
+}
+
 #[cfg(test)]
 thread_local! {
     /// Semantic passes that changed something (so the layout ran again),
@@ -784,28 +805,7 @@ impl SemanticPass<'_> {
             return;
         }
         let axis = Self::axis(parent);
-        let alignment_rects = parent.style.semantics().is_some_and(|s| s.alignment_rects);
-        // Each child's margins as its style sets them, then pushed out to
-        // its alignment rect.
-        let mut margins: Vec<Edges> = Vec::with_capacity(parent.children.len());
-        for &c in &parent.children {
-            let child = &nodes[self.through(c)];
-            let mut m = child.style.margin;
-            if alignment_rects {
-                let insets = self.alignment_insets(child);
-                match axis {
-                    Axis::Column | Axis::Grid => {
-                        m.left -= insets.left;
-                        m.right -= insets.right;
-                    }
-                    Axis::Row => {
-                        m.top -= insets.top;
-                        m.bottom -= insets.bottom;
-                    }
-                }
-            }
-            margins.push(m);
-        }
+        let mut margins = self.static_margins(key);
         // First baselines: per row (one row unless this is a grid), the
         // lowest margin-top + baseline, then each child's top margin makes
         // up its difference. A child with no text (a slider, a switch) is
@@ -863,6 +863,75 @@ impl SemanticPass<'_> {
         }
         for (&c, m) in parent.children.iter().zip(margins) {
             self.set_margin(nodes[c].taffy, m);
+        }
+    }
+
+    /// Each child's margins as its style sets them, pushed out to its
+    /// alignment rect: everything the pass sets that needs no computed
+    /// layout. Only a baseline participant's top margin is added to later.
+    fn static_margins(&self, key: LKey) -> Vec<Edges> {
+        let nodes = self.nodes;
+        let parent = &nodes[key];
+        let axis = Self::axis(parent);
+        let alignment_rects = parent.style.semantics().is_some_and(|s| s.alignment_rects);
+        parent
+            .children
+            .iter()
+            .map(|&c| {
+                let child = &nodes[self.through(c)];
+                let mut m = child.style.margin;
+                if alignment_rects {
+                    let insets = self.alignment_insets(child);
+                    match axis {
+                        Axis::Column | Axis::Grid => {
+                            m.left -= insets.left;
+                            m.right -= insets.right;
+                        }
+                        Axis::Row => {
+                            m.top -= insets.top;
+                            m.bottom -= insets.bottom;
+                        }
+                    }
+                }
+                m
+            })
+            .collect()
+    }
+
+    /// Before a layout: give every child its [static
+    /// margins](Self::static_margins), keeping the top margin of a child
+    /// that aligns its baseline (that one depends on the layout). A node
+    /// the store created or restyled since the last layout has only its
+    /// style's margins; placing the static part now means the layout after
+    /// it is the last one unless a baseline moves.
+    fn place_statically(&mut self, key: LKey) {
+        let nodes = self.nodes;
+        let node = &nodes[key];
+        if node.children.is_empty() {
+            return;
+        }
+        for &child in &node.children {
+            self.place_statically(child);
+        }
+        if node.layout_transparent && node.children.len() == 1 {
+            return;
+        }
+        let axis = Self::axis(node);
+        let margins = self.static_margins(key);
+        for (&c, mut m) in node.children.iter().zip(margins) {
+            let taffy_node = nodes[c].taffy;
+            if Self::aligns_baseline(node, axis, &nodes[self.through(c)]) {
+                let current = self
+                    .taffy
+                    .style(taffy_node)
+                    .expect("taffy style")
+                    .margin
+                    .top;
+                if let Some(top) = current.resolve_to_option(0.0, |_, _| 0.0) {
+                    m.top = top;
+                }
+            }
+            self.set_margin(taffy_node, m);
         }
     }
 
@@ -1061,6 +1130,10 @@ pub(crate) fn semantics_differ(old: &Style, new: &Style) -> bool {
 /// Margins closer than this are equal, so float noise between two layouts
 /// does not count as a change and force another round.
 const MARGIN_EPSILON: f32 = 1.0 / 1024.0;
+
+#[cfg(test)]
+#[path = "layout_cost_tests.rs"]
+mod cost_tests;
 
 #[cfg(test)]
 mod tests {
