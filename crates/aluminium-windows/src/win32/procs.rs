@@ -413,7 +413,9 @@ pub(super) fn handle_surface_message(
             .and_then(|id| st.widgets.get(&id.0))
             .is_some_and(|w| w.clickable)
     };
-    if msg == WM_GETOBJECT && is_heading(shared, hwnd) {
+    if msg == WM_GETOBJECT
+        && (is_heading(shared, hwnd) || super::uia_provider::is_range(shared, hwnd))
+    {
         if let Some(result) = super::uia_provider::get_object(shared, hwnd, wparam, lparam) {
             return Some(result);
         }

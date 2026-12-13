@@ -12,20 +12,28 @@
 //! text and automation id, hidden as not a control or content element, and
 //! Invoke when the surface is clickable. The rest (bounds, enabled, focus)
 //! comes from the window's host provider.
+//!
+//! A themed slider, progress bar or spin button (a surface with that role
+//! and a range) answers the same request with a range provider, which
+//! adds the `RangeValue` pattern: its value, minimum and maximum, read
+//! from the surface's current state, so an assistive client can query the
+//! actual range (the MSAA annotations carry only a value string).
 
 use std::rc::{Rc, Weak};
 
-use aluminium_core::protocol::WidgetId;
+use aluminium_core::protocol::{AccessibilityRole, WidgetId};
 use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Result, BSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    HeadingLevel1, IInvokeProvider, IInvokeProvider_Impl, IRawElementProviderSimple,
-    IRawElementProviderSimple_Impl, ProviderOptions, ProviderOptions_ServerSideProvider,
-    ProviderOptions_UseComThreading, UIA_AutomationIdPropertyId, UIA_ControlTypePropertyId,
-    UIA_HeadingLevelPropertyId, UIA_HelpTextPropertyId, UIA_InvokePatternId,
-    UIA_IsContentElementPropertyId, UIA_IsControlElementPropertyId,
-    UIA_LocalizedControlTypePropertyId, UIA_NamePropertyId, UIA_TextControlTypeId,
+    HeadingLevel1, IInvokeProvider, IInvokeProvider_Impl, IRangeValueProvider,
+    IRangeValueProvider_Impl, IRawElementProviderSimple, IRawElementProviderSimple_Impl,
+    ProviderOptions, ProviderOptions_ServerSideProvider, ProviderOptions_UseComThreading,
+    UIA_AutomationIdPropertyId, UIA_ControlTypePropertyId, UIA_HeadingLevelPropertyId,
+    UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsContentElementPropertyId,
+    UIA_IsControlElementPropertyId, UIA_IsEnabledPropertyId, UIA_LocalizedControlTypePropertyId,
+    UIA_NamePropertyId, UIA_ProgressBarControlTypeId, UIA_RangeValuePatternId,
+    UIA_SliderControlTypeId, UIA_SpinnerControlTypeId, UIA_TextControlTypeId,
     UiaHostProviderFromHwnd, UiaReturnRawElementProvider, UiaRootObjectId, UIA_PATTERN_ID,
     UIA_PROPERTY_ID,
 };
@@ -140,8 +148,149 @@ impl IInvokeProvider_Impl for HeadingProvider_Impl {
     }
 }
 
-/// Answer `WM_GETOBJECT` for a heading's window: the heading provider for
-/// UIA's root-object request, `None` for any other object.
+/// A themed range control's provider (see the module docs).
+#[implement(IRawElementProviderSimple, IRangeValueProvider)]
+struct RangeProvider {
+    hwnd: isize,
+    shared: Weak<Shared>,
+}
+
+/// What a range provider reports, read from the widget.
+struct RangeState {
+    role: AccessibilityRole,
+    value: f64,
+    min: f64,
+    max: f64,
+    enabled: bool,
+    label: String,
+    help: String,
+    identifier: String,
+    shown: bool,
+}
+
+impl RangeProvider {
+    fn hwnd(&self) -> HWND {
+        HWND(self.hwnd as *mut _)
+    }
+
+    fn state(&self) -> Option<RangeState> {
+        let shared = self.shared.upgrade()?;
+        let st = shared.state.borrow();
+        let id = *st.widget_ids.get(&key(self.hwnd()))?;
+        let w = st.widgets.get(&id.0)?;
+        let (min, max) = w.a11y.themed.range?;
+        Some(RangeState {
+            role: range_role(w.a11y.role)?,
+            value: w.a11y.themed.value.unwrap_or(min),
+            min,
+            max,
+            enabled: w.a11y.themed.enabled,
+            label: w.a11y.label.clone(),
+            help: w.a11y.help.clone(),
+            identifier: w.a11y.identifier.clone(),
+            shown: !effectively_hidden(&st, id),
+        })
+    }
+}
+
+/// The roles a range provider serves.
+fn range_role(role: Option<AccessibilityRole>) -> Option<AccessibilityRole> {
+    role.filter(|r| {
+        matches!(
+            r,
+            AccessibilityRole::Slider
+                | AccessibilityRole::ProgressIndicator
+                | AccessibilityRole::SpinButton
+        )
+    })
+}
+
+/// Whether `hwnd` is a themed range control's surface, served by a range
+/// provider.
+pub(super) fn is_range(shared: &Shared, hwnd: HWND) -> bool {
+    let st = shared.state.borrow();
+    st.widget_ids
+        .get(&key(hwnd))
+        .and_then(|id| st.widgets.get(&id.0))
+        .is_some_and(|w| {
+            w.kind == aluminium_core::protocol::WidgetKind::Surface
+                && w.a11y.themed.range.is_some()
+                && range_role(w.a11y.role).is_some()
+        })
+}
+
+impl IRawElementProviderSimple_Impl for RangeProvider_Impl {
+    fn ProviderOptions(&self) -> Result<ProviderOptions> {
+        Ok(ProviderOptions_ServerSideProvider | ProviderOptions_UseComThreading)
+    }
+
+    fn GetPatternProvider(&self, pattern: UIA_PATTERN_ID) -> Result<IUnknown> {
+        if pattern == UIA_RangeValuePatternId && self.state().is_some() {
+            let range: IRangeValueProvider = self.to_interface();
+            return range.cast();
+        }
+        Err(windows::core::Error::empty())
+    }
+
+    fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> Result<VARIANT> {
+        let Some(r) = self.state() else {
+            return Ok(VARIANT::default());
+        };
+        Ok(match property {
+            p if p == UIA_ControlTypePropertyId => VARIANT::from(
+                match r.role {
+                    AccessibilityRole::ProgressIndicator => UIA_ProgressBarControlTypeId,
+                    AccessibilityRole::SpinButton => UIA_SpinnerControlTypeId,
+                    _ => UIA_SliderControlTypeId,
+                }
+                .0,
+            ),
+            p if p == UIA_NamePropertyId => text(&r.label),
+            p if p == UIA_HelpTextPropertyId => text(&r.help),
+            p if p == UIA_AutomationIdPropertyId => text(&r.identifier),
+            p if p == UIA_IsEnabledPropertyId => VARIANT::from(r.enabled),
+            p if p == UIA_IsControlElementPropertyId || p == UIA_IsContentElementPropertyId => {
+                VARIANT::from(r.shown)
+            }
+            _ => VARIANT::default(),
+        })
+    }
+
+    fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
+        // SAFETY: the window is live while UIA queries its provider.
+        unsafe { UiaHostProviderFromHwnd(self.hwnd()) }
+    }
+}
+
+impl IRangeValueProvider_Impl for RangeProvider_Impl {
+    fn SetValue(&self, _value: f64) -> Result<()> {
+        // The themed control owns its value; it changes through its own
+        // input handling, not through automation (yet).
+        Err(windows::Win32::Foundation::E_NOTIMPL.into())
+    }
+    fn Value(&self) -> Result<f64> {
+        Ok(self.state().map_or(0.0, |r| r.value))
+    }
+    fn IsReadOnly(&self) -> Result<windows::core::BOOL> {
+        Ok(true.into())
+    }
+    fn Maximum(&self) -> Result<f64> {
+        Ok(self.state().map_or(0.0, |r| r.max))
+    }
+    fn Minimum(&self) -> Result<f64> {
+        Ok(self.state().map_or(0.0, |r| r.min))
+    }
+    fn LargeChange(&self) -> Result<f64> {
+        Ok(self.state().map_or(0.0, |r| (r.max - r.min) / 10.0))
+    }
+    fn SmallChange(&self) -> Result<f64> {
+        Ok(self.state().map_or(0.0, |r| (r.max - r.min) / 100.0))
+    }
+}
+
+/// Answer `WM_GETOBJECT` for a heading's or a themed range control's
+/// window: its provider for UIA's root-object request, `None` for any
+/// other object.
 pub(super) fn get_object(
     shared: &Rc<Shared>,
     hwnd: HWND,
@@ -151,11 +300,19 @@ pub(super) fn get_object(
     if lparam.0 as i32 != UiaRootObjectId {
         return None;
     }
-    let provider: IRawElementProviderSimple = HeadingProvider {
-        hwnd: hwnd.0 as isize,
-        shared: Rc::downgrade(shared),
-    }
-    .into();
+    let provider: IRawElementProviderSimple = if is_range(shared, hwnd) {
+        RangeProvider {
+            hwnd: hwnd.0 as isize,
+            shared: Rc::downgrade(shared),
+        }
+        .into()
+    } else {
+        HeadingProvider {
+            hwnd: hwnd.0 as isize,
+            shared: Rc::downgrade(shared),
+        }
+        .into()
+    };
     // SAFETY: the documented reply to WM_GETOBJECT for UiaRootObjectId.
     Some(unsafe { UiaReturnRawElementProvider(hwnd, wparam, lparam, &provider) })
 }

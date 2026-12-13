@@ -137,3 +137,86 @@ fn scroll_to_visible_scrolls_the_least_distance_after_the_batch() {
     );
     let _ = handle;
 }
+
+/// The `RangeValue` pattern (minimum, maximum, value) of the element named
+/// `name` in `window`, and its window handle.
+fn uia_range(window: windows::Win32::Foundation::HWND, name: &str) -> (f64, f64, f64, isize) {
+    use windows::core::BSTR;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationRangeValuePattern, TreeScope_Descendants,
+        UIA_ControlTypePropertyId, UIA_NamePropertyId, UIA_RangeValuePatternId,
+        UIA_SliderControlTypeId,
+    };
+    let _com = super::util::ComGuard::init();
+    // SAFETY: COM on this thread; standard in-process activation and
+    // calls on live objects.
+    unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).expect("UIA");
+        let root = automation
+            .ElementFromHandle(window)
+            .expect("window element");
+        let condition = automation
+            .CreateAndCondition(
+                &automation
+                    .CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(BSTR::from(name)))
+                    .expect("name condition"),
+                &automation
+                    .CreatePropertyCondition(
+                        UIA_ControlTypePropertyId,
+                        &VARIANT::from(UIA_SliderControlTypeId.0),
+                    )
+                    .expect("type condition"),
+            )
+            .expect("and condition");
+        let element = root
+            .FindFirst(TreeScope_Descendants, &condition)
+            .expect("a slider element with that name");
+        let range: IUIAutomationRangeValuePattern = element
+            .GetCurrentPatternAs(UIA_RangeValuePatternId)
+            .expect("the RangeValue pattern");
+        (
+            range.CurrentMinimum().expect("Minimum"),
+            range.CurrentMaximum().expect("Maximum"),
+            range.CurrentValue().expect("Value"),
+            element.CurrentNativeWindowHandle().expect("handle").0 as isize,
+        )
+    }
+}
+
+#[test]
+fn a_themed_slider_exposes_its_range_to_ui_automation() {
+    use aluminium_core::protocol::{Mutation, Prop};
+    let _serial = serial();
+    let driver = start(themed_controls());
+    let window = driver.window_hwnd(driver.windows()[0]).expect("window");
+    let (min, max, value, handle) = uia_range(window, "Volume");
+    assert_eq!((min, max, value), (0.0, 10.0, 2.5));
+    // A range and value change reaches the pattern.
+    let id = driver
+        .widgets()
+        .into_iter()
+        .find(|&id| driver.hwnd(id).is_some_and(|h| h.0 as isize == handle))
+        .expect("the slider's widget");
+    super::dispatch::apply_batch(
+        &driver.session().shared,
+        vec![
+            Mutation::SetProp {
+                id,
+                prop: Prop::Range {
+                    min: 5.0,
+                    max: 50.0,
+                },
+            },
+            Mutation::SetProp {
+                id,
+                prop: Prop::Value(20.0),
+            },
+        ],
+    )
+    .expect("apply");
+    let (min, max, value, _) = uia_range(window, "Volume");
+    assert_eq!((min, max, value), (5.0, 50.0, 20.0));
+}

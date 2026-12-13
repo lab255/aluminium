@@ -190,7 +190,11 @@ impl Dumper<'_> {
                 let _ = write!(out, " value=\"{}\"", "•".repeat(len));
             }
             Some(AccessibilityRole::Slider | AccessibilityRole::SpinButton) => {
-                if let Some(v) = (self.value_of)(id).or_else(|| legacy_number(element)) {
+                let range = range_value(element);
+                if let Some(v) = range
+                    .or_else(|| (self.value_of)(id))
+                    .or_else(|| legacy_number(element))
+                {
                     let _ = write!(out, " value={}", number(v));
                 }
             }
@@ -381,6 +385,19 @@ fn legacy_value(element: &IUIAutomationElement) -> Option<String> {
             .ok()?;
         let value = pattern.CurrentValue().ok()?.to_string();
         (!value.is_empty()).then_some(value)
+    }
+}
+
+/// The `RangeValue` pattern's current value, if the element has it.
+fn range_value(element: &IUIAutomationElement) -> Option<f64> {
+    // SAFETY: COM pattern reads on a live element.
+    unsafe {
+        element
+            .GetCurrentPatternAs::<windows::Win32::UI::Accessibility::IUIAutomationRangeValuePattern>(
+                windows::Win32::UI::Accessibility::UIA_RangeValuePatternId,
+            )
+            .and_then(|p| p.CurrentValue())
+            .ok()
     }
 }
 
