@@ -605,6 +605,10 @@ struct State<K: 'static> {
     typeahead: Rc<RefCell<String>>,
     typeahead_timer: RefCell<Option<crate::timer::IntervalHandle>>,
     on_activate: Option<Rc<dyn Fn(Vec<K>)>>,
+    /// Whether a context click on an unselected row selects it: not in a
+    /// sidebar, whose selection is the window's destination (a source
+    /// list's context click outlines the row and leaves the selection).
+    context_selects: bool,
 }
 
 /// How long a pause in typing ends a type-to-select search, in
@@ -1003,7 +1007,7 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
         if self.is_selected_now(key) {
             return self.targets();
         }
-        if self.mode() != SelectionMode::None {
+        if self.context_selects && self.mode() != SelectionMode::None {
             self.select_only(key);
         }
         vec![key.clone()]
@@ -1220,6 +1224,7 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
         typeahead: Rc::default(),
         typeahead_timer: RefCell::new(None),
         on_activate,
+        context_selects: list_style != ListStyle::Sidebar,
     });
 
     {

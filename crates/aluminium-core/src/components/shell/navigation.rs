@@ -15,6 +15,7 @@ use crate::theme::{
     use_theme, ColorToken, ControlState, Platform, SettingsPresentation, Space, TextRole,
     WidthRange,
 };
+use crate::view::Menu;
 use crate::view::{
     show, show_overlay, Button, Column, ElementBuilder, OverlayHandle, OverlayPlacement, Pane, Row,
     Scroll, SplitView, Surface, Text, View,
@@ -186,6 +187,11 @@ pub struct Sidebar<K: 'static> {
     /// Items pinned at the foot of the sidebar (Settings, an account),
     /// sharing the selection.
     pub footer: Vec<SidebarItem<K>>,
+    /// The `context_menu` hook: the menu for the item context-clicked.
+    pub context_menu: Option<Rc<dyn Fn(K) -> Menu>>,
+    /// The `actions` slot: controls at the very foot of the sidebar ("New
+    /// Folder"), after the footer items.
+    pub actions: Vec<View>,
 }
 
 impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
@@ -195,7 +201,25 @@ impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
             selection,
             label: None,
             footer: Vec::new(),
+            context_menu: None,
+            actions: Vec::new(),
         }
+    }
+
+    /// The menu for an item the user context-clicks (or opens the menu on
+    /// from the keyboard), given its key. As in a source list, the click
+    /// leaves the selection where it was: the menu acts on the item
+    /// clicked, not the destination shown. An empty menu shows none.
+    pub fn context_menu(mut self, menu: impl Fn(K) -> Menu + 'static) -> Self {
+        self.context_menu = Some(Rc::new(menu));
+        self
+    }
+
+    /// Add a control at the very foot of the sidebar, after the footer
+    /// items: a "New Folder" button.
+    pub fn footer_action(mut self, action: impl Into<View>) -> Self {
+        self.actions.push(action.into());
+        self
     }
 
     /// Pin `item` at the foot of the sidebar.
@@ -222,7 +246,16 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
             selection,
             label,
             footer,
+            context_menu,
+            actions,
         } = sidebar;
+        // The item's menu, for a list's context click (on no item: none).
+        let menu_for = context_menu.map(|menu| {
+            move |keys: Vec<K>| match keys.into_iter().next() {
+                Some(key) => menu(key),
+                None => Menu::new(""), // empty: no menu
+            }
+        });
         // Choosing a destination leaves a settings page shown in its place.
         if let Some(shell) = shell_context().and_then(|c| c.app) {
             let page = shell.settings.page();
@@ -282,6 +315,9 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
             if let Some(title) = section.title.or_else(|| label.clone()) {
                 list = list.label(title);
             }
+            if let Some(menu) = menu_for.clone() {
+                list = list.context_menu(menu);
+            }
             if !badges.is_empty() {
                 list = list.accessory(move |key| {
                     let badge = badges.iter().find(|(k, _)| k == key)?.1.clone();
@@ -305,14 +341,25 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
                     ListItem::new(i.props.key, row)
                 })
                 .collect();
-            surface = surface.child(
-                Column::new().padding(Space::Xs).child(
-                    List::from_items(items)
-                        .selection(selection)
-                        .style(ListStyle::Sidebar)
-                        .sizing(ListSizing::FitContent),
+            let mut list = List::from_items(items)
+                .selection(selection)
+                .style(ListStyle::Sidebar)
+                .sizing(ListSizing::FitContent);
+            if let Some(menu) = menu_for.clone() {
+                list = list.context_menu(menu);
+            }
+            surface = surface.child(Column::new().padding(Space::Xs).child(list));
+        }
+        if !actions.is_empty() {
+            surface = surface.child(slot_tagged(
+                Surface::new().padding(Space::Xs).child(
+                    Row::new()
+                        .gap(Space::Control)
+                        .align(Align::Center)
+                        .children(actions),
                 ),
-            );
+                tags::SIDEBAR_ACTIONS,
+            ));
         }
         if let Some(label) = label {
             surface = surface.a11y_label(label);

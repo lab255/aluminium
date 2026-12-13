@@ -137,7 +137,7 @@ A click focuses the list. On macOS a Control-click is left to the context menu, 
 **Context menu.** The hook is called with the keys the menu acts on:
 
 - on a selected row, every selected row;
-- on a row outside the selection, that row, which becomes the selection;
+- on a row outside the selection, that row, which becomes the selection (in a `ListStyle::Sidebar` list it acts on that row and leaves the selection, as a source list does);
 - on the list itself (the Menu key, or below the rows), the selection, possibly empty.
 
 Return an empty menu to show none. The empty slot, while shown, fills the list's frame, so an `EmptyState` centres in the list.
@@ -235,7 +235,7 @@ NavigationSplit::new(
 .inspector(Inspector::new(|| details()))
 ```
 
-A `NavigationSplit` is a `SplitView` of the sidebar and content (and an inspector), or a composed row where the backend has no split views. Below `COMPACT_WIDTH` (600 points) the sidebar collapses, and "Show Sidebar" shows it over the content until a destination is chosen. "Show Sidebar" is the window toolbar's leading item with the sidebar symbol (`Icon::Sidebar`, `ToolbarPlacement::Navigation`, which AppKit puts before the sidebar's tracking separator) when the window has a shell `Toolbar`, native or composed. In a window without one, it is the same symbol as a button above the content. (On AppKit it becomes `toggleSidebar:` once WS-4D2 maps it.) The selection is kept, and widening restores the divider where the user left it. An inspector hides below `INSPECTOR_WIDTH` (1000). Sidebar sections share one selection; badges hide while empty. A sidebar row's test id is `SidebarItem::test_id`, or `nav.<key>` for a string or integer key (`nav.inbox`, `nav.3`); other keys need one set to be found. `Tabs` keep each tab's content (built once, hidden when not selected): a segmented control on macOS, a tab bar elsewhere. **Not yet** (wave 5): a sidebar or inspector toggle in a wide window, which needs controlled `SplitView` collapse.
+A `NavigationSplit` is a `SplitView` of the sidebar and content (and an inspector), or a composed row where the backend has no split views. Below `COMPACT_WIDTH` (600 points) the sidebar collapses, and "Show Sidebar" shows it over the content until a destination is chosen. "Show Sidebar" is the window toolbar's leading item with the sidebar symbol (`Icon::Sidebar`, `ToolbarPlacement::Navigation`, which AppKit puts before the sidebar's tracking separator) when the window has a shell `Toolbar`, native or composed. In a window without one, it is the same symbol as a button above the content. (On AppKit it becomes `toggleSidebar:` once WS-4D2 maps it.) The selection is kept, and widening restores the divider where the user left it. An inspector hides below `INSPECTOR_WIDTH` (1000). Sidebar sections share one selection; badges hide while empty. `Sidebar::context_menu(|key| menu)` gives each item a menu; as in a source list, the context click leaves the selection (the destination shown) where it was. `Sidebar::footer_action(view)` adds a control at the sidebar's very foot, after the footer items ("New Folder"). A sidebar row's test id is `SidebarItem::test_id`, or `nav.<key>` for a string or integer key (`nav.inbox`, `nav.3`); other keys need one set to be found. `Tabs` keep each tab's content (built once, hidden when not selected): a segmented control on macOS, a tab bar elsewhere. **Not yet** (wave 5): a sidebar or inspector toggle in a wide window, which needs controlled `SplitView` collapse.
 
 ## Settings
 
@@ -272,6 +272,7 @@ What WS-3 Phase B encodes for the bindings. `Bound<T>` is a value, or a signal t
 | `ProgressView` | `label`, `min`, `max`, `value: Option<Bound<f64>>` (`None`: indeterminate), `value_label: Option<Bound<String>>` | | |
 | `Command` | `id`, `title`, `icon`, `shortcut`, `role: CommandRole`, `enabled: Bound<bool>`, `checked: Option<Bound<bool>>`, `help`, `confirm: Option<AlertProps>` | | `invoke` |
 | `ToolbarItem` | `role: Command(id) \| Search { placeholder, text } \| FlexibleSpace \| Separator`, `placement` | | `search(text)` |
+| `Sidebar<K>` | `selection`, `label` | `sections`, `footer`, `actions` | `context_menu(key) -> Menu` |
 | `SidebarItem<K>` | `key`, `title`, `icon`, `badge: Option<Bound<String>>`, `test_id: Option<String>` | | |
 | `NavigationSplit` | `sidebar_width`, `collapse_below`, `autosave`, `sidebar_title` | `sidebar`, `content`, `inspector` | |
 | `Tab<K>` | `key`, `title`, `icon` | `content` | |
