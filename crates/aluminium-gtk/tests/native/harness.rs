@@ -240,13 +240,23 @@ impl Drop for SessionBus {
     }
 }
 
-/// The accessibility cases read GTK's tree over AT-SPI, which lives on the
-/// session bus: use the session's, or start a private `dbus-daemon` when
-/// one is installed. Without one those cases fail with the reason.
+/// The suite's own D-Bus session bus, as GLib's `GTestDBus` gives a test:
+/// a private `dbus-daemon --session`, even inside a desktop session, so
+/// the cases never see (or disturb) the desktop's services. The status
+/// item cases own `org.kde.StatusNotifierWatcher` themselves and check
+/// that nothing is exported without one; the accessibility cases read
+/// GTK's tree over the AT-SPI bus this bus starts. Without `dbus-daemon`
+/// the session's bus is used, if any (those cases may then fail with the
+/// reason).
 fn ensure_session_bus() -> Option<SessionBus> {
-    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some() {
-        return None;
+    let bus = start_private_bus();
+    if bus.is_none() && std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some() {
+        println!("native GTK tests: no dbus-daemon; using the session's D-Bus bus");
     }
+    bus
+}
+
+fn start_private_bus() -> Option<SessionBus> {
     let mut child = Command::new("dbus-daemon")
         .args(["--session", "--nofork", "--print-address=1"])
         .stdin(Stdio::null())
@@ -264,7 +274,9 @@ fn ensure_session_bus() -> Option<SessionBus> {
         return None;
     }
     std::env::set_var("DBUS_SESSION_BUS_ADDRESS", address);
-    println!("native GTK tests: started a D-Bus session bus");
+    // The desktop's accessibility bus would bypass this one.
+    std::env::remove_var("AT_SPI_BUS_ADDRESS");
+    println!("native GTK tests: started a private D-Bus session bus");
     Some(SessionBus(child))
 }
 

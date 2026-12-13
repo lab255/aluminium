@@ -4,10 +4,10 @@
 //!
 //! **Navigation policy.** The page the app sets with `Url` loads without
 //! asking: its URL is queued as expected, and the policy request for it
-//! (WebKit asks for the app's own loads too) is allowed. WebKit lowercases
-//! the scheme and host and drops a default port, so both sides are
-//! compared in that form ([`normalize`]); a newer expected load retires
-//! the older ones it superseded. Every other navigation (a link, a form, a
+//! (WebKit asks for the app's own loads too) is allowed. Both sides are
+//! compared as WebKit's own URL parser normalizes them ([`normalize`]:
+//! case, default ports, dot segments, an empty path, encoding); a newer
+//! expected load retires the older ones it superseded. Every other navigation (a link, a form, a
 //! redirect, a script, back or forward) is held — `decide-policy` keeps
 //! its `WebKitPolicyDecision` and returns `TRUE` — while the core is asked
 //! with `NavigationRequested`; its `DecideNavigation`, in that event's
@@ -35,10 +35,13 @@
 //! `WebViewMessage`. `PostWebMessage` evaluates `onmessage(message)` in the
 //! page. Messages wait while a load is under way, delivered in order when
 //! it finishes, and for the app's own `Url` loads that means the page the
-//! newest load brings, never the page being left: the view counts the
-//! loads it started that have not started yet, and only a load finishing
-//! with none outstanding delivers. A load that fails with none outstanding
-//! drops the waiting messages, so they never reach a later page.
+//! newest load brings, never the page being left. The view keeps the
+//! newest load it started until WebKit starts it (a newer one supersedes
+//! it, whether or not WebKit ever started the older one), and only a load
+//! finishing with none outstanding delivers (WebKit finishes a load it
+//! superseded mid-way, before starting the newer one). A load that fails
+//! with none outstanding drops the waiting messages, so they never reach
+//! WebKit's error page or a later page.
 //!
 //! **Focus and keys.** The view takes focus when clicked (WebKit grabs
 //! it) and keeps it; it is not reported focused, as the contract's
@@ -78,51 +81,21 @@ pub(crate) fn js_string(s: &str) -> String {
     out
 }
 
-/// A URL in the form WebKit reports it: scheme and host lowercased, a
-/// default port dropped, and an empty path of a hierarchical URL as `/`.
-/// The rest (path, query, fragment) is compared as given.
+/// `url` with every non-ASCII character percent-encoded as UTF-8, as
+/// WebKit's URL parser encodes it in a path, query or fragment.
 #[cfg_attr(not(feature = "webkit"), allow(dead_code))]
-pub(crate) fn normalize(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once(':') else {
-        return url.to_owned();
-    };
-    let scheme = scheme.to_ascii_lowercase();
-    let Some(after) = rest.strip_prefix("//") else {
-        return format!("{scheme}:{rest}");
-    };
-    let end = after.find(['/', '?', '#']).unwrap_or(after.len());
-    let (authority, tail) = after.split_at(end);
-    let (userinfo, hostport) = match authority.rsplit_once('@') {
-        Some((user, host)) => (Some(user), host),
-        None => (None, authority),
-    };
-    let (host, port) = match hostport.rsplit_once(':') {
-        Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
-            (host, Some(port))
+pub(crate) fn encode_non_ascii(url: &str) -> String {
+    let mut out = String::with_capacity(url.len());
+    for c in url.chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            let mut buf = [0u8; 4];
+            for b in c.encode_utf8(&mut buf).bytes() {
+                out.push_str(&format!("%{b:02X}"));
+            }
         }
-        _ => (hostport, None),
-    };
-    let default_port = match scheme.as_str() {
-        "http" | "ws" => Some("80"),
-        "https" | "wss" => Some("443"),
-        "ftp" => Some("21"),
-        _ => None,
-    };
-    let port = port.filter(|p| Some(*p) != default_port);
-    let mut out = format!("{scheme}://");
-    if let Some(user) = userinfo {
-        out.push_str(user);
-        out.push('@');
     }
-    out.push_str(&host.to_ascii_lowercase());
-    if let Some(port) = port {
-        out.push(':');
-        out.push_str(port);
-    }
-    if !tail.starts_with('/') {
-        out.push('/');
-    }
-    out.push_str(tail);
     out
 }
 
@@ -135,7 +108,7 @@ pub(crate) fn without_fragment(url: &str) -> &str {
 #[cfg(feature = "webkit")]
 mod imp {
     use super::super::{dispatch, Shared};
-    use super::{js_string, normalize, without_fragment};
+    use super::{encode_non_ascii, js_string, without_fragment};
     use aluminium_core::protocol::{Event, NavigationKind, NavigationRequest, WidgetId};
     use gtk4::gio;
     use gtk4::glib;
@@ -165,6 +138,16 @@ mod imp {
         url: String,
     }
 
+    /// A load this backend started that WebKit has not started yet.
+    struct Outstanding {
+        /// Its normalized URL.
+        url: String,
+        /// Its navigation policy request has been allowed: the next load
+        /// WebKit starts is this one. (The view's URI at `Started` is no
+        /// guide: after a superseded load it can still be the old page's.)
+        decided: bool,
+    }
+
     /// A web view's navigation and message state.
     #[derive(Default)]
     pub(crate) struct WebState {
@@ -173,8 +156,10 @@ mod imp {
         /// Normalized URLs of loads this backend started (the app's `Url`s
         /// and allowed new-window requests), oldest first.
         expected: VecDeque<String>,
-        /// Loads this backend started that WebKit has not started yet.
-        awaiting_start: u32,
+        /// The newest load this backend started, until WebKit starts it.
+        /// A newer load replaces it: WebKit may drop a load it superseded
+        /// without ever starting it (or reporting anything for it).
+        outstanding: Option<Outstanding>,
         /// A load has started and not finished.
         loading: bool,
         /// Messages waiting for the page to finish loading, in order.
@@ -183,6 +168,8 @@ mod imp {
         title: String,
         /// Messages dropped because their load failed (for tests).
         pub(crate) dropped: usize,
+        /// Messages handed to a page (for tests).
+        pub(crate) delivered: usize,
     }
 
     pub(crate) struct WebView {
@@ -227,7 +214,7 @@ mod imp {
             let st = state.clone();
             view.connect_load_failed(move |_, _, uri, error| {
                 let mut state = st.borrow_mut();
-                if state.awaiting_start == 0 && !state.queued.is_empty() {
+                if state.outstanding.is_none() && !state.queued.is_empty() {
                     eprintln!(
                         "aluminium-gtk: web view {id}: loading {uri:?} failed ({error}); \
                          dropping {} queued message(s)",
@@ -259,14 +246,19 @@ mod imp {
             let current = self.view.uri().map(|u| u.to_string()).unwrap_or_default();
             {
                 let mut state = self.state.borrow_mut();
-                state.expected.push_back(normalize(url));
+                let wanted = normalize(url);
+                state.expected.push_back(wanted.clone());
                 // A same-document load (only the fragment changes) starts
-                // no load; one that does, delays messages until it is in.
+                // no load; one that does, delays messages until it is in,
+                // and supersedes any older one still outstanding.
                 let same_document = url.contains('#')
                     && !current.is_empty()
-                    && normalize(without_fragment(url)) == normalize(without_fragment(&current));
+                    && without_fragment(&wanted) == without_fragment(&normalize(&current));
                 if !same_document {
-                    state.awaiting_start += 1;
+                    state.outstanding = Some(Outstanding {
+                        url: wanted,
+                        decided: false,
+                    });
                 }
             }
             self.view.load_uri(url);
@@ -274,17 +266,18 @@ mod imp {
 
         /// `Mutation::PostWebMessage`.
         pub(crate) fn post(&self, message: String) {
-            let ready = {
+            let now = {
                 let mut state = self.state.borrow_mut();
-                let ready = state.awaiting_start == 0 && !state.loading;
-                if !ready {
-                    state.queued.push(message.clone());
+                state.queued.push(message);
+                if state.outstanding.is_none() && !state.loading {
+                    // Any left by a load stopped without a successor go
+                    // first, in order.
+                    std::mem::take(&mut state.queued)
+                } else {
+                    Vec::new()
                 }
-                ready
             };
-            if ready {
-                deliver(&self.view, &message);
-            }
+            deliver(&self.view, &self.state, now);
         }
 
         /// `Mutation::DecideNavigation`.
@@ -312,6 +305,11 @@ mod imp {
         /// The URL the view shows.
         pub(crate) fn uri(&self) -> Option<String> {
             self.view.uri().map(|u| u.to_string())
+        }
+
+        /// Messages handed to a page.
+        pub(crate) fn delivered(&self) -> usize {
+            self.state.borrow().delivered
         }
 
         /// Messages dropped with a failed load.
@@ -358,8 +356,16 @@ mod imp {
         }
     }
 
+    /// Hand `messages` to the page, in order.
+    fn deliver(view: &webkit6::WebView, state: &RefCell<WebState>, messages: Vec<String>) {
+        state.borrow_mut().delivered += messages.len();
+        for message in messages {
+            deliver_one(view, &message);
+        }
+    }
+
     /// Call `window.aluminium.onmessage(message)` in the page, if set.
-    fn deliver(view: &webkit6::WebView, message: &str) {
+    fn deliver_one(view: &webkit6::WebView, message: &str) {
         let script = format!(
             "(function (m) {{ var a = window.aluminium; \
              if (a && typeof a.onmessage === 'function') {{ a.onmessage(m); }} }})({});",
@@ -370,6 +376,20 @@ mod imp {
                 eprintln!("aluminium-gtk: delivering a web message failed: {error}");
             }
         });
+    }
+
+    /// `url` as WebKit's own URL parser normalizes it, the form the view
+    /// reports (`WebKitURIRequest` parses with the web view's parser; it
+    /// reads its string as Latin-1, so non-ASCII is encoded first, as the
+    /// parser encodes it from UTF-8). A URL it cannot parse is compared as
+    /// given.
+    pub(crate) fn normalize(url: &str) -> String {
+        let ascii = encode_non_ascii(url);
+        webkit6::URIRequest::new(&ascii)
+            .uri()
+            .map(|u| u.to_string())
+            .filter(|u| !u.is_empty())
+            .unwrap_or(ascii)
     }
 
     /// Dispatch now, or after the batch being applied.
@@ -397,7 +417,9 @@ mod imp {
         match event {
             webkit6::LoadEvent::Started => {
                 let mut state = state.borrow_mut();
-                state.awaiting_start = state.awaiting_start.saturating_sub(1);
+                if state.outstanding.as_ref().is_some_and(|o| o.decided) {
+                    state.outstanding = None;
+                }
                 state.loading = true;
             }
             webkit6::LoadEvent::Committed => {
@@ -408,15 +430,13 @@ mod imp {
                 let queued = {
                     let mut state = state.borrow_mut();
                     state.loading = false;
-                    if state.awaiting_start == 0 {
+                    if state.outstanding.is_none() {
                         std::mem::take(&mut state.queued)
                     } else {
                         Vec::new()
                     }
                 };
-                for message in queued {
-                    deliver(view, &message);
-                }
+                deliver(view, state, queued);
             }
             _ => {}
         }
@@ -470,6 +490,11 @@ mod imp {
             let wanted = normalize(&url);
             if let Some(at) = st.expected.iter().position(|e| *e == wanted) {
                 st.expected.drain(..=at);
+                if let Some(outstanding) = st.outstanding.as_mut() {
+                    if outstanding.url == wanted {
+                        outstanding.decided = true;
+                    }
+                }
                 drop(st);
                 decision.use_();
                 return true;
@@ -517,6 +542,7 @@ mod imp {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "webkit")]
     #[test]
     fn urls_compare_as_webkit_reports_them() {
         assert_eq!(
@@ -531,6 +557,27 @@ mod tests {
         assert_eq!(normalize("DATA:text/html,Hi"), "data:text/html,Hi");
         // The path keeps its case: it is meaningful.
         assert_ne!(normalize("http://h/a"), normalize("http://h/A"));
+        // Dot segments, a default port, a trailing slash, encoding.
+        assert_eq!(
+            normalize("HTTP://LOCALHOST:8080/a/../Dashboard"),
+            "http://localhost:8080/Dashboard"
+        );
+        assert_eq!(normalize("http://h/a/./b/../c/"), "http://h/a/c/");
+        assert_eq!(normalize("file:///tmp/x/../A.html"), "file:///tmp/A.html");
+        assert_eq!(normalize("http://h:8080"), "http://h:8080/");
+        assert_eq!(normalize("http://h/dir/"), "http://h/dir/");
+        assert_ne!(normalize("http://h/dir/"), normalize("http://h/dir"));
+        // Escapes stay as given; a space and non-ASCII are encoded.
+        assert_eq!(normalize("http://h/%7e%41 x"), "http://h/%7e%41%20x");
+        assert_eq!(normalize("http://h/caf\u{e9}"), "http://h/caf%C3%A9");
+    }
+
+    #[test]
+    fn non_ascii_is_encoded_as_utf8() {
+        assert_eq!(
+            encode_non_ascii("a/caf\u{e9}?q=\u{2603}"),
+            "a/caf%C3%A9?q=%E2%98%83"
+        );
     }
 
     #[test]

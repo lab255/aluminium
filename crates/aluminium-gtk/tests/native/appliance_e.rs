@@ -20,6 +20,7 @@ use aluminium_core::protocol::{
 use aluminium_core::view::{Edge, LogHandle, LogView, Popover, StatusItem, WebView, WebViewHandle};
 use aluminium_core::{ActivationPolicy, FocusHandle, Menu, MenuItem, WindowId};
 use aluminium_gtk::{GtkBackend, GtkTestDriver};
+use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
@@ -82,6 +83,14 @@ pub const CASES: &[Case] = &[
         web_a_url_whose_host_webkit_lowercases_loads_without_asking,
     ),
     (
+        "web_the_apps_url_is_recognized_in_every_form_webkit_normalizes",
+        web_the_apps_url_is_recognized_in_every_form_webkit_normalizes,
+    ),
+    (
+        "web_typing_behind_a_modal_dialog_does_not_reach_the_page",
+        web_typing_behind_a_modal_dialog_does_not_reach_the_page,
+    ),
+    (
         "web_typing_reaches_a_field_in_the_page_and_the_view_keeps_focus",
         web_typing_reaches_a_field_in_the_page_and_the_view_keeps_focus,
     ),
@@ -101,6 +110,10 @@ pub const CASES: &[Case] = &[
     (
         "log_the_line_cap_drops_the_oldest_lines",
         log_the_line_cap_drops_the_oldest_lines,
+    ),
+    (
+        "log_a_bare_carriage_return_does_not_end_a_line_for_the_cap",
+        log_a_bare_carriage_return_does_not_end_a_line_for_the_cap,
     ),
     (
         "log_a_partial_line_is_completed_by_the_next_append",
@@ -136,6 +149,10 @@ pub const CASES: &[Case] = &[
     ),
     // Status items.
     (
+        "status_the_tray_cases_never_touch_the_desktops_bus",
+        status_the_tray_cases_never_touch_the_desktops_bus,
+    ),
+    (
         "status_without_a_host_status_items_are_off_and_nothing_is_exported",
         status_without_a_host_status_items_are_off_and_nothing_is_exported,
     ),
@@ -150,6 +167,10 @@ pub const CASES: &[Case] = &[
     (
         "status_the_menu_is_exported_and_reports_its_choice",
         status_the_menu_is_exported_and_reports_its_choice,
+    ),
+    (
+        "status_a_click_on_an_entry_of_a_replaced_menu_runs_nothing",
+        status_a_click_on_an_entry_of_a_replaced_menu_runs_nothing,
     ),
     (
         "status_a_disabled_menu_item_cannot_be_chosen_until_enabled",
@@ -383,7 +404,16 @@ fn open_web(
             let mut view = WebView::new(sig)
                 .on_navigated(move |url| n.borrow_mut().push(url))
                 .on_title_changed(move |title| t.borrow_mut().push(title))
-                .on_message(move |message| m.borrow_mut().push(message))
+                .on_message(move |message| {
+                    // A page can ask for a modal dialog over the window.
+                    if message == "dialog" {
+                        aluminium_core::view::show_modal_overlay(
+                            aluminium_core::view::OverlayPlacement::Center,
+                            || Text::new("Confirm").into(),
+                        );
+                    }
+                    m.borrow_mut().push(message)
+                })
                 .handle(&h);
             if let Some(policy) = policy {
                 view = view.on_navigation(move |request| {
@@ -443,11 +473,13 @@ impl Web {
             if !busy && self.page_title() == title && self.js("document.readyState") == "complete" {
                 break;
             }
-            assert!(
-                start.elapsed() < WEB,
-                "{title:?} did not load (shows {:?})",
-                self.driver.web_view_url(self.web)
-            );
+            if start.elapsed() >= WEB {
+                let shown = self.page_title();
+                panic!(
+                    "{title:?} did not load (shows {:?}, titled {shown:?})",
+                    self.driver.web_view_url(self.web)
+                );
+            }
             self.driver.pump(Duration::from_millis(50));
         }
         self.driver.pump(Duration::from_millis(100));
@@ -696,41 +728,62 @@ fn web_a_message_sent_with_a_new_url_waits_for_the_new_page() {
     assert_eq!(w.got(), ["for b"], "delivered to the new page");
 }
 
-/// The WS-4E review's case: in page B's navigated handler, the app sets
-/// C and posts for it; B finishing loading must not take the message.
+/// The WS-4E review's case: while page B is still loading, the app sets
+/// C and posts for it; B, superseded, must not take the message. B is
+/// served slowly (committed, never finished until C is under way), so B's
+/// load ends while C is outstanding, every run.
 fn web_a_message_for_the_next_page_never_reaches_the_page_being_left() {
     let Some(mut w) = open_web(&url("a"), Some(|_| false)) else {
         return;
     };
-    // Every committed load of b sets c and posts for it.
-    let (sig, handle) = (w.url, w.handle.clone());
-    let (b, c) = (url("b"), url("c"));
-    let navigated = w.navigated.clone();
-    let seen = Rc::new(Cell::new(0usize));
-    let s = seen.clone();
-    let tick = move || {
-        let n = navigated.borrow();
-        if n.len() > s.get() {
-            s.set(n.len());
-            if n.last() == Some(&b) {
-                sig.set(c.clone());
-                handle.post_message("for c");
-            }
-        }
-    };
-    w.set_url(&url("b"));
-    let start = Instant::now();
-    while start.elapsed() < WEB {
-        let tick = tick.clone();
-        ui_now(&mut w.driver, tick);
-        w.driver.pump(Duration::from_millis(1));
-        if w.navigated.borrow().last() == Some(&url("c")) {
-            break;
-        }
-    }
+    let (port, release) = serve_slowly();
+    let slow = format!("http://127.0.0.1:{port}/slow");
+    w.set_url(&slow);
+    // B is committed and still loading.
+    let n = w.navigated.clone();
+    assert!(
+        pump_until(&mut w.driver, WEB, |_| n.borrow().last() == Some(&slow)),
+        "b committed: {:?}",
+        w.navigated.borrow()
+    );
+    let (sig, handle, c) = (w.url, w.handle.clone(), url("c"));
+    ui_now(&mut w.driver, move || {
+        sig.set(c);
+        handle.post_message("for c");
+    });
+    let _ = release.send(());
     w.wait_title("Page c");
     w.driver.pump(Duration::from_millis(300));
-    assert_eq!(w.got(), ["for c"], "c got its message");
+    assert_eq!(w.got(), ["for c"], "c got its message, b never did");
+}
+
+/// A loopback server for one page, `slow b`, whose body it holds back
+/// after the first part until the sender is used (or dropped).
+fn serve_slowly() -> (u16, std::sync::mpsc::Sender<()>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = listener.local_addr().expect("addr").port();
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let Some(Ok(mut stream)) = listener.incoming().next() else {
+            return;
+        };
+        let mut buf = [0u8; 4096];
+        let _ = stream.read(&mut buf);
+        let head = "<!doctype html><title>slow b</title><script>window.got=[];\
+                    window.aluminium.onmessage=function(m){window.got.push(m)};</script>";
+        let head = format!("{head}{}", " ".repeat(4096));
+        let tail = "<p>the rest</p>";
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{head}",
+            head.len() + tail.len()
+        );
+        let _ = stream.flush();
+        let _ = rx.recv_timeout(Duration::from_secs(20));
+        let _ = stream.write_all(tail.as_bytes());
+    });
+    (port, tx)
 }
 
 fn web_messages_waiting_for_a_failed_load_are_dropped() {
@@ -738,6 +791,7 @@ fn web_messages_waiting_for_a_failed_load_are_dropped() {
         return;
     };
     let missing = format!("file://{}/missing.html", pages().display());
+    let missing_url = missing.clone();
     let (sig, handle) = (w.url, w.handle.clone());
     ui_now(&mut w.driver, move || {
         sig.set(missing);
@@ -749,6 +803,19 @@ fn web_messages_waiting_for_a_failed_load_are_dropped() {
             == 1),
         "the message waiting for the failed load was dropped"
     );
+    // WebKit's error page loads next: it gets nothing either.
+    let web = w.web;
+    assert!(
+        pump_until(&mut w.driver, WEB, |d| d.web_view_url(web).as_deref()
+            == Some(missing_url.as_str())),
+        "the error page is shown"
+    );
+    w.driver.pump(Duration::from_millis(500));
+    assert_eq!(
+        w.driver.web_view_delivered_messages(w.web),
+        0,
+        "the dropped message reached no page"
+    );
     let (sig, handle, b) = (w.url, w.handle.clone(), url("b"));
     ui_now(&mut w.driver, move || {
         sig.set(b);
@@ -759,6 +826,9 @@ fn web_messages_waiting_for_a_failed_load_are_dropped() {
     assert_eq!(w.got(), ["kept"], "never handed to a later page");
 }
 
+/// B then C in successive flushes: WebKit may supersede B before it
+/// starts. C loads without asking, and a message posted once C is in
+/// reaches it (none is left waiting for B).
 fn web_two_quick_url_changes_load_the_second_without_asking() {
     let Some(mut w) = open_web(&url("a"), Some(|_| false)) else {
         return;
@@ -768,6 +838,9 @@ fn web_two_quick_url_changes_load_the_second_without_asking() {
     ui_now(&mut w.driver, move || sig.set(c));
     w.wait_title("Page c");
     assert!(w.asked.borrow().is_empty(), "{:?}", w.asked.borrow());
+    w.post("after c finished");
+    w.driver.pump(Duration::from_millis(500));
+    assert_eq!(w.got(), ["after c finished"], "delivered to c");
 }
 
 /// A loopback HTTP server answering every request with a page titled
@@ -805,6 +878,66 @@ fn web_a_url_whose_host_webkit_lowercases_loads_without_asking() {
     w.set_url(&format!("HTTP://LOCALHOST:{port}/Dashboard"));
     w.wait_title("served /Dashboard");
     assert!(w.asked.borrow().is_empty(), "{:?}", w.asked.borrow());
+}
+
+/// The app's URL in any form WebKit's parser rewrites (dot segments, no
+/// path, a trailing slash, escapes kept as given, non-ASCII encoded) is
+/// still the app's own load, never asked about. (A default port needs a
+/// privileged port: the unit tests cover it.)
+fn web_the_apps_url_is_recognized_in_every_form_webkit_normalizes() {
+    let Some(mut w) = open_web(&url("a"), Some(|_| false)) else {
+        return;
+    };
+    let port = serve(16);
+    for (path, shown) in [
+        ("/a/../Dashboard", "/Dashboard"),
+        ("/x/./y/../z", "/x/z"),
+        ("", "/"),
+        ("/dir/", "/dir/"),
+        ("/%7e%41", "/%7e%41"),
+        ("/caf\u{e9} x", "/caf%C3%A9%20x"),
+    ] {
+        w.set_url(&format!("http://LocalHost:{port}{path}"));
+        let want = format!("http://localhost:{port}{shown}");
+        let start = Instant::now();
+        while !(w.driver.web_view_url(w.web).as_deref() == Some(want.as_str())
+            && w.page_title().starts_with("served /")
+            && w.js("document.readyState") == "complete")
+        {
+            assert!(
+                start.elapsed() < WEB,
+                "{want} did not load (shows {:?})",
+                w.driver.web_view_url(w.web)
+            );
+            w.driver.pump(Duration::from_millis(50));
+        }
+        assert!(
+            w.asked.borrow().is_empty(),
+            "{path:?} was asked about: {:?}",
+            w.asked.borrow()
+        );
+    }
+}
+
+/// A modal dialog shown over a focused web view: typing does not reach
+/// the page behind it.
+fn web_typing_behind_a_modal_dialog_does_not_reach_the_page() {
+    let Some(mut w) = open_web(&url("a"), Some(|_| false)) else {
+        return;
+    };
+    w.click_element("field");
+    w.driver.type_text(W, "a");
+    w.driver.pump(Duration::from_millis(200));
+    assert_eq!(w.js("document.getElementById('field').value"), "a");
+    w.js("window.aluminium.postMessage('dialog'); ''");
+    assert!(pump_until(&mut w.driver, WEB, |d| find_text(d, "Confirm").is_some()));
+    w.driver.type_text(W, "hello");
+    w.driver.pump(Duration::from_millis(300));
+    assert_eq!(
+        w.js("document.getElementById('field').value"),
+        "a",
+        "the modal dialog owns the keyboard"
+    );
 }
 
 fn web_typing_reaches_a_field_in_the_page_and_the_view_keeps_focus() {
@@ -946,6 +1079,18 @@ fn log_the_line_cap_drops_the_oldest_lines() {
     assert_eq!(log.text(), numbered(3, 6));
 }
 
+/// Lines count by LF, as the headless reference counts them: a bare CR
+/// (a redrawn progress line) does not end one, so the cap keeps it.
+fn log_a_bare_carriage_return_does_not_end_a_line_for_the_cap() {
+    let mut log = open_log(|h| LogView::new(h).max_lines(2), "");
+    log.append("working\rfinished\nnext\n");
+    assert_eq!(log.text(), "working\rfinished\nnext\n");
+    assert_eq!(log.counters().lines, 2);
+    log.append("last\r\n");
+    assert_eq!(log.text(), "next\nlast\r\n");
+    assert_eq!(log.counters().trimmed, 1);
+}
+
 fn log_a_partial_line_is_completed_by_the_next_append() {
     let mut log = open_log(|h| LogView::new(h).max_lines(2), "");
     log.append("a\nb");
@@ -1035,7 +1180,18 @@ fn log_ten_thousand_lines_cost_only_what_is_appended() {
     let elapsed = start.elapsed();
     let c = log.counters();
     assert_eq!(c.lines, 10_000, "capped at 10,000 of 12,000 lines");
-    assert_eq!(c.inserted, appended, "each line inserted once");
+    // GTK's own buffer signals: each line went into the buffer once, and
+    // only the trimmed lines came out (a rewrite of the buffer per append
+    // would insert and delete it all again).
+    assert_eq!(
+        c.inserted, appended,
+        "each line inserted into the buffer once"
+    );
+    assert_eq!(
+        c.deleted,
+        numbered(0, 2_000).chars().count(),
+        "only the trimmed lines deleted"
+    );
     assert_eq!(c.replacements, 0, "never re-sent");
     assert_eq!(c.trimmed, 2_000);
     assert!(log.text().starts_with("line 2000\n"));
@@ -1046,9 +1202,12 @@ fn log_ten_thousand_lines_cost_only_what_is_appended() {
     let at_cap = t.elapsed();
     println!("    120 appends: {elapsed:?}; one more at the cap: {at_cap:?}");
     assert!(at_cap < Duration::from_secs(2), "{at_cap:?}");
-    // The core sent only appends: no `Text` after the log was built.
-    let resent = log.driver.events().len();
-    let _ = resent;
+    let c = log.counters();
+    assert_eq!(
+        c.inserted,
+        appended + numbered(12_000, 12_100).chars().count()
+    );
+    assert_eq!(c.deleted, numbered(0, 2_100).chars().count());
 }
 
 fn log_a_log_opened_on_text_it_holds_starts_at_the_end_and_follows() {
@@ -1136,6 +1295,83 @@ fn property(driver: &mut GtkTestDriver, name: &str) -> glib::Variant {
         .expect("a value")
 }
 
+/// The tray cases run on the suite's private bus, not the desktop's: run
+/// them again in a child process whose session bus is a stand-in desktop
+/// bus with a tray (a watcher with a host). They pass there, and the
+/// desktop's watcher keeps its name and is never asked to show an item.
+fn status_the_tray_cases_never_touch_the_desktops_bus() {
+    use std::io::BufRead;
+    let mut daemon = std::process::Command::new("dbus-daemon")
+        .args(["--session", "--nofork", "--print-address=1"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("dbus-daemon for the stand-in desktop bus");
+    let mut address = String::new();
+    std::io::BufReader::new(daemon.stdout.take().expect("stdout"))
+        .read_line(&mut address)
+        .expect("its address");
+    let address = address.trim().to_owned();
+    let desktop = Watcher::start_on(Some(address.clone()));
+    let output = std::process::Command::new(std::env::current_exe().expect("this binary"))
+        .args([
+            "status_without_a_host_status_items_are_off_and_nothing_is_exported",
+            "status_an_item_registers_with_the_watcher_and_shows_its_title_tooltip_and_icon",
+        ])
+        .env("DBUS_SESSION_BUS_ADDRESS", &address)
+        .output()
+        .expect("the child run");
+    let owner_alive = {
+        let bus = gio::DBusConnection::for_address_sync(
+            &address,
+            gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+                | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
+            None,
+            None::<&gio::Cancellable>,
+        )
+        .expect("a desktop bus connection");
+        let owned = bus
+            .call_sync(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "NameHasOwner",
+                Some(&("org.kde.StatusNotifierWatcher",).to_variant()),
+                None,
+                gio::DBusCallFlags::NONE,
+                1000,
+                None::<&gio::Cancellable>,
+            )
+            .ok()
+            .and_then(|v| v.get::<(bool,)>())
+            .is_some_and(|(o,)| o);
+        let _ = bus.close_sync(None::<&gio::Cancellable>);
+        owned
+    };
+    let registered = desktop.registered();
+    drop(desktop);
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("2 passed"),
+        "the tray cases failed on a desktop with a tray:\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(owner_alive, "the desktop's watcher kept its name");
+    assert!(
+        registered.is_empty(),
+        "the desktop's tray was asked to show {registered:?}"
+    );
+}
+
+/// GTK's side of "no tray": with no watcher, `status_items` is off, no
+/// item is exported and there is nothing to click. This covers only the
+/// backend; it does not exercise a companion app's fallback (its
+/// popover's content shown as a small window when there is no host),
+/// which is the app's presentation decision and needs an app-visible
+/// capability (see the PR's popover ruling).
 fn status_without_a_host_status_items_are_off_and_nothing_is_exported() {
     assert!(
         !name_has_owner("org.kde.StatusNotifierWatcher"),
@@ -1296,6 +1532,62 @@ fn status_the_menu_is_exported_and_reports_its_choice() {
         .any(|e| matches!(e, Event::MenuAction { window: None, .. })));
 }
 
+/// A host's click in flight when the menu was rebuilt names an entry of
+/// the old layout: its id is retired, so it runs nothing (never the new
+/// entry that would have taken the number), and the new entry has an id
+/// of its own that does run it.
+fn status_a_click_on_an_entry_of_a_replaced_menu_runs_nothing() {
+    let _watcher = Watcher::start();
+    let swap = signal(false);
+    let (first, second) = (Rc::new(Cell::new(0u32)), Rc::new(Cell::new(0u32)));
+    let (f, sc) = (first.clone(), second.clone());
+    let mut driver = boot(status_app(move || {
+        let (f, sc) = (f.clone(), sc.clone());
+        let menu = if swap.get() {
+            Menu::new("Tray").item(MenuItem::new("Second", move || sc.set(sc.get() + 1)))
+        } else {
+            Menu::new("Tray").item(MenuItem::new("First", move || f.set(f.get() + 1)))
+        };
+        StatusItem::new("Tray").menu(menu)
+    }));
+    let layout = |driver: &mut GtkTestDriver| {
+        driver
+            .call_status_item(
+                ITEM,
+                "/MenuBar",
+                "com.canonical.dbusmenu",
+                "GetLayout",
+                Some((0i32, -1i32, Vec::<String>::new()).to_variant()),
+            )
+            .expect("GetLayout")
+    };
+    let click = |driver: &mut GtkTestDriver, id: i32| {
+        driver
+            .call_status_item(
+                ITEM,
+                "/MenuBar",
+                "com.canonical.dbusmenu",
+                "Event",
+                Some((id, "clicked", 0i32.to_variant(), 0u32).to_variant()),
+            )
+            .expect("Event");
+        driver.pump(SETTLE);
+    };
+    let old = find_label(&layout(&mut driver).child_value(1), "First").expect("First");
+    ui_now(&mut driver, move || swap.set(true));
+    driver.pump(SETTLE);
+    let new = find_label(&layout(&mut driver).child_value(1), "Second").expect("Second");
+    assert_ne!(new, old, "the new entry has an id of its own");
+    click(&mut driver, old);
+    assert_eq!(
+        (first.get(), second.get()),
+        (0, 0),
+        "the retired id ran nothing"
+    );
+    click(&mut driver, new);
+    assert_eq!(second.get(), 1, "the new id runs the new entry");
+}
+
 fn status_a_disabled_menu_item_cannot_be_chosen_until_enabled() {
     let _watcher = Watcher::start();
     let later = Rc::new(Cell::new(0));
@@ -1345,6 +1637,10 @@ fn status_a_rebuilt_item_keeps_its_name_and_a_removed_one_leaves_the_bus() {
     assert!(!name_has_owner(&name), "the item left the bus with the app");
 }
 
+/// The windowless popover stays a logged no-op (the overlay contract
+/// needs a window to draw in): showing one from a status item's click
+/// returns a closed handle and nothing breaks. No companion window is
+/// shown, and this does not test one.
 fn status_a_windowless_popover_from_a_status_item_is_a_no_op() {
     let _watcher = Watcher::start();
     let shown = Rc::new(Cell::new(None::<bool>));

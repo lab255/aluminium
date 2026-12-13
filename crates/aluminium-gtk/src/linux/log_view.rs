@@ -5,8 +5,12 @@
 //!   already shown is never set again. `Prop::Text` replaces everything
 //!   (the log's text when it is built counts as no replacement).
 //! * **The line cap.** `MaxLines` then deletes the oldest lines in one
-//!   deletion at the start. Lines count as the contract counts them: a
-//!   trailing newline ends the last line rather than starting another.
+//!   deletion at the start. Lines count as the contract (and the headless
+//!   reference) counts them: by LF, so a trailing newline ends the last
+//!   line rather than starting another, and a bare CR (a progress line
+//!   redrawn in captured output) ends none. The buffer's own lines are no
+//!   guide: GTK ends a paragraph at a CR too. The LFs are counted as text
+//!   goes in and out, never by reading the buffer.
 //! * **Following the tail.** With `FollowTail` (the default), an append
 //!   scrolls to the end if the view was at the end before it, so a user
 //!   who scrolls up stops the following and scrolling back to the end
@@ -36,8 +40,13 @@ use std::rc::Rc;
 pub(crate) struct LogState {
     max_lines: Cell<u32>,
     follow: Cell<bool>,
-    /// Characters inserted by appends.
+    /// Characters inserted into the buffer, by any means (GTK's
+    /// `insert-text`).
     pub(crate) inserted: Cell<usize>,
+    /// Characters deleted from the buffer, by any means (`delete-range`).
+    pub(crate) deleted: Cell<usize>,
+    /// LFs in the buffer.
+    newlines: Cell<usize>,
     /// `Text` props that replaced text the log already held.
     pub(crate) replacements: Cell<usize>,
     /// Lines the cap deleted.
@@ -80,6 +89,30 @@ impl LogView {
         let state = Rc::new(LogState::default());
         state.follow.set(true);
         state.stuck.set(true);
+        let st = Rc::downgrade(&state);
+        buffer.connect_insert_text(move |_, _, text| {
+            if let Some(state) = st.upgrade() {
+                state
+                    .inserted
+                    .set(state.inserted.get() + text.chars().count());
+                state
+                    .newlines
+                    .set(state.newlines.get() + text.bytes().filter(|b| *b == b'\n').count());
+            }
+        });
+        let st = Rc::downgrade(&state);
+        // Before the default handler: the text is still there to count.
+        buffer.connect_delete_range(move |buffer, start, end| {
+            if let Some(state) = st.upgrade() {
+                let text = buffer.text(start, end, true);
+                state
+                    .deleted
+                    .set(state.deleted.get() + text.chars().count());
+                state
+                    .newlines
+                    .set(state.newlines.get() - text.bytes().filter(|b| *b == b'\n').count());
+            }
+        });
         let adjustment = scrolled.vadjustment();
         let st = Rc::downgrade(&state);
         adjustment.connect_value_changed(move |adjustment| {
@@ -129,9 +162,6 @@ impl LogView {
         let buffer = self.view.buffer();
         let mut end = buffer.end_iter();
         buffer.insert(&mut end, text);
-        self.state
-            .inserted
-            .set(self.state.inserted.get() + text.chars().count());
         self.trim(follow);
         if follow {
             self.scroll_to_end();
@@ -168,17 +198,13 @@ impl LogView {
         self.state.follow.set(follow);
     }
 
-    /// Lines as the contract counts them.
+    /// Lines as the contract counts them: the LFs, and a last line
+    /// without one.
     pub(crate) fn line_count(&self) -> usize {
         let buffer = self.view.buffer();
-        let lines = buffer.line_count().max(0) as usize;
-        let end = buffer.end_iter();
-        // GTK counts the empty line after a final newline.
-        if end.starts_line() {
-            lines.saturating_sub(1)
-        } else {
-            lines
-        }
+        let mut last = buffer.end_iter();
+        let unterminated = last.backward_char() && last.char() != '\n';
+        self.state.newlines.get() + usize::from(unterminated)
     }
 
     /// Whether an append now keeps the end in view: following is on and
@@ -214,9 +240,14 @@ impl LogView {
             return;
         }
         let buffer = self.view.buffer();
-        let Some(mut cut) = buffer.iter_at_line(excess as i32) else {
-            return;
-        };
+        // Just past the `excess`th LF (not GTK's lines: a CR ends one).
+        let mut cut = buffer.start_iter();
+        for _ in 0..excess {
+            match cut.forward_search("\n", gtk4::TextSearchFlags::empty(), None) {
+                Some((_, after)) => cut = after,
+                None => return,
+            }
+        }
         // Away from the end and shown: keep the line being read in place.
         let keep = !following && self.view.is_mapped() && !self.state.stuck.get();
         if keep {

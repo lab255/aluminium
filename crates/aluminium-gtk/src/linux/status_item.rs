@@ -32,7 +32,10 @@
 //!   role (Quit asks the core to quit). A disabled item cannot be chosen.
 //!   `SetMenuItemState` updates the item in place
 //!   (`ItemsPropertiesUpdated`); a new menu is a new layout revision
-//!   (`LayoutUpdated`).
+//!   (`LayoutUpdated`). Its entries get fresh dbusmenu ids, never used
+//!   before by the item: a host's click on an entry of the old layout,
+//!   in flight when the layout changed, names an id that is retired and
+//!   does nothing, never a different command that took over the number.
 
 use super::Shared;
 use aluminium_core::protocol::{
@@ -268,6 +271,9 @@ struct ItemData {
     item: RefCell<aluminium_core::protocol::NativeStatusItem>,
     menu: RefCell<Layout>,
     revision: Cell<u32>,
+    /// The next dbusmenu id: ids are never reused while the item is
+    /// exported.
+    next_id: Cell<i32>,
 }
 
 /// A menu flattened to dbusmenu ids (0 is the root).
@@ -290,9 +296,10 @@ enum NodeKind {
 }
 
 impl Layout {
-    fn build(menu: Option<&NativeMenu>) -> Self {
+    /// `menu` with ids from `next` on (0 is the root's).
+    fn build(menu: Option<&NativeMenu>, next_id: &Cell<i32>) -> Self {
         let mut layout = Layout::default();
-        let mut next = 1;
+        let mut next = next_id.get();
         let children = menu.map_or_else(Vec::new, |m| layout.add(&m.entries, &mut next));
         layout.nodes.insert(
             0,
@@ -301,6 +308,7 @@ impl Layout {
                 children,
             },
         );
+        next_id.set(next);
         layout
     }
 
@@ -457,7 +465,10 @@ pub(super) fn set(
 fn update(existing: &Item, item: aluminium_core::protocol::NativeStatusItem) {
     let data = &existing.data;
     let menu_changed = data.item.borrow().menu != item.menu;
-    data.menu.replace(Layout::build(item.menu.as_ref()));
+    if menu_changed {
+        data.menu
+            .replace(Layout::build(item.menu.as_ref(), &data.next_id));
+    }
     data.item.replace(item);
     let emit = |iface: &str, path: &str, name: &str, args: Option<glib::Variant>| {
         let _ = existing
@@ -603,10 +614,15 @@ fn create(
         id,
         name: name.clone(),
         named: Cell::new(false),
-        menu: RefCell::new(Layout::build(item.menu.as_ref())),
+        menu: RefCell::new(Layout::default()),
         item: RefCell::new(item),
         revision: Cell::new(1),
+        next_id: Cell::new(1),
     });
+    data.menu.replace(Layout::build(
+        data.item.borrow().menu.as_ref(),
+        &data.next_id,
+    ));
     let item_info = interface(ITEM_XML, ITEM_IFACE);
     let menu_info = interface(MENU_XML, MENU_IFACE);
     let mut registrations = Vec::new();

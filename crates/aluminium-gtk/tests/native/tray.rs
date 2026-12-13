@@ -1,5 +1,6 @@
 //! A StatusNotifierWatcher with a host registered, as KDE's or the GNOME
-//! AppIndicator extension's, on the test's session bus: it owns
+//! AppIndicator extension's, on the suite's private session bus (see
+//! `harness::ensure_session_bus`): it owns
 //! `org.kde.StatusNotifierWatcher`, says a host is registered, and records
 //! every item registered with it.
 //!
@@ -10,6 +11,7 @@
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::glib::prelude::*;
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -30,16 +32,26 @@ const XML: &str = r#"<node>
 
 pub struct Watcher {
     registered: Arc<Mutex<Vec<String>>>,
+    /// The bus it is on, when not the session bus.
+    address: Option<String>,
     main_loop: Option<glib::MainLoop>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Watcher {
-    /// Start the watcher and wait until it owns its name.
+    /// Start the watcher on the session bus and wait until it owns its
+    /// name.
     pub fn start() -> Watcher {
+        Watcher::start_on(None)
+    }
+
+    /// Start the watcher on the bus at `address` (the session bus when
+    /// `None`) and wait until it owns its name.
+    pub fn start_on(address: Option<String>) -> Watcher {
         let registered: Arc<Mutex<Vec<String>>> = Arc::default();
-        let (ready_tx, ready_rx) = mpsc::channel::<glib::MainLoop>();
+        let (ready_tx, ready_rx) = mpsc::channel::<Result<glib::MainLoop, String>>();
         let reg = registered.clone();
+        let on = address.clone();
         let thread = std::thread::spawn(move || {
             let context = glib::MainContext::new();
             let _guard = context.acquire().expect("the watcher's context");
@@ -48,11 +60,14 @@ impl Watcher {
                     let main_loop = glib::MainLoop::new(Some(&context), false);
                     // A connection of its own: the process's shared session
                     // connection dispatches on the main thread's context.
-                    let address = gio::dbus_address_get_for_bus_sync(
-                        gio::BusType::Session,
-                        None::<&gio::Cancellable>,
-                    )
-                    .expect("the session bus address");
+                    let address = address.unwrap_or_else(|| {
+                        gio::dbus_address_get_for_bus_sync(
+                            gio::BusType::Session,
+                            None::<&gio::Cancellable>,
+                        )
+                        .expect("the session bus address")
+                        .to_string()
+                    });
                     let bus = gio::DBusConnection::for_address_sync(
                         &address,
                         gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
@@ -98,17 +113,25 @@ impl Watcher {
                         })
                         .build()
                         .expect("the watcher object");
-                    let ready = std::cell::Cell::new(Some((ready_tx, main_loop.clone())));
+                    let ready = Rc::new(std::cell::Cell::new(Some((ready_tx, main_loop.clone()))));
+                    let lost = ready.clone();
+                    // Never `REPLACE`: on the suite's private bus nothing
+                    // else owns the name, and another owner is a failure.
                     let owner = gio::bus_own_name_on_connection(
                         &bus,
                         "org.kde.StatusNotifierWatcher",
-                        gio::BusNameOwnerFlags::REPLACE,
+                        gio::BusNameOwnerFlags::DO_NOT_QUEUE,
                         move |_, _| {
                             if let Some((tx, ml)) = ready.take() {
-                                let _ = tx.send(ml);
+                                let _ = tx.send(Ok(ml));
                             }
                         },
-                        |_, _| {},
+                        move |_, _| {
+                            if let Some((tx, ml)) = lost.take() {
+                                let _ = tx.send(Err("another process owns the name".into()));
+                                ml.quit();
+                            }
+                        },
                     );
                     main_loop.run();
                     gio::bus_unown_name(owner);
@@ -119,9 +142,11 @@ impl Watcher {
         });
         let main_loop = ready_rx
             .recv_timeout(Duration::from_secs(5))
-            .expect("the watcher owns its name");
+            .expect("the watcher answers")
+            .unwrap_or_else(|why| panic!("the watcher could not own its name: {why}"));
         Watcher {
             registered,
+            address: on,
             main_loop: Some(main_loop),
             thread: Some(thread),
         }
@@ -140,6 +165,9 @@ impl Drop for Watcher {
         }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
+        }
+        if self.address.is_some() {
+            return;
         }
         // Wait until the bus no longer lists the name, so the next
         // instance's startup probe sees no watcher.

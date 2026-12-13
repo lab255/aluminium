@@ -271,9 +271,8 @@ pub(super) fn on_key(
             return false;
         }
     }
-    let all_focused = focused_in(shared, window);
-    let focused =
-        all_focused.filter(|(id, _)| modal.as_ref().is_none_or(|m| inside(shared, *id, m)));
+    let focused = focused_in(shared, window)
+        .filter(|(id, _)| modal.as_ref().is_none_or(|m| inside(shared, *id, m)));
     // Shift-F10, like the Menu key, asks for the focused widget's context
     // menu: not one behind a modal surface.
     if key == Key::F(10)
@@ -428,8 +427,13 @@ pub(super) fn on_key(
     }
     // A control behind a modal surface gets no key from GTK either (it
     // would click a focused button with Space or type into an entry);
-    // Tab still moves focus, which the protocol does not trap.
-    if modal.is_some() && all_focused.is_some() && focused.is_none() {
+    // Tab still moves focus, which the protocol does not trap. This asks
+    // GTK's own focus widget, not the reported focus: a web or log view
+    // (never reported focused) behind the modal gets no key either.
+    if modal
+        .as_ref()
+        .is_some_and(|m| native_focus_outside(shared, window, m))
+    {
         return key != Key::Tab;
     }
     key == Key::Enter && plain
@@ -444,6 +448,22 @@ fn topmost_modal(shared: &Shared, window: WindowId) -> Option<gtk4::Widget> {
         let entry = state.widgets.get(id)?;
         entry.state.modal.then(|| entry.native.root())
     })
+}
+
+/// Whether GTK's focus widget in `window` is outside `modal` (no focus
+/// widget is not outside).
+fn native_focus_outside(shared: &Shared, window: WindowId, modal: &gtk4::Widget) -> bool {
+    let Some(gtk_window) = shared
+        .state
+        .borrow()
+        .windows
+        .get(&window)
+        .map(|w| w.window.clone())
+    else {
+        return false;
+    };
+    gtk4::prelude::RootExt::focus(&gtk_window)
+        .is_some_and(|focus| &focus != modal && !focus.is_ancestor(modal))
 }
 
 /// Whether widget `id` is `modal` or inside it.

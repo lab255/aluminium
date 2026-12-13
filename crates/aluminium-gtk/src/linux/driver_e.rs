@@ -23,8 +23,12 @@ const ROUND_TRIP: Duration = Duration::from_secs(5);
 /// inserted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LogCounters {
-    /// Characters inserted by `AppendText`.
+    /// Characters GTK inserted into the buffer (`insert-text`), by any
+    /// means.
     pub inserted: usize,
+    /// Characters GTK deleted from the buffer (`delete-range`), by any
+    /// means.
+    pub deleted: usize,
     /// `Text` props that replaced text the log held.
     pub replacements: usize,
     /// Lines the cap deleted.
@@ -109,6 +113,24 @@ impl GtkTestDriver {
         0
     }
 
+    /// Messages web view `id` has handed to its pages (any page,
+    /// WebKit's error pages included).
+    pub fn web_view_delivered_messages(&self, id: WidgetId) -> usize {
+        #[cfg(feature = "webkit")]
+        if let Some(Native::Web(web)) = self
+            .shared
+            .state
+            .borrow()
+            .widgets
+            .get(&id)
+            .map(|e| &e.native)
+        {
+            return web.delivered();
+        }
+        let _ = id;
+        0
+    }
+
     /// Evaluate `script` in web view `id`'s page and return its result as
     /// a string, waiting up to `timeout`. The page's own events this
     /// raises (a navigation, a title, a posted message) reach the backend
@@ -161,6 +183,7 @@ impl GtkTestDriver {
         match &self.shared.state.borrow().widgets.get(&id)?.native {
             Native::Log(log) => Some(LogCounters {
                 inserted: log.state.inserted.get(),
+                deleted: log.state.deleted.get(),
                 replacements: log.state.replacements.get(),
                 trimmed: log.state.trimmed.get(),
                 follow_scrolls: log.state.follow_scrolls.get(),
