@@ -648,3 +648,76 @@ fn an_unmounted_navigation_split_leaves_no_sidebar_widget_behind() {
         );
     }
 }
+
+/// A `Dyn` that rebuilds at a breakpoint as the window is resized (the
+/// theme playground's preview, WS-11C4): after each resize the backend has
+/// exactly the widgets the core has (the headless reference, resized the
+/// same way), and no destroyed one.
+#[test]
+fn a_breakpoint_rebuild_on_resize_leaves_no_destroyed_widget() {
+    use aluminium_core::protocol::WindowId;
+    use aluminium_core::responsive::{use_breakpoint, Breakpoint};
+    use std::collections::BTreeSet;
+    let _serial = serial();
+    let app = || {
+        App::new().window(
+            Window::new("Preview", || {
+                let breakpoint = use_breakpoint();
+                let wide = memo(move || breakpoint.get() == Breakpoint::Expanded);
+                Scroll::new(Dyn::new(move || {
+                    let part = |name: &str| {
+                        Surface::new()
+                            .padding(8.0)
+                            .child(Scroll::new(Text::new(name.to_string())).height(60.0))
+                    };
+                    if wide.get() {
+                        Row::new()
+                            .gap(8.0)
+                            .child(part("left"))
+                            .child(part("right"))
+                            .into()
+                    } else {
+                        Column::new()
+                            .gap(8.0)
+                            .child(part("top"))
+                            .child(part("bottom"))
+                            .into()
+                    }
+                }))
+                .grow()
+                .into()
+            })
+            .size(1100.0, 500.0),
+        )
+    };
+    let mut driver = start(app());
+    let mut shadow = aluminium_core::headless::HeadlessUi::with_capabilities(
+        native(app()),
+        driver.core().capabilities(),
+    );
+    let ids = |driver: &super::driver::Win32TestDriver| -> BTreeSet<u64> {
+        driver.widgets().into_iter().map(|id| id.0).collect()
+    };
+    let check = |driver: &super::driver::Win32TestDriver,
+                 shadow: &aluminium_core::headless::HeadlessUi,
+                 at: &str| {
+        let native = ids(driver);
+        let reference: BTreeSet<u64> = shadow.widgets.keys().map(|id| id.0).collect();
+        let extra: Vec<_> = native.difference(&reference).collect();
+        let missing: Vec<_> = reference.difference(&native).collect();
+        assert!(
+            extra.is_empty() && missing.is_empty(),
+            "{at}: the backend also has {extra:?} and lacks {missing:?} (window {:?})",
+            driver
+                .window_snapshot(WindowId(1))
+                .map(|w| (w.width, w.height))
+        );
+    };
+    check(&driver, &shadow, "at 1100");
+    for width in [800.0, 1100.0, 640.0, 1200.0] {
+        shadow.resize(WindowId(1), width, 500.0);
+        driver.resize_window(WindowId(1), width, 500.0).unwrap();
+        driver.pump(SETTLE);
+        check(&driver, &shadow, &format!("at {width}"));
+    }
+}
