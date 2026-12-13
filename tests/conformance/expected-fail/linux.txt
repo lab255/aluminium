@@ -27,5 +27,5 @@ open-url: step 0 missing-hook intercept_open_url — GtkTestDriver has no `inter
 scroll-to-visible: step 0 missing-readback scrolled_into_view — the test kit cannot tell whether GTK shows a widget within its scroll view (no `TestDriverExt::scrolled_into_view` for GtkTestDriver: the visible rect of the enclosing scroll view against the widget's frame; owner WS-7, with a scroll-offset readback from WS-6, wave 4)
 
 # The gallery (WS-11 C1, #54).
-gallery-accessibility: step 0 mismatch #126.enabled — #126 is the disabled themed SegmentedControl's Surface: GTK's `apply_enabled` (linux/props.rs) leaves a Surface sensitive, so a disabled themed composite stays enabled natively (its accessible tree also lacks the selected and disabled flags the reference has; owner WS-6D, cc WS-2C)
-gallery-rs: step 0 mismatch #126.enabled — the same disabled themed SegmentedControl Surface as gallery-accessibility: GTK does not disable a Surface (owner WS-6D, cc WS-2C)
+gallery-accessibility: step 0 mismatch #123.enabled — #123 is the disabled themed SegmentedControl's Surface: GTK's `apply_enabled` (linux/props.rs) leaves a Surface sensitive, so a disabled themed composite stays enabled natively (its accessible tree also lacks the selected and disabled flags the reference has; owner WS-6D, cc WS-2C)
+gallery-rs: step 0 mismatch #123.enabled — the same disabled themed SegmentedControl Surface as gallery-accessibility: GTK does not disable a Surface (owner WS-6D, cc WS-2C)

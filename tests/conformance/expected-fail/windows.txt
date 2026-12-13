@@ -32,5 +32,4 @@ reopen: step 0 missing-hook simulate_reopen — Win32 declares `reopen` off: Win
 scroll-to-visible: step 0 missing-readback scrolled_into_view — the test kit cannot tell whether Win32 shows a widget within its scroll view (no `TestDriverExt::scrolled_into_view` for Win32TestDriver: the visible rect of the enclosing scroll view against the widget's frame; owner WS-7, with a scroll-offset readback from WS-5, wave 4)
 
 # The gallery (WS-11 C1, #54).
-gallery-accessibility: step 0 mismatch #126.enabled — #126 is the disabled themed SegmentedControl's Surface: Win32's `Prop::Enabled` (win32/widgets.rs) applies to native controls only, so a disabled themed composite stays enabled natively (its UIA tree also shows the segmented control as a group without its selection, and unnamed groups; owner WS-5, cc WS-2C)
-gallery-rs: step 0 mismatch #126.enabled — the same disabled themed SegmentedControl Surface as gallery-accessibility: Win32 does not disable a Surface (owner WS-5, cc WS-2C)
+gallery-accessibility: step 0 a11y-mismatch 4e9759bea5179529 — the four themed SegmentedControls on the Controls page are UIA groups, not radio groups with their selection ("Segmented, Rest" … "Segmented, Small" are group, the reference has radio-group); Win32 needs a UIA fragment provider for a themed segmented control (owner WS-5, cc WS-2C)
