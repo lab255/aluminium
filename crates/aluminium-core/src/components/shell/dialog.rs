@@ -500,11 +500,19 @@ impl Dialog {
         let idiom = current_idiom();
         let roles = normalise(&props.actions);
         let order = alert_order(&idiom, &roles);
-        let roles_cap = crate::view::chrome::supports(
-            |c| c.surface_button_roles,
-            "surface_button_roles",
-            "Escape cancelling a dialog from any control in it",
-        );
+        // A modal surface sends Return, Escape and key equivalents only to
+        // the dialog's buttons, so they keep their keyboard roles. Without
+        // one, role surfaces stand in where the backend takes them, and
+        // the panel claims the keys while it has focus.
+        let modal =
+            crate::runtime::with_current_host(|host, _, _| host.capabilities().modal_surfaces)
+                .unwrap_or(false);
+        let roles_cap = !modal
+            && crate::view::chrome::supports(
+                |c| c.surface_button_roles,
+                "surface_button_roles",
+                "Escape cancelling a dialog from any control in it",
+            );
         let slot: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
         // Choose action `i` (or none) and close, once.
         let choose: Rc<dyn Fn(Option<usize>)> = {
@@ -528,9 +536,7 @@ impl Dialog {
         let title = props.title.clone();
         let focus = crate::runtime::FocusHandle::default();
         let focus_after = focus.clone();
-        // TODO(WS-1D2): `show_modal_overlay` (`Prop::Modal`), so the content
-        // beneath is inert and its default button no longer answers Return.
-        let handle = show_overlay(OverlayPlacement::Fill, move || {
+        let build = move || -> View {
             let mut buttons = Row::new().gap(Space::Button).justify(match idiom.platform {
                 Platform::Windows => Justify::Start,
                 _ => Justify::End,
@@ -609,8 +615,8 @@ impl Dialog {
                     .push_static_prop(Prop::ButtonRole(ButtonRole::Cancel));
             }
             // Return's binding, from any control in the dialog, ahead of
-            // the buttons beneath: a role surface, like the scrim's Escape.
-            // TODO(WS-1D2): `show_modal_overlay` replaces both.
+            // the buttons beneath: a role surface, like the scrim's Escape
+            // (without a modal surface only).
             let mut column = Column::new()
                 .grow()
                 .justify(Justify::Center)
@@ -632,7 +638,12 @@ impl Dialog {
                 column = column.child(default_surface);
             }
             column.child(panel).into()
-        });
+        };
+        let handle = if modal {
+            crate::view::show_modal_overlay(OverlayPlacement::Fill, build)
+        } else {
+            show_overlay(OverlayPlacement::Fill, build)
+        };
         focus_after.focus();
         *slot.borrow_mut() = Some(handle.clone());
         DialogHandle(handle)

@@ -184,7 +184,11 @@ fn an_alert_is_a_sheet_on_macos_only() {
 
 #[test]
 fn a_dialog_orders_its_actions_and_answers_return_and_escape() {
-    for (name, platform) in PLATFORMS {
+    for (platform, caps) in PLATFORMS
+        .into_iter()
+        .flat_map(|(_, p)| [(p, Caps::Full), (p, Caps::NoModalSurfaces)])
+    {
+        let name = format!("{platform:?} {caps:?}");
         let chosen = signal(Vec::<Option<usize>>::new());
         let app = App::new().window(Window::new("t", move || {
             Column::new()
@@ -197,7 +201,7 @@ fn a_dialog_orders_its_actions_and_answers_return_and_escape() {
                 }))
                 .into()
         }));
-        let mut ui = mount(app, platform, Caps::Full);
+        let mut ui = mount(app, platform, caps);
         let _ = theme(platform);
         ui.click("Open");
         let buttons = super::tagged_texts(&ui, crate::components::shell::tags::DIALOG_BUTTON);
@@ -219,7 +223,11 @@ fn a_dialog_orders_its_actions_and_answers_return_and_escape() {
 
 #[test]
 fn an_alert_with_suppression_is_a_dialog_that_records_the_checkbox() {
-    for (name, platform) in PLATFORMS {
+    for (platform, caps) in PLATFORMS
+        .into_iter()
+        .flat_map(|(_, p)| [(p, Caps::Full), (p, Caps::NoModalSurfaces)])
+    {
+        let name = format!("{platform:?} {caps:?}");
         let suppressed = signal(false);
         let chosen = signal(Vec::<Option<usize>>::new());
         let app = App::new().window(Window::new("t", move || {
@@ -235,7 +243,7 @@ fn an_alert_with_suppression_is_a_dialog_that_records_the_checkbox() {
                 }))
                 .into()
         }));
-        let mut ui = mount(app, platform, Caps::Full);
+        let mut ui = mount(app, platform, caps);
         ui.click("Delete");
         assert_eq!(
             super::tagged(&ui, crate::components::shell::tags::DIALOG).len(),
@@ -291,35 +299,97 @@ fn the_suppression_checkbox_state_goes_with_its_dialog() {
     assert_eq!(checkbox.try_get(), None, "disposed with the dialog");
 }
 
+/// Press Return under an open dialog, with focus on the dialog or in a
+/// field in it, on a backend with `caps`; what was chosen.
+fn return_under_a_dialog(in_field: bool, caps: Caps) -> Vec<&'static str> {
+    let log = signal(Vec::<&'static str>::new());
+    let app = App::new().window(Window::new("t", move || {
+        Column::new()
+            .child(
+                Button::new("Document default")
+                    .role(ButtonRole::Default)
+                    .on_click(move || log.update(|l| l.push("document"))),
+            )
+            .child(Button::new("Open").on_click(move || {
+                Dialog::new("Rename", || TextInput::new().test_id("name"))
+                    .action(AlertAction::default("Rename"))
+                    .action(AlertAction::cancel())
+                    .on_action(move |i| {
+                        log.update(|l| l.push(if i == Some(0) { "rename" } else { "other" }))
+                    })
+                    .show();
+            }))
+            .into()
+    }));
+    let mut ui = mount(app, Platform::Windows, caps);
+    ui.click("Open");
+    if in_field {
+        let field = ui.find_by_test_id("name").unwrap();
+        ui.focus(field);
+    }
+    ui.press_key(W, Key::Enter, Modifiers::NONE);
+    log.get()
+}
+
 #[test]
 fn return_under_a_dialog_chooses_the_dialogs_default_not_the_documents() {
-    for in_field in [false, true] {
-        let log = signal(Vec::<&'static str>::new());
+    for (in_field, caps) in [
+        (false, Caps::Full),
+        (true, Caps::Full),
+        (false, Caps::NoModalSurfaces),
+    ] {
+        assert_eq!(
+            return_under_a_dialog(in_field, caps),
+            vec!["rename"],
+            "{caps:?}, focus in a field: {in_field}"
+        );
+    }
+}
+
+/// On a backend with modal surfaces the dialog is one, and its buttons
+/// keep their keyboard roles (the cancel action takes Return when no
+/// action is the default), as they do without one.
+#[test]
+fn a_dialog_is_a_modal_surface_where_the_backend_has_them() {
+    use crate::protocol::WidgetKind;
+    for caps in [Caps::Full, Caps::NoModalSurfaces] {
         let app = App::new().window(Window::new("t", move || {
             Column::new()
-                .child(
-                    Button::new("Document default")
-                        .role(ButtonRole::Default)
-                        .on_click(move || log.update(|l| l.push("document"))),
-                )
                 .child(Button::new("Open").on_click(move || {
-                    Dialog::new("Rename", || TextInput::new().test_id("name"))
-                        .action(AlertAction::default("Rename"))
+                    Alert::new("Delete the note?")
+                        .action(AlertAction::destructive("Delete"))
                         .action(AlertAction::cancel())
-                        .on_action(move |i| {
-                            log.update(|l| l.push(if i == Some(0) { "rename" } else { "other" }))
-                        })
+                        .suppression("Don't ask again", signal(false))
                         .show();
                 }))
                 .into()
         }));
-        let mut ui = mount(app, Platform::Windows, Caps::Full);
+        let mut ui = mount(app, Platform::MacOS, caps);
         ui.click("Open");
-        if in_field {
-            let field = ui.find_by_test_id("name").unwrap();
-            ui.focus(field);
-        }
-        ui.press_key(W, Key::Enter, Modifiers::NONE);
-        assert_eq!(log.get(), vec!["rename"], "focus in a field: {in_field}");
+        let modal = caps == Caps::Full;
+        let modals = ui.widgets.values().filter(|w| w.chrome.modal).count();
+        assert_eq!(modals, usize::from(modal), "{caps:?}");
+        let role = |title: &str| {
+            ui.widgets
+                .values()
+                .find(|w| w.kind == WidgetKind::Button && w.text == title)
+                .map(|w| w.button_role)
+        };
+        assert_eq!(role("Cancel"), Some(ButtonRole::Default), "{caps:?}");
+        assert_eq!(role("Delete"), Some(ButtonRole::Destructive), "{caps:?}");
     }
+}
+
+/// Without a modal surface, only the focused widget sees Return before
+/// the window's default button: from a field in the dialog, the
+/// document's default button answers.
+// TODO(WS-4D, WS-5D, WS-6D): the native backends declare
+// `Capabilities::modal_surfaces`; then this passes and loses its ignore.
+#[test]
+#[ignore = "needs Capabilities::modal_surfaces on native backends (WS-4D/5D/6D)"]
+fn return_from_a_field_under_a_dialog_without_modal_surfaces() {
+    assert_eq!(
+        return_under_a_dialog(true, Caps::NoModalSurfaces),
+        vec!["rename"]
+    );
 }

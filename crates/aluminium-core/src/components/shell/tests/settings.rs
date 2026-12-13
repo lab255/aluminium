@@ -87,7 +87,7 @@ fn assert_presented(ui: &HeadlessUi, platform: Platform, caps: Caps, name: &str)
             let settings = windows[1];
             assert_eq!(ui.windows[&settings].title, "General", "{name}");
             for pane in ["General", "Accounts"] {
-                if caps == Caps::Full {
+                if caps.capabilities().toolbars {
                     assert!(ui.toolbar_item(settings, pane).is_some(), "{name}");
                 } else {
                     assert!(visible(ui, pane), "{name}: a composed toolbar");
