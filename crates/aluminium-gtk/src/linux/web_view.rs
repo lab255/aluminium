@@ -46,6 +46,13 @@
 //! superseded. A load that fails with none outstanding drops the waiting
 //! messages, so they never reach WebKit's error page or a later page.
 //!
+//! **What the page received (test driver only).** Under the test driver
+//! a second script message handler, `aluminiumReceived`, is registered:
+//! the delivery script reports each message to it as the page's bridge
+//! takes it, before calling `onmessage`, and the backend logs it for
+//! `GtkTestDriver::page_messages` (as AppKit does). An app never gets the
+//! handler.
+//!
 //! **Focus and keys.** The view takes focus when clicked (WebKit grabs
 //! it) and keeps it; it is not reported focused, as the contract's
 //! focusable kinds do not include it. Keyboard dispatch leaves typing,
@@ -215,6 +222,9 @@ mod imp {
     /// The script message handler: `window.webkit.messageHandlers.<it>`.
     const HANDLER: &str = "aluminium";
 
+    /// The test driver's handler for what the page received (module docs).
+    const RECEIVED: &str = "aluminiumReceived";
+
     /// Defines `window.aluminium` before the page's own scripts run.
     const BRIDGE: &str = r#"(function () {
   if (window.aluminium) { return; }
@@ -250,6 +260,9 @@ mod imp {
         pub(crate) dropped: usize,
         /// Messages handed to a page (for tests).
         pub(crate) delivered: usize,
+        /// What the page's bridge received, in order (test driver only;
+        /// see the module docs).
+        pub(crate) received: Vec<String>,
     }
 
     pub(crate) struct WebView {
@@ -273,6 +286,13 @@ mod imp {
                 .property("accessible-role", gtk4::AccessibleRole::Document)
                 .build();
             let state = Rc::new(RefCell::new(WebState::default()));
+            if shared.services.borrow().under_test {
+                manager.register_script_message_handler(RECEIVED, None);
+                let st = state.clone();
+                manager.connect_script_message_received(Some(RECEIVED), move |_, value| {
+                    st.borrow_mut().received.push(value.to_str().to_string());
+                });
+            }
 
             let weak = Rc::downgrade(shared);
             manager.connect_script_message_received(Some(HANDLER), move |_, value| {
@@ -380,6 +400,11 @@ mod imp {
             self.view.uri().map(|u| u.to_string())
         }
 
+        /// What the page's bridge received (test driver only).
+        pub(crate) fn received(&self) -> Vec<String> {
+            self.state.borrow().received.clone()
+        }
+
         /// Messages handed to a page.
         pub(crate) fn delivered(&self) -> usize {
             self.state.borrow().delivered
@@ -440,8 +465,10 @@ mod imp {
     /// Call `window.aluminium.onmessage(message)` in the page, if set.
     fn deliver_one(view: &webkit6::WebView, message: &str) {
         let script = format!(
-            "(function (m) {{ var a = window.aluminium; \
-             if (a && typeof a.onmessage === 'function') {{ a.onmessage(m); }} }})({});",
+            "(function (m) {{ var a = window.aluminium; if (!a) {{ return; }} \
+             var r = window.webkit.messageHandlers.{RECEIVED}; \
+             if (r) {{ r.postMessage(String(m)); }} \
+             if (typeof a.onmessage === 'function') {{ a.onmessage(m); }} }})({});",
             js_string(message)
         );
         view.evaluate_javascript(&script, None, None, None::<&gio::Cancellable>, |result| {

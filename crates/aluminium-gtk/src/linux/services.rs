@@ -17,6 +17,9 @@ use gtk4::prelude::*;
 pub(crate) struct Services {
     /// `Some` under the test driver: nothing leaves the process.
     pub(crate) stub: Option<Stub>,
+    /// Under the test driver (kept when a test asks for the real
+    /// services): web views log what their pages receive.
+    pub(crate) under_test: bool,
 }
 
 /// What the test driver keeps instead of the system's clipboard and

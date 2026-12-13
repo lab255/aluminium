@@ -708,13 +708,17 @@ fn web_messages_travel_both_ways_in_order() {
         w.post(m);
     }
     w.driver.pump(Duration::from_millis(300));
+    let sent = [
+        "first",
+        "second 'single' \"double\"\nnext",
+        "third \u{2028}",
+    ];
+    assert_eq!(w.got(), sent);
+    // The driver's log of what the page's bridge took (the test kit's
+    // `web_messages` readback) matches what the page's script saw.
     assert_eq!(
-        w.got(),
-        [
-            "first",
-            "second 'single' \"double\"\nnext",
-            "third \u{2028}"
-        ]
+        w.driver.page_messages(w.web),
+        Some(sent.iter().map(|m| m.to_string()).collect())
     );
 }
 

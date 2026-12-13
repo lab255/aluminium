@@ -75,6 +75,7 @@ impl GtkTestDriver {
         shared.event_log.replace(Some(Vec::new()));
         // Clipboard writes and opened URLs never leave the process.
         shared.services.borrow_mut().stub = Some(super::services::Stub::default());
+        shared.services.borrow_mut().under_test = true;
         shared.boot();
         Ok(GtkTestDriver {
             shared,

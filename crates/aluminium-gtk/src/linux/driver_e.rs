@@ -113,6 +113,26 @@ impl GtkTestDriver {
         0
     }
 
+    /// The messages web view `id`'s page received from the app
+    /// (`PostWebMessage`), in order, as the page's bridge logged them
+    /// (the test kit reads them by this name). `None` for another widget,
+    /// or without the `webkit` feature.
+    pub fn page_messages(&self, id: WidgetId) -> Option<Vec<String>> {
+        #[cfg(feature = "webkit")]
+        if let Some(Native::Web(web)) = self
+            .shared
+            .state
+            .borrow()
+            .widgets
+            .get(&id)
+            .map(|e| &e.native)
+        {
+            return Some(web.received());
+        }
+        let _ = id;
+        None
+    }
+
     /// Messages web view `id` has handed to its pages (any page,
     /// WebKit's error pages included).
     pub fn web_view_delivered_messages(&self, id: WidgetId) -> usize {
