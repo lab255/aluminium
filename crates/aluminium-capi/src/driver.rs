@@ -1,0 +1,280 @@
+//! A headless test driver for hosts.
+//!
+//! A host's own test suite (Node, Bun) plays sessions against its app the
+//! way the Rust tests drive a `HeadlessUi`: click a button, type into an
+//! input, read the widgets back. [`Driver`] wraps the headless reference
+//! backend around a prepared core and takes its commands as JSON, so one
+//! function carries the whole driver over any boundary: the C ABI
+//! ([`alu_app_drive_headless`](crate::alu_app_drive_headless),
+//! [`alu_driver_command`](crate::alu_driver_command)) for Bun, an N-API
+//! method for Node. `alu run --headless --dump` prints [`dump`] for a
+//! QuickJS app, so a host's test can check that its first frame is the
+//! QuickJS one, widget for widget.
+//!
+//! A driver applies an action and returns. It does not wait for the app:
+//! a worker-model host's app answers on another thread, posting its ops,
+//! and the host's test drains them with `flush` once the app has handled
+//! the events (`posted` says whether anything is queued).
+//!
+//! # Commands
+//!
+//! Each command is an object with a `cmd` field; the result is JSON.
+//!
+//! | `cmd` | Fields | Does | Result |
+//! |---|---|---|---|
+//! | `dump` | | | [`dump`] |
+//! | `a11y` | | | the accessibility tree as text |
+//! | `posted` | | | whether posted work is queued |
+//! | `flush` | | drains posted work (what a backend's waker does) | `null` |
+//! | `quit?` | | | whether the core has quit |
+//! | `click` | `label` | clicks the button with this text | `null` |
+//! | `clickId` | `id` | clicks the widget | `null` |
+//! | `type` | `id`, `text` | replaces an input's text, as typed | `null` |
+//! | `submit` | `id` | presses Enter in an input | `null` |
+//! | `toggle` | `label` | flips the checkbox with this text | `null` |
+//! | `flip` | `id` | flips a checkbox or switch | `null` |
+//! | `slide` | `id`, `value` | moves a slider | `null` |
+//! | `select` | `id`, `index` | picks an option | `null` |
+//! | `spin` | `id`, `up` | clicks a number input's arrow | `null` |
+//! | `number` | `id`, `value` | commits a number input's value | `null` |
+//! | `resize` | `window`, `width`, `height` (points, `0..=f32::MAX`) | resizes a window | `null` |
+//! | `close` | `window` | asks to close a window | `null` |
+//! | `timers` | `ms` | advances the core's timers | `null` |
+//! | `quit` | | the platform's Quit | whether the core quit |
+//!
+//! A command the headless backend refuses (no button with that text, an
+//! action on the wrong kind of widget) is an error, not a panic.
+
+use aluminium_core::headless::{headless_capabilities, FakeWidget, HeadlessUi};
+use aluminium_core::{NativeParent, Rgba, UiCore, WidgetId, WindowId};
+use serde_json::{json, Value};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+/// The headless reference backend around a host's core, driven by JSON
+/// commands (see the module docs).
+pub struct Driver {
+    ui: HeadlessUi,
+}
+
+impl Driver {
+    /// Start `core` on the headless backend: its first batch (the windows
+    /// the host already applied) is built, validated and applied.
+    pub fn new(core: UiCore) -> Self {
+        let mut ui = HeadlessUi::from_core(core, headless_capabilities());
+        let batch = ui.core().init();
+        ui.apply_mutations(batch);
+        Driver { ui }
+    }
+
+    /// The headless backend, for Rust callers.
+    pub fn ui(&self) -> &HeadlessUi {
+        &self.ui
+    }
+
+    /// The headless backend, mutably, for Rust callers.
+    pub fn ui_mut(&mut self) -> &mut HeadlessUi {
+        &mut self.ui
+    }
+
+    /// Run one command (JSON, see the module docs) and return its result
+    /// as JSON.
+    pub fn command(&mut self, json: &str) -> Result<String, String> {
+        let command: Value =
+            serde_json::from_str(json).map_err(|e| format!("invalid driver command JSON: {e}"))?;
+        let ui = &mut self.ui;
+        let result = catch_unwind(AssertUnwindSafe(|| run(ui, &command)));
+        match result {
+            Ok(Ok(value)) => Ok(value.to_string()),
+            Ok(Err(message)) => Err(message),
+            Err(payload) => Err(payload
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "the headless backend refused the command".into())),
+        }
+    }
+}
+
+fn field<'a>(command: &'a Value, name: &str) -> Result<&'a Value, String> {
+    command
+        .get(name)
+        .ok_or_else(|| format!("the command needs a `{name}` field"))
+}
+
+fn text<'a>(command: &'a Value, name: &str) -> Result<&'a str, String> {
+    field(command, name)?
+        .as_str()
+        .ok_or_else(|| format!("`{name}` must be a string"))
+}
+
+fn number(command: &Value, name: &str) -> Result<f64, String> {
+    field(command, name)?
+        .as_f64()
+        .ok_or_else(|| format!("`{name}` must be a number"))
+}
+
+/// A window dimension in points: finite, not negative, and within `f32`
+/// (a finite `f64` such as `1e40` would become infinity).
+fn dimension(command: &Value, name: &str) -> Result<f32, String> {
+    let value = number(command, name)?;
+    let points = value as f32;
+    if value >= 0.0 && points.is_finite() {
+        Ok(points)
+    } else {
+        Err(format!(
+            "`{name}` must be a size in points, from 0 to {:e}; got {value}",
+            f32::MAX
+        ))
+    }
+}
+
+fn widget(ui: &HeadlessUi, command: &Value) -> Result<WidgetId, String> {
+    let id = field(command, "id")?
+        .as_u64()
+        .ok_or("`id` must be a widget id")?;
+    let id = WidgetId(id);
+    if ui.widgets.contains_key(&id) {
+        Ok(id)
+    } else {
+        Err(format!("no widget {id}"))
+    }
+}
+
+fn window(command: &Value) -> Result<WindowId, String> {
+    let id = field(command, "window")?
+        .as_u64()
+        .and_then(|id| u32::try_from(id).ok())
+        .ok_or("`window` must be a window id")?;
+    Ok(WindowId(id))
+}
+
+fn run(ui: &mut HeadlessUi, command: &Value) -> Result<Value, String> {
+    let name = text(command, "cmd")?;
+    match name {
+        "dump" => return Ok(dump(ui)),
+        "a11y" => return Ok(Value::String(ui.a11y_tree())),
+        "posted" => return Ok(Value::Bool(ui.core().has_posted_work())),
+        "quit?" => return Ok(Value::Bool(ui.is_quit())),
+        "flush" => ui.flush(),
+        "click" => ui.click(text(command, "label")?),
+        "clickId" => {
+            let id = widget(ui, command)?;
+            ui.click_id(id);
+        }
+        "type" => {
+            let id = widget(ui, command)?;
+            ui.type_text(id, text(command, "text")?);
+        }
+        "submit" => {
+            let id = widget(ui, command)?;
+            ui.submit(id);
+        }
+        "toggle" => ui.toggle(text(command, "label")?),
+        "flip" => {
+            let id = widget(ui, command)?;
+            ui.flip(id);
+        }
+        "slide" => {
+            let id = widget(ui, command)?;
+            ui.set_slider(id, number(command, "value")?);
+        }
+        "select" => {
+            let id = widget(ui, command)?;
+            let index = field(command, "index")?
+                .as_u64()
+                .ok_or("`index` must be a non-negative integer")?;
+            ui.select(id, index as usize);
+        }
+        "spin" => {
+            let id = widget(ui, command)?;
+            let up = field(command, "up")?
+                .as_bool()
+                .ok_or("`up` must be a boolean")?;
+            ui.spin(id, up);
+        }
+        "number" => {
+            let id = widget(ui, command)?;
+            ui.commit_number(id, number(command, "value")?);
+        }
+        "resize" => {
+            let window = window(command)?;
+            let width = dimension(command, "width")?;
+            let height = dimension(command, "height")?;
+            ui.resize(window, width, height);
+        }
+        "close" => ui.request_close(window(command)?),
+        "timers" => {
+            let ms = field(command, "ms")?
+                .as_u64()
+                .ok_or("`ms` must be a non-negative integer")?;
+            ui.advance_timers(ms);
+        }
+        "quit" => return Ok(Value::Bool(ui.request_quit())),
+        other => return Err(format!("unknown driver command `{other}`")),
+    }
+    Ok(Value::Null)
+}
+
+fn color(c: Option<Rgba>) -> Value {
+    c.map_or(Value::Null, |c| json!([c.r, c.g, c.b, c.a]))
+}
+
+fn parent(p: &NativeParent) -> Value {
+    match p {
+        NativeParent::Window(w) => json!({ "window": w.0 }),
+        NativeParent::ScrollContent(w) => json!({ "scroll": w.0 }),
+        NativeParent::SurfaceContent(w) => json!({ "surface": w.0 }),
+        NativeParent::SplitPane { split, pane } => json!({ "split": split.0, "pane": pane }),
+        // A parent added to the protocol later.
+        other => json!(format!("{other:?}")),
+    }
+}
+
+fn widget_json(id: WidgetId, w: &FakeWidget) -> Value {
+    json!({
+        "id": id.0,
+        "kind": format!("{:?}", w.kind),
+        "parent": parent(&w.parent),
+        "frame": [w.frame.x, w.frame.y, w.frame.width, w.frame.height],
+        "text": w.text,
+        "placeholder": w.placeholder,
+        "enabled": w.enabled,
+        "hidden": w.hidden,
+        "checked": w.checked,
+        "value": w.value,
+        "min": w.min,
+        "max": w.max,
+        "step": w.step,
+        "items": w.items,
+        "selected": w.selected,
+        "fontSize": w.font_size,
+        "bold": w.bold,
+        "color": color(w.text_color),
+        "background": color(w.background),
+        "a11yLabel": w.a11y_label,
+    })
+}
+
+/// The headless backend's windows and widgets as JSON: `{ windows: [{ id,
+/// title, width, height }], widgets: [...] }`, open windows by id and
+/// widgets in creation order, each with its id, kind, native parent,
+/// frame, text, placeholder, state (enabled, hidden, checked, value, min,
+/// max, step, items, selected), font size, weight, text and background
+/// colour (`[r, g, b, a]` or `null`) and accessibility label.
+pub fn dump(ui: &HeadlessUi) -> Value {
+    let mut windows: Vec<(&WindowId, _)> = ui.windows.iter().filter(|(_, w)| w.open).collect();
+    windows.sort_by_key(|(id, _)| **id);
+    let windows: Vec<Value> = windows
+        .into_iter()
+        .map(
+            |(id, w)| json!({ "id": id.0, "title": w.title, "width": w.width, "height": w.height }),
+        )
+        .collect();
+    let mut widgets: Vec<(&WidgetId, &FakeWidget)> = ui.widgets.iter().collect();
+    widgets.sort_by_key(|(_, w)| w.order);
+    let widgets: Vec<Value> = widgets
+        .into_iter()
+        .map(|(id, w)| widget_json(*id, w))
+        .collect();
+    json!({ "windows": windows, "widgets": widgets })
+}

@@ -97,6 +97,10 @@ pub(super) enum AlertAnswer {
     /// Click the button at this index into the buttons as sent; `None`
     /// ends the alert with no button.
     Button(Option<usize>),
+    /// Dismiss the alert as a user does: Escape, which answers with its
+    /// Cancel-role button (BACKEND_CONTRACT.md, "Alerts"); an alert with no
+    /// Cancel-role button is ended with no button.
+    Dismiss,
     /// Press this key in the alert's window.
     Key(Key),
 }
@@ -289,8 +293,11 @@ impl Shared {
                         native.setHasDestructiveAction(true);
                     }
                 }
+                let cancellable = buttons.iter().any(|b| b.role == ButtonRole::Cancel);
                 let answer = self.take_alert_answer().map(|answer| match answer {
                     AlertAnswer::Key(key) => Answer::Key(key),
+                    AlertAnswer::Dismiss if cancellable => Answer::Key(Key::Escape),
+                    AlertAnswer::Dismiss => Answer::End(NSModalResponseAbort),
                     AlertAnswer::Button(button) => {
                         match button.and_then(|i| order.iter().position(|&n| n == i)) {
                             Some(native) => Answer::Click(alert.buttons().objectAtIndex(native)),
