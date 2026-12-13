@@ -19,6 +19,14 @@ use super::common::{driver, make_key, only, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
+        "app_menu::a_file_menu_holding_only_quit_does_not_name_the_app",
+        a_file_menu_holding_only_quit_does_not_name_the_app,
+    ),
+    (
+        "app_menu::a_first_menu_of_app_menu_items_names_the_app",
+        a_first_menu_of_app_menu_items_names_the_app,
+    ),
+    (
         "app_menu::the_app_bar_replaces_the_standard_one_with_an_assembled_app_menu",
         the_app_bar_replaces_the_standard_one_with_an_assembled_app_menu,
     ),
@@ -366,4 +374,47 @@ fn no_bar_restores_the_standard_one() {
     let top = titles(&main_menu());
     assert_eq!(top[1..], ["Edit", "Window", "Help"]);
     driver.pump(Duration::from_millis(10));
+}
+
+/// A first menu holding only app-menu items is the app's own app menu: its
+/// title names the app in the app menu and its About, Hide and Quit items,
+/// and it is not left in the bar as well.
+fn a_first_menu_of_app_menu_items_names_the_app() {
+    let app = App::new()
+        .menu_bar(|| {
+            MenuBar::new()
+                .menu(
+                    Menu::new("Notes")
+                        .item(MenuItem::role(MenuRole::About))
+                        .separator()
+                        .item(MenuItem::role(MenuRole::Quit)),
+                )
+                .menu(Menu::new("File").item(MenuItem::new("New", || {})))
+        })
+        .window(Window::new("Named", || Text::new("x").into()).size(200.0, 100.0));
+    let _driver = driver(app);
+    assert_eq!(titles(&main_menu()), ["Notes", "File"]);
+    let items = titles(&submenu(0));
+    assert_eq!(items.first().map(String::as_str), Some("About Notes"));
+    assert!(items.contains(&"Hide Notes".to_string()), "{items:?}");
+    assert_eq!(items.last().map(String::as_str), Some("Quit Notes"));
+}
+
+/// A cross-platform `File` menu holding only the standard Quit item is not
+/// the app's own app menu: the app menu keeps the process name, and no
+/// item says "Quit File".
+fn a_file_menu_holding_only_quit_does_not_name_the_app() {
+    let app = App::new()
+        .menu_bar(|| MenuBar::new().menu(Menu::new("File").item(MenuItem::role(MenuRole::Quit))))
+        .window(Window::new("Named", || Text::new("x").into()).size(200.0, 100.0));
+    let _driver = driver(app);
+    let process = objc2_foundation::NSProcessInfo::processInfo()
+        .processName()
+        .to_string();
+    let items = titles(&submenu(0));
+    assert!(
+        items.iter().all(|i| !i.contains("File")),
+        "the app menu took the File menu's name: {items:?}"
+    );
+    assert_eq!(items.last(), Some(&format!("Quit {process}")));
 }

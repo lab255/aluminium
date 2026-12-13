@@ -32,6 +32,10 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = [
     "std",
     "CGPath",
     "CGColor",
+    # The test driver's middle-button presses: an `NSEvent` cannot name
+    # the button, its `CGEvent` can.
+    "CGEvent",
+    "CGEventTypes",
 ] }
 # `CFRunLoopPerformBlock`, for the waker (`src/appkit/wake.rs`).
 objc2-core-foundation = { workspace = true, features = ["CFRunLoop", "block2"] }

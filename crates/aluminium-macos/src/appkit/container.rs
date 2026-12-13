@@ -32,3 +32,37 @@ pub(super) fn create_divider(mtm: MainThreadMarker) -> NativeWidget {
 pub(super) fn create_placeholder(mtm: MainThreadMarker) -> NativeWidget {
     NativeWidget::Placeholder(NSView::new(mtm))
 }
+
+impl super::app::Shared {
+    /// `ScrollToVisible`: remember the widget; it is scrolled to once the
+    /// whole batch is applied, so its frame is current.
+    pub(super) fn queue_scroll_to_visible(&self, id: aluminium_core::protocol::WidgetId) {
+        let mut st = self.state.borrow_mut();
+        if st.widgets.contains_key(&id) {
+            st.scroll_requests.push(id);
+        } else {
+            drop(st);
+            super::violation(format_args!("ScrollToVisible for unknown widget {id}"));
+        }
+    }
+
+    /// Scroll to each queued widget, in order: `scrollRectToVisible:` with
+    /// its bounds asks every enclosing clip view, innermost first, for the
+    /// least scroll that shows it, and does nothing for a widget already
+    /// in view or in no scroll view.
+    pub(super) fn scroll_queued_to_visible(&self) {
+        let ids = std::mem::take(&mut self.state.borrow_mut().scroll_requests);
+        for id in ids {
+            let view = {
+                let st = self.state.borrow();
+                st.widgets.get(&id).map(|entry| {
+                    use objc2::Message;
+                    entry.view().retain()
+                })
+            };
+            if let Some(view) = view {
+                view.scrollRectToVisible(view.bounds());
+            }
+        }
+    }
+}
