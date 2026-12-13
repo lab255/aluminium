@@ -114,6 +114,14 @@ struct Dumper<'a> {
 }
 
 impl Dumper<'_> {
+    /// A themed range surface's `RangeValue` (in the control's own units;
+    /// a native trackbar's pattern counts ticks, so it is not read).
+    fn themed_range(&self, hwnd: HWND, element: &IUIAutomationElement) -> Option<f64> {
+        super::uia_provider::is_range(self.shared, hwnd)
+            .then(|| range_value(element))
+            .flatten()
+    }
+
     fn children(
         &self,
         parent: &IUIAutomationElement,
@@ -190,8 +198,8 @@ impl Dumper<'_> {
                 let _ = write!(out, " value=\"{}\"", "•".repeat(len));
             }
             Some(AccessibilityRole::Slider | AccessibilityRole::SpinButton) => {
-                let range = range_value(element);
-                if let Some(v) = range
+                if let Some(v) = self
+                    .themed_range(hwnd, element)
                     .or_else(|| (self.value_of)(id))
                     .or_else(|| legacy_number(element))
                 {
@@ -202,7 +210,11 @@ impl Dumper<'_> {
                 let _ = write!(out, " value=indeterminate");
             }
             Some(AccessibilityRole::ProgressIndicator) => {
-                if let Some(v) = (self.value_of)(id).or_else(|| legacy_number(element)) {
+                if let Some(v) = self
+                    .themed_range(hwnd, element)
+                    .or_else(|| (self.value_of)(id))
+                    .or_else(|| legacy_number(element))
+                {
                     let _ = write!(out, " value={}", number(v));
                 }
             }

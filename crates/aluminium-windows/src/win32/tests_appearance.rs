@@ -450,7 +450,7 @@ fn sliders_progress_bars_and_text_area_scroll_bars_are_dark_in_a_dark_window() {
 fn a_progress_bar_keeps_the_contrast_themes_colours() {
     use windows::Win32::UI::Controls::CLR_DEFAULT;
     // PBM_GETBARCOLOR and PBM_GETBKCOLOR (comctl32 6).
-    const PBM_GETBKCOLOR: u32 = 0x040D;
+    const PBM_GETBKCOLOR: u32 = 0x040E;
     const PBM_GETBARCOLOR: u32 = 0x040F;
     let _serial = serial();
     let mut driver = start(super::tests::window(|| {
