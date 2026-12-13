@@ -321,17 +321,15 @@ fn uia_handle(
     }
 }
 
-/// The MSAA state the window's own accessible object reports (what
-/// `WM_GETOBJECT` returns, before any annotation layer).
-fn own_acc_state(hwnd: windows::Win32::Foundation::HWND) -> i32 {
+/// The window's own accessible object (what `WM_GETOBJECT` returns,
+/// before any annotation layer). Call with COM initialised.
+fn own_acc(
+    hwnd: windows::Win32::Foundation::HWND,
+) -> windows::Win32::UI::Accessibility::IAccessible {
     use windows::core::Interface;
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-    use windows::Win32::System::Variant::VARIANT;
     use windows::Win32::UI::Accessibility::{IAccessible, ObjectFromLresult};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        SendMessageW, CHILDID_SELF, OBJID_CLIENT, WM_GETOBJECT,
-    };
-    let _com = super::util::ComGuard::init();
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, OBJID_CLIENT, WM_GETOBJECT};
     // SAFETY: a synchronous WM_GETOBJECT to a live window of this thread,
     // and the documented way to take its object.
     unsafe {
@@ -344,11 +342,133 @@ fn own_acc_state(hwnd: windows::Win32::Foundation::HWND) -> i32 {
         assert_ne!(result.0, 0, "the window answers WM_GETOBJECT itself");
         let mut raw = std::ptr::null_mut();
         ObjectFromLresult(result, &IAccessible::IID, WPARAM(0), &mut raw).expect("object");
-        let acc = IAccessible::from_raw(raw);
-        let state = acc
-            .get_accState(&VARIANT::from(CHILDID_SELF as i32))
-            .expect("state");
-        i32::try_from(&state).expect("an integer state")
+        IAccessible::from_raw(raw)
+    }
+}
+
+/// The MSAA state the window's own accessible object reports.
+fn own_acc_state(hwnd: windows::Win32::Foundation::HWND) -> i32 {
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::WindowsAndMessaging::CHILDID_SELF;
+    let _com = super::util::ComGuard::init();
+    // SAFETY: a COM call on a live object.
+    let state =
+        unsafe { own_acc(hwnd).get_accState(&VARIANT::from(CHILDID_SELF as i32)) }.expect("state");
+    i32::try_from(&state).expect("an integer state")
+}
+
+/// The widget whose window is `hwnd`.
+fn widget_of(
+    driver: &super::driver::Win32TestDriver,
+    hwnd: windows::Win32::Foundation::HWND,
+) -> aluminium_core::protocol::WidgetId {
+    driver
+        .widgets()
+        .into_iter()
+        .find(|&id| driver.hwnd(id) == Some(hwnd))
+        .expect("a widget for the window")
+}
+
+/// The custom accessibility objects read the UI thread's state (`Rc`,
+/// `RefCell`), so they are apartment-bound: no `IAgileObject` and no
+/// free-threaded marshaler, and COM marshals other apartments' calls to
+/// the UI thread.
+#[test]
+fn the_custom_accessibility_objects_are_not_agile() {
+    use windows::core::{IUnknown, Interface, GUID};
+    use windows::Win32::System::Com::IAgileObject;
+    // IMarshal (the free-threaded marshaler answers it).
+    const IID_IMARSHAL: GUID = GUID::from_u128(0x00000003_0000_0000_c000_000000000046);
+    let _serial = serial();
+    let driver = start(themed_controls());
+    let window = driver.window_hwnd(driver.windows()[0]).expect("window");
+    let shared = &driver.session().shared;
+    let _com = super::util::ComGuard::init();
+    let check = |what: &str, object: IUnknown| {
+        assert!(object.cast::<IAgileObject>().is_err(), "{what} is agile");
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: a plain QueryInterface; a returned reference is released.
+        let marshal = unsafe { object.query(&IID_IMARSHAL, &mut raw) };
+        if marshal.is_ok() {
+            // SAFETY: QueryInterface returned an owned IMarshal reference.
+            drop(unsafe { IUnknown::from_raw(raw) });
+        }
+        assert!(marshal.is_err(), "{what} marshals itself");
+    };
+    // A clickable surface's IAccessible (the themed checkbox).
+    check(
+        "the surface's IAccessible",
+        own_acc(uia_handle(window, "Agree")).cast().unwrap(),
+    );
+    // The range provider (the themed slider) and the heading provider.
+    let volume = uia_handle(window, "Volume");
+    assert!(super::uia_provider::is_range(shared, volume));
+    check(
+        "the range provider",
+        super::uia_provider::provider(shared, volume)
+            .cast()
+            .unwrap(),
+    );
+    let agree = uia_handle(window, "Agree");
+    check(
+        "the heading provider",
+        super::uia_provider::provider(shared, agree).cast().unwrap(),
+    );
+}
+
+/// `AccessibilityRequired` on themed controls reaches UI Automation's
+/// IsRequiredForForm, both ways: on a clickable surface (the MSAA
+/// annotations) and on a themed slider (its own range provider).
+#[test]
+fn required_on_a_themed_control_reaches_ui_automation() {
+    use aluminium_core::protocol::{Mutation, Prop};
+    use windows::core::BSTR;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, TreeScope_Descendants, UIA_NamePropertyId,
+    };
+    let _serial = serial();
+    let driver = start(themed_controls());
+    let window = driver.window_hwnd(driver.windows()[0]).expect("window");
+    let _com = super::util::ComGuard::init();
+    // SAFETY: COM on this thread; standard in-process activation.
+    let automation: IUIAutomation =
+        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.expect("UIA");
+    let required = |name: &str| -> bool {
+        // SAFETY: COM calls on live objects.
+        unsafe {
+            let root = automation
+                .ElementFromHandle(window)
+                .expect("window element");
+            let condition = automation
+                .CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(BSTR::from(name)))
+                .expect("condition");
+            root.FindFirst(TreeScope_Descendants, &condition)
+                .expect("the element")
+                .CurrentIsRequiredForForm()
+                .expect("IsRequiredForForm")
+                .as_bool()
+        }
+    };
+    for name in ["Agree", "Volume"] {
+        let id = widget_of(&driver, uia_handle(window, name));
+        assert!(!required(name), "{name} starts optional");
+        for on in [true, false] {
+            super::dispatch::apply_batch(
+                &driver.session().shared,
+                vec![Mutation::SetProp {
+                    id,
+                    prop: Prop::AccessibilityRequired(on),
+                }],
+            )
+            .expect("apply");
+            assert_eq!(
+                required(name),
+                on,
+                "{name} after AccessibilityRequired({on})"
+            );
+        }
     }
 }
 

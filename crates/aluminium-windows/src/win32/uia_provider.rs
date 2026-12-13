@@ -31,11 +31,11 @@ use windows::Win32::UI::Accessibility::{
     ProviderOptions, ProviderOptions_ServerSideProvider, ProviderOptions_UseComThreading,
     UIA_AutomationIdPropertyId, UIA_ControlTypePropertyId, UIA_HeadingLevelPropertyId,
     UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsContentElementPropertyId,
-    UIA_IsControlElementPropertyId, UIA_IsEnabledPropertyId, UIA_LocalizedControlTypePropertyId,
-    UIA_NamePropertyId, UIA_ProgressBarControlTypeId, UIA_RangeValuePatternId,
-    UIA_SliderControlTypeId, UIA_SpinnerControlTypeId, UIA_TextControlTypeId,
-    UiaHostProviderFromHwnd, UiaReturnRawElementProvider, UiaRootObjectId, UIA_E_ELEMENTNOTENABLED,
-    UIA_PATTERN_ID, UIA_PROPERTY_ID,
+    UIA_IsControlElementPropertyId, UIA_IsEnabledPropertyId, UIA_IsRequiredForFormPropertyId,
+    UIA_LocalizedControlTypePropertyId, UIA_NamePropertyId, UIA_ProgressBarControlTypeId,
+    UIA_RangeValuePatternId, UIA_SliderControlTypeId, UIA_SpinnerControlTypeId,
+    UIA_TextControlTypeId, UiaHostProviderFromHwnd, UiaReturnRawElementProvider, UiaRootObjectId,
+    UIA_E_ELEMENTNOTENABLED, UIA_PATTERN_ID, UIA_PROPERTY_ID,
 };
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -46,7 +46,7 @@ use super::util::key;
 /// The heading provider. UIA calls it on the UI thread
 /// (`ProviderOptions_UseComThreading` in this single-threaded apartment),
 /// where the session state lives.
-#[implement(IRawElementProviderSimple, IInvokeProvider)]
+#[implement(IRawElementProviderSimple, IInvokeProvider, Agile = false)]
 struct HeadingProvider {
     /// The heading's window.
     hwnd: isize,
@@ -119,6 +119,7 @@ impl IRawElementProviderSimple_Impl for HeadingProvider_Impl {
                 p if p == UIA_IsControlElementPropertyId || p == UIA_IsContentElementPropertyId => {
                     VARIANT::from(!effectively_hidden(&st, id))
                 }
+                p if p == UIA_IsRequiredForFormPropertyId => VARIANT::from(w.a11y.required),
                 // Empty: UIA asks the host provider.
                 _ => VARIANT::default(),
             }
@@ -149,7 +150,7 @@ impl IInvokeProvider_Impl for HeadingProvider_Impl {
 }
 
 /// A themed range control's provider (see the module docs).
-#[implement(IRawElementProviderSimple, IRangeValueProvider)]
+#[implement(IRawElementProviderSimple, IRangeValueProvider, Agile = false)]
 struct RangeProvider {
     hwnd: isize,
     shared: Weak<Shared>,
@@ -167,6 +168,7 @@ struct RangeState {
     help: String,
     identifier: String,
     shown: bool,
+    required: bool,
 }
 
 impl RangeProvider {
@@ -191,6 +193,7 @@ impl RangeProvider {
             help: w.a11y.help.clone(),
             identifier: w.a11y.identifier.clone(),
             shown: !effectively_hidden(&st, id),
+            required: w.a11y.required,
         })
     }
 }
@@ -318,6 +321,9 @@ impl IRawElementProviderSimple_Impl for RangeProvider_Impl {
             p if p == UIA_IsControlElementPropertyId || p == UIA_IsContentElementPropertyId => {
                 VARIANT::from(r.shown)
             }
+            // `AccessibilityRequired`: a custom provider answers for the
+            // window, so the annotation in `a11y.rs` does not reach UIA.
+            p if p == UIA_IsRequiredForFormPropertyId => VARIANT::from(r.required),
             _ => VARIANT::default(),
         })
     }
@@ -390,7 +396,16 @@ pub(super) fn get_object(
     if lparam.0 as i32 != UiaRootObjectId {
         return None;
     }
-    let provider: IRawElementProviderSimple = if is_range(shared, hwnd) {
+    let provider = provider(shared, hwnd);
+    // SAFETY: the documented reply to WM_GETOBJECT for UiaRootObjectId.
+    Some(unsafe { UiaReturnRawElementProvider(hwnd, wparam, lparam, &provider) })
+}
+
+/// The provider for a heading's or a themed range control's window. Not
+/// agile: it reads the UI thread's state, so COM keeps every call on the
+/// UI thread (`ProviderOptions_UseComThreading`).
+pub(super) fn provider(shared: &Rc<Shared>, hwnd: HWND) -> IRawElementProviderSimple {
+    if is_range(shared, hwnd) {
         RangeProvider {
             hwnd: hwnd.0 as isize,
             shared: Rc::downgrade(shared),
@@ -402,9 +417,7 @@ pub(super) fn get_object(
             shared: Rc::downgrade(shared),
         }
         .into()
-    };
-    // SAFETY: the documented reply to WM_GETOBJECT for UiaRootObjectId.
-    Some(unsafe { UiaReturnRawElementProvider(hwnd, wparam, lparam, &provider) })
+    }
 }
 
 /// Release what UIA holds for `hwnd`'s provider; call as the window is

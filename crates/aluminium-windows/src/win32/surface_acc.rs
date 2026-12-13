@@ -81,7 +81,7 @@ fn is_self(child: &VARIANT) -> bool {
     i32::try_from(child).is_ok_and(|c| c == CHILDID_SELF as i32)
 }
 
-#[implement(IAccessible)]
+#[implement(IAccessible, Agile = false)]
 struct PressableSurface {
     hwnd: isize,
     inner: IAccessible,
