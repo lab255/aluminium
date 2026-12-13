@@ -729,21 +729,32 @@ fn apply_items(
     }
     applying.set(true);
     let split = controller.splitView();
-    for (i, (item, pane)) in items.iter().zip(panes).enumerate() {
-        // An item whose slot starts under the divider before it
-        // (`leading_divider`): the slot is the pane and that point.
-        let divider = leading_divider(&split, i);
-        item.setMinimumThickness(f64::from(pane.min) + divider);
+    // The limits are on the item's view; the pane is its slot (see
+    // `PaneHost::slot`): an item whose slot starts under the divider before
+    // it (`leading_divider`) adds that point, and one whose view floats
+    // inset in its slot (a sidebar on macOS 26) takes the inset off.
+    let limits = |item: &NSSplitViewItem, pane: &SplitPane, i: usize| {
+        let extra = leading_divider(&split, i) - float_inset(&split, item, i);
+        item.setMinimumThickness((f64::from(pane.min) + extra).max(0.0));
         item.setMaximumThickness(if pane.max.is_finite() {
-            f64::from(pane.max) + divider
+            (f64::from(pane.max) + extra).max(0.0)
         } else {
             // SAFETY: a plain AppKit constant.
             unsafe { NSSplitViewItemUnspecifiedDimension }
         });
+    };
+    for (i, (item, pane)) in items.iter().zip(panes).enumerate() {
+        limits(item, pane, i);
         item.setCanCollapse(pane.collapsible);
         if item.isCollapsed() != pane.collapsed {
             item.setCollapsed(pane.collapsed);
         }
+    }
+    split.layoutSubtreeIfNeeded();
+    // An inset is only known once AppKit has laid the item out (it is
+    // new, or was collapsed): its limits again with it.
+    for (i, (item, pane)) in items.iter().zip(panes).enumerate() {
+        limits(item, pane, i);
     }
     split.layoutSubtreeIfNeeded();
     // Each visible pane but the last at its size, left to right, each
@@ -818,4 +829,20 @@ fn shows_model(shown: &[SplitPane], model: &[SplitPane], extent: f32) -> bool {
         .all(|(i, ((s, m), c))| {
             s.collapsed == m.collapsed && (i == last || s.collapsed || (s.size - c).abs() < 0.5)
         })
+}
+
+/// How much narrower item `i`'s view is than its slot: macOS 26 floats a
+/// sidebar's view inset in its slot; zero where the view fills it, or
+/// while it is collapsed.
+fn float_inset(split: &NSSplitView, item: &NSSplitViewItem, i: usize) -> f64 {
+    let views = split.arrangedSubviews();
+    if i >= views.count() || item.isCollapsed() {
+        return 0.0;
+    }
+    let slot = views.objectAtIndex(i);
+    let view = item.viewController(MainThreadMarker::from(split)).view();
+    if slot.isHidden() || std::ptr::eq(&*slot, &*view) {
+        return 0.0;
+    }
+    (slot.frame().size.width - view.frame().size.width).max(0.0)
 }
