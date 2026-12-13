@@ -1242,3 +1242,39 @@ fn a_grouped_sections_footer_sits_inside_the_group_inset() {
         }
     }
 }
+
+/// Review of #57 batch 2: a long footer under grouped rows, in a narrow
+/// window, wraps inside the group's trailing inset (a short footer never
+/// reaches the trailing edge, so it cannot tell).
+#[test]
+fn a_long_grouped_footer_wraps_inside_the_trailing_inset() {
+    for (name, theme) in IDIOMS {
+        let theme = theme();
+        let inset = theme.layout.row_inset_horizontal;
+        let ui = run(theme, 360.0, 600.0, move || {
+            let s = Settings::new();
+            Page::new()
+                .child(
+                    Form::new().style(FormStyle::Grouped).section(
+                        Section::new("Startup")
+                            .footer(
+                                "Syncing keeps notes up to date on every device you sign \
+                                 in to, over Wi-Fi or mobile data, and resolves edits made \
+                                 on two devices at once by keeping both.",
+                            )
+                            .field(Field::toggle("Open at login", s.launch)),
+                    ),
+                )
+                .into()
+        });
+        let footer = ui.absolute_frame(tagged(&ui, tags::FORM_SECTION_FOOTER)[0]);
+        let group = ui.absolute_frame(group_surfaces(&ui)[0]);
+        let line = frame_of(&ui, "Open at login").height;
+        assert!(footer.height > line * 1.5, "{name}: it wraps");
+        assert_eq!(footer.x - group.x, inset, "{name}: the leading inset");
+        assert!(
+            footer.x + footer.width <= group.x + group.width - inset + 0.01,
+            "{name}: inside the trailing inset: footer {footer:?}, group {group:?}"
+        );
+    }
+}
