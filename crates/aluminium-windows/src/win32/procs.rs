@@ -344,7 +344,9 @@ fn background_brush(st: &State, hwnd: HWND) -> HBRUSH {
 /// the first window below it in the z-order that covers its rect. The
 /// parent's background is the answer otherwise.
 fn brush_below(st: &State, control: HWND) -> Option<HBRUSH> {
-    use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_HWNDNEXT};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindow, GetWindowLongPtrW, GWL_STYLE, GW_HWNDNEXT, WS_VISIBLE,
+    };
     let mut mine = RECT::default();
     // SAFETY: plain window-manager queries on live windows of this thread.
     unsafe { GetWindowRect(control, &mut mine) }.ok()?;
@@ -355,7 +357,11 @@ fn brush_below(st: &State, control: HWND) -> Option<HBRUSH> {
             .get(&key(hwnd))
             .and_then(|id| st.widgets.get(&id.0))
             .filter(|w| w.kind == WidgetKind::Surface && !w.surface_brush.0.is_null());
-        if let Some(w) = painted {
+        // A hidden surface paints nothing. Its own style bit, not
+        // `IsWindowVisible`, which also asks its ancestors.
+        // SAFETY: as above.
+        let shown = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } & WS_VISIBLE.0 as isize != 0;
+        if let Some(w) = painted.filter(|_| shown) {
             let mut r = RECT::default();
             // SAFETY: as above.
             if unsafe { GetWindowRect(hwnd, &mut r) }.is_ok()
