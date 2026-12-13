@@ -170,6 +170,8 @@ pub mod tags {
     /// The surface behind a section's rows (painted only in the grouped
     /// style).
     pub const FORM_GROUP: &str = "form.group";
+    /// A grouped row's own card (painted while rows are cards).
+    pub const FORM_CARD: &str = "form.card";
     /// The surface of a [`Group`](crate::components::content::Group).
     pub const GROUP: &str = "group";
     /// A group's title.

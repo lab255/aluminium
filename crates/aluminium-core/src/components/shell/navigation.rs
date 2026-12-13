@@ -465,6 +465,8 @@ fn build_split(split: NavigationSplit) -> View {
         .as_ref()
         .filter(|s| s.build_settings.borrow().is_some())
         .filter(|_| idiom.settings_presentation == SettingsPresentation::Page)
+        // Not inside the settings window itself.
+        .filter(|_| crate::reactive::use_context::<super::settings::InSettings>().is_none())
         .cloned();
     let settings_open = match &page_settings {
         Some(shell) => {
@@ -625,7 +627,7 @@ fn overlay_sidebar(sidebar: &Slot, close: Rc<RefCell<Option<OverlayHandle>>>, wi
         .a11y_hidden(true)
         .on_click(dismiss.clone());
     scrim.el_mut().style = crate::style::Style {
-        absolute: Some([Some(0.0); 4]),
+        absolute: Some([Some(0.0); 4]), // pinned on all four edges
         ..crate::style::Style::default()
     };
     let panel = Surface::new()

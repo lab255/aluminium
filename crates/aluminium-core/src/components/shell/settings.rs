@@ -152,6 +152,10 @@ pub(crate) fn open(shell: &Rc<ShellShared>) {
         return;
     };
     let idiom = current_idiom();
+    if shell.settings.window_open() {
+        // Already open (or the app's scene): not a second presentation.
+        return;
+    }
     let presentation =
         crate::reactive::untrack(|| build().presentation).unwrap_or(idiom.settings_presentation);
     match presentation {
@@ -172,17 +176,26 @@ pub(crate) fn open(shell: &Rc<ShellShared>) {
             *shell.settings.dialog.borrow_mut() = Some(handle);
         }
         _ => {
-            if shell.settings.window_open() {
-                return;
-            }
-            let handle = crate::runtime::open_window(settings_window(build, idiom.platform));
+            let handle = crate::runtime::open_window(settings_window(build, idiom.platform, None));
             *shell.settings.window.borrow_mut() = Some(handle);
         }
     }
 }
 
 /// The settings window: toolbar tabs for a few panes, a sidebar for many.
-fn settings_window(build: Rc<dyn Fn() -> Settings>, platform: Platform) -> Window {
+/// Provided inside the settings window: a NavigationSplit there is not a
+/// host for the settings page.
+#[derive(Clone, Copy)]
+pub(crate) struct InSettings;
+
+/// `scene`: the settings are the app's scene, a window it opens at launch,
+/// which registers itself with the shell so the Settings command shows it
+/// rather than a second one.
+pub(crate) fn settings_window(
+    build: Rc<dyn Fn() -> Settings>,
+    platform: Platform,
+    scene: Option<std::rc::Weak<ShellShared>>,
+) -> Window {
     let settings = crate::reactive::untrack(|| build());
     let titles: Vec<(String, Option<Icon>)> = settings
         .panes
@@ -202,6 +215,10 @@ fn settings_window(build: Rc<dyn Fn() -> Settings>, platform: Platform) -> Windo
     let pane_titles: Vec<String> = titles.iter().map(|t| t.0.clone()).collect();
     let mut window = Window::new(first, move || {
         let build = content_build.clone();
+        crate::reactive::provide_context(InSettings);
+        if let Some(shell) = scene.as_ref().and_then(std::rc::Weak::upgrade) {
+            *shell.settings.window.borrow_mut() = crate::runtime::WindowHandle::current();
+        }
         // The window is titled with its pane (macOS System Settings). The
         // first run is the title the window opened with.
         if let Some(handle) = crate::runtime::WindowHandle::current() {
@@ -243,7 +260,7 @@ fn settings_window(build: Rc<dyn Fn() -> Settings>, platform: Platform) -> Windo
             pane_view(&build, current)
         }
     })
-    .size(600.0, 480.0);
+    .size(600.0, 480.0); // System Settings-like form window (see above)
     if !many && titles.len() > 1 {
         window = window.toolbar(move || {
             let mut toolbar = crate::view::Toolbar::new();
