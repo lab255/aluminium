@@ -1645,6 +1645,20 @@ fn a_backdrop_stays_below_the_rows_it_lies_behind() {
         backdrops.first(),
         "the backdrop is at the bottom of the z-order"
     );
+    // ...and does not paint over the rows above it: it clips its siblings.
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, GWL_STYLE, WS_CLIPSIBLINGS,
+        };
+        let hwnd = driver.hwnd(backdrops[0]).unwrap();
+        // SAFETY: plain query on a live window.
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
+        assert_ne!(
+            style & WS_CLIPSIBLINGS.0 as isize,
+            0,
+            "the backdrop clips its siblings, so it never paints over the rows"
+        );
+    }
     let visible = |driver: &Win32TestDriver, kind: WidgetKind, text: Option<&str>| {
         driver
             .widgets()
