@@ -89,13 +89,39 @@ fn started(mut driver: GtkTestDriver) -> NativeDriver {
 /// Make a visual capture deterministic (DESIGN_SYSTEM.md §9.2): animations
 /// off through `gtk-enable-animations`, which the backend reports as
 /// reduced motion. GTK's driver cannot hold another environment, and the
-/// accent (the desktop portal's) is not read.
+/// accent (the desktop portal's) is not read. Returns the lines recorded
+/// with each capture: the accent (not reported) and the font GTK draws
+/// text with ([`font_line`]), so a runner without the expected font shows
+/// up as a layout difference.
 pub fn steady_for_capture(native: &mut NativeDriver) -> String {
     if let Some(settings) = gtk4::Settings::default() {
         settings.set_gtk_enable_animations(false);
     }
     native.driver.pump(super::STARTUP);
-    super::accent_line(None)
+    format!("{}\n{}", super::accent_line(None), font_line())
+}
+
+/// `platform font <family> <size>`: the face fontconfig actually resolves
+/// for GTK's default font (`gtk-font-name`), not the name asked for, so a
+/// missing font (Cantarell substituted by DejaVu Sans) is visible.
+fn font_line() -> String {
+    use gtk4::pango::prelude::FontExt as _;
+    use gtk4::prelude::WidgetExt as _;
+    let context = gtk4::Label::new(None).pango_context();
+    let asked = context.font_description();
+    let resolved = asked
+        .as_ref()
+        .and_then(|description| context.load_font(description))
+        .map(|font| font.describe());
+    match (resolved, asked) {
+        (Some(font), _) => format!(
+            "platform font {} {}",
+            font.family().map(|f| f.to_string()).unwrap_or_default(),
+            font.size() / gtk4::pango::SCALE
+        ),
+        (None, Some(asked)) => format!("platform font not resolved (asked for {})", asked.to_str()),
+        (None, None) => "platform font not reported".to_string(),
+    }
 }
 
 impl BackendTestDriver for NativeDriver {
