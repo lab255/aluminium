@@ -115,11 +115,33 @@ impl MacosTestDriver {
                 .flatten();
             answer_menu(menu.clone(), path, opened.clone())
         });
-        if menu.is_none() {
-            NSApplication::sharedApplication(self.mtm).postEvent_atStart(&up, false);
-        }
         let before = self.shared.state.borrow().dispatches;
-        window.sendEvent(&down);
+        let app = NSApplication::sharedApplication(self.mtm);
+        // The system places a status item's window in the menu bar; it may
+        // not (a hidden or full menu bar, or an unbundled process the user
+        // has not allowed in it), leaving it zero-sized off screen, where
+        // no mouse event can reach the button.
+        let placed = window.frame().size.height > 0.0 && window.isVisible();
+        if placed {
+            if menu.is_none() {
+                app.postEvent_atStart(&up, false);
+            }
+            window.sendEvent(&down);
+        } else {
+            // Fall back to the button's own `performClick:`, which opens
+            // the menu or sends the action as a click does, with the
+            // release dequeued first so it is the app's current event, as
+            // it is for a real click.
+            app.postEvent_atStart(&up, true);
+            let _ = app.nextEventMatchingMask_untilDate_inMode_dequeue(
+                mask_for(up.r#type()),
+                None,
+                // SAFETY: an immutable NSString constant from Foundation.
+                unsafe { objc2_foundation::NSDefaultRunLoopMode },
+                true,
+            );
+            control.performClick(None);
+        }
         if let Some(timer) = timer {
             timer.invalidate();
         }
@@ -348,6 +370,11 @@ impl MacosTestDriver {
             _ => None,
         }
     }
+}
+
+/// The event mask matching one event type.
+fn mask_for(kind: NSEventType) -> objc2_app_kit::NSEventMask {
+    objc2_app_kit::NSEventMask(1 << kind.0)
 }
 
 /// A timer that answers the status item menu on screen from inside its
