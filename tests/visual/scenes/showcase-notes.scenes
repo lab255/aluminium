@@ -17,14 +17,20 @@ scene delete-alert
   key Delete
   expect-shown "Don’t ask again"
 
+# Delete, confirmed: the note goes to the Trash with an Undo toast.
+scene delete-toast
+  key Delete
+  click "Delete"
+  expect-shown "Note moved to Trash"
+  expect-absent "Design review"
+
 # TODO(WS-7D): these need steps the scene format does not have yet. Each
 # line says what the scene does and the step it needs.
 #
-# no-selection       choose the "Recipes" sidebar row         (click a list row by title)
-# empty-folder       choose the "Trash" sidebar row           (click a list row by title)
+# no-selection       choose the "Recipes" sidebar row         (click a list row by its title: `click` presses only clickables)
+# empty-folder       choose the "Trash" sidebar row           (the same)
 # search             type "release" in the toolbar search     (toolbar-search "text")
 # search-empty       type "zzz" in the toolbar search         (toolbar-search "text")
 # context-menu       secondary-click "Release notes"          (context-menu L)
-# delete-toast       Delete, check "Don’t ask again", Delete  (click the dialog's button: a role or id locator)
 # settings           ⌘, / Ctrl+,                              (key with modifiers: key primary+,)
 # sidebar-collapsed  View > Toggle Sidebar                    (menu "View" "Toggle Sidebar")
