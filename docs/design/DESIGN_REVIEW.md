@@ -4,6 +4,8 @@ Date: 2026-12-10 · Reviewed at commit `0e449cc` on `main`.
 
 **Amended 2026-12-12** at `4739d43` (tag `wave2-done`), after waves 0 to 2 merged. The owner added a requirement for a platform-default design system, a parameterised design kit and a platform-neutral information architecture. The design is in [`DESIGN_SYSTEM.md`](DESIGN_SYSTEM.md). This document's wave 3+ plan is re-planned to match: the ownership map, the phases marked *(amended)* or *(new)* in section 4, and section 5. Sections 1 to 3 and the specifications of phases already merged are unchanged and describe the code as it was reviewed.
 
+**Amended 2026-12-13** at `3fb05a7` (tag `wave3-done`), after wave 3 merged. The owner asked for wave 4 to include widget galleries, sample applications and the design-system defaults that make them look good. Wave 4 is split in two. Wave 4a is the wave 4 already planned, plus five phases the coordinator wrote when it started (WS-1 D2, WS-2 C, WS-4 E, and WS-5 E and WS-6 E for wave 4b). Wave 4b adds WS-9 Phase D and pulls WS-11 Phase C forward from wave 5. The audit, token tables and app specifications behind the two new specs are in [`WAVE4B.md`](WAVE4B.md).
+
 When the review started, `0e449cc` did not exist: its content was about 2.3k lines of uncommitted work on top of `2aef678`. Another session committed that work, unchanged, while the review ran. Every `file:line` reference below is valid against `0e449cc`.
 
 **How this was reviewed.** All of `crates/`, `docs/`, `README.md`, `packages/` and the examples were read. `cargo test --workspace` passes (102 tests: 13 reactive unit tests, 70 core runtime tests, 15 JS end-to-end, 4 transpile). `cargo clippy` and `cargo fmt --check` are clean on macOS. `ALUMINIUM_HEADLESS=1 cargo run -p gallery-rs` exits 0. Two small probes were run outside the repo: a compile check that `Signal<T>` is `Send + Sync`, and a headless Swift script comparing the AppKit text measurer with `NSTextFieldCell`.
@@ -344,6 +346,12 @@ Added for wave 3 onwards:
 11. **No literals above the primitives.** Code under `components/**`, `controls/**` and, from wave 4, `examples/**` takes spacing, sizes, fonts and colours from tokens and metrics. A numeric or `Rgba` literal there needs a comment saying why no token fits.
 12. **Follow-ups.** Tasks marked *(backlog)* come from the coordinator's `wave2-followups.md`. Confirm each is still open before starting it, and say in the PR which were already done.
 
+Added for wave 4b:
+
+13. **Base for wave 4b.** Branch from `main` once it contains WS-10 Phase B's public API. WS-9 Phase D and the WS-11 Phase C agents run in parallel: the apps code against the values on `main` and pick up WS-9 Phase D's tokens when it merges, with no source change beyond the token names listed in `WAVE4B.md` §2.2.
+14. **Also read** `docs/design/WAVE4B.md`: §1 and §2 for WS-9 Phase D, §3 for WS-11 Phase C, §4 for anyone in wave 4a.
+15. **Recalled values are confirmed, not trusted.** A platform value in `WAVE4B.md` §2 marked *confirm* is implemented as written and listed in the PR with what it was checked against (a backend metric test, a measurement, or a side-by-side capture). If the check disagrees, the measured value wins and the PR says so.
+
 ### Ownership map
 
 | Area | Wave 0 | Wave 1 | Wave 2 | Wave 3+ |
@@ -361,17 +369,25 @@ Added for wave 3 onwards:
 
 **Ownership from wave 3 (amended 2026-12-12).** Paths are under `crates/aluminium-core/src/` unless they start with a crate or top-level directory. Rows not listed here keep the owner in the table above.
 
-| Area | Wave 3a | Wave 3b | Wave 4 | Wave 5 |
-|---|---|---|---|---|
-| `theme/**` except `theme/components.rs`; `docs/THEMING.md` | WS-9 A | WS-9 C | WS-9 | WS-9 |
-| `theme/components.rs` (new, split out in 3a); `controls/**` | WS-9 A (the split only) | WS-2 B | WS-2 | WS-2 |
-| `style.rs`, `layout.rs`, `metrics.rs`, `responsive.rs`, `components/layout/**` (new), `docs/LAYOUT_AND_STYLE.md` | WS-9 A | WS-9 B | WS-9 | WS-9 |
-| `components/content/**` (new), `docs/COMPONENTS.md` (new) | — | WS-10 A | WS-10 | WS-10 |
-| `components/shell/**` (new) | — | — | WS-10 B | WS-10 |
-| `components/mod.rs`, `tree/composite/**` (new) | WS-9 A (`mod.rs`) | — | WS-3 B | WS-3 |
-| `examples/*-rs/**`, `examples/showcase-*/**` (new), `docs/EXAMPLES.md` | — | WS-11 A | WS-11 B | WS-11 C |
-| `tests/visual/**`, `docs/design/screens/**`, `docs/design/reviews/**` | — | WS-7 C | WS-7 D | WS-7 E |
-| `crates/aluminium-testkit/tests/snapshots/**` | generated | generated | generated | generated |
+| Area | Wave 3a | Wave 3b | Wave 4a | Wave 4b | Wave 5 |
+|---|---|---|---|---|---|
+| `theme/**` except `theme/components.rs`; `docs/THEMING.md` | WS-9 A | WS-9 C | — | WS-9 D | WS-9 |
+| `theme/components.rs` (new, split out in 3a); `controls/**` | WS-9 A (the split only) | WS-2 B | WS-2 C | WS-2 (WS-9 D: token swaps in `group` and `list` only, by exception) | WS-2 |
+| `style.rs`, `layout.rs`, `metrics.rs`, `responsive.rs`, `components/layout/**` (new), `docs/LAYOUT_AND_STYLE.md` | WS-9 A | WS-9 B | — | WS-9 D | WS-9 |
+| `protocol.rs`, `backend.rs`, `headless.rs`, `inspect.rs`, `app.rs`, `view/**`, `crates/aluminium/**` | WS-1 | WS-1 D | WS-1 D2 | WS-1 | WS-1 |
+| `components/content/**` (new), `docs/COMPONENTS.md` (new) | — | WS-10 A | WS-10 B | WS-10 | WS-10 |
+| `components/shell/**` (new) | — | — | WS-10 B | WS-10 | WS-10 |
+| `components/mod.rs`, `tree/composite/**` (new) | WS-9 A (`mod.rs`) | — | WS-3 B | WS-3 | WS-3 |
+| `examples/{counter,temperature,colors,calc,tictactoe,todo,crud}-rs/**`, `docs/EXAMPLES.md` | — | WS-11 A | WS-11 B | WS-11 C (`docs/EXAMPLES.md`: one section per agent) | WS-11 |
+| `examples/gallery-rs/**` | — | WS-11 A | — | WS-11 C1 | WS-11 |
+| `examples/showcase-notes/**` (new) | — | — | — | WS-11 C2 | WS-11 |
+| `examples/showcase-settings/**`, `examples/showcase-companion/**` (both new) | — | — | — | WS-11 C3 | WS-11 |
+| `examples/theme-rs/**` | — | WS-11 A | — | WS-11 C4 | WS-11 |
+| `crates/aluminium-macos/**`: new modules for the Appliance kinds | — | — | WS-4 E | WS-4 | WS-4 |
+| `crates/aluminium-windows/**`, `crates/aluminium-gtk/**`: new modules for the Appliance kinds | — | — | — | WS-5 E, WS-6 E | WS-5, WS-6 |
+| `tests/visual/**`, `docs/design/screens/**`, `docs/design/reviews/**` | — | WS-7 C | WS-7 D | WS-7 D continues; WS-11 C adds one scene file per app | WS-7 E |
+| `docs/design/*.md`, `docs/design/screens/wave3/**` | design lead | design lead | design lead | design lead | design lead |
+| `crates/aluminium-testkit/tests/snapshots/**` | generated | generated | generated | generated | generated |
 
 Snapshot files are generated (`ALUMINIUM_BLESS=1`). Whoever merges second re-blesses and lists the changed files in the PR.
 
@@ -382,6 +398,11 @@ Snapshot files are generated (`ALUMINIUM_BLESS=1`). Whoever merges second re-ble
 | `tree/**`, `runtime/**` | WS-9 A makes the app's root view fill the window (two lines in `runtime/windows.rs`) | One-off exception in the serial wave, as in wave 0. |
 | `components/content/**` | WS-10 B replaces WS-10 A's styled group background with `SurfaceRole` | WS-10 owns both; done in wave 4. |
 | `.github/workflows/ci.yml` | WS-11 needs the `no_literals` lint and new example crates in the smoke list | WS-11 supplies a test in the test kit and a list; WS-7 wires them. |
+| `crates/aluminium-macos/**` | WS-4 D and WS-4 E work in the crate at the same time (wave 4a) | WS-4 E keeps to new modules; both keep shared dispatch arms minimal and merge `main` often. |
+| `runtime/**` | WS-1 D2 adds `App::on_start`; WS-9 D needs a window's background applied from the theme | WS-1 D2's edit is approved and flagged to WS-3 B. For WS-9 D, WS-3 B applies `Theme::window_background`, or the coordinator grants a one-off exception as in wave 3a. |
+| `view/containers.rs` | WS-9 D needs `Surface::corner_radius` and `border_width` to take a `Length` | WS-1 D2 makes the two-signature change, or WS-9 D does by exception. |
+| `theme/components.rs` | WS-9 D adds `GroupBorder` and `RadiusGroup`; the `group` and `list` styles must use them | WS-2 C switches `group` to `GroupBackground` now; WS-9 D makes the token swap after WS-2 C merges. |
+| `Cargo.toml` (workspace members), `docs/EXAMPLES.md` | Four WS-11 C agents each add a crate and a section | Each adds one line and one section; whoever merges second resolves the trivial conflict. |
 
 **Known overlaps and who lands first** (waves 0 to 2)
 
@@ -502,6 +523,29 @@ Acceptance (headless tests):
 
 Dependencies: WS-9 Phase A (`ds-base`).
 
+#### Phase D2 — App lifecycle, button roles and contract follow-ups (wave 4a, size M) *(new, written by the coordinator)*
+
+The Appliance client is a windowless menu-bar app and cannot reach the core before `run`. Task 1 lands first, as its own commits.
+
+Tasks:
+
+1. **Windowless entry.** `App::on_start(|cx| …)` runs once with the core current, after the backend is up and before or without any window. `ui_handle()` works inside the menu-bar and status-item builders. It goes through the core, so headless and all three backends get it. The small edit in `runtime/**` is approved and flagged to WS-3 B.
+2. **Escape on alerts.** Contract: Escape on an alert with a Cancel-role button returns that button. Fix the headless reference and delete the expected-fail lines it makes pass.
+3. **Default and cancel roles beyond native buttons.** The dispatcher honours `ButtonRole::Default` and `ButtonRole::Cancel` on clickable Surfaces under both `ReturnKey` modes, topmost overlay first, with `Capabilities::surface_button_roles`. WS-2 C sets the roles on themed buttons.
+4. **Exact idle.** `HeadlessUi::has_posted_work()` and `has_timers()`; an `ALUMINIUM_HEADLESS_UNTIL_IDLE_MS` mode in the facade for example binaries.
+5. **Colours.** Semantic colours for text on the accent and text on a selection, with headless values; backends map them in their next phase. `SystemColor::Link` is documented as the accent as text where the platform's links follow the accent (`WAVE4B.md` §4, item 5).
+6. **Contract paragraphs** *(backlog)*: `content_placement`, `Prop::Backdrop`, and any other open WS-1 item.
+
+Acceptance (headless):
+
+- A zero-window app with only a status item gets a `UiHandle` in `on_start`; a background thread posts through it and the handler runs; the same through the menu-bar builder. Appliance's pattern runs with no `RefCell` slot.
+- Escape on a Cancel/OK alert returns Cancel; with no Cancel role it returns `None`.
+- Under `Theme::aluminium`, Return presses the themed default button when nothing focused claims it (and, under `FocusedControl`, only when the focused control does not handle Return); Escape presses the cancel-role button; a disabled default does nothing.
+- `run_until_idle` ends exactly when no work, posts or timers remain.
+- `tests/coverage.rs` passes; new variants are covered or listed for WS-7 D.
+
+Dependencies: `wave3-done`. WS-2 C, WS-4 E and WS-7 D build on it.
+
 ---
 
 ### WS-2 — Theme engine and platform metrics
@@ -553,6 +597,29 @@ Acceptance:
 - Native, on at least macOS: the conformance suite passes with the gallery forced to `Themed`.
 
 Dependencies: WS-9 Phase A (`ds-base`). The native acceptance line is met jointly with WS-4 Phase C, which runs in the same wave: whichever merges second demonstrates it.
+
+#### Phase C — Themed controls round two and the Windows flip (wave 4a, size M) *(new, written by the coordinator)*
+
+Owns `theme/components.rs` and `controls/**`.
+
+Tasks:
+
+1. **Roles on themed buttons.** Default and Cancel on the themed `Button`, wired to WS-1 D2's dispatcher support.
+2. **Container styles** for the tokens WS-9 C added and for WS-10 B's shell components (sidebar, fallback toolbar, inspector, status bar, toast, dialog). The `group` style paints `GroupBackground` (`WAVE4B.md` §1.2, X3).
+3. **The Windows flip.** Themed becomes the resolution of `ControlStyle::Auto` on Windows (`controls::AUTO_RESOLVES_THEMED`). It must not merge before WS-5 D's pins of `ControlStyle::Native` in the Win32 tests that test native widgets.
+4. **Tier swap on theme change.** When a theme change alters how `Auto` resolves, the control is remounted at the new tier, keeping its value, selection and focus.
+5. **Accessibility.** A themed radio group exposes one element per option. Every themed control's state (checked, value and range, selected, expanded, disabled) is in the headless accessibility tree with the role a native control would have.
+6. **Polish of the themed tier.** Rest, hover, pressed, focused and disabled states of each themed control checked against the Fluent and Aluminium-kit references at 100% and 150%. Geometry, radii, strokes and focus-ring placement are fixed here; token values are requested from WS-9.
+7. *(added by the design pass)* A kit with `RadiusStyle::Pill` makes the themed `Select` disappear. Fix it, with a test that mounts every themed control under a pill kit and a sharp kit and asserts a non-empty frame.
+
+Acceptance:
+
+- Headless tests for each task; under `Theme::aluminium`, Return and Escape reach the default and cancel buttons per `ReturnKey`.
+- With the flip on, the gallery on Win32 shows themed controls by default, and the native-widget tests still test native widgets (CI's Windows job).
+- A switch between a native-resolving and a themed-resolving theme swaps the tier of a text field, a checkbox and a slider and keeps their values and focus.
+- The themed gallery capture in light and dark on macOS and Windows is attached, before and after.
+
+Dependencies: WS-2 B; WS-1 D2 for task 1; WS-5 D's pins for task 3.
 
 ---
 
@@ -735,6 +802,27 @@ Acceptance:
 
 Dependencies: WS-1 Phase D, WS-4 Phase C.
 
+#### Phase E — Appliance kinds on AppKit (wave 4a, size M) *(new, written by the coordinator)*
+
+WS-1 D added the protocol, contract text, capabilities and headless support for the kinds the Appliance client was promised. This phase implements them on AppKit, in new modules, beside WS-4 D.
+
+Tasks (each with a native test through real AppKit delivery where possible, and its capability turned on):
+
+1. **WebView** on `WKWebView`: the URL prop; a navigation policy the app decides through the core; new windows denied by default; `WebViewTitleChanged`; `post_message` in both directions. Tests use a local `data:` or file URL.
+2. **LogView**: a read-only monospace `NSTextView` with `AppendText`, a line cap that drops the oldest lines, and follow-tail that stops when the user scrolls up. 10,000 lines without re-sending the text.
+3. **Status item** on `NSStatusItem`: icon (a semantic `Icon` as a template image), title, tooltip, the menu from the menu model, and the click event; the accessory activation policy; `Event::Reopen`.
+4. **Popover** on `NSPopover`, anchored to a widget with a preferred edge, with the contract's dismissal rules.
+5. **Clipboard write** on `NSPasteboard` and **open URL** through `NSWorkspace`, stubbed at the boundary in tests.
+6. **`request_quit` and `QuitRequested`** natively, with windows' close vetoes honoured.
+
+Acceptance:
+
+- The conformance scenarios for these kinds pass on macOS in CI, and their expected-fail entries are deleted.
+- A windowless test app with only a status item stays running, opens its menu, and quits through `request_quit`.
+- Screenshots or a recording of the status menu, a popover and a WebView are attached.
+
+Dependencies: WS-1 D; WS-1 D2 task 1 for the windowless test. `showcase-companion` (WS-11 Phase C) is its first in-tree consumer.
+
 ---
 
 ### WS-5 — Windows backend
@@ -831,6 +919,23 @@ Acceptance (on the Windows runner; Mica and text rendering checked on real hardw
 - A capture of the themed gallery shows antialiased 4px corners and Mica behind the navigation pane.
 
 Dependencies: WS-1 Phase D, WS-5 Phase C, WS-2 Phase B. Owner decision D2 in `DESIGN_SYSTEM.md` §11.
+
+#### Phase E — Appliance kinds on Win32 (wave 4b, size M) *(new, written by the coordinator)*
+
+The Windows counterpart of WS-4 Phase E, in new modules of `crates/aluminium-windows`. Validated on CI's Windows job, as WS-5 D is.
+
+Tasks (each with a native test and its capability turned on):
+
+1. **WebView** on WebView2, with the same contract as WS-4 E: URL, app-decided navigation policy, new windows denied, title changes, `post_message` both ways. WebView2's Evergreen runtime is part of Windows 11, the D9 floor. Where it is absent the capability stays off; nothing is bundled (decision D2 rules out added runtimes).
+2. **LogView**: a read-only monospace view with `AppendText`, the line cap and follow-tail, 10,000 lines without re-sending the text.
+3. **Tray icon** through `Shell_NotifyIcon`: icon, tooltip, the menu from the menu model as its context menu, and the click event.
+4. **Popover**: a borderless, themed flyout window anchored to a widget or to the tray icon, light-dismissed, with the contract's dismissal rules.
+5. **Clipboard write** and **open URL** (`ShellExecute`), stubbed at the boundary in tests.
+6. **`request_quit` and `QuitRequested`**, with close vetoes honoured.
+
+Acceptance: the conformance scenarios for these kinds pass on Windows in CI and their expected-fail entries are deleted; a windowless app with only a tray icon stays running and quits through `request_quit`; `showcase-companion`'s scenes are captured on Windows.
+
+Dependencies: WS-5 D, WS-1 D2. Uses WS-4 E's tests as the reference for behaviour.
 
 ---
 
@@ -929,6 +1034,23 @@ Acceptance (under Xvfb, with the libadwaita feature on and off):
 - No GTK or Adwaita warning is logged while running the gallery at 360 × 400.
 
 Dependencies: WS-1 Phase D, WS-6 Phase C. Owner decisions D1 and D3.
+
+#### Phase E — Appliance kinds on GTK (wave 4b, size M) *(new, written by the coordinator)*
+
+The Linux counterpart of WS-4 Phase E, in new modules of `crates/aluminium-gtk`.
+
+Tasks (each with a native test and its capability turned on):
+
+1. **WebView** on WebKitGTK 6 behind a cargo feature that is on by default, with the same contract as WS-4 E. Without the feature the capability is off.
+2. **LogView**: a read-only monospace `GtkTextView` with `AppendText`, the line cap and follow-tail, 10,000 lines without re-sending the text.
+3. **Status item** as a StatusNotifierItem over D-Bus, with the menu from the menu model. Stock GNOME has no host for it: where none is registered the capability is off and the app is told so, which is the polite-guest rule of decision D3.
+4. **Popover** on `GtkPopover`, anchored to a widget with a preferred edge.
+5. **Clipboard write** on `GdkClipboard` and **open URL** through the portal (`GtkUriLauncher`), stubbed in tests.
+6. **`request_quit` and `QuitRequested`**, with close vetoes honoured.
+
+Acceptance: the conformance scenarios for these kinds pass on Linux in CI and their expected-fail entries are deleted; `showcase-companion`'s scenes are captured on Linux for the capabilities that are on, and its fallback (the popover's content as a small window when there is no status-item host) is exercised by a test.
+
+Dependencies: WS-6 D, WS-1 D2. Uses WS-4 E's tests as the reference for behaviour.
 
 ---
 
@@ -1169,6 +1291,44 @@ Acceptance (headless):
 
 Dependencies: WS-9 Phase A. Requests container styles from WS-2 Phase B.
 
+#### Phase D — Platform defaults (wave 4b, size L) *(new)*
+
+Make the default look polished and native on each platform, and make the house kit look designed. The audit this answers and every value below are in [`WAVE4B.md`](WAVE4B.md) §1 and §2. This phase adds tokens, metrics, preset values and layout rules. It adds no component and no control: the Windows flip, libadwaita, native chrome and the example rebuilds are other phases' work and must not be duplicated here.
+
+Owns `theme/**` except `theme/components.rs`; `style.rs`, `layout.rs`, `metrics.rs`, `responsive.rs`, `components/layout/**`; `docs/THEMING.md`, `docs/LAYOUT_AND_STYLE.md`. Exceptions it relies on are in the overlap table: the token swap in `theme/components.rs`, the two `Surface` signatures, and applying a theme's window background in the runtime.
+
+Tasks:
+
+1. **Tokens and metrics** (`WAVE4B.md` §2.2), all additive: `ColorToken::AccentText` and `ColorToken::GroupBorder`, appended in that order at the end of `ColorToken::ALL` (they reach the wire with whoever next bumps `PROTOCOL_VERSION`; tell the coordinator); `ThemeMetrics::radius_group` with `MetricToken::RadiusGroup`; `LayoutMetrics::{window_margin_block, form_row_min_height, sidebar_row_height, row_gap}` with `Space::WindowMarginBlock`; `Theme::window_background: Option<Color>`; `ScrollMetrics { gutter, overlay }` from `PlatformMetrics::scroll_metrics()`, defaulting to `{ 0.0, true }`. Add `AccentText` on `WindowBackground`, `ControlBackground` and `GroupBackground` to `CONTRAST_PAIRS` as text.
+2. **Preset values.** Change `Theme::macos()`, `Theme::fluent()` and `Theme::adwaita()` to the "Becomes" column of `WAVE4B.md` §2.3, §2.4 and §2.5, including the high-contrast overrides. Each changed line carries a comment naming its source. Rows marked "unchanged" are not touched. Where a row waits on WS-1 D2's text-on-accent colour, use it if it is on `main` and keep white with a `TODO(WS-1D2)` if not.
+3. **Accent as text.** `AccentText` is `SystemColor::Accent` on macOS (with a native exception added to the exception table for light mode) and `SystemColor::Link` on Windows and Linux. In a kit it is the accent seed moved to 4.5:1 against the window, control, elevated and group backgrounds (the computation `Link` uses today); with `Accent::System` it is the platform preset's mapping. This closes the backlog item "Linux dark accent text variant".
+4. **The kit builder** (`theme/kit/build.rs`, `WAVE4B.md` §2.6): `radius_group` is one and a half times the base radius, rounded to a half point (zero for `Sharp`); `GroupBorder` is the kit's `Separator` value; `window_background` is `Some(Color::Token(WindowBackground))`; the layout table becomes the 4pt grid in §2.6, times density. `DesignKit::aluminium()` takes the retuned neutral. Add `DesignKit::graphite()`, `DesignKit::sorbet()` and `DesignKit::paper()` with exactly the parameters in §2.6. Re-export the kit parameter types (`Neutral`, `RadiusScale`, `Density`, `TypeRamp`, `ElevationStyle`, `MotionStyle`, `FocusRing`, and the kit's `Stroke` as `KitStroke`) from `theme`. List every token of `Theme::aluminium()` whose value changes.
+5. **Page width and margins** (`components/layout/page.rs`). `Page::width(PageWidth)`: `Readable` (the default; clamps to `content_max_width`, as today) and `Full` (no clamp). `Page` pads top and bottom by `Space::WindowMarginBlock` and the sides by `Space::WindowMargin`. Document that a page holding a split view, an editor or a multi-column layout uses `Full`.
+6. **Token-taking API** *(backlog)*. `VStack`, `HStack` and `Grid` gain `.padding(impl Into<Insets>)` (`Page::margin` and the raw containers already take tokens; confirm). `Surface::corner_radius` and `border_width` take `impl Into<Length>` and resolve reactively, so a theme switch emits `SetProp` (the signatures are in `view/containers.rs`; see the overlap table).
+7. **A kit owns its window.** Supply `Theme::window_background` and a headless test that a window whose root theme has one receives that background, and receives the platform default again when the theme changes to a preset. The runtime line that applies it is WS-3 B's, or this phase's by exception.
+8. **Scroll gutter** *(backlog: "gallery right column clipped at 760pt")*. In `layout.rs`, when a `Scroll`'s content overflows on an axis and `scroll_metrics().gutter` is positive and not overlay, lay the content out with the cross-axis viewport reduced by the gutter. No change when the content fits or the gutter is zero. The backends report the metric (WS-4 D, WS-5 D, WS-6 D; `WAVE4B.md` §4).
+9. **Scroll layout cost** *(backlog)*. A 500-row list in a `Scroll` costs about 20 ms per update in release builds, five times a plain column. Profile `layout.rs` and the layout pass, find why a one-row change re-measures or re-lays-out the rest, and fix it. Record the cause in the PR. The target is in the acceptance.
+10. **`Grid` collapse** *(backlog: "stack when narrower")*. `Grid::collapse(GridCollapse::Stack)`: when the grid's own available width is less than the sum of its columns' minimum widths plus gaps, it lays its cells out as one column in row-major order. The decision uses the grid node's width, not the window's. Tell WS-10 so `Form` can drop its window-width fallback.
+11. **Font-metric estimates** *(backlog)*. The item "default `font_metrics` can exceed the measured line height" appears fixed (`metrics.rs` has the short-line test from the WS-9 A review). Confirm, and close it in the PR with the test's name; fix it if not.
+12. **Docs.** `docs/THEMING.md`: the fill-versus-text rule, the new tokens, the four built-in kits with their parameter table, and a "sources" table per preset. `docs/LAYOUT_AND_STYLE.md`: `PageWidth`, the block margin, the scroll gutter, `Grid` collapse.
+
+Acceptance (headless unless stated):
+
+- **Values.** A table-driven test asserts every "Becomes" value of `WAVE4B.md` §2.3 to §2.5 against the three presets, and the §2.6 parameters against the four kits. The test file is the single place those numbers are repeated.
+- **Contrast.** `Theme::contrast_issues` is empty for the three presets and the four kits in light, dark and high contrast, apart from native exceptions, each of which is listed in the PR with its ratio. `AccentText` on the window is at least 4.5:1 for every kit and, using the reference colours, for Fluent and Adwaita in both appearances (the macOS light exception is the only one).
+- **On the grid.** For each kit at each density, every `LayoutMetrics` spacing value is a whole number of points, and at `Regular` a multiple of 4.
+- **Kits.** For 1,000 random kits `build()` still never panics; `radius_group` is never below the control radius; each new kit round-trips through TOML.
+- **Window.** The task 7 test. On macOS (native, attached capture) the Aluminium kit's window, title bar and sidebar are one colour family in light and dark.
+- **Page.** A `Readable` page wider than `content_max_width` centres its content; a `Full` page does not clamp; top and bottom padding equal `window_margin_block` under each preset. Existing goldens move only where `window_margin_block` differs from `window_margin` (Adwaita); list them.
+- **Gutter.** With a test `PlatformMetrics` reporting a 17pt non-overlay gutter, the gallery at 760 × 560 has no frame whose right edge passes the scroll viewport's inner width; with a zero gutter every frame is unchanged from `main`.
+- **Scroll cost.** An operation-count test: changing one row's text in a 500-row list inside a `Scroll` measures at most 3 leaves and visits at most 2 × the tree depth in layout nodes. The release benchmark in `bench_list.rs` reports no more than 2× the plain-column time; state both numbers, before and after.
+- **Grid.** A two-column grid narrower than its columns' minimums stacks; widening it restores two columns with no `Create` or `Destroy`.
+- **Tokens in props.** Switching between two themes with different `RadiusGroup` and stroke values emits `SetProp` for a `Surface` built with token radius and border, and nothing else.
+- **Before and after captures on all three platforms**, attached to the PR and committed by WS-7: the gallery, the settings scene and the theme example under `Theme::system()` and under `Theme::aluminium()`, in light and dark. macOS from this Mac; Windows and Linux from the PR's CI artifacts (add the `native` label).
+- The gate passes. Every changed snapshot is listed with a one-line reason.
+
+Dependencies: `main` with WS-2 C merged (for the `components.rs` exception) and WS-10 B's API pushed. Better with, but not blocked by, WS-1 D2's colours and the backends' `ScrollMetrics`. The WS-11 Phase C apps consume its tokens.
+
 ---
 
 ### WS-10 — Semantic components *(new)*
@@ -1248,16 +1408,32 @@ Acceptance: the lint passes for all seven; each passes the `polish` assertions h
 
 Dependencies: WS-10 Phase A, WS-2 Phase B, WS-9 Phases B and C.
 
-#### Phase C — Gallery and showcases (wave 5, size L; up to three agents, one per crate)
+#### Phase C — Gallery and sample apps (wave 4b, size L; four agents, one per crate) *(moved forward from wave 5 and specified)*
 
-- Rebuild the gallery as a sidebar app with one page per area and a state matrix on each page.
-- `examples/showcase-notes` and `examples/showcase-settings`, as specified in `DESIGN_SYSTEM.md` §8.2.
-- Rebuild `theme-rs` as the kit playground.
-- Scenario files with named capture states for all four, for WS-7 Phase E.
+Each agent's buildable specification is a subsection of [`WAVE4B.md`](WAVE4B.md) §3: wireframes for every page, the components used with the phase each comes from, the named capture scenes, what differs per platform, and acceptance. §3.1's rules apply to all of them.
 
-Acceptance: all four run natively on the three platforms and pass conformance and `polish` there; every row of the mapping table in `DESIGN_SYSTEM.md` §5.2 is exercised by at least one scene, checked by a list in `docs/EXAMPLES.md`; the three-platform contact sheets are committed; the design lead's review (§9.3) scores every scene at 16 of 20 or better, or tasks exist for the shortfalls.
+| Agent | Crate | Size | Spec | Scenes | Needs from WS-10 Phase B |
+|---|---|---|---|---|---|
+| C1 | `examples/gallery-rs` (rebuilt): a sidebar app, nine pages, a state matrix per page, a metrics overlay | L | §3.2 | 19 | `NavigationSplit`, `Sidebar`, `Tabs`, `Inspector`, `Toolbar` and placements, `Commands`, `Alert` roles, `Dialog`, `Toast`, `StatusBar`, `Page::title`, `App::name`, `ListRow::icon(Icon)` |
+| C2 | `examples/showcase-notes` (new): folders, note list, editor | L | §3.3 | 11 | three-pane `NavigationSplit`, `Sidebar` badges and footer, `Toolbar` with search, `Commands::standard()` with shortcuts and `confirm`, `Alert` with suppression, `Toast` with Undo, `StatusBar`, `Settings`, the `List` keyboard additions |
+| C3 | `examples/showcase-settings` (new): five panes, every field type; then `examples/showcase-companion` (new): a windowless menu-bar app | M, then M | §3.4, §3.6 | 10, 6 | `Settings` and `SettingsPane`, `Section::rows_keyed`, `Alert` roles; for the companion also `Commands`, `Toolbar`, `Toast` |
+| C4 | `examples/theme-rs` (rebuilt): the kit playground | M | §3.5 | 9 | `Toolbar` with a principal item, `Tabs`, `StatusBar`, `Toast` |
 
-Dependencies: WS-10 Phase B; WS-4, WS-5 and WS-6 Phase D.
+The companion is the one addition to `DESIGN_SYSTEM.md` §8.2. It is justified in `WAVE4B.md` §3.6: it is the only in-tree consumer of the windowless start, status item, popover, `LogView` and `WebView`. It starts on macOS when WS-4 Phase E merges and gains Windows and Linux as WS-5 E and WS-6 E land. If those slip it moves to wave 5 and blocks nothing.
+
+Each agent also supplies its scene file for WS-7 D, its section of `docs/EXAMPLES.md` (which rows of `DESIGN_SYSTEM.md` §5.2 its scenes cover), and its line in the workspace manifest and the CI smoke list.
+
+Acceptance (per app in `WAVE4B.md` §3; in common):
+
+- Runs natively on the three platforms. Every scene is captured in light and dark at 1× and attached to the PR. Windows and Linux captures come from CI.
+- Headless, under each of the three presets: the app's scenario passes, `polish` passes on every scene, `command_reachability` passes, and `no_literals` passes.
+- The accessibility tree of each scene is snapshotted and every interactive node has a label.
+- Together the apps exercise every row of the mapping table in `DESIGN_SYSTEM.md` §5.2 except Table, checked by the list in `docs/EXAMPLES.md` (`WAVE4B.md` §3.7).
+- A shell component that has no native peer yet on a platform is shown through its fallback composition and the PR says which.
+
+The three-platform contact sheets, gating goldens and the scored design review (§9.3, 16 of 20 per scene) stay with WS-7 Phase E in wave 5.
+
+Dependencies: WS-10 Phase B's API on `main` to start, and its implementation to finish. WS-9 Phase D for the tokens marked 9D. Backends at Phase D for native chrome; each app must also pass through the fallback compositions. WS-4 E, WS-5 E and WS-6 E for the companion only.
 
 ---
 
@@ -1270,8 +1446,9 @@ Dependencies: WS-10 Phase B; WS-4, WS-5 and WS-6 Phase D.
 | **2** | WS-3 Phase A · WS-1 Phase C (rebases on WS-3) · WS-4 Phase B · WS-5 Phase B (optionally two agents) · WS-6 Phase B · WS-7 Phase B | themed controls; bindings |
 | **3a** (serial, about one session) | WS-9 Phase A, tagged `ds-base` | the design-system types every wave 3b phase shares |
 | **3b** | WS-1 Phase D · WS-2 Phase B · WS-4 Phase C · WS-5 Phase C · WS-6 Phase C · WS-7 Phase C · WS-8 Phase B · WS-9 Phase B · WS-9 Phase C · WS-10 Phase A · WS-11 Phase A | native chrome; shell components; composites below the seam; Node and Bun |
-| **4** | WS-3 Phase B · WS-4 Phase D · WS-5 Phase D · WS-6 Phase D · WS-7 Phase D · WS-8 Phase C · WS-10 Phase B · WS-11 Phase B | showcases; the design system in TypeScript; the polish gate |
-| **5** | WS-7 Phase E · WS-8 Phase D · WS-11 Phase C (up to three agents) | virtualised lists (wave 6) |
+| **4a** | WS-1 Phase D2 · WS-2 Phase C · WS-3 Phase B · WS-4 Phase D · WS-4 Phase E · WS-5 Phase D · WS-6 Phase D · WS-7 Phase D · WS-8 Phase C · WS-10 Phase B · WS-11 Phase B | the gallery and sample apps; the Windows themed default; Appliance on macOS |
+| **4b** (starts when WS-10 Phase B's API is on `main`) | WS-9 Phase D · WS-11 Phase C (four agents) · WS-5 Phase E · WS-6 Phase E | the polish gate; the design system in TypeScript |
+| **5** | WS-7 Phase E · WS-8 Phase D | virtualised lists (wave 6) |
 | **6** (outline only) | WS-1 Phase E and backend phases for a virtualised list and table behind the `List` API | — |
 
 Rows for waves 3 onwards were re-planned on 2026-12-12 (`DESIGN_SYSTEM.md` §10 explains the changes). The original plan had WS-2 B, the three backend Phase Cs, WS-7 C and WS-8 B in wave 3, and WS-8 C alone in wave 4.
@@ -1282,17 +1459,20 @@ Merge order inside wave 2: WS-3 Phase A before WS-1 Phase C.
 
 Merge order inside wave 3b: WS-2 Phase B before WS-9 Phase C and WS-10 Phase A wherever they requested container styles; WS-9 Phase B before WS-10 Phase A's label-column form switches to `Grid`. Everything else is file-disjoint. Eleven phases run at once, so the coordinator should stagger them: the three backend Phase Cs and WS-8 Phase B can start from `wave2-done` while wave 3a is in review.
 
-Merge order inside wave 4: WS-3 Phase B's registration pass covers the components that exist when it starts; WS-10 Phase B's are registered by WS-8 Phase D.
+Merge order inside wave 4a: WS-1 Phase D2's task 1 first, since WS-4 Phase E and the Appliance client wait on it. WS-5 Phase D's native pins before WS-2 Phase C's flip. WS-3 Phase B publishes its one-line registration early, so WS-10 Phase B registers its own kinds; whatever is left is registered by WS-8 Phase D.
 
-**Critical path.** WS-1 A → WS-1 B → WS-3 A → WS-8 B → WS-8 C for bindings, unchanged. WS-9 A → WS-10 A → WS-10 B → WS-11 C for the default look. WS-5 C → WS-5 D, with WS-2 B beside it, for Windows. Windows is still the longest and riskiest chain, and now also carries the platform-default look there; if agent capacity is limited, staff it first.
+Merge order inside wave 4b: WS-2 Phase C before WS-9 Phase D (the `components.rs` token swap). WS-9 Phase D before the WS-11 Phase C agents finish, so their captures show the new defaults; they start without it. WS-4 Phase E before the companion starts. The four WS-11 C agents are file-disjoint except for one line each in the workspace manifest and `docs/EXAMPLES.md`. Wave 4b was planned on 2026-12-13; the original plan had WS-11 Phase C in wave 5 and no WS-9 Phase D.
+
+**Critical path.** WS-1 A → WS-1 B → WS-3 A → WS-8 B → WS-8 C for bindings, unchanged. WS-9 A → WS-10 A → WS-10 B → WS-11 C for the default look, with WS-9 D beside WS-11 C from wave 4b. WS-5 C → WS-5 D, with WS-2 B beside it, for Windows. Windows is still the longest and riskiest chain, and now also carries the platform-default look there; if agent capacity is limited, staff it first.
 
 **What a user can see after each wave.**
 
 - After wave 1: all three backends run in CI; Windows and GTK pass a basic form scenario; macOS has a real menu bar and working edit shortcuts; themes and semantic colours exist in Rust.
 - After wave 2: accessibility, focus, tab order, tooltips and control variants on all three platforms; dark mode on Windows and GTK; platform-accurate control sizing; background threads can update UI.
 - After wave 3: menus, alerts, animation and the themed tier on all three platforms, with rounded, antialiased Fluent controls on Windows; examples that fill their windows, follow dark mode and use the type ramp; grouped forms, real lists and empty states; the design kit; a first visual diff report; TypeScript at parity on QuickJS for primitives.
-- After wave 4: toolbars, sidebars, split views and unified title bars on all three platforms; libadwaita on Linux; the seven small examples rebuilt with no hand-tuned numbers; Node and Bun.
-- After wave 5: the gallery and two showcase apps on three platforms, with blocking visual goldens and a scored design review; the design system in TypeScript.
+- After wave 4a: toolbars, sidebars, split views and unified title bars on all three platforms; Fluent themed controls as the Windows default; libadwaita on Linux; the seven small examples rebuilt with no hand-tuned numbers; a windowless menu-bar app with a web view, a log view and a popover on macOS; Node and Bun.
+- After wave 4b: a gallery with a page per area and every control state; a Notes app and a Settings app that look like each platform's own; the kit playground with four built-in kits; a menu-bar companion on all three platforms; group, card and accent colours, form rows and margins tuned per platform; captures of about 55 scenes in light and dark on three platforms, report-only.
+- After wave 5: the same scenes as blocking visual goldens, with three-platform contact sheets and a scored design review; the design system in TypeScript.
 
 **Not in this plan** (each is a later workstream once the above lands): a virtualised list and table as native kinds (outlined as wave 6; the `List` component's first version is not virtualised); popovers and the remaining missing kinds in H16 (date and colour pickers); right-to-left layout (new APIs already use leading and trailing); bundled-resource images; app packaging and signing; iOS and Android; a WinUI 3 backend; a Qt backend for KDE. Moved into the plan by the 2026-12-12 amendment: tabs, split view and toolbar (WS-1 D, WS-10 B), overlay layout (WS-1 D), and a cross-platform icon set (WS-1 D).
 
