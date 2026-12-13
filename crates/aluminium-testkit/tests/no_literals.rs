@@ -13,16 +13,23 @@
 //! nine cells) are not styling, so a literal outside the calls below is
 //! not checked.
 //!
-//! Supplied by WS-11 Phase B; [`LINTED`] is the list of examples it
-//! covers, for CI (WS-7 Phase D) to wire. Add an example here when it is
-//! rebuilt on the design system.
+//! Supplied by WS-11 Phase B. It covers every Rust example by discovery
+//! (`examples/*-rs` and `examples/showcase-*`), so a new app is linted
+//! from its first commit; [`PENDING`] lists the ones awaiting a rebuild.
 
 use std::path::{Path, PathBuf};
 
-/// The examples the lint covers: the seven small examples of
-/// `DESIGN_SYSTEM.md` §8.1. The gallery and `theme-rs` join when WS-11
-/// Phase C rebuilds them.
-pub const LINTED: [&str; 7] = [
+/// Examples discovered but not yet held to the lint, each with the phase
+/// that rebuilds it on the design system. Each must still fail the lint:
+/// once it passes, remove it here.
+pub const PENDING: [(&str, &str); 2] = [
+    ("gallery-rs", "WS-11 Phase C1 rebuilds the gallery"),
+    ("theme-rs", "WS-11 Phase C4 rebuilds the kit playground"),
+];
+
+/// The seven small examples of `DESIGN_SYSTEM.md` §8.1, rebuilt by WS-11
+/// Phase B: discovery must find them, and none may be pending.
+const REBUILT: [&str; 7] = [
     "calc-rs",
     "colors-rs",
     "counter-rs",
@@ -31,6 +38,47 @@ pub const LINTED: [&str; 7] = [
     "tictactoe-rs",
     "todo-rs",
 ];
+
+/// Every Rust example crate: a directory of `examples/` named `*-rs` or
+/// `showcase-*` with a `Cargo.toml`, sorted.
+pub fn discovered() -> Vec<String> {
+    let mut found: Vec<String> = std::fs::read_dir(examples_dir())
+        .expect("examples/")
+        .flatten()
+        .filter(|e| e.path().join("Cargo.toml").is_file())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| name.ends_with("-rs") || name.starts_with("showcase-"))
+        .collect();
+    found.sort();
+    found
+}
+
+fn is_pending(example: &str) -> bool {
+    PENDING.iter().any(|(name, _)| *name == example)
+}
+
+/// Unexplained literals in `example`'s sources, as `path:line: …`.
+fn example_failures(example: &str) -> Vec<String> {
+    let mut files = Vec::new();
+    rust_files(&examples_dir().join(example).join("src"), &mut files);
+    assert!(!files.is_empty(), "{example} has no sources");
+    files.sort();
+    let mut failures = Vec::new();
+    for file in files {
+        let source = std::fs::read_to_string(&file).unwrap();
+        let name = file
+            .strip_prefix(examples_dir())
+            .unwrap_or(&file)
+            .display()
+            .to_string();
+        failures.extend(
+            unexplained(&source)
+                .into_iter()
+                .map(|f| format!("{name}:{f}")),
+        );
+    }
+    failures
+}
 
 /// Calls whose numeric arguments are layout or styling: spacing, sizes,
 /// radii, borders, insets, opacity and font size.
@@ -304,27 +352,12 @@ fn examples_dir() -> PathBuf {
 }
 
 #[test]
-fn the_rebuilt_examples_have_no_unexplained_literals() {
-    let mut failures = Vec::new();
-    for example in LINTED {
-        let mut files = Vec::new();
-        rust_files(&examples_dir().join(example).join("src"), &mut files);
-        assert!(!files.is_empty(), "{example} has no sources");
-        files.sort();
-        for file in files {
-            let source = std::fs::read_to_string(&file).unwrap();
-            let name = file
-                .strip_prefix(examples_dir())
-                .unwrap_or(&file)
-                .display()
-                .to_string();
-            failures.extend(
-                unexplained(&source)
-                    .into_iter()
-                    .map(|f| format!("{name}:{f}")),
-            );
-        }
-    }
+fn the_examples_have_no_unexplained_literals() {
+    let failures: Vec<String> = discovered()
+        .iter()
+        .filter(|e| !is_pending(e))
+        .flat_map(|e| example_failures(e))
+        .collect();
     assert!(
         failures.is_empty(),
         "unexplained literals (say why no token fits in a comment):\n{}",
@@ -333,11 +366,31 @@ fn the_rebuilt_examples_have_no_unexplained_literals() {
 }
 
 #[test]
-fn every_linted_example_exists() {
-    for example in LINTED {
+fn discovery_finds_the_rebuilt_examples_and_none_is_pending() {
+    let found = discovered();
+    for example in REBUILT {
         assert!(
-            examples_dir().join(example).join("src/main.rs").is_file(),
-            "{example} is listed but missing"
+            found.iter().any(|f| f == example),
+            "{example} not discovered"
+        );
+        assert!(
+            !is_pending(example),
+            "{example} is rebuilt; it cannot be pending"
+        );
+    }
+}
+
+#[test]
+fn every_pending_example_exists_and_still_fails() {
+    let found = discovered();
+    for (example, why) in PENDING {
+        assert!(
+            found.iter().any(|f| f == example),
+            "{example} is pending ({why}) but was not discovered"
+        );
+        assert!(
+            !example_failures(example).is_empty(),
+            "{example} passes the lint now: remove it from PENDING"
         );
     }
 }
