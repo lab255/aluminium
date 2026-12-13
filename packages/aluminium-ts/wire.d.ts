@@ -773,6 +773,7 @@ export interface WireCell {
   span: number;
   row_span: number;
   justify: WireAlign | null;
+  behind: boolean;
 }
 
 export interface WireColumn {
@@ -800,6 +801,7 @@ export interface WireEdges {
 export interface WireGrid {
   columns: WireColumn[];
   row_gap: number;
+  stack: boolean;
 }
 
 export type WireJustify =

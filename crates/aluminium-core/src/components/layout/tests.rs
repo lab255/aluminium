@@ -4,7 +4,7 @@ use super::*;
 use crate::headless::HeadlessUi;
 use crate::protocol::Rect;
 use crate::style::{Align, Justify};
-use crate::theme::{Insets, LayoutMetrics, Length, Space, Theme};
+use crate::theme::{Insets, LayoutMetrics, Length, Space, TextRole, Theme};
 use crate::view::{Button, Column, Scroll, Text, View};
 use crate::{App, ThemeScope, Window};
 
@@ -137,13 +137,15 @@ fn a_page_fills_and_keeps_the_window_margin() {
                 .into()
         });
         let m = layout.window_margin;
+        // WS-9 Phase D: the block margin above and below.
+        let block = layout.window_margin_block;
         // The label's text, not its frame, is the margin from the edge
         // (its frame hangs 2pt outside on each side since Phase B).
         let first = alignment_rect(&ui, "first");
-        assert_eq!((first.x, first.y), (m, m), "{name}");
+        assert_eq!((first.x, first.y), (m, block), "{name}");
         assert_eq!(first.width, 500.0 - 2.0 * m, "{name}");
         let last = frame(&ui, "last");
-        assert_eq!(last.y + last.height, 400.0 - m, "{name}: at the bottom");
+        assert_eq!(last.y + last.height, 400.0 - block, "{name}: at the bottom");
         // The page's own scroll view holds the list's.
         let scroll = ui.widget(ui.find_by_test_id("list").expect("list")).frame;
         assert!(scroll.height > 0.0, "{name}: the scroll gets the room");
@@ -174,11 +176,15 @@ fn a_page_inside_a_container_fills_it_and_follows_a_theme_scope() {
     assert_eq!(inside.x, 24.0);
     assert_eq!(inside.y, header.y + header.height + 24.0);
     let next = alignment_rect(&ui, "next");
-    assert_eq!(next.y - (inside.y + inside.height), 4.0);
+    assert_eq!(
+        next.y - (inside.y + inside.height),
+        LayoutMetrics::windows().related
+    );
     assert_eq!(
         PageProps::default().margin,
-        Insets::all(Space::WindowMargin)
+        Insets::symmetric(Space::WindowMargin, Space::WindowMarginBlock)
     );
+    assert_eq!(PageProps::default().margin, Insets::PAGE);
 }
 
 /// First baselines from the Phase A API: a control's text inset plus its
@@ -695,8 +701,97 @@ fn a_wide_page_centres_its_content_at_the_maximum_width() {
                 assert_eq!(content.x, m, "{name}");
             }
         }
-        assert_eq!(content.y, m, "{name}");
+        assert_eq!(content.y, layout.window_margin_block, "{name}");
     }
+}
+
+/// WS-9 Phase D: a `Full` page does not clamp its content; a `Readable`
+/// one (the default) does, and both keep the block margin.
+#[test]
+fn a_full_page_does_not_clamp_its_content() {
+    for (name, table) in TABLES {
+        let layout = table();
+        let ui = run(layout, 1400.0, 400.0, || {
+            Page::new()
+                .width(PageWidth::Full)
+                .child(Text::new("content"))
+                .into()
+        });
+        let content = alignment_rect(&ui, "content");
+        let m = layout.window_margin;
+        assert_eq!(content.width, 1400.0 - 2.0 * m, "{name}");
+        assert_eq!(content.x, m, "{name}");
+        assert_eq!(content.y, layout.window_margin_block, "{name}");
+    }
+    assert_eq!(PageProps::default().width, PageWidth::Readable);
+}
+
+/// WS-9 Phase D (requested by WS-10 Phase B): a page's title is a
+/// `Title1` heading above its content, at the block margin, one page gap
+/// above the first child.
+#[test]
+fn a_page_title_is_a_title1_heading_above_its_content() {
+    for (name, table) in TABLES {
+        let layout = table();
+        // A fixed preset, not the host's `Theme::system()`: the heading's
+        // type style differs between platforms.
+        let ui = HeadlessUi::new(
+            App::new()
+                .window(
+                    Window::new("t", || {
+                        Page::new()
+                            .title("Appearance")
+                            .child(Text::new("first"))
+                            .into()
+                    })
+                    .size(500.0, 400.0),
+                )
+                .theme(Theme::macos().with_layout(layout)),
+        );
+        let title = alignment_rect(&ui, "Appearance");
+        assert_eq!(
+            (title.x, title.y),
+            (layout.window_margin, layout.window_margin_block),
+            "{name}"
+        );
+        let size = ui
+            .widget(ui.find_by_text("Appearance").expect("title"))
+            .font_size;
+        assert_eq!(
+            size,
+            Some(Theme::macos().type_scale.get(TextRole::Title1).size),
+            "{name}"
+        );
+        let first = alignment_rect(&ui, "first");
+        assert_eq!(first.y - (title.y + title.height), layout.control, "{name}");
+    }
+    let page = Page::new().title("A");
+    assert_eq!(page.props.title.as_deref(), Some("A"));
+    assert_eq!(PageProps::default().title, None);
+}
+
+#[test]
+fn a_page_test_id_names_its_scroll_view_and_its_heading() {
+    let ui = run(LayoutMetrics::macos(), 500.0, 400.0, || {
+        Page::new()
+            .title("Appearance")
+            .test_id("settings")
+            .child(Text::new("first"))
+            .into()
+    });
+    let scroll = ui
+        .find_by_test_id("settings")
+        .expect("the page's scroll view");
+    assert_eq!(ui.widget(scroll).kind, WidgetKind::Scroll);
+    assert_eq!(
+        ui.find_by_test_id("settings.title"),
+        ui.find_by_text("Appearance")
+    );
+    // Without a test id, neither is named.
+    let ui = run(LayoutMetrics::macos(), 500.0, 400.0, || {
+        Page::new().title("Appearance").into()
+    });
+    assert_eq!(ui.find_by_test_id("settings.title"), None);
 }
 
 /// Acceptance: a `Page` scrolls when it is shorter than its content, and
@@ -950,7 +1045,15 @@ fn a_settled_tree_takes_no_extra_layout_round() {
             }))
             .into()
     })));
-    assert!(rounds() > start, "the first layout moved children");
+    // The rows need baseline margins (the 17pt button's text sits lower
+    // than the label's), and even the first layout places them without a
+    // second round: they are predicted before it.
+    assert_ne!(
+        frame(&ui, "label 3").y,
+        frame(&ui, "button 3").y,
+        "the rows align baselines, not tops"
+    );
+    assert_eq!(rounds(), start, "the first layout needed no second round");
     let settled = rounds();
     ui.resize(crate::WindowId(1), 700.0, 500.0);
     assert_eq!(rounds(), settled, "a resize that keeps row heights");
@@ -1473,4 +1576,279 @@ fn a_nested_row_led_by_a_slider_aligns_by_its_text() {
             .into()
     });
     assert_baselines_meet(&ui, &[("outer", 13.0), ("inner", 13.0)], PIXEL);
+}
+
+/// WS-9 Phase D acceptance: a two-column grid narrower than its columns'
+/// minimums stacks its cells in row-major order; widening it restores the
+/// two columns, with no `Create` or `Destroy` either way. The decision is
+/// the grid's own width: in the same window, beside a sidebar, it stacks.
+#[test]
+fn a_collapsing_grid_stacks_when_narrow_and_restores_its_columns() {
+    use crate::protocol::{Event, Mutation, Prop, WidgetId};
+    use crate::view::TextInput;
+    use crate::{UiCore, WindowId};
+    use std::collections::HashMap;
+
+    struct Probe {
+        core: UiCore,
+        ids: HashMap<String, WidgetId>,
+        frames: HashMap<WidgetId, Rect>,
+    }
+    impl Probe {
+        fn new(sidebar: f32, width: f32) -> Self {
+            let core = UiCore::new(
+                App::new().window(
+                    Window::new("t", move || {
+                        HStack::new()
+                            .child(Column::new().width(sidebar))
+                            .child(
+                                Column::new().grow().min_width(0.0).child(
+                                    Grid::new()
+                                        .collapse(GridCollapse::Stack)
+                                        .row([
+                                            GridItem::new(Text::new("Display name:")),
+                                            GridItem::new(TextInput::new().width(220.0)),
+                                        ])
+                                        .row([
+                                            GridItem::new(Text::new("Email:")),
+                                            GridItem::new(TextInput::new().width(220.0)),
+                                        ]),
+                                ),
+                            )
+                            .into()
+                    })
+                    .size(width, 300.0),
+                ),
+            );
+            core.set_measurer(crate::protocol::HeuristicMeasurer);
+            let init = core.init();
+            let mut probe = Self {
+                core,
+                ids: HashMap::new(),
+                frames: HashMap::new(),
+            };
+            for m in &init {
+                if let Mutation::Create { id, props, .. } = m {
+                    for p in props {
+                        if let Prop::Text(t) = p {
+                            probe.ids.insert(t.clone(), *id);
+                        }
+                    }
+                }
+            }
+            probe.apply(&init);
+            probe
+        }
+        fn apply(&mut self, batch: &[Mutation]) {
+            assert!(
+                !batch.iter().any(|m| matches!(m, Mutation::Destroy { .. })),
+                "{batch:?}"
+            );
+            for m in batch {
+                if let Mutation::SetFrame { id, frame } = m {
+                    self.frames.insert(*id, *frame);
+                }
+            }
+        }
+        fn resize(&mut self, width: f32) {
+            let batch = self.core.handle_event(Event::WindowResized {
+                window: WindowId(1),
+                width,
+                height: 300.0,
+            });
+            assert!(
+                !batch.iter().any(|m| matches!(m, Mutation::Create { .. })),
+                "{batch:?}"
+            );
+            self.apply(&batch);
+        }
+        fn frame(&self, text: &str) -> Rect {
+            self.frames[&self.ids[text]]
+        }
+        fn stacked(&self) -> bool {
+            let (name, email) = (self.frame("Display name:"), self.frame("Email:"));
+            (name.x - email.x).abs() < 4.0 && email.y > name.y + name.height + 20.0
+        }
+    }
+
+    let mut grid = Probe::new(0.0, 600.0);
+    assert!(!grid.stacked(), "wide: two columns");
+    let wide = (grid.frame("Display name:"), grid.frame("Email:"));
+    // Narrower than the label column plus the 220pt fields.
+    grid.resize(250.0);
+    assert!(
+        grid.stacked(),
+        "narrow: one column, a field between the labels"
+    );
+    grid.resize(600.0);
+    assert_eq!((grid.frame("Display name:"), grid.frame("Email:")), wide);
+    // The grid's width, not the window's: a 400pt sidebar leaves it too
+    // little of the same 600pt window.
+    assert!(Probe::new(400.0, 600.0).stacked());
+}
+
+/// Astra, #45 round 1: a collapsed grid keeps a backdrop behind the cells
+/// it lay behind. A one-row form section (a `span(2).behind()` surface,
+/// then a label and a field) stacks the label over the field with the
+/// surface behind both, rather than in a stacked row of its own.
+#[test]
+fn a_collapsed_grid_keeps_a_one_row_backdrop_behind_its_cells() {
+    use crate::view::{Surface, TextInput};
+    for width in [150.0, 600.0] {
+        let ui = run(LayoutMetrics::macos(), width, 300.0, || {
+            Grid::new()
+                .collapse(GridCollapse::Stack)
+                .row([
+                    GridItem::new(Surface::new().test_id("backdrop"))
+                        .span(2)
+                        .behind(),
+                    GridItem::new(Text::new("Display name:")),
+                    GridItem::new(TextInput::new().width(220.0).test_id("field")),
+                ])
+                .into()
+        });
+        let label = frame(&ui, "Display name:");
+        let field = ui.widget(ui.find_by_test_id("field").expect("field")).frame;
+        let backdrop = ui
+            .widget(ui.find_by_test_id("backdrop").expect("backdrop"))
+            .frame;
+        if width < 200.0 {
+            assert!(
+                field.y >= label.y + label.height,
+                "stacked: {label:?} {field:?}"
+            );
+        }
+        let bottom = (label.y + label.height).max(field.y + field.height);
+        assert!(
+            backdrop.y <= label.y.min(field.y) && backdrop.y + backdrop.height >= bottom,
+            "{width}: the backdrop is behind both cells: {backdrop:?}, {label:?}, {field:?}"
+        );
+        assert_eq!(
+            backdrop.width, width,
+            "{width}: it spans the grid: {backdrop:?}"
+        );
+    }
+}
+
+/// A backdrop has no baseline to share: a card in front of it stays at the
+/// top of the cell (a text-less surface's baseline is its bottom edge, so
+/// it used to push the card down to its foot), and a press on the card
+/// reaches the card, not the backdrop behind it.
+#[test]
+fn a_backdrop_does_not_move_or_cover_the_card_in_front_of_it() {
+    use crate::view::Surface;
+    let ui = run(LayoutMetrics::macos(), 420.0, 300.0, || {
+        Grid::new()
+            .row([
+                GridItem::new(Surface::new().width(200.0).height(80.0).test_id("section")).behind(),
+                GridItem::new(
+                    Surface::new()
+                        .width(120.0)
+                        .height(40.0)
+                        .on_click(|| {})
+                        .test_id("card"),
+                ),
+            ])
+            .into()
+    });
+    let section_id = ui.find_by_test_id("section").expect("section");
+    let card_id = ui.find_by_test_id("card").expect("card");
+    let section = ui.absolute_frame(section_id);
+    let card = ui.absolute_frame(card_id);
+    assert_eq!(card.y, section.y, "{card:?} over {section:?}");
+    let (x, y) = (card.x + card.width / 2.0, card.y + card.height / 2.0);
+    assert_eq!(ui.hit_test(crate::WindowId(1), x, y), Some(card_id));
+}
+
+/// Only a cell marked `behind()` is a backdrop when a grid stacks: a
+/// control spanning two rows is a cell like any other and takes a stacked
+/// row of its own, never another control's frame.
+#[test]
+fn a_collapsed_grid_stacks_a_row_spanning_control_on_its_own_row() {
+    for width in [320.0, 120.0] {
+        let ui = run(LayoutMetrics::macos(), width, 400.0, || {
+            Grid::new()
+                .collapse(GridCollapse::Stack)
+                .columns([GridColumn::fit(), GridColumn::fit()])
+                .row([
+                    GridItem::new(Button::new("Open")),
+                    GridItem::new(Button::new("Edit")).row_span(2),
+                ])
+                .row([GridItem::new(Button::new("Delete"))])
+                .into()
+        });
+        let frames = ["Open", "Edit", "Delete"].map(|t| frame(&ui, t));
+        for (i, a) in frames.iter().enumerate() {
+            for b in &frames[i + 1..] {
+                let apart = a.x + a.width <= b.x
+                    || b.x + b.width <= a.x
+                    || a.y + a.height <= b.y
+                    || b.y + b.height <= a.y;
+                assert!(apart, "{width}: {a:?} overlaps {b:?}");
+            }
+        }
+        if width < 200.0 {
+            let [open, edit, delete] = frames;
+            assert!(open.y < edit.y && edit.y < delete.y, "{frames:?}");
+        }
+    }
+}
+
+/// A hidden cell takes no stacked row, so it leaves no extra gap.
+#[test]
+fn a_collapsed_grid_leaves_no_gap_for_a_hidden_cell() {
+    let ui = run(LayoutMetrics::macos(), 120.0, 300.0, || {
+        Grid::new()
+            .collapse(GridCollapse::Stack)
+            .row_spacing(10.0)
+            .row([
+                GridItem::new(Text::new("first label")),
+                GridItem::new(Text::new("gone").hidden(true)),
+            ])
+            .row([
+                GridItem::new(Text::new("second label")),
+                GridItem::new(Text::new("third label")),
+            ])
+            .into()
+    });
+    let first = frame(&ui, "first label");
+    let second = frame(&ui, "second label");
+    let third = frame(&ui, "third label");
+    assert!(third.y > second.y, "stacked: {second:?} {third:?}");
+    assert_eq!(
+        second.y - (first.y + first.height),
+        10.0,
+        "{first:?} {second:?}"
+    );
+}
+
+/// The width a grid needs before it stacks counts a truncating label at
+/// the width it can shrink to, as the layout does: a long file name that
+/// truncates sits beside its tag in a narrow grid, and fits its column
+/// rather than pushing the tag over.
+#[test]
+fn a_truncating_label_does_not_make_a_grid_collapse() {
+    use crate::protocol::Truncation;
+    let ui = run(LayoutMetrics::macos(), 190.0, 300.0, || {
+        Grid::new()
+            .collapse(GridCollapse::Stack)
+            .columns([GridColumn::fill(), GridColumn::fit()])
+            .row([
+                GridItem::new(
+                    Text::new("a-very-long-file-name-from-the-camera-0001.jpeg")
+                        .truncation(Truncation::End),
+                ),
+                GridItem::new(Text::new("tag")),
+            ])
+            .into()
+    });
+    let name = frame(&ui, "a-very-long-file-name-from-the-camera-0001.jpeg");
+    let tag = frame(&ui, "tag");
+    assert_eq!(tag.y, name.y, "side by side: {name:?} {tag:?}");
+    assert!(tag.x >= name.x + name.width, "{name:?} {tag:?}");
+    assert!(
+        tag.x + tag.width <= 190.0 + 2.0,
+        "the tag is in the window: {tag:?}"
+    );
+    assert!(tag.width >= 20.0, "the tag keeps its width: {tag:?}");
 }

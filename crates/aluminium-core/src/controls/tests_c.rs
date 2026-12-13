@@ -234,7 +234,7 @@ fn only_default_and_cancel_put_a_keyboard_role_on_the_surface() {
 /// container paints with the tokens WS-9C added for it.
 #[test]
 fn the_shell_containers_have_styles_on_their_own_tokens() {
-    use crate::theme::{Color, ColorToken as T, ComponentStyle, Components};
+    use crate::theme::{Color, ColorToken as T, ComponentStyle, Components, MetricToken as M};
     let c = Components::standard();
     for (name, style) in [
         ("sidebar", c.sidebar),
@@ -261,7 +261,12 @@ fn the_shell_containers_have_styles_on_their_own_tokens() {
     assert_eq!(c.button.bordered.rest.border, token(T::Border));
     assert_eq!(c.checkbox.rest.border, token(T::StrongBorder));
     assert_eq!(c.radio.rest.border, token(T::StrongBorder));
-    assert_eq!(c.group.rest.border, token(T::Separator));
+    // A group and a boxed list draw the group's own border and radius
+    // (WS-9 Phase D), not the separator's or the radius scale's.
+    assert_eq!(c.group.rest.border, token(T::GroupBorder));
+    assert_eq!(c.list.rest.border, token(T::GroupBorder));
+    assert_eq!(c.group.rest.radius, Some(M::RadiusGroup.into()));
+    assert_eq!(c.list.rest.radius, Some(M::RadiusGroup.into()));
 }
 
 /// Stroke widths come from the theme's stroke scale.

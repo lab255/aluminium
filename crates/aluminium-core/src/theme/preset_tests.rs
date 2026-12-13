@@ -135,7 +135,9 @@ fn the_macos_preset_keeps_the_former_system_values() {
     let c = &t.colors;
     let adaptive = |l: Rgba, d: Rgba| Color::Adaptive { light: l, dark: d };
     assert_eq!(c.label, Color::System(SystemColor::Label));
-    assert_eq!(c.on_accent, Color::Rgba(Rgba::rgb(255, 255, 255)));
+    // Changed on purpose (WAVE4B §2.3): the platform's text-on-accent
+    // colour (white on macOS) rather than a fixed white.
+    assert_eq!(c.on_accent, Color::System(SystemColor::TextOnAccent));
     assert_eq!(
         c.elevated_background,
         Color::System(SystemColor::ControlBackground)

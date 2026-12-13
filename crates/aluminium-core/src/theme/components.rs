@@ -283,14 +283,13 @@ impl Components {
         }
     }
 
-    /// [`Components::standard`] as Windows 11 draws it: a group (a
-    /// settings card) has the control corner radius, `RadiusMedium` (4pt
-    /// under `Theme::fluent`), as WinUI's `SettingsCard` does, not the
-    /// overlay radius.
+    /// [`Components::standard`] as Windows 11 draws it. A group (a
+    /// settings card) has the control corner radius, 4pt, as WinUI's
+    /// `SettingsCard` does, not the overlay radius: the standard group
+    /// reads `MetricToken::RadiusGroup`, which `Theme::fluent` sets to 4
+    /// (WS-9 Phase D), so nothing here overrides it.
     pub fn fluent() -> Components {
-        let mut components = Components::standard();
-        components.group.rest.radius = Some(MetricToken::RadiusMedium.into());
-        components
+        Components::standard()
     }
 
     /// The style of `variant` among the button styles.
@@ -596,8 +595,8 @@ mod standard {
         ComponentStyle::new(
             StateStyle::default()
                 .background(T::GroupBackground)
-                .border(T::Separator, HAIRLINE)
-                .radius(M::RadiusLarge),
+                .border(T::GroupBorder, HAIRLINE)
+                .radius(M::RadiusGroup),
         )
     }
 
@@ -606,8 +605,8 @@ mod standard {
         ComponentStyle::new(
             StateStyle::default()
                 .background(T::ControlBackground)
-                .border(T::Separator, HAIRLINE)
-                .radius(M::RadiusMedium),
+                .border(T::GroupBorder, HAIRLINE)
+                .radius(M::RadiusGroup),
         )
     }
 

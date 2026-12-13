@@ -34,6 +34,8 @@ mod tokens;
 mod typography;
 
 #[cfg(test)]
+mod defaults_tests;
+#[cfg(test)]
 mod layout_tests;
 #[cfg(test)]
 mod preset_tests;
@@ -46,7 +48,10 @@ pub use idiom::{
     ButtonOrder, FormContext, FormStyle, Idiom, LabelAlignment, MenuPlacement, Platform, ReturnKey,
     SettingsPresentation,
 };
-pub use kit::{ContrastIssue, DesignKit, KitError, KitWarning};
+pub use kit::{
+    Accent, ContrastIssue, Density, DesignKit, ElevationStyle, FocusRing, KitError, KitWarning,
+    MotionStyle, Neutral, RadiusScale, RadiusStyle, Stroke as KitStroke, TypeRamp,
+};
 pub use layout::{LayoutMetrics, Space, WidthRange};
 pub use tokens::{
     Contrast, ControlStyle, Easing, Elevation, ElevationLevel, Elevations, FocusRingStyle, Insets,
@@ -99,6 +104,12 @@ pub struct Theme {
     /// ([`kit::NATIVE_EXCEPTIONS`]), and only for pairs whose colours are
     /// still the preset's.
     pub native_palette: Option<Platform>,
+    /// Who paints the window. `None` (every platform preset): the platform
+    /// does, with its own window colour or material. `Some` (every design
+    /// kit): the core paints the window and its title bar with this colour,
+    /// so chrome and content are one surface. Applied from the theme in
+    /// scope at a window's root, and re-applied when it changes.
+    pub window_background: Option<Color>,
 }
 
 impl Default for Theme {
