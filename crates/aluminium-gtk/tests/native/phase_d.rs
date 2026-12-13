@@ -7,6 +7,7 @@ use crate::harness::Case;
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, PointerPress};
 use aluminium_core::prelude::*;
+use aluminium_core::theme::{ControlStyle, ThemeScope};
 use aluminium_core::{Event, HeuristicMeasurer, WidgetId, WindowId};
 use aluminium_gtk::GtkTestDriver;
 use gtk4::prelude::*;
@@ -43,6 +44,18 @@ pub const CASES: &[Case] = &[
     (
         "under_the_macos_idiom_return_goes_to_the_default_button",
         under_the_macos_idiom_return_goes_to_the_default_button,
+    ),
+    (
+        "themed_control_states_reach_at_spi",
+        themed_control_states_reach_at_spi,
+    ),
+    (
+        "selected_and_required_reach_at_spi",
+        selected_and_required_reach_at_spi,
+    ),
+    (
+        "scroll_to_visible_scrolls_the_least_distance",
+        scroll_to_visible_scrolls_the_least_distance,
     ),
 ];
 
@@ -361,4 +374,160 @@ fn return_in_a_field_submits_then_fires_the_default() {
 fn under_the_macos_idiom_return_goes_to_the_default_button() {
     assert_eq!(press_return_on("other", false), ["default"]);
     assert_eq!(press_return_on("surface", false), ["default"]);
+}
+
+// ---- accessibility -----------------------------------------------------------
+
+/// Lines that differ, for a readable failure.
+fn diff(ours: &str, theirs: &str) -> String {
+    let (a, b): (Vec<&str>, Vec<&str>) = (ours.lines().collect(), theirs.lines().collect());
+    let mut out = String::new();
+    for i in 0..a.len().max(b.len()) {
+        let (x, y) = (a.get(i).copied(), b.get(i).copied());
+        if x != y {
+            out.push_str(&format!(
+                "  line {i}:\n    gtk:      {x:?}\n    headless: {y:?}\n"
+            ));
+        }
+    }
+    out
+}
+
+fn assert_a11y_equal(app: impl Fn() -> App) {
+    let driver = boot(app());
+    let ours = driver.a11y_tree().expect("AT-SPI tree");
+    let theirs = HeadlessUi::new(app()).a11y_tree();
+    assert!(
+        ours == theirs,
+        "the AT-SPI tree differs from headless:\n{}\nfull GTK tree:\n{ours}",
+        diff(&ours, &theirs)
+    );
+}
+
+/// Themed controls (surfaces with a control's role) report the control's
+/// state: enabled, checked, value within its range, the selected item.
+fn themed_control_states_reach_at_spi() {
+    if !crate::harness::accessibility_bus_available() {
+        return;
+    }
+    assert_a11y_equal(|| {
+        App::new().window(
+            Window::new("Themed", || {
+                ThemeScope::control_style(
+                    ControlStyle::Themed,
+                    Column::new()
+                        .padding(12.0)
+                        .gap(8.0)
+                        .child(Checkbox::new("Agree").checked(|| true))
+                        .child(Checkbox::new("Off").checked(|| false).enabled(false))
+                        .child(Switch::new().checked(|| true))
+                        .child(Slider::new(0.0, 10.0).value(|| 4.0))
+                        .child(ProgressBar::new().range(0.0, 100.0).value(|| 25.0))
+                        .child(Select::new(["One", "Two", "Three"]).selected(|| 1))
+                        .child(Button::new("Disabled").enabled(false)),
+                )
+                .into()
+            })
+            .size(400.0, 500.0),
+        )
+    });
+}
+
+/// `AccessibilitySelected` and `AccessibilityRequired` on native widgets.
+fn selected_and_required_reach_at_spi() {
+    if !crate::harness::accessibility_bus_available() {
+        return;
+    }
+    assert_a11y_equal(|| {
+        App::new().window(
+            Window::new("States", || {
+                Column::new()
+                    .padding(12.0)
+                    .gap(8.0)
+                    .child(Text::new("Row one").a11y_selected(true))
+                    .child(Text::new("Row two").a11y_selected(false))
+                    .child(TextInput::new().a11y_label("Name").a11y_required(true))
+                    .into()
+            })
+            .size(300.0, 200.0),
+        )
+    });
+}
+
+// ---- scroll to visible -------------------------------------------------------
+
+thread_local! {
+    static ROW_HANDLES: RefCell<Vec<FocusHandle>> = const { RefCell::new(Vec::new()) };
+    static TARGET_ROW: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// 40 rows of 20 points in a 100-point scroll view; row `i`'s handle
+/// scrolls it into view.
+fn rows_app() -> App {
+    App::new().window(
+        Window::new("Rows", || {
+            let handles: Vec<FocusHandle> = (0..40).map(|_| FocusHandle::new()).collect();
+            ROW_HANDLES.with(|h| *h.borrow_mut() = handles.clone());
+            let mut column = Column::new();
+            for (i, handle) in handles.iter().enumerate() {
+                column = column.child(
+                    Surface::new()
+                        .height(20.0)
+                        .focus_handle(handle)
+                        .child(Text::new(format!("Row {i}"))),
+                );
+            }
+            Column::new()
+                .padding(10.0)
+                .child(Scroll::new(column).height(100.0).test_id("scroll"))
+                .child(Button::new("Show").on_click(|| {
+                    let row = TARGET_ROW.with(|t| t.get());
+                    ROW_HANDLES.with(|h| h.borrow()[row].scroll_to_visible());
+                }))
+                .into()
+        })
+        .size(300.0, 200.0),
+    )
+}
+
+fn scroll_value(driver: &GtkTestDriver, scroll: WidgetId) -> f64 {
+    driver
+        .native_widget(scroll)
+        .and_downcast::<gtk4::ScrolledWindow>()
+        .expect("a scrolled window")
+        .vadjustment()
+        .value()
+}
+
+/// `ScrollToVisible` scrolls by the least distance: a row below the view
+/// ends at its bottom, a row above starts at its top, and a visible row
+/// moves nothing.
+fn scroll_to_visible_scrolls_the_least_distance() {
+    // The headless build first: building the app again replaces the
+    // thread's handles with that build's.
+    let scroll = by_test_id(rows_app(), "scroll");
+    let mut driver = boot(rows_app());
+    let button = find_text(&driver, "Show").unwrap();
+    let show = |driver: &mut GtkTestDriver, row: usize| {
+        TARGET_ROW.with(|t| t.set(row));
+        driver.perform(button, NativeAction::Click);
+        driver.pump(SETTLE);
+    };
+    assert_eq!(scroll_value(&driver, scroll), 0.0);
+    let page = driver
+        .native_widget(scroll)
+        .and_downcast::<gtk4::ScrolledWindow>()
+        .unwrap()
+        .vadjustment()
+        .page_size();
+    assert!(page < 200.0, "the view shows fewer than ten rows ({page})");
+    // Row 10 spans 200..220: its bottom at the view's bottom.
+    show(&mut driver, 10);
+    assert_eq!(scroll_value(&driver, scroll), 220.0 - page);
+    // Row 9 (180..200) is in view: nothing moves.
+    show(&mut driver, 9);
+    assert_eq!(scroll_value(&driver, scroll), 220.0 - page);
+    // Row 2 (40..60) is above: its top at the view's top.
+    show(&mut driver, 2);
+    assert_eq!(scroll_value(&driver, scroll), 40.0);
 }

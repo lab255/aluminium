@@ -73,6 +73,7 @@ mod number;
 mod palette;
 mod pointer;
 mod props;
+mod scroll;
 mod shape;
 mod sheets;
 mod test_im;
@@ -264,10 +265,22 @@ pub(crate) struct WidgetState {
     /// Props that paint a system colour, one per kind, re-applied when the
     /// appearance flips.
     pub(crate) system_props: Vec<Prop>,
+    /// Surfaces: the themed control's state, for accessibility.
+    pub(crate) control: ControlState,
     /// Labels.
     wrap: bool,
     line_limit: u32,
     truncation: Option<Truncation>,
+}
+
+/// A themed control's state, as its surface reports it to assistive
+/// technology (see `a11y::apply_control_state`).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ControlState {
+    pub(crate) checked: bool,
+    pub(crate) indeterminate: bool,
+    pub(crate) items: Vec<String>,
+    pub(crate) selected: usize,
 }
 
 /// What this backend supports beyond the base protocol.
@@ -564,6 +577,8 @@ struct AfterBatch {
     focus: Vec<WidgetId>,
     dialogs: Vec<dialogs::DialogRequest>,
     alerts: Vec<alerts::AlertRequest>,
+    /// `ScrollToVisible` requests, run once the batch is laid out.
+    scroll: Vec<WidgetId>,
     /// Panels taken down with their window, still owed a completion.
     cancelled_dialogs: Vec<u64>,
     quit: bool,
@@ -622,6 +637,9 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
         focus::request(shared, id);
     }
     focus::sync(shared);
+    for id in after.scroll {
+        scroll::scroll_to_visible(shared, id);
+    }
     sync_appearance(shared);
     sync_scales(shared);
     for request in after.dialogs {
@@ -671,6 +689,7 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
         } => native::create(shared, id, kind, parent, props, before),
         Mutation::Reorder { id, before } => native::reorder(shared, id, before),
         Mutation::Focus { id } => after.focus.push(id),
+        Mutation::ScrollToVisible { id } => after.scroll.push(id),
         Mutation::SetProp { id, prop } => {
             // Taken out of the map while it is changed: a prop may need
             // `shared.state` (a radio rebuild wires fresh rows).

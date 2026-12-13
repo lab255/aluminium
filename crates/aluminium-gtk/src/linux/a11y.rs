@@ -95,6 +95,9 @@ pub(super) fn apply(entry: &mut WidgetEntry, prop: &Prop) -> bool {
             if label.is_empty() {
                 node.reset_property(gtk4::AccessibleProperty::Label);
                 entry.state.a11y_label = None;
+                if entry.kind == WidgetKind::Surface && !entry.state.control.items.is_empty() {
+                    sync_selected(entry);
+                }
             } else {
                 node.update_property(&[gtk4::accessible::Property::Label(label)]);
                 if matches!(entry.native, Native::Select { .. }) {
@@ -135,9 +138,94 @@ pub(super) fn apply(entry: &mut WidgetEntry, prop: &Prop) -> bool {
                 entry.state.a11y_role = Some(*role);
             }
         }
+        Prop::AccessibilitySelected(selected) => {
+            node.update_state(&[gtk4::accessible::State::Selected(Some(*selected))]);
+        }
+        Prop::AccessibilityRequired(required) => {
+            node.update_property(&[gtk4::accessible::Property::Required(*required)]);
+        }
+        prop if entry.kind == WidgetKind::Surface => return apply_control_state(entry, prop),
         _ => return false,
     }
     true
+}
+
+/// A themed control's state on its surface (`Enabled`, `Checked`,
+/// `Indeterminate`, `Value` with `Range`, `Items` with `Selected`), which
+/// the core sends so assistive technology sees the control the surface
+/// draws: GTK's accessible `disabled`, `checked` and `busy` states and its
+/// `value-*` properties, which AT-SPI exports as the states and the Value
+/// interface. Only the accessible object changes: the surface stays
+/// sensitive (a themed control ignores input itself while disabled).
+/// Returns `false` for any other prop.
+fn apply_control_state(entry: &mut WidgetEntry, prop: &Prop) -> bool {
+    let node = node(&entry.native);
+    let control = &mut entry.state.control;
+    match prop {
+        Prop::Enabled(enabled) => {
+            node.update_state(&[gtk4::accessible::State::Disabled(!*enabled)]);
+        }
+        Prop::Checked(checked) => {
+            control.checked = *checked;
+            sync_checked(&node, control);
+        }
+        Prop::Indeterminate(on) => {
+            control.indeterminate = *on;
+            node.update_state(&[gtk4::accessible::State::Busy(*on)]);
+            sync_checked(&node, control);
+        }
+        Prop::Value(value) => {
+            node.update_property(&[gtk4::accessible::Property::ValueNow(*value)]);
+        }
+        Prop::Range { min, max } => {
+            node.update_property(&[
+                gtk4::accessible::Property::ValueMin(*min),
+                gtk4::accessible::Property::ValueMax(*max),
+            ]);
+        }
+        Prop::Items(items) => {
+            control.items = items.clone();
+            sync_selected(entry);
+        }
+        Prop::Selected(selected) => {
+            control.selected = *selected;
+            sync_selected(entry);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// The checked state, mixed while indeterminate.
+fn sync_checked(node: &gtk4::Widget, control: &super::ControlState) {
+    use gtk4::AccessibleTristate as T;
+    let state = match (control.indeterminate, control.checked) {
+        (true, _) => T::Mixed,
+        (false, true) => T::True,
+        (false, false) => T::False,
+    };
+    node.update_state(&[gtk4::accessible::State::Checked(state)]);
+}
+
+/// The selected item's title as the value text (a themed select or radio
+/// group is one element whose value is its choice).
+///
+/// GTK 4.14's AT-SPI Value interface has no text, so while the app gives
+/// the control no label the selected item is also its accessible name, as
+/// GTK names its own drop-down after the displayed item.
+fn sync_selected(entry: &mut WidgetEntry) {
+    let node = node(&entry.native);
+    let item = entry.state.control.items.get(entry.state.control.selected);
+    match item {
+        Some(item) => node.update_property(&[gtk4::accessible::Property::ValueText(item)]),
+        None => node.reset_property(gtk4::AccessibleProperty::ValueText),
+    }
+    if entry.state.a11y_label.is_none() {
+        match item {
+            Some(item) => node.update_property(&[gtk4::accessible::Property::Label(item)]),
+            None => node.reset_property(gtk4::AccessibleProperty::Label),
+        }
+    }
 }
 
 /// Whether assistive technology must not see the widget: the app hid it,
@@ -186,7 +274,7 @@ pub(crate) mod atspi {
     use super::super::canvas::Canvas;
     use super::super::native::Native;
     use super::super::{Shared, State};
-    use aluminium_core::protocol::{WidgetId, WidgetKind, WindowId};
+    use aluminium_core::protocol::{AccessibilityRole, WidgetId, WidgetKind, WindowId};
     use gtk4::gio;
     use gtk4::glib;
     use gtk4::prelude::*;
@@ -200,6 +288,8 @@ pub(crate) mod atspi {
     const FOCUSED: u32 = 12;
     const MULTI_LINE: u32 = 17;
     const SENSITIVE: u32 = 24;
+    const SELECTED: u32 = 23;
+    const REQUIRED: u32 = 33;
     /// `ATSPI_ROLE_PASSWORD_TEXT`.
     const ROLE_PASSWORD_TEXT: u32 = 40;
     const TIMEOUT_MS: i32 = 5000;
@@ -347,6 +437,11 @@ pub(crate) mod atspi {
             .get()
         }
 
+        /// The Value interface's text (GTK's `value-text`), when set.
+        fn value_text(&self, node: &Node) -> Option<String> {
+            self.property(node, "org.a11y.atspi.Value", "Text")?.get()
+        }
+
         fn value(&self, node: &Node) -> Option<f64> {
             self.property(node, "org.a11y.atspi.Value", "CurrentValue")?
                 .get()
@@ -433,6 +528,10 @@ pub(crate) mod atspi {
         /// themed control): it is focusable as that control is, so the
         /// dump does not say `focusable`.
         control_role: bool,
+        /// The kind whose value the widget reports: its own, or for a
+        /// surface with a control's role (a themed control) that
+        /// control's, as the headless reference reads it.
+        value_kind: WidgetKind,
         /// The test identifier, when the native widget carries it.
         identifier: Option<String>,
         /// A scroll's or surface's content.
@@ -477,11 +576,30 @@ pub(crate) mod atspi {
                     has_label: entry.state.a11y_label.is_some(),
                     has_help: entry.state.a11y_help.is_some(),
                     control_role: entry.state.a11y_role.is_some_and(|r| r.is_interactive()),
+                    value_kind: value_kind(entry.kind, entry.state.a11y_role),
                     identifier,
                     content,
                 })
             })
             .collect()
+    }
+
+    /// The headless reference's `value_kind`: a surface with a control's
+    /// role reports that control's value.
+    fn value_kind(kind: WidgetKind, role: Option<AccessibilityRole>) -> WidgetKind {
+        if kind != WidgetKind::Surface {
+            return kind;
+        }
+        match role {
+            Some(AccessibilityRole::Checkbox) => WidgetKind::Checkbox,
+            Some(AccessibilityRole::Switch) => WidgetKind::Switch,
+            Some(AccessibilityRole::Slider) => WidgetKind::Slider,
+            Some(AccessibilityRole::SpinButton) => WidgetKind::NumberInput,
+            Some(AccessibilityRole::ProgressIndicator) => WidgetKind::ProgressBar,
+            Some(AccessibilityRole::PopUpButton) => WidgetKind::Select,
+            Some(AccessibilityRole::RadioGroup) => WidgetKind::RadioGroup,
+            _ => WidgetKind::Surface,
+        }
     }
 
     /// This process's application object on the accessibility bus.
@@ -802,7 +920,20 @@ pub(crate) mod atspi {
             if let Some(identifier) = &item.identifier {
                 let _ = write!(out, " id={identifier:?}");
             }
-            match item.kind {
+            let themed = item.kind == WidgetKind::Surface;
+            match item.value_kind {
+                WidgetKind::Select | WidgetKind::RadioGroup if themed => {
+                    // The value text where GTK exports one, else the name
+                    // the backend gives an unlabelled control.
+                    let item = bus
+                        .value_text(&control)
+                        .filter(|t| !t.is_empty())
+                        .or_else(|| {
+                            (!item.has_label).then(|| bus.string_property(&control, "Name"))
+                        })
+                        .unwrap_or_default();
+                    let _ = write!(out, " selected={item:?}");
+                }
                 WidgetKind::TextInput | WidgetKind::TextArea => {
                     let _ = write!(out, " value={:?}", bus.text(&control).unwrap_or_default());
                 }
@@ -859,6 +990,12 @@ pub(crate) mod atspi {
             }
             if !has(states, SENSITIVE) {
                 let _ = write!(out, " disabled");
+            }
+            if has(states, SELECTED) {
+                let _ = write!(out, " selected");
+            }
+            if has(states, REQUIRED) {
+                let _ = write!(out, " required");
             }
             if item.kind == WidgetKind::Surface && !item.control_role && has(states, FOCUSABLE) {
                 let _ = write!(out, " focusable");

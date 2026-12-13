@@ -476,7 +476,13 @@ fn build(
             Native::Separator(gtk4::Separator::new(gtk4::Orientation::Horizontal))
         }
         WidgetKind::Surface => {
-            let canvas = Canvas::with_role(role.unwrap_or(gtk4::AccessibleRole::Group));
+            use gtk4::AccessibleRole as R;
+            let canvas = match role.unwrap_or(R::Group) {
+                role @ (R::Slider | R::SpinButton | R::ProgressBar) => {
+                    Canvas::range_with_role(role)
+                }
+                role => Canvas::with_role(role),
+            };
             let style = super::canvas::SurfaceStyle::default();
             canvas.set_surface_style(style);
             Native::Surface {
