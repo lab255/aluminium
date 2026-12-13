@@ -497,6 +497,13 @@ pub enum AccessibilityRole {
     /// exposed as `RadioButton` children of it, and a themed radio
     /// option carries this role on its own surface.
     RadioButton,
+    /// A status message: a toast, a banner's text, a status bar item.
+    /// Assistive technology treats it as a polite live region (AppKit
+    /// `NSAccessibilityRole` group with the status subrole, UIA
+    /// `LiveSetting::Polite`, ATK `ROLE_STATUSBAR`/`GTK_ACCESSIBLE_ROLE_STATUS`).
+    /// To have a message read out when it appears, also call
+    /// [`announce`](crate::view::announce).
+    Status,
 }
 
 impl AccessibilityRole {
@@ -528,6 +535,7 @@ impl AccessibilityRole {
             AccessibilityRole::Log => "log",
             AccessibilityRole::SplitGroup => "split-group",
             AccessibilityRole::RadioButton => "radio-button",
+            AccessibilityRole::Status => "status",
         }
     }
 
@@ -933,6 +941,10 @@ pub struct Capabilities {
     /// scrim the Cancel role, so Escape dismisses it, and themed buttons
     /// their own role, so Return and Escape reach them as native ones.
     pub surface_button_roles: bool,
+    /// Reads `Mutation::Announce` messages out through assistive
+    /// technology (AppKit `NSAccessibilityAnnouncementRequestedNotification`,
+    /// UIA `RaiseNotificationEvent`, GTK `gtk_accessible_announce`).
+    pub announcements: bool,
 }
 
 /// A settable property of a native widget.
@@ -1456,6 +1468,15 @@ pub enum Mutation {
     /// widget in no scroll view. Always supported.
     ScrollToVisible {
         id: WidgetId,
+    },
+    /// Have assistive technology read `message` out politely (after what
+    /// it is reading), without moving focus: a toast appearing, a task
+    /// finishing. `window` is the window it concerns, if any (some
+    /// platforms post it on that window's element). Nothing is reported
+    /// back; with no screen reader running it does nothing.
+    Announce {
+        window: Option<WindowId>,
+        message: String,
     },
 }
 

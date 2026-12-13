@@ -768,6 +768,35 @@ pub fn set_clipboard_text(text: impl Into<String>) -> bool {
     .unwrap_or(false)
 }
 
+/// Have assistive technology read `message` out politely, without moving
+/// focus: for a toast or a finished task, which a screen reader would not
+/// otherwise notice. Concerns the current window, if any. Sent with the
+/// current batch. Returns `false` (with a warning in debug builds) when the
+/// backend lacks
+/// [`Capabilities::announcements`](crate::Capabilities::announcements),
+/// the message is empty, or no core is building or handling an event on
+/// this thread. Give the message's own view the
+/// [`AccessibilityRole::Status`](crate::AccessibilityRole::Status) role too.
+pub fn announce(message: impl Into<String>) -> bool {
+    let message = message.into();
+    if message.is_empty() {
+        return false;
+    }
+    crate::runtime::with_current_host(|host, window, _| {
+        let has = host.capabilities().announcements;
+        if require(host, has, "announcements", "an announcement") {
+            host.emit(Mutation::Announce {
+                window,
+                message: message.clone(),
+            });
+            true
+        } else {
+            false
+        }
+    })
+    .unwrap_or(false)
+}
+
 /// Open `url` in the user's default handler (the browser for `https:`,
 /// the mail client for `mailto:`). Sent with the current batch. Returns
 /// `false` (with a warning in debug builds) when the backend lacks

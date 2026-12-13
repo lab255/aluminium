@@ -218,6 +218,9 @@ export const schema = {
         "23": {
           "RadioButton": "UNIT"
         },
+        "24": {
+          "Status": "UNIT"
+        },
         "3": {
           "Button": "UNIT"
         },

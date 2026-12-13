@@ -30,7 +30,8 @@ export type AccessibilityRole =
   | 'WebArea'
   | 'Log'
   | 'SplitGroup'
-  | 'RadioButton';
+  | 'RadioButton'
+  | 'Status';
 
 export type AppEvent =
   | { Node: {

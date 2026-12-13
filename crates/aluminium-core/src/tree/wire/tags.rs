@@ -138,6 +138,7 @@ fn index_mutation(value: &Mutation) -> u8 {
         Mutation::SetClipboardText { .. } => 29,
         Mutation::OpenUrl { .. } => 30,
         Mutation::ScrollToVisible { .. } => 31,
+        Mutation::Announce { .. } => 32,
     }
 }
 
@@ -451,6 +452,7 @@ fn index_accessibility_role(value: &AccessibilityRole) -> u8 {
         AccessibilityRole::Log => 21,
         AccessibilityRole::SplitGroup => 22,
         AccessibilityRole::RadioButton => 23,
+        AccessibilityRole::Status => 24,
     }
 }
 
@@ -983,8 +985,12 @@ fn every_variant_encodes_as_its_declaration_index() {
         },
         Mutation::OpenUrl { url: String::new() },
         Mutation::ScrollToVisible { id: WidgetId(1) },
+        Mutation::Announce {
+            window: None,
+            message: String::new(),
+        },
     ];
-    assert_eq!(samples.len(), 32, "one sample per variant of Mutation");
+    assert_eq!(samples.len(), 33, "one sample per variant of Mutation");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_mutation(value) as usize,
@@ -1549,10 +1555,11 @@ fn every_variant_encodes_as_its_declaration_index() {
         AccessibilityRole::Log,
         AccessibilityRole::SplitGroup,
         AccessibilityRole::RadioButton,
+        AccessibilityRole::Status,
     ];
     assert_eq!(
         samples.len(),
-        24,
+        25,
         "one sample per variant of AccessibilityRole"
     );
     for (i, value) in samples.iter().enumerate() {

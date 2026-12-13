@@ -447,6 +447,7 @@ pub fn headless_capabilities() -> Capabilities {
         open_url: true,
         quit_requests: true,
         surface_button_roles: true,
+        announcements: true,
         ..Capabilities::default()
     }
 }

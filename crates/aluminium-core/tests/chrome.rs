@@ -1939,3 +1939,58 @@ fn headless_claims_only_the_snapshot_fields_it_fills() {
     assert!(!fields.contains(SnapshotFields::FIRST_BASELINE));
     assert!(!fields.contains(SnapshotFields::ALIGNMENT_RECT));
 }
+
+// ---- announcements (WS-1D2, for WS-10B toasts) ------------------------------
+
+#[test]
+fn announce_sends_a_polite_message_for_the_current_window() {
+    use aluminium_core::{announce, AccessibilityRole};
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("Main", || {
+        Column::new()
+            .child(Button::new("Save").on_click(|| {
+                assert!(announce("Saved"));
+                assert!(!announce(""), "an empty message is not sent");
+            }))
+            .child(
+                Surface::new()
+                    .a11y_role(AccessibilityRole::Status)
+                    .a11y_label("Saved")
+                    .child(Text::new("Saved").a11y_hidden(true)),
+            )
+            .into()
+    })));
+    assert!(ui.chrome.announcements.is_empty());
+    ui.click("Save");
+    let window = *ui.windows.keys().next().unwrap();
+    assert_eq!(
+        ui.chrome.announcements,
+        [(Some(window), "Saved".to_string())]
+    );
+    assert!(
+        ui.a11y_tree().contains("  status \"Saved\"\n"),
+        "{}",
+        ui.a11y_tree()
+    );
+    assert!(!AccessibilityRole::Status.is_interactive());
+}
+
+#[test]
+fn announce_without_the_capability_sends_nothing() {
+    use aluminium_core::announce;
+    let mut caps = aluminium_core::headless::headless_capabilities();
+    caps.announcements = false;
+    let sent = Rc::new(Cell::new(None));
+    let s = sent.clone();
+    let mut ui = HeadlessUi::with_capabilities(
+        App::new().window(Window::new("Main", move || {
+            let s = s.clone();
+            Button::new("Go")
+                .on_click(move || s.set(Some(announce("Done"))))
+                .into()
+        })),
+        caps,
+    );
+    ui.click("Go");
+    assert_eq!(sent.get(), Some(false));
+    assert!(ui.chrome.announcements.is_empty());
+}

@@ -52,6 +52,9 @@ pub struct AppChrome {
     pub clipboard: Option<String>,
     /// URLs the core asked to open, in order.
     pub opened_urls: Vec<String>,
+    /// Messages the core asked assistive technology to read out, in
+    /// order, with their window.
+    pub announcements: Vec<(Option<WindowId>, String)>,
     /// Decisions the core sent, by navigation id.
     pub navigation_decisions: BTreeMap<u64, bool>,
     next_navigation: u64,
@@ -260,6 +263,16 @@ impl HeadlessUi {
             }
             Mutation::SetClipboardText { text } => {
                 self.chrome.clipboard = Some(text);
+            }
+            Mutation::Announce { window, message } => {
+                assert!(!message.is_empty(), "Announce without a message");
+                if let Some(window) = window {
+                    assert!(
+                        self.windows.get(&window).is_some_and(|w| w.open),
+                        "Announce for a window that is not open: {window:?}"
+                    );
+                }
+                self.chrome.announcements.push((window, message));
             }
             Mutation::ScrollToVisible { id } => {
                 assert!(

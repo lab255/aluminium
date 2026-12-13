@@ -1743,6 +1743,24 @@ sends it.
 * Polish tags (`.polish_tag(...)`) are core-only metadata and never reach a
   backend (see `inspect.rs`).
 
+## Announcements
+
+`Capabilities::announcements`. `Mutation::Announce { window, message }`
+asks assistive technology to read `message` out politely, after what it
+is reading and without moving focus (AppKit: post
+`NSAccessibilityAnnouncementRequestedNotification` with a medium priority
+on the window or the app; Win32: `UiaRaiseNotificationEvent` with
+`NotificationProcessing_All` on the window's provider; GTK 4.14:
+`gtk_accessible_announce` with a medium priority). `window`, when set, is
+open. Nothing is reported back, and with no screen reader running it does
+nothing. The core sends it for `announce(..)`: a toast or a finished task
+a screen reader would not otherwise notice. A view that shows such a
+message has `AccessibilityRole::Status`, a polite live region (AppKit's
+status subrole, UIA `LiveSetting::Polite`, GTK
+`GTK_ACCESSIBLE_ROLE_STATUS`). Without the capability the core sends
+nothing; the headless reference records each message in
+`AppChrome::announcements`.
+
 ## Phase D capabilities
 
 | Capability | Covers |
@@ -1762,6 +1780,7 @@ sends it.
 | `quit_requests` | `Event::QuitRequested`. |
 | `clipboard_write`, `open_url` | `SetClipboardText`, `OpenUrl`. |
 | `surface_button_roles` | `ButtonRole` on a clickable Surface (keyboard dispatch step 4). |
+| `announcements` | Reads `Mutation::Announce` out ([Announcements](#announcements)). |
 
 The headless reference claims all of these except `surface_roles` and
 `icons`. The wire format is `PROTOCOL_VERSION` 2 from this phase on:
