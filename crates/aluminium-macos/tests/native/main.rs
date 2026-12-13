@@ -38,6 +38,7 @@ mod macos {
     mod text;
     mod threading;
     mod timer;
+    mod web_view;
     mod window;
 
     use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -70,6 +71,7 @@ mod macos {
         tests.extend_from_slice(text::TESTS);
         tests.extend_from_slice(threading::TESTS);
         tests.extend_from_slice(timer::TESTS);
+        tests.extend_from_slice(web_view::TESTS);
         tests.extend_from_slice(window::TESTS);
         // Last: it runs the real event loop to completion.
         tests.extend_from_slice(lifecycle::TESTS);

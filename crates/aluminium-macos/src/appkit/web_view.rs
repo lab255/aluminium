@@ -342,6 +342,9 @@ impl WebView {
             return;
         };
         self.expected = true;
+        // The page shown is on its way out: a message posted from here on
+        // waits for the new page's `didFinish`, as the contract has it.
+        self.loaded = false;
         self.start(&ns);
     }
 

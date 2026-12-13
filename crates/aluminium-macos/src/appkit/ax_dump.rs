@@ -191,8 +191,15 @@ impl Shared {
     fn dump_element(&self, element: &AnyObject, id: WidgetId, depth: usize, out: &mut String) {
         let role = ns_string_attr(element, sel!(accessibilityRole)).unwrap_or_default();
         let subrole = ns_string_attr(element, sel!(accessibilitySubrole));
-        let name =
-            role_name(&role, subrole.as_deref()).map_or_else(|| role.clone(), str::to_string);
+        let name = if element.downcast_ref::<objc2_web_kit::WKWebView>().is_some() {
+            // A WKWebView is a group in this process; the page's AXWebArea
+            // is its child, served by WebKit's content process once an
+            // assistive app connects (so not readable here). VoiceOver
+            // meets the web area there, and the dump names the widget so.
+            "web-area".to_string()
+        } else {
+            role_name(&role, subrole.as_deref()).map_or_else(|| role.clone(), str::to_string)
+        };
         let _ = write!(out, "{}{name}", "  ".repeat(depth));
 
         let value = value(element);
