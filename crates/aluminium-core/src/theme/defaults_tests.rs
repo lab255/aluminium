@@ -536,3 +536,66 @@ fn the_new_tokens_are_appended_and_resolve() {
         24.0
     );
 }
+
+/// Every kit's text tokens read as body text (4.5:1) on every background
+/// a label sits on, the sidebar included, in both appearances and in high
+/// contrast: what the testkit's layout `contrast` check holds every
+/// enabled label to, so a gallery or app in a kit has no contrast issues.
+/// The tertiary label and placeholder included (the presets follow the
+/// platform there, which may go below 4.5:1; see `CONTRAST_PAIRS`).
+#[test]
+fn every_kit_text_token_is_readable_on_every_label_background() {
+    use super::kit::color_space::{composite, contrast_ratio};
+    const TEXT: [ColorToken; 6] = [
+        ColorToken::Label,
+        ColorToken::SecondaryLabel,
+        ColorToken::TertiaryLabel,
+        ColorToken::Placeholder,
+        ColorToken::Link,
+        ColorToken::AccentText,
+    ];
+    const BACKGROUNDS: [ColorToken; 5] = [
+        ColorToken::WindowBackground,
+        ColorToken::ControlBackground,
+        ColorToken::ElevatedBackground,
+        ColorToken::GroupBackground,
+        ColorToken::SidebarBackground,
+    ];
+    let mut failures = Vec::new();
+    for row in &KITS {
+        for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+            let theme = (row.kit)().build_for(platform);
+            for appearance in [Appearance::Light, Appearance::Dark] {
+                for high_contrast in [false, true] {
+                    let rgba = |token: ColorToken| match theme.resolve_with(
+                        token,
+                        appearance,
+                        high_contrast,
+                    ) {
+                        ColorValue::Rgba(c) => Some(c),
+                        _ => None,
+                    };
+                    let window =
+                        rgba(ColorToken::WindowBackground).expect("a kit paints its window");
+                    for bg in BACKGROUNDS {
+                        let behind = composite(rgba(bg).expect("kit colour"), window);
+                        for text in TEXT {
+                            // A system colour (a system-accent kit's link)
+                            // is the platform's to keep readable.
+                            let Some(fg) = rgba(text) else { continue };
+                            let ratio = contrast_ratio(composite(fg, behind), behind);
+                            if ratio < 4.5 {
+                                failures.push(format!(
+                                    "{} {platform:?} {appearance:?} high contrast {high_contrast}: \
+                                     {text:?} on {bg:?} is {ratio:.2}:1",
+                                    row.name
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
