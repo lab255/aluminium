@@ -168,6 +168,26 @@ fn identifier(id: ToolbarItemId) -> String {
 
 const TRACKING_IDENTIFIER: &str = "aluminium.tracking-separator";
 
+/// A tracking separator bound to `split`'s first divider, and its
+/// identifier.
+fn tracking_separator(split: &NSSplitView) -> (Retained<NSString>, Retained<NSToolbarItem>) {
+    let id = NSString::from_str(TRACKING_IDENTIFIER);
+    let separator =
+        NSTrackingSeparatorToolbarItem::trackingSeparatorToolbarItemWithIdentifier_splitView_dividerIndex(
+            &id, split, 0,
+        );
+    (id, separator.into_super())
+}
+
+/// The title visibility for a toolbar whose delegate says `hidden`.
+fn title_visibility(hidden: bool) -> NSWindowTitleVisibility {
+    if hidden {
+        NSWindowTitleVisibility::Hidden
+    } else {
+        NSWindowTitleVisibility::Visible
+    }
+}
+
 /// A fresh identifier for each toolbar this process builds.
 fn toolbar_identifier(window: WindowId) -> Retained<NSString> {
     thread_local!(static BUILT: Cell<u64> = const { Cell::new(0) });
@@ -325,12 +345,8 @@ impl ToolbarDelegate {
             .tracked
             .set(split.map_or(0, |s| s as *const NSSplitView as usize));
         if let Some(split) = split {
-            let id = NSString::from_str(TRACKING_IDENTIFIER);
-            let separator =
-                NSTrackingSeparatorToolbarItem::trackingSeparatorToolbarItemWithIdentifier_splitView_dividerIndex(
-                    &id, split, 0,
-                );
-            items.insert(id.to_string(), separator.into_super());
+            let (id, separator) = tracking_separator(split);
+            items.insert(id.to_string(), separator);
             order.push(id);
         }
         order.extend(take(1));
@@ -347,6 +363,88 @@ impl ToolbarDelegate {
         *self.ivars().items.borrow_mut() = items;
         *self.ivars().order.borrow_mut() = order;
         *self.ivars().search_text.borrow_mut() = search_text;
+    }
+
+    /// Whether the toolbar has a sidebar toggle (a navigation item with the
+    /// `Sidebar` icon): the app's sign that its first split pane is a
+    /// sidebar.
+    fn has_sidebar_toggle(&self) -> bool {
+        self.ivars()
+            .model
+            .borrow()
+            .iter()
+            .any(|i| i.placement == ToolbarPlacement::Navigation && i.icon == Some(Icon::Sidebar))
+    }
+
+    /// Whether the window's title is hidden: with a tracking separator
+    /// after a sidebar toggle. A unified toolbar puts the title at its
+    /// leading edge, before the items; AppKit moves it past the tracking
+    /// separator only for a sidebar owned by an `NSSplitViewController`.
+    /// With a split view of our own the title would push the sidebar's
+    /// items past the divider, so the title is hidden, as sidebar windows
+    /// do. Without a sidebar toggle nothing goes over the sidebar and the
+    /// title stays. The window keeps its title either way (the Window
+    /// menu, assistive technology).
+    fn hides_title(&self) -> bool {
+        self.ivars().tracked.get() != 0 && self.has_sidebar_toggle()
+    }
+
+    /// Point the tracking separator at `split` (the window's first split
+    /// view, now), in place: re-bind it, insert it or remove it, leaving
+    /// every other item (a search field's text, a toggle's state) as it is.
+    fn retrack(&self, toolbar: &NSToolbar, split: Option<&NSSplitView>) {
+        let tracking = NSString::from_str(TRACKING_IDENTIFIER);
+        let at = self
+            .ivars()
+            .order
+            .borrow()
+            .iter()
+            .position(|i| **i == *tracking);
+        self.ivars()
+            .tracked
+            .set(split.map_or(0, |s| s as *const NSSplitView as usize));
+        match (at, split) {
+            (Some(_), Some(split)) => {
+                let item = self
+                    .ivars()
+                    .items
+                    .borrow()
+                    .get(TRACKING_IDENTIFIER)
+                    .cloned();
+                if let Some(separator) =
+                    item.and_then(|i| i.downcast::<NSTrackingSeparatorToolbarItem>().ok())
+                {
+                    separator.setSplitView(split);
+                    separator.setDividerIndex(0);
+                }
+            }
+            (Some(at), None) => {
+                self.ivars().order.borrow_mut().remove(at);
+                self.ivars().items.borrow_mut().remove(TRACKING_IDENTIFIER);
+                // No borrow held: AppKit may call back into the delegate.
+                toolbar.removeItemAtIndex(at as isize);
+            }
+            (None, Some(split)) => {
+                // After the sidebar toggles, which lead the order.
+                let at = self
+                    .ivars()
+                    .model
+                    .borrow()
+                    .iter()
+                    .filter(|i| {
+                        i.placement == ToolbarPlacement::Navigation && i.icon == Some(Icon::Sidebar)
+                    })
+                    .count();
+                let (id, separator) = tracking_separator(split);
+                self.ivars()
+                    .items
+                    .borrow_mut()
+                    .insert(id.to_string(), separator);
+                self.ivars().order.borrow_mut().insert(at, id.clone());
+                toolbar.insertItemWithItemIdentifier_atIndex(&id, at as isize);
+            }
+            (None, None) => {}
+        }
     }
 
     /// The principal items' identifiers.
@@ -583,18 +681,7 @@ impl Shared {
             let refs: Vec<&NSString> = centred.iter().map(|s| &**s).collect();
             toolbar.setCenteredItemIdentifiers(&NSSet::from_slice(&refs));
         }
-        // A unified toolbar puts the title at its leading edge, before the
-        // items; AppKit moves it past the tracking separator only for a
-        // sidebar owned by an `NSSplitViewController`. With a split view of
-        // our own the title would push the sidebar items past the divider,
-        // so the toolbar hides it, as sidebar windows do. The window keeps
-        // its title (the Window menu, assistive technology).
-        let tracking = delegate.order().iter().any(|i| i == TRACKING_IDENTIFIER);
-        native.setTitleVisibility(if tracking {
-            NSWindowTitleVisibility::Hidden
-        } else {
-            NSWindowTitleVisibility::Visible
-        });
+        native.setTitleVisibility(title_visibility(delegate.hides_title()));
         // `setToolbar:` grows the frame by the toolbar's whole height, but a
         // unified toolbar takes in the title bar, so the content view would
         // come out a title bar taller than the app asked for. Keep the
@@ -651,32 +738,35 @@ impl Shared {
         splits.into_iter().next().map(|(_, s)| s)
     }
 
-    /// After a batch: rebuild each toolbar whose window's first split view
-    /// changed (one created or destroyed since), so its tracking separator
-    /// follows the right divider.
+    /// After a batch: re-point the tracking separator of each toolbar
+    /// whose window's first split view changed (one created or destroyed
+    /// since), in place, so the toolbar's other items keep their state.
     pub(super) fn refresh_toolbar_tracking(self: &Rc<Self>) {
         let windows: Vec<(
-            WindowId,
             Retained<objc2_app_kit::NSWindow>,
+            Retained<NSToolbar>,
             Retained<ToolbarDelegate>,
         )> = self
             .state
             .borrow()
             .windows
-            .iter()
-            .filter_map(|(&id, e)| {
-                Some((id, e.window.clone(), e.toolbar.as_ref()?.delegate.clone()))
+            .values()
+            .filter_map(|e| {
+                let toolbar = e.toolbar.as_ref()?;
+                Some((
+                    e.window.clone(),
+                    toolbar.toolbar.clone(),
+                    toolbar.delegate.clone(),
+                ))
             })
             .collect();
-        for (id, window, delegate) in windows {
+        for (window, toolbar, delegate) in windows {
             let split = self.first_split_in(&window);
-            let now = split.as_deref().map_or(0, |s| {
-                let s: &NSSplitView = s;
-                s as *const NSSplitView as usize
-            });
+            let split = split.as_deref().map(|s| -> &NSSplitView { s });
+            let now = split.map_or(0, |s| s as *const NSSplitView as usize);
             if now != delegate.ivars().tracked.get() {
-                let model = delegate.ivars().model.borrow().clone();
-                self.set_toolbar(id, Some(NativeToolbar::new(model)));
+                delegate.retrack(&toolbar, split);
+                window.setTitleVisibility(title_visibility(delegate.hides_title()));
             }
         }
     }

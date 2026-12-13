@@ -43,6 +43,14 @@ pub const TESTS: &[(&str, fn())] = &[
         a_toolbar_keeps_the_content_size_and_the_core_agrees,
     ),
     (
+        "chrome::a_split_coming_and_going_keeps_the_toolbar_and_its_search_text",
+        a_split_coming_and_going_keeps_the_toolbar_and_its_search_text,
+    ),
+    (
+        "chrome::a_split_without_a_sidebar_toggle_keeps_the_title",
+        a_split_without_a_sidebar_toggle_keeps_the_title,
+    ),
+    (
         "chrome::a_toolbar_click_runs_its_handler_and_a_disabled_item_does_not",
         a_toolbar_click_runs_its_handler_and_a_disabled_item_does_not,
     ),
@@ -509,6 +517,124 @@ fn the_toolbar_tracking_separator_lines_up_with_the_divider() {
     assert!(
         (separator_x - divider_x).abs() <= 1.0,
         "after the drag: separator centred at {separator_x}, divider centred at {divider_x}"
+    );
+}
+
+thread_local!(static SPLIT_ON: RefCell<Option<Signal<bool>>> = const { RefCell::new(None) });
+
+fn a_split_coming_and_going_keeps_the_toolbar_and_its_search_text() {
+    let app = App::new().window(
+        Window::new("Main", || {
+            let on = signal(false);
+            SPLIT_ON.with(|s| *s.borrow_mut() = Some(on));
+            aluminium_core::view::Dyn::new(move || {
+                if on.get() {
+                    SplitView::new()
+                        .pane(Pane::new(Text::new("sidebar")).size(220.0))
+                        .pane(Pane::new(Text::new("content")))
+                        .into()
+                } else {
+                    Text::new("no split").into()
+                }
+            })
+            .grow()
+            .into()
+        })
+        .style(WindowStyle::Unified)
+        .size(800.0, 400.0)
+        .toolbar(|| {
+            Toolbar::new()
+                .item(
+                    ToolbarItem::button("Sidebar")
+                        .icon(Icon::Sidebar)
+                        .placement(aluminium_core::ToolbarPlacement::Navigation),
+                )
+                .item(ToolbarItem::search("Search"))
+        }),
+    );
+    let mut driver = driver(app);
+    let window = WindowId(1);
+    driver.pump(SETTLE);
+    let toolbar = driver.native_toolbar(window).unwrap();
+    let search_id = item_id(&driver, "Search");
+    let field = |driver: &MacosTestDriver| {
+        driver
+            .toolbar_item(window, search_id)
+            .unwrap()
+            .downcast::<NSSearchToolbarItem>()
+            .unwrap()
+            .searchField()
+    };
+    field(&driver).setStringValue(&NSString::from_str("budget"));
+    let tracking = |driver: &MacosTestDriver| {
+        driver
+            .toolbar_order(window)
+            .iter()
+            .any(|o| o == "aluminium.tracking-separator")
+    };
+    let title = |driver: &MacosTestDriver| driver.window(window).unwrap().titleVisibility();
+    assert!(!tracking(&driver));
+    assert_eq!(
+        title(&driver),
+        objc2_app_kit::NSWindowTitleVisibility::Visible
+    );
+
+    let mut set = |driver: &mut MacosTestDriver, on: bool| {
+        SPLIT_ON.with(|s| s.borrow().unwrap().set(on));
+        let batch = driver.core().flush();
+        driver.apply(batch);
+        driver.pump(SETTLE);
+    };
+    set(&mut driver, true);
+    assert!(tracking(&driver), "{:?}", driver.toolbar_order(window));
+    assert_eq!(
+        toolbar.items().count(),
+        driver.toolbar_order(window).len(),
+        "the separator is in the toolbar itself"
+    );
+    assert_eq!(
+        title(&driver),
+        objc2_app_kit::NSWindowTitleVisibility::Hidden
+    );
+    assert!(
+        std::ptr::eq(&*driver.native_toolbar(window).unwrap(), &*toolbar),
+        "the toolbar was rebuilt"
+    );
+    assert_eq!(field(&driver).stringValue().to_string(), "budget");
+
+    set(&mut driver, false);
+    assert!(!tracking(&driver), "{:?}", driver.toolbar_order(window));
+    assert_eq!(toolbar.items().count(), driver.toolbar_order(window).len());
+    assert_eq!(
+        title(&driver),
+        objc2_app_kit::NSWindowTitleVisibility::Visible
+    );
+    assert!(std::ptr::eq(
+        &*driver.native_toolbar(window).unwrap(),
+        &*toolbar
+    ));
+    assert_eq!(field(&driver).stringValue().to_string(), "budget");
+}
+
+/// A content split under a toolbar with no sidebar toggle: nothing goes
+/// over a sidebar, so the title stays.
+fn a_split_without_a_sidebar_toggle_keeps_the_title() {
+    let app = App::new().window(
+        Window::new("Main", || {
+            SplitView::new()
+                .pane(Pane::new(Text::new("left")))
+                .pane(Pane::new(Text::new("right")))
+                .into()
+        })
+        .style(WindowStyle::Unified)
+        .size(800.0, 400.0)
+        .toolbar(|| Toolbar::new().item(ToolbarItem::button("Add").icon(Icon::Add))),
+    );
+    let mut driver = driver(app);
+    driver.pump(SETTLE);
+    assert_eq!(
+        driver.window(WindowId(1)).unwrap().titleVisibility(),
+        objc2_app_kit::NSWindowTitleVisibility::Visible
     );
 }
 
