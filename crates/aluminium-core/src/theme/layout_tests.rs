@@ -68,12 +68,13 @@ fn the_starting_layout_tables_match_design_system_6_1() {
     let win = LayoutMetrics::windows();
     assert_eq!(
         (win.window_margin, win.control, win.related, win.group),
-        (24.0, 8.0, 4.0, 24.0)
+        // WS-9 Phase D: related 8, group 30 (WAVE4B §2.4).
+        (24.0, 8.0, 8.0, 30.0)
     );
-    assert_eq!((win.section_header, win.button), (8.0, 8.0));
+    assert_eq!((win.section_header, win.button), (6.0, 8.0));
     assert_eq!(
         (win.row_inset_horizontal, win.row_inset_vertical),
-        (16.0, 12.0)
+        (16.0, 16.0)
     );
     assert_eq!(win.row_height(ControlSize::Regular), 40.0);
     assert_eq!(win.content_max_width, Some(1000.0));
@@ -97,7 +98,8 @@ fn the_starting_layout_tables_match_design_system_6_1() {
     );
     assert_eq!(gnome.row_height(ControlSize::Regular), 50.0);
     assert_eq!(gnome.content_max_width, Some(600.0));
-    assert_eq!(gnome.sidebar_width, WidthRange::new(180.0, 240.0, 320.0));
+    // WS-9 Phase D: max-sidebar-width 280 (WAVE4B §2.5).
+    assert_eq!(gnome.sidebar_width, WidthRange::new(180.0, 240.0, 280.0));
     assert_eq!(gnome.min_hit_target, 34.0);
 
     assert_eq!(LayoutMetrics::for_platform(Platform::MacOS), mac);
@@ -346,7 +348,11 @@ fn token_padding_and_margin_resolve_against_the_theme() {
     assert_eq!(margined.y, padded.y + padded.height + 3.0);
     let row = frame(&ui, "row");
     assert_eq!(row.x, 24.0 + 16.0);
-    assert_eq!(row.y, margined.y + margined.height + 3.0 + 12.0);
+    let windows = LayoutMetrics::windows();
+    assert_eq!(
+        row.y,
+        margined.y + margined.height + 3.0 + windows.row_inset_vertical
+    );
 }
 
 #[test]
@@ -555,4 +561,114 @@ fn an_identical_rebuild_of_token_spaced_content_does_no_more_layout_than_literal
         token <= literal + 16,
         "token-spaced rebuild: {token} operations, literal: {literal}"
     );
+}
+
+/// WS-9 Phase D acceptance "tokens in props": a `Surface` built with a
+/// token radius and border width follows a theme switch that changes them
+/// with `SetProp` on that surface, and nothing else.
+#[test]
+fn a_surface_with_token_radius_and_border_follows_the_theme_with_set_prop_only() {
+    let theme = signal(Theme::macos());
+    let core = UiCore::new(
+        App::new()
+            .window(Window::new("t", move || {
+                Column::new()
+                    .child(Button::new("switch").on_click(move || {
+                        theme.update(|t| {
+                            t.metrics.radius_group = 4.0;
+                            t.metrics.stroke.hairline = 2.0;
+                        });
+                    }))
+                    .child(
+                        Surface::new()
+                            .corner_radius(MetricToken::RadiusGroup)
+                            .border_width(MetricToken::StrokeHairline)
+                            .child(Text::new("inside")),
+                    )
+                    .into()
+            }))
+            .theme(theme),
+    );
+    core.set_measurer(HeuristicMeasurer);
+    let init = core.init();
+    let surface = init
+        .iter()
+        .find_map(|m| match m {
+            Mutation::Create {
+                id,
+                kind: WidgetKind::Surface,
+                props,
+                ..
+            } => {
+                assert!(props.contains(&Prop::CornerRadius(10.0)), "{props:?}");
+                assert!(props.contains(&Prop::BorderWidth(1.0)), "{props:?}");
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("the surface");
+    let batch = core.handle_event(Event::Clicked {
+        id: created(&init, "switch"),
+    });
+    let mut props: Vec<Prop> = batch
+        .iter()
+        .map(|m| match m {
+            Mutation::SetProp { id, prop } if *id == surface => prop.clone(),
+            other => panic!("only SetProp on the surface expected, got {other:?}"),
+        })
+        .collect();
+    props.sort_by_key(|p| format!("{p:?}"));
+    assert_eq!(props, vec![Prop::BorderWidth(2.0), Prop::CornerRadius(4.0)]);
+    // Points stay static props.
+    let fixed = Surface::new().corner_radius(6.0).border_width(1.5);
+    let view: crate::view::View = fixed.into();
+    let crate::view::ViewNode::Element(el) = view.node else {
+        panic!("a surface is an element")
+    };
+    assert!(el.props.contains(&Prop::CornerRadius(6.0)));
+    assert!(el.props.contains(&Prop::BorderWidth(1.5)));
+}
+
+/// WS-9 Phase D task 6: stacks and grids take token padding, which follows
+/// the theme in scope.
+#[test]
+fn stacks_and_grids_take_token_padding() {
+    use crate::components::{Grid, HStack, VStack};
+    let place = |layout: LayoutMetrics| {
+        let ui = HeadlessUi::new(
+            App::new()
+                .window(Window::new("t", || {
+                    Column::new()
+                        .child(
+                            VStack::new()
+                                .padding(Space::WindowMargin)
+                                .child(Text::new("v")),
+                        )
+                        .child(
+                            HStack::new()
+                                .padding((Space::Group, 3.0))
+                                .child(Text::new("h")),
+                        )
+                        .child(Grid::new().padding(Insets::ROW).row([Text::new("g")]))
+                        .into()
+                }))
+                .theme(Theme::macos().with_layout(layout)),
+        );
+        ["v", "h", "g"].map(|t| frame(&ui, t))
+    };
+    let (a, b) = (LayoutMetrics::macos(), LayoutMetrics::gnome());
+    let ([va, ha, ga], [vb, hb, gb]) = (place(a), place(b));
+    // Each padding moves its child by exactly the change in its token.
+    assert_eq!(va.x - vb.x, a.window_margin - b.window_margin);
+    assert_eq!(va.y - vb.y, a.window_margin - b.window_margin);
+    assert_eq!(ha.x - hb.x, a.group - b.group);
+    assert_eq!(ga.x - gb.x, a.row_inset_horizontal - b.row_inset_horizontal);
+    // Below the VStack's child: its bottom padding (the token) then the
+    // HStack's fixed 3pt, so only the token's change shows.
+    assert_eq!(
+        (ha.y - (va.y + va.height)) - (hb.y - (vb.y + vb.height)),
+        a.window_margin - b.window_margin
+    );
+    assert_ne!(a.window_margin, b.window_margin, "the tables differ");
+    assert_ne!(a.group, b.group, "the tables differ");
 }

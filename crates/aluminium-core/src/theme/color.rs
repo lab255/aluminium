@@ -72,11 +72,19 @@ pub enum ColorToken {
     /// The strong stroke: an unchecked checkbox, a radio ring, a slider
     /// track's edge: anything that must stand out at 3:1.
     StrongBorder,
+    /// The accent as text or a glyph on the window, control and group
+    /// backgrounds: accent-coloured labels, borderless and link-style
+    /// buttons, a selected tab's title. Readable at 4.5:1, where
+    /// [`ColorToken::Accent`] is a fill tuned for 3:1 against the window.
+    AccentText,
+    /// The hairline around a group, card or boxed list. May be fully
+    /// transparent (the group is then edged by its shadow or fill alone).
+    GroupBorder,
 }
 
 impl ColorToken {
     /// Every token, in declaration order.
-    pub const ALL: [ColorToken; 30] = [
+    pub const ALL: [ColorToken; 32] = [
         ColorToken::Label,
         ColorToken::SecondaryLabel,
         ColorToken::TertiaryLabel,
@@ -107,6 +115,8 @@ impl ColorToken {
         ColorToken::InfoBackground,
         ColorToken::Border,
         ColorToken::StrongBorder,
+        ColorToken::AccentText,
+        ColorToken::GroupBorder,
     ];
 }
 
@@ -312,6 +322,8 @@ macro_rules! palette_slots {
             ColorToken::InfoBackground => $($r)* $p.info_background,
             ColorToken::Border => $($r)* $p.border,
             ColorToken::StrongBorder => $($r)* $p.strong_border,
+            ColorToken::AccentText => $($r)* $p.accent_text,
+            ColorToken::GroupBorder => $($r)* $p.group_border,
         }
     };
 }
@@ -352,6 +364,10 @@ pub struct Palette {
     pub info_background: Color,
     pub border: Color,
     pub strong_border: Color,
+    /// [`ColorToken::AccentText`].
+    pub accent_text: Color,
+    /// [`ColorToken::GroupBorder`].
+    pub group_border: Color,
 }
 
 impl Palette {
