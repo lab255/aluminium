@@ -733,12 +733,21 @@ fn a_full_page_does_not_clamp_its_content() {
 fn a_page_title_is_a_title1_heading_above_its_content() {
     for (name, table) in TABLES {
         let layout = table();
-        let ui = run(layout, 500.0, 400.0, || {
-            Page::new()
-                .title("Appearance")
-                .child(Text::new("first"))
-                .into()
-        });
+        // A fixed preset, not the host's `Theme::system()`: the heading's
+        // type style differs between platforms.
+        let ui = HeadlessUi::new(
+            App::new()
+                .window(
+                    Window::new("t", || {
+                        Page::new()
+                            .title("Appearance")
+                            .child(Text::new("first"))
+                            .into()
+                    })
+                    .size(500.0, 400.0),
+                )
+                .theme(Theme::macos().with_layout(layout)),
+        );
         let title = alignment_rect(&ui, "Appearance");
         assert_eq!(
             (title.x, title.y),
@@ -750,7 +759,7 @@ fn a_page_title_is_a_title1_heading_above_its_content() {
             .font_size;
         assert_eq!(
             size,
-            Some(Theme::system().type_scale.get(TextRole::Title1).size),
+            Some(Theme::macos().type_scale.get(TextRole::Title1).size),
             "{name}"
         );
         let first = alignment_rect(&ui, "first");

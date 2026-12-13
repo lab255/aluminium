@@ -24,131 +24,131 @@ Create { id: WidgetId(19), kind: Label, parent: ScrollContent(WidgetId(7)), prop
 Create { id: WidgetId(20), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(21), kind: Surface, parent: SurfaceContent(WidgetId(20)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 27, g: 27, b: 27, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(22), kind: Label, parent: SurfaceContent(WidgetId(20)), props: [Text("Label"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(23), kind: Label, parent: SurfaceContent(WidgetId(20)), props: [Text("#1B1B1B"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(23), kind: Label, parent: SurfaceContent(WidgetId(20)), props: [Text("#1B1B1B"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(24), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(25), kind: Surface, parent: SurfaceContent(WidgetId(24)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 82, g: 86, b: 91, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(26), kind: Label, parent: SurfaceContent(WidgetId(24)), props: [Text("SecondaryLabel"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(27), kind: Label, parent: SurfaceContent(WidgetId(24)), props: [Text("#52565B"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(27), kind: Label, parent: SurfaceContent(WidgetId(24)), props: [Text("#52565B"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(28), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
-Create { id: WidgetId(29), kind: Surface, parent: SurfaceContent(WidgetId(28)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
+Create { id: WidgetId(29), kind: Surface, parent: SurfaceContent(WidgetId(28)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(30), kind: Label, parent: SurfaceContent(WidgetId(28)), props: [Text("TertiaryLabel"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(31), kind: Label, parent: SurfaceContent(WidgetId(28)), props: [Text("#7D8389"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(31), kind: Label, parent: SurfaceContent(WidgetId(28)), props: [Text("#656B72"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(32), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(33), kind: Surface, parent: SurfaceContent(WidgetId(32)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 58, g: 90, b: 216, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(34), kind: Label, parent: SurfaceContent(WidgetId(32)), props: [Text("Accent"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(35), kind: Label, parent: SurfaceContent(WidgetId(32)), props: [Text("#3A5AD8"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(35), kind: Label, parent: SurfaceContent(WidgetId(32)), props: [Text("#3A5AD8"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(36), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(37), kind: Surface, parent: SurfaceContent(WidgetId(36)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(38), kind: Label, parent: SurfaceContent(WidgetId(36)), props: [Text("OnAccent"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(39), kind: Label, parent: SurfaceContent(WidgetId(36)), props: [Text("#FFFFFF"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(39), kind: Label, parent: SurfaceContent(WidgetId(36)), props: [Text("#FFFFFF"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(40), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(41), kind: Surface, parent: SurfaceContent(WidgetId(40)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 247, g: 248, b: 248, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(42), kind: Label, parent: SurfaceContent(WidgetId(40)), props: [Text("WindowBackground"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(43), kind: Label, parent: SurfaceContent(WidgetId(40)), props: [Text("#F7F8F8"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(43), kind: Label, parent: SurfaceContent(WidgetId(40)), props: [Text("#F7F8F8"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(44), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(45), kind: Surface, parent: SurfaceContent(WidgetId(44)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(46), kind: Label, parent: SurfaceContent(WidgetId(44)), props: [Text("ControlBackground"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(47), kind: Label, parent: SurfaceContent(WidgetId(44)), props: [Text("#FFFFFF"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(47), kind: Label, parent: SurfaceContent(WidgetId(44)), props: [Text("#FFFFFF"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(48), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(49), kind: Surface, parent: SurfaceContent(WidgetId(48)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(50), kind: Label, parent: SurfaceContent(WidgetId(48)), props: [Text("ElevatedBackground"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(51), kind: Label, parent: SurfaceContent(WidgetId(48)), props: [Text("#FFFFFF"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(51), kind: Label, parent: SurfaceContent(WidgetId(48)), props: [Text("#FFFFFF"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(52), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(53), kind: Surface, parent: SurfaceContent(WidgetId(52)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(54), kind: Label, parent: SurfaceContent(WidgetId(52)), props: [Text("Separator"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(55), kind: Label, parent: SurfaceContent(WidgetId(52)), props: [Text("#1B1B1B 14%"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(55), kind: Label, parent: SurfaceContent(WidgetId(52)), props: [Text("#1B1B1B 14%"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(56), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(57), kind: Surface, parent: SurfaceContent(WidgetId(56)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 27, g: 27, b: 27, a: 13 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(58), kind: Label, parent: SurfaceContent(WidgetId(56)), props: [Text("FillHover"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(59), kind: Label, parent: SurfaceContent(WidgetId(56)), props: [Text("#1B1B1B 5%"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(59), kind: Label, parent: SurfaceContent(WidgetId(56)), props: [Text("#1B1B1B 5%"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(60), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(61), kind: Surface, parent: SurfaceContent(WidgetId(60)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 27, g: 27, b: 27, a: 26 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(62), kind: Label, parent: SurfaceContent(WidgetId(60)), props: [Text("FillPressed"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(63), kind: Label, parent: SurfaceContent(WidgetId(60)), props: [Text("#1B1B1B 10%"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(63), kind: Label, parent: SurfaceContent(WidgetId(60)), props: [Text("#1B1B1B 10%"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(64), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(65), kind: Surface, parent: SurfaceContent(WidgetId(64)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 27, g: 27, b: 27, a: 10 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(66), kind: Label, parent: SurfaceContent(WidgetId(64)), props: [Text("FillDisabled"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(67), kind: Label, parent: SurfaceContent(WidgetId(64)), props: [Text("#1B1B1B 3%"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(67), kind: Label, parent: SurfaceContent(WidgetId(64)), props: [Text("#1B1B1B 3%"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(68), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(69), kind: Surface, parent: SurfaceContent(WidgetId(68)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 58, g: 90, b: 216, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(70), kind: Label, parent: SurfaceContent(WidgetId(68)), props: [Text("FocusRing"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(71), kind: Label, parent: SurfaceContent(WidgetId(68)), props: [Text("#3A5AD8"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(71), kind: Label, parent: SurfaceContent(WidgetId(68)), props: [Text("#3A5AD8"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(72), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(73), kind: Surface, parent: SurfaceContent(WidgetId(72)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 214, g: 51, b: 49, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(74), kind: Label, parent: SurfaceContent(WidgetId(72)), props: [Text("Danger"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(75), kind: Label, parent: SurfaceContent(WidgetId(72)), props: [Text("#D63331"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(75), kind: Label, parent: SurfaceContent(WidgetId(72)), props: [Text("#D63331"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(76), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(77), kind: Surface, parent: SurfaceContent(WidgetId(76)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 161, g: 101, b: 0, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(78), kind: Label, parent: SurfaceContent(WidgetId(76)), props: [Text("Warning"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(79), kind: Label, parent: SurfaceContent(WidgetId(76)), props: [Text("#A16500"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(79), kind: Label, parent: SurfaceContent(WidgetId(76)), props: [Text("#A16500"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(80), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(81), kind: Surface, parent: SurfaceContent(WidgetId(80)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 0, g: 132, b: 60, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(82), kind: Label, parent: SurfaceContent(WidgetId(80)), props: [Text("Success"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(83), kind: Label, parent: SurfaceContent(WidgetId(80)), props: [Text("#00843C"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(83), kind: Label, parent: SurfaceContent(WidgetId(80)), props: [Text("#00843C"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(84), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(85), kind: Surface, parent: SurfaceContent(WidgetId(84)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 58, g: 90, b: 216, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(86), kind: Label, parent: SurfaceContent(WidgetId(84)), props: [Text("Link"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(87), kind: Label, parent: SurfaceContent(WidgetId(84)), props: [Text("#3A5AD8"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(87), kind: Label, parent: SurfaceContent(WidgetId(84)), props: [Text("#3A5AD8"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(88), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(89), kind: Surface, parent: SurfaceContent(WidgetId(88)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 58, g: 90, b: 216, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(90), kind: Label, parent: SurfaceContent(WidgetId(88)), props: [Text("SelectedBackground"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(91), kind: Label, parent: SurfaceContent(WidgetId(88)), props: [Text("#3A5AD8"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(91), kind: Label, parent: SurfaceContent(WidgetId(88)), props: [Text("#3A5AD8"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(92), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(93), kind: Surface, parent: SurfaceContent(WidgetId(92)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(94), kind: Label, parent: SurfaceContent(WidgetId(92)), props: [Text("SelectedLabel"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(95), kind: Label, parent: SurfaceContent(WidgetId(92)), props: [Text("#FFFFFF"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(95), kind: Label, parent: SurfaceContent(WidgetId(92)), props: [Text("#FFFFFF"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(96), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(97), kind: Surface, parent: SurfaceContent(WidgetId(96)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(98), kind: Label, parent: SurfaceContent(WidgetId(96)), props: [Text("GroupBackground"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(99), kind: Label, parent: SurfaceContent(WidgetId(96)), props: [Text("#FFFFFF"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(99), kind: Label, parent: SurfaceContent(WidgetId(96)), props: [Text("#FFFFFF"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(100), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(101), kind: Surface, parent: SurfaceContent(WidgetId(100)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 236, g: 238, b: 240, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(102), kind: Label, parent: SurfaceContent(WidgetId(100)), props: [Text("SidebarBackground"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(103), kind: Label, parent: SurfaceContent(WidgetId(100)), props: [Text("#ECEEF0"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(103), kind: Label, parent: SurfaceContent(WidgetId(100)), props: [Text("#ECEEF0"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(104), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
-Create { id: WidgetId(105), kind: Surface, parent: SurfaceContent(WidgetId(104)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
+Create { id: WidgetId(105), kind: Surface, parent: SurfaceContent(WidgetId(104)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(106), kind: Label, parent: SurfaceContent(WidgetId(104)), props: [Text("Placeholder"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(107), kind: Label, parent: SurfaceContent(WidgetId(104)), props: [Text("#7D8389"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(107), kind: Label, parent: SurfaceContent(WidgetId(104)), props: [Text("#656B72"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(108), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(109), kind: Surface, parent: SurfaceContent(WidgetId(108)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 89 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(110), kind: Label, parent: SurfaceContent(WidgetId(108)), props: [Text("Scrim"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(111), kind: Label, parent: SurfaceContent(WidgetId(108)), props: [Text("#000000 34%"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(111), kind: Label, parent: SurfaceContent(WidgetId(108)), props: [Text("#000000 34%"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(112), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(113), kind: Surface, parent: SurfaceContent(WidgetId(112)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 19, g: 117, b: 198, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(114), kind: Label, parent: SurfaceContent(WidgetId(112)), props: [Text("Info"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(115), kind: Label, parent: SurfaceContent(WidgetId(112)), props: [Text("#1375C6"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(115), kind: Label, parent: SurfaceContent(WidgetId(112)), props: [Text("#1375C6"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(116), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(117), kind: Surface, parent: SurfaceContent(WidgetId(116)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 255, g: 233, b: 230, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(118), kind: Label, parent: SurfaceContent(WidgetId(116)), props: [Text("DangerBackground"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(119), kind: Label, parent: SurfaceContent(WidgetId(116)), props: [Text("#FFE9E6"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(119), kind: Label, parent: SurfaceContent(WidgetId(116)), props: [Text("#FFE9E6"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(120), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(121), kind: Surface, parent: SurfaceContent(WidgetId(120)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 255, g: 235, b: 213, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(122), kind: Label, parent: SurfaceContent(WidgetId(120)), props: [Text("WarningBackground"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(123), kind: Label, parent: SurfaceContent(WidgetId(120)), props: [Text("#FFEBD5"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(123), kind: Label, parent: SurfaceContent(WidgetId(120)), props: [Text("#FFEBD5"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(124), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(125), kind: Surface, parent: SurfaceContent(WidgetId(124)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 220, g: 247, b: 225, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(126), kind: Label, parent: SurfaceContent(WidgetId(124)), props: [Text("SuccessBackground"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(127), kind: Label, parent: SurfaceContent(WidgetId(124)), props: [Text("#DCF7E1"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(127), kind: Label, parent: SurfaceContent(WidgetId(124)), props: [Text("#DCF7E1"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(128), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(129), kind: Surface, parent: SurfaceContent(WidgetId(128)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 226, g: 240, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(130), kind: Label, parent: SurfaceContent(WidgetId(128)), props: [Text("InfoBackground"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(131), kind: Label, parent: SurfaceContent(WidgetId(128)), props: [Text("#E2F0FF"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(131), kind: Label, parent: SurfaceContent(WidgetId(128)), props: [Text("#E2F0FF"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(132), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(133), kind: Surface, parent: SurfaceContent(WidgetId(132)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 27, g: 27, b: 27, a: 51 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(134), kind: Label, parent: SurfaceContent(WidgetId(132)), props: [Text("Border"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(135), kind: Label, parent: SurfaceContent(WidgetId(132)), props: [Text("#1B1B1B 20%"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(135), kind: Label, parent: SurfaceContent(WidgetId(132)), props: [Text("#1B1B1B 20%"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(136), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(137), kind: Surface, parent: SurfaceContent(WidgetId(136)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 126, g: 132, b: 138, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(138), kind: Label, parent: SurfaceContent(WidgetId(136)), props: [Text("StrongBorder"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(139), kind: Label, parent: SurfaceContent(WidgetId(136)), props: [Text("#7E848A"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(139), kind: Label, parent: SurfaceContent(WidgetId(136)), props: [Text("#7E848A"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(140), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(141), kind: Surface, parent: SurfaceContent(WidgetId(140)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 58, g: 90, b: 216, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(142), kind: Label, parent: SurfaceContent(WidgetId(140)), props: [Text("AccentText"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(143), kind: Label, parent: SurfaceContent(WidgetId(140)), props: [Text("#3A5AD8"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(143), kind: Label, parent: SurfaceContent(WidgetId(140)), props: [Text("#3A5AD8"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(144), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [BorderWidth(1.0), CornerRadius(8.0), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(145), kind: Surface, parent: SurfaceContent(WidgetId(144)), props: [BorderWidth(1.0), CornerRadius(4.0), Background(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(146), kind: Label, parent: SurfaceContent(WidgetId(144)), props: [Text("GroupBorder"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(147), kind: Label, parent: SurfaceContent(WidgetId(144)), props: [Text("#1B1B1B 14%"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 125, g: 131, b: 137, a: 255 })))], before: None }
+Create { id: WidgetId(147), kind: Label, parent: SurfaceContent(WidgetId(144)), props: [Text("#1B1B1B 14%"), FontSize(12.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 101, g: 107, b: 114, a: 255 })))], before: None }
 Create { id: WidgetId(148), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [AccessibilityRole(Separator), Enabled(true), Background(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
 Create { id: WidgetId(149), kind: Label, parent: ScrollContent(WidgetId(7)), props: [Text("Type scale"), FontSize(14.0), FontWeight(FontWeight(600)), FontFamily(System)], before: None }
 Create { id: WidgetId(150), kind: Label, parent: ScrollContent(WidgetId(7)), props: [Text("LargeTitle"), FontSize(29.0), FontWeight(FontWeight(600)), FontFamily(System)], before: None }
@@ -374,193 +374,193 @@ SetProp { id: WidgetId(20), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248
 SetProp { id: WidgetId(21), prop: Background(Rgba(Rgba { r: 248, g: 248, b: 248, a: 255 })) }
 SetProp { id: WidgetId(21), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(23), prop: Text("#F8F8F8") }
-SetProp { id: WidgetId(23), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(23), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(24), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(24), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(25), prop: Background(Rgba(Rgba { r: 165, g: 170, b: 176, a: 255 })) }
 SetProp { id: WidgetId(25), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(27), prop: Text("#A5AAB0") }
-SetProp { id: WidgetId(27), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(27), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(28), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(28), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
-SetProp { id: WidgetId(29), prop: Background(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 })) }
+SetProp { id: WidgetId(29), prop: Background(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 })) }
 SetProp { id: WidgetId(29), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
-SetProp { id: WidgetId(31), prop: Text("#73797F") }
-SetProp { id: WidgetId(31), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(31), prop: Text("#868D93") }
+SetProp { id: WidgetId(31), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(32), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(32), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(33), prop: Background(Rgba(Rgba { r: 255, g: 120, b: 160, a: 255 })) }
 SetProp { id: WidgetId(33), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(35), prop: Text("#FF78A0") }
-SetProp { id: WidgetId(35), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(35), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(36), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(36), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(37), prop: Background(Rgba(Rgba { r: 13, g: 13, b: 13, a: 255 })) }
 SetProp { id: WidgetId(37), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(39), prop: Text("#0D0D0D") }
-SetProp { id: WidgetId(39), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(39), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(40), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(40), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(41), prop: Background(Rgba(Rgba { r: 16, g: 17, b: 17, a: 255 })) }
 SetProp { id: WidgetId(41), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(43), prop: Text("#101111") }
-SetProp { id: WidgetId(43), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(43), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(44), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(44), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(45), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(45), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(47), prop: Text("#191A1B") }
-SetProp { id: WidgetId(47), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(47), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(48), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(48), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(49), prop: Background(Rgba(Rgba { r: 34, g: 36, b: 38, a: 255 })) }
 SetProp { id: WidgetId(49), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(51), prop: Text("#222426") }
-SetProp { id: WidgetId(51), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(51), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(52), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(52), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(53), prop: Background(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(53), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(55), prop: Text("#F8F8F8 14%") }
-SetProp { id: WidgetId(55), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(55), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(56), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(56), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(57), prop: Background(Rgba(Rgba { r: 248, g: 248, b: 248, a: 18 })) }
 SetProp { id: WidgetId(57), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(59), prop: Text("#F8F8F8 7%") }
-SetProp { id: WidgetId(59), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(59), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(60), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(60), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(61), prop: Background(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(61), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(63), prop: Text("#F8F8F8 14%") }
-SetProp { id: WidgetId(63), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(63), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(64), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(64), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(65), prop: Background(Rgba(Rgba { r: 248, g: 248, b: 248, a: 13 })) }
 SetProp { id: WidgetId(65), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(67), prop: Text("#F8F8F8 5%") }
-SetProp { id: WidgetId(67), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(67), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(68), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(68), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(69), prop: Background(Rgba(Rgba { r: 64, g: 98, b: 225, a: 255 })) }
 SetProp { id: WidgetId(69), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(71), prop: Text("#4062E1") }
-SetProp { id: WidgetId(71), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(71), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(72), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(72), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(73), prop: Background(Rgba(Rgba { r: 255, g: 114, b: 102, a: 255 })) }
 SetProp { id: WidgetId(73), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(75), prop: Text("#FF7266") }
-SetProp { id: WidgetId(75), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(75), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(76), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(76), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(77), prop: Background(Rgba(Rgba { r: 225, g: 144, b: 0, a: 255 })) }
 SetProp { id: WidgetId(77), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(79), prop: Text("#E19000") }
-SetProp { id: WidgetId(79), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(79), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(80), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(80), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(81), prop: Background(Rgba(Rgba { r: 83, g: 190, b: 112, a: 255 })) }
 SetProp { id: WidgetId(81), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(83), prop: Text("#53BE70") }
-SetProp { id: WidgetId(83), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(83), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(84), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(84), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(85), prop: Background(Rgba(Rgba { r: 93, g: 132, b: 255, a: 255 })) }
 SetProp { id: WidgetId(85), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(87), prop: Text("#5D84FF") }
-SetProp { id: WidgetId(87), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(87), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(88), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(88), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(89), prop: Background(Rgba(Rgba { r: 84, g: 122, b: 251, a: 255 })) }
 SetProp { id: WidgetId(89), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(91), prop: Text("#547AFB") }
-SetProp { id: WidgetId(91), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(91), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(92), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(92), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(93), prop: Background(Rgba(Rgba { r: 13, g: 13, b: 13, a: 255 })) }
 SetProp { id: WidgetId(93), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(95), prop: Text("#0D0D0D") }
-SetProp { id: WidgetId(95), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(95), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(96), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(96), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(97), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(97), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(99), prop: Text("#191A1B") }
-SetProp { id: WidgetId(99), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(99), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(100), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(100), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(101), prop: Background(Rgba(Rgba { r: 13, g: 13, b: 13, a: 255 })) }
 SetProp { id: WidgetId(101), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(103), prop: Text("#0D0D0D") }
-SetProp { id: WidgetId(103), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(103), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(104), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(104), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
-SetProp { id: WidgetId(105), prop: Background(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 })) }
+SetProp { id: WidgetId(105), prop: Background(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 })) }
 SetProp { id: WidgetId(105), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
-SetProp { id: WidgetId(107), prop: Text("#73797F") }
-SetProp { id: WidgetId(107), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(107), prop: Text("#868D93") }
+SetProp { id: WidgetId(107), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(108), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(108), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(109), prop: Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 140 })) }
 SetProp { id: WidgetId(109), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(111), prop: Text("#000000 54%") }
-SetProp { id: WidgetId(111), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(111), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(112), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(112), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(113), prop: Background(Rgba(Rgba { r: 82, g: 169, b: 254, a: 255 })) }
 SetProp { id: WidgetId(113), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(115), prop: Text("#52A9FE") }
-SetProp { id: WidgetId(115), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(115), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(116), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(116), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(117), prop: Background(Rgba(Rgba { r: 71, g: 33, b: 29, a: 255 })) }
 SetProp { id: WidgetId(117), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(119), prop: Text("#47211D") }
-SetProp { id: WidgetId(119), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(119), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(120), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(120), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(121), prop: Background(Rgba(Rgba { r: 65, g: 40, b: 5, a: 255 })) }
 SetProp { id: WidgetId(121), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(123), prop: Text("#412805") }
-SetProp { id: WidgetId(123), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(123), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(124), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(124), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(125), prop: Background(Rgba(Rgba { r: 20, g: 54, b: 29, a: 255 })) }
 SetProp { id: WidgetId(125), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(127), prop: Text("#14361D") }
-SetProp { id: WidgetId(127), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(127), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(128), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(128), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(129), prop: Background(Rgba(Rgba { r: 20, g: 47, b: 75, a: 255 })) }
 SetProp { id: WidgetId(129), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(131), prop: Text("#142F4B") }
-SetProp { id: WidgetId(131), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(131), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(132), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(132), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(133), prop: Background(Rgba(Rgba { r: 248, g: 248, b: 248, a: 51 })) }
 SetProp { id: WidgetId(133), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(135), prop: Text("#F8F8F8 20%") }
-SetProp { id: WidgetId(135), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(135), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(136), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(136), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(137), prop: Background(Rgba(Rgba { r: 114, g: 120, b: 126, a: 255 })) }
 SetProp { id: WidgetId(137), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(139), prop: Text("#72787E") }
-SetProp { id: WidgetId(139), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(139), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(140), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(140), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(141), prop: Background(Rgba(Rgba { r: 93, g: 132, b: 255, a: 255 })) }
 SetProp { id: WidgetId(141), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(143), prop: Text("#5D84FF") }
-SetProp { id: WidgetId(143), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(143), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(144), prop: Background(Rgba(Rgba { r: 25, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(144), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(145), prop: Background(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(145), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 SetProp { id: WidgetId(147), prop: Text("#F8F8F8 14%") }
-SetProp { id: WidgetId(147), prop: TextColor(Some(Rgba(Rgba { r: 115, g: 121, b: 127, a: 255 }))) }
+SetProp { id: WidgetId(147), prop: TextColor(Some(Rgba(Rgba { r: 134, g: 141, b: 147, a: 255 }))) }
 SetProp { id: WidgetId(148), prop: Background(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
 # step 7: expect "#FF78A0" Text("#FF78A0")
 # step 8: snapshot "rose-dark"
