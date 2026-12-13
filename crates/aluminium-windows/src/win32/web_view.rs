@@ -1,0 +1,1181 @@
+//! `WidgetKind::WebView` on WebView2 (contract: "Web views").
+//!
+//! * **Hosting.** The widget's window is a plain host of its own class;
+//!   the WebView2 controller is created inside it and kept at its client
+//!   size, so frames, sibling order and `Hidden` work as for any widget.
+//!   One WebView2 environment per session, created on the first web view
+//!   (both steps are asynchronous and complete through the message loop;
+//!   what arrives meanwhile waits). Its user data lives under
+//!   `%LOCALAPPDATA%\Aluminium\<executable>\WebView2`. The runtime is the
+//!   system's Evergreen WebView2; without it the `web_view` capability is
+//!   off and the core shows the URL as a label instead.
+//! * **The page API.** `window.aluminium` is injected before any page
+//!   script runs (`AddScriptToExecuteOnDocumentCreated`, added before the
+//!   first navigation). `postMessage(string)` reaches the host as
+//!   `WebViewMessage`; `PostWebMessage` calls `onmessage`. Both ride on
+//!   WebView2's own string messages.
+//! * **Navigation policy.** `Prop::Url` navigates without asking: each
+//!   such navigation is remembered until its `NavigationStarting` arrives,
+//!   one entry per request, so two quick URL changes are both recognised
+//!   (an entry also retires the older ones it supersedes). Any other
+//!   navigation (a link, a form, a script, a redirect, back or forward) is
+//!   held in `NavigationStarting` while the core is asked; its answer comes
+//!   in the batch for the event, before the handler returns, and a refusal
+//!   cancels it. If the core cannot be asked at that moment (a nested
+//!   modal loop is running its event), the navigation is cancelled and,
+//!   if the late answer allows it, started again as the host's own. A
+//!   request for a new window is always handled here (no window opens):
+//!   it is asked as a `new_window` request and, if allowed, loads in the
+//!   same web view.
+//! * **Reports.** A committed navigation (`ContentLoading`, not for an
+//!   error page) and a same-document URL change (`SourceChanged`) report
+//!   `WebViewNavigated` with the page's URL; `DocumentTitleChanged`
+//!   reports the title.
+//! * **Message delivery follows the document.** A message is posted at
+//!   once to a loaded page with no navigation pending. While a navigation
+//!   the host started or allowed is in flight, messages wait for that
+//!   page, and are posted when it finishes loading. A navigation that
+//!   fails drops them (they were for a page that never loaded), and while
+//!   an error page is shown messages are dropped, never kept for a later
+//!   page.
+//! * **Focus.** A web view takes keyboard focus like a control: focusing
+//!   the host moves focus into the page (`MoveFocus`), web content keeps
+//!   it (the focus reporter treats a web view as focusable), and tabbing
+//!   out of the page continues to the window's next or previous tab stop.
+
+use std::collections::{HashMap, VecDeque};
+use std::ffi::c_void;
+use std::rc::{Rc, Weak};
+use std::sync::OnceLock;
+
+use aluminium_core::protocol::{Event, NavigationKind, NavigationRequest, WidgetId};
+
+use super::dispatch::dispatch_event;
+use super::procs::{guarded, panicked};
+use super::state::Shared;
+use super::util::wide;
+
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::{
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler, ContentLoadingEventHandler,
+    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
+    ExecuteScriptCompletedHandler, FocusChangedEventHandler, MoveFocusRequestedEventHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, SourceChangedEventHandler, WebMessageReceivedEventHandler,
+};
+use windows::core::{w, Interface, BOOL, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::WindowsAndMessaging::{
+    DefWindowProcW, GetAncestor, GetClientRect, GetNextDlgTabItem, GetWindowLongPtrW,
+    IsWindowVisible, RegisterClassW, SetWindowLongPtrW, CREATESTRUCTW, GA_ROOT, GWLP_USERDATA,
+    WINDOW_STYLE, WM_NCCREATE, WM_NCDESTROY, WM_SETFOCUS, WM_SHOWWINDOW, WM_SIZE, WNDCLASSW,
+    WS_CHILD, WS_CLIPCHILDREN, WS_TABSTOP, WS_VISIBLE,
+};
+
+/// The host window's class.
+pub(super) const HOST_CLASS: PCWSTR = w!("AluminiumWebView");
+
+/// The script injected into every page before its own scripts.
+const PAGE_API: &str = r#"(() => {
+  if (window.aluminium) return;
+  const webview = window.chrome && window.chrome.webview;
+  const api = {
+    postMessage(message) { if (webview) webview.postMessage(String(message)); },
+    onmessage: null,
+  };
+  Object.defineProperty(window, "aluminium", { value: api, writable: false, configurable: false });
+  if (webview) {
+    webview.addEventListener("message", (event) => {
+      const handler = api.onmessage;
+      if (typeof handler === "function") handler(event.data);
+    });
+  }
+})();"#;
+
+/// New-window requests get navigation ids of their own, above WebView2's.
+const NEW_WINDOW_IDS: u64 = 1 << 63;
+
+/// Whether the Evergreen WebView2 runtime is installed.
+pub(super) fn runtime_available() -> bool {
+    let mut version = PWSTR::null();
+    // SAFETY: an out-parameter the loader fills with a CoTaskMem string.
+    let found =
+        unsafe { GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), &mut version) }
+            .is_ok()
+            && !version.is_null();
+    take_string(version);
+    found
+}
+
+/// Take ownership of a CoTaskMem string from WebView2.
+fn take_string(value: PWSTR) -> String {
+    if value.is_null() {
+        return String::new();
+    }
+    // SAFETY: a NUL-terminated string WebView2 allocated for us; freed
+    // once copied.
+    unsafe {
+        let text = value.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(value.0 as *const c_void));
+        text
+    }
+}
+
+/// The web views of one session.
+#[derive(Default)]
+pub(super) struct WebViews {
+    env: Env,
+    views: HashMap<u64, View>,
+    next_new_window: u64,
+}
+
+#[derive(Default)]
+enum Env {
+    #[default]
+    None,
+    Creating,
+    Ready(ICoreWebView2Environment),
+    Failed,
+}
+
+struct View {
+    host: HWND,
+    controller: Option<ICoreWebView2Controller>,
+    webview: Option<ICoreWebView2>,
+    /// The page API is in place: navigations may start.
+    started: bool,
+    /// The app's URL, waiting for `started`.
+    initial_url: Option<String>,
+    /// Navigations the host started whose `NavigationStarting` has not
+    /// arrived yet, oldest first.
+    host_requests: VecDeque<String>,
+    /// The navigation whose page messages wait for.
+    current: Option<u64>,
+    /// `current` has committed (its content started loading).
+    committed: bool,
+    /// A page with the page API is shown and loaded.
+    has_page: bool,
+    /// The last navigation failed and nothing has loaded since.
+    failed: bool,
+    /// Messages waiting for the page being loaded.
+    queue: Vec<String>,
+    /// Answers the core gave while its event was being handled.
+    decisions: HashMap<u64, bool>,
+    /// Navigations cancelled while the core could not be asked, with
+    /// their URLs: a late `allow` starts them again.
+    deferred: HashMap<u64, String>,
+    /// The app asked for focus before the controller existed.
+    focus_wanted: bool,
+}
+
+impl View {
+    fn loading(&self) -> bool {
+        !self.started || self.current.is_some() || !self.host_requests.is_empty()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The host window
+// ---------------------------------------------------------------------------
+
+/// The window style of a web view's host.
+pub(super) fn style() -> WINDOW_STYLE {
+    WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_TABSTOP
+}
+
+/// Register the host class (once per process). Returns false if it could
+/// not be registered.
+pub(super) fn register_class(hinstance: windows::Win32::Foundation::HINSTANCE) -> bool {
+    static REGISTERED: OnceLock<bool> = OnceLock::new();
+    *REGISTERED.get_or_init(|| {
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(host_proc),
+            hInstance: hinstance,
+            lpszClassName: HOST_CLASS,
+            ..Default::default()
+        };
+        // SAFETY: wc is fully initialized and outlives the call.
+        unsafe { RegisterClassW(&wc) != 0 || GetLastError().0 == 1410 } // ERROR_CLASS_ALREADY_EXISTS
+    })
+}
+
+unsafe extern "system" fn host_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_NCCREATE => {
+            return guarded(None, || {
+                // SAFETY: lparam is this creation's CREATESTRUCTW; its
+                // create params are the Rc handed over by `create_widget`.
+                unsafe {
+                    let cs = &*(lparam.0 as *const CREATESTRUCTW);
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+                    DefWindowProcW(hwnd, msg, wparam, lparam)
+                }
+            });
+        }
+        WM_NCDESTROY => {
+            return guarded(None, || {
+                // SAFETY: releases the reference stashed in WM_NCCREATE.
+                unsafe {
+                    let raw = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                    if raw != 0 {
+                        drop(Rc::from_raw(raw as *const Shared));
+                    }
+                    DefWindowProcW(hwnd, msg, wparam, lparam)
+                }
+            });
+        }
+        _ => {}
+    }
+    // SAFETY: the stashed pointer is live until WM_NCDESTROY; bump the
+    // count so it survives this message.
+    let shared = unsafe {
+        let raw = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Shared;
+        if raw.is_null() {
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+        Rc::increment_strong_count(raw);
+        Rc::from_raw(raw)
+    };
+    guarded(Some(&shared), || {
+        if !panicked(&shared) {
+            match msg {
+                WM_SIZE => fit(&shared, hwnd),
+                WM_SHOWWINDOW => show(&shared, hwnd, wparam.0 != 0),
+                WM_SETFOCUS => focus_page(&shared, hwnd),
+                _ => {}
+            }
+        }
+        // SAFETY: default handling for our own window.
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    })
+}
+
+fn controller_of(shared: &Shared, host: HWND) -> Option<ICoreWebView2Controller> {
+    let web = shared.appliance.web.try_borrow().ok()?;
+    web.views
+        .values()
+        .find(|v| v.host == host)
+        .and_then(|v| v.controller.clone())
+}
+
+/// Keep the page at the host's client size.
+fn fit(shared: &Shared, host: HWND) {
+    if let Some(controller) = controller_of(shared, host) {
+        let mut rect = RECT::default();
+        // SAFETY: plain query; the controller belongs to this thread.
+        unsafe {
+            let _ = GetClientRect(host, &mut rect);
+            let _ = controller.SetBounds(rect);
+        }
+    }
+}
+
+fn show(shared: &Shared, host: HWND, visible: bool) {
+    if let Some(controller) = controller_of(shared, host) {
+        // SAFETY: a controller of this thread.
+        let _ = unsafe { controller.SetIsVisible(visible) };
+    }
+}
+
+/// The host got focus: hand it to the page.
+fn focus_page(shared: &Shared, host: HWND) {
+    match controller_of(shared, host) {
+        Some(controller) => {
+            // SAFETY: a controller of this thread.
+            let _ = unsafe { controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
+        }
+        None => {
+            if let Ok(mut web) = shared.appliance.web.try_borrow_mut() {
+                if let Some(v) = web.views.values_mut().find(|v| v.host == host) {
+                    v.focus_wanted = true;
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Lifecycle
+// ---------------------------------------------------------------------------
+
+/// The create params for a host window (an `Rc<Shared>` released in its
+/// `WM_NCDESTROY`).
+pub(super) fn create_params(shared: &Rc<Shared>) -> *const c_void {
+    Rc::into_raw(shared.clone()) as *const c_void
+}
+
+/// A web view's host window exists: start its controller (and the
+/// session's environment, the first time).
+pub(super) fn created(shared: &Rc<Shared>, id: WidgetId, host: HWND) {
+    shared.appliance.web.borrow_mut().views.insert(
+        id.0,
+        View {
+            host,
+            controller: None,
+            webview: None,
+            started: false,
+            initial_url: None,
+            host_requests: VecDeque::new(),
+            current: None,
+            committed: false,
+            has_page: false,
+            failed: false,
+            queue: Vec::new(),
+            decisions: HashMap::new(),
+            deferred: HashMap::new(),
+            focus_wanted: false,
+        },
+    );
+    let env = {
+        let web = shared.appliance.web.borrow();
+        match &web.env {
+            Env::Ready(env) => Some(env.clone()),
+            _ => None,
+        }
+    };
+    match env {
+        Some(env) => create_controller(shared, id, &env),
+        None => ensure_environment(shared),
+    }
+}
+
+/// The widget is being destroyed: close its controller first.
+pub(super) fn destroyed(shared: &Shared, id: WidgetId) {
+    let view = shared.appliance.web.borrow_mut().views.remove(&id.0);
+    if let Some(controller) = view.and_then(|v| v.controller) {
+        // SAFETY: a controller of this thread; closing releases the page.
+        let _ = unsafe { controller.Close() };
+    }
+}
+
+/// The session ends: close every controller and drop the environment
+/// before COM is uninitialized.
+pub(super) fn release_all(shared: &Shared) {
+    let (views, _env) = {
+        let mut web = shared.appliance.web.borrow_mut();
+        (
+            std::mem::take(&mut web.views),
+            std::mem::replace(&mut web.env, Env::Failed),
+        )
+    };
+    for controller in views.into_values().filter_map(|v| v.controller) {
+        // SAFETY: as in `destroyed`.
+        let _ = unsafe { controller.Close() };
+    }
+}
+
+fn user_data_folder() -> Vec<u16> {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "app".into());
+    let folder = base.join("Aluminium").join(exe).join("WebView2");
+    wide(&folder.to_string_lossy())
+}
+
+fn ensure_environment(shared: &Rc<Shared>) {
+    {
+        let mut web = shared.appliance.web.borrow_mut();
+        if !matches!(web.env, Env::None) {
+            return;
+        }
+        web.env = Env::Creating;
+    }
+    // WebView2 needs a single-threaded apartment on this thread.
+    super::util::session_com(shared);
+    let weak = Rc::downgrade(shared);
+    let handler =
+        CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |result, env| {
+            if let Some(shared) = weak.upgrade() {
+                protect(&shared, || environment_ready(&shared, result, env));
+            }
+            Ok(())
+        }));
+    let folder = user_data_folder();
+    let options: ICoreWebView2EnvironmentOptions = CoreWebView2EnvironmentOptions::default().into();
+    // SAFETY: the folder string outlives the call (WebView2 copies it).
+    let started = unsafe {
+        CreateCoreWebView2EnvironmentWithOptions(
+            PCWSTR::null(),
+            PCWSTR(folder.as_ptr()),
+            &options,
+            &handler,
+        )
+    };
+    if let Err(e) = started {
+        eprintln!("aluminium-windows: WebView2 is unavailable: {e}");
+        shared.appliance.web.borrow_mut().env = Env::Failed;
+    }
+}
+
+fn environment_ready(
+    shared: &Rc<Shared>,
+    result: windows::core::Result<()>,
+    env: Option<ICoreWebView2Environment>,
+) {
+    let env = match (result, env) {
+        (Ok(()), Some(env)) => env,
+        (result, _) => {
+            eprintln!("aluminium-windows: the WebView2 environment failed: {result:?}");
+            shared.appliance.web.borrow_mut().env = Env::Failed;
+            return;
+        }
+    };
+    let waiting: Vec<WidgetId> = {
+        let mut web = shared.appliance.web.borrow_mut();
+        web.env = Env::Ready(env.clone());
+        web.views
+            .iter()
+            .filter(|(_, v)| v.controller.is_none())
+            .map(|(id, _)| WidgetId(*id))
+            .collect()
+    };
+    for id in waiting {
+        create_controller(shared, id, &env);
+    }
+}
+
+fn create_controller(shared: &Rc<Shared>, id: WidgetId, env: &ICoreWebView2Environment) {
+    let Some(host) = shared
+        .appliance
+        .web
+        .borrow()
+        .views
+        .get(&id.0)
+        .map(|v| v.host)
+    else {
+        return;
+    };
+    let weak = Rc::downgrade(shared);
+    let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+        move |result, controller| {
+            match weak.upgrade() {
+                Some(shared) => protect(&shared, || {
+                    controller_ready(&shared, id, result, controller)
+                }),
+                None => {
+                    if let Some(controller) = controller {
+                        // SAFETY: the session is gone; release the page.
+                        let _ = unsafe { controller.Close() };
+                    }
+                }
+            }
+            Ok(())
+        },
+    ));
+    // SAFETY: host is a live window of this thread.
+    if let Err(e) = unsafe { env.CreateCoreWebView2Controller(host, &handler) } {
+        eprintln!("aluminium-windows: WebView2 controller creation failed: {e}");
+    }
+}
+
+/// Run a WebView2 callback body with panics contained as in a window
+/// procedure: recorded for the session's loop, which then stops.
+fn protect(shared: &Rc<Shared>, body: impl FnOnce()) {
+    guarded(Some(shared), || {
+        if !panicked(shared) {
+            body();
+        }
+        LRESULT(0)
+    });
+}
+
+fn controller_ready(
+    shared: &Rc<Shared>,
+    id: WidgetId,
+    result: windows::core::Result<()>,
+    controller: Option<ICoreWebView2Controller>,
+) {
+    let Some(controller) = controller.filter(|_| result.is_ok()) else {
+        eprintln!("aluminium-windows: WebView2 controller failed: {result:?}");
+        return;
+    };
+    let host = match shared.appliance.web.borrow().views.get(&id.0) {
+        Some(v) => v.host,
+        None => {
+            // Destroyed while the controller was being made.
+            // SAFETY: a controller of this thread.
+            let _ = unsafe { controller.Close() };
+            return;
+        }
+    };
+    // SAFETY: a controller of this thread.
+    let Ok(webview) = (unsafe { controller.CoreWebView2() }) else {
+        return;
+    };
+    let weak = Rc::downgrade(shared);
+    // SAFETY (block): COM calls on objects of this thread; the handlers
+    // are 'static closures holding only a weak session reference.
+    unsafe {
+        if let Ok(settings) = webview.Settings() {
+            let _ = settings.SetIsStatusBarEnabled(false);
+        }
+        let mut token = 0i64;
+        let _ = webview.add_NavigationStarting(
+            &NavigationStartingEventHandler::create(handler(&weak, id, navigation_starting)),
+            &mut token,
+        );
+        let _ = webview.add_ContentLoading(
+            &ContentLoadingEventHandler::create(handler(&weak, id, content_loading)),
+            &mut token,
+        );
+        let _ = webview.add_SourceChanged(
+            &SourceChangedEventHandler::create(handler(&weak, id, source_changed)),
+            &mut token,
+        );
+        let _ = webview.add_NavigationCompleted(
+            &NavigationCompletedEventHandler::create(handler(&weak, id, navigation_completed)),
+            &mut token,
+        );
+        let _ = webview.add_DocumentTitleChanged(
+            &DocumentTitleChangedEventHandler::create(handler(&weak, id, title_changed)),
+            &mut token,
+        );
+        let _ = webview.add_WebMessageReceived(
+            &WebMessageReceivedEventHandler::create(handler(&weak, id, message_received)),
+            &mut token,
+        );
+        let _ = webview.add_NewWindowRequested(
+            &NewWindowRequestedEventHandler::create(handler(&weak, id, new_window_requested)),
+            &mut token,
+        );
+        let _ = controller.add_MoveFocusRequested(
+            &MoveFocusRequestedEventHandler::create(handler(&weak, id, move_focus_requested)),
+            &mut token,
+        );
+        // Focus moving in or out of the page happens in the browser
+        // process: report it now rather than at the next message.
+        let _ = controller.add_GotFocus(
+            &FocusChangedEventHandler::create(handler(&weak, id, focus_changed)),
+            &mut token,
+        );
+        let _ = controller.add_LostFocus(
+            &FocusChangedEventHandler::create(handler(&weak, id, focus_changed)),
+            &mut token,
+        );
+        let mut rect = RECT::default();
+        let _ = GetClientRect(host, &mut rect);
+        let _ = controller.SetBounds(rect);
+        let _ = controller.SetIsVisible(IsWindowVisible(host).as_bool());
+    }
+    let focus = {
+        let mut web = shared.appliance.web.borrow_mut();
+        let Some(v) = web.views.get_mut(&id.0) else {
+            return;
+        };
+        v.controller = Some(controller.clone());
+        v.webview = Some(webview.clone());
+        std::mem::take(&mut v.focus_wanted)
+    };
+    if focus {
+        // SAFETY: a controller of this thread.
+        let _ = unsafe { controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
+    }
+    // The page API first; the first navigation waits for it.
+    let weak = Rc::downgrade(shared);
+    let script = wide(PAGE_API);
+    let done = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+        move |_result, _id| {
+            if let Some(shared) = weak.upgrade() {
+                protect(&shared, || started(&shared, id));
+            }
+            Ok(())
+        },
+    ));
+    // SAFETY: the script outlives the call (WebView2 copies it).
+    if unsafe { webview.AddScriptToExecuteOnDocumentCreated(PCWSTR(script.as_ptr()), &done) }
+        .is_err()
+    {
+        started(shared, id);
+    }
+}
+
+/// An event handler body for WebView2's `(sender, args)` callbacks.
+type Body<A> = fn(&Rc<Shared>, WidgetId, A);
+
+#[allow(clippy::type_complexity)]
+fn handler<S: 'static, A: 'static>(
+    weak: &Weak<Shared>,
+    id: WidgetId,
+    body: Body<A>,
+) -> Box<dyn FnMut(Option<S>, Option<A>) -> windows::core::Result<()>> {
+    let weak = weak.clone();
+    Box::new(move |_sender, args| {
+        if let (Some(shared), Some(args)) = (weak.upgrade(), args) {
+            protect(&shared, || body(&shared, id, args));
+        }
+        Ok(())
+    })
+}
+
+/// The page API is in place: start the app's URL, if it has one.
+fn started(shared: &Rc<Shared>, id: WidgetId) {
+    let url = {
+        let mut web = shared.appliance.web.borrow_mut();
+        let Some(v) = web.views.get_mut(&id.0) else {
+            return;
+        };
+        v.started = true;
+        v.initial_url.take()
+    };
+    if let Some(url) = url {
+        navigate(shared, id, url);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Props and mutations
+// ---------------------------------------------------------------------------
+
+/// `Prop::Url`: navigate there without asking.
+pub(super) fn set_url(shared: &Rc<Shared>, id: WidgetId, url: String) {
+    let ready = {
+        let mut web = shared.appliance.web.borrow_mut();
+        let Some(v) = web.views.get_mut(&id.0) else {
+            return;
+        };
+        if !v.started {
+            // A newer URL replaces one that has not started.
+            v.initial_url = Some(url.clone());
+            v.failed = false;
+        }
+        v.started
+    };
+    if ready {
+        navigate(shared, id, url);
+    }
+}
+
+/// Start a navigation of the host's own: it is not asked about.
+fn navigate(shared: &Rc<Shared>, id: WidgetId, url: String) {
+    let webview = {
+        let mut web = shared.appliance.web.borrow_mut();
+        let Some(v) = web.views.get_mut(&id.0) else {
+            return;
+        };
+        let Some(webview) = v.webview.clone() else {
+            v.initial_url = Some(url);
+            return;
+        };
+        v.host_requests.push_back(url.clone());
+        v.failed = false;
+        webview
+    };
+    let url_w = wide(&url);
+    // SAFETY: a web view of this thread; the string outlives the call.
+    if let Err(e) = unsafe { webview.Navigate(PCWSTR(url_w.as_ptr())) } {
+        eprintln!("aluminium-windows: WebView2 could not navigate to {url:?}: {e}");
+        let mut web = shared.appliance.web.borrow_mut();
+        if let Some(v) = web.views.get_mut(&id.0) {
+            if let Some(pos) = v.host_requests.iter().rposition(|u| *u == url) {
+                v.host_requests.remove(pos);
+            }
+            fail(v);
+        }
+    }
+}
+
+/// `DecideNavigation`: the core's answer to a request.
+pub(super) fn decide(shared: &Rc<Shared>, id: WidgetId, navigation: u64, allow: bool) {
+    let late = {
+        let mut web = shared.appliance.web.borrow_mut();
+        let Some(v) = web.views.get_mut(&id.0) else {
+            return;
+        };
+        match v.deferred.remove(&navigation) {
+            Some(url) => Some(url),
+            None => {
+                v.decisions.insert(navigation, allow);
+                None
+            }
+        }
+    };
+    if let (Some(url), true) = (late, allow) {
+        // Cancelled while the core could not be asked: start it now as
+        // the host's own.
+        navigate(shared, id, url);
+    }
+}
+
+/// `PostWebMessage`: deliver now, or when the page being loaded is ready
+/// (see the module docs).
+pub(super) fn post_message(shared: &Shared, id: WidgetId, message: String) {
+    let send = {
+        let mut web = shared.appliance.web.borrow_mut();
+        let Some(v) = web.views.get_mut(&id.0) else {
+            return;
+        };
+        if v.loading() {
+            v.queue.push(message);
+            return;
+        }
+        if !v.has_page {
+            if v.failed {
+                eprintln!(
+                    "aluminium-windows: web view {} shows no page; message dropped",
+                    id.0
+                );
+            } else {
+                v.queue.push(message);
+            }
+            return;
+        }
+        v.webview.clone().map(|w| (w, message))
+    };
+    if let Some((webview, message)) = send {
+        post_now(&webview, &message);
+    }
+}
+
+fn post_now(webview: &ICoreWebView2, message: &str) {
+    let text = wide(message);
+    // SAFETY: a web view of this thread; the string outlives the call.
+    let _ = unsafe { webview.PostWebMessageAsString(PCWSTR(text.as_ptr())) };
+}
+
+/// A navigation failed: messages that waited for its page are dropped.
+fn fail(v: &mut View) {
+    if !v.queue.is_empty() {
+        eprintln!(
+            "aluminium-windows: a web view navigation failed; {} waiting message(s) dropped",
+            v.queue.len()
+        );
+        v.queue.clear();
+    }
+    v.failed = true;
+}
+
+// ---------------------------------------------------------------------------
+// WebView2 events
+// ---------------------------------------------------------------------------
+
+/// The comparable form of a URL: scheme and host lowercased, `%XX`
+/// escapes decoded, an empty path as `/`.
+fn normalize(url: &str) -> String {
+    let url = url.trim();
+    let decoded = {
+        let bytes = url.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' && i + 2 < bytes.len() {
+                if let Ok(b) = u8::from_str_radix(&url[i + 1..i + 3], 16) {
+                    out.push(b);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(bytes[i]);
+            i += 1;
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    };
+    match decoded.split_once("://") {
+        Some((scheme, rest)) => {
+            let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            let (host, tail) = rest.split_at(end);
+            let tail = if tail.is_empty() || tail.starts_with(['?', '#']) {
+                format!("/{tail}")
+            } else {
+                tail.to_owned()
+            };
+            format!(
+                "{}://{}{}",
+                scheme.to_ascii_lowercase(),
+                host.to_ascii_lowercase(),
+                tail
+            )
+        }
+        None => match decoded.split_once(':') {
+            Some((scheme, rest)) => format!("{}:{rest}", scheme.to_ascii_lowercase()),
+            None => decoded,
+        },
+    }
+}
+
+fn navigation_starting(
+    shared: &Rc<Shared>,
+    id: WidgetId,
+    args: ICoreWebView2NavigationStartingEventArgs,
+) {
+    let mut uri = PWSTR::null();
+    let mut navigation = 0u64;
+    let mut user = BOOL(0);
+    let mut redirected = BOOL(0);
+    // SAFETY: out-parameters of a live event's arguments.
+    unsafe {
+        let _ = args.Uri(&mut uri);
+        let _ = args.NavigationId(&mut navigation);
+        let _ = args.IsUserInitiated(&mut user);
+        let _ = args.IsRedirected(&mut redirected);
+    }
+    let uri = take_string(uri);
+    // The host's own navigation (the app's `Url`)?
+    {
+        let mut web = shared.appliance.web.borrow_mut();
+        let Some(v) = web.views.get_mut(&id.0) else {
+            return;
+        };
+        if !redirected.as_bool() {
+            let wanted = normalize(&uri);
+            if let Some(pos) = v.host_requests.iter().position(|u| normalize(u) == wanted) {
+                // It retires the older requests it superseded.
+                v.host_requests.drain(..=pos);
+                begin(v, navigation);
+                return;
+            }
+        }
+    }
+    let kind = if redirected.as_bool() {
+        NavigationKind::Redirect
+    } else {
+        let mut kind = COREWEBVIEW2_NAVIGATION_KIND::default();
+        // SAFETY: an optional newer interface of the same arguments.
+        let known = args
+            .cast::<ICoreWebView2NavigationStartingEventArgs3>()
+            .is_ok_and(|a| unsafe { a.NavigationKind(&mut kind) }.is_ok());
+        match kind {
+            COREWEBVIEW2_NAVIGATION_KIND_BACK_OR_FORWARD if known => NavigationKind::BackForward,
+            COREWEBVIEW2_NAVIGATION_KIND_RELOAD if known => NavigationKind::Reload,
+            _ if user.as_bool() => NavigationKind::LinkActivated,
+            _ => NavigationKind::Other,
+        }
+    };
+    dispatch_event(
+        shared,
+        Event::NavigationRequested(NavigationRequest::new(id, navigation, uri.clone()).kind(kind)),
+    );
+    let mut web = shared.appliance.web.borrow_mut();
+    let decision = match web.views.get_mut(&id.0) {
+        Some(v) => {
+            let decision = v.decisions.remove(&navigation);
+            match decision {
+                Some(true) => begin(v, navigation),
+                Some(false) => {}
+                // The core could not be asked now: cancel, and start it
+                // again if the late answer allows it.
+                None => {
+                    v.deferred.insert(navigation, uri);
+                }
+            }
+            decision
+        }
+        None => Some(false),
+    };
+    if decision != Some(true) {
+        // SAFETY: the event's arguments are live for the handler.
+        let _ = unsafe { args.SetCancel(true) };
+    }
+}
+
+/// A navigation the host started or allowed is under way: messages now
+/// wait for its page.
+fn begin(v: &mut View, navigation: u64) {
+    v.current = Some(navigation);
+    v.committed = false;
+    v.failed = false;
+}
+
+fn content_loading(shared: &Rc<Shared>, id: WidgetId, args: ICoreWebView2ContentLoadingEventArgs) {
+    let mut error_page = BOOL(0);
+    let mut navigation = 0u64;
+    // SAFETY: out-parameters of a live event's arguments.
+    unsafe {
+        let _ = args.IsErrorPage(&mut error_page);
+        let _ = args.NavigationId(&mut navigation);
+    }
+    let webview = {
+        let mut web = shared.appliance.web.borrow_mut();
+        let Some(v) = web.views.get_mut(&id.0) else {
+            return;
+        };
+        // A new document replaces the page: none is ready until it loads.
+        v.has_page = false;
+        if v.current == Some(navigation) {
+            v.committed = true;
+        }
+        if error_page.as_bool() {
+            return;
+        }
+        v.webview.clone()
+    };
+    if let Some(url) = webview.map(|w| source(&w)) {
+        dispatch_event(shared, Event::WebViewNavigated { id, url });
+    }
+}
+
+fn source(webview: &ICoreWebView2) -> String {
+    let mut uri = PWSTR::null();
+    // SAFETY: an out-parameter WebView2 fills with a CoTaskMem string.
+    let _ = unsafe { webview.Source(&mut uri) };
+    take_string(uri)
+}
+
+fn source_changed(shared: &Rc<Shared>, id: WidgetId, args: ICoreWebView2SourceChangedEventArgs) {
+    let mut new_document = BOOL(0);
+    // SAFETY: an out-parameter of a live event's arguments.
+    let _ = unsafe { args.IsNewDocument(&mut new_document) };
+    if new_document.as_bool() {
+        return; // reported when its content loads
+    }
+    let webview = shared
+        .appliance
+        .web
+        .borrow()
+        .views
+        .get(&id.0)
+        .and_then(|v| v.webview.clone());
+    if let Some(url) = webview.map(|w| source(&w)) {
+        dispatch_event(shared, Event::WebViewNavigated { id, url });
+    }
+}
+
+fn navigation_completed(
+    shared: &Rc<Shared>,
+    id: WidgetId,
+    args: ICoreWebView2NavigationCompletedEventArgs,
+) {
+    let mut success = BOOL(0);
+    let mut navigation = 0u64;
+    // SAFETY: out-parameters of a live event's arguments.
+    unsafe {
+        let _ = args.IsSuccess(&mut success);
+        let _ = args.NavigationId(&mut navigation);
+    }
+    let flush = {
+        let mut web = shared.appliance.web.borrow_mut();
+        let Some(v) = web.views.get_mut(&id.0) else {
+            return;
+        };
+        if v.current != Some(navigation) {
+            // A refused, superseded or same-document navigation: the page
+            // shown is unchanged.
+            return;
+        }
+        v.current = None;
+        if success.as_bool() {
+            v.has_page = true;
+            v.failed = false;
+            v.webview.clone().map(|w| (w, std::mem::take(&mut v.queue)))
+        } else {
+            // Failed after it committed: no page of ours is shown (an
+            // error page loaded instead). Failed before (refused,
+            // cancelled, unreachable without an error page): the old page
+            // still is, and keeps receiving messages.
+            if v.committed {
+                v.has_page = false;
+            }
+            fail(v);
+            None
+        }
+    };
+    if let Some((webview, queue)) = flush {
+        for message in queue {
+            post_now(&webview, &message);
+        }
+    }
+}
+
+fn title_changed(shared: &Rc<Shared>, id: WidgetId, _args: windows::core::IUnknown) {
+    let webview = shared
+        .appliance
+        .web
+        .borrow()
+        .views
+        .get(&id.0)
+        .and_then(|v| v.webview.clone());
+    let Some(webview) = webview else {
+        return;
+    };
+    let mut title = PWSTR::null();
+    // SAFETY: an out-parameter WebView2 fills with a CoTaskMem string.
+    let _ = unsafe { webview.DocumentTitle(&mut title) };
+    let title = take_string(title);
+    dispatch_event(shared, Event::WebViewTitleChanged { id, title });
+}
+
+fn message_received(
+    shared: &Rc<Shared>,
+    id: WidgetId,
+    args: ICoreWebView2WebMessageReceivedEventArgs,
+) {
+    let mut message = PWSTR::null();
+    // SAFETY: an out-parameter; fails for a message that is not a string.
+    if unsafe { args.TryGetWebMessageAsString(&mut message) }.is_ok() {
+        let message = take_string(message);
+        dispatch_event(shared, Event::WebViewMessage { id, message });
+    }
+}
+
+fn new_window_requested(
+    shared: &Rc<Shared>,
+    id: WidgetId,
+    args: ICoreWebView2NewWindowRequestedEventArgs,
+) {
+    let mut uri = PWSTR::null();
+    let mut user = BOOL(0);
+    // SAFETY: the event's arguments are live for the handler. Handled
+    // with no new web view given: WebView2 opens no window.
+    unsafe {
+        let _ = args.Uri(&mut uri);
+        let _ = args.IsUserInitiated(&mut user);
+        let _ = args.SetHandled(true);
+    }
+    let uri = take_string(uri);
+    let navigation = {
+        let mut web = shared.appliance.web.borrow_mut();
+        web.next_new_window += 1;
+        NEW_WINDOW_IDS | web.next_new_window
+    };
+    let kind = if user.as_bool() {
+        NavigationKind::LinkActivated
+    } else {
+        NavigationKind::Other
+    };
+    dispatch_event(
+        shared,
+        Event::NavigationRequested(
+            NavigationRequest::new(id, navigation, uri.clone())
+                .kind(kind)
+                .new_window(true),
+        ),
+    );
+    let decision = {
+        let mut web = shared.appliance.web.borrow_mut();
+        let Some(v) = web.views.get_mut(&id.0) else {
+            return;
+        };
+        let decision = v.decisions.remove(&navigation);
+        if decision.is_none() {
+            v.deferred.insert(navigation, uri.clone());
+        }
+        decision
+    };
+    if decision == Some(true) {
+        // Allowed: the page loads in this web view.
+        navigate(shared, id, uri);
+    }
+}
+
+fn move_focus_requested(
+    shared: &Rc<Shared>,
+    id: WidgetId,
+    args: ICoreWebView2MoveFocusRequestedEventArgs,
+) {
+    let mut reason = COREWEBVIEW2_MOVE_FOCUS_REASON::default();
+    // SAFETY: an out-parameter of a live event's arguments.
+    let _ = unsafe { args.Reason(&mut reason) };
+    let previous = reason == COREWEBVIEW2_MOVE_FOCUS_REASON_PREVIOUS;
+    if reason != COREWEBVIEW2_MOVE_FOCUS_REASON_NEXT && !previous {
+        return;
+    }
+    let Some(host) = shared
+        .appliance
+        .web
+        .borrow()
+        .views
+        .get(&id.0)
+        .map(|v| v.host)
+    else {
+        return;
+    };
+    // SAFETY: plain window-manager calls on live windows of this thread;
+    // the dialog manager picks the next tab stop as Tab would.
+    unsafe {
+        let root = GetAncestor(host, GA_ROOT);
+        if let Ok(next) = GetNextDlgTabItem(root, Some(host), previous) {
+            if next != host {
+                let _ = args.SetHandled(true);
+                let _ = SetFocus(Some(next));
+            }
+        }
+    }
+}
+
+fn focus_changed(shared: &Rc<Shared>, _id: WidgetId, _args: windows::core::IUnknown) {
+    super::dispatch::pump(shared);
+}
+
+// ---------------------------------------------------------------------------
+// Test driver access
+// ---------------------------------------------------------------------------
+
+/// The web view object of widget `id`, once its controller exists.
+pub(super) fn webview(shared: &Shared, id: WidgetId) -> Option<ICoreWebView2> {
+    shared
+        .appliance
+        .web
+        .borrow()
+        .views
+        .get(&id.0)
+        .and_then(|v| v.webview.clone())
+}
+
+/// Whether widget `id`'s page is loaded with no navigation pending.
+pub(super) fn is_idle(shared: &Shared, id: WidgetId) -> bool {
+    shared
+        .appliance
+        .web
+        .borrow()
+        .views
+        .get(&id.0)
+        .is_some_and(|v| !v.loading() && (v.has_page || v.failed))
+}
+
+/// The URL widget `id` shows, as WebView2 reports it.
+pub(super) fn url(shared: &Shared, id: WidgetId) -> Option<String> {
+    webview(shared, id).map(|w| source(&w))
+}
+
+/// Whether the session's WebView2 environment failed.
+pub(super) fn unavailable(shared: &Shared) -> bool {
+    matches!(shared.appliance.web.borrow().env, Env::Failed)
+}
+
+/// Run `script` in widget `id`'s page; `done` gets its JSON result.
+pub(super) fn execute(
+    shared: &Shared,
+    id: WidgetId,
+    script: &str,
+    done: impl FnOnce(Result<String, String>) + 'static,
+) -> Result<(), String> {
+    let webview = webview(shared, id).ok_or("the web view has no page yet")?;
+    let script_w = wide(script);
+    let handler = ExecuteScriptCompletedHandler::create(Box::new(move |result, json| {
+        done(result.map(|()| json).map_err(|e| e.to_string()));
+        Ok(())
+    }));
+    // SAFETY: a web view of this thread; the script outlives the call.
+    unsafe { webview.ExecuteScript(PCWSTR(script_w.as_ptr()), &handler) }.map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize;
+
+    #[test]
+    fn urls_compare_as_webview2_reports_them() {
+        assert_eq!(
+            normalize("https://Example.com"),
+            normalize("https://example.com/")
+        );
+        assert_eq!(
+            normalize("file:///C:/a%20b/page.html"),
+            normalize("file:///C:/a b/page.html")
+        );
+        assert_eq!(normalize("https://x.test?q=1"), "https://x.test/?q=1");
+        assert_ne!(normalize("https://x.test/a"), normalize("https://x.test/b"));
+        assert_eq!(normalize("DATA:text/html,hi"), "data:text/html,hi");
+    }
+}

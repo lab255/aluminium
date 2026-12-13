@@ -34,6 +34,11 @@
 //! * `tooltip` and `a11y` — tooltips and accessibility annotations;
 //!   `uia` dumps the UI Automation tree for the test driver.
 //! * `util` — unit and string conversions.
+//! * WS-5 Phase E, the Appliance kinds (state in `appliance`):
+//!   `web_view` (WebView2), `log_view` (a read-only `EDIT`), `tray`
+//!   (notification-area icons for status items) and `services` (the
+//!   clipboard, opening URLs, the accessory activation policy);
+//!   `driver_kinds` adds their test driver methods.
 //!
 //! All protocol geometry is logical points; conversion to pixels happens
 //! here, at the owning top-level window's current DPI (`dpi / 96`).
@@ -41,6 +46,7 @@
 mod a11y;
 mod alerts;
 mod appearance;
+mod appliance;
 mod capture;
 mod chrome;
 mod comctl;
@@ -48,6 +54,7 @@ mod dialogs;
 mod dispatch;
 mod draw;
 pub(crate) mod driver;
+pub(crate) mod driver_kinds;
 mod environment;
 mod focus;
 mod frames;
@@ -55,11 +62,13 @@ mod images;
 mod keyboard;
 mod label_paint;
 mod lifecycle;
+pub(crate) mod log_view;
 mod menus;
 mod metrics;
 mod order;
 mod pointer;
 mod procs;
+mod services;
 mod state;
 mod subclass;
 mod surface_acc;
@@ -78,19 +87,27 @@ mod tests_interaction;
 #[cfg(test)]
 mod tests_lifecycle;
 #[cfg(test)]
+mod tests_log_view;
+#[cfg(test)]
 mod tests_menus;
 #[cfg(test)]
 mod tests_primitives;
 #[cfg(test)]
 mod tests_states;
 #[cfg(test)]
+mod tests_tray;
+#[cfg(test)]
 mod tests_type;
+#[cfg(test)]
+mod tests_web_view;
 mod text;
 mod tooltip;
 mod transactions;
+mod tray;
 mod uia;
 mod uia_provider;
 mod util;
+mod web_view;
 mod widgets;
 
 use std::cell::{Cell, RefCell};
@@ -177,9 +194,14 @@ pub fn run(core: UiCore) -> Result<(), AluError> {
 
 /// What this backend supports beyond the base protocol, on this system:
 /// the declared set ([`crate::capabilities::declared`]) with the two that
-/// depend on the executable's manifest probed.
+/// depend on the executable's manifest probed, and whether the system has
+/// the WebView2 runtime.
 fn capabilities() -> Capabilities {
-    crate::capabilities::declared(alerts::supported(), draw::layered_children_supported())
+    crate::capabilities::declared(
+        alerts::supported(),
+        draw::layered_children_supported(),
+        web_view::runtime_available(),
+    )
 }
 
 /// A started backend on the current thread: visual styles active, classes
@@ -287,6 +309,7 @@ impl Session {
             alert_responses: RefCell::new(None),
             environment: Cell::new(Default::default()),
             environment_override: Cell::new(None),
+            appliance: Default::default(),
         });
         let session = Session { shared, styles };
 
@@ -437,6 +460,12 @@ fn close_open_windows(shared: &Rc<Shared>) {
 /// controls and their `Rc<Shared>` references with it.
 fn release_leftovers(shared: &Rc<Shared>) {
     shared.quit.set(true);
+    // The Appliance kinds' native resources: web view controllers and the
+    // WebView2 environment (COM, released before COM goes below), and the
+    // tray icons, which would otherwise outlive the process in the
+    // notification area until the pointer passes over them.
+    web_view::release_all(shared);
+    tray::remove_all(shared);
     // The session's COM interfaces (decoded images the core never
     // destroyed included: a vetoed close, a panicking cleanup), then the
     // COM initialization they were created under.

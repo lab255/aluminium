@@ -423,4 +423,7 @@ pub(super) struct Shared {
     /// driver's stand-in for the system's.
     pub(super) environment: Cell<aluminium_core::protocol::Environment>,
     pub(super) environment_override: Cell<Option<aluminium_core::protocol::Environment>>,
+    /// The Appliance kinds: web views, log views, tray icons and the app
+    /// services (`appliance.rs`).
+    pub(super) appliance: super::appliance::Appliance,
 }

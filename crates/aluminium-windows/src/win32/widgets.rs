@@ -176,6 +176,12 @@ pub(super) fn create_widget(
         WidgetKind::Surface => (ALU_SURFACE_CLASS, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN),
         // Drawn with Direct2D by the surface class (`draw.rs`).
         WidgetKind::Shape => (ALU_SURFACE_CLASS, WS_CHILD | WS_VISIBLE),
+        // WS-5E: a host for the WebView2 controller (`web_view.rs`), and a
+        // read-only EDIT (`log_view.rs`).
+        WidgetKind::WebView if super::web_view::register_class(shared.hinstance) => {
+            (super::web_view::HOST_CLASS, super::web_view::style())
+        }
+        WidgetKind::LogView => (WC_EDIT, super::log_view::style()),
         // An empty STATIC keeps the id valid for the frames, props and
         // destroy the core will still send for it.
         other => {
@@ -192,6 +198,10 @@ pub(super) fn create_widget(
         WidgetKind::Scroll | WidgetKind::RadioGroup | WidgetKind::Surface | WidgetKind::Shape
     );
     let create_params = container.then(|| Rc::into_raw(shared.clone()) as *const c_void);
+    // The web view host keeps the shared state as the containers do.
+    let web_host = kind == WidgetKind::WebView && class == super::web_view::HOST_CLASS;
+    let create_params =
+        create_params.or_else(|| web_host.then(|| super::web_view::create_params(shared)));
     // Containers are control parents, so the dialog manager's Tab and
     // arrow-key navigation descends into them.
     let ex_style = if container {
@@ -443,6 +453,8 @@ pub(super) fn create_widget(
                 unsafe { drop(Rc::from_raw(raw)) };
             }
         }
+        WidgetKind::WebView if web_host => super::web_view::created(shared, id, hwnd),
+        WidgetKind::LogView => super::log_view::created(shared, id, hwnd),
         _ => {}
     }
 
@@ -522,6 +534,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                     &text.replace("\r\n", "\n").replace('\n', "\r\n"),
                 );
             }
+            K::LogView => super::log_view::set_text(shared, id, &text),
             _ => {}
         },
         Prop::Placeholder(text) => {
@@ -1041,6 +1054,14 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         // provide them), and a selectable label would have to be a
         // read-only EDIT, which this backend does not switch to.
         Prop::ButtonStyle(_) | Prop::ControlSize(_) | Prop::Selectable(_) => {}
+        // WS-5E's kinds (`web_view.rs`, `log_view.rs`).
+        Prop::Url(url) if kind == K::WebView => super::web_view::set_url(shared, id, url),
+        Prop::MaxLines(max) if kind == K::LogView => {
+            super::log_view::set_max_lines(shared, id, max)
+        }
+        Prop::FollowTail(follow) if kind == K::LogView => {
+            super::log_view::set_follow_tail(shared, id, follow)
+        }
         other => aluminium_core::unhandled!("win32", "Prop", &other),
     }
 }
@@ -1200,6 +1221,13 @@ pub(super) fn apply_font(shared: &Rc<Shared>, id: WidgetId) {
             return;
         };
         let dpi = st.windows.get(&w.window.0).map(|d| d.dpi).unwrap_or(96);
+        if w.kind == WidgetKind::LogView {
+            // A log draws in a monospaced face (`log_view.rs`).
+            let size = w.font_size;
+            drop(st);
+            super::log_view::apply_font(shared, id, size, dpi);
+            return;
+        }
         let mut targets = vec![w.hwnd];
         if let Some(r) = w.radio.as_ref() {
             targets.extend(r.buttons.iter().copied());
@@ -1768,6 +1796,9 @@ pub(super) fn spin_number(shared: &Rc<Shared>, id: WidgetId, delta: i32) {
 
 pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
     remove_tooltip(shared, id);
+    // A web view's controller closes before its host goes (`web_view.rs`).
+    super::web_view::destroyed(shared, id);
+    super::log_view::destroyed(shared, id);
     super::draw::shadow_changed(&shared.state.borrow(), id.0);
     super::menus::widget_destroyed(shared, id);
     let (hwnd, image_bitmap, updown, brush) = {

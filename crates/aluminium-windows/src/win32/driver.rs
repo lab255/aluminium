@@ -18,7 +18,8 @@ use aluminium_core::inspect::{
 };
 use aluminium_core::protocol::{
     Appearance, ButtonStyle, ControlSize, CursorKind, Environment, Event, Key, Modifiers,
-    NativeParent, PointerButton, Rect, TextMeasurer, Truncation, WidgetId, WidgetKind, WindowId,
+    NativeParent, PointerButton, Rect, StatusItemId, TextMeasurer, Truncation, WidgetId,
+    WidgetKind, WindowId,
 };
 use aluminium_core::{AluError, App, UiCore};
 
@@ -126,6 +127,10 @@ impl Win32TestDriver {
         *session.shared.context_responses.borrow_mut() = Some(Default::default());
         // And an alert nobody armed an answer for is dismissed.
         *session.shared.alert_responses.borrow_mut() = Some(Default::default());
+        // WS-5E: a status menu nobody armed an answer for is dismissed, and
+        // the clipboard and URLs are stubbed at the boundary
+        // (`services.rs`, `driver_kinds.rs`).
+        super::driver_kinds::arm(&session.shared);
         let driver = Win32TestDriver {
             session,
             composition_base: HashMap::new(),
@@ -396,7 +401,6 @@ impl Win32TestDriver {
             .map(|w| w.hwnd)
     }
 
-    #[cfg(test)]
     pub(super) fn session(&self) -> &Session {
         &self.session
     }
@@ -806,6 +810,18 @@ impl BackendTestDriver for Win32TestDriver {
         Ok(())
     }
 
+    fn click_status_item(&mut self, id: StatusItemId, button: PointerButton) -> DriverResult {
+        self.click_status_item_with(id, button)
+    }
+
+    fn simulate_quit_request(&mut self) -> DriverResult<bool> {
+        Ok(self.quit_request())
+    }
+
+    fn clipboard_text(&self) -> DriverResult<Option<String>> {
+        self.read_clipboard()
+    }
+
     fn accessibility_tree(&self) -> DriverResult<String> {
         self.a11y_tree()
     }
@@ -850,7 +866,7 @@ impl BackendTestDriver for Win32TestDriver {
                 snap.checked = Some(checked(hwnd));
             }
             WidgetKind::Switch => snap.checked = Some(checked(hwnd)),
-            WidgetKind::TextArea => {
+            WidgetKind::TextArea | WidgetKind::LogView => {
                 snap.text = Some(get_window_text(hwnd).replace("\r\n", "\n"));
             }
             WidgetKind::Slider => {

@@ -1101,6 +1101,20 @@ pub(super) fn control_message(
         WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
             let hdc = HDC(wparam.0 as *mut c_void);
             let control = HWND(lparam.0 as *mut c_void);
+            // A log view is a read-only EDIT: it paints as an edit field.
+            if super::log_view::is_log(shared, control) {
+                let dark = {
+                    let st = shared.state.borrow();
+                    palette_at(&st, parent).is_dark().then(|| {
+                        (
+                            st.dark_control_brush,
+                            colorref(DARK_TEXT).0,
+                            dark_control_colorref().0,
+                        )
+                    })
+                };
+                return Some(super::log_view::ctl_color(hdc, dark));
+            }
             let (color, brush) = {
                 let st = shared.state.borrow();
                 let id = st.widget_ids.get(&key(control)).copied()?;

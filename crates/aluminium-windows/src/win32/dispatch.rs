@@ -285,7 +285,10 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 enabled,
                 checked,
                 ..
-            } => menus::set_item_state(shared, item, enabled, checked),
+            } => {
+                menus::set_item_state(shared, item, enabled, checked);
+                super::tray::set_item_state(shared, item, enabled, checked);
+            }
             Mutation::ShowContextMenu {
                 id,
                 menu,
@@ -298,6 +301,24 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 menus::close_context_menu(shared, id, opening)
             }
             Mutation::ScrollToVisible { id } => shared.state.borrow_mut().reveal.push(id),
+            // WS-5E: the Appliance kinds and services.
+            Mutation::DecideNavigation {
+                id,
+                navigation,
+                allow,
+            } => super::web_view::decide(shared, id, navigation, allow),
+            Mutation::PostWebMessage { id, message } => {
+                super::web_view::post_message(shared, id, message)
+            }
+            Mutation::AppendText { id, text } => super::log_view::append(shared, id, &text),
+            Mutation::SetStatusItem { id, item } => super::tray::set_status_item(shared, id, item),
+            Mutation::SetActivationPolicy { policy } => {
+                super::services::set_activation_policy(shared, policy)
+            }
+            Mutation::SetClipboardText { text } => {
+                super::services::set_clipboard_text(shared, text)
+            }
+            Mutation::OpenUrl { url } => super::services::open_url(shared, url),
             other => aluminium_core::unhandled!("win32", "Mutation", &other),
         }
     }
@@ -461,6 +482,8 @@ pub(super) fn create_window(
     }
     // The app's menu bar, if it has one (resizes for the bar).
     menus::window_created(shared, id, hwnd, dpi);
+    // An accessory app's windows have no taskbar button (`services.rs`).
+    super::services::window_created(shared, hwnd);
     apply_backdrop(hwnd, background);
     // The title band's frame extension, and the first insets report
     // (queued: the batch creating the window is still applying).

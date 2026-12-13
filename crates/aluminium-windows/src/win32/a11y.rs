@@ -82,6 +82,8 @@ fn msaa_role(role: AccessibilityRole) -> i32 {
         AccessibilityRole::Separator => 21,                             // ROLE_SYSTEM_SEPARATOR
         AccessibilityRole::List => 33,                                  // ROLE_SYSTEM_LIST
         AccessibilityRole::ListItem => 34,                              // ROLE_SYSTEM_LISTITEM
+        AccessibilityRole::WebArea => 15,                               // ROLE_SYSTEM_DOCUMENT
+        AccessibilityRole::Log => 42,                                   // ROLE_SYSTEM_TEXT
         other => {
             aluminium_core::unhandled!("win32", "AccessibilityRole", &other);
             20
@@ -288,6 +290,8 @@ fn annotated_role(kind: WidgetKind, a: &A11yData, clickable: bool) -> Option<Acc
         WidgetKind::RadioGroup => Some(AccessibilityRole::RadioGroup),
         WidgetKind::Scroll => Some(AccessibilityRole::ScrollArea),
         WidgetKind::NumberInput => Some(AccessibilityRole::SpinButton),
+        WidgetKind::WebView => Some(AccessibilityRole::WebArea),
+        WidgetKind::LogView => Some(AccessibilityRole::Log),
         _ => None,
     }
 }
@@ -412,6 +416,9 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
         Some(SWITCH_CONTROL_TYPE)
     } else if role == Some(AccessibilityRole::Heading) {
         Some(HEADING_CONTROL_TYPE)
+    } else if role == Some(AccessibilityRole::Log) {
+        // UIA has no log control type: an edit that says it is a log.
+        Some(LOG_CONTROL_TYPE)
     } else {
         None
     };
@@ -459,6 +466,8 @@ fn set_internal_children_hidden(shared: &Rc<Shared>, hwnd: HWND, hidden: bool) {
 
 /// The localized control type a `Heading` reports (see `refresh`).
 pub(super) const HEADING_CONTROL_TYPE: &str = "heading";
+/// The localized control type of a log view's edit.
+pub(super) const LOG_CONTROL_TYPE: &str = "log";
 
 /// The localized control type a `Switch` reports (see the module docs).
 pub(super) const SWITCH_CONTROL_TYPE: &str = "toggle switch";

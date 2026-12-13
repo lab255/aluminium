@@ -1,0 +1,820 @@
+//! Native tests for the rest of the Appliance kinds on Win32 (WS-5 Phase
+//! E): status items in the notification area (`tray.rs`), quit requests
+//! and close vetoes, the accessory activation policy, the clipboard and
+//! `OpenUrl` (`services.rs`), and the core's in-window popover over
+//! surface button roles.
+//!
+//! A status item click is the shell's callback message posted to the tray
+//! window, and a status menu is answered by the driver from a helper
+//! thread, as for context menus.
+
+use std::cell::{Cell, RefCell};
+use std::process::{Command, Stdio};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::{Event, Mutation, Prop, WidgetId, WidgetKind, WindowId};
+use aluminium_core::UiCore;
+
+use super::driver::Win32TestDriver;
+use super::tests::{nth, screen_rect, serial, start, SETTLE};
+
+use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_ROOT};
+
+const WINDOW: WindowId = WindowId(1);
+
+/// An app with one window, so the driver has something in front, and a
+/// status item built by `item`.
+fn app_with(item: impl Fn() -> StatusItem + 'static) -> App {
+    App::new()
+        .status_item(item)
+        .window(Window::new("Host", || Text::new("host").into()).size(240.0, 80.0))
+}
+
+fn only_item(driver: &Win32TestDriver) -> aluminium_core::protocol::StatusItemId {
+    let ids = driver.status_items();
+    assert_eq!(ids.len(), 1, "expected one status item, got {ids:?}");
+    ids[0]
+}
+
+fn button_named(driver: &Win32TestDriver, title: &str) -> WidgetId {
+    driver
+        .widgets()
+        .into_iter()
+        .find(|id| {
+            driver
+                .snapshot(*id)
+                .is_some_and(|s| s.kind == WidgetKind::Button && s.text.as_deref() == Some(title))
+        })
+        .unwrap_or_else(|| panic!("no button {title:?}"))
+}
+
+fn click(driver: &mut Win32TestDriver, title: &str) {
+    let button = button_named(driver, title);
+    driver.perform(button, NativeAction::Click);
+    driver.pump(SETTLE);
+}
+
+// ---------------------------------------------------------------------------
+// Status items
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_status_item_shows_its_icon_and_is_named_by_its_title_and_tooltip() {
+    let _serial = serial();
+    let driver = start(app_with(|| {
+        StatusItem::new("Appliance")
+            .icon(Icon::Cloud)
+            .tooltip("Local VMs")
+    }));
+    let item = driver.status_item(only_item(&driver)).expect("readback");
+    assert_eq!(item.tooltip, "Appliance\nLocal VMs");
+    assert!(item.has_icon, "drawn from its Icon, not the stock icon");
+    assert!(item.registered, "the notification area has it");
+}
+
+#[test]
+fn an_icon_only_status_item_is_named_by_its_tooltip() {
+    let _serial = serial();
+    let driver = start(app_with(|| {
+        StatusItem::new("").icon(Icon::Power).tooltip("Power")
+    }));
+    let item = driver.status_item(only_item(&driver)).expect("readback");
+    assert_eq!(item.tooltip, "Power");
+    assert!(item.has_icon);
+}
+
+#[test]
+fn a_status_item_without_an_icon_shows_the_stock_one() {
+    let _serial = serial();
+    let driver = start(app_with(|| StatusItem::new("Plain")));
+    let item = driver.status_item(only_item(&driver)).expect("readback");
+    assert_eq!(item.tooltip, "Plain");
+    assert!(!item.has_icon);
+    assert!(item.registered);
+}
+
+#[test]
+fn a_status_item_without_a_menu_reports_each_button() {
+    let _serial = serial();
+    let clicks: Rc<RefCell<Vec<PointerButton>>> = Rc::default();
+    let seen = clicks.clone();
+    let mut driver = start(app_with(move || {
+        let seen = seen.clone();
+        StatusItem::new("Click me").on_click(move |b| seen.borrow_mut().push(b))
+    }));
+    let id = only_item(&driver);
+    for button in [
+        PointerButton::Primary,
+        PointerButton::Secondary,
+        PointerButton::Middle,
+    ] {
+        driver.click_status_item(id, button).expect("click");
+        driver.pump(SETTLE);
+    }
+    assert_eq!(
+        *clicks.borrow(),
+        [
+            PointerButton::Primary,
+            PointerButton::Secondary,
+            PointerButton::Middle
+        ]
+    );
+    assert_eq!(driver.status_menus_opened(), 0);
+}
+
+fn status_menu(pinged: Rc<Cell<u32>>, enabled: Signal<bool>) -> Menu {
+    Menu::new("")
+        .item(MenuItem::new("Ping", move || pinged.set(pinged.get() + 1)).enabled(enabled))
+        .separator()
+        .item(MenuItem::role(MenuRole::Quit))
+}
+
+#[test]
+fn a_status_item_menu_opens_on_click_and_reports_its_choice() {
+    let _serial = serial();
+    let pinged = Rc::new(Cell::new(0));
+    let clicked = Rc::new(Cell::new(false));
+    let (p, c) = (pinged.clone(), clicked.clone());
+    let mut driver = start(app_with(move || {
+        let c = c.clone();
+        StatusItem::new("Menu")
+            .menu(status_menu(p.clone(), signal(true)))
+            .on_click(move |_| c.set(true))
+    }));
+    let id = only_item(&driver);
+    driver.respond_to_next_status_menu(Some(&["Ping"]));
+    driver
+        .click_status_item(id, PointerButton::Primary)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(driver.status_menus_opened(), 1);
+    assert_eq!(pinged.get(), 1, "the chosen item ran its handler");
+    assert!(!clicked.get(), "an item with a menu reports no click");
+
+    // The right button opens it too, as the shell's context menu.
+    driver.respond_to_next_status_menu(Some(&["Ping"]));
+    driver
+        .click_status_item(id, PointerButton::Secondary)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(pinged.get(), 2);
+
+    // Dismissed: nothing runs.
+    driver.respond_to_next_status_menu(None);
+    driver
+        .click_status_item(id, PointerButton::Primary)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(driver.status_menus_opened(), 3);
+    assert_eq!(pinged.get(), 2);
+    assert!(!driver.is_stopped());
+}
+
+#[test]
+fn a_disabled_status_menu_item_cannot_be_chosen_until_enabled() {
+    let _serial = serial();
+    let pinged = Rc::new(Cell::new(0));
+    let p = pinged.clone();
+    let on = signal(false);
+    let app = App::new()
+        .status_item(move || StatusItem::new("Menu").menu(status_menu(p.clone(), on)))
+        .window(Window::new("Host", move || {
+            Button::new("Enable").on_click(move || on.set(true)).into()
+        }));
+    let mut driver = start(app);
+    let id = only_item(&driver);
+    driver.respond_to_next_status_menu(Some(&["Ping"]));
+    driver
+        .click_status_item(id, PointerButton::Primary)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(pinged.get(), 0, "a disabled item is not chosen");
+    // `SetMenuItemState` reaches the status menu's stored item.
+    click(&mut driver, "Enable");
+    driver.respond_to_next_status_menu(Some(&["Ping"]));
+    driver
+        .click_status_item(id, PointerButton::Primary)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(pinged.get(), 1, "enabled through SetMenuItemState");
+}
+
+#[test]
+fn a_rebuilt_status_item_updates_the_same_icon() {
+    let _serial = serial();
+    let n = signal(0u32);
+    let app = App::new()
+        .status_item(move || StatusItem::new(format!("{} running", n.get())).icon(Icon::Play))
+        .window(Window::new("Host", move || {
+            Button::new("Start three").on_click(move || n.set(3)).into()
+        }));
+    let mut driver = start(app);
+    let id = only_item(&driver);
+    let target = |d: &Win32TestDriver| super::tray::callback_target(&d.session().shared, id);
+    let before = target(&driver).expect("an icon");
+    assert_eq!(driver.status_item(id).unwrap().tooltip, "0 running");
+    click(&mut driver, "Start three");
+    assert_eq!(only_item(&driver), id);
+    assert_eq!(
+        target(&driver),
+        Some(before),
+        "an update keeps the shell's icon (its place in the notification area)"
+    );
+    let item = driver.status_item(id).unwrap();
+    assert_eq!(item.tooltip, "3 running");
+    assert!(item.registered);
+}
+
+#[test]
+fn dropping_the_driver_removes_its_status_items() {
+    let _serial = serial();
+    let (owner, icon) = {
+        let driver = start(app_with(|| StatusItem::new("Gone soon")));
+        let id = only_item(&driver);
+        let (owner, icon, _) =
+            super::tray::callback_target(&driver.session().shared, id).expect("an icon");
+        (owner, icon)
+    };
+    assert!(
+        !super::tray::shell_has_icon(owner, icon),
+        "the icon outlived its driver"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The activation policy
+// ---------------------------------------------------------------------------
+
+#[test]
+fn an_accessory_app_has_no_taskbar_button() {
+    let _serial = serial();
+    let driver = start(
+        App::new()
+            .activation_policy(ActivationPolicy::Accessory)
+            .status_item(|| StatusItem::new("Tray first"))
+            .window(Window::new("Companion", || Text::new("here").into())),
+    );
+    assert_eq!(driver.has_taskbar_presence(WINDOW), Some(false));
+    // The window keeps its caption buttons.
+    let hwnd = driver.window_hwnd(WINDOW).unwrap();
+    // SAFETY: plain query on a live window.
+    let style = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::GetWindowLongW(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::GWL_STYLE,
+        )
+    } as u32;
+    assert_ne!(
+        style & windows::Win32::UI::WindowsAndMessaging::WS_SYSMENU.0,
+        0
+    );
+}
+
+#[test]
+fn a_regular_app_has_a_taskbar_button() {
+    let _serial = serial();
+    let driver = start(App::new().window(Window::new("Plain", || Text::new("here").into())));
+    assert_eq!(driver.has_taskbar_presence(WINDOW), Some(true));
+}
+
+// ---------------------------------------------------------------------------
+// Quitting
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_quit_request_honours_a_window_veto() {
+    let _serial = serial();
+    let allow = Rc::new(Cell::new(false));
+    let a = allow.clone();
+    let mut driver = start(App::new().window(Window::new("Unsaved", move || {
+        let a = a.clone();
+        on_close_requested(move || {
+            if a.get() {
+                CloseDecision::Close
+            } else {
+                CloseDecision::Cancel
+            }
+        });
+        Text::new("draft").into()
+    })));
+    assert!(!driver.simulate_quit_request().expect("quit request"));
+    assert!(!driver.is_stopped());
+    assert_eq!(driver.windows(), [WINDOW], "the vetoing window stays");
+    allow.set(true);
+    assert!(driver.simulate_quit_request().expect("quit request"));
+    assert!(driver.is_stopped());
+    assert!(driver.windows().is_empty());
+}
+
+/// The core is told `QuitRequested` once, not a close request per window.
+#[test]
+fn a_quit_request_reaches_the_core_as_quit_requested() {
+    let _serial = serial();
+    let mut driver = start(
+        App::new()
+            .window(Window::new("One", || Text::new("1").into()))
+            .window(Window::new("Two", || Text::new("2").into())),
+    );
+    assert!(driver.simulate_quit_request().unwrap());
+    let events = driver.take_events();
+    let quits = events
+        .iter()
+        .filter(|e| matches!(e, Event::QuitRequested))
+        .count();
+    assert_eq!(quits, 1, "{events:?}");
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::WindowCloseRequested { .. })),
+        "never both: {events:?}"
+    );
+}
+
+/// With `quit_on_last_window_closed(false)` and no windows, a platform quit
+/// still quits: the core ends `QuitRequested`'s batch with `Quit`.
+#[test]
+fn a_quit_request_quits_an_app_that_runs_without_windows() {
+    let _serial = serial();
+    let mut driver = start(
+        App::new()
+            .status_item(|| StatusItem::new("Windowless"))
+            .window(Window::new("Last", || {
+                quit_on_last_window_closed(false);
+                Text::new("closing").into()
+            })),
+    );
+    driver.request_window_close(WINDOW).expect("close");
+    driver.pump(SETTLE);
+    assert!(driver.windows().is_empty());
+    assert!(!driver.is_stopped(), "the app runs on without windows");
+    assert_eq!(driver.status_items().len(), 1, "with its status item");
+    assert!(driver.simulate_quit_request().expect("quit request"));
+    assert!(driver.is_stopped());
+}
+
+#[test]
+fn the_status_menu_quit_item_quits_through_the_core() {
+    let _serial = serial();
+    let closed = Rc::new(Cell::new(false));
+    let c = closed.clone();
+    let mut driver = start(
+        App::new()
+            .status_item(|| {
+                StatusItem::new("Menu").menu(Menu::new("").item(MenuItem::role(MenuRole::Quit)))
+            })
+            .window(Window::new("Doc", move || {
+                let c = c.clone();
+                on_close_requested(move || {
+                    c.set(true);
+                    CloseDecision::Close
+                });
+                Text::new("doc").into()
+            })),
+    );
+    let id = only_item(&driver);
+    driver.respond_to_next_status_menu(Some(&["Quit"]));
+    driver
+        .click_status_item(id, PointerButton::Primary)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert!(closed.get(), "the window was asked to close");
+    assert!(driver.is_stopped(), "the core quit");
+}
+
+const SCENARIO: &str = "ALUMINIUM_WIN32_SCENARIO";
+
+/// An app with a status item and no window, run by the real message loop
+/// (`win32::run`, what `App::run_with` calls) in a child process: it
+/// stays running with no window, and `request_quit` from a worker thread
+/// (`UiHandle::request_quit`) ends it with `run` returning `Ok`.
+#[test]
+fn a_windowless_tray_only_app_runs_until_request_quit() {
+    if std::env::var(SCENARIO).as_deref() == Ok("windowless-tray") {
+        std::process::exit(windowless_tray());
+    }
+    let _serial = serial();
+    let name = concat!(
+        module_path!(),
+        "::a_windowless_tray_only_app_runs_until_request_quit"
+    );
+    let name = name.split_once("::").map_or(name, |(_, rest)| rest);
+    let started = Instant::now();
+    let mut child = Command::new(std::env::current_exe().expect("the test binary"))
+        .args([name, "--exact", "--nocapture", "--test-threads=1"])
+        .env(SCENARIO, "windowless-tray")
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("start the scenario");
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("wait") {
+            break status;
+        }
+        if started.elapsed() > Duration::from_secs(30) {
+            let _ = child.kill();
+            panic!("the windowless app was still running 30 s after it started");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(status.success(), "the scenario exited with {status}");
+    assert!(
+        started.elapsed() >= Duration::from_millis(1500),
+        "it ran until asked to quit"
+    );
+}
+
+/// The child's side: 0 when the app ran windowless until `request_quit`.
+fn windowless_tray() -> i32 {
+    let core = UiCore::new(
+        App::new()
+            .activation_policy(ActivationPolicy::Accessory)
+            .status_item(|| StatusItem::new("Tray only").icon(Icon::Cloud)),
+    );
+    let handle = core.handle();
+    let worker = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1500));
+        if !handle.is_open() {
+            eprintln!("the windowless app had stopped before it was asked to quit");
+            return false;
+        }
+        handle.request_quit().is_ok()
+    });
+    let result = super::run(core);
+    let asked = worker.join().unwrap_or(false);
+    match (result, asked) {
+        (Ok(()), true) => 0,
+        (Ok(()), false) => 3,
+        (Err(e), _) => {
+            eprintln!("run failed: {e:?}");
+            4
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The clipboard and URLs
+// ---------------------------------------------------------------------------
+
+#[test]
+fn clipboard_text_goes_to_the_drivers_own_clipboard() {
+    let _serial = serial();
+    let mut driver = start(App::new().window(Window::new("Copy", || {
+        Button::new("Copy")
+            .on_click(|| {
+                assert!(set_clipboard_text("vm-42 ✓"));
+            })
+            .into()
+    })));
+    assert_eq!(driver.clipboard_text().expect("readback"), None);
+    click(&mut driver, "Copy");
+    assert_eq!(
+        driver.clipboard_text().expect("readback").as_deref(),
+        Some("vm-42 ✓")
+    );
+}
+
+#[test]
+fn clipboard_text_reaches_the_system_clipboard() {
+    let _serial = serial();
+    let text = format!("aluminium clipboard {}", std::process::id());
+    let t = text.clone();
+    let mut driver = start(App::new().window(Window::new("Copy", move || {
+        let t = t.clone();
+        Button::new("Copy")
+            .on_click(move || {
+                assert!(set_clipboard_text(t.clone()));
+            })
+            .into()
+    })));
+    driver.use_system_clipboard();
+    click(&mut driver, "Copy");
+    assert_eq!(
+        driver.read_clipboard().expect("CF_UNICODETEXT").as_deref(),
+        Some(text.as_str())
+    );
+}
+
+#[test]
+fn open_url_is_recorded_not_opened_and_resolves_a_handler() {
+    let _serial = serial();
+    let mut driver = start(App::new().window(Window::new("Open", || {
+        Button::new("Docs")
+            .on_click(|| {
+                assert!(open_url("https://example.com/docs?q=a%20b"));
+            })
+            .into()
+    })));
+    click(&mut driver, "Docs");
+    assert_eq!(driver.opened_urls(), ["https://example.com/docs?q=a%20b"]);
+    // The real path hands the same string to `ShellExecuteW`; the shell's
+    // association for its scheme names the program, opening nothing.
+    assert!(Win32TestDriver::url_handler("https://example.com/").is_some());
+    assert!(Win32TestDriver::url_handler("aluminium-no-such-scheme-5e://x").is_none());
+}
+
+// ---------------------------------------------------------------------------
+// Popovers (the core's overlay, over surface button roles)
+// ---------------------------------------------------------------------------
+
+/// `id`'s frame in logical points from its window's client origin.
+fn frame(driver: &Win32TestDriver, id: WidgetId) -> (f32, f32, f32, f32) {
+    let hwnd = driver.hwnd(id).expect("a native window");
+    let rect = screen_rect(hwnd);
+    // SAFETY: plain queries on live windows; origin is valid for writes.
+    let (origin, scale) = unsafe {
+        let root: HWND = GetAncestor(hwnd, GA_ROOT);
+        let mut origin = POINT::default();
+        let _ = ClientToScreen(root, &mut origin);
+        (origin, GetDpiForWindow(root) as f32 / 96.0)
+    };
+    (
+        (rect.left - origin.x) as f32 / scale,
+        (rect.top - origin.y) as f32 / scale,
+        (rect.right - rect.left) as f32 / scale,
+        (rect.bottom - rect.top) as f32 / scale,
+    )
+}
+
+fn click_at(driver: &mut Win32TestDriver, x: f32, y: f32) {
+    driver
+        .pointer_down(WINDOW, (x, y), PointerButton::Primary, Modifiers::NONE)
+        .expect("press");
+    driver
+        .pointer_up(WINDOW, (x, y), PointerButton::Primary, Modifiers::NONE)
+        .expect("release");
+    driver.pump(SETTLE);
+}
+
+fn press(driver: &mut Win32TestDriver, key: Key) {
+    driver.key_press(WINDOW, key, Modifiers::NONE).expect("key");
+    driver.pump(SETTLE);
+}
+
+fn popover_app(edge: Edge, dismissed: Rc<Cell<u32>>, at_bottom: bool) -> App {
+    App::new().window(
+        Window::new("Popover", move || {
+            let anchor = FocusHandle::new();
+            let a = anchor.clone();
+            let dismissed = dismissed.clone();
+            let button = Button::new("Info").focus_handle(&anchor).on_click(move || {
+                let dismissed = dismissed.clone();
+                Popover::new(|| Text::new("Details").into())
+                    .anchor(&a)
+                    .edge(edge)
+                    .on_dismiss(move || dismissed.set(dismissed.get() + 1))
+                    .show();
+            });
+            let column = Column::new().padding(20.0);
+            if at_bottom {
+                column.child(Spacer::new()).child(button).into()
+            } else {
+                column.child(button).child(Spacer::new()).into()
+            }
+        })
+        .size(400.0, 300.0),
+    )
+}
+
+fn details(driver: &Win32TestDriver) -> Option<WidgetId> {
+    driver.widgets().into_iter().find(|&id| {
+        driver
+            .snapshot(id)
+            .is_some_and(|s| s.kind == WidgetKind::Label && s.text.as_deref() == Some("Details"))
+    })
+}
+
+#[test]
+fn a_popover_shows_on_its_preferred_edge_and_a_click_outside_dismisses_it() {
+    let _serial = serial();
+    let dismissed = Rc::new(Cell::new(0));
+    let mut driver = start(popover_app(Edge::Bottom, dismissed.clone(), false));
+    click(&mut driver, "Info");
+    let info = button_named(&driver, "Info");
+    let a = frame(&driver, info);
+    let d = frame(&driver, details(&driver).expect("popover shown"));
+    assert!(d.1 >= a.1 + a.3, "{d:?} below the anchor {a:?}");
+    // The panel is above the window's content: a click elsewhere lands on
+    // the scrim, and dismisses.
+    click_at(&mut driver, 300.0, 240.0);
+    assert!(details(&driver).is_none(), "dismissed by the click outside");
+    assert_eq!(dismissed.get(), 1);
+    // The scrim went with it: the anchor takes clicks again.
+    click_at(&mut driver, a.0 + 4.0, a.1 + 4.0);
+    assert!(details(&driver).is_some(), "the anchor opened it again");
+    press(&mut driver, Key::Escape);
+    assert!(details(&driver).is_none());
+    assert_eq!(dismissed.get(), 2, "Escape dismissed it once");
+}
+
+#[test]
+fn a_popover_without_room_below_flips_above_its_anchor() {
+    let _serial = serial();
+    let mut driver = start(popover_app(Edge::Bottom, Rc::default(), true));
+    click(&mut driver, "Info");
+    let a = frame(&driver, button_named(&driver, "Info"));
+    let d = frame(&driver, details(&driver).expect("popover shown"));
+    assert!(d.1 + d.3 <= a.1, "{d:?} above the anchor {a:?}");
+}
+
+#[test]
+fn escape_from_a_text_field_in_a_popover_dismisses_it_once_and_nothing_else() {
+    let _serial = serial();
+    let (dismissed, cancelled) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let (d, c) = (dismissed.clone(), cancelled.clone());
+    let app = App::new().window(
+        Window::new("Popover", move || {
+            let anchor = FocusHandle::new();
+            let a = anchor.clone();
+            let (dismissed, cancelled) = (d.clone(), c.clone());
+            Column::new()
+                .padding(20.0)
+                .child(Button::new("Edit").focus_handle(&anchor).on_click(move || {
+                    let dismissed = dismissed.clone();
+                    Popover::new(|| TextInput::new().into())
+                        .anchor(&a)
+                        .on_dismiss(move || dismissed.set(dismissed.get() + 1))
+                        .show();
+                }))
+                .child(
+                    Button::new("Cancel")
+                        .role(ButtonRole::Cancel)
+                        .on_click(move || cancelled.set(cancelled.get() + 1)),
+                )
+                .into()
+        })
+        .size(400.0, 300.0),
+    );
+    let mut driver = start(app);
+    click(&mut driver, "Edit");
+    let field = nth(&driver, WidgetKind::TextInput, 0);
+    driver.perform(field, NativeAction::Focus);
+    driver.pump(SETTLE);
+    press(&mut driver, Key::Escape);
+    assert!(
+        driver
+            .widgets()
+            .into_iter()
+            .all(|id| driver.snapshot(id).map(|s| s.kind) != Some(WidgetKind::TextInput)),
+        "dismissed"
+    );
+    assert_eq!((dismissed.get(), cancelled.get()), (1, 0));
+    // With the popover gone, Escape is the window's again.
+    press(&mut driver, Key::Escape);
+    assert_eq!((dismissed.get(), cancelled.get()), (1, 1));
+}
+
+/// Return goes to an enabled, shown surface with the Default role before
+/// the default button, and skips one that is hidden or disabled.
+#[test]
+fn return_skips_a_hidden_or_disabled_default_role_surface() {
+    let _serial = serial();
+    let (surface, button) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let (s, b) = (surface.clone(), button.clone());
+    let show = signal(true);
+    let app = App::new().window(
+        Window::new("Roles", move || {
+            let (s, b) = (s.clone(), b.clone());
+            Column::new()
+                .padding(20.0)
+                .child(
+                    Button::new("OK")
+                        .role(ButtonRole::Default)
+                        .on_click(move || b.set(b.get() + 1)),
+                )
+                .child(Button::new("Hide").on_click(move || show.set(false)))
+                .child(
+                    Surface::new()
+                        .width(80.0)
+                        .height(30.0)
+                        .hidden(move || !show.get())
+                        .on_click(move || s.set(s.get() + 1)),
+                )
+                .into()
+        })
+        .size(300.0, 200.0),
+    );
+    let mut driver = start(app);
+    let target = driver
+        .widgets()
+        .into_iter()
+        .find(|&id| {
+            driver.snapshot(id).is_some_and(|s| {
+                s.kind == WidgetKind::Surface && s.frame.width == 80.0 && s.frame.height == 30.0
+            })
+        })
+        .expect("the clickable surface");
+    // Only the popover's scrim takes a role through the public API
+    // (Cancel); the Default role is sent here as the core would send it.
+    driver
+        .apply_mutations(vec![Mutation::SetProp {
+            id: target,
+            prop: Prop::ButtonRole(ButtonRole::Default),
+        }])
+        .unwrap();
+    press(&mut driver, Key::Enter);
+    assert_eq!((surface.get(), button.get()), (1, 0), "the surface first");
+    click(&mut driver, "Hide");
+    press(&mut driver, Key::Enter);
+    assert_eq!(
+        (surface.get(), button.get()),
+        (1, 1),
+        "a hidden surface is skipped"
+    );
+    driver
+        .apply_mutations(vec![
+            Mutation::SetProp {
+                id: target,
+                prop: Prop::Hidden(false),
+            },
+            Mutation::SetProp {
+                id: target,
+                prop: Prop::Enabled(false),
+            },
+        ])
+        .unwrap();
+    driver.pump(SETTLE);
+    press(&mut driver, Key::Enter);
+    assert_eq!(
+        (surface.get(), button.get()),
+        (1, 2),
+        "a disabled surface is skipped"
+    );
+}
+
+#[test]
+fn an_open_popover_follows_its_anchor_when_the_window_resizes() {
+    let _serial = serial();
+    let app = App::new().window(
+        Window::new("Resize", || {
+            let anchor = FocusHandle::new();
+            let a = anchor.clone();
+            Row::new()
+                .child(Spacer::new())
+                .child(Button::new("More").focus_handle(&anchor).on_click(move || {
+                    Popover::new(|| Text::new("Details").into())
+                        .anchor(&a)
+                        .show();
+                }))
+                .into()
+        })
+        .size(400.0, 300.0),
+    );
+    let mut driver = start(app);
+    click(&mut driver, "More");
+    let more = button_named(&driver, "More");
+    let offset = |driver: &Win32TestDriver| {
+        let (a, p) = (
+            frame(driver, more),
+            frame(driver, details(driver).expect("open")),
+        );
+        (p.0 + p.2) - (a.0 + a.2)
+    };
+    let before = offset(&driver);
+    let anchor_before = frame(&driver, more).0;
+    driver.resize_window(WINDOW, 600.0, 300.0).expect("resize");
+    driver.pump(SETTLE);
+    assert!(
+        frame(&driver, more).0 > anchor_before + 150.0,
+        "the anchor moved right"
+    );
+    assert!(
+        (offset(&driver) - before).abs() <= 1.0,
+        "the popover kept its place next to the anchor: {} vs {before}",
+        offset(&driver)
+    );
+}
+
+/// A status item's handler has no window: `Popover::show()` there shows
+/// nothing (logged), and the app runs on.
+#[test]
+fn a_popover_shown_from_a_status_item_click_is_a_no_op() {
+    let _serial = serial();
+    let shown = Rc::new(Cell::new(false));
+    let s = shown.clone();
+    let mut driver = start(app_with(move || {
+        let s = s.clone();
+        StatusItem::new("Pop").on_click(move |_| {
+            Popover::new(|| Text::new("Details").into()).show();
+            s.set(true);
+        })
+    }));
+    let before = driver.widgets().len();
+    driver
+        .click_status_item(only_item(&driver), PointerButton::Primary)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert!(shown.get(), "the handler ran to its end");
+    assert!(details(&driver).is_none());
+    assert_eq!(driver.widgets().len(), before);
+    assert!(!driver.is_stopped());
+    assert!(
+        driver.take_error().is_none(),
+        "no panic reached the backend"
+    );
+}

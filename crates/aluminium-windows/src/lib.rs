@@ -87,6 +87,10 @@ mod win32;
 
 #[cfg(target_os = "windows")]
 pub use win32::driver::Win32TestDriver;
+#[cfg(target_os = "windows")]
+pub use win32::driver_kinds::StatusItemReadback;
+#[cfg(target_os = "windows")]
+pub use win32::log_view::LogStats;
 
 use aluminium_core::{AluError, Backend, UiCore};
 
@@ -114,9 +118,10 @@ impl WindowsBackend {
     /// host: the headless reference uses them to resolve what a Windows
     /// run does (for example the `ControlStyle::Auto` tier). A running
     /// backend probes the two manifest-dependent ones, `alerts` and
-    /// `surface_opacity`.
+    /// `surface_opacity`, and `web_view`, which needs the system's
+    /// WebView2 runtime (part of Windows 11).
     pub fn capabilities() -> aluminium_core::Capabilities {
-        capabilities::declared(true, true)
+        capabilities::declared(true, true, true)
     }
 }
 
