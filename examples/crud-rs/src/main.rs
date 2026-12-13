@@ -18,6 +18,7 @@
 //! Run natively:            cargo run -p crud-rs
 //! Validate without a GUI:  ALUMINIUM_HEADLESS=1 cargo run -p crud-rs
 
+use aluminium::components::shell::{Command, CommandGroup, CommandRole, Commands};
 use aluminium::prelude::*;
 
 /// One contact. Plain data — the UI re-renders from the `Vec<Contact>` held
@@ -77,6 +78,9 @@ struct Contacts {
     editing: Signal<Editing>,
     draft_name: Signal<String>,
     draft_surname: Signal<String>,
+    /// A delete confirmation is on screen: Delete… waits for its answer,
+    /// so a second one never stacks.
+    confirming: Signal<bool>,
 }
 
 impl Contacts {
@@ -89,6 +93,7 @@ impl Contacts {
             editing: signal(Editing::Nothing),
             draft_name: signal(String::new()),
             draft_surname: signal(String::new()),
+            confirming: signal(false),
         }
     }
 
@@ -161,9 +166,19 @@ impl Contacts {
             return;
         };
         let id = self.next_id.get_untracked();
-        self.next_id.set(id + 1);
-        self.all.update(|cs| cs.push(Contact { id, name, surname }));
-        self.selected.set(Some(id));
+        batch(|| {
+            // Reveal the new contact: a filter it does not match is
+            // cleared, so the list never selects a row it hides.
+            let shown = self
+                .filter
+                .with_untracked(|f| surname.to_lowercase().starts_with(&f.to_lowercase()));
+            if !shown {
+                self.filter.set(String::new());
+            }
+            self.next_id.set(id + 1);
+            self.all.update(|cs| cs.push(Contact { id, name, surname }));
+            self.selected.set(Some(id));
+        });
     }
 
     fn save(self) {
@@ -200,6 +215,10 @@ impl Contacts {
         else {
             return;
         };
+        if self.confirming.get_untracked() {
+            return;
+        }
+        self.confirming.set(true);
         show_alert(
             AlertOptions::new(format!("Delete {name}?"))
                 .message("You can’t undo this action.")
@@ -207,6 +226,7 @@ impl Contacts {
                 .button(AlertButton::new("Delete").role(ButtonRole::Destructive))
                 .button(AlertButton::new("Cancel").role(ButtonRole::Cancel)),
             move |choice| {
+                self.confirming.set(false);
                 if choice == Some(0) {
                     self.delete(id);
                 }
@@ -226,24 +246,27 @@ fn app() -> (App, Contacts) {
     let (scope, contacts) = aluminium::reactive::create_scope(Contacts::new);
     let owner = Owner::new(scope);
     let app = App::new()
-        // TODO(WS-10B): declare New Contact and Delete Contact as
-        // `Commands` with a `Toolbar` and a `NavigationSplit` (DESIGN_SYSTEM
-        // §7.1). Until then New Contact is an item of the menu bar and the
-        // actions are buttons under the form.
-        .menu_bar(move || {
-            MenuBar::new()
-                .menu(
-                    Menu::new("File")
-                        .item(
-                            MenuItem::new("New Contact", move || contacts.start_new())
-                                .shortcut(Shortcut::primary('n')),
-                        )
-                        .separator()
-                        .item(MenuItem::role(MenuRole::CloseWindow))
-                        .item(MenuItem::role(MenuRole::Quit)),
+        // New Contact and Delete Contact, declared once: each idiom places
+        // them. The form's buttons do the same.
+        // TODO(WS-11): a `Toolbar` and a `NavigationSplit` (DESIGN_SYSTEM
+        // §7.1), now on main, in place of the list-and-form stack.
+        .commands(move || {
+            Commands::standard()
+                .command(
+                    CommandGroup::File,
+                    Command::new("contact.new", "New Contact")
+                        .shortcut(Shortcut::primary('n'))
+                        .on_invoke(move || contacts.start_new()),
                 )
-                .menu(Menu::standard_edit())
-                .menu(Menu::standard_window())
+                .command(
+                    CommandGroup::Edit,
+                    Command::new("contact.delete", "Delete Contact…")
+                        .role(CommandRole::Destructive)
+                        .enabled_with(move || {
+                            contacts.editing_id().is_some() && !contacts.confirming.get()
+                        })
+                        .on_invoke(move || contacts.confirm_delete()),
+                )
         })
         .window(
             Window::new("Contacts", move || {
@@ -393,7 +416,8 @@ fn editor(contacts: Contacts) -> Dyn {
                 .action("New Contact", move || contacts.start_new())
                 .into()
         } else {
-            form(contacts).into()
+            // The form fills the pane, so its actions sit at the bottom.
+            form(contacts).grow().into()
         }
     })
 }
@@ -431,7 +455,7 @@ fn form(contacts: Contacts) -> VStack {
                 .child(
                     Button::new("Delete…")
                         .on_click(move || contacts.confirm_delete())
-                        .enabled(editing_contact),
+                        .enabled(move || editing_contact() && !contacts.confirming.get()),
                 )
                 .child(Spacer::new())
                 .child(
@@ -468,5 +492,39 @@ mod owner_tests {
         assert!(contacts.all.try_with(|_| ()).is_ok());
         drop(app);
         assert!(contacts.all.try_with(|_| ()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A contact created under a filter it does not match is revealed:
+    /// the filter clears, so the selected row is one the list shows.
+    #[test]
+    fn creating_a_contact_the_filter_hides_clears_the_filter() {
+        let (scope, contacts) = aluminium::reactive::create_scope(Contacts::new);
+        contacts.filter.set("Muster".into());
+        contacts.start_new();
+        contacts.draft_name.set("Ada".into());
+        contacts.draft_surname.set("Lovelace".into());
+        contacts.create();
+        assert_eq!(contacts.filter.get(), "");
+        let selected = contacts
+            .selected
+            .get()
+            .expect("the new contact is selected");
+        assert!(contacts.all.with(|cs| cs
+            .iter()
+            .any(|c| c.id == selected && c.surname == "Lovelace")));
+
+        // One the filter matches keeps it.
+        contacts.filter.set("Muster".into());
+        contacts.start_new();
+        contacts.draft_name.set("Anna".into());
+        contacts.draft_surname.set("Mustermann".into());
+        contacts.create();
+        assert_eq!(contacts.filter.get(), "Muster");
+        aluminium::reactive::dispose_scope(scope);
     }
 }

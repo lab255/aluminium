@@ -37,9 +37,9 @@ pub fn bespoke_scenario(example: Example) -> Option<Scenario> {
             .expect_text(label(0), "1")
             .snapshot("count-1")
             // The same commands from the menu bar.
-            .choose_menu_item(&["Counter", "Increment"])
+            .choose_menu_item(&["Count", "Increment"])
             .expect_text(label(0), "2")
-            .choose_menu_item(&["Counter", "Reset"])
+            .choose_menu_item(&["Count", "Reset"])
             .expect_text(label(0), "0")
             .expect("Reset", Expect::Enabled(false)),
         // The keys are themed buttons (clickable surfaces) with test ids;
@@ -103,19 +103,32 @@ pub fn bespoke_scenario(example: Example) -> Option<Scenario> {
             .key(Key::Home)
             .expect_text(Locator::placeholder("Name"), "John")
             .expect("Delete…", Expect::Enabled(true))
-            // Return and Escape answer the confirmation with Cancel: the
-            // destructive button is never the default.
-            .respond_to_next_alert(AlertResponse::Key(Key::Enter))
-            .click("Delete…")
-            .expect_shown("John Doe")
+            // Escape answers the confirmation with Cancel: the contact
+            // stays, and Delete… is usable again.
             .respond_to_next_alert(AlertResponse::Key(Key::Escape))
             .click("Delete…")
             .expect_shown("John Doe")
+            .expect("Delete…", Expect::Enabled(true))
+            // Delete deletes, on every backend.
             .respond_to_next_alert(AlertResponse::Button(0))
             .click("Delete…")
             .expect_absent("John Doe")
             .expect_shown("No Contact Selected")
-            .snapshot("deleted"),
+            .snapshot("deleted")
+            // Last, as not every driver can type into an alert: the
+            // destructive button is never the default, so Return leaves
+            // the confirmation up (Delete… waits for its answer, and the
+            // contact stays); Escape then answers it with Cancel.
+            .focus(Locator::nth(K::Surface, 0))
+            .key(Key::Home)
+            .expect_text(Locator::placeholder("Name"), "Emil")
+            .respond_to_next_alert(AlertResponse::Key(Key::Enter))
+            .click("Delete…")
+            .expect("Delete…", Expect::Enabled(false))
+            .expect_shown("Emil Hans")
+            .respond_to_next_alert(AlertResponse::Key(Key::Escape))
+            .expect("Delete…", Expect::Enabled(true))
+            .expect_shown("Emil Hans"),
         "gallery-rs" => s
             .click("Click me")
             .expect_shown("1 clicks")

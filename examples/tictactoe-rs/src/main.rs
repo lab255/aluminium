@@ -14,6 +14,7 @@
 //! Run natively:            cargo run -p tictactoe-rs
 //! Validate without a GUI:  ALUMINIUM_HEADLESS=1 cargo run -p tictactoe-rs
 
+use aluminium::components::shell::{Command, CommandGroup, Commands};
 use aluminium::components::{ColumnWidth, Grid, GridColumn};
 use aluminium::prelude::*;
 
@@ -149,21 +150,14 @@ fn app() -> (App, Game) {
     let (scope, game) = aluminium::reactive::create_scope(Game::new);
     let owner = Owner::new(scope);
     let app = App::new()
-        // TODO(WS-10B): declare New Round as a `Command`, so each idiom
-        // places it. Until then it is an item of the menu bar.
-        .menu_bar(move || {
-            MenuBar::new()
-                .menu(
-                    Menu::new("Game")
-                        .item(
-                            MenuItem::new("New Round", move || game.new_round())
-                                .shortcut(Shortcut::primary('n')),
-                        )
-                        .separator()
-                        .item(MenuItem::role(MenuRole::CloseWindow))
-                        .item(MenuItem::role(MenuRole::Quit)),
-                )
-                .menu(Menu::standard_window())
+        // New Round, declared once: each idiom places it.
+        .commands(move || {
+            Commands::standard().command(
+                CommandGroup::Custom("Game".into()),
+                Command::new("game.new_round", "New Round")
+                    .shortcut(Shortcut::primary('n'))
+                    .on_invoke(move || game.new_round()),
+            )
         })
         .window(
             Window::new("Tic-Tac-Toe", move || {
