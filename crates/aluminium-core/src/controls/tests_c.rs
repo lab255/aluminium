@@ -360,66 +360,155 @@ fn a_fluent_group_has_the_card_radius() {
 }
 
 /// A pill design kit sets `RadiusMedium` to "fully rounded" (999). No
-/// themed surface is sent a corner radius past half its shorter side: a
-/// backend that clips content to the shape draws nothing for one (the
-/// themed selects vanished on macOS under a pill kit, WAVE4B X7). The
-/// controls are still capsules. Controls taller than their content (a 40pt
-/// control height, as a hit-target floor gives on Linux) are covered: a
-/// part whose height is its content's must still take the control height.
+/// themed surface is sent a corner radius past half its laid-out shorter
+/// side: a backend that clips content to the shape draws nothing for one
+/// (the themed selects vanished on macOS under a pill kit, WAVE4B X7).
+/// Each named control's outer surface is checked, under the pill kit and
+/// the sharp one, including a control the app makes smaller than the
+/// theme's control height and one laid out at zero size; controls taller
+/// than their content (a 40pt control height, as a hit-target floor gives
+/// on Linux) too. The pill controls are still capsules.
 #[test]
-fn a_pill_kit_never_sends_a_radius_past_half_the_box() {
-    use crate::protocol::WidgetKind;
+fn a_kit_never_sends_a_radius_past_half_the_laid_out_box() {
+    use crate::protocol::{NativeParent, WidgetKind};
     use crate::theme::kit::{DesignKit, RadiusScale};
-    use crate::view::{Checkbox, RadioGroup, Select, Slider, Switch};
-    let theme = DesignKit::aluminium()
-        .radius(RadiusScale::pill(12.0))
-        .control_height(40.0)
-        .build();
-    assert_eq!(theme.metrics.radius.medium, 999.0, "the kit under test");
-    let ui = themed_app(Platform::MacOS, theme, || {
-        Column::new()
-            .child(
-                Select::new(["One", "Two"])
-                    .a11y_label("Size")
-                    .test_id("select"),
-            )
-            .child(Button::new("Save").test_id("button"))
-            .child(TextInput::new().a11y_label("Name"))
-            .child(crate::controls::Segmented::new(["A", "B"]).a11y_label("Seg"))
-            .child(Checkbox::new("Check"))
-            .child(Switch::new().a11y_label("Sw"))
-            .child(Slider::new(0.0, 1.0).a11y_label("Sl"))
-            .child(RadioGroup::new(["X", "Y"]).a11y_label("R"))
-            .into()
-    });
-    let mut checked = 0;
-    for (id, w) in &ui.widgets {
-        if w.kind != WidgetKind::Surface {
-            continue;
+    use crate::view::{Checkbox, ProgressBar, RadioGroup, Select, Slider, Switch};
+    const NAMED: [&str; 11] = [
+        "select",
+        "tiny-select",
+        "button",
+        "field",
+        "segmented",
+        "checkbox",
+        "collapsed",
+        "switch",
+        "slider",
+        "radio",
+        "progress",
+    ];
+    for (scale, pill) in [
+        (RadiusScale::pill(12.0), true),
+        (RadiusScale::sharp(), false),
+    ] {
+        let theme = DesignKit::aluminium()
+            .radius(scale)
+            .control_height(40.0)
+            .build();
+        if pill {
+            assert_eq!(theme.metrics.radius.medium, 999.0, "the kit under test");
         }
-        let f = ui.absolute_frame(*id);
-        // An empty part (a rail's fill at zero) draws nothing anyway.
-        if f.width == 0.0 || f.height == 0.0 {
-            continue;
+        let ui = themed_app(Platform::MacOS, theme, || {
+            Column::new()
+                .child(
+                    Select::new(["One", "Two"])
+                        .a11y_label("Size")
+                        .test_id("select"),
+                )
+                // Smaller than the theme's control height.
+                .child(
+                    Select::new(["One", "Two"])
+                        .a11y_label("Tiny")
+                        .width(80.0)
+                        .height(12.0)
+                        .test_id("tiny-select"),
+                )
+                .child(Button::new("Save").test_id("button"))
+                .child(TextInput::new().a11y_label("Name").test_id("field"))
+                .child(
+                    crate::controls::Segmented::new(["A", "B"])
+                        .a11y_label("Seg")
+                        .test_id("segmented"),
+                )
+                .child(Checkbox::new("Check").test_id("checkbox"))
+                // Laid out at zero size.
+                .child(
+                    Checkbox::new("Gone")
+                        .width(0.0)
+                        .height(0.0)
+                        .test_id("collapsed"),
+                )
+                .child(Switch::new().a11y_label("Sw").test_id("switch"))
+                .child(Slider::new(0.0, 1.0).a11y_label("Sl").test_id("slider"))
+                .child(RadioGroup::new(["X", "Y"]).a11y_label("R").test_id("radio"))
+                .child(
+                    ProgressBar::new()
+                        .value(|| 0.0)
+                        .a11y_label("P")
+                        .test_id("progress"),
+                )
+                .into()
+        });
+        let check = |id: crate::protocol::WidgetId, what: &str| {
+            let w = ui.widget(id);
+            let f = ui.absolute_frame(id);
+            let half = f.width.min(f.height) / 2.0;
+            // Frames snap to pixels; a sub-point excess is that, not the bug.
+            assert!(
+                w.corner_radius <= half + 0.5,
+                "pill={pill} {what}: radius {} on a {}x{} surface",
+                w.corner_radius,
+                f.width,
+                f.height
+            );
+        };
+        for name in NAMED {
+            let id = ui.find_by_test_id(name).expect(name);
+            // A themed field's identifier is on its native editor; the
+            // chrome around it is the surface that draws the shape.
+            let outer = if ui.widget(id).kind == WidgetKind::Surface {
+                id
+            } else {
+                *ui.widgets
+                    .keys()
+                    .find(|s| {
+                        ui.native_children(NativeParent::SurfaceContent(**s))
+                            .contains(&id)
+                    })
+                    .unwrap_or_else(|| panic!("{name}: no themed chrome"))
+            };
+            assert_eq!(
+                ui.widget(outer).kind,
+                WidgetKind::Surface,
+                "{name} is themed"
+            );
+            check(outer, name);
+            // Only the control laid out at zero size has no box.
+            let f = ui.absolute_frame(outer);
+            assert_eq!(
+                f.width == 0.0 || f.height == 0.0,
+                name == "collapsed",
+                "{name}: {}x{}",
+                f.width,
+                f.height
+            );
         }
-        let half = f.width.min(f.height) / 2.0;
-        // Frames snap to pixels; a sub-point excess is that, not the bug.
-        assert!(
-            w.corner_radius <= half + 0.5,
-            "{:?} {:?}: radius {} on a {}x{} surface",
-            w.a11y_role,
-            w.a11y_identifier,
-            w.corner_radius,
-            f.width,
-            f.height
+        let collapsed = ui.absolute_frame(ui.find_by_test_id("collapsed").unwrap());
+        assert_eq!(
+            (collapsed.width, collapsed.height),
+            (0.0, 0.0),
+            "laid out at zero size"
         );
-        checked += 1;
+        // Every other surface, parts included. An empty part (a progress
+        // fill at zero) has no shape to clip, whatever its radius.
+        let mut parts = 0;
+        for (id, w) in &ui.widgets {
+            let f = ui.absolute_frame(*id);
+            if w.kind != WidgetKind::Surface || f.width == 0.0 || f.height == 0.0 {
+                continue;
+            }
+            check(*id, "a part");
+            parts += 1;
+        }
+        assert!(parts >= 20, "{parts} surfaces");
+        if pill {
+            // Still capsules: half the laid-out height, the tiny one too.
+            for name in ["select", "tiny-select"] {
+                let id = ui.find_by_test_id(name).unwrap();
+                let f = ui.absolute_frame(id);
+                assert_eq!(ui.widget(id).corner_radius, f.height / 2.0, "{name}");
+            }
+        }
     }
-    assert!(checked >= 8, "{checked} surfaces");
-    // Still a capsule: the select's radius is half its height.
-    let select = ui.find_by_test_id("select").unwrap();
-    let f = ui.absolute_frame(select);
-    assert_eq!(ui.widget(select).corner_radius, f.height / 2.0);
 }
 
 // ---- Task 4: the tier swap on a theme change ----
@@ -835,4 +924,77 @@ fn map_theme_adjusts_the_apps_own_theme_and_tracks_it() {
         WidgetKind::Surface,
         "the app's switch reaches the controls, and its Themed is kept"
     );
+}
+
+/// A backend never sees a corner radius past half its widget's box: not
+/// in the `Create` (the frame is not known yet when a pill kit's 999 is
+/// set; the first frame clamps it inside the `Create`), and not in a
+/// `SetProp` (a switch to a pill kit is clamped to the frame). Read from
+/// the raw mutation stream, which is what a backend gets.
+#[test]
+fn no_mutation_carries_a_radius_past_half_the_box() {
+    use crate::protocol::{Mutation, Prop, WidgetId};
+    use crate::theme::kit::{DesignKit, RadiusScale};
+    use crate::view::{Checkbox, Select};
+    use std::collections::HashMap;
+    let pill = || {
+        DesignKit::aluminium()
+            .radius(RadiusScale::pill(12.0))
+            .build()
+    };
+    let sharp = || DesignKit::aluminium().radius(RadiusScale::sharp()).build();
+    let check = |batch: &[Mutation], frames: &mut HashMap<WidgetId, crate::protocol::Rect>| {
+        for m in batch {
+            if let Mutation::SetFrame { id, frame } = m {
+                frames.insert(*id, *frame);
+            }
+        }
+        let mut seen = 0;
+        for m in batch {
+            let (id, props): (WidgetId, Vec<&Prop>) = match m {
+                Mutation::Create { id, props, .. } => (*id, props.iter().collect()),
+                Mutation::SetProp { id, prop } => (*id, vec![prop]),
+                _ => continue,
+            };
+            for prop in props {
+                let Prop::CornerRadius(r) = prop else {
+                    continue;
+                };
+                let f = frames[&id];
+                assert!(
+                    *r <= f.width.min(f.height) / 2.0 + 0.5,
+                    "radius {r} sent for a {}x{} widget",
+                    f.width,
+                    f.height
+                );
+                seen += 1;
+            }
+        }
+        seen
+    };
+    for (first, then) in [(pill(), sharp()), (sharp(), pill())] {
+        let theme = signal(first);
+        let core = crate::UiCore::new(App::new().theme(theme).window(Window::new("t", || {
+            Column::new()
+                .child(Select::new(["One", "Two"]).a11y_label("Size"))
+                .child(
+                    Select::new(["One", "Two"])
+                        .a11y_label("Tiny")
+                        .width(80.0)
+                        .height(12.0),
+                )
+                .child(Button::new("Save"))
+                .child(Checkbox::new("Check"))
+                .into()
+        })));
+        core.set_capabilities(crate::headless::headless_capabilities());
+        core.set_measurer(crate::HeuristicMeasurer);
+        let mut frames = HashMap::new();
+        assert!(check(&core.init(), &mut frames) > 0, "radii at mount");
+        theme.set(then);
+        assert!(
+            check(&core.flush(), &mut frames) > 0,
+            "radii after the switch"
+        );
+    }
 }

@@ -906,6 +906,10 @@ impl Tree {
             merge(&mut self.nodes[key].create_props, prop, reselect);
             return;
         };
+        // A surface is sent at most half its laid-out shorter side as a
+        // corner radius (the requested one stays in `applied_props`; the
+        // layout pass re-sends it when the frame changes).
+        let prop = clamp_radius(prop, self.frames.get(&id));
         // Merge into a pending Create for the same widget if one is in
         // flight (initial mount): backends then see a single
         // fully-specified Create.
@@ -1410,4 +1414,25 @@ fn fill_host(child: &mut taffy::Style) {
     child.flex_shrink = 1.0;
     child.grid_row = defaults.grid_row;
     child.grid_column = defaults.grid_column;
+}
+
+/// `prop` with any corner radius it sets clamped to half the shorter side
+/// of `frame` (a radius past that has no shape: a backend that clips to it
+/// draws nothing). Other props, and any prop before the first frame, are
+/// returned as they are.
+pub(crate) fn clamp_radius(prop: Prop, frame: Option<&crate::protocol::Rect>) -> Prop {
+    let Some(frame) = frame else {
+        return prop;
+    };
+    let half = (frame.width.min(frame.height) / 2.0).max(0.0);
+    match prop {
+        Prop::CornerRadius(r) if r > half => Prop::CornerRadius(half),
+        Prop::CornerRadii(r) => Prop::CornerRadii(crate::protocol::CornerRadii::new(
+            r.top_left.min(half),
+            r.top_right.min(half),
+            r.bottom_right.min(half),
+            r.bottom_left.min(half),
+        )),
+        prop => prop,
+    }
 }
