@@ -33,6 +33,8 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = [
     "CGPath",
     "CGColor",
     # Scroll-wheel events for the test driver (`driver_kinds.rs`).
+    # The test driver's middle-button presses: an `NSEvent` cannot name
+    # the button, its `CGEvent` can.
     "CGEvent",
     "CGEventTypes",
 ] }

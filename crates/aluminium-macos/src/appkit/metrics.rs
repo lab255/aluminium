@@ -24,6 +24,7 @@ use aluminium_core::protocol::{
     Appearance, ControlSize, Rgba, SystemColor, TextMeasurer, TextStyle, WidgetKind,
 };
 
+use aluminium_core::theme::LayoutMetrics;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSButton, NSColorSpace,
@@ -244,4 +245,103 @@ impl PlatformMetrics for MacMetrics {
             byte(c.alphaComponent()),
         )
     }
+
+    fn layout_metrics(&self) -> LayoutMetrics {
+        let measured = measured_spacing(self.mtm);
+        let mut metrics = LayoutMetrics::for_platform(self.platform());
+        metrics.window_margin = measured.window_margin;
+        metrics.control = measured.stack_spacing;
+        metrics.related = measured.grid_spacing;
+        metrics
+    }
+}
+
+/// The spacings AppKit's own containers use, read back from them.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct MeasuredSpacing {
+    /// The standard distance from a view to its window's edge: the space
+    /// Auto Layout's standard superview constraint (`|-[view]-|`) leaves.
+    pub window_margin: f32,
+    /// A new `NSStackView`'s spacing between its views.
+    pub stack_spacing: f32,
+    /// A new `NSGridView`'s row spacing (`Space::Related`: the rows of a
+    /// form).
+    pub grid_spacing: f32,
+}
+
+/// Measure [`MeasuredSpacing`] from real AppKit containers.
+pub(crate) fn measured_spacing(mtm: MainThreadMarker) -> MeasuredSpacing {
+    use objc2_app_kit::{NSGridView, NSLayoutConstraint, NSStackView};
+    use objc2_foundation::{NSArray, NSDictionary};
+    // The standard superview spacing: lay a view out with `|-[v]-|` and
+    // read where Auto Layout put it.
+    let container = NSView::initWithFrame(
+        NSView::alloc(mtm),
+        NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(400.0, 400.0)),
+    );
+    let child = NSView::new(mtm);
+    child.setTranslatesAutoresizingMaskIntoConstraints(false);
+    container.addSubview(&child);
+    let any: &objc2::runtime::AnyObject = &child;
+    let views = NSDictionary::from_slices(&[ns_string!("v")], &[any]);
+    for format in [ns_string!("H:|-[v]-|"), ns_string!("V:|-[v]-|")] {
+        // SAFETY: the views dictionary maps the format's names to views.
+        let constraints = unsafe {
+            NSLayoutConstraint::constraintsWithVisualFormat_options_metrics_views(
+                format,
+                objc2_app_kit::NSLayoutFormatOptions::empty(),
+                None,
+                &views,
+            )
+        };
+        NSLayoutConstraint::activateConstraints(&constraints);
+    }
+    container.layoutSubtreeIfNeeded();
+    let window_margin = child.frame().origin.x as f32;
+    let stack_spacing = NSStackView::stackViewWithViews(&NSArray::new(), mtm).spacing() as f32;
+    let grid_spacing = NSGridView::new(mtm).rowSpacing() as f32;
+    MeasuredSpacing {
+        window_margin,
+        stack_spacing,
+        grid_spacing,
+    }
+}
+
+/// The text kinds whose first baseline the driver reads back.
+fn has_baseline(kind: WidgetKind) -> bool {
+    matches!(
+        kind,
+        WidgetKind::Label
+            | WidgetKind::Button
+            | WidgetKind::Checkbox
+            | WidgetKind::TextInput
+            | WidgetKind::SecureInput
+            | WidgetKind::NumberInput
+            | WidgetKind::Select
+    )
+}
+
+/// A control's alignment rect in its parent's (flipped) coordinates: its
+/// frame less AppKit's `alignmentRectInsets`, whose top is the visual top.
+pub(crate) fn alignment_rect_of(view: &NSView) -> aluminium_core::Rect {
+    let frame = view.frame();
+    let insets = view.alignmentRectInsets();
+    aluminium_core::Rect::new(
+        (frame.origin.x + insets.left) as f32,
+        (frame.origin.y + insets.top) as f32,
+        (frame.size.width - insets.left - insets.right) as f32,
+        (frame.size.height - insets.top - insets.bottom) as f32,
+    )
+}
+
+/// The driver's `first_baseline` and `alignment_rect` readbacks for a
+/// widget, in its frame's coordinate space (y down): AppKit's
+/// `firstBaselineOffsetFromTop` and `alignmentRectInsets`.
+pub(super) fn readbacks(
+    entry: &super::widget::WidgetEntry,
+) -> (Option<f32>, Option<aluminium_core::Rect>) {
+    let view = entry.view();
+    let baseline = has_baseline(entry.kind)
+        .then(|| (view.frame().origin.y + view.firstBaselineOffsetFromTop()) as f32);
+    (baseline, Some(alignment_rect_of(view)))
 }

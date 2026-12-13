@@ -200,6 +200,10 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.clipboard_write = true;
     capabilities.open_url = true;
     capabilities.quit_requests = true;
+    // Phase D: native chrome (see `window.rs`, `toolbar.rs`, `split.rs`).
+    capabilities.window_styles = true;
+    capabilities.window_insets = true;
+    capabilities.toolbars = true;
     capabilities
 }
 
@@ -329,6 +333,9 @@ pub(super) struct State {
     pub(super) environment_simulated: bool,
     pub(super) environment_observers: Option<super::environment::EnvironmentObservers>,
     pub(super) wake_pending: bool,
+    /// The current batch's `ScrollToVisible` targets, scrolled to after it
+    /// (`container.rs`).
+    pub(super) scroll_requests: Vec<WidgetId>,
 }
 
 /// The controller: the core plus all native handles, everything on the main
@@ -456,6 +463,7 @@ impl Shared {
                 environment: aluminium_core::protocol::Environment::default(),
                 environment_simulated: false,
                 environment_observers: None,
+                scroll_requests: Vec::new(),
             }),
             field_editors: RefCell::new(HashMap::new()),
             materials_held: Cell::new(false),
@@ -497,6 +505,14 @@ impl Shared {
             return;
         }
         self.state.borrow_mut().dispatches += 1;
+        if let Event::WindowResized {
+            window,
+            width,
+            height,
+        } = event
+        {
+            self.note_content_size(window, (width, height));
+        }
         let batch = self.core.handle_event(event);
         self.apply(batch);
     }
@@ -583,6 +599,10 @@ impl Shared {
         if shown_any || std::mem::take(&mut self.state.borrow_mut().scale_dirty) {
             self.report_scales();
         }
+        self.scroll_queued_to_visible();
+        self.report_restored_splits();
+        self.refresh_toolbar_tracking();
+        self.report_chrome();
         let quit = quit || self.run_dialogs();
         if quit {
             self.stop_all_timers();
@@ -630,6 +650,8 @@ impl Shared {
                 background,
                 movable_by_background,
                 appearance,
+                style,
+                subtitle,
                 ..
             } => self.create_window(
                 window,
@@ -640,7 +662,23 @@ impl Shared {
                 background,
                 movable_by_background,
                 appearance,
+                style,
+                &subtitle,
             ),
+            Mutation::SetWindowSubtitle { window, subtitle } => {
+                self.set_window_subtitle(window, &subtitle)
+            }
+            Mutation::SetToolbar {
+                window, toolbar, ..
+            } => self.set_toolbar(window, toolbar),
+            Mutation::SetToolbarItemState {
+                window,
+                item,
+                enabled,
+                checked,
+                ..
+            } => self.set_toolbar_item_state(window, item, enabled, checked),
+            Mutation::ScrollToVisible { id } => self.queue_scroll_to_visible(id),
             Mutation::SetWindowTitle { window, title } => {
                 let handle = self
                     .state

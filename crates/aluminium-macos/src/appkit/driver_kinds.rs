@@ -140,7 +140,8 @@ impl MacosTestDriver {
                 unsafe { objc2_foundation::NSDefaultRunLoopMode },
                 true,
             );
-            control.performClick(None);
+            // SAFETY: the button's own click, on the main thread.
+            unsafe { control.performClick(None) };
         }
         if let Some(timer) = timer {
             timer.invalidate();
@@ -204,12 +205,14 @@ impl MacosTestDriver {
 
     /// Whether the running system can draw `icon` as an SF Symbol.
     pub fn has_sf_symbol(icon: Icon) -> bool {
-        super::status_item::icons::has_symbol(icon)
+        super::icons::sf_symbol(icon)
+            .and_then(|name| super::icons::symbol_image(name, None, None))
+            .is_some()
     }
 
     /// The SF Symbol name this backend maps `icon` to.
     pub fn sf_symbol_name(icon: Icon) -> Option<&'static str> {
-        super::status_item::icons::sf_symbol(icon)
+        super::icons::sf_symbol(icon)
     }
 
     /// Whether LaunchServices has an app to open `url` with, resolved for

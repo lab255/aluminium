@@ -1217,3 +1217,20 @@ fn shape_mask(path: &CGPath, bounds: NSRect) -> Retained<CALayer> {
     mask.setPath(Some(path));
     Retained::into_super(mask)
 }
+
+/// Whether `view` sits in a list row: its nearest surface ancestor has the
+/// `ListItem` role (a `List`'s rows; see `icons::ROW_ICON_BOX`).
+pub(super) fn in_list_row(view: &NSView) -> bool {
+    // SAFETY: `superview` is a weak property read on the main thread; each
+    // ancestor is retained while it is inspected.
+    let mut up = unsafe { view.superview() };
+    // The content view, then the effect view when there is a material.
+    for _ in 0..3 {
+        let Some(ancestor) = up else { return false };
+        if let Some(surface) = ancestor.downcast_ref::<SurfaceView>() {
+            return surface.ivars().explicit_role.get() == Some(AccessibilityRole::ListItem);
+        }
+        up = unsafe { ancestor.superview() };
+    }
+    false
+}

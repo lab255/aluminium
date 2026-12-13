@@ -76,6 +76,8 @@ pub(super) fn key_views(entry: &WidgetEntry) -> Vec<Retained<NSView>> {
         // Not tab stops in the core's focus order (a page's own controls
         // are the engine's).
         NativeWidget::WebView(_) | NativeWidget::LogView(_) => Vec::new(),
+        // The panes' widgets are their own key views.
+        NativeWidget::SplitView(_) => Vec::new(),
         NativeWidget::Label(_)
         | NativeWidget::Scroll { .. }
         | NativeWidget::Image(_)

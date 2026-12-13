@@ -7,10 +7,13 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
+use aluminium_core::inspect::{
+    AlertResponse, BackendTestDriver, DriverResult, NativeAction, PointerPress, SnapshotFields,
+    WidgetSnapshot, WindowCapture, WindowSnapshot,
+};
 use aluminium_core::protocol::{
-    Appearance, ButtonStyle, ControlSize, Event, Key, Modifiers, Mutation, PointerButton, Rect,
-    TextMeasurer, Truncation, WidgetId, WindowId,
+    Appearance, ButtonStyle, ControlSize, CursorKind, Event, Key, Modifiers, Mutation,
+    PointerButton, Rect, TextMeasurer, ToolbarItemId, Truncation, WidgetId, WindowId,
 };
 use aluminium_core::{AluError, App, UiCore};
 
@@ -650,6 +653,7 @@ impl MacosTestDriver {
         let kind = match button {
             PointerButton::Primary => NSEventType::LeftMouseDown,
             PointerButton::Secondary => NSEventType::RightMouseDown,
+            PointerButton::Middle => NSEventType::OtherMouseDown,
             other => return Err(format!("cannot synthesize {other:?} presses")),
         };
         if self.send_mouse(window, kind, x, y, modifiers, click_count)? {
@@ -665,6 +669,7 @@ impl MacosTestDriver {
     pub fn pointer_move(&mut self, window: WindowId, x: f32, y: f32) -> Result<(), String> {
         let kind = match self.held.last() {
             Some(PointerButton::Primary) => NSEventType::LeftMouseDragged,
+            Some(PointerButton::Middle) => NSEventType::OtherMouseDragged,
             Some(_) => NSEventType::RightMouseDragged,
             None => NSEventType::MouseMoved,
         };
@@ -683,6 +688,7 @@ impl MacosTestDriver {
         let kind = match button {
             PointerButton::Primary => NSEventType::LeftMouseUp,
             PointerButton::Secondary => NSEventType::RightMouseUp,
+            PointerButton::Middle => NSEventType::OtherMouseUp,
             other => return Err(format!("cannot synthesize {other:?} releases")),
         };
         self.held.retain(|b| *b != button);
@@ -721,6 +727,7 @@ impl MacosTestDriver {
         let release = match kind {
             NSEventType::LeftMouseDown => Some(NSEventType::LeftMouseUp),
             NSEventType::RightMouseDown => Some(NSEventType::RightMouseUp),
+            NSEventType::OtherMouseDown => Some(NSEventType::OtherMouseUp),
             _ => None,
         };
         let Some(release) = release else {
@@ -785,6 +792,14 @@ impl MacosTestDriver {
             1.0,
         )
         .ok_or("no mouse event")?;
+        if matches!(
+            kind,
+            NSEventType::OtherMouseDown
+                | NSEventType::OtherMouseDragged
+                | NSEventType::OtherMouseUp
+        ) {
+            return middle_button(&event);
+        }
         Ok(event)
     }
 
@@ -1375,6 +1390,194 @@ impl BackendTestDriver for MacosTestDriver {
         }
     }
 
+    fn snapshot_fields(&self) -> SnapshotFields {
+        SnapshotFields::ALL
+    }
+
+    fn run_for(&mut self, duration: Duration) {
+        MacosTestDriver::run_for(self, duration);
+    }
+
+    fn window_snapshot(&self, window: WindowId) -> Option<WindowSnapshot> {
+        let st = self.shared.state.borrow();
+        let Some(entry) = st.windows.get(&window) else {
+            // A closed window reads back as closed.
+            let mut closed = WindowSnapshot::new("", 0.0, 0.0);
+            closed.open = false;
+            return Some(closed);
+        };
+        let native = &entry.window;
+        let content = native.contentRectForFrameRect(native.frame()).size;
+        let mut snapshot = WindowSnapshot::new(
+            native.title().to_string(),
+            content.width as f32,
+            content.height as f32,
+        );
+        snapshot.open = native.isVisible();
+        snapshot.scale = native.backingScaleFactor() as f32;
+        // What the title bar covers, read from AppKit; zero for a window
+        // whose content starts below it.
+        if entry.style == aluminium_core::WindowStyle::FullSizeContent {
+            snapshot.insets = super::window::content_insets(native);
+        }
+        Some(snapshot)
+    }
+
+    /// `setContentSize:`, after which AppKit sends `windowDidResize:` to
+    /// the backend's delegate.
+    fn resize_window(&mut self, window: WindowId, width: f32, height: f32) -> DriverResult {
+        let native = self
+            .window(window)
+            .ok_or_else(|| format!("no window {}", window.0))?;
+        native.setContentSize(objc2_foundation::NSSize::new(
+            f64::from(width),
+            f64::from(height),
+        ));
+        Ok(())
+    }
+
+    /// `performClose:`, the close button's action.
+    fn request_window_close(&mut self, window: WindowId) -> DriverResult {
+        let native = self
+            .window(window)
+            .ok_or_else(|| format!("no window {}", window.0))?;
+        native.performClose(None);
+        Ok(())
+    }
+
+    fn capture(&self, window: WindowId) -> Option<WindowCapture> {
+        self.capture_window(window).ok()
+    }
+
+    fn send_key(&mut self, window: WindowId, key: Key, modifiers: Modifiers) -> DriverResult {
+        self.key_press(window, key, modifiers)
+    }
+
+    fn ime_compose(&mut self, id: WidgetId, text: &str) -> DriverResult {
+        self.compose_text(id, text)
+    }
+
+    fn ime_commit(&mut self, id: WidgetId, text: &str) -> DriverResult {
+        self.commit_composition(id, text)
+    }
+
+    fn ime_cancel(&mut self, id: WidgetId) -> DriverResult {
+        self.cancel_composition(id)
+    }
+
+    fn pointer_down(
+        &mut self,
+        window: WindowId,
+        x: f32,
+        y: f32,
+        press: PointerPress,
+    ) -> DriverResult {
+        self.pointer_down_with(
+            window,
+            x,
+            y,
+            press.button,
+            press.modifiers,
+            press.click_count,
+        )
+    }
+
+    fn pointer_move(
+        &mut self,
+        window: WindowId,
+        x: f32,
+        y: f32,
+        modifiers: Modifiers,
+    ) -> DriverResult {
+        if modifiers != Modifiers::NONE {
+            return Err("MacosTestDriver moves the pointer with no modifiers held".into());
+        }
+        MacosTestDriver::pointer_move(self, window, x, y)
+    }
+
+    fn pointer_up(
+        &mut self,
+        window: WindowId,
+        x: f32,
+        y: f32,
+        press: PointerPress,
+    ) -> DriverResult {
+        MacosTestDriver::pointer_up(self, window, x, y, press.button)
+    }
+
+    fn pointer_cancel(&mut self, window: WindowId) -> DriverResult {
+        self.take_pointer(window)
+    }
+
+    fn secondary_click(&mut self, id: WidgetId, x: f32, y: f32) -> DriverResult {
+        self.context_click(id, x, y, false)
+    }
+
+    fn cursor(&self, id: WidgetId) -> DriverResult<Option<CursorKind>> {
+        let Some(cursor) = MacosTestDriver::cursor(self, id) else {
+            return Ok(None);
+        };
+        Ok(CURSOR_KINDS.iter().copied().find(|&kind| {
+            let native = super::pointer::ns_cursor(kind);
+            std::ptr::eq(&*native, &*cursor)
+        }))
+    }
+
+    fn choose_menu_item(&mut self, _window: WindowId, path: &[&str]) -> DriverResult {
+        // The menu bar is the application's: one for every window.
+        MacosTestDriver::choose_menu_item(self, path)
+    }
+
+    fn respond_to_next_context_menu(&mut self, path: Option<Vec<String>>) -> DriverResult {
+        MacosTestDriver::respond_to_next_context_menu(self, path);
+        Ok(())
+    }
+
+    fn respond_to_next_alert(&mut self, response: AlertResponse) -> DriverResult {
+        match response {
+            AlertResponse::Button(index) => {
+                MacosTestDriver::respond_to_next_alert(self, Some(index))
+            }
+            AlertResponse::Key(key) => self.respond_to_next_alert_with_key(key),
+            // Escape, which chooses the Cancel-role button when there is
+            // one, else closes the alert with none.
+            _ => MacosTestDriver::respond_to_next_alert(self, None),
+        }
+        Ok(())
+    }
+
+    fn respond_to_next_file_panel(&mut self, paths: Option<Vec<PathBuf>>) -> DriverResult {
+        self.respond_to_next_file_dialog(paths)
+    }
+
+    fn simulate_backing_scale(&mut self, window: WindowId, scale: f32) -> DriverResult {
+        self.simulate_scale(window, scale)
+    }
+
+    fn simulate_appearance(&mut self, appearance: Option<Appearance>) -> DriverResult {
+        self.simulate_system_appearance(appearance)
+    }
+
+    fn simulate_environment(
+        &mut self,
+        environment: Option<aluminium_core::Environment>,
+    ) -> DriverResult {
+        MacosTestDriver::simulate_environment(self, environment);
+        Ok(())
+    }
+
+    fn click_toolbar_item(&mut self, window: WindowId, item: ToolbarItemId) -> DriverResult {
+        MacosTestDriver::click_toolbar_item(self, window, item)
+    }
+
+    fn drag_split_divider(&mut self, id: WidgetId, divider: usize, position: f32) -> DriverResult {
+        MacosTestDriver::drag_split_divider(self, id, divider, position)
+    }
+
+    fn accessibility_tree(&self) -> DriverResult<String> {
+        Ok(self.a11y_tree())
+    }
+
     fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
         let st = self.shared.state.borrow();
         let entry = st.widgets.get(&id)?;
@@ -1489,13 +1692,25 @@ impl BackendTestDriver for MacosTestDriver {
             | NativeWidget::Image { .. }
             | NativeWidget::Divider(_)
             | NativeWidget::Placeholder(_)
-            | NativeWidget::Shape(_) => {}
+            | NativeWidget::Shape(_)
+            | NativeWidget::SplitView(_) => {}
             // `Enabled` on a surface (a themed control) is what assistive
             // technology is told.
             NativeWidget::Surface(view) => snapshot.enabled = view.is_enabled(),
             // As headless: no text, value or selection for these.
             NativeWidget::WebView(_) | NativeWidget::LogView(_) => {}
         }
+        let (baseline, alignment) = super::metrics::readbacks(entry);
+        snapshot.first_baseline = baseline;
+        snapshot.alignment_rect = alignment;
+        drop(st);
+        snapshot.selectable = self.selectable(id);
+        snapshot.line_limit = self.line_limit(id);
+        snapshot.truncation = self.truncation(id);
+        snapshot.control_size = self.control_size(id);
+        snapshot.button_style = self.button_style(id);
+        snapshot.indeterminate = self.indeterminate(id);
+        snapshot.tooltip = self.tooltip(id);
         Some(snapshot)
     }
 
@@ -1607,6 +1822,375 @@ impl BackendTestDriver for MacosTestDriver {
             (_, action) => panic!("{action:?} does not apply to widget {id}"),
         }
     }
+}
+
+/// `event`, an "other" mouse event, as the middle button's (button number
+/// 2): `mouseEventWithType:...` leaves the button number to the type, and
+/// only the underlying `CGEvent` can set it.
+fn middle_button(event: &NSEvent) -> Result<Retained<NSEvent>, String> {
+    use objc2_core_graphics::{CGEvent, CGEventField};
+    let cg = event.CGEvent().ok_or("the mouse event has no CGEvent")?;
+    CGEvent::set_integer_value_field(Some(&cg), CGEventField::MouseEventButtonNumber, 2);
+    let event = NSEvent::eventWithCGEvent(&cg).ok_or("no NSEvent for the CGEvent")?;
+    if event.buttonNumber() != 2 {
+        return Err(format!(
+            "the middle press reads as button {}",
+            event.buttonNumber()
+        ));
+    }
+    Ok(event)
+}
+
+/// Every cursor kind, to map an `NSCursor` back to one.
+const CURSOR_KINDS: &[CursorKind] = &[
+    CursorKind::Default,
+    CursorKind::PointingHand,
+    CursorKind::Text,
+    CursorKind::Crosshair,
+    CursorKind::Move,
+    CursorKind::Grab,
+    CursorKind::Grabbing,
+    CursorKind::ResizeHorizontal,
+    CursorKind::ResizeVertical,
+    CursorKind::NotAllowed,
+];
+
+/// Phase D inputs and readbacks: toolbars, split views, window capture,
+/// and taking the pointer away.
+impl MacosTestDriver {
+    /// The native toolbar item for model item `item` of `window`'s
+    /// toolbar.
+    pub fn toolbar_item(
+        &self,
+        window: WindowId,
+        item: ToolbarItemId,
+    ) -> Option<Retained<objc2_app_kit::NSToolbarItem>> {
+        self.shared.toolbar_delegate(window)?.native_item(item)
+    }
+
+    /// The `NSToolbar` built for `window`'s toolbar model.
+    pub fn native_toolbar(&self, window: WindowId) -> Option<Retained<objc2_app_kit::NSToolbar>> {
+        self.shared.native_toolbar(window)
+    }
+
+    /// The SF Symbol image `id` shows, if it shows an icon.
+    pub fn image_symbol(&self, id: WidgetId) -> Option<String> {
+        let st = self.shared.state.borrow();
+        match st.widgets.get(&id).map(|e| &e.widget) {
+            Some(NativeWidget::Image(view)) => view.symbol(),
+            _ => None,
+        }
+    }
+
+    /// Forget the positions saved under split autosave name `name`.
+    pub fn forget_split_positions(name: &str) {
+        super::split::forget_state(name);
+    }
+
+    /// The identifiers of `window`'s toolbar items, in display order
+    /// (`aluminium.item.<id>`, AppKit's space identifiers, and
+    /// `aluminium.tracking-separator`).
+    pub fn toolbar_order(&self, window: WindowId) -> Vec<String> {
+        self.shared
+            .toolbar_delegate(window)
+            .map(|d| d.order())
+            .unwrap_or_default()
+    }
+
+    /// Click toolbar item `item` of `window` as the user does: a press and
+    /// release on its view in the title bar, delivered through
+    /// `-[NSApplication sendEvent:]`. An item with no view on screen (in
+    /// the overflow menu, or a toolbar AppKit has not laid out) is
+    /// activated through its menu form, as choosing it from the overflow
+    /// menu does. A disabled item does nothing (an error).
+    pub fn click_toolbar_item(
+        &mut self,
+        window: WindowId,
+        item: ToolbarItemId,
+    ) -> Result<(), String> {
+        let native = self
+            .toolbar_item(window, item)
+            .ok_or_else(|| format!("window {} has no toolbar item {}", window.0, item.0))?;
+        if !native.isEnabled() {
+            return Err(format!("toolbar item {} is disabled", item.0));
+        }
+        let host = self
+            .window(window)
+            .ok_or_else(|| format!("no window {}", window.0))?;
+        // The item's view: its own (a toggle), or the viewer AppKit made
+        // for it, found by its frame's owner chain.
+        let view = native.view().or_else(|| item_viewer(&host, &native));
+        if let Some(view) =
+            view.filter(|v| v.window().is_some() && !v.isHiddenOrHasHiddenAncestor())
+        {
+            let bounds = view.bounds();
+            let centre = view.convertPoint_toView(
+                objc2_foundation::NSPoint::new(bounds.size.width / 2.0, bounds.size.height / 2.0),
+                None,
+            );
+            self.click_at_window_point(&host, centre)?;
+            return Ok(());
+        }
+        let menu_item = native
+            .menuFormRepresentation()
+            .ok_or("the toolbar item is not on screen and has no menu form")?;
+        let target = menu_item.target().or_else(|| native.target());
+        let action = menu_item.action().or_else(|| native.action());
+        if let (Some(target), Some(action)) = (target, action) {
+            // SAFETY: the item's action takes the sender.
+            unsafe {
+                NSApplication::sharedApplication(self.mtm).sendAction_to_from(
+                    action,
+                    Some(&target),
+                    Some(&native),
+                )
+            };
+        }
+        Ok(())
+    }
+
+    /// A left click at `point` (window coordinates, y-up) in `window`.
+    fn click_at_window_point(
+        &mut self,
+        window: &NSWindow,
+        point: objc2_foundation::NSPoint,
+    ) -> Result<(), String> {
+        let make = |kind| {
+            NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind,
+                point,
+                NSEventModifierFlags::empty(),
+                0.0,
+                window.windowNumber(),
+                None,
+                0,
+                1,
+                1.0,
+            )
+            .ok_or("no mouse event")
+        };
+        let down = make(NSEventType::LeftMouseDown)?;
+        let up = make(NSEventType::LeftMouseUp)?;
+        let app = NSApplication::sharedApplication(self.mtm);
+        // A button tracks the press in its own loop: the release is
+        // already queued for it.
+        app.postEvent_atStart(&up, false);
+        app.sendEvent(&down);
+        Ok(())
+    }
+
+    /// Drag divider `divider` of split view `id` to `position` points from
+    /// its leading edge: a press on the divider, a drag and a release,
+    /// delivered through `-[NSApplication sendEvent:]` (the drag and the
+    /// release are queued for the divider's tracking loop).
+    pub fn drag_split_divider(
+        &mut self,
+        id: WidgetId,
+        divider: usize,
+        position: f32,
+    ) -> Result<(), String> {
+        let split = {
+            let st = self.shared.state.borrow();
+            match st.widgets.get(&id).map(|e| &e.widget) {
+                Some(NativeWidget::SplitView(split)) => split.clone(),
+                Some(_) => return Err(format!("{id} is not a split view")),
+                None => return Err(format!("no widget {id}")),
+            }
+        };
+        let window = split.window().ok_or("the split view is in no window")?;
+        let at = split
+            .divider_x(divider)
+            .ok_or_else(|| format!("{id} shows no divider {divider}"))?;
+        let height = split.bounds().size.height / 2.0;
+        let point = |x: f32| {
+            split.convertPoint_toView(objc2_foundation::NSPoint::new(f64::from(x), height), None)
+        };
+        let make = |kind, x: f32| {
+            NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind,
+                point(x),
+                NSEventModifierFlags::empty(),
+                0.0,
+                window.windowNumber(),
+                None,
+                0,
+                1,
+                1.0,
+            )
+            .ok_or("no mouse event")
+        };
+        // Grab the divider's middle (it is 1 pt wide).
+        let grab = at + SPLIT_GRAB;
+        let down = make(NSEventType::LeftMouseDown, grab)?;
+        let drag = make(NSEventType::LeftMouseDragged, position + SPLIT_GRAB)?;
+        let up = make(NSEventType::LeftMouseUp, position + SPLIT_GRAB)?;
+        let app = NSApplication::sharedApplication(self.mtm);
+        app.postEvent_atStart(&drag, false);
+        app.postEvent_atStart(&up, false);
+        app.sendEvent(&down);
+        Ok(())
+    }
+
+    /// The x of divider `divider` of split view `id`, in its coordinates.
+    pub fn split_divider_x(&self, id: WidgetId, divider: usize) -> Option<f32> {
+        let st = self.shared.state.borrow();
+        match st.widgets.get(&id).map(|e| &e.widget) {
+            Some(NativeWidget::SplitView(split)) => split.divider_x(divider),
+            _ => None,
+        }
+    }
+
+    /// The pane containers of split view `id`.
+    pub fn split_panes(&self, id: WidgetId) -> Vec<Retained<NSView>> {
+        let st = self.shared.state.borrow();
+        match st.widgets.get(&id).map(|e| &e.widget) {
+            Some(NativeWidget::SplitView(split)) => {
+                split.panes().into_iter().map(|p| p.into_super()).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Take the pointer away from `window` as the system does when another
+    /// window takes over: a panel becomes key for a moment, so `window`
+    /// resigns key (AppKit's `resignKeyWindow`), which ends its capture
+    /// with `Cancel`; then `window` is made key again. Any button the
+    /// driver held is released with it.
+    pub fn take_pointer(&mut self, window: WindowId) -> Result<(), String> {
+        let host = self
+            .window(window)
+            .ok_or_else(|| format!("no window {}", window.0))?;
+        let panel = objc2_app_kit::NSPanel::initWithContentRect_styleMask_backing_defer(
+            <objc2_app_kit::NSPanel as objc2::MainThreadOnly>::alloc(self.mtm),
+            objc2_foundation::NSRect::new(
+                objc2_foundation::NSPoint::new(0.0, 0.0),
+                objc2_foundation::NSSize::new(10.0, 10.0),
+            ),
+            objc2_app_kit::NSWindowStyleMask::Titled,
+            objc2_app_kit::NSBackingStoreType::Buffered,
+            false,
+        );
+        // SAFETY: the panel is closed and released here, not by AppKit.
+        unsafe { panel.setReleasedWhenClosed(false) };
+        panel.setAlphaValue(0.0);
+        panel.makeKeyAndOrderFront(None);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while host.isKeyWindow() && Instant::now() < deadline {
+            self.pump(Duration::from_millis(20));
+        }
+        let resigned = !host.isKeyWindow();
+        panel.orderOut(None);
+        panel.close();
+        host.makeKeyAndOrderFront(None);
+        self.pump(Duration::from_millis(50));
+        self.held.clear();
+        self.released_in_tracking.clear();
+        if resigned {
+            Ok(())
+        } else {
+            Err("the window did not resign key".into())
+        }
+    }
+
+    /// The window's content as AppKit draws it, at its backing scale:
+    /// `cacheDisplayInRect:toBitmapImageRep:` on the content view,
+    /// composited over the window's background colour. Focus and state are
+    /// untouched.
+    pub fn capture_window(&self, window: WindowId) -> Result<WindowCapture, String> {
+        let native = self
+            .window(window)
+            .ok_or_else(|| format!("no window {}", window.0))?;
+        let view = native
+            .contentView()
+            .ok_or("the window has no content view")?;
+        view.displayIfNeeded();
+        let bounds = view.bounds();
+        let rep = view
+            .bitmapImageRepForCachingDisplayInRect(bounds)
+            .ok_or("AppKit gave no bitmap for the view")?;
+        view.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
+        let background = super::color::with_appearance(
+            &objc2_app_kit::NSAppearanceCustomization::effectiveAppearance(&*native),
+            || {
+                native
+                    .backgroundColor()
+                    .colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace())
+                    .map(|c| [c.redComponent(), c.greenComponent(), c.blueComponent()])
+            },
+        )
+        .unwrap_or([1.0, 1.0, 1.0]);
+        rgba_of(&rep, background)
+    }
+}
+
+/// How far into a 1 pt divider a drag grabs it.
+const SPLIT_GRAB: f32 = 0.5;
+
+/// The view AppKit made for a toolbar item without one of its own: the
+/// toolbar's item viewer whose item it is, searched in the window's frame
+/// view (AppKit's private `NSToolbarItemViewer`, which answers `item`).
+fn item_viewer(window: &NSWindow, item: &objc2_app_kit::NSToolbarItem) -> Option<Retained<NSView>> {
+    // SAFETY: `superview` is a weak property; the content view is retained.
+    let frame = unsafe { window.contentView()?.superview() }?;
+    let mut stack = vec![frame];
+    while let Some(view) = stack.pop() {
+        let name = view.class().name().to_string_lossy().into_owned();
+        if name.contains("ToolbarItemViewer") && view.respondsToSelector(objc2::sel!(item)) {
+            // SAFETY: the viewer's `item` returns its NSToolbarItem.
+            let viewed: Option<Retained<objc2_app_kit::NSToolbarItem>> =
+                unsafe { msg_send![&*view, item] };
+            if viewed.is_some_and(|v| std::ptr::eq(&*v, item)) {
+                return Some(view);
+            }
+        }
+        stack.extend(view.subviews().iter());
+    }
+    None
+}
+
+/// An 8-bit RGBA copy of `rep`, un-premultiplied and composited over
+/// `background` (sRGB, 0 to 1), as the window server shows it.
+fn rgba_of(
+    rep: &objc2_app_kit::NSBitmapImageRep,
+    background: [f64; 3],
+) -> Result<WindowCapture, String> {
+    use objc2_app_kit::NSBitmapFormat;
+    let (w, h) = (rep.pixelsWide() as usize, rep.pixelsHigh() as usize);
+    let (spp, bpp, stride) = (
+        rep.samplesPerPixel() as usize,
+        rep.bitsPerPixel() as usize,
+        rep.bytesPerRow() as usize,
+    );
+    if bpp != 32 || !(spp == 4 || spp == 3) {
+        return Err(format!(
+            "unsupported bitmap: {bpp} bits, {spp} samples per pixel"
+        ));
+    }
+    let format = rep.bitmapFormat();
+    // SAFETY: the rep owns `stride * h` bytes of meshed pixel data.
+    let data = unsafe { std::slice::from_raw_parts(rep.bitmapData(), stride * h) };
+    let alpha_first = format.contains(NSBitmapFormat::AlphaFirst);
+    let premultiplied = !format.contains(NSBitmapFormat::AlphaNonpremultiplied);
+    let bg = background.map(|c| c.clamp(0.0, 1.0) * 255.0);
+    let mut pixels = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        for x in 0..w {
+            let p = &data[y * stride + x * 4..y * stride + x * 4 + 4];
+            let (r, g, b, a) = match (alpha_first, spp) {
+                (_, 3) => (p[0], p[1], p[2], 255),
+                (true, _) => (p[1], p[2], p[3], p[0]),
+                (false, _) => (p[0], p[1], p[2], p[3]),
+            };
+            let alpha = f64::from(a) / 255.0;
+            let over = |c: u8, bg: f64| {
+                let c = f64::from(c);
+                let straight = if premultiplied { c } else { c * alpha };
+                (straight + bg * (1.0 - alpha)).round().clamp(0.0, 255.0) as u8
+            };
+            pixels.extend_from_slice(&[over(r, bg[0]), over(g, bg[1]), over(b, bg[2]), 255]);
+        }
+    }
+    Ok(WindowCapture::new(w as u32, h as u32, pixels))
 }
 
 #[cfg(test)]

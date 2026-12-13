@@ -245,7 +245,8 @@ fn a_disabled_status_menu_item_cannot_be_chosen() {
     assert_eq!(pinged.get(), 0, "a disabled item is not chosen");
 
     // `SetMenuItemState` reaches the status menu's item.
-    enabled.borrow().expect("signal").set(true);
+    let on = enabled.borrow().expect("signal");
+    on.set(true);
     driver.pump(SETTLE);
     driver.respond_to_next_status_menu(Some(vec!["Ping".into()]));
     driver
@@ -267,7 +268,8 @@ fn a_rebuilt_status_item_updates_the_same_native_item() {
     let mut driver = driver(app);
     let (id, before) = only_item(&driver);
     assert_eq!(button_title(&before), "0 running");
-    count.borrow().expect("signal").set(3);
+    let n = count.borrow().expect("signal");
+    n.set(3);
     driver.pump(SETTLE);
     let (id_after, after) = only_item(&driver);
     assert_eq!(id, id_after);
@@ -417,9 +419,11 @@ fn a_quit_request_quits_an_app_that_runs_without_windows() {
                 Text::new("closing").into()
             })),
     );
+    // The window's close button, as the user would click it.
     driver
-        .request_window_close(WindowId(1))
-        .expect("close the window");
+        .window(WindowId(1))
+        .expect("window")
+        .performClose(None);
     driver.pump(SETTLE);
     assert!(driver.window(WindowId(1)).is_none());
     assert!(!driver.is_quit(), "the app runs on without windows");
