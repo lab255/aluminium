@@ -3,9 +3,11 @@
 //! * A filterable `List` beside a `Form`: a `memo` derives the visible
 //!   contacts from a case-insensitive surname-prefix filter, sorted by
 //!   surname; the list's selection is a signal the form follows.
-//! * The form edits a draft of the selected contact (or of a new one);
-//!   Create, Save and Delete enable themselves only when they would do
-//!   something, and Delete asks first, in a native alert whose buttons have
+//! * The editor is in one of three states, kept apart from the list's
+//!   selection: no contact (an `EmptyState` offering New Contact), a
+//!   contact (its id, whatever the filter shows), or a new contact. The
+//!   form edits a draft; Create, Save and Delete enable themselves only
+//!   when they would do something, and Delete asks first, in a native alert whose buttons have
 //!   roles (Escape cancels; the destructive button is never the default).
 //! * `EmptyState`s say why the list is empty and what the form is for.
 //! * A responsive body: below the compact breakpoint the list sits above
@@ -47,6 +49,17 @@ fn seed() -> Vec<Contact> {
     .collect()
 }
 
+/// What the editor shows. The list's selection drives it, but it is a
+/// state of its own: a filter that hides the selected row clears the
+/// selection, and the editor then shows no contact rather than turning
+/// the contact's draft into a new one.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Editing {
+    Nothing,
+    Contact(u64),
+    New,
+}
+
 impl Contact {
     fn full_name(&self) -> String {
         format!("{} {}", self.name, self.surname)
@@ -61,6 +74,7 @@ struct Contacts {
     next_id: Signal<u64>,
     filter: Signal<String>,
     selected: Signal<Option<u64>>,
+    editing: Signal<Editing>,
     draft_name: Signal<String>,
     draft_surname: Signal<String>,
 }
@@ -72,6 +86,7 @@ impl Contacts {
             next_id: signal(6),
             filter: signal(String::new()),
             selected: signal(None),
+            editing: signal(Editing::Nothing),
             draft_name: signal(String::new()),
             draft_surname: signal(String::new()),
         }
@@ -84,9 +99,17 @@ impl Contacts {
         (!name.is_empty() && !surname.is_empty()).then_some((name, surname))
     }
 
-    /// Whether the drafts differ from the selected contact.
+    /// The contact being edited, if any.
+    fn editing_id(self) -> Option<u64> {
+        match self.editing.get() {
+            Editing::Contact(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Whether the drafts differ from the contact being edited.
     fn edited(self) -> bool {
-        let Some(id) = self.selected.get() else {
+        let Some(id) = self.editing_id() else {
             return false;
         };
         let draft = (self.draft_name.get(), self.draft_surname.get());
@@ -100,13 +123,40 @@ impl Contacts {
     /// Start a new contact: nothing selected, empty drafts.
     fn start_new(self) {
         batch(|| {
+            self.editing.set(Editing::New);
             self.selected.set(None);
             self.draft_name.set(String::new());
             self.draft_surname.set(String::new());
         });
     }
 
+    /// Follow the list's selection: edit the selected contact, or, when
+    /// nothing is selected (deselected, or hidden by the filter), edit
+    /// nothing. A new contact being written stays.
+    fn follow_selection(self, selected: Option<u64>) {
+        let found = selected.and_then(|id| {
+            self.all
+                .with_untracked(|cs| cs.iter().find(|c| c.id == id).cloned())
+        });
+        batch(|| match found {
+            Some(c) => {
+                self.editing.set(Editing::Contact(c.id));
+                self.draft_name.set(c.name);
+                self.draft_surname.set(c.surname);
+            }
+            None if self.editing.get_untracked() != Editing::New => {
+                self.editing.set(Editing::Nothing);
+                self.draft_name.set(String::new());
+                self.draft_surname.set(String::new());
+            }
+            None => {}
+        });
+    }
+
     fn create(self) {
+        if self.editing.get_untracked() != Editing::New {
+            return;
+        }
         let Some((name, surname)) = self.draft() else {
             return;
         };
@@ -117,7 +167,7 @@ impl Contacts {
     }
 
     fn save(self) {
-        let (Some(id), Some((name, surname))) = (self.selected.get_untracked(), self.draft())
+        let (Some(id), Some((name, surname))) = (untrack(|| self.editing_id()), self.draft())
         else {
             return;
         };
@@ -129,20 +179,25 @@ impl Contacts {
         });
     }
 
-    fn delete_selected(self) {
-        let Some(id) = self.selected.get_untracked() else {
-            return;
-        };
-        self.all.update(|cs| cs.retain(|c| c.id != id));
-        self.start_new();
+    fn delete(self, id: u64) {
+        batch(|| {
+            self.all.update(|cs| cs.retain(|c| c.id != id));
+            self.selected.set(None);
+            self.editing.set(Editing::Nothing);
+            self.draft_name.set(String::new());
+            self.draft_surname.set(String::new());
+        });
     }
 
-    /// Ask before deleting the selected contact.
+    /// Ask before deleting the contact being edited.
     fn confirm_delete(self) {
-        let Some(name) = self.selected.get_untracked().and_then(|id| {
-            self.all
-                .with_untracked(|cs| cs.iter().find(|c| c.id == id).map(Contact::full_name))
-        }) else {
+        let Some(id) = untrack(|| self.editing_id()) else {
+            return;
+        };
+        let Some(name) = self
+            .all
+            .with_untracked(|cs| cs.iter().find(|c| c.id == id).map(Contact::full_name))
+        else {
             return;
         };
         show_alert(
@@ -153,7 +208,7 @@ impl Contacts {
                 .button(AlertButton::new("Cancel").role(ButtonRole::Cancel)),
             move |choice| {
                 if choice == Some(0) {
-                    self.delete_selected();
+                    self.delete(id);
                 }
             },
         );
@@ -161,8 +216,16 @@ impl Contacts {
 }
 
 fn main() -> Result<(), aluminium::AluError> {
-    let contacts = Contacts::new();
-    App::new()
+    app().0.run()
+}
+
+/// The app, and the state it owns (returned for the tests).
+fn app() -> (App, Contacts) {
+    // The state lives in a scope of its own, which goes when the app and
+    // its windows do.
+    let (scope, contacts) = aluminium::reactive::create_scope(|| Contacts::new());
+    let owner = Owner::new(scope);
+    let app = App::new()
         // TODO(WS-10B): declare New Contact and Delete Contact as
         // `Commands` with a `Toolbar` and a `NavigationSplit` (DESIGN_SYSTEM
         // §7.1). Until then New Contact is an item of the menu bar and the
@@ -183,23 +246,52 @@ fn main() -> Result<(), aluminium::AluError> {
                 .menu(Menu::standard_window())
         })
         .window(
-            Window::new("Contacts", move || ui(contacts))
-                // Window sizes are the app's choice; no token describes
-                // them. The minimum holds the list above the form at the
-                // compact breakpoint inside the window margin.
-                .size(640.0, 440.0)
-                // As above.
-                .min_size(360.0, 440.0),
-        )
-        .run()
+            Window::new("Contacts", move || {
+                owner.hold();
+                ui(contacts)
+            })
+            // Window sizes are the app's choice; no token describes
+            // them. The minimum holds the list above the form at the
+            // compact breakpoint inside the window margin.
+            .size(640.0, 440.0)
+            // As above.
+            .min_size(360.0, 440.0),
+        );
+    (app, contacts)
+}
+
+/// Owns the scope the app's state lives in, and disposes it when its last
+/// holder lets go: the window builder (so the state goes with the app)
+/// and each window built from it (so no window outlives its state).
+#[derive(Clone)]
+struct Owner(std::rc::Rc<OwnedScope>);
+
+struct OwnedScope(aluminium::reactive::Scope);
+
+impl Drop for OwnedScope {
+    fn drop(&mut self) {
+        aluminium::reactive::dispose_scope(self.0);
+    }
+}
+
+impl Owner {
+    fn new(scope: aluminium::reactive::Scope) -> Self {
+        Owner(std::rc::Rc::new(OwnedScope(scope)))
+    }
+
+    /// Keep the state alive while the window being built is open.
+    fn hold(&self) {
+        let held = self.clone();
+        on_cleanup(move || drop(held));
+    }
 }
 
 fn ui(contacts: Contacts) -> View {
     let bp = use_breakpoint();
 
     // The visible slice of the list: case-insensitive surname-prefix match,
-    // sorted by surname. If the filter hides the selected contact it stays
-    // selected — it just isn't visible.
+    // sorted by surname. A filter that hides the selected contact clears
+    // the list's selection, and the editor then shows no contact.
     let visible = memo(move || {
         let prefix = contacts.filter.with(|f| f.to_lowercase());
         let mut shown: Vec<Contact> = contacts.all.with(|cs| {
@@ -212,18 +304,11 @@ fn ui(contacts: Contacts) -> View {
         shown
     });
 
-    // Selecting a contact copies it into the drafts. Only the selection is
-    // tracked, so editing the drafts never feeds back into the list.
+    // The editor follows the selection. Only the selection is tracked, so
+    // editing the drafts never feeds back into the list.
     effect(move || {
-        if let Some(id) = contacts.selected.get() {
-            let found = contacts
-                .all
-                .with_untracked(|cs| cs.iter().find(|c| c.id == id).cloned());
-            if let Some(c) = found {
-                contacts.draft_name.set(c.name);
-                contacts.draft_surname.set(c.surname);
-            }
-        }
+        let selected = contacts.selected.get();
+        untrack(|| contacts.follow_selection(selected));
     });
 
     // The sidebar's width is the theme's: read once, as this window never
@@ -292,9 +377,27 @@ fn contact_list(contacts: Contacts, visible: Memo<Vec<Contact>>) -> VStack {
         )
 }
 
-/// The form for the selected contact, or for a new one, and its actions.
-fn editor(contacts: Contacts) -> VStack {
-    let selected = move || contacts.selected.get().is_some();
+/// The editor: an empty state while no contact is being edited, else the
+/// form and its actions. Only switching between the two rebuilds it.
+fn editor(contacts: Contacts) -> Dyn {
+    let nothing = memo(move || contacts.editing.get() == Editing::Nothing);
+    Dyn::new(move || {
+        if nothing.get() {
+            EmptyState::new("No Contact Selected")
+                .message("Select a contact to edit it.")
+                .action("New Contact", move || contacts.start_new())
+                .into()
+        } else {
+            form(contacts).into()
+        }
+    })
+}
+
+/// The form for the contact being edited, or for a new one, and its
+/// actions.
+fn form(contacts: Contacts) -> VStack {
+    let editing_contact = move || contacts.editing_id().is_some();
+    let new = move || contacts.editing.get() == Editing::New;
     VStack::new()
         .spacing(Space::Group)
         .child(
@@ -323,14 +426,14 @@ fn editor(contacts: Contacts) -> VStack {
                 .child(
                     Button::new("Delete…")
                         .on_click(move || contacts.confirm_delete())
-                        .enabled(selected),
+                        .enabled(editing_contact),
                 )
                 .child(Spacer::new())
                 .child(
                     Button::new("New")
                         .on_click(move || contacts.start_new())
                         .enabled(move || {
-                            selected()
+                            editing_contact()
                                 || contacts.draft_name.with(|s| !s.is_empty())
                                 || contacts.draft_surname.with(|s| !s.is_empty())
                         }),
@@ -343,7 +446,22 @@ fn editor(contacts: Contacts) -> VStack {
                 .child(
                     Button::new("Create")
                         .on_click(move || contacts.create())
-                        .enabled(move || !selected() && contacts.draft().is_some()),
+                        .enabled(move || new() && contacts.draft().is_some()),
                 ),
         )
+}
+
+#[cfg(test)]
+mod owner_tests {
+    use super::*;
+
+    /// Dropping the app disposes the state it built, so building it again
+    /// (as the test kit does, many times) leaves no signals behind.
+    #[test]
+    fn dropping_the_app_disposes_its_state() {
+        let (app, contacts) = app();
+        assert!(contacts.all.try_with(|_| ()).is_ok());
+        drop(app);
+        assert!(contacts.all.try_with(|_| ()).is_err());
+    }
 }

@@ -77,10 +77,12 @@ pub fn bespoke_scenario(example: Example) -> Option<Scenario> {
         // The list is the window's first surface; the keyboard selects in
         // it (Home: the first row, John Doe, sorted by surname).
         "crud-rs" => s
+            .expect_shown("No Contact Selected")
             .type_text(Locator::placeholder("Filter by surname"), "Muster")
             .expect_absent("John Doe")
             .snapshot("filtered")
             .type_text(Locator::placeholder("Filter by surname"), "")
+            .click("New Contact")
             .type_text(Locator::placeholder("Name"), "Ada")
             .type_text(Locator::placeholder("Surname"), "Lovelace")
             .expect("Create", Expect::Enabled(true))
@@ -90,10 +92,29 @@ pub fn bespoke_scenario(example: Example) -> Option<Scenario> {
             .focus(Locator::nth(K::Surface, 0))
             .key(Key::Home)
             .expect_text(Locator::placeholder("Name"), "John")
+            // A filter that hides the selected contact leaves the editor
+            // with no contact, not a new-contact draft of it (which Create
+            // would duplicate).
+            .type_text(Locator::placeholder("Filter by surname"), "Muster")
+            .expect_shown("No Contact Selected")
+            .expect_absent("Create")
+            .type_text(Locator::placeholder("Filter by surname"), "")
+            .focus(Locator::nth(K::Surface, 0))
+            .key(Key::Home)
+            .expect_text(Locator::placeholder("Name"), "John")
             .expect("Delete…", Expect::Enabled(true))
+            // Return and Escape answer the confirmation with Cancel: the
+            // destructive button is never the default.
+            .respond_to_next_alert(AlertResponse::Key(Key::Enter))
+            .click("Delete…")
+            .expect_shown("John Doe")
+            .respond_to_next_alert(AlertResponse::Key(Key::Escape))
+            .click("Delete…")
+            .expect_shown("John Doe")
             .respond_to_next_alert(AlertResponse::Button(0))
             .click("Delete…")
             .expect_absent("John Doe")
+            .expect_shown("No Contact Selected")
             .snapshot("deleted"),
         "gallery-rs" => s
             .click("Click me")
