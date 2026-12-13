@@ -625,6 +625,13 @@ impl From<NavigationSplit> for View {
 #[derive(Clone)]
 pub(crate) struct Shown(Rc<dyn Fn() -> bool>);
 
+impl Shown {
+    /// Whether the views in this scope are shown (reactive).
+    pub(crate) fn get(&self) -> bool {
+        (self.0)()
+    }
+}
+
 thread_local! {
     static NEXT_SPLIT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }

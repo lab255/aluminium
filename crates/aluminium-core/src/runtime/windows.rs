@@ -83,16 +83,65 @@ impl WindowHandle {
     }
 
     /// Change the window's title (from an event handler, effect or timer).
-    /// Does nothing once the window has closed.
+    /// Does nothing once the window has closed. While a page shown in the
+    /// window titles it (where the idiom puts a page's title in the title
+    /// bar), the page's title stays; this one returns when no page claims
+    /// the title.
     pub fn set_title(&self, title: impl Into<String>) {
         let Some(core) = self.core.upgrade() else {
             return;
         };
         let mut inner = core.borrow_mut();
-        if inner.windows.iter().any(|w| w.id == self.id && w.open) {
+        let title = title.into();
+        let Some(w) = inner.windows.iter_mut().find(|w| w.id == self.id && w.open) else {
+            return;
+        };
+        w.title = title.clone();
+        if w.title_claims.is_empty() {
+            w.shown_title = title.clone();
             inner.tree.mutations.push(Mutation::SetWindowTitle {
                 window: self.id,
-                title: title.into(),
+                title,
+            });
+        }
+    }
+
+    /// Title the window `title` for `claimant`, ahead of its own title and
+    /// of earlier claims, until [`WindowHandle::release_title`]. Claiming
+    /// again moves the claim last.
+    pub(crate) fn claim_title(&self, claimant: u64, title: String) {
+        self.edit_title_claims(|claims| {
+            claims.retain(|(c, _)| *c != claimant);
+            claims.push((claimant, title));
+        });
+    }
+
+    /// Drop `claimant`'s claim: the window takes the claim before it, or
+    /// its own title.
+    pub(crate) fn release_title(&self, claimant: u64) {
+        self.edit_title_claims(|claims| claims.retain(|(c, _)| *c != claimant));
+    }
+
+    fn edit_title_claims(&self, edit: impl FnOnce(&mut Vec<(u64, String)>)) {
+        let Some(core) = self.core.upgrade() else {
+            return;
+        };
+        let Ok(mut inner) = core.try_borrow_mut() else {
+            return;
+        };
+        let Some(w) = inner.windows.iter_mut().find(|w| w.id == self.id && w.open) else {
+            return;
+        };
+        edit(&mut w.title_claims);
+        let title = w
+            .title_claims
+            .last()
+            .map_or_else(|| w.title.clone(), |(_, t)| t.clone());
+        if title != w.shown_title {
+            w.shown_title = title.clone();
+            inner.tree.mutations.push(Mutation::SetWindowTitle {
+                window: self.id,
+                title,
             });
         }
     }
@@ -487,6 +536,9 @@ fn build_window_in(rc: &Rc<RefCell<CoreInner>>, spec: &Window, root_scope: bool)
             open: true,
             close_handler: None,
             system_theme,
+            title: spec.title.clone(),
+            title_claims: Vec::new(),
+            shown_title: spec.title.clone(),
         });
     }
     let builder = spec.builder.clone();

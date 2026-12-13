@@ -78,6 +78,15 @@ struct WindowState {
     /// `Theme::system` for the core's metrics, provided as the window's
     /// theme when the app sets none, and replaced when the metrics change.
     system_theme: Option<Signal<crate::theme::Theme>>,
+    /// The window's own title: the app's, from its spec or
+    /// [`WindowHandle::set_title`].
+    title: String,
+    /// Titles claimed by the content shown (a page's title where the idiom
+    /// puts it in the title bar), each with its claimant; the last one is
+    /// the window's, ahead of its own.
+    title_claims: Vec<(u64, String)>,
+    /// The title last sent to the backend.
+    shown_title: String,
 }
 
 pub(crate) struct CoreInner {

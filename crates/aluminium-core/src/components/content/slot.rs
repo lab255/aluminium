@@ -395,9 +395,9 @@ fn is_control(el: &Element) -> bool {
 
 /// Disable every control in `view` while `gate` is false, on top of its
 /// own `enabled` (a section's [`enabled`](super::Section::enabled)). Views
-/// built later (dynamic and scoped) are gated when they are built.
-// TODO(wave 5): an adopted client node and a keyed list inside a row are
-// not gated.
+/// built later (dynamic and scoped, and a keyed list's rows) are gated
+/// when they are built.
+// TODO(wave 5): an adopted client node is not gated.
 pub(crate) fn gate_enabled(view: &mut View, gate: &Rc<dyn Fn() -> bool>) {
     match &mut view.node {
         ViewNode::Element(el) => {
@@ -425,7 +425,35 @@ pub(crate) fn gate_enabled(view: &mut View, gate: &Rc<dyn Fn() -> bool>) {
                 view
             });
         }
+        ViewNode::Keyed(kv) => {
+            let gated = GatedRows {
+                inner: kv.driver.clone(),
+                gate: gate.clone(),
+            };
+            kv.driver = Rc::new(std::cell::RefCell::new(gated));
+        }
         _ => {}
+    }
+}
+
+/// A keyed list whose rows are gated as they are built (see
+/// [`gate_enabled`]).
+struct GatedRows {
+    inner: Rc<std::cell::RefCell<dyn crate::view::KeyedDriver>>,
+    gate: Rc<dyn Fn() -> bool>,
+}
+
+impl crate::view::KeyedDriver for GatedRows {
+    fn plan(&mut self) -> Vec<(Option<usize>, View)> {
+        let mut rows = self.inner.borrow_mut().plan();
+        for (_, view) in &mut rows {
+            gate_enabled(view, &self.gate);
+        }
+        rows
+    }
+
+    fn rows_are_boundaries(&self) -> bool {
+        self.inner.borrow().rows_are_boundaries()
     }
 }
 

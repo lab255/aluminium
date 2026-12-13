@@ -443,10 +443,17 @@ fn pane_section(settings: &Settings) -> SidebarSection<usize> {
         })
 }
 
+/// The test id of the pane picker a narrow settings page shows in place
+/// of its pane sidebar.
+pub const PANE_PICKER_TEST_ID: &str = "settings.panes";
+
 /// The settings page's panes beside a sidebar of them (the Windows
 /// Settings app): the sidebar at the theme's sidebar width, the pane
 /// taking the rest. Not a [`NavigationSplit`]: the page is already in one's
-/// content pane, whose Show Sidebar item is the window's.
+/// content pane, whose Show Sidebar item is the window's. In a window
+/// narrower than [`COMPACT_WIDTH`](super::COMPACT_WIDTH) there is no room
+/// for both, so the sidebar gives way to a picker of the panes above the
+/// pane.
 fn sidebar_panes(settings: &Rc<Settings>) -> View {
     let settings = settings.clone();
     crate::components::content::scoped(move || {
@@ -463,20 +470,47 @@ fn sidebar_panes_in_scope(settings: &Rc<Settings>) -> View {
             current.set(i);
         }
     });
+    // A pane chosen in the picker is the sidebar's selection when it is
+    // back.
+    crate::reactive::effect(move || {
+        let i = current.get();
+        if selection.get_untracked() != Some(i) {
+            selection.set(Some(i));
+        }
+    });
+    let size = crate::use_window_size();
+    let compact = crate::reactive::memo(move || size.get().width < super::COMPACT_WIDTH);
     let width = crate::theme::use_theme().with(|t| t.layout.sidebar_width);
     let section = pane_section(settings);
     let mut list = Column::new()
         .width(width.ideal.clamp(width.min, width.max.max(width.min)))
+        .hidden(move || compact.get())
         .child(Sidebar::new(selection).label("Settings").section(section));
     list.el_mut().style.flex_shrink = 0.0;
     list.el_mut().style.align_self = Some(crate::style::Align::Stretch);
-    let mut pane = Column::new().grow().child(pane_view(settings, current));
+    let titles: Vec<String> = settings
+        .panes
+        .iter()
+        .map(|p| p.props.title.clone())
+        .collect();
+    let picker = Page::new().child(
+        crate::view::Select::new(titles)
+            .bind(current)
+            .a11y_label("Settings")
+            .test_id(PANE_PICKER_TEST_ID),
+    );
+    let picker = Column::new().hidden(move || !compact.get()).child(picker);
+    let mut pane = Column::new()
+        .grow()
+        .child(picker)
+        .child(pane_view(settings, current));
     pane.el_mut().style.flex_basis = crate::style::Dim::Px(0.0);
+    pane.el_mut().style.min_width = crate::style::Dim::Px(0.0);
     Row::new()
         .grow()
         .align(crate::style::Align::Stretch)
         .child(list)
-        .child(crate::view::Divider::new())
+        .child(crate::view::Divider::new().hidden(move || compact.get()))
         .child(pane)
         .into()
 }

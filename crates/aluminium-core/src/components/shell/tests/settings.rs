@@ -638,3 +638,57 @@ fn settings_size_and_min_size_size_the_settings_window() {
     let w = &ui.windows[&open_windows(&ui)[0]];
     assert_eq!((w.width, w.height), (720.0, 540.0));
 }
+
+/// On the Windows settings page, a window narrower than the compact width
+/// has no room for the pane sidebar beside the pane: the sidebar gives
+/// way to a pane picker above the pane, which keeps the window's width,
+/// and widening brings the sidebar back on the chosen pane.
+#[test]
+fn a_narrow_settings_page_lists_its_panes_in_a_picker() {
+    let app = App::new()
+        .name("Notes")
+        .settings(|| settings().navigation(SettingsNavigation::Sidebar))
+        .window(
+            Window::new("Notes", || {
+                let current = signal(Some(0u8));
+                NavigationSplit::new(
+                    move || {
+                        Sidebar::new(current)
+                            .section(SidebarSection::new("Notes").item(SidebarItem::new(0, "All")))
+                    },
+                    || Text::new("note body"),
+                )
+                .into()
+            })
+            .size(320.0, 600.0),
+        );
+    let mut ui = mount(app, Platform::Windows, Caps::Full);
+    shortcut(&mut ui);
+    let general = ui.find_by_text("general pane").expect("the pane");
+    let f = ui.absolute_frame(general);
+    assert!(
+        f.x >= 0.0 && f.x + f.width <= 320.0 + 0.5,
+        "the pane is in the window: {f:?}"
+    );
+    let row = ui
+        .find_by_test_id("settings.pane.1")
+        .expect("a sidebar row");
+    assert!(ui.is_hidden(row), "no sidebar while compact");
+    let picker = ui
+        .find_by_test_id(crate::components::shell::settings::PANE_PICKER_TEST_ID)
+        .expect("a pane picker");
+    assert!(!ui.is_hidden(picker));
+    let p = ui.absolute_frame(picker);
+    assert!(p.x >= 0.0 && p.x + p.width <= 320.5, "{p:?}");
+    assert!(
+        f.y >= p.y + p.height && f.y + f.height <= 600.0,
+        "the pane is under the picker, in the window: {p:?} {f:?}"
+    );
+    ui.select(picker, 1);
+    assert!(visible(&ui, "accounts pane"));
+    assert!(!visible(&ui, "general pane"));
+    ui.resize(W, 900.0, 600.0);
+    assert!(ui.is_hidden(picker), "the sidebar is back");
+    assert!(!ui.is_hidden(row));
+    assert!(visible(&ui, "accounts pane"), "on the chosen pane");
+}

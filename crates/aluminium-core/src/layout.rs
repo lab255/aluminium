@@ -980,28 +980,28 @@ impl SemanticPass<'_, '_> {
         // out narrower (a label wider than its share), so an ordinary
         // layout costs no second round.
         let plain: Vec<_> = grid.columns.iter().map(|c| c.track()).collect();
-        let roomy = !collapse && current.grid_template_columns == plain && {
-            let mut widths = vec![f32::INFINITY; grid.columns.len()];
-            let mut widest = vec![0.0_f32; grid.columns.len()];
-            for &c in &node.children {
-                let child = &nodes[self.through(c)];
-                let Some(cell) = child.style.semantics().and_then(|s| s.cell) else {
-                    continue;
-                };
-                let column = usize::from(cell.column);
-                if cell.span != 1 || cell.behind || column >= widths.len() || child.hidden {
-                    continue;
+        // Judged by the column tracks taffy laid out, not by the cells: a
+        // fixed-width cell can be wider than the track it overflows, so a
+        // cell's width says nothing of its column's.
+        let roomy = !collapse
+            && current.grid_template_columns == plain
+            && match self.taffy.detailed_layout_info(node.taffy) {
+                taffy::DetailedLayoutInfo::Grid(info) => {
+                    let tracks = &info.columns;
+                    let first = usize::from(tracks.negative_implicit_tracks);
+                    grid.columns.iter().enumerate().all(|(i, c)| {
+                        let Some(&size) = tracks.sizes.get(first + i) else {
+                            return false;
+                        };
+                        match c.width {
+                            ColumnWidth::Fill(_) => size + MARGIN_EPSILON >= mins[i],
+                            ColumnWidth::Fit if floored => size <= cap(i) + MARGIN_EPSILON,
+                            _ => true,
+                        }
+                    })
                 }
-                let outer = self.layout(c).size.width + self.horizontal_margins(nodes[c].taffy);
-                widths[column] = widths[column].min(outer);
-                widest[column] = widest[column].max(outer);
-            }
-            grid.columns.iter().enumerate().all(|(i, c)| match c.width {
-                ColumnWidth::Fill(_) => widths[i] + MARGIN_EPSILON >= mins[i],
-                ColumnWidth::Fit if floored => widest[i] <= cap(i) + MARGIN_EPSILON,
-                _ => true,
-            })
-        };
+                _ => false,
+            };
         if !roomy && current.grid_template_columns != template {
             let mut container = current.clone();
             apply_grid(&mut container, &node.style);

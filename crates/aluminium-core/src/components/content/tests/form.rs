@@ -1556,6 +1556,61 @@ fn a_disabled_section_disables_its_rows() {
     }
 }
 
+/// A disabled section also disables a control inside a keyed list in one
+/// of its fields (an app's `list_keyed`, not the section's own keyed
+/// rows): the list's rows are gated as they are built, including rows
+/// added while the section is disabled.
+#[test]
+fn a_disabled_section_disables_a_keyed_list_inside_a_field() {
+    for (name, theme) in IDIOMS {
+        let on = signal(false);
+        let jobs = signal(vec![1u8]);
+        let runs = signal(0u32);
+        let mut ui = run(theme(), 560.0, 600.0, move || {
+            Page::new()
+                .child(
+                    Form::new().section(Section::new("Jobs").enabled(on).field(Field::new(
+                        "Jobs",
+                        move || {
+                            crate::view::list_keyed(
+                                move || jobs.get(),
+                                |k| *k,
+                                move |_, k| {
+                                    crate::view::Button::new("Run")
+                                        .test_id(format!("run.{k}"))
+                                        .on_click(move || runs.update(|n| *n += 1))
+                                        .into()
+                                },
+                            )
+                        },
+                    ))),
+                )
+                .into()
+        });
+        let first = ui.find_by_test_id("run.1").expect("the first row's button");
+        assert!(
+            !ui.widgets[&first].enabled,
+            "{name}: disabled with its section"
+        );
+        let click = crate::inspect::NativeAction::Click;
+        assert!(
+            ui.perform(first, &click).is_err(),
+            "{name}: a user cannot click it"
+        );
+        assert_eq!(runs.get(), 0, "{name}: a disabled button does nothing");
+        jobs.set(vec![1, 2]);
+        ui.flush();
+        let second = ui.find_by_test_id("run.2").expect("an added row's button");
+        assert!(!ui.widgets[&second].enabled, "{name}: an added row too");
+        on.set(true);
+        ui.flush();
+        assert!(ui.widgets[&first].enabled, "{name}");
+        assert!(ui.widgets[&second].enabled, "{name}");
+        ui.perform(second, &click).expect("enabled again");
+        assert_eq!(runs.get(), 1, "{name}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // A label word wider than its room stacks (batch 4, WS-11C4 temperature)
 

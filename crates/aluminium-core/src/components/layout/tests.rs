@@ -1906,3 +1906,85 @@ fn a_truncating_label_does_not_make_a_grid_collapse() {
     );
     assert!(tag.width >= 20.0, "the tag keeps its width: {tag:?}");
 }
+
+/// A collapsing grid that keeps its columns gives each fill column at
+/// least its cells' minimum, judged by the column's track rather than by
+/// a cell's own width: a fixed-width cell can be wider than the track it
+/// overflows. Two equal fill columns in 300 points hold cells 220 and 60
+/// wide side by side, not the second over the first.
+#[test]
+fn a_collapsing_grid_gives_a_fixed_width_cell_its_track() {
+    let ui = run(LayoutMetrics::macos(), 300.0, 200.0, || {
+        Grid::new()
+            .collapse(GridCollapse::Stack)
+            .columns([GridColumn::fill(), GridColumn::fill()])
+            .spacing(Length::Points(0.0))
+            .row([
+                GridItem::new(Text::new("wide").width(220.0)).justify(Align::Start),
+                GridItem::new(Text::new("narrow").width(60.0)).justify(Align::Start),
+            ])
+            .into()
+    });
+    // Visible edges: a label's frame carries its alignment insets.
+    let wide = alignment_rect(&ui, "wide");
+    let narrow = alignment_rect(&ui, "narrow");
+    assert_eq!(narrow.y, wide.y, "side by side: {wide:?} {narrow:?}");
+    assert!(
+        narrow.x >= wide.x + wide.width - 0.5,
+        "the narrow cell starts after the wide one: {wide:?} {narrow:?}"
+    );
+    assert!(narrow.x + narrow.width <= 300.5, "{narrow:?}");
+}
+
+/// In the title bar, the window's title is the shown page's: of two pages
+/// in tabs (both mounted), the current tab's titles it and follows the
+/// selection; a page that goes, or whose title moves into the content,
+/// gives the window back the title it had.
+#[test]
+fn only_the_shown_page_titles_the_window_and_a_page_gone_releases_it() {
+    use crate::components::shell::{Tab, Tabs};
+    let theme = crate::reactive::signal(Theme::macos());
+    let tab = crate::reactive::signal(0u8);
+    let present = crate::reactive::signal(true);
+    let mut ui = HeadlessUi::new(
+        App::new()
+            .window(
+                Window::new("App", move || {
+                    crate::view::Dyn::new(move || {
+                        if !present.get() {
+                            return Text::new("no pages").into();
+                        }
+                        Tabs::new(tab)
+                            .tab(Tab::new(0, "General", || {
+                                Page::new()
+                                    .title("General")
+                                    .child(Text::new("general body"))
+                            }))
+                            .tab(Tab::new(1, "Advanced", || {
+                                Page::new()
+                                    .title("Advanced")
+                                    .child(Text::new("advanced body"))
+                            }))
+                            .into()
+                    })
+                    .into()
+                })
+                .size(500.0, 400.0),
+            )
+            .theme(theme),
+    );
+    let window_title = |ui: &HeadlessUi| ui.windows.values().next().expect("window").title.clone();
+    assert_eq!(window_title(&ui), "General", "the shown tab's page");
+    tab.set(1);
+    ui.flush();
+    assert_eq!(window_title(&ui), "Advanced", "follows the tab");
+    theme.set(Theme::fluent());
+    ui.flush();
+    assert_eq!(window_title(&ui), "App", "an in-content title releases it");
+    theme.set(Theme::macos());
+    ui.flush();
+    assert_eq!(window_title(&ui), "Advanced");
+    present.set(false);
+    ui.flush();
+    assert_eq!(window_title(&ui), "App", "the pages gone release it");
+}
