@@ -5,7 +5,10 @@ afterthought. `alu run app.ts` executes your file on an embedded QuickJS
 engine and drives the exact same core as a Rust app: same node tree, same
 flexbox layout, same [backend protocol](BACKEND_CONTRACT.md), same native
 widgets. Signals, views and the reconciler are JavaScript; the UI they
-build lives in the core (see [Architecture](#architecture-tree-ops)). This document covers the TS runtime and the `alu` CLI; for signals
+build lives in the core (see [Architecture](#architecture-tree-ops)). The
+same app, unchanged, also runs on [Node and Bun](#node-and-bun). This
+document covers the TS runtime, the `alu` CLI and the Node and Bun hosts;
+for signals
 and dynamic views see [REACTIVITY.md](REACTIVITY.md), for layout and styling
 see [LAYOUT_AND_STYLE.md](LAYOUT_AND_STYLE.md), and for the per-widget
 reference see [WIDGETS.md](WIDGETS.md).
@@ -221,9 +224,10 @@ windows. A script that never calls `run` is an error (`alu run` exits 1;
 
 ## The execution environment
 
-QuickJS with the full ES standard library, plus `console` and timers — and
-nothing else. There is **no Node, no DOM, no networking and no
-filesystem**.
+Under `alu run`: QuickJS with the full ES standard library, plus `console`
+and timers — and nothing else. There is **no Node, no DOM, no networking
+and no filesystem**. (On [Node and Bun](#node-and-bun) the app gets that
+runtime's environment; an app meant for all three keeps to this one.)
 
 | | Globals |
 |---|---|
@@ -397,6 +401,107 @@ on any platform, display or not. The `ALUMINIUM_HEADLESS` environment
 variable (any value) forces the same backend for both `alu run` and Rust
 examples.
 
+## Node and Bun
+
+The same app file runs on Node.js and Bun, through the same `aluminium`
+package and the same core:
+
+```sh
+node packages/aluminium-node/bin/alu-node.js run app.ts [--headless]
+bun  packages/aluminium-bun/bin/alu-bun.js  run app.ts [--headless]
+```
+
+or from code, `import { run } from '@aluminium/node'` (or
+`'@aluminium/bun'`) and `process.exitCode = await run('app.ts')`. Exit
+codes are those of `alu run`. Node strips the types itself (Node 22.18 or
+later; CI runs the current LTS); Bun runs TypeScript natively (1.2 or
+later). Under these hosts the app has the runtime's whole standard library
+(`fetch`, `fs`, npm packages), unlike under `alu run`.
+
+| Host | Engine | Reaches the core through |
+|---|---|---|
+| `alu run` | QuickJS, embedded | `aluminium-js`, in-process |
+| `@aluminium/node` | Node | `aluminium-node`, a Node-API addon (napi-rs) |
+| `@aluminium/bun` | Bun | `aluminium-capi`'s C ABI over `bun:ffi` |
+
+### The worker model
+
+A native UI needs the main thread (AppKit insists), and a busy app must not
+freeze its windows. So on Node and Bun:
+
+* The **main thread is the UI thread.** It creates the app, applies the
+  first batch and hands the thread to the backend's blocking run loop.
+  Nothing else runs there.
+* **The app's JavaScript runs in a worker** (`node:worker_threads`, which
+  Bun implements too). The worker imports the entry file; `aluminium`
+  resolves to the shared package. Its op batches before `run()` returns
+  go to the main thread as the first frame; later ones are *posted*
+  straight from the worker thread into the core (`UiHandle::post_ops`),
+  which applies them on its next drain, woken by the backend's waker.
+* **Events go back to the worker**: on Node through a thread-safe function
+  the addon calls from the UI thread; on Bun the C ABI's event callback
+  runs on the main thread inside the run loop and forwards the batch with
+  `postMessage`.
+
+The consequence: a long computation in an event handler delays the app's
+*answer*, not the window. Resizing, moving and redrawing go on, and the
+answer lands when the handler returns. A test
+(`packages/aluminium-node/test/fixtures/busy-resize.ts`, run on CI's native
+macOS job) resizes the native window from inside a 200 ms busy loop in app
+code and checks that the resize took effect before the loop ended.
+
+The worker writes `console` output synchronously (a worker's own stdout
+goes through the main thread, which is in the run loop). An uncaught error
+in the app is reported with the `aluminium:` prefix, as under `alu run`,
+and makes the exit code 1.
+
+### Testing on Node and Bun
+
+`open(entry)` (from either package) starts the app on the headless
+backend and returns a session: `command(cmd)` sends one of the headless
+driver's commands (`click`, `type`, `resize`, `dump`, …; see
+`aluminium_capi::driver`), `settle()` waits until the worker has handled
+every event batch and the core has drained its posted ops, `act(cmd)` is
+both, and `close()` ends the app. The example suite
+(`packages/aluminium-ts/test/example-sessions.mjs`) plays the same
+session for each example on every host and compares each first frame with
+QuickJS's, widget for widget (`alu run --headless --dump`):
+
+```sh
+cargo build -p alu -p aluminium-node -p aluminium-capi
+node packages/aluminium-node/test/examples.test.mjs
+bun  packages/aluminium-bun/test/examples.test.mjs
+node packages/aluminium-node/test/native-macos.test.mjs   # macOS, needs a display
+```
+
+### Packaging
+
+`@aluminium/node` and `@aluminium/bun` are pure JavaScript. Each depends
+on `aluminium` and, optionally, on one package per platform holding its
+prebuilt library: `@aluminium/node-<key>` ships `aluminium.node`,
+`@aluminium/bun-<key>` ships the `aluminium_capi` shared library, for the
+keys `darwin-arm64`, `darwin-x64`, `linux-x64-gnu`, `linux-arm64-gnu`,
+`win32-x64-msvc` and `win32-arm64-msvc`. npm installs only the package
+whose `os`, `cpu` and `libc` match. The table lives in
+`packages/aluminium-ts/host/platform.js`; the platform packages'
+`package.json` files are generated from it:
+
+```sh
+node packages/scripts/stage.mjs manifests [--check]  # npm/<key>/package.json
+node packages/scripts/stage.mjs binaries             # copy Cargo's build in, npm pack --dry-run
+```
+
+A host finds its library in this order: the environment variable
+(`ALUMINIUM_NODE_ADDON`, `ALUMINIUM_CAPI_LIB`), the installed platform
+package, then, in a checkout of this repository, the newest of a staged
+copy in `npm/<key>/` and Cargo's `target/{debug,release}` build. CI builds
+and stages the libraries on macOS, Linux and Windows and uploads them as
+`prebuilt-<os>`; the packages are not published yet.
+
+On Windows, `alu.exe` embeds an application manifest declaring Windows 8
+and later (`crates/alu/alu.manifest`). An app with its own executable should
+do the same; see `crates/aluminium-windows/README.md`.
+
 ## Differences from the Rust API
 
 Both languages drive the same core — same reactive runtime, same flexbox
@@ -415,18 +520,18 @@ JavaScript reactive runtime. Rust first:
 | Signal values | any Rust type, statically typed | any JS value, stored as-is (same object on every read) |
 | Structural views | `Dyn` / `show` / `list` | `Dyn` / `Show` / `List` |
 | Style access | full `Style` struct via `.style(...)` | the chainable methods of each widget's builder type |
-| Headless in code | `app.run_with(HeadlessBackend)` | `--headless` flag or env var only |
+| Headless in code | `app.run_with(HeadlessBackend)` | `--headless` flag or env var; `open(entry)` on Node and Bun |
 
-Rust-only surface with no TS equivalent: `width_percent`, per-edge `Edges`
-values, and what the tree-ops vocabulary does not carry yet (see
+Rust-only surface with no TS equivalent: `width_percent`, and what the tree-ops vocabulary does not carry yet (see
 [Gaps](#gaps-what-the-ops-vocabulary-does-not-carry-yet)).
 
 ## Limitations
 
-* **No host I/O.** No `fetch`, no filesystem, no networking — the
-  environment is the UI runtime, the ES standard library, `console` and
-  timers.
-* **No npm.** Only the built-in `aluminium` module and relative file imports
+* **No host I/O under `alu run`.** No `fetch`, no filesystem, no
+  networking — the environment is the UI runtime, the ES standard library,
+  `console` and timers. On [Node and Bun](#node-and-bun) the app has the
+  runtime's own APIs.
+* **No npm under `alu run`.** Only the built-in `aluminium` module and relative file imports
   resolve. Vendored single-file libraries imported relatively work; packages
   do not.
 * **No JSX.** Builder calls only.
@@ -442,13 +547,13 @@ values, and what the tree-ops vocabulary does not carry yet (see
   app state outside builders — see [REACTIVITY.md](REACTIVITY.md).
 * **`color()` is strict**: `'#rrggbb'`, `'#rrggbbaa'` or
   `{ system: name }` — no `#rgb` shorthand, no CSS names.
-  `padding`/`margin` take a number or `[horizontal, vertical]`; there is no
-  per-edge form in TS.
+  `padding`/`margin` take a number, `[horizontal, vertical]` or
+  `{ left, top, right, bottom }` (missing edges are 0).
 
 ## Architecture: tree ops
 
 The `aluminium` module is plain JavaScript, written once for every host:
-QuickJS under `alu run` today, Node and Bun next. It talks to the core
+QuickJS under `alu run`, Node and Bun. It talks to the core
 through the tree-ops seam ([BINDINGS.md](BINDINGS.md)):
 
 * **Out:** op batches (`Op[]`, typed in
@@ -467,8 +572,9 @@ through the tree-ops seam ([BINDINGS.md](BINDINGS.md)):
 Hosts implement a four-function interface (`send`, `report`, `attach`,
 `teardown`, documented at the top of `index.js`). The QuickJS host decodes
 the batches with `aluminium-capi`, the same code behind its C ABI
-(`crates/aluminium-capi/include/aluminium.h`), which is what Bun's FFI and a
-Node N-API adapter will call, so no host reimplements tree logic.
+(`crates/aluminium-capi/include/aluminium.h`), which is what Bun's FFI
+calls; the Node addon links the same crate. No host reimplements tree
+logic.
 
 ### Native backends need a waker
 
