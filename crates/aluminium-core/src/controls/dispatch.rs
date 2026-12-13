@@ -95,47 +95,73 @@ fn swapping(kind: ControlKind, mut el: Element) -> View {
 
 /// The value the user last gave a control, so a remount at the other tier
 /// starts from it: the write-back slot (which both tiers call before the
-/// app's handler) records it.
+/// app's handler) records it, with the value the control's own reactive
+/// source had at that moment.
 #[derive(Clone, Default)]
 struct Carried {
-    checked: Rc<Cell<Option<bool>>>,
-    value: Rc<Cell<Option<f64>>>,
-    selected: Rc<Cell<Option<usize>>>,
-    text: Rc<std::cell::RefCell<Option<String>>>,
+    slots: Rc<std::cell::RefCell<Vec<Slot>>>,
+}
+
+/// One carried value: the prop the user's edit set, and what the
+/// control's reactive source for that prop gave at the time (`None` for a
+/// static prop or none).
+#[derive(Clone)]
+struct Slot {
+    live: Prop,
+    source_then: Option<Prop>,
 }
 
 impl Carried {
     fn install(el: &mut Element) -> Self {
         let carried = Carried::default();
-        let h = &mut el.handlers;
-        let c = carried.checked.clone();
-        let next = h.toggle_writeback.take();
-        h.toggle_writeback = Some(Rc::new(move |v| {
-            c.set(Some(v));
+        let source = |el: &Element, sample: &Prop| {
+            let kind = discriminant(sample);
+            el.dyn_props.iter().find(|d| d.kind() == kind).cloned()
+        };
+        // Record `prop`, reading the source untracked before the app's
+        // write-back runs (a binding's write-back updates the source).
+        let recorder = |source: Option<DynProp>| {
+            let slots = carried.slots.clone();
+            move |prop: Prop| {
+                let source_then = source
+                    .as_ref()
+                    .map(|d| crate::reactive::untrack(|| d.eval()));
+                let mut slots = slots.borrow_mut();
+                slots.retain(|s| discriminant(&s.live) != discriminant(&prop));
+                slots.push(Slot {
+                    live: prop,
+                    source_then,
+                });
+            }
+        };
+        let record = recorder(source(el, &Prop::Checked(false)));
+        let next = el.handlers.toggle_writeback.take();
+        el.handlers.toggle_writeback = Some(Rc::new(move |v| {
+            record(Prop::Checked(v));
             if let Some(f) = &next {
                 f(v);
             }
         }));
-        let c = carried.value.clone();
-        let next = h.change_writeback.take();
-        h.change_writeback = Some(Rc::new(move |v| {
-            c.set(Some(v));
+        let record = recorder(source(el, &Prop::Value(0.0)));
+        let next = el.handlers.change_writeback.take();
+        el.handlers.change_writeback = Some(Rc::new(move |v| {
+            record(Prop::Value(v));
             if let Some(f) = &next {
                 f(v);
             }
         }));
-        let c = carried.selected.clone();
-        let next = h.select_writeback.take();
-        h.select_writeback = Some(Rc::new(move |v| {
-            c.set(Some(v));
+        let record = recorder(source(el, &Prop::Selected(0)));
+        let next = el.handlers.select_writeback.take();
+        el.handlers.select_writeback = Some(Rc::new(move |v| {
+            record(Prop::Selected(v));
             if let Some(f) = &next {
                 f(v);
             }
         }));
-        let c = carried.text.clone();
-        let next = h.input_writeback.take();
-        h.input_writeback = Some(Rc::new(move |v: String| {
-            *c.borrow_mut() = Some(v.clone());
+        let record = recorder(source(el, &Prop::Text(String::new())));
+        let next = el.handlers.input_writeback.take();
+        el.handlers.input_writeback = Some(Rc::new(move |v: String| {
+            record(Prop::Text(v.clone()));
             if let Some(f) = &next {
                 f(v);
             }
@@ -143,28 +169,36 @@ impl Carried {
         carried
     }
 
-    /// Give `el` the carried values, except for props it sets reactively
-    /// (those follow their source, which a bound control updated). A value
-    /// is carried only for an event the control reported, so only for a
-    /// prop of its kind.
+    /// Give `el` the carried values. A static prop is replaced. A reactive
+    /// one shows the carried value while its source still gives what it
+    /// gave at the user's edit, and the source once that changes: a
+    /// binding (whose write-back moved the source to the edit) and a
+    /// one-way source the user typed over both keep the edit, and both
+    /// follow the app afterwards. A value is carried only for an event the
+    /// control reported, so only for a prop of its kind.
     fn apply(&self, el: &mut Element) {
-        let mut set = |prop: Prop| {
-            let kind = discriminant(&prop);
-            if !el.dyn_props.iter().any(|d| d.kind() == kind) {
-                el.push_static_prop(prop);
-            }
-        };
-        if let Some(v) = self.checked.get() {
-            set(Prop::Checked(v));
-        }
-        if let Some(v) = self.value.get() {
-            set(Prop::Value(v));
-        }
-        if let Some(v) = self.selected.get() {
-            set(Prop::Selected(v));
-        }
-        if let Some(v) = self.text.borrow().clone() {
-            set(Prop::Text(v));
+        for slot in self.slots.borrow().iter().cloned() {
+            let kind = discriminant(&slot.live);
+            let Some(i) = el.dyn_props.iter().position(|d| d.kind() == kind) else {
+                el.push_static_prop(slot.live);
+                continue;
+            };
+            let source = el.dyn_props.remove(i);
+            // Once the source has moved off its value at the edit, it
+            // decides from then on (even if it comes back to that value).
+            let moved = Cell::new(false);
+            el.push_dyn_prop(
+                slot.live.clone(),
+                Rc::new(move || {
+                    let now = source.eval();
+                    if !moved.get() && Some(&now) == slot.source_then.as_ref() {
+                        slot.live.clone()
+                    } else {
+                        moved.set(true);
+                        now
+                    }
+                }),
+            );
         }
     }
 }

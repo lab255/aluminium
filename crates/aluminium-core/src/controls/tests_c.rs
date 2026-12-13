@@ -1135,3 +1135,80 @@ fn a11y_selected_and_required_reach_the_themed_element() {
         );
     }
 }
+
+/// Review finding 2 (#47): under a one-way source (`.text(..)`,
+/// `.checked(..)`, `.value(..)` with no binding), what the user typed,
+/// ticked or dragged survives a tier change, though the source never
+/// changed; the remounted control still follows its source afterwards.
+#[test]
+fn a_tier_change_keeps_a_user_edit_under_a_one_way_source() {
+    use crate::inspect::NativeAction;
+    use crate::protocol::WidgetKind;
+    use crate::view::{Checkbox, Slider};
+    let theme = signal(Theme::macos());
+    let text = signal(String::from("initial"));
+    let ticked = signal(false);
+    let level = signal(0.25);
+    let mut ui = ui(move || {
+        crate::theme::ThemeScope::new(
+            theme,
+            Column::new()
+                .child(
+                    TextInput::new()
+                        .text(move || text.get())
+                        .a11y_label("Name")
+                        .test_id("name"),
+                )
+                .child(
+                    Checkbox::new("Notify")
+                        .checked(move || ticked.get())
+                        .test_id("notify"),
+                )
+                .child(
+                    Slider::new(0.0, 1.0)
+                        .value(move || level.get())
+                        .a11y_label("Level")
+                        .test_id("level"),
+                ),
+        )
+        .into()
+    });
+    assert_eq!(tier_of(&ui, "notify"), WidgetKind::Checkbox, "native first");
+    let id = |ui: &HeadlessUi, t: &str| ui.find_by_test_id(t).unwrap();
+    ui.type_text(id(&ui, "name"), "user edit");
+    ui.perform(id(&ui, "notify"), &NativeAction::Toggle)
+        .unwrap();
+    ui.perform(id(&ui, "level"), &NativeAction::SetValue(0.75))
+        .unwrap();
+    ui.flush();
+
+    theme.set(Theme::aluminium());
+    ui.flush();
+    assert_eq!(tier_of(&ui, "notify"), WidgetKind::Surface, "themed now");
+    let tree = ui.a11y_tree();
+    assert_eq!(ui.widget(id(&ui, "name")).text, "user edit", "{tree}");
+    assert!(
+        tree.contains("checkbox \"Notify\" id=\"notify\" checked"),
+        "{tree}"
+    );
+    assert!(
+        tree.contains("slider \"Level\" id=\"level\" value=0.75"),
+        "{tree}"
+    );
+
+    // The source still drives the remounted controls.
+    // (Setting `ticked` to the `false` it already holds is no change.)
+    text.set("from the app".into());
+    ticked.set(true);
+    level.set(0.5);
+    ui.flush();
+    ticked.set(false);
+    ui.flush();
+    let tree = ui.a11y_tree();
+    assert_eq!(ui.widget(id(&ui, "name")).text, "from the app", "{tree}");
+    assert!(!tree.contains("id=\"notify\" checked"), "{tree}");
+    assert!(
+        tree.contains("slider \"Level\" id=\"level\" value=0.5"),
+        "{tree}"
+    );
+}
