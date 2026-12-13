@@ -1,83 +1,133 @@
 # Mutation stream of calc-rs: init, then its scenario.
 > init
-CreateWindow { window: WindowId(1), title: "Calculator", width: 280.0, height: 400.0, min_width: 240.0, min_height: 360.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "" }
+CreateWindow { window: WindowId(1), title: "Calculator", width: 300.0, height: 420.0, min_width: 260.0, min_height: 380.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "" }
 Create { id: WidgetId(1), kind: Scroll, parent: Window(WindowId(1)), props: [], before: None }
-Create { id: WidgetId(2), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Align(End), Text("0"), FontSize(26.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
-Create { id: WidgetId(3), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("C"), ControlSize(Large)], before: None }
-Create { id: WidgetId(4), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("±"), ControlSize(Large)], before: None }
-Create { id: WidgetId(5), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("%"), ControlSize(Large)], before: None }
-Create { id: WidgetId(6), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("÷"), ControlSize(Large)], before: None }
-Create { id: WidgetId(7), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("7"), ControlSize(Large)], before: None }
-Create { id: WidgetId(8), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("8"), ControlSize(Large)], before: None }
-Create { id: WidgetId(9), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("9"), ControlSize(Large)], before: None }
-Create { id: WidgetId(10), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("×"), ControlSize(Large)], before: None }
-Create { id: WidgetId(11), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("4"), ControlSize(Large)], before: None }
-Create { id: WidgetId(12), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("5"), ControlSize(Large)], before: None }
-Create { id: WidgetId(13), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("6"), ControlSize(Large)], before: None }
-Create { id: WidgetId(14), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("−"), ControlSize(Large)], before: None }
-Create { id: WidgetId(15), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("1"), ControlSize(Large)], before: None }
-Create { id: WidgetId(16), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("2"), ControlSize(Large)], before: None }
-Create { id: WidgetId(17), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("3"), ControlSize(Large)], before: None }
-Create { id: WidgetId(18), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("+"), ControlSize(Large)], before: None }
-Create { id: WidgetId(19), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("0"), ControlSize(Large)], before: None }
-Create { id: WidgetId(20), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("."), ControlSize(Large)], before: None }
-Create { id: WidgetId(21), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("⌫"), ControlSize(Large)], before: None }
-Create { id: WidgetId(22), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("="), ControlSize(Large)], before: None }
-SetFrame { id: WidgetId(1), frame: Rect { x: 0.0, y: 0.0, width: 280.0, height: 400.0 } }
-SetScrollContentSize { id: WidgetId(1), width: 284.0, height: 400.0 }
-SetFrame { id: WidgetId(2), frame: Rect { x: 18.0, y: 168.0, width: 244.0, height: 37.0 } }
-SetFrame { id: WidgetId(3), frame: Rect { x: 20.0, y: 213.0, width: 54.0, height: 27.0 } }
-SetFrame { id: WidgetId(4), frame: Rect { x: 82.0, y: 213.0, width: 54.0, height: 27.0 } }
-SetFrame { id: WidgetId(5), frame: Rect { x: 144.0, y: 213.0, width: 54.0, height: 27.0 } }
-SetFrame { id: WidgetId(6), frame: Rect { x: 206.0, y: 213.0, width: 54.0, height: 27.0 } }
-SetFrame { id: WidgetId(7), frame: Rect { x: 20.0, y: 248.0, width: 54.0, height: 27.0 } }
-SetFrame { id: WidgetId(8), frame: Rect { x: 82.0, y: 248.0, width: 54.0, height: 27.0 } }
-SetFrame { id: WidgetId(9), frame: Rect { x: 144.0, y: 248.0, width: 54.0, height: 27.0 } }
-SetFrame { id: WidgetId(10), frame: Rect { x: 206.0, y: 248.0, width: 54.0, height: 27.0 } }
-SetFrame { id: WidgetId(11), frame: Rect { x: 20.0, y: 283.0, width: 54.0, height: 27.0 } }
-SetFrame { id: WidgetId(12), frame: Rect { x: 82.0, y: 283.0, width: 54.0, height: 27.0 } }
-SetFrame { id: WidgetId(13), frame: Rect { x: 144.0, y: 283.0, width: 54.0, height: 27.0 } }
-SetFrame { id: WidgetId(14), frame: Rect { x: 206.0, y: 283.0, width: 54.0, height: 27.0 } }
-SetFrame { id: WidgetId(15), frame: Rect { x: 20.0, y: 318.0, width: 54.0, height: 27.0 } }
-SetFrame { id: WidgetId(16), frame: Rect { x: 82.0, y: 318.0, width: 54.0, height: 27.0 } }
-SetFrame { id: WidgetId(17), frame: Rect { x: 144.0, y: 318.0, width: 54.0, height: 27.0 } }
-SetFrame { id: WidgetId(18), frame: Rect { x: 206.0, y: 318.0, width: 54.0, height: 27.0 } }
-SetFrame { id: WidgetId(19), frame: Rect { x: 20.0, y: 353.0, width: 54.0, height: 27.0 } }
-SetFrame { id: WidgetId(20), frame: Rect { x: 82.0, y: 353.0, width: 54.0, height: 27.0 } }
-SetFrame { id: WidgetId(21), frame: Rect { x: 144.0, y: 353.0, width: 54.0, height: 27.0 } }
-SetFrame { id: WidgetId(22), frame: Rect { x: 206.0, y: 353.0, width: 54.0, height: 27.0 } }
+Create { id: WidgetId(2), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Align(End), AccessibilityHidden(true), AccessibilityIdentifier("pending"), Text(""), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(3), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Align(End), AccessibilityLabel("Display"), AccessibilityIdentifier("display"), Text("0"), FontSize(26.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
+Create { id: WidgetId(4), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(Button), PointerEvents(PointerMask(1)), AccessibilityIdentifier("key-C"), Clickable(true), Focusable(true), Hoverable(true), Background(System(ControlBackground)), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(6.0), Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 20 }), offset_x: 0.0, offset_y: 1.0, blur: 1.0 })), Enabled(true), AccessibilityLabel("C")], before: None }
+Create { id: WidgetId(5), kind: Label, parent: SurfaceContent(WidgetId(4)), props: [AccessibilityHidden(true), Text("C"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(6), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(Button), PointerEvents(PointerMask(1)), AccessibilityIdentifier("key-±"), Clickable(true), Focusable(true), Hoverable(true), Background(System(ControlBackground)), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(6.0), Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 20 }), offset_x: 0.0, offset_y: 1.0, blur: 1.0 })), Enabled(true), AccessibilityLabel("±")], before: None }
+Create { id: WidgetId(7), kind: Label, parent: SurfaceContent(WidgetId(6)), props: [AccessibilityHidden(true), Text("±"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(8), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(Button), PointerEvents(PointerMask(1)), AccessibilityIdentifier("key-%"), Clickable(true), Focusable(true), Hoverable(true), Background(System(ControlBackground)), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(6.0), Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 20 }), offset_x: 0.0, offset_y: 1.0, blur: 1.0 })), Enabled(true), AccessibilityLabel("%")], before: None }
+Create { id: WidgetId(9), kind: Label, parent: SurfaceContent(WidgetId(8)), props: [AccessibilityHidden(true), Text("%"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(10), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(Button), PointerEvents(PointerMask(1)), AccessibilityIdentifier("key-÷"), Clickable(true), Focusable(true), Hoverable(true), Background(System(Accent)), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(6.0), Shadow(None), Enabled(true), AccessibilityLabel("÷")], before: None }
+Create { id: WidgetId(11), kind: Label, parent: SurfaceContent(WidgetId(10)), props: [AccessibilityHidden(true), Text("÷"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })))], before: None }
+Create { id: WidgetId(12), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(Button), PointerEvents(PointerMask(1)), AccessibilityIdentifier("key-7"), Clickable(true), Focusable(true), Hoverable(true), Background(System(ControlBackground)), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(6.0), Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 20 }), offset_x: 0.0, offset_y: 1.0, blur: 1.0 })), Enabled(true), AccessibilityLabel("7")], before: None }
+Create { id: WidgetId(13), kind: Label, parent: SurfaceContent(WidgetId(12)), props: [AccessibilityHidden(true), Text("7"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(14), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(Button), PointerEvents(PointerMask(1)), AccessibilityIdentifier("key-8"), Clickable(true), Focusable(true), Hoverable(true), Background(System(ControlBackground)), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(6.0), Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 20 }), offset_x: 0.0, offset_y: 1.0, blur: 1.0 })), Enabled(true), AccessibilityLabel("8")], before: None }
+Create { id: WidgetId(15), kind: Label, parent: SurfaceContent(WidgetId(14)), props: [AccessibilityHidden(true), Text("8"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(16), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(Button), PointerEvents(PointerMask(1)), AccessibilityIdentifier("key-9"), Clickable(true), Focusable(true), Hoverable(true), Background(System(ControlBackground)), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(6.0), Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 20 }), offset_x: 0.0, offset_y: 1.0, blur: 1.0 })), Enabled(true), AccessibilityLabel("9")], before: None }
+Create { id: WidgetId(17), kind: Label, parent: SurfaceContent(WidgetId(16)), props: [AccessibilityHidden(true), Text("9"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(18), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(Button), PointerEvents(PointerMask(1)), AccessibilityIdentifier("key-×"), Clickable(true), Focusable(true), Hoverable(true), Background(System(Accent)), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(6.0), Shadow(None), Enabled(true), AccessibilityLabel("×")], before: None }
+Create { id: WidgetId(19), kind: Label, parent: SurfaceContent(WidgetId(18)), props: [AccessibilityHidden(true), Text("×"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })))], before: None }
+Create { id: WidgetId(20), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(Button), PointerEvents(PointerMask(1)), AccessibilityIdentifier("key-4"), Clickable(true), Focusable(true), Hoverable(true), Background(System(ControlBackground)), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(6.0), Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 20 }), offset_x: 0.0, offset_y: 1.0, blur: 1.0 })), Enabled(true), AccessibilityLabel("4")], before: None }
+Create { id: WidgetId(21), kind: Label, parent: SurfaceContent(WidgetId(20)), props: [AccessibilityHidden(true), Text("4"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(22), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(Button), PointerEvents(PointerMask(1)), AccessibilityIdentifier("key-5"), Clickable(true), Focusable(true), Hoverable(true), Background(System(ControlBackground)), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(6.0), Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 20 }), offset_x: 0.0, offset_y: 1.0, blur: 1.0 })), Enabled(true), AccessibilityLabel("5")], before: None }
+Create { id: WidgetId(23), kind: Label, parent: SurfaceContent(WidgetId(22)), props: [AccessibilityHidden(true), Text("5"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(24), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(Button), PointerEvents(PointerMask(1)), AccessibilityIdentifier("key-6"), Clickable(true), Focusable(true), Hoverable(true), Background(System(ControlBackground)), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(6.0), Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 20 }), offset_x: 0.0, offset_y: 1.0, blur: 1.0 })), Enabled(true), AccessibilityLabel("6")], before: None }
+Create { id: WidgetId(25), kind: Label, parent: SurfaceContent(WidgetId(24)), props: [AccessibilityHidden(true), Text("6"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(26), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(Button), PointerEvents(PointerMask(1)), AccessibilityIdentifier("key-−"), Clickable(true), Focusable(true), Hoverable(true), Background(System(Accent)), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(6.0), Shadow(None), Enabled(true), AccessibilityLabel("−")], before: None }
+Create { id: WidgetId(27), kind: Label, parent: SurfaceContent(WidgetId(26)), props: [AccessibilityHidden(true), Text("−"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })))], before: None }
+Create { id: WidgetId(28), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(Button), PointerEvents(PointerMask(1)), AccessibilityIdentifier("key-1"), Clickable(true), Focusable(true), Hoverable(true), Background(System(ControlBackground)), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(6.0), Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 20 }), offset_x: 0.0, offset_y: 1.0, blur: 1.0 })), Enabled(true), AccessibilityLabel("1")], before: None }
+Create { id: WidgetId(29), kind: Label, parent: SurfaceContent(WidgetId(28)), props: [AccessibilityHidden(true), Text("1"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(30), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(Button), PointerEvents(PointerMask(1)), AccessibilityIdentifier("key-2"), Clickable(true), Focusable(true), Hoverable(true), Background(System(ControlBackground)), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(6.0), Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 20 }), offset_x: 0.0, offset_y: 1.0, blur: 1.0 })), Enabled(true), AccessibilityLabel("2")], before: None }
+Create { id: WidgetId(31), kind: Label, parent: SurfaceContent(WidgetId(30)), props: [AccessibilityHidden(true), Text("2"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(32), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(Button), PointerEvents(PointerMask(1)), AccessibilityIdentifier("key-3"), Clickable(true), Focusable(true), Hoverable(true), Background(System(ControlBackground)), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(6.0), Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 20 }), offset_x: 0.0, offset_y: 1.0, blur: 1.0 })), Enabled(true), AccessibilityLabel("3")], before: None }
+Create { id: WidgetId(33), kind: Label, parent: SurfaceContent(WidgetId(32)), props: [AccessibilityHidden(true), Text("3"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(34), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(Button), PointerEvents(PointerMask(1)), AccessibilityIdentifier("key-+"), Clickable(true), Focusable(true), Hoverable(true), Background(System(Accent)), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(6.0), Shadow(None), Enabled(true), AccessibilityLabel("+")], before: None }
+Create { id: WidgetId(35), kind: Label, parent: SurfaceContent(WidgetId(34)), props: [AccessibilityHidden(true), Text("+"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })))], before: None }
+Create { id: WidgetId(36), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(Button), PointerEvents(PointerMask(1)), AccessibilityIdentifier("key-0"), Clickable(true), Focusable(true), Hoverable(true), Background(System(ControlBackground)), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(6.0), Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 20 }), offset_x: 0.0, offset_y: 1.0, blur: 1.0 })), Enabled(true), AccessibilityLabel("0")], before: None }
+Create { id: WidgetId(37), kind: Label, parent: SurfaceContent(WidgetId(36)), props: [AccessibilityHidden(true), Text("0"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(38), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(Button), PointerEvents(PointerMask(1)), AccessibilityIdentifier("key-."), Clickable(true), Focusable(true), Hoverable(true), Background(System(ControlBackground)), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(6.0), Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 20 }), offset_x: 0.0, offset_y: 1.0, blur: 1.0 })), Enabled(true), AccessibilityLabel(".")], before: None }
+Create { id: WidgetId(39), kind: Label, parent: SurfaceContent(WidgetId(38)), props: [AccessibilityHidden(true), Text("."), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(40), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(Button), PointerEvents(PointerMask(1)), AccessibilityIdentifier("key-⌫"), Clickable(true), Focusable(true), Hoverable(true), Background(System(ControlBackground)), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(6.0), Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 20 }), offset_x: 0.0, offset_y: 1.0, blur: 1.0 })), Enabled(true), AccessibilityLabel("⌫")], before: None }
+Create { id: WidgetId(41), kind: Label, parent: SurfaceContent(WidgetId(40)), props: [AccessibilityHidden(true), Text("⌫"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(42), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(Button), PointerEvents(PointerMask(1)), AccessibilityIdentifier("key-="), Clickable(true), Focusable(true), Hoverable(true), Background(System(Accent)), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(6.0), Shadow(None), Enabled(true), AccessibilityLabel("=")], before: None }
+Create { id: WidgetId(43), kind: Label, parent: SurfaceContent(WidgetId(42)), props: [AccessibilityHidden(true), Text("="), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })))], before: None }
+SetFrame { id: WidgetId(1), frame: Rect { x: 0.0, y: 0.0, width: 300.0, height: 420.0 } }
+SetScrollContentSize { id: WidgetId(1), width: 304.0, height: 420.0 }
+SetFrame { id: WidgetId(2), frame: Rect { x: 18.0, y: 20.0, width: 264.0, height: 19.0 } }
+SetFrame { id: WidgetId(3), frame: Rect { x: 18.0, y: 45.0, width: 264.0, height: 37.0 } }
+SetFrame { id: WidgetId(4), frame: Rect { x: 20.0, y: 90.0, width: 59.0, height: 56.0 } }
+SetFrame { id: WidgetId(5), frame: Rect { x: 24.0, y: 18.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(6), frame: Rect { x: 87.0, y: 90.0, width: 59.0, height: 56.0 } }
+SetFrame { id: WidgetId(7), frame: Rect { x: 24.0, y: 18.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(8), frame: Rect { x: 154.0, y: 90.0, width: 59.0, height: 56.0 } }
+SetFrame { id: WidgetId(9), frame: Rect { x: 24.0, y: 18.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(10), frame: Rect { x: 221.0, y: 90.0, width: 59.0, height: 56.0 } }
+SetFrame { id: WidgetId(11), frame: Rect { x: 24.0, y: 18.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(12), frame: Rect { x: 20.0, y: 154.0, width: 59.0, height: 55.0 } }
+SetFrame { id: WidgetId(13), frame: Rect { x: 24.0, y: 18.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(14), frame: Rect { x: 87.0, y: 154.0, width: 59.0, height: 55.0 } }
+SetFrame { id: WidgetId(15), frame: Rect { x: 24.0, y: 18.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(16), frame: Rect { x: 154.0, y: 154.0, width: 59.0, height: 55.0 } }
+SetFrame { id: WidgetId(17), frame: Rect { x: 24.0, y: 18.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(18), frame: Rect { x: 221.0, y: 154.0, width: 59.0, height: 55.0 } }
+SetFrame { id: WidgetId(19), frame: Rect { x: 24.0, y: 18.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(20), frame: Rect { x: 20.0, y: 217.0, width: 59.0, height: 56.0 } }
+SetFrame { id: WidgetId(21), frame: Rect { x: 24.0, y: 18.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(22), frame: Rect { x: 87.0, y: 217.0, width: 59.0, height: 56.0 } }
+SetFrame { id: WidgetId(23), frame: Rect { x: 24.0, y: 18.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(24), frame: Rect { x: 154.0, y: 217.0, width: 59.0, height: 56.0 } }
+SetFrame { id: WidgetId(25), frame: Rect { x: 24.0, y: 18.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(26), frame: Rect { x: 221.0, y: 217.0, width: 59.0, height: 56.0 } }
+SetFrame { id: WidgetId(27), frame: Rect { x: 24.0, y: 18.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(28), frame: Rect { x: 20.0, y: 281.0, width: 59.0, height: 55.0 } }
+SetFrame { id: WidgetId(29), frame: Rect { x: 24.0, y: 18.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(30), frame: Rect { x: 87.0, y: 281.0, width: 59.0, height: 55.0 } }
+SetFrame { id: WidgetId(31), frame: Rect { x: 24.0, y: 18.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(32), frame: Rect { x: 154.0, y: 281.0, width: 59.0, height: 55.0 } }
+SetFrame { id: WidgetId(33), frame: Rect { x: 24.0, y: 18.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(34), frame: Rect { x: 221.0, y: 281.0, width: 59.0, height: 55.0 } }
+SetFrame { id: WidgetId(35), frame: Rect { x: 24.0, y: 18.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(36), frame: Rect { x: 20.0, y: 344.0, width: 59.0, height: 56.0 } }
+SetFrame { id: WidgetId(37), frame: Rect { x: 24.0, y: 19.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(38), frame: Rect { x: 87.0, y: 344.0, width: 59.0, height: 56.0 } }
+SetFrame { id: WidgetId(39), frame: Rect { x: 24.0, y: 19.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(40), frame: Rect { x: 154.0, y: 344.0, width: 59.0, height: 56.0 } }
+SetFrame { id: WidgetId(41), frame: Rect { x: 24.0, y: 19.0, width: 12.0, height: 19.0 } }
+SetFrame { id: WidgetId(42), frame: Rect { x: 221.0, y: 344.0, width: 59.0, height: 56.0 } }
+SetFrame { id: WidgetId(43), frame: Rect { x: 24.0, y: 19.0, width: 12.0, height: 19.0 } }
 > WindowAppearanceChanged { window: WindowId(1), appearance: Light }
-# step 0: Click on "7"
-> Clicked { id: WidgetId(7) }
-SetProp { id: WidgetId(2), prop: Text("7") }
-# step 1: Click on "+"
-> Clicked { id: WidgetId(18) }
-# step 2: Click on "5"
+# step 0: Click on test id "key-7"
 > Clicked { id: WidgetId(12) }
-SetProp { id: WidgetId(2), prop: Text("5") }
-# step 3: Click on "="
+SetProp { id: WidgetId(3), prop: Text("7") }
+# step 1: Click on test id "key-+"
+> Clicked { id: WidgetId(34) }
+SetProp { id: WidgetId(2), prop: Text("7 +") }
+# step 2: Click on test id "key-5"
 > Clicked { id: WidgetId(22) }
-SetProp { id: WidgetId(2), prop: Text("12") }
-# step 4: expect Label[0] Text("12")
-# step 5: Click on "×"
+SetProp { id: WidgetId(3), prop: Text("5") }
+# step 3: Click on test id "key-="
+> Clicked { id: WidgetId(42) }
+SetProp { id: WidgetId(2), prop: Text("") }
+SetProp { id: WidgetId(3), prop: Text("12") }
+# step 4: expect test id "display" Text("12")
+# step 5: Click on test id "key-×"
+> Clicked { id: WidgetId(18) }
+SetProp { id: WidgetId(2), prop: Text("12 ×") }
+# step 6: expect test id "pending" Text("12 ×")
+# step 7: Click on test id "key-2"
+> Clicked { id: WidgetId(30) }
+SetProp { id: WidgetId(3), prop: Text("2") }
+# step 8: Click on test id "key-="
+> Clicked { id: WidgetId(42) }
+SetProp { id: WidgetId(2), prop: Text("") }
+SetProp { id: WidgetId(3), prop: Text("24") }
+# step 9: expect test id "display" Text("24")
+# step 10: Click on test id "key-÷"
 > Clicked { id: WidgetId(10) }
-# step 6: Click on "2"
-> Clicked { id: WidgetId(16) }
-SetProp { id: WidgetId(2), prop: Text("2") }
-# step 7: Click on "="
-> Clicked { id: WidgetId(22) }
-SetProp { id: WidgetId(2), prop: Text("24") }
-# step 8: expect Label[0] Text("24")
-# step 9: Click on "÷"
-> Clicked { id: WidgetId(6) }
-# step 10: Click on Button[17]
-> Clicked { id: WidgetId(20) }
-SetProp { id: WidgetId(2), prop: Text("0.") }
-# step 11: Click on "="
-> Clicked { id: WidgetId(22) }
-SetProp { id: WidgetId(2), prop: Text("Error") }
-# step 12: snapshot "divide-by-zero"
-# step 13: Click on "C"
-> Clicked { id: WidgetId(3) }
-SetProp { id: WidgetId(2), prop: Text("0") }
-# step 14: expect Label[0] Text("0")
+SetProp { id: WidgetId(2), prop: Text("24 ÷") }
+# step 11: Click on test id "key-0"
+> Clicked { id: WidgetId(36) }
+SetProp { id: WidgetId(3), prop: Text("0") }
+# step 12: Click on test id "key-="
+> Clicked { id: WidgetId(42) }
+SetProp { id: WidgetId(2), prop: Text("") }
+SetProp { id: WidgetId(3), prop: Text("Error") }
+# step 13: expect test id "display" Text("Error")
+# step 14: snapshot "divide-by-zero"
+# step 15: Click on test id "key-C"
+> Clicked { id: WidgetId(4) }
+SetProp { id: WidgetId(3), prop: Text("0") }
+# step 16: expect test id "display" Text("0")

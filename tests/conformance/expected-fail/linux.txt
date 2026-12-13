@@ -14,6 +14,7 @@
 # (aluminium_testkit::native::hooks); only an input the backend has no
 # method for still fails, until the backend adopts the unified names in
 # wave 4.
+crud-rs: step 35 missing-hook respond_to_next_alert_with_key — GtkTestDriver answers an alert with Escape only, not Return; the explicit Delete click and the Escape steps before it run (owner WS-6, wave 4)
 
 # The WS-1 Phase D scenarios (WS-7 Phase D). GTK implements them in WS-6D
 # and WS-6E; what is left depends on the run's environment or the design.

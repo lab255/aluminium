@@ -584,19 +584,18 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # The base is built in its own target directory (bench-base.sh says
+      # why); only the Criterion baselines are shared. Its self-test runs
+      # first, against a fake cargo, in a second.
+      - name: Base benchmark script self-test
+        shell: bash
+        run: .github/scripts/test-bench-base.sh
+
       - name: Benchmark the base
         shell: bash
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          if [[ -z "$BASE" || "$BASE" =~ ^0+$ ]] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            echo "::notice::no base commit to compare with"; exit 0
-          fi
-          git worktree add --detach ../base "$BASE"
-          if [[ ! -f ../base/crates/aluminium-testkit/benches/list.rs ]]; then
-            echo "::notice::the base has no benchmarks yet; nothing to compare"; exit 0
-          fi
-          (cd ../base && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" $BENCH --save-baseline base)
+        run: .github/scripts/bench-base.sh "$BASE" ../base
 
       - name: Benchmark head against the base (fails above +50%)
         shell: bash
