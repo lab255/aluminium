@@ -183,12 +183,24 @@ pub(super) fn create_widget(
         ),
         // Drawn with Direct2D by the surface class (`draw.rs`).
         WidgetKind::Shape => (ALU_SURFACE_CLASS, WS_CHILD | WS_VISIBLE),
+        // WS-5E: a host for the WebView2 controller (`web_view.rs`), and a
+        // read-only EDIT (`log_view.rs`).
+        WidgetKind::WebView if super::web_view::register_class(shared.hinstance) => {
+            (super::web_view::HOST_CLASS, super::web_view::style())
+        }
+        WidgetKind::LogView => (WC_EDIT, super::log_view::style()),
         // An empty STATIC keeps the id valid for the frames, props and
         // destroy the core will still send for it.
         other => {
             aluminium_core::unhandled!("win32", "WidgetKind", &other);
             (WC_STATIC, WS_CHILD | WS_VISIBLE)
         }
+    };
+    // An editor in a text field's themed chrome draws no frame of its own.
+    let style = if is_editor(kind) && in_field_chrome(&shared.state.borrow(), parent) {
+        style & !WS_BORDER
+    } else {
+        style
     };
 
     // Scroll and radio-group containers use our own classes and need the
@@ -199,6 +211,10 @@ pub(super) fn create_widget(
         WidgetKind::Scroll | WidgetKind::RadioGroup | WidgetKind::Surface | WidgetKind::Shape
     );
     let create_params = container.then(|| Rc::into_raw(shared.clone()) as *const c_void);
+    // The web view host keeps the shared state as the containers do.
+    let web_host = kind == WidgetKind::WebView && class == super::web_view::HOST_CLASS;
+    let create_params =
+        create_params.or_else(|| web_host.then(|| super::web_view::create_params(shared)));
     // Containers are control parents, so the dialog manager's Tab and
     // arrow-key navigation descends into them.
     let ex_style = if container {
@@ -451,6 +467,8 @@ pub(super) fn create_widget(
                 unsafe { drop(Rc::from_raw(raw)) };
             }
         }
+        WidgetKind::WebView if web_host => super::web_view::created(shared, id, hwnd),
+        WidgetKind::LogView => super::log_view::created(shared, id, hwnd),
         _ => {}
     }
 
@@ -459,6 +477,9 @@ pub(super) fn create_widget(
     place(shared, id, before);
     for prop in props {
         apply_prop(shared, id, prop);
+    }
+    if kind == WidgetKind::LogView {
+        super::log_view::props_applied(shared, id);
     }
     if kind == WidgetKind::NumberInput {
         // Whatever Value/Range did (or did not) arrive, the EDIT starts
@@ -474,6 +495,39 @@ pub(super) fn create_widget(
     a11y::refresh(shared, id);
     theme_for_window(shared, id);
     Ok(())
+}
+
+/// Whether the widgets in `parent` sit in a text field's themed chrome:
+/// the core's field chrome (`controls::field`) is a presentational group
+/// surface (`a11y::is_presentational`: an unnamed `Group` with no
+/// behaviour of its own), known from its `Create`. Decided by that shape,
+/// not its paint: a theme may leave the resting chrome transparent and
+/// borderless and paint a border only on focus. An editor there is created
+/// without `WS_BORDER`, so it draws no frame of its own; inside any other
+/// surface (a dialog panel, a card, a named group) it keeps it.
+/// Decided at creation: an `EDIT` created with `WS_BORDER` drops the style
+/// and draws the border inside its client area itself, which a later
+/// style change does not undo.
+fn in_field_chrome(st: &State, parent: NativeParent) -> bool {
+    let NativeParent::SurfaceContent(s) = parent else {
+        return false;
+    };
+    st.widgets.get(&s.0).is_some_and(is_field_chrome)
+}
+
+fn is_field_chrome(w: &WidgetData) -> bool {
+    a11y::is_presentational(w)
+}
+
+/// The text editors (inputs, text areas) among widget kinds.
+fn is_editor(kind: WidgetKind) -> bool {
+    matches!(
+        kind,
+        WidgetKind::TextInput
+            | WidgetKind::SecureInput
+            | WidgetKind::TextArea
+            | WidgetKind::NumberInput
+    )
 }
 
 pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
@@ -530,6 +584,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                     &text.replace("\r\n", "\n").replace('\n', "\r\n"),
                 );
             }
+            K::LogView => super::log_view::set_text(shared, id, &text),
             _ => {}
         },
         Prop::Placeholder(text) => {
@@ -953,6 +1008,8 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 }
                 // A focusable surface is a tab stop for the dialog manager.
                 set_style_bit(hwnd, WS_TABSTOP.0, on);
+                // A focusable group is an element, no longer presentational.
+                a11y::refresh(shared, id);
             }
         }
         Prop::Hidden(hidden) => {
@@ -969,6 +1026,8 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                     w.pointer_mask = mask;
                 }
+                // Pointer handlers make a group an element (presentational).
+                a11y::refresh(shared, id);
             }
         }
         Prop::Cursor(cursor) => {
@@ -1003,8 +1062,10 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 super::keyboard::sync_default_emphasis(shared);
             }
         }
+        // A clickable surface (a themed button) takes one too
+        // (`surface_key_equivalents`).
         Prop::KeyEquivalent(shortcut) => {
-            if kind == K::Button {
+            if matches!(kind, K::Button | K::Surface) {
                 if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                     w.key_equivalent = Some(shortcut);
                 }
@@ -1061,6 +1122,14 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         // provide them), and a selectable label would have to be a
         // read-only EDIT, which this backend does not switch to.
         Prop::ButtonStyle(_) | Prop::ControlSize(_) | Prop::Selectable(_) => {}
+        // WS-5E's kinds (`web_view.rs`, `log_view.rs`).
+        Prop::Url(url) if kind == K::WebView => super::web_view::set_url(shared, id, url),
+        Prop::MaxLines(max) if kind == K::LogView => {
+            super::log_view::set_max_lines(shared, id, max)
+        }
+        Prop::FollowTail(follow) if kind == K::LogView => {
+            super::log_view::set_follow_tail(shared, id, follow)
+        }
         other => aluminium_core::unhandled!("win32", "Prop", &other),
     }
 }
@@ -1220,6 +1289,13 @@ pub(super) fn apply_font(shared: &Rc<Shared>, id: WidgetId) {
             return;
         };
         let dpi = st.windows.get(&w.window.0).map(|d| d.dpi).unwrap_or(96);
+        if w.kind == WidgetKind::LogView {
+            // A log draws in a monospaced face (`log_view.rs`).
+            let size = w.font_size;
+            drop(st);
+            super::log_view::apply_font(shared, id, size, dpi);
+            return;
+        }
         let mut targets = vec![w.hwnd];
         if let Some(r) = w.radio.as_ref() {
             targets.extend(r.buttons.iter().copied());
@@ -1788,6 +1864,9 @@ pub(super) fn spin_number(shared: &Rc<Shared>, id: WidgetId, delta: i32) {
 
 pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
     remove_tooltip(shared, id);
+    // A web view's controller closes before its host goes (`web_view.rs`).
+    super::web_view::destroyed(shared, id);
+    super::log_view::destroyed(shared, id);
     super::draw::shadow_changed(&shared.state.borrow(), id.0);
     super::menus::widget_destroyed(shared, id);
     let (hwnd, image_bitmap, updown, brush) = {

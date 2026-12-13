@@ -23,6 +23,15 @@ pub(crate) struct FileAnswer {
     pub every: bool,
 }
 
+/// An armed answer for the next context menu.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum ContextAnswer {
+    /// Choose the item at this path, or dismiss with `None`.
+    Choose(Option<Vec<String>>),
+    /// Leave it up, unanswered ([`Input::HoldNextContextMenu`]).
+    Hold,
+}
+
 /// What the dialogs, menus and alerts on screen get answered with, in
 /// the order the answers were armed. A native test driver answers them the
 /// same way: each takes the next armed answer of its kind, and one that
@@ -31,7 +40,11 @@ pub(crate) struct FileAnswer {
 #[derive(Default, Debug)]
 pub(crate) struct Armed {
     pub files: VecDeque<FileAnswer>,
-    pub context_menus: VecDeque<Option<Vec<String>>>,
+    /// `Some(path)` chooses, `None` dismisses, `Hold` leaves it up.
+    pub context_menus: VecDeque<ContextAnswer>,
+    /// The context menu on screen was held ([`Input::HoldNextContextMenu`]):
+    /// it waits for the next armed answer rather than being dismissed.
+    pub held_context_menu: bool,
     pub alerts: VecDeque<AlertResponse>,
     /// Alerts an answer left up (Return with no default button). Each
     /// waits for the next armed answer rather than being dismissed.
@@ -50,11 +63,37 @@ impl Armed {
                 paths: paths.clone(),
                 every: true,
             }),
-            Input::RespondToNextContextMenu(path) => self.context_menus.push_back(path.clone()),
+            Input::RespondToNextContextMenu(path) => self
+                .context_menus
+                .push_back(ContextAnswer::Choose(path.clone())),
+            Input::HoldNextContextMenu => self.context_menus.push_back(ContextAnswer::Hold),
             Input::RespondToNextAlert(response) => self.alerts.push_back(*response),
             _ => return false,
         }
         true
+    }
+
+    /// The answer for the context menu on screen: `Some(Some(path))` to
+    /// choose, `Some(None)` to dismiss, `None` to leave it up (held, with
+    /// nothing armed since).
+    pub fn answer_context_menu(&mut self) -> Option<Option<Vec<String>>> {
+        if self.held_context_menu && self.context_menus.is_empty() {
+            return None;
+        }
+        match self.context_menus.pop_front() {
+            Some(ContextAnswer::Hold) => {
+                self.held_context_menu = true;
+                None
+            }
+            Some(ContextAnswer::Choose(path)) => {
+                self.held_context_menu = false;
+                Some(path)
+            }
+            None => {
+                self.held_context_menu = false;
+                Some(None)
+            }
+        }
     }
 
     /// Answer alert `id` (buttons with these roles), the front alert of
@@ -111,7 +150,7 @@ pub(crate) fn alert_outcome(
         Some(AlertResponse::Key(Key::Escape) | AlertResponse::Dismiss) | None => {
             Ok(Some(with_role(ButtonRole::Cancel)))
         }
-        Some(AlertResponse::Key(_)) => Ok(None),
+        Some(AlertResponse::Key(_) | AlertResponse::Hold) => Ok(None),
     }
 }
 
@@ -170,12 +209,14 @@ impl HeadlessTarget {
                     self.ui.complete_file_dialog(id, path);
                 }
             } else if self.ui.context_menu.is_some() {
-                match self.armed.context_menus.pop_front().flatten() {
-                    Some(path) => {
+                match self.armed.answer_context_menu() {
+                    Some(Some(path)) => {
                         let path: Vec<&str> = path.iter().map(String::as_str).collect();
                         self.ui.choose_context_menu_item(&path)?;
                     }
-                    None => self.ui.dismiss_context_menu(),
+                    Some(None) => self.ui.dismiss_context_menu(),
+                    // Held: it stays up for the next armed answer.
+                    None => return Ok(()),
                 }
             } else if let Some(id) = self.ui.alerts.keys().min().copied() {
                 // The lowest id is the front alert of its window.
@@ -268,13 +309,16 @@ impl HeadlessTarget {
 }
 
 /// Whether `item` is a toolbar search field with this placeholder.
+/// Whether `item` is the search field `placeholder` names (`""`: any
+/// search field, the first in the toolbar).
 pub(crate) fn is_search(
     item: &aluminium_core::protocol::NativeToolbarItem,
     placeholder: &str,
 ) -> bool {
     matches!(
         &item.kind,
-        aluminium_core::protocol::ToolbarItemKind::Search { placeholder: p } if p == placeholder
+        aluminium_core::protocol::ToolbarItemKind::Search { placeholder: p }
+            if placeholder.is_empty() || p == placeholder
     )
 }
 
@@ -332,6 +376,9 @@ pub fn tree_of(ui: &HeadlessUi) -> Tree {
                 placeholder: w.placeholder.clone(),
                 test_id: w.a11y_identifier.clone(),
                 clickable: w.clickable,
+                context_menu: w.context_menu,
+                button_role: w.button_role,
+                a11y_label: w.a11y_label.clone(),
                 state: snapshot_in(ui, *id),
             })
             .collect(),
@@ -467,6 +514,7 @@ impl ScenarioTarget for HeadlessTarget {
             Input::RespondToNextFileDialog(_)
             | Input::RespondToNextFilePanel(_)
             | Input::RespondToNextContextMenu(_)
+            | Input::HoldNextContextMenu
             | Input::RespondToNextAlert(_) => {
                 self.armed.arm(input);
             }
@@ -583,6 +631,78 @@ impl ScenarioTarget for HeadlessTarget {
 
     fn clipboard(&self) -> Result<Option<String>, String> {
         Ok(self.ui.chrome.clipboard.clone())
+    }
+
+    /// Where the widget shows in its window: scroll views taken as
+    /// scrolled to the last widget scrolled into view inside them
+    /// (`tree::revealed_frame`; the core keeps no scroll offset).
+    fn window_frame(&self, id: WidgetId) -> Result<(WindowId, aluminium_core::Rect), String> {
+        if !self.ui.widgets.contains_key(&id) {
+            return Err(format!("{id} is not mounted"));
+        }
+        let frame = crate::tree::revealed_frame(
+            id,
+            |w| self.ui.widgets.get(&w).map(|w| w.parent),
+            |w| self.ui.absolute_frame(w),
+            &self.ui.chrome.scrolled_into_view,
+        );
+        Ok((self.ui.window_of(id), frame))
+    }
+
+    fn scrolled_into_view(&self, id: WidgetId) -> Result<bool, String> {
+        self.widget(id)?;
+        Ok(self.ui.chrome.scrolled_into_view.contains(&id))
+    }
+
+    fn web_messages(&self, id: WidgetId) -> Result<Vec<String>, String> {
+        Ok(self.widget(id)?.chrome.posted_messages.clone())
+    }
+
+    fn context_menu_items(&self, window: WindowId) -> Result<Option<Vec<String>>, String> {
+        Ok(self
+            .ui
+            .context_menu
+            .as_ref()
+            .filter(|shown| self.ui.window_of(shown.widget) == window)
+            .map(|shown| {
+                shown
+                    .menu
+                    .entries
+                    .iter()
+                    .filter_map(|entry| match entry {
+                        aluminium_core::protocol::NativeMenuEntry::Item(item) => {
+                            Some(item.title.clone())
+                        }
+                        aluminium_core::protocol::NativeMenuEntry::Submenu(menu) => {
+                            Some(format!("{} ▸", menu.title))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            }))
+    }
+
+    fn alert_titles(&self, window: WindowId) -> Result<Vec<String>, String> {
+        let mut ids: Vec<u64> = self
+            .ui
+            .alerts
+            .iter()
+            .filter(|(_, a)| a.window == window)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        Ok(ids
+            .iter()
+            .map(|id| self.ui.alerts[id].title.clone())
+            .collect())
+    }
+
+    fn window_insets(&self, window: WindowId) -> Result<aluminium_core::WindowInsets, String> {
+        self.ui
+            .windows
+            .get(&window)
+            .map(|w| w.insets)
+            .ok_or_else(|| format!("{window:?} is not open"))
     }
 
     fn opened_urls(&self) -> Result<Vec<String>, String> {

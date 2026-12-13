@@ -54,7 +54,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND,
     WM_CONTEXTMENU, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
     WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS,
-    WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_NULL, WM_PAINT, WM_SETCURSOR,
+    WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_NULL, WM_PAINT, WM_SETCURSOR,
     WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WM_VSCROLL,
 };
 
@@ -461,7 +461,7 @@ pub(super) fn handle_surface_message(
         }
     }
     if msg == WM_GETOBJECT && clickable() {
-        return surface_acc::get_object(hwnd, wparam, lparam);
+        return surface_acc::get_object(shared, hwnd, wparam, lparam);
     }
     if msg == super::uia_provider::set_value_message() {
         // A themed slider's UIA SetValue (`uia_provider.rs`).
@@ -847,6 +847,11 @@ pub(super) fn handle_top_level(
             on_setting_change(shared, hwnd, wparam.0 as u32, lparam);
             None
         }
+        WM_MOVE => {
+            // Web views in the window learn their new screen position.
+            super::web_view::moved(shared, hwnd);
+            None
+        }
         WM_CLOSE => {
             let id = shared.state.borrow().window_ids.get(&key(hwnd)).copied()?;
             // The core decides whether the window actually closes; do NOT
@@ -1148,6 +1153,20 @@ pub(super) fn control_message(
         WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
             let hdc = HDC(wparam.0 as *mut c_void);
             let control = HWND(lparam.0 as *mut c_void);
+            // A log view is a read-only EDIT: it paints as an edit field.
+            if super::log_view::is_log(shared, control) {
+                let dark = {
+                    let st = shared.state.borrow();
+                    palette_at(&st, parent).is_dark().then(|| {
+                        (
+                            st.dark_control_brush,
+                            colorref(DARK_TEXT).0,
+                            dark_control_colorref().0,
+                        )
+                    })
+                };
+                return Some(super::log_view::ctl_color(hdc, dark));
+            }
             let (color, brush) = {
                 let st = shared.state.borrow();
                 let id = st.widget_ids.get(&key(control)).copied()?;

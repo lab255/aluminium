@@ -128,7 +128,7 @@ enum ContextEnd {
 // ---------------------------------------------------------------------------
 
 /// Build `menu`'s entries into `hmenu`, allocating command ids.
-fn fill(hmenu: HMENU, menu: &NativeMenu, commands: &mut CommandIds) {
+pub(super) fn fill(hmenu: HMENU, menu: &NativeMenu, commands: &mut CommandIds) {
     for entry in &menu.entries {
         // SAFETY (each arm): `hmenu` is a live menu we created; strings
         // outlive the calls (AppendMenuW copies them).
@@ -423,7 +423,7 @@ pub(super) fn bar_command(shared: &Rc<Shared>, hwnd: HWND, command: u16) -> bool
 
 /// The user chose `item` (from the bar, a shortcut, or a context menu
 /// whose report the caller makes): report it, or perform its role.
-fn choose(shared: &Rc<Shared>, item: &NativeMenuItem, window: Option<WindowId>) {
+pub(super) fn choose(shared: &Rc<Shared>, item: &NativeMenuItem, window: Option<WindowId>) {
     if !item.enabled {
         return;
     }

@@ -18,6 +18,10 @@
 //! adds the `RangeValue` pattern: its value, minimum and maximum, read
 //! from the surface's current state, so an assistive client can query the
 //! actual range (the MSAA annotations carry only a value string).
+//!
+//! A web view's host window answers the same way with a Document control
+//! type (the dump's web area): UIA reports a plain window as a pane, and
+//! its MSAA role annotation does not change the control type.
 
 use std::rc::{Rc, Weak};
 
@@ -29,13 +33,14 @@ use windows::Win32::UI::Accessibility::{
     HeadingLevel1, IInvokeProvider, IInvokeProvider_Impl, IRangeValueProvider,
     IRangeValueProvider_Impl, IRawElementProviderSimple, IRawElementProviderSimple_Impl,
     ProviderOptions, ProviderOptions_ServerSideProvider, ProviderOptions_UseComThreading,
-    UIA_AutomationIdPropertyId, UIA_ControlTypePropertyId, UIA_HeadingLevelPropertyId,
-    UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsContentElementPropertyId,
-    UIA_IsControlElementPropertyId, UIA_IsEnabledPropertyId, UIA_LocalizedControlTypePropertyId,
-    UIA_NamePropertyId, UIA_ProgressBarControlTypeId, UIA_RangeValuePatternId,
-    UIA_SliderControlTypeId, UIA_SpinnerControlTypeId, UIA_TextControlTypeId,
-    UiaHostProviderFromHwnd, UiaReturnRawElementProvider, UiaRootObjectId, UIA_E_ELEMENTNOTENABLED,
-    UIA_PATTERN_ID, UIA_PROPERTY_ID,
+    UIA_AutomationIdPropertyId, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId,
+    UIA_HeadingLevelPropertyId, UIA_HelpTextPropertyId, UIA_InvokePatternId,
+    UIA_IsContentElementPropertyId, UIA_IsControlElementPropertyId, UIA_IsEnabledPropertyId,
+    UIA_IsRequiredForFormPropertyId, UIA_LocalizedControlTypePropertyId, UIA_NamePropertyId,
+    UIA_ProgressBarControlTypeId, UIA_RangeValuePatternId, UIA_SliderControlTypeId,
+    UIA_SpinnerControlTypeId, UIA_TextControlTypeId, UiaHostProviderFromHwnd,
+    UiaReturnRawElementProvider, UiaRootObjectId, UIA_E_ELEMENTNOTENABLED, UIA_PATTERN_ID,
+    UIA_PROPERTY_ID,
 };
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -46,11 +51,19 @@ use super::util::key;
 /// The heading provider. UIA calls it on the UI thread
 /// (`ProviderOptions_UseComThreading` in this single-threaded apartment),
 /// where the session state lives.
-#[implement(IRawElementProviderSimple, IInvokeProvider)]
+#[implement(IRawElementProviderSimple, IInvokeProvider, Agile = false)]
 struct HeadingProvider {
     /// The heading's window.
     hwnd: isize,
     shared: Weak<Shared>,
+    /// What the window is: a heading, or a web view's host.
+    role: Role,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Role {
+    Heading,
+    WebArea,
 }
 
 impl HeadingProvider {
@@ -95,7 +108,7 @@ impl IRawElementProviderSimple_Impl for HeadingProvider_Impl {
                     .is_some_and(|w| w.clickable)
             })
             .unwrap_or(false);
-        if pattern == UIA_InvokePatternId && clickable {
+        if pattern == UIA_InvokePatternId && clickable && self.role == Role::Heading {
             let invoke: IInvokeProvider = self.to_interface();
             return invoke.cast();
         }
@@ -110,15 +123,23 @@ impl IRawElementProviderSimple_Impl for HeadingProvider_Impl {
                 return VARIANT::default();
             };
             match property {
-                p if p == UIA_HeadingLevelPropertyId => VARIANT::from(HeadingLevel1.0),
-                p if p == UIA_ControlTypePropertyId => VARIANT::from(UIA_TextControlTypeId.0),
-                p if p == UIA_LocalizedControlTypePropertyId => text(HEADING_CONTROL_TYPE),
+                p if p == UIA_HeadingLevelPropertyId && self.role == Role::Heading => {
+                    VARIANT::from(HeadingLevel1.0)
+                }
+                p if p == UIA_ControlTypePropertyId => VARIANT::from(match self.role {
+                    Role::Heading => UIA_TextControlTypeId.0,
+                    Role::WebArea => UIA_DocumentControlTypeId.0,
+                }),
+                p if p == UIA_LocalizedControlTypePropertyId && self.role == Role::Heading => {
+                    text(HEADING_CONTROL_TYPE)
+                }
                 p if p == UIA_NamePropertyId => text(&w.a11y.label),
                 p if p == UIA_HelpTextPropertyId => text(&w.a11y.help),
                 p if p == UIA_AutomationIdPropertyId => text(&w.a11y.identifier),
                 p if p == UIA_IsControlElementPropertyId || p == UIA_IsContentElementPropertyId => {
                     VARIANT::from(!effectively_hidden(&st, id))
                 }
+                p if p == UIA_IsRequiredForFormPropertyId => VARIANT::from(w.a11y.required),
                 // Empty: UIA asks the host provider.
                 _ => VARIANT::default(),
             }
@@ -149,7 +170,7 @@ impl IInvokeProvider_Impl for HeadingProvider_Impl {
 }
 
 /// A themed range control's provider (see the module docs).
-#[implement(IRawElementProviderSimple, IRangeValueProvider)]
+#[implement(IRawElementProviderSimple, IRangeValueProvider, Agile = false)]
 struct RangeProvider {
     hwnd: isize,
     shared: Weak<Shared>,
@@ -167,6 +188,7 @@ struct RangeState {
     help: String,
     identifier: String,
     shown: bool,
+    required: bool,
 }
 
 impl RangeProvider {
@@ -191,6 +213,7 @@ impl RangeProvider {
             help: w.a11y.help.clone(),
             identifier: w.a11y.identifier.clone(),
             shown: !effectively_hidden(&st, id),
+            required: w.a11y.required,
         })
     }
 }
@@ -318,6 +341,9 @@ impl IRawElementProviderSimple_Impl for RangeProvider_Impl {
             p if p == UIA_IsControlElementPropertyId || p == UIA_IsContentElementPropertyId => {
                 VARIANT::from(r.shown)
             }
+            // `AccessibilityRequired`: a custom provider answers for the
+            // window, so the annotation in `a11y.rs` does not reach UIA.
+            p if p == UIA_IsRequiredForFormPropertyId => VARIANT::from(r.required),
             _ => VARIANT::default(),
         })
     }
@@ -387,10 +413,40 @@ pub(super) fn get_object(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> Option<LRESULT> {
+    root_object(shared, hwnd, wparam, lparam, Role::Heading)
+}
+
+/// Answer `WM_GETOBJECT` for a web view's host window: a provider with
+/// the Document control type for UIA's root-object request.
+pub(super) fn get_web_area_object(
+    shared: &Rc<Shared>,
+    hwnd: HWND,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> Option<LRESULT> {
+    root_object(shared, hwnd, wparam, lparam, Role::WebArea)
+}
+
+fn root_object(
+    shared: &Rc<Shared>,
+    hwnd: HWND,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    role: Role,
+) -> Option<LRESULT> {
     if lparam.0 as i32 != UiaRootObjectId {
         return None;
     }
-    let provider: IRawElementProviderSimple = if is_range(shared, hwnd) {
+    let provider = provider(shared, hwnd, role);
+    // SAFETY: the documented reply to WM_GETOBJECT for UiaRootObjectId.
+    Some(unsafe { UiaReturnRawElementProvider(hwnd, wparam, lparam, &provider) })
+}
+
+/// The provider for a heading's, a themed range control's or a web
+/// view's window. Not agile: it reads the UI thread's state, so COM keeps
+/// every call on the UI thread (`ProviderOptions_UseComThreading`).
+pub(super) fn provider(shared: &Rc<Shared>, hwnd: HWND, role: Role) -> IRawElementProviderSimple {
+    if role == Role::Heading && is_range(shared, hwnd) {
         RangeProvider {
             hwnd: hwnd.0 as isize,
             shared: Rc::downgrade(shared),
@@ -400,11 +456,10 @@ pub(super) fn get_object(
         HeadingProvider {
             hwnd: hwnd.0 as isize,
             shared: Rc::downgrade(shared),
+            role,
         }
         .into()
-    };
-    // SAFETY: the documented reply to WM_GETOBJECT for UiaRootObjectId.
-    Some(unsafe { UiaReturnRawElementProvider(hwnd, wparam, lparam, &provider) })
+    }
 }
 
 /// Release what UIA holds for `hwnd`'s provider; call as the window is
