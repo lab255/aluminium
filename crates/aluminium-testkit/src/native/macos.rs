@@ -375,6 +375,18 @@ impl TestDriverExt for NativeDriver {
         Some(self.driver.core().capabilities())
     }
 
+    /// Every widget the driver's core holds, in its own numbering.
+    fn core_widgets(&self) -> Option<std::collections::BTreeSet<aluminium_core::WidgetId>> {
+        Some(
+            self.driver
+                .core()
+                .document_order()
+                .into_iter()
+                .flat_map(|(_, ids)| ids)
+                .collect(),
+        )
+    }
+
     /// Resize with `setContentSize:` (AppKit then sends `windowDidResize:`
     /// to the backend's delegate) and close with `performClose:`, the
     /// close button's action (the delegate's `windowShouldClose:` asks the

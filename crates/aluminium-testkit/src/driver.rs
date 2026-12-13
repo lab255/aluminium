@@ -207,6 +207,16 @@ pub trait TestDriverExt: BackendTestDriver {
         None
     }
 
+    /// The ids of every widget the driver's own core holds (its
+    /// `UiCore::document_order`). A driver that is not compared with the
+    /// reference ([`DriverTarget::compare`] off: production metrics) may
+    /// number its widgets differently from the reference, so
+    /// [`DriverTarget`] retires ids by this list rather than the
+    /// reference's. The default, `None`: the reference's ids stand.
+    fn core_widgets(&self) -> Option<BTreeSet<WidgetId>> {
+        None
+    }
+
     /// The capabilities the backend declared to its core. [`DriverTarget`]
     /// gives its shadow the same ones, so both cores take the same paths:
     /// the tier `ControlStyle::Auto` resolves to, the composed fallbacks for
@@ -251,7 +261,10 @@ pub struct DriverTarget<D> {
     pub compare: bool,
     /// Ids the shadow has right now.
     live: BTreeSet<WidgetId>,
-    /// Ids the shadow has destroyed. The driver must not report them.
+    /// Ids the driver's own core has right now, where it reports them
+    /// ([`TestDriverExt::core_widgets`]).
+    core_live: Option<BTreeSet<WidgetId>>,
+    /// Ids the app has destroyed. The driver must not report them.
     retired: BTreeSet<WidgetId>,
     /// Windows whose scale the shadow has taken from the driver.
     scaled: BTreeSet<WindowId>,
@@ -326,12 +339,14 @@ impl<D: TestDriverExt> DriverTarget<D> {
             None => HeadlessTarget::new(shadow_app),
         };
         let live = shadow.ui.widgets.keys().copied().collect();
+        let core_live = driver.core_widgets();
         let mut target = DriverTarget {
             driver,
             shadow,
             settle: Duration::from_millis(50),
             compare: true,
             live,
+            core_live,
             retired: BTreeSet::new(),
             scaled: BTreeSet::new(),
         };
@@ -404,14 +419,25 @@ impl<D: TestDriverExt> DriverTarget<D> {
         &self.retired
     }
 
-    /// Move ids the shadow no longer has to the retired set.
+    /// Move ids no longer live to the retired set: the shadow's, or, when
+    /// the driver is not compared with it, the driver's own core's
+    /// ([`TestDriverExt::core_widgets`]), whose ids may differ from the
+    /// shadow's.
     fn retire(&mut self) {
         self.sync_scales();
         self.sync_insets();
-        let now: BTreeSet<WidgetId> = self.shadow.ui.widgets.keys().copied().collect();
-        self.retired.extend(self.live.difference(&now));
+        let shadow_now: BTreeSet<WidgetId> = self.shadow.ui.widgets.keys().copied().collect();
+        let core_now = self.driver.core_widgets();
+        let (before, now) = match (&self.core_live, &core_now) {
+            (Some(before), Some(now)) if !self.compare => (before, now),
+            _ => (&self.live, &shadow_now),
+        };
+        let gone: Vec<WidgetId> = before.difference(now).copied().collect();
+        let now = now.clone();
+        self.retired.extend(gone);
         self.retired.retain(|id| !now.contains(id));
-        self.live = now;
+        self.live = shadow_now;
+        self.core_live = core_now;
     }
 
     /// The shadow's structure with every widget's and window's state read
@@ -1017,6 +1043,10 @@ impl TestDriverExt for HeadlessDriver {
 
     fn read_field(&self, id: WidgetId, field: Field) -> Result<Option<String>, String> {
         self.target.read_field(id, field)
+    }
+
+    fn core_widgets(&self) -> Option<BTreeSet<WidgetId>> {
+        Some(self.target.ui.widgets.keys().copied().collect())
     }
 
     fn native_tree(&self, windows: &[WindowId]) -> Option<Vec<(WidgetId, Option<NativeParent>)>> {

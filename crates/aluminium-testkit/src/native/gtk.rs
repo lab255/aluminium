@@ -490,6 +490,18 @@ impl TestDriverExt for NativeDriver {
         Some(self.driver.core().capabilities())
     }
 
+    /// Every widget the driver's core holds, in its own numbering.
+    fn core_widgets(&self) -> Option<std::collections::BTreeSet<aluminium_core::WidgetId>> {
+        Some(
+            self.driver
+                .core()
+                .document_order()
+                .into_iter()
+                .flat_map(|(_, ids)| ids)
+                .collect(),
+        )
+    }
+
     /// Every widget whose GTK widget is in one of `windows`, parented to
     /// the nearest ancestor that is another widget's (a scroll's content
     /// when that widget is a scroll), or to the window when there is none.
