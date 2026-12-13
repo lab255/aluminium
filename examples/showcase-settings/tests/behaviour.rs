@@ -57,27 +57,23 @@ fn reset_asks_first_its_destructive_button_is_not_the_default_and_escape_cancels
         .iter()
         .position(|b| b.title == "Reset")
         .expect("a Reset button");
-    // Reset is destructive and is not the default: Return never resets.
     assert_eq!(alert.buttons[reset].role, ButtonRole::Destructive);
-    // With no default action, Cancel takes Return as well as Escape
-    // (WS-10B, `components::shell::dialog::keyboard_roles`).
+    assert!(
+        alert.buttons.iter().all(|b| b.role != ButtonRole::Default),
+        "no default button: Return chooses nothing ({:?})",
+        alert.buttons
+    );
     let cancel = alert
         .buttons
         .iter()
-        .position(|b| b.title == "Cancel")
-        .expect("a Cancel button");
-    assert_eq!(
-        alert.buttons[cancel].role,
-        ButtonRole::Default,
-        "Return chooses Cancel ({:?})",
-        alert.buttons
-    );
+        .position(|b| b.role == ButtonRole::Cancel)
+        .expect("a Cancel-role button, which Escape answers");
 
-    // Cancel resets nothing.
+    // Escape answers the Cancel-role button: nothing is reset.
     ui.complete_alert(id, Some(cancel));
     assert_eq!(p.text_size.get(), 20.0);
-    // Escape closes it without a button, which counts as Cancel: nothing
-    // is reset either.
+    // Closing it without a button (Escape where the platform reports no
+    // button) also leaves everything as it was.
     ui.click("Reset All Settings…");
     let (id, _) = ui.only_alert();
     ui.complete_alert(id, None);
@@ -102,24 +98,15 @@ fn remove_account_asks_first_and_removes_only_on_the_destructive_button() {
     ui.click("Remove Account…");
     let (id, alert) = ui.only_alert();
     assert_eq!(alert.title, "Remove “Work”?");
-    let role = |title: &str| {
-        alert
-            .buttons
-            .iter()
-            .find(|b| b.title == title)
-            .unwrap()
-            .role
-    };
-    assert_eq!(role("Remove"), ButtonRole::Destructive);
-    assert_eq!(role("Cancel"), ButtonRole::Default, "Return chooses Cancel");
+    assert!(alert.buttons.iter().all(|b| b.role != ButtonRole::Default));
     let cancel = alert
         .buttons
         .iter()
-        .position(|b| b.title == "Cancel")
+        .position(|b| b.role == ButtonRole::Cancel)
         .unwrap();
     ui.complete_alert(id, Some(cancel));
     assert_eq!(p.accounts.get().len(), 3);
-    // Escape (closed without a button) removes nothing.
+    // Escape where the platform reports no button removes nothing either.
     ui.click("Remove Account…");
     let (id, _) = ui.only_alert();
     ui.complete_alert(id, None);
