@@ -40,6 +40,10 @@ pub const TESTS: &[(&str, fn())] = &[
         "props::borderless_text_editors_draw_no_frame",
         borderless_text_editors_draw_no_frame,
     ),
+    (
+        "props::a_surface_change_never_frames_a_borderless_editor",
+        a_surface_change_never_frames_a_borderless_editor,
+    ),
 ];
 
 fn button(view: Retained<NSView>) -> Retained<NSButton> {
@@ -293,4 +297,46 @@ fn borderless_text_editors_draw_no_frame() {
     ]);
     driver.pump(SETTLE);
     check(&driver, false, "turned off");
+}
+
+/// A surface whose paint changes decides again whether the editors in it
+/// draw a frame (field chrome or not, `refresh_field_chrome`); a
+/// borderless editor draws none either way.
+fn a_surface_change_never_frames_a_borderless_editor() {
+    let app = App::new().window(Window::new("Plain", || {
+        Column::new()
+            .child(
+                Surface::new().padding(8.0).child(
+                    TextInput::new()
+                        .borderless()
+                        .control_style(ControlStyle::Native),
+                ),
+            )
+            .into()
+    }));
+    let mut driver = driver(app);
+    let surface = only(&driver, WidgetKind::Surface);
+    let field = || {
+        driver
+            .view(only(&driver, WidgetKind::TextInput))
+            .unwrap()
+            .downcast::<NSTextField>()
+            .expect("a text field")
+    };
+    assert!(!field().isBezeled(), "built borderless");
+    driver.apply(vec![Mutation::SetProp {
+        id: surface,
+        prop: Prop::Background(Rgba::rgb(240, 240, 240).into()),
+    }]);
+    driver.pump(SETTLE);
+    let field = driver
+        .view(only(&driver, WidgetKind::TextInput))
+        .unwrap()
+        .downcast::<NSTextField>()
+        .expect("a text field");
+    assert!(
+        !field.isBezeled(),
+        "still borderless after the surface changed"
+    );
+    assert!(!field.drawsBackground());
 }
