@@ -63,10 +63,12 @@ fn chrome(
         theme: theme.clone(),
         pick: Rc::new(pick),
         flags: Rc::new(move || m.flags(false)),
+        cap: super::state::control_cap(editor.style.control_size),
     };
     // The chrome takes the editor's place in layout and its visibility;
     // the editor fills the chrome. Focus behaviour (autofocus, a focus
     // handle) stays with the editor, which is what takes focus.
+    let size = editor.style.control_size;
     let mut layout = std::mem::take(&mut editor.style);
     editor.style = Style {
         font_size: layout.font_size,
@@ -109,7 +111,11 @@ fn chrome(
     el.style = layout;
     el.interaction.hidden = hidden;
     painter.paint(el, true);
-    super::shell::control_box(&mut surface, move |t| (None, pick(t).rest.padding));
+    // At least the theme's control height, as the other themed controls
+    // are (and as the painter's radius cap assumes).
+    super::shell::control_box(&mut surface, move |t| {
+        (Some(t.metrics.control_height(size)), pick(t).rest.padding)
+    });
     surface.into()
 }
 
@@ -346,6 +352,7 @@ impl From<SearchField> for View {
                     style
                 }),
                 flags: Rc::new(move || m.flags(false)),
+                cap: None,
             };
             let magnifier = glyph(glyphs::magnifier(), |t| t.type_scale.body.size, &secondary);
             let clear = {

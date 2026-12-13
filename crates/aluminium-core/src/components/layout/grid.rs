@@ -372,7 +372,7 @@ impl From<Grid> for View {
             container = container.padding(padding);
         }
         let view = edit_style(aligning_visible_edges(container.into()), move |s| {
-            s.grid_mut().columns = columns;
+            s.grid_mut().columns = columns.clone();
             s.grid_mut().collapse = collapse;
             s.set_row_gap(row_spacing);
         });

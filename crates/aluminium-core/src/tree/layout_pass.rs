@@ -362,8 +362,34 @@ impl FrameEmitter<'_> {
                     y.snapped_far - top,
                 );
                 if self.frames.get(&id) != Some(&frame) {
-                    self.frames.insert(id, frame);
+                    let before = self.frames.insert(id, frame);
                     self.mutations.push(Mutation::SetFrame { id, frame });
+                    // The corner radius sent is clamped to the frame
+                    // (`clamp_radius`): re-send it when the clamp moves.
+                    for prop in &node.applied_props {
+                        if !matches!(prop, Prop::CornerRadius(_) | Prop::CornerRadii(_)) {
+                            continue;
+                        }
+                        let was = super::store::clamp_radius(prop.clone(), before.as_ref());
+                        let now = super::store::clamp_radius(prop.clone(), Some(&frame));
+                        if was == now {
+                            continue;
+                        }
+                        // A widget created in this batch gets the clamped
+                        // radius in its `Create`: a backend never sees one
+                        // past its box (a pill kit's 999).
+                        let create = self.pending_creates.get(&id).copied();
+                        match create.map(|i| &mut self.mutations[i]) {
+                            Some(Mutation::Create { props, .. }) => {
+                                for p in props.iter_mut() {
+                                    if std::mem::discriminant(p) == std::mem::discriminant(&now) {
+                                        *p = now.clone();
+                                    }
+                                }
+                            }
+                            _ => self.mutations.push(Mutation::SetProp { id, prop: now }),
+                        }
+                    }
                 }
             }
             if node.kind == ElementKind::Scroll && !subtree_hidden {
