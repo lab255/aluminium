@@ -139,8 +139,16 @@ impl Game {
 }
 
 fn main() -> Result<(), aluminium::AluError> {
-    let game = Game::new();
-    App::new()
+    app().0.run()
+}
+
+/// The app, and the state it owns (returned for the tests).
+fn app() -> (App, Game) {
+    // The state lives in a scope of its own, which goes when the app and
+    // its windows do.
+    let (scope, game) = aluminium::reactive::create_scope(|| Game::new());
+    let owner = Owner::new(scope);
+    let app = App::new()
         // TODO(WS-10B): declare New Round as a `Command`, so each idiom
         // places it. Until then it is an item of the menu bar.
         .menu_bar(move || {
@@ -158,15 +166,44 @@ fn main() -> Result<(), aluminium::AluError> {
                 .menu(Menu::standard_window())
         })
         .window(
-            Window::new("Tic-Tac-Toe", move || ui(game))
-                // Window sizes are the app's choice; no token describes
-                // them. The minimum fits the board, the result banner and
-                // the footer inside the window margin on every platform.
-                .size(380.0, 480.0)
-                // As above.
-                .min_size(340.0, 440.0),
-        )
-        .run()
+            Window::new("Tic-Tac-Toe", move || {
+                owner.hold();
+                ui(game)
+            })
+            // Window sizes are the app's choice; no token describes
+            // them. The minimum fits the board, the result banner and
+            // the footer inside the window margin on every platform.
+            .size(380.0, 480.0)
+            // As above.
+            .min_size(340.0, 440.0),
+        );
+    (app, game)
+}
+
+/// Owns the scope the app's state lives in, and disposes it when its last
+/// holder lets go: the window builder (so the state goes with the app)
+/// and each window built from it (so no window outlives its state).
+#[derive(Clone)]
+struct Owner(std::rc::Rc<OwnedScope>);
+
+struct OwnedScope(aluminium::reactive::Scope);
+
+impl Drop for OwnedScope {
+    fn drop(&mut self) {
+        aluminium::reactive::dispose_scope(self.0);
+    }
+}
+
+impl Owner {
+    fn new(scope: aluminium::reactive::Scope) -> Self {
+        Owner(std::rc::Rc::new(OwnedScope(scope)))
+    }
+
+    /// Keep the state alive while the window being built is open.
+    fn hold(&self) {
+        let held = self.clone();
+        on_cleanup(move || drop(held));
+    }
 }
 
 fn ui(game: Game) -> View {
@@ -252,13 +289,37 @@ fn board(game: Game, outcome: Memo<Outcome>) -> View {
 /// no control metric fits it.
 const CELL: f32 = 80.0;
 
-/// One cell: a clickable surface whose mark mirrors the board. It fills on
-/// hover while it can be played, and in the success colour when it is part
-/// of the winning line.
+/// One cell: a surface whose mark mirrors the board. While it can be
+/// played it is a button (clickable, focusable, filled on hover); once
+/// marked, or when the round is over, it is not. It fills in the success
+/// colour when it is part of the winning line.
+///
+/// TODO(WS-10): a surface has no reactive enabled state yet, so the cell
+/// is rebuilt when it stops (or starts) being playable — one cell per
+/// move — instead of patching an `enabled` prop.
 fn cell(game: Game, outcome: Memo<Outcome>, i: usize) -> View {
     let hovered = signal(false);
+    let playable =
+        memo(move || outcome.get() == Outcome::Playing && game.board.with(|b| b[i]).is_none());
+    Dyn::new(move || {
+        let playable = playable.get();
+        if !playable {
+            hovered.set(false);
+        }
+        cell_surface(game, outcome, i, playable, hovered)
+    })
+    .into()
+}
+
+/// The surface of cell `i`, as a button while it is `playable`.
+fn cell_surface(
+    game: Game,
+    outcome: Memo<Outcome>,
+    i: usize,
+    playable: bool,
+    hovered: Signal<bool>,
+) -> View {
     let mark = move || game.board.with(|b| b[i]);
-    let playable = move || outcome.get() == Outcome::Playing && mark().is_none();
     let winning = move || match outcome.get() {
         Outcome::Win(_, line) => LINES[line].0.contains(&i),
         _ => false,
@@ -266,11 +327,11 @@ fn cell(game: Game, outcome: Memo<Outcome>, i: usize) -> View {
     let radius = use_theme().with(|t| t.metrics.radius.medium);
     let border = use_theme().with(|t| t.metrics.border_width);
     let (row, column) = (i / 3 + 1, i % 3 + 1);
-    Surface::new()
+    let surface = Surface::new()
         .dynamic_background(move || {
             if winning() {
                 ColorToken::SuccessBackground
-            } else if hovered.get() && playable() {
+            } else if hovered.get() {
                 ColorToken::FillHover
             } else {
                 ColorToken::ControlBackground
@@ -282,9 +343,6 @@ fn cell(game: Game, outcome: Memo<Outcome>, i: usize) -> View {
         .height(CELL)
         .align(Align::Center)
         .justify(Justify::Center)
-        .on_hover(move |inside| hovered.set(inside))
-        .on_click(move || game.play(i))
-        .a11y_role(AccessibilityRole::Button)
         .a11y_label(move || {
             let state = mark().map_or("empty", Player::mark);
             format!("Row {row}, column {column}: {state}")
@@ -298,6 +356,29 @@ fn cell(game: Game, outcome: Memo<Outcome>, i: usize) -> View {
                     _ => ColorToken::Label,
                 })
                 .a11y_hidden(true),
-        )
-        .into()
+        );
+    if playable {
+        surface
+            .on_hover(move |inside| hovered.set(inside))
+            .on_click(move || game.play(i))
+            .a11y_role(AccessibilityRole::Button)
+            .into()
+    } else {
+        surface.focusable(false).into()
+    }
+}
+
+#[cfg(test)]
+mod owner_tests {
+    use super::*;
+
+    /// Dropping the app disposes the state it built, so building it again
+    /// (as the test kit does, many times) leaves no signals behind.
+    #[test]
+    fn dropping_the_app_disposes_its_state() {
+        let (app, game) = app();
+        assert!(game.board.try_with(|_| ()).is_ok());
+        drop(app);
+        assert!(game.board.try_with(|_| ()).is_err());
+    }
 }
