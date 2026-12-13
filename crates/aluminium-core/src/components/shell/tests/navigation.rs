@@ -652,3 +652,30 @@ fn the_toolbars_sidebar_item_shows_the_current_tabs_split() {
         "wide: no item"
     );
 }
+
+/// Review of #57 batch 2: while a collapsed sidebar's overlay is open its
+/// rows exist twice (the hidden pane's and the overlay's); a destination's
+/// test id finds the one on screen, and the hidden pane's only while the
+/// overlay is closed.
+#[test]
+fn a_compact_sidebars_test_ids_find_the_rows_on_screen() {
+    let mut ui = mount(
+        mail(signal(Some("inbox")), false),
+        Platform::MacOS,
+        Caps::Full,
+    );
+    ui.resize(W, 500.0, 500.0);
+    assert!(
+        ui.find_by_test_id("nav.sent").is_some(),
+        "the hidden pane's"
+    );
+    ui.click_id(tagged(&ui, tags::SIDEBAR_SHOW)[0]);
+    let id = ui.find_by_test_id("nav.sent").unwrap();
+    assert!(!ui.is_hidden(id), "the overlay's row");
+    let f = ui.absolute_frame(id);
+    let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+    let button = crate::protocol::PointerButton::Primary;
+    ui.pointer_down(W, x, y, button);
+    ui.pointer_up(W, x, y, button);
+    assert!(ui.has_text("Showing Some(\"sent\")"), "the row chose it");
+}

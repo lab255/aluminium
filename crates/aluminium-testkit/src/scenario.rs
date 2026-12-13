@@ -88,9 +88,17 @@ impl Locator {
                 .filter(|n| state(n).is_some_and(|s| s.kind == *kind))
                 .nth(*index),
             Locator::Id(id) => nodes.iter().find(|n| n.id == *id),
-            Locator::TestId(test_id) => nodes
-                .iter()
-                .find(|n| n.test_id.as_deref() == Some(test_id.as_str())),
+            // A test id names one thing on screen: a hidden copy (a
+            // collapsed sidebar's rows, while its overlay shows them) only
+            // answers when none is shown, as on a native backend, whose
+            // hidden views are out of the accessibility tree.
+            Locator::TestId(test_id) => {
+                let mut hits = nodes
+                    .iter()
+                    .filter(|n| n.test_id.as_deref() == Some(test_id.as_str()));
+                let first = hits.clone().next();
+                hits.find(|n| !tree.effectively_hidden(n.id)).or(first)
+            }
         };
         hit.map(|n| n.id)
             .ok_or_else(|| format!("no widget matches {self}"))

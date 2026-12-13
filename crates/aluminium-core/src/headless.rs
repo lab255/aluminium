@@ -2027,8 +2027,12 @@ impl HeadlessUi {
         self.event(Event::WindowScaleChanged { window, scale });
     }
 
-    /// The first widget, in creation order, with this test identifier
-    /// (`AccessibilityIdentifier`).
+    /// The widget with this test identifier (`AccessibilityIdentifier`):
+    /// the first shown one in creation order, else the first hidden one. A
+    /// test id names one thing on screen; a hidden copy (a collapsed
+    /// sidebar's rows while its overlay shows them) answers only when none
+    /// is shown, as on a native backend, whose hidden views are out of the
+    /// accessibility tree.
     pub fn find_by_test_id(&self, test_id: &str) -> Option<WidgetId> {
         let mut hits: Vec<(&WidgetId, &FakeWidget)> = self
             .widgets
@@ -2036,7 +2040,10 @@ impl HeadlessUi {
             .filter(|(_, w)| w.a11y_identifier.as_deref() == Some(test_id))
             .collect();
         hits.sort_by_key(|(_, w)| w.order);
-        hits.first().map(|(id, _)| **id)
+        hits.iter()
+            .find(|(id, _)| !self.is_hidden(**id))
+            .or(hits.first())
+            .map(|(id, _)| **id)
     }
 
     /// A widget's state as a [`WidgetSnapshot`], the form native test
