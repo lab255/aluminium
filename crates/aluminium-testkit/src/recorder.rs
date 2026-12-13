@@ -954,6 +954,9 @@ impl RecordingTarget {
     pub fn with_capabilities(app: App, capabilities: Capabilities) -> Self {
         let core = UiCore::new(app);
         core.set_measurer(HeuristicMeasurer);
+        // A headless reference: macOS' keyboard on every host, as
+        // `HeadlessUi`'s.
+        core.set_keyboard_platform(aluminium_core::Platform::MacOS);
         core.set_capabilities(capabilities);
         let mirror = Mirror {
             window_insets: capabilities.window_insets,
@@ -1676,7 +1679,10 @@ impl RecordingTarget {
     /// `modifiers` in the scenario's (the host's) convention, in the
     /// core's platform's, as `HeadlessUi::platform_modifiers`.
     fn platform_modifiers(&self, modifiers: Modifiers) -> Modifiers {
-        modifiers.for_platform(aluminium_core::Platform::current(), self.core.platform())
+        modifiers.for_platform(
+            aluminium_core::Platform::current(),
+            self.core.keyboard_platform(),
+        )
     }
 
     fn press_key(&mut self, window: WindowId, key: Key, modifiers: Modifiers) {
@@ -1699,7 +1705,7 @@ impl RecordingTarget {
                     | WidgetKind::TextArea
                     | WidgetKind::NumberInput
             );
-            if text_entry && is_editing_key(key, modifiers, self.core.platform()) {
+            if text_entry && is_editing_key(key, modifiers, self.core.keyboard_platform()) {
                 return;
             }
             match kind {

@@ -214,10 +214,14 @@ impl Button {
     /// A keyboard shortcut that clicks the button while its window is
     /// active, for example `Shortcut::primary('s')`.
     pub fn shortcut(mut self, shortcut: Shortcut) -> Self {
-        self.el_mut()
-            .push_static_prop(Prop::KeyEquivalent(crate::runtime::platform_shortcut(
-                shortcut,
-            )));
+        // Sent in the keyboard platform's convention, resolved as the
+        // button mounts: a button can be built before its core exists.
+        self.el_mut().push_dyn_prop(
+            Prop::KeyEquivalent(shortcut),
+            std::rc::Rc::new(move || {
+                Prop::KeyEquivalent(crate::runtime::platform_shortcut(shortcut))
+            }),
+        );
         self
     }
 }

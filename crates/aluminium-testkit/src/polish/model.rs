@@ -297,6 +297,9 @@ pub fn mount_with(options: MountOptions, content: impl Fn() -> View + 'static) -
     let app = options.app(content);
     let core = UiCore::new(app);
     core.set_measurer(HeuristicMeasurer);
+    // A headless reference: macOS' keyboard whatever the preset's metrics
+    // (`command_reachability` relies on it).
+    core.set_keyboard_platform(Platform::MacOS);
     core.set_metrics(metrics);
     core.set_capabilities(headless_capabilities());
     let mut model = Model::default();

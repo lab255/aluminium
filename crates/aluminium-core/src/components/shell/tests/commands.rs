@@ -9,7 +9,7 @@ use crate::components::shell::{
 };
 use crate::inspect::{AlertResponse, BackendTestDriver};
 use crate::protocol::{
-    Icon, Key, Modifiers, NativeMenuEntry, Shortcut, ToolbarPlacement, WindowId,
+    Icon, Key, MenuRole, Modifiers, NativeMenuEntry, Shortcut, ToolbarPlacement, WindowId,
 };
 use crate::reactive::{signal, Signal};
 use crate::theme::Platform;
@@ -335,10 +335,12 @@ fn the_menu_bar_follows_the_idiom() {
             Platform::Windows => ui.menu_item(&["File", "Settings"]),
             _ => ui.menu_item(&["File", "Preferences"]),
         };
+        // The headless backend's keyboard is macOS' whatever idiom it
+        // lays out for, and whatever the host.
         assert_eq!(
             settings.unwrap().shortcut,
-            Some(Shortcut::primary_for(',', platform)),
-            "{name}: the backend platform's ⌘, or Ctrl+, whatever the host"
+            Some(Shortcut::primary_for(',', Platform::MacOS)),
+            "{name}: the headless keyboard's ⌘, whatever the host"
         );
     }
 }
@@ -925,6 +927,57 @@ fn the_shortcuts_sent_follow_the_backend_platform_not_the_host() {
     assert_eq!(mac_log, vec!["new", "save"]);
 }
 
+/// Review of #57 batch 2 (blocker): the keyboard is the backend's own,
+/// whatever metrics it lays out with. A backend laying out with macOS'
+/// metrics (as GTK's test driver does) sends a native backend's (the
+/// host's, by default) or the keyboard it set: Ctrl+S, the platform's
+/// Redo, never ⌘. A button built before the core (prebuilt) is resolved
+/// as it mounts, so it follows the backend too.
+#[test]
+fn substituted_layout_metrics_keep_the_backends_keyboard() {
+    use crate::runtime::with_host_platform;
+    let sent = |host: Platform, keyboard: Option<Platform>| {
+        with_host_platform(host, || {
+            // Built on the host before any core exists.
+            let save = std::cell::RefCell::new(Some(
+                Button::new("Save").shortcut(Shortcut::primary_for('s', host)),
+            ));
+            let app = App::new()
+                .name("Notes")
+                .commands(Commands::standard)
+                .window(Window::new("Notes", move || {
+                    save.borrow_mut()
+                        .take()
+                        .map_or_else(|| Text::new("again").into(), Into::into)
+                }))
+                .theme(super::theme(Platform::MacOS));
+            let core = crate::runtime::UiCore::new(app);
+            core.set_metrics(super::On(Platform::MacOS));
+            if let Some(keyboard) = keyboard {
+                core.set_keyboard_platform(keyboard);
+            }
+            core.set_capabilities(Caps::Full.capabilities());
+            format!("{:?}", core.init())
+        })
+    };
+    // (host, the keyboard set, the keyboard expected)
+    for (host, set, keyboard) in [
+        (Platform::Linux, None, Platform::Linux),
+        (Platform::Windows, None, Platform::Windows),
+        (Platform::MacOS, Some(Platform::Windows), Platform::Windows),
+        (Platform::MacOS, Some(Platform::Linux), Platform::Linux),
+    ] {
+        let batch = sent(host, set);
+        let case = format!("{host:?} host, keyboard {set:?}");
+        let save = format!("KeyEquivalent({:?})", Shortcut::primary_for('s', keyboard));
+        assert!(batch.contains(&save), "{case}: the button's {save}");
+        let redo = format!("{:?}", MenuRole::Redo.shortcut_for(keyboard).unwrap());
+        assert!(batch.contains(&redo), "{case}: Redo is {redo}");
+        let meta = format!("modifiers: {:?}", Modifiers::META);
+        assert!(!batch.contains(&meta), "{case}: no ⌘ shortcut");
+    }
+}
+
 /// A notes app with a "Move to Folder" submenu in File, as
 /// `Commands::submenu` declares it.
 fn notes(log: Signal<Vec<&'static str>>) -> App {
@@ -1008,8 +1061,8 @@ fn a_commands_submenu_is_in_its_groups_menu_and_its_commands_work() {
             ui.menu_item(&["File", "Move to Folder", "Archive"])
                 .unwrap()
                 .shortcut,
-            Some(Shortcut::primary_for('j', platform)),
-            "{name}"
+            Some(Shortcut::primary_for('j', Platform::MacOS)),
+            "{name}: the headless keyboard's"
         );
         ui.choose_menu_item(&["File", "Move to Folder", "Inbox"])
             .unwrap();

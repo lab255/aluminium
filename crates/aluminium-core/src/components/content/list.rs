@@ -1227,7 +1227,7 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
         typeahead_timer: RefCell::new(None),
         on_activate,
         context_selects: list_style != ListStyle::Sidebar,
-        primary: Modifiers::primary_for(crate::runtime::backend_platform()),
+        primary: Modifiers::primary_for(crate::runtime::keyboard_platform()),
     });
 
     {

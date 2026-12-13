@@ -537,6 +537,11 @@ impl HeadlessUi {
     /// test harness, not a native event loop, so a test (or the headless
     /// smoke run) sees the panic itself rather than a `Quit` batch.
     pub fn from_core(core: UiCore, capabilities: Capabilities) -> Self {
+        // The reference backend's keyboard is macOS' on every host, unless
+        // the caller stands in another (a backend's dispatch comparison).
+        if !core.keyboard_platform_set() {
+            core.set_keyboard_platform(crate::theme::Platform::MacOS);
+        }
         core.set_capabilities(capabilities);
         core.set_panic_policy(PanicPolicy::Unwind);
         HeadlessUi {
@@ -1514,7 +1519,10 @@ impl HeadlessUi {
     /// on every host (see [`Modifiers::for_platform`]). Every input method
     /// that takes modifiers applies it once.
     pub fn platform_modifiers(&self, modifiers: Modifiers) -> Modifiers {
-        modifiers.for_platform(crate::runtime::host_platform(), self.core.platform())
+        modifiers.for_platform(
+            crate::runtime::host_platform(),
+            self.core.keyboard_platform(),
+        )
     }
 
     /// The capabilities this backend declared: [`headless_capabilities`].
@@ -1760,7 +1768,7 @@ impl HeadlessUi {
                     | WidgetKind::TextArea
                     | WidgetKind::NumberInput
             );
-            if text_entry && is_editing_key(key, modifiers, self.core.platform()) {
+            if text_entry && is_editing_key(key, modifiers, self.core.keyboard_platform()) {
                 return None;
             }
             match kind {

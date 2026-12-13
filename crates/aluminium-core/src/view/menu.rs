@@ -141,6 +141,9 @@ impl Menu {
 /// checked state, and the handler that runs when the user chooses it.
 pub struct MenuItem {
     title: String,
+    /// In the binary's convention (`Shortcut::primary`); sent in the
+    /// keyboard platform's when the menu is lowered. `None` on a role
+    /// item: the role's shortcut on that platform.
     shortcut: Option<Shortcut>,
     role: Option<MenuRole>,
     enabled: Reactive<bool>,
@@ -167,7 +170,9 @@ impl MenuItem {
     pub fn role(role: MenuRole) -> Self {
         Self {
             title: role.title().to_string(),
-            shortcut: role.shortcut_for(crate::runtime::backend_platform()),
+            // The role's shortcut on the keyboard platform, chosen when
+            // the menu is lowered (a menu can be built before the core).
+            shortcut: None,
             role: Some(role),
             enabled: Reactive::Static(true),
             checked: None,
@@ -184,7 +189,7 @@ impl MenuItem {
     /// The keyboard shortcut that chooses this item while the app is
     /// active, for example `Shortcut::primary('s')`.
     pub fn shortcut(mut self, shortcut: Shortcut) -> Self {
-        self.shortcut = Some(crate::runtime::platform_shortcut(shortcut));
+        self.shortcut = Some(shortcut);
         self
     }
 
@@ -315,7 +320,12 @@ fn lower_item(
     }
     let (enabled, checked) = state.get();
     let mut native = NativeMenuItem::new(id, title);
-    native.shortcut = shortcut;
+    // Resolved now, by the core that sends it: the keyboard platform's.
+    native.shortcut = match (shortcut, role) {
+        (Some(s), _) => Some(crate::runtime::platform_shortcut(s)),
+        (None, Some(role)) => role.shortcut_for(crate::runtime::keyboard_platform()),
+        (None, None) => None,
+    };
     native.enabled = enabled;
     native.checked = checked;
     native.role = role;
