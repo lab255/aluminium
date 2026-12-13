@@ -210,6 +210,14 @@ fn an_ops_client_builds_the_same_native_tree_as_the_rust_builders() {
     let ops_tree = dump(&ui);
     assert!(ops_tree.contains("Notifications"), "{ops_tree}");
     assert_eq!(ops_tree, dump(&rust));
+    // The kit draws the button (the comparison alone would pass if both
+    // sides fell back to the platform's).
+    let save = ui.find_by_text("Save").expect("the button's title");
+    assert_eq!(ui.widget(save).kind, WidgetKind::Label, "drawn by the kit");
+    assert!(
+        matches!(ui.widget(save).parent, NativeParent::SurfaceContent(_)),
+        "on the kit's surface"
+    );
 
     // The button reports Invoked for the composite.
     press(&mut ui, "Save");
