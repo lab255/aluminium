@@ -9,7 +9,7 @@
 //!   adds violations of that assertion.
 
 use aluminium_core::theme::ColorToken;
-use aluminium_core::{Appearance, Theme, View, WidgetKind};
+use aluminium_core::{Appearance, Space, Theme, View, WidgetKind};
 use aluminium_testkit::polish::{
     self, mount, scenes, scenes::Fault, theme_contrast_with, Preset, PresetMetrics, Violation,
 };
@@ -785,4 +785,165 @@ fn split_view_panes_are_descended_into() {
         "detail at {:?}, pane 1 starts at {pane_1}",
         detail.frame
     );
+}
+
+/// An untagged sibling between two tagged frames (a page's heading
+/// between two sections) breaks their adjacency: the gap across it is not
+/// a gap between them. Two tagged frames with nothing between them and an
+/// off-scale gap still fail, untagged siblings elsewhere or not.
+#[test]
+fn an_untagged_heading_between_tagged_frames_is_not_a_gap() {
+    use aluminium_core::{Column, Text};
+    for preset in Preset::ALL {
+        let across = mount(preset, (480.0, 360.0), || {
+            Column::new()
+                .gap(Space::Group)
+                .child(Text::new("One").test_id("page.content"))
+                .child(Text::new("Heading").font_size(23.0))
+                .child(Text::new("Two").test_id("page.content"))
+                .into()
+        });
+        assert_eq!(polish::spacing_on_scale(&across), [], "{preset}");
+        let adjacent = mount(preset, (480.0, 360.0), || {
+            Column::new()
+                .child(Text::new("Heading").font_size(23.0))
+                .child(
+                    Column::new()
+                        .gap(7.0)
+                        .child(Text::new("One").test_id("page.content"))
+                        .child(Text::new("Two").test_id("page.content")),
+                )
+                .into()
+        });
+        let v = polish::spacing_on_scale(&adjacent);
+        assert!(
+            v.iter().any(|v| v.message.contains("vertical gap of 7")),
+            "{preset}: {v:#?}"
+        );
+    }
+}
+
+/// A tagged container's inset is measured for each row of its content,
+/// not for each widget: a widget after a sibling in a row, or a row's
+/// trailing button, passes when the row is inset on the scale; a centred
+/// line under a wider one passes. The row inset off the scale still fails,
+/// for one widget and for a row of them.
+#[test]
+fn a_containers_inset_is_measured_for_the_row() {
+    use aluminium_core::{Align, Button, Column, HStack, Insets, Surface, Text};
+    let group = |padding: Insets, content: View| -> View {
+        Surface::new()
+            .padding(padding)
+            .test_id("group")
+            .child(content)
+            .into()
+    };
+    let on_scale = || Insets::all(Space::Related);
+    for preset in Preset::ALL {
+        let clean = mount(preset, (480.0, 360.0), move || {
+            Column::new()
+                .align(Align::Start)
+                .gap(Space::Group)
+                // Buttons in a row, the row hugging the leading edge.
+                .child(group(
+                    on_scale(),
+                    HStack::new()
+                        .spacing(Space::Control)
+                        .child(Button::new("First").test_id("group.item"))
+                        .child(Button::new("Second").test_id("group.item"))
+                        .into(),
+                ))
+                // A banner's message and its trailing button.
+                .child(group(
+                    on_scale(),
+                    HStack::new()
+                        .spacing(Space::Control)
+                        .child(Text::new("Something changed.").test_id("banner.message"))
+                        .child(Button::new("Undo").test_id("banner.action"))
+                        .into(),
+                ))
+                // An empty state: a narrow line centred under a wide one.
+                .child(group(
+                    on_scale(),
+                    Column::new()
+                        .align(Align::Center)
+                        .child(Text::new("Nothing selected at the moment").test_id("empty.title"))
+                        .child(Text::new("Pick one").test_id("empty.message"))
+                        .into(),
+                ))
+                .into()
+        });
+        let v: Vec<_> = polish::spacing_on_scale(&clean)
+            .into_iter()
+            .filter(|v| v.message.contains(" is inset "))
+            .collect();
+        assert_eq!(v, [], "{preset}");
+        for content in [
+            || -> View { Text::new("Alone").test_id("group.item").into() },
+            || -> View {
+                HStack::new()
+                    .spacing(Space::Control)
+                    .child(Button::new("First").test_id("group.item"))
+                    .child(Button::new("Second").test_id("group.item"))
+                    .into()
+            },
+        ] {
+            let off = mount(preset, (480.0, 360.0), move || {
+                Column::new()
+                    .align(Align::Start)
+                    .child(group(Insets::all(7.0), content()))
+                    .into()
+            });
+            let v = polish::spacing_on_scale(&off);
+            assert!(
+                v.iter().any(|v| v.message.contains("is inset 7 / 7")),
+                "{preset}: {v:#?}"
+            );
+        }
+    }
+}
+
+/// Two real `Form`s on one page (both tagged with the empty group, as
+/// every `Form` is) are separate forms: their label columns differ and
+/// neither assertion compares them. A label moved off the column within
+/// the second form still fails.
+#[test]
+fn separate_forms_on_one_page_are_not_compared() {
+    use aluminium_core::components::{Field, Form, Page};
+    use aluminium_core::theme::FormStyle;
+    use aluminium_core::{Text, TextInput};
+    let page = || -> View {
+        let first = Form::new()
+            .style(FormStyle::Columns)
+            .field(Field::new("Name", TextInput::new))
+            .field(Field::new("Email", TextInput::new));
+        let second = Form::new()
+            .style(FormStyle::Columns)
+            .field(Field::new("Shipping address", TextInput::new))
+            .field(Field::new("Delivery instructions", TextInput::new));
+        Page::new()
+            .child(first)
+            .child(Text::new("Delivery").font_size(17.0))
+            .child(second)
+            .into()
+    };
+    for preset in Preset::ALL {
+        let mut layout = mount(preset, (560.0, 400.0), page);
+        let forms = polish::forms(&layout);
+        assert_eq!(forms.len(), 2, "{preset}: {forms:#?}");
+        assert_eq!(polish::form_columns_align(&layout), [], "{preset}");
+        assert_eq!(polish::baselines_align(&layout), [], "{preset}");
+        let label = layout
+            .nodes
+            .iter_mut()
+            .find(|n| n.visible && n.text == "Shipping address")
+            .expect("the label");
+        label.frame.x -= 2.0;
+        let v = polish::form_columns_align(&layout);
+        assert!(
+            v.iter()
+                .any(|v| v.message.contains("\"Shipping address\"") && v.message.contains("#2")),
+            "{preset}: {v:#?}"
+        );
+    }
 }
