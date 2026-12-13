@@ -2081,6 +2081,18 @@ impl MacosTestDriver {
         Ok(())
     }
 
+    /// The messages web view `id`'s page received from the app
+    /// (`PostWebMessage`), in order, as the page's bridge logged them: a
+    /// message counts once it reached a loaded page's `window.aluminium`
+    /// (one queued while the page loads, once it has loaded). `None` for a
+    /// widget that is not a web view.
+    pub fn page_messages(&self, id: WidgetId) -> Option<Vec<String>> {
+        match &self.shared.state.borrow().widgets.get(&id)?.widget {
+            NativeWidget::WebView(web) => Some(web.received.clone()),
+            _ => None,
+        }
+    }
+
     /// The insets `window`'s title bar and toolbar cover, read from AppKit
     /// now (the content view less `contentLayoutRect`, 32pt at the top on
     /// macOS 27): what the backend reports with `WindowInsetsChanged`.

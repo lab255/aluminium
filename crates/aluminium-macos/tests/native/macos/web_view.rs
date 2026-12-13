@@ -54,6 +54,10 @@ pub const TESTS: &[(&str, fn())] = &[
         messages_travel_both_ways_in_order,
     ),
     (
+        "web_view::the_driver_reads_what_the_page_received",
+        the_driver_reads_what_the_page_received,
+    ),
+    (
         "web_view::a_message_sent_with_a_new_url_waits_for_the_new_page",
         a_message_sent_with_a_new_url_waits_for_the_new_page,
     ),
@@ -510,6 +514,40 @@ fn messages_travel_both_ways_in_order() {
         *p.seen.messages.borrow(),
         ["from page", "a:one", "a:two \"quoted\"", "a:three\nlines"]
     );
+}
+
+/// `MacosTestDriver::page_messages`: what the page's bridge received from
+/// the app, in order, whether or not the page handles it; `None` for a
+/// widget that is not a web view.
+fn the_driver_reads_what_the_page_received() {
+    let mut p = open(None);
+    assert_eq!(p.driver.page_messages(p.id), Some(Vec::new()));
+    let handle = p.handle.clone();
+    p.run(move || {
+        for m in ["one", "two \"quoted\""] {
+            assert!(handle.post_message(m));
+        }
+    });
+    let id = p.id;
+    assert!(
+        p.driver
+            .pump_until(WAIT, |d| d.page_messages(id).is_some_and(|m| m.len() >= 2)),
+        "received: {:?}",
+        p.driver.page_messages(id)
+    );
+    // A page that drops its handler still receives (and logs) the message.
+    p.js("window.aluminium.onmessage = null, 'ok'");
+    let handle = p.handle.clone();
+    p.run(move || assert!(handle.post_message("unhandled")));
+    assert!(p
+        .driver
+        .pump_until(WAIT, |d| d.page_messages(id).is_some_and(|m| m.len() >= 3)));
+    assert_eq!(
+        p.driver.page_messages(id).unwrap(),
+        ["one", "two \"quoted\"", "unhandled"]
+    );
+    let button = find_text(&p.driver, "Run");
+    assert_eq!(p.driver.page_messages(button), None);
 }
 
 fn a_message_sent_with_a_new_url_waits_for_the_new_page() {
