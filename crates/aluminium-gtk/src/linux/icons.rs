@@ -8,7 +8,102 @@
 //! `adw-external-link-symbolic` when libadwaita is loaded and the web
 //! browser icon otherwise.
 
-use aluminium_core::protocol::Icon;
+use aluminium_core::protocol::{Icon, Rgba};
+use gtk4::gdk;
+use gtk4::prelude::*;
+
+/// Show `icon` in `picture`, recoloured with `tint` (the theme's label
+/// colour when `None`); `None` empties it. A GtkPicture draws a paintable
+/// as is, so the symbolic icon is wrapped in [`TintedIcon`], which draws
+/// it through `GtkSymbolicPaintable` in the tint.
+pub(crate) fn show(picture: &gtk4::Picture, icon: Option<Icon>, tint: Option<Rgba>) {
+    let Some(name) = icon.and_then(name) else {
+        if let Some(icon) = icon {
+            aluminium_core::unhandled!("gtk", "Icon", &icon);
+        }
+        picture.set_paintable(None::<&gdk::Paintable>);
+        return;
+    };
+    let theme = gtk4::IconTheme::for_display(&picture.display());
+    // Symbolic icons are SVG: the lookup size only picks the file.
+    let paintable = theme.lookup_icon(
+        name,
+        &[],
+        LOOKUP_SIZE,
+        picture.scale_factor(),
+        gtk4::TextDirection::None,
+        gtk4::IconLookupFlags::FORCE_SYMBOLIC,
+    );
+    let tint = tint
+        .unwrap_or_else(|| super::palette::resolve(aluminium_core::protocol::SystemColor::Label));
+    let tinted = TintedIcon::new(paintable, super::props::gdk_rgba(tint));
+    picture.set_paintable(Some(&tinted));
+}
+
+const LOOKUP_SIZE: i32 = 16;
+
+/// A symbolic icon drawn in one colour.
+mod tinted {
+    use gtk4::gdk;
+    use gtk4::glib;
+    use gtk4::prelude::*;
+    use gtk4::subclass::prelude::*;
+    use std::cell::{Cell, RefCell};
+
+    #[derive(Default)]
+    pub(crate) struct TintedIcon {
+        pub(super) icon: RefCell<Option<gtk4::IconPaintable>>,
+        pub(super) color: Cell<[f32; 4]>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for TintedIcon {
+        const NAME: &'static str = "AluminiumTintedIcon";
+        type Type = super::TintedIcon;
+        type Interfaces = (gdk::Paintable,);
+    }
+
+    impl ObjectImpl for TintedIcon {}
+
+    impl PaintableImpl for TintedIcon {
+        fn snapshot(&self, snapshot: &gdk::Snapshot, width: f64, height: f64) {
+            let Some(icon) = self.icon.borrow().clone() else {
+                return;
+            };
+            let [r, g, b, a] = self.color.get();
+            let color = gdk::RGBA::new(r, g, b, a);
+            // Foreground, then the error, warning and success colours a
+            // symbolic icon may also use: all the tint.
+            icon.snapshot_symbolic(snapshot, width, height, &[color, color, color, color]);
+        }
+
+        fn intrinsic_width(&self) -> i32 {
+            super::LOOKUP_SIZE
+        }
+
+        fn intrinsic_height(&self) -> i32 {
+            super::LOOKUP_SIZE
+        }
+    }
+}
+
+gtk4::glib::wrapper! {
+    /// See [`show`].
+    pub(crate) struct TintedIcon(ObjectSubclass<tinted::TintedIcon>)
+        @implements gdk::Paintable;
+}
+
+impl TintedIcon {
+    fn new(icon: gtk4::IconPaintable, color: gdk::RGBA) -> Self {
+        use gtk4::subclass::prelude::ObjectSubclassIsExt;
+        let this: Self = gtk4::glib::Object::new();
+        let imp = this.imp();
+        *imp.icon.borrow_mut() = Some(icon);
+        imp.color
+            .set([color.red(), color.green(), color.blue(), color.alpha()]);
+        this
+    }
+}
 
 /// The symbolic icon name for `icon`; `None` for one this table does not
 /// know (a newer core).

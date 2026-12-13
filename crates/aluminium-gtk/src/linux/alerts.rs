@@ -62,6 +62,24 @@ pub(crate) struct ShownAlert {
     modality: Modality,
 }
 
+impl Alerts {
+    /// Whether `window` shows a libadwaita alert inside itself (which owns
+    /// the window's keys while it is up).
+    pub(crate) fn in_window(&self, window: WindowId) -> bool {
+        #[cfg(feature = "libadwaita")]
+        {
+            self.shown
+                .iter()
+                .any(|a| a.window == window && a.adw_dialog.is_some())
+        }
+        #[cfg(not(feature = "libadwaita"))]
+        {
+            let _ = window;
+            false
+        }
+    }
+}
+
 /// What an alert blocks, and how.
 enum Modality {
     /// `GtkAlertDialog` as a sheet on its window: its window group.

@@ -71,19 +71,32 @@ fn scroll_now(shared: &Shared, id: WidgetId) {
     };
     let mut container = entry.container.clone();
     // Walk up through the canvases: a scroll's content canvas scrolls, a
-    // surface's offsets by the surface's frame.
+    // surface's offsets by the surface's frame, and a split view's pane by
+    // the pane's place in it and the split view's frame.
     loop {
+        let mut pane_origin = (0.0, 0.0);
         let owner = state.widgets.values().find(|w| match &w.native {
             Native::Scroll { content, .. } => content == &container,
             Native::Surface { canvas, .. } => canvas == &container,
+            Native::Split(split) => (0..split.panes().len()).any(|i| {
+                let found = split.pane(i).is_some_and(|pane| pane == container);
+                if found {
+                    if let Some(at) = split.pane(i).and_then(|p| split.canvas.frame_of(&p)) {
+                        pane_origin = (at.x, at.y);
+                    }
+                }
+                found
+            }),
             _ => false,
         });
         let Some(owner) = owner else {
             break;
         };
-        let Some(frame) = owner.frame else {
+        let Some(mut frame) = owner.frame else {
             break;
         };
+        frame.x += pane_origin.0;
+        frame.y += pane_origin.1;
         let (dx, dy) = match &owner.native {
             Native::Scroll { scrolled, .. } => {
                 let v = scrolled.vadjustment();

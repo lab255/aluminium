@@ -36,8 +36,19 @@ use std::cell::Cell;
 /// The provider and what it defines.
 pub(crate) struct AccentCss {
     provider: gtk4::CssProvider,
+    /// The display it is registered on, to remove it from when the backend
+    /// goes (another backend in the process must not inherit the accent).
+    display: Option<gdk::Display>,
     /// The accent and variant last applied.
     applied: Cell<Option<(Option<Rgba>, bool)>>,
+}
+
+impl Drop for AccentCss {
+    fn drop(&mut self) {
+        if let Some(display) = &self.display {
+            gtk4::style_context_remove_provider_for_display(display, &self.provider);
+        }
+    }
 }
 
 impl AccentCss {
@@ -45,15 +56,17 @@ impl AccentCss {
     /// own sheet so the colours win over the theme's.
     pub(crate) fn new() -> Self {
         let provider = gtk4::CssProvider::new();
-        if let Some(display) = gdk::Display::default() {
+        let display = gdk::Display::default();
+        if let Some(display) = &display {
             gtk4::style_context_add_provider_for_display(
-                &display,
+                display,
                 &provider,
                 gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
             );
         }
         AccentCss {
             provider,
+            display,
             applied: Cell::new(None),
         }
     }

@@ -535,7 +535,15 @@ fn build_item(
         && matches!(item.kind, ToolbarItemKind::Button)
         && chrome.uses_primary_menu()
     {
-        let action = gio::SimpleAction::new(&action_name(id), None);
+        // A checked command keeps its state: a boolean-state action, which
+        // the menu draws with a check mark. Activating it only reports;
+        // the app's new `checked` comes back as the state.
+        let action = match item.checked {
+            Some(checked) => {
+                gio::SimpleAction::new_stateful(&action_name(id), None, &checked.to_variant())
+            }
+            None => gio::SimpleAction::new(&action_name(id), None),
+        };
         action.set_enabled(item.enabled);
         action.connect_activate(move |_, _| report());
         chrome.actions.add_action(&action);
@@ -646,7 +654,12 @@ pub(crate) fn set_item_state(
             }
         }
         ItemWidget::Search(s) => s.set_sensitive(enabled),
-        ItemWidget::MenuEntry(a) => a.set_enabled(enabled),
+        ItemWidget::MenuEntry(a) => {
+            a.set_enabled(enabled);
+            if let (Some(checked), Some(_)) = (checked, a.state()) {
+                a.set_state(&checked.to_variant());
+            }
+        }
         ItemWidget::Decoration(_) => {}
     }
 }

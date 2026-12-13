@@ -81,6 +81,14 @@ pub const CASES: &[Case] = &[
         return_in_a_field_inside_a_modal_overlay_fires_its_default_only,
     ),
     (
+        "a_number_commit_that_opens_a_modal_overlay_owns_its_return",
+        a_number_commit_that_opens_a_modal_overlay_owns_its_return,
+    ),
+    (
+        "shift_f10_asks_for_no_context_menu_behind_a_modal_overlay",
+        shift_f10_asks_for_no_context_menu_behind_a_modal_overlay,
+    ),
+    (
         "a_submit_that_opens_a_modal_overlay_owns_its_return",
         a_submit_that_opens_a_modal_overlay_owns_its_return,
     ),
@@ -753,6 +761,89 @@ fn a_submit_that_opens_a_modal_overlay_owns_its_return() {
     assert_eq!(*hits.borrow(), ["submitted"]);
     press(&mut driver, Key::Enter, Modifiers::NONE);
     assert_eq!(*hits.borrow(), ["submitted", "dialog ok"]);
+}
+
+/// One key, one owner, for a number input too: Return commits the typed
+/// value, and a `ValueChanged` handler that opens a confirmation overlay
+/// takes the key with it, so the window's default button behind the new
+/// overlay does not fire (the modal scope is read again after the
+/// commit).
+fn a_number_commit_that_opens_a_modal_overlay_owns_its_return() {
+    let hits = Hits::default();
+    let h = hits.clone();
+    let app = App::new().window(
+        Window::new("Number", move || {
+            let (h, ha) = (h.clone(), h.clone());
+            let opened = Rc::new(std::cell::Cell::new(false));
+            Column::new()
+                .padding(12.0)
+                .gap(6.0)
+                .child(NumberInput::new(0.0, 100.0).step(0.5).on_change(move |_| {
+                    h.borrow_mut().push("changed");
+                    if !opened.replace(true) {
+                        open_dialog(&h);
+                    }
+                }))
+                .child(
+                    Button::new("Apply")
+                        .role(ButtonRole::Default)
+                        .on_click(move || ha.borrow_mut().push("apply")),
+                )
+                .into()
+        })
+        .size(360.0, 320.0),
+    );
+    let mut driver = boot(app);
+    let number = all_of(&driver, WidgetKind::NumberInput)[0];
+    driver.perform(number, NativeAction::Focus);
+    driver.pump(SETTLE);
+    press(&mut driver, Key::Character('a'), Modifiers::CONTROL);
+    for c in "42.5".chars() {
+        press(&mut driver, Key::Character(c), Modifiers::NONE);
+    }
+    press(&mut driver, Key::Enter, Modifiers::NONE);
+    assert_eq!(*hits.borrow(), ["changed"], "only the commit ran");
+}
+
+/// Shift-F10 asks for the focused widget's own context menu, but not for
+/// one behind a modal overlay: a button that keeps focus behind the
+/// dialog asks for nothing.
+fn shift_f10_asks_for_no_context_menu_behind_a_modal_overlay() {
+    let hits = Hits::default();
+    let h = hits.clone();
+    let app = App::new().window(
+        Window::new("Menu", move || {
+            let h = h.clone();
+            Button::new("Open")
+                .context_menu(|| Menu::new("").item(MenuItem::new("Rename", || {})))
+                .on_click(move || {
+                    h.borrow_mut().push("open");
+                    open_dialog(&h);
+                })
+                .into()
+        })
+        .size(360.0, 320.0),
+    );
+    let mut driver = boot(app);
+    let open = find_text(&driver, "Open");
+    driver.perform(open, NativeAction::Focus);
+    driver.pump(SETTLE);
+    // GNOME: Return clicks the focused button, which opens the dialog.
+    press(&mut driver, Key::Enter, Modifiers::NONE);
+    assert_eq!(*hits.borrow(), ["open"]);
+    assert_eq!(
+        driver.focused(),
+        Some(open),
+        "focus stays behind the dialog"
+    );
+    driver.clear_events();
+    press(&mut driver, Key::F(10), Modifiers::SHIFT);
+    let asked: Vec<_> = driver
+        .events()
+        .into_iter()
+        .filter(|e| matches!(e, Event::ContextMenuRequested { .. }))
+        .collect();
+    assert!(asked.is_empty(), "{asked:?}");
 }
 
 fn key_equivalents_click_their_buttons() {

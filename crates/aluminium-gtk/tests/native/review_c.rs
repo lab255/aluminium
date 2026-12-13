@@ -46,6 +46,10 @@ pub const CASES: &[Case] = &[
         a_modal_alert_blocks_every_window,
     ),
     (
+        "a_modal_alert_blocks_a_window_opened_while_it_is_up",
+        a_modal_alert_blocks_a_window_opened_while_it_is_up,
+    ),
+    (
         "the_frame_check_catches_a_displaced_widget",
         the_frame_check_catches_a_displaced_widget,
     ),
@@ -460,6 +464,67 @@ fn a_modal_alert_blocks_every_window() {
     let id = driver.alerts()[0].0;
     driver.respond_to_alert(id, Some(0)).unwrap();
     driver.pump(SETTLE);
+}
+
+/// libadwaita's app-modal alert, drawn inside its window, blocks a window
+/// opened while it is up (posted from elsewhere, as a timer or worker
+/// would), not only the windows that were open when it went up; and gives
+/// it back when answered.
+fn a_modal_alert_blocks_a_window_opened_while_it_is_up() {
+    if !GtkTestDriver::uses_libadwaita() {
+        // GTK's own modal alert window blocks its whole window group.
+        return;
+    }
+    let handle: Rc<RefCell<Option<aluminium_core::UiHandle>>> = Rc::default();
+    let h = handle.clone();
+    let mut driver = boot(
+        App::new().window(
+            Window::new("Owner", move || {
+                let h = h.clone();
+                Button::new("Ask")
+                    .on_click(move || {
+                        *h.borrow_mut() = aluminium_core::runtime::ui_handle();
+                        show_alert(
+                            AlertOptions::new("Sure?").presentation(DialogPresentation::Modal),
+                            |_| {},
+                        );
+                    })
+                    .into()
+            })
+            .size(400.0, 260.0),
+        ),
+    );
+    driver.perform(find_text(&driver, "Ask"), NativeAction::Click);
+    driver.pump(SETTLE);
+    let alerts = driver.alerts();
+    assert_eq!(alerts.len(), 1);
+    assert!(driver.alert_window(alerts[0].0).is_none(), "drawn inside");
+    let ui = handle.borrow().clone().expect("a UI handle");
+    ui.run_on_ui(|| {
+        open_window(Window::new("Later", || Text::new("later").into()).size(300.0, 200.0));
+    })
+    .unwrap();
+    driver.pump(SETTLE);
+    let later = (1..10)
+        .map(WindowId)
+        .filter_map(|id| driver.window(id))
+        .find(|w| w.title().as_deref() == Some("Later"))
+        .expect("the window opened later");
+    assert!(later.is_visible());
+    assert!(!later.is_sensitive(), "blocked by the app-modal alert");
+    // Without a window manager it opened on top of the alert: move it off
+    // before the alert's button is clicked.
+    driver
+        .place_native_window(later.upcast_ref(), 700, 500)
+        .unwrap();
+    driver.respond_to_alert(alerts[0].0, Some(0)).unwrap();
+    driver.pump(SETTLE);
+    assert!(driver.alerts().is_empty(), "answered");
+    assert!(
+        driver.window(MAIN).unwrap().is_sensitive(),
+        "owner sensitive"
+    );
+    assert!(later.is_sensitive(), "given back");
 }
 
 // ---- frame check -----------------------------------------------------------

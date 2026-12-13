@@ -11,11 +11,14 @@
 //! the user's `settings.ini`. Changes to any of these are followed. With
 //! libadwaita neither of the last two applies: its style manager loads its
 //! own stylesheet whatever the theme name, and follows only the colour
-//! scheme, so with no preference the appearance is light, as it renders.
+//! scheme, so with no portal preference the appearance is the style
+//! manager's own (light, or dark under `ADW_DEBUG_COLOR_SCHEME`).
 //!
 //! **Rendering it.** The effective appearance is written to
 //! `gtk-application-prefer-dark-theme`, so the theme's dark variant follows
-//! the system the way a libadwaita app would.
+//! the system the way a libadwaita app would. With libadwaita it is the
+//! style manager's colour scheme: forced only when it differs from what
+//! the manager would choose itself, and left to the manager otherwise.
 //!
 //! **Overrides.** GTK has one appearance per process, not per window, so a
 //! window's `SetWindowAppearance` override is applied to the whole
@@ -101,7 +104,8 @@ impl SystemAppearance {
     /// * `reduce_motion`: `gtk-enable-animations` off (GTK reads the
     ///   desktop's animation setting into it);
     /// * `increase_contrast`: the portal's `contrast`, GTK 4.20's
-    ///   `gtk-interface-contrast`, or a high-contrast theme;
+    ///   `gtk-interface-contrast`, a high-contrast theme, or libadwaita's
+    ///   style manager's high contrast;
     /// * `accent`: the portal's `accent-color`, when the desktop sets one;
     /// * `text_scale`: `gtk-xft-dpi` over 96 dpi (the desktop's text scaling
     ///   factor ends up there).
@@ -129,8 +133,11 @@ impl SystemAppearance {
             .as_ref()
             .and_then(|s| s.gtk_theme_name())
             .is_some_and(|name| name.to_ascii_lowercase().contains("highcontrast"));
-        environment.increase_contrast =
-            self.portal_contrast.get() == Some(1) || interface_more || theme_high;
+        // libadwaita's style manager also reads `ADW_DEBUG_HIGH_CONTRAST`.
+        environment.increase_contrast = self.portal_contrast.get() == Some(1)
+            || interface_more
+            || theme_high
+            || super::adw::high_contrast();
         environment.accent = self.portal_accent.get().map(|(r, g, b)| {
             let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
             Rgba::rgb(byte(r), byte(g), byte(b))
@@ -198,8 +205,14 @@ impl SystemAppearance {
         if let Some(appearance) = self.interface_color_scheme() {
             return appearance;
         }
-        if super::adw::enabled() {
-            return Appearance::Light;
+        // libadwaita ignores the theme name: its style manager's own
+        // preference stands.
+        if let Some(dark) = super::adw::system_dark() {
+            return if dark {
+                Appearance::Dark
+            } else {
+                Appearance::Light
+            };
         }
         if self.theme_is_dark_only() || self.initial_prefer_dark {
             Appearance::Dark

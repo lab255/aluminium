@@ -81,6 +81,10 @@ pub const CASES: &[Case] = &[
         an_alert_too_big_for_its_window_is_gtks_own,
     ),
     (
+        "return_answers_an_in_window_alert_with_its_default",
+        return_answers_an_in_window_alert_with_its_default,
+    ),
+    (
         "alerts_in_one_window_are_shown_one_at_a_time",
         alerts_in_one_window_are_shown_one_at_a_time,
     ),
@@ -833,6 +837,23 @@ fn an_alert_shows_its_buttons_and_reports_the_choice_once() {
         .filter(|e| matches!(e, Event::AlertCompleted { .. }))
         .count();
     assert_eq!(completions, 1);
+}
+
+/// A real Return press answers libadwaita's in-window alert with its
+/// default button: the window's key dispatch leaves the dialog its keys
+/// (it used to consume plain Return, so the alert stayed open).
+fn return_answers_an_in_window_alert_with_its_default() {
+    if !GtkTestDriver::uses_libadwaita() {
+        return;
+    }
+    let answers: Answers = Rc::default();
+    let mut driver = boot(alert_app(&answers, 1));
+    click_text(&mut driver, "Ask");
+    assert_eq!(driver.alerts().len(), 1);
+    driver.key_press(MAIN, Key::Enter, Modifiers::NONE);
+    driver.pump(SETTLE);
+    assert_eq!(*answers.borrow(), [Some(1)], "Keep, the default");
+    assert!(driver.alerts().is_empty());
 }
 
 /// With libadwaita, an alert too big for its window is GTK's alert dialog

@@ -150,7 +150,12 @@ pub(crate) mod adw {
         let list = tall.parent().expect("its list");
         let title = bounds(&find(&tall, "box", Some("title")), &list);
         let edge = bounds(&tall, &list);
-        let row_inset_horizontal = title.x() - edge.x();
+        // From the leading edge, which is the right one right to left.
+        let row_inset_horizontal = if tall.direction() == gtk4::TextDirection::Rtl {
+            (edge.x() + edge.width()) - (title.x() + title.width())
+        } else {
+            title.x() - edge.x()
+        };
         let row_inset_vertical = title.y() - edge.y();
 
         // A header bar with two packed buttons.
@@ -162,7 +167,13 @@ pub(crate) mod adw {
         bar.pack_start(&a);
         bar.pack_start(&b);
         lay_out(&window, &bar, PAGE_WIDTH);
-        let button = bounds(&b, &bar).x() - (bounds(&a, &bar).x() + bounds(&a, &bar).width());
+        // The space between them, whichever side B is packed on (B is
+        // left of A right to left).
+        let (ra, rb) = (bounds(&a, &bar), bounds(&b, &bar));
+        let button = f32::max(
+            rb.x() - (ra.x() + ra.width()),
+            ra.x() - (rb.x() + rb.width()),
+        );
         let min_hit_target = a.measure(gtk4::Orientation::Vertical, -1).0 as f32;
 
         let split = libadwaita::OverlaySplitView::new();
