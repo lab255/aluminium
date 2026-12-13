@@ -116,12 +116,13 @@ jobs:
 
       # at-spi2-core and dbus: the GTK suites check the AT-SPI tree, on a
       # session bus from dbus-run-session. libadwaita: aluminium-gtk's
-      # default `libadwaita` feature (D1, WS-6 Phase D).
+      # default `libadwaita` feature (D1, WS-6 Phase D). WebKitGTK 6:
+      # aluminium-gtk's default `webkit` feature (web views, WS-6 Phase E).
       - name: Install GTK 4 (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev xvfb at-spi2-core dbus
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev xvfb at-spi2-core dbus
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -396,7 +397,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-1 libadwaita-1-0 xvfb at-spi2-core dbus
+          sudo apt-get install -y --no-install-recommends libgtk-4-1 libadwaita-1-0 libwebkitgtk-6.0-4 xvfb at-spi2-core dbus
 
       - name: Run every example natively until its smoke timer quits it
         shell: bash
@@ -541,7 +542,7 @@ jobs:
       - name: Install GTK 4 (the workspace links it on Linux)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev
 
       - uses: dtolnay/rust-toolchain@stable
 
