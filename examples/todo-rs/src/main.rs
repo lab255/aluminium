@@ -33,9 +33,16 @@ struct Todos {
     items: Signal<Vec<Todo>>,
     next_id: Signal<u64>,
     selected: Signal<Option<u64>>,
-    /// The todos the last Clear Completed removed, with their positions,
-    /// while it can still be undone.
-    cleared: Signal<Option<Vec<(usize, Todo)>>>,
+    /// What the last Clear Completed removed, while it can be undone.
+    cleared: Signal<Option<Cleared>>,
+}
+
+/// A Clear Completed that can be undone: the order of every todo before
+/// it, by id, and the todos it removed.
+#[derive(Clone, PartialEq)]
+struct Cleared {
+    order: Vec<u64>,
+    removed: Vec<Todo>,
 }
 
 impl Todos {
@@ -92,44 +99,59 @@ impl Todos {
             .with(|items| items.iter().filter(|t| t.done).count())
     }
 
-    /// Remove every completed todo, remembering them (and where they were)
-    /// for Undo.
+    /// Remove every completed todo, remembering them (and the order
+    /// around them) for Undo.
     fn clear_completed(self) {
+        let order: Vec<u64> = self
+            .items
+            .with_untracked(|items| items.iter().map(|t| t.id).collect());
         let mut removed = Vec::new();
         self.items.update(|items| {
-            let mut index = 0;
             items.retain(|t| {
-                let keep = !t.done;
-                if !keep {
-                    removed.push((index, t.clone()));
+                if t.done {
+                    removed.push(t.clone());
                 }
-                index += 1;
-                keep
-            });
+                !t.done
+            })
         });
         if !removed.is_empty() {
-            self.cleared.set(Some(removed));
+            self.cleared.set(Some(Cleared { order, removed }));
         }
     }
 
-    /// Put the cleared todos back where they were.
+    /// Put the cleared todos back where they were, by id: the todos still
+    /// here keep their order around them, ones deleted since stay deleted,
+    /// and ones added since stay at the end.
     fn undo_clear(self) {
-        let Some(removed) = self.cleared.get_untracked() else {
+        let Some(Cleared { order, mut removed }) = self.cleared.get_untracked() else {
             return;
         };
         self.items.update(|items| {
-            for (index, todo) in removed {
-                let at = index.min(items.len());
-                items.insert(at, todo);
+            let mut current = std::mem::take(items);
+            for id in order {
+                if let Some(i) = current.iter().position(|t| t.id == id) {
+                    items.push(current.remove(i));
+                } else if let Some(i) = removed.iter().position(|t| t.id == id) {
+                    items.push(removed.remove(i));
+                }
             }
+            items.append(&mut current);
         });
         self.cleared.set(None);
     }
 }
 
 fn main() -> Result<(), aluminium::AluError> {
-    let todos = Todos::new();
-    App::new()
+    app().0.run()
+}
+
+/// The app, and the state it owns (returned for the tests).
+fn app() -> (App, Todos) {
+    // The state lives in a scope of its own, which goes when the app and
+    // its windows do.
+    let (scope, todos) = aluminium::reactive::create_scope(|| Todos::new());
+    let owner = Owner::new(scope);
+    let app = App::new()
         // TODO(WS-10B): declare these as `Commands`, so each idiom places
         // them. Until then they extend the menu bar's Edit menu.
         .menu_bar(move || {
@@ -155,15 +177,44 @@ fn main() -> Result<(), aluminium::AluError> {
                 .menu(Menu::standard_window())
         })
         .window(
-            Window::new("Todos", move || ui(todos))
-                // Window sizes are the app's choice; no token describes
-                // them. The minimum fits the entry row, a few rows and the
-                // footer inside the window margin on every platform.
-                .size(400.0, 520.0)
-                // As above.
-                .min_size(320.0, 380.0),
-        )
-        .run()
+            Window::new("Todos", move || {
+                owner.hold();
+                ui(todos)
+            })
+            // Window sizes are the app's choice; no token describes
+            // them. The minimum fits the entry row, a few rows and the
+            // footer inside the window margin on every platform.
+            .size(400.0, 520.0)
+            // As above.
+            .min_size(320.0, 380.0),
+        );
+    (app, todos)
+}
+
+/// Owns the scope the app's state lives in, and disposes it when its last
+/// holder lets go: the window builder (so the state goes with the app)
+/// and each window built from it (so no window outlives its state).
+#[derive(Clone)]
+struct Owner(std::rc::Rc<OwnedScope>);
+
+struct OwnedScope(aluminium::reactive::Scope);
+
+impl Drop for OwnedScope {
+    fn drop(&mut self) {
+        aluminium::reactive::dispose_scope(self.0);
+    }
+}
+
+impl Owner {
+    fn new(scope: aluminium::reactive::Scope) -> Self {
+        Owner(std::rc::Rc::new(OwnedScope(scope)))
+    }
+
+    /// Keep the state alive while the window being built is open.
+    fn hold(&self) {
+        let held = self.clone();
+        on_cleanup(move || drop(held));
+    }
 }
 
 fn ui(todos: Todos) -> View {
@@ -246,7 +297,9 @@ fn ui(todos: Todos) -> View {
             move || todos.cleared.with(Option::is_some),
             move || {
                 Dyn::new(move || {
-                    let n = todos.cleared.with(|c| c.as_ref().map_or(0, Vec::len));
+                    let n = todos
+                        .cleared
+                        .with(|c| c.as_ref().map_or(0, |c| c.removed.len()));
                     Banner::new(
                         Severity::Info,
                         format!("Cleared {n} completed {}", plural(n)),
@@ -299,4 +352,46 @@ fn todo_row(todos: Todos, todo: &Todo) -> ListRow {
             .on_toggle(move |value| todos.set_done(id, value))
             .a11y_label(format!("{} done", todo.title)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn titles(todos: Todos) -> Vec<String> {
+        todos
+            .items
+            .with_untracked(|items| items.iter().map(|t| t.title.clone()).collect())
+    }
+
+    /// Undo restores by id, not by index: deleting a todo before a cleared
+    /// one does not shift where the cleared one goes back.
+    #[test]
+    fn undo_puts_cleared_todos_back_among_the_survivors() {
+        let todos = Todos::new();
+        for title in ["first", "second", "third"] {
+            todos.add(title.into());
+        }
+        todos.set_done(2, true);
+        todos.clear_completed();
+        todos.delete(&[1]);
+        todos.add("fourth".into());
+        todos.undo_clear();
+        assert_eq!(titles(todos), ["second", "third", "fourth"]);
+    }
+}
+
+#[cfg(test)]
+mod owner_tests {
+    use super::*;
+
+    /// Dropping the app disposes the state it built, so building it again
+    /// (as the test kit does, many times) leaves no signals behind.
+    #[test]
+    fn dropping_the_app_disposes_its_state() {
+        let (app, todos) = app();
+        assert!(todos.items.try_with(|_| ()).is_ok());
+        drop(app);
+        assert!(todos.items.try_with(|_| ()).is_err());
+    }
 }
