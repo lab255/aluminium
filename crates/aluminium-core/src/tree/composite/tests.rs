@@ -639,14 +639,11 @@ fn random_value(rng: &mut Rng, ty: PropType) -> Value {
             if rng.below(4) == 0 {
                 Value::Null
             } else {
-                let word: &str = rng.pick(&["", "Alpha", "fill", "120", "add"]);
-                text(word)
+                const WORDS: [&str; 5] = ["", "Alpha", "fill", "120", "add"];
+                text(WORDS[rng.below(WORDS.len() as u64) as usize])
             }
         }
-        PropType::Enum(names) => {
-            let name: &str = rng.pick(names);
-            text(name)
-        }
+        PropType::Enum(names) => text(names[rng.below(names.len() as u64) as usize]),
         PropType::Color => Value::Color(match rng.below(3) {
             0 => ColorSpec::Token("Accent".into()),
             1 => ColorSpec::System(crate::protocol::SystemColor::Label),
