@@ -127,6 +127,28 @@ pub trait TestDriverExt: BackendTestDriver {
         None
     }
 
+    /// Where `id` shows in its window's content coordinates (those of the
+    /// top-level frames, where a pointer press lands), converted by the
+    /// platform from the widget's native geometry: scroll offsets and
+    /// split panes counted as the platform places them. `None` (the
+    /// default): [`DriverTarget`] adds up the native frames of the widget
+    /// and its ancestors instead.
+    fn window_frame(&self, id: WidgetId) -> Option<Result<aluminium_core::Rect, String>> {
+        let _ = id;
+        None
+    }
+
+    /// The metrics table the driver's core lays out with
+    /// (`UiCore::metrics`): its platform and layout metrics. A backend in
+    /// production mode installs its own table there; a test driver in
+    /// heuristic mode may keep the core's defaults, which report another
+    /// platform. `None` (the default): the driver does not say.
+    fn installed_layout_metrics(
+        &self,
+    ) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
+        None
+    }
+
     /// The titles of the alerts `window` shows, front first, read from
     /// the platform. `None` (the default): the driver cannot tell.
     fn alert_titles(&self, window: WindowId) -> Option<Vec<String>> {
@@ -192,6 +214,14 @@ pub trait TestDriverExt: BackendTestDriver {
     /// `None`: the shadow keeps the headless capabilities.
     fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
         None
+    }
+
+    /// The app the shadow runs, from the one the scenario builds: the
+    /// same adjustments the driver made to the app it launched (a pinned
+    /// control tier), so both resolve the same tier with the same
+    /// capabilities. The default: unchanged.
+    fn shadow_app(&self, app: App) -> App {
+        app
     }
 
     /// The URLs the app opened since the driver began intercepting them
@@ -290,6 +320,7 @@ impl<D: TestDriverExt> DriverTarget<D> {
     /// same control tier and composes the same fallbacks as the backend's
     /// core does.
     pub fn new(driver: D, shadow_app: App) -> Self {
+        let shadow_app = driver.shadow_app(shadow_app);
         let shadow = match driver.capabilities() {
             Some(capabilities) => HeadlessTarget::with_capabilities(shadow_app, capabilities),
             None => HeadlessTarget::new(shadow_app),
@@ -639,13 +670,29 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
     /// The driver's clipboard, if it equals the shadow's.
     /// Placed by the shadow: frames match the backend's after every step
     /// (they are compared), so the point is where the platform shows it.
-    /// Placed natively: the widget's frame as the driver reads it back,
-    /// plus each native ancestor's (the frames a production capture may
-    /// let differ from the shadow's). A split pane starts where the split
+    /// Placed natively: converted by the platform
+    /// ([`TestDriverExt::window_frame`]), which counts scroll offsets.
+    /// Without that, the widget's frame as the driver reads it back, plus
+    /// each native ancestor's (the frames a production capture may let
+    /// differ from the shadow's). A split pane starts where the split
     /// view's dividers put it, from the panes the backend was given and the
     /// split view's native width.
     fn window_frame(&self, id: WidgetId) -> Result<(WindowId, aluminium_core::Rect), String> {
         let tree = self.driver_tree();
+        if let Some(placed) = self.driver.window_frame(id) {
+            let mut parent = tree.node(id).map(|n| n.parent);
+            while let Some(up) = parent {
+                match up {
+                    NativeParent::Window(window) => return Ok((window, placed?)),
+                    other => {
+                        parent = crate::tree::container_of(other)
+                            .and_then(|c| tree.node(c))
+                            .map(|n| n.parent);
+                    }
+                }
+            }
+            return Err(format!("{id} has no window in the native tree"));
+        }
         let native = |id: WidgetId| -> Result<(aluminium_core::Rect, NativeParent), String> {
             let node = tree
                 .node(id)
@@ -932,6 +979,17 @@ impl TestDriverExt for HeadlessDriver {
 
     fn alert_titles(&self, window: WindowId) -> Option<Vec<String>> {
         self.target.alert_titles(window).ok()
+    }
+
+    fn installed_layout_metrics(
+        &self,
+    ) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
+        let metrics = self.target.ui.core().metrics();
+        Some((metrics.platform(), metrics.layout_metrics()))
+    }
+
+    fn window_frame(&self, id: WidgetId) -> Option<Result<aluminium_core::Rect, String>> {
+        Some(self.target.window_frame(id).map(|(_, frame)| frame))
     }
 
     fn context_menu_items(&self, window: WindowId) -> Option<Option<Vec<String>>> {

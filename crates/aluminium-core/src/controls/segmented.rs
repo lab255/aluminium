@@ -168,6 +168,7 @@ fn build(s: Segmented) -> View {
         theme: theme.clone(),
         pick: Rc::new(|t: &Theme| t.components.segmented),
         flags: Rc::new(move || m.flags(false)),
+        cap: super::state::control_cap(props.size),
     };
     let size = props.size;
     let segments = {
@@ -230,6 +231,14 @@ fn segment(
             flags.enabled = group.is_enabled();
             flags
         }),
+        // Inside the track's padding.
+        cap: Some(Rc::new(move |t: &Theme| {
+            let inset = t.components.segmented.rest.padding.map_or(0.0, |p| {
+                let p = p.resolve(t);
+                p.top + p.bottom
+            });
+            t.metrics.control_height(size) - inset
+        })),
     };
     let p = painter.clone();
     let text = Text::new(item)

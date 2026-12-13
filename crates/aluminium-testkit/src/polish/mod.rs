@@ -1276,36 +1276,63 @@ impl std::fmt::Display for Pending {
 pub const REPORTED_TABLE: &str = "metric_matches_platform (reported table)";
 
 /// What [`check_layout`] could not judge on `layout`. Today: the reported
-/// half of [`metric_matches_platform`] when the metrics laid out with are
-/// the core's defaults ([`Controls::CoreDefault`], a native driver in
-/// heuristic mode): the backend has no `PlatformMetrics` getter the
-/// testkit can read, so its reported table is not compared. A suite prints
-/// these beside its pass/fail count, so the gap stays visible until the
-/// getter lands.
+/// half of [`metric_matches_platform`] when the shadow laid out with the
+/// core's defaults ([`Controls::CoreDefault`], a native driver in
+/// heuristic mode) and the driver's core is not on the preset platform's
+/// own table ([`Layout::installed`]: a test driver that keeps the core's
+/// defaults, or a driver that does not report its table). A suite prints
+/// these beside its pass/fail count, so the gap stays visible.
 pub fn pending_criteria(layout: &Layout) -> Vec<Pending> {
     let mut out = Vec::new();
-    if layout.metrics.controls != Controls::Preset {
-        out.push(Pending {
-            criterion: REPORTED_TABLE,
-            reason: format!(
-                "the backend's PlatformMetrics table is not read back (no getter on the native \
-                 test driver; WS-1 request), so it is not compared with {}",
+    if layout.metrics.controls != Controls::Preset && installed_table(layout).is_none() {
+        let reason = match &layout.installed {
+            Some((platform, _)) => format!(
+                "the driver's core lays out with a {platform:?} PlatformMetrics table (the \
+                 core's defaults, which a test driver in heuristic mode keeps), not the \
+                 backend's own, so the backend's table is not compared with {}",
                 layout.reference.source
             ),
+            None => format!(
+                "the driver does not report the PlatformMetrics table its core lays out with \
+                 (TestDriverExt::installed_layout_metrics), so it is not compared with {}",
+                layout.reference.source
+            ),
+        };
+        out.push(Pending {
+            criterion: REPORTED_TABLE,
+            reason,
         });
     }
     out
 }
 
+/// The table [`metric_matches_platform`] compares with the reference when
+/// the layout was not laid out with the preset's: the one the driver's
+/// core lays out with ([`Layout::installed`]), if it is the preset's
+/// platform's (a core still on the defaults reports another).
+fn installed_table(layout: &Layout) -> Option<LayoutMetrics> {
+    let platform = match layout.preset {
+        Preset::MacOS => Platform::MacOS,
+        Preset::Windows => Platform::Windows,
+        Preset::Gnome => Platform::Linux,
+    };
+    layout
+        .installed
+        .filter(|(p, _)| *p == platform)
+        .map(|(_, table)| table)
+}
+
 /// **`metric_matches_platform`**: the layout metrics in use are the
 /// platform's.
 ///
-/// * **Reported.** The backend's reported table
-///   (`PlatformMetrics::layout_metrics` of the metrics laid out with)
-///   equals the [`PlatformReference`]'s, field by field, unless the
-///   metrics are the core's defaults ([`Controls::CoreDefault`]: a test
-///   driver in heuristic mode reports macOS's table whatever the host,
-///   which says nothing about the platform). That case is not a pass:
+/// * **Reported.** The backend's table equals the
+///   [`PlatformReference`]'s, field by field. That is the metrics laid out
+///   with (`PlatformMetrics::layout_metrics`). When those are the core's
+///   defaults ([`Controls::CoreDefault`], a native driver in heuristic
+///   mode), it is the table the driver's core lays out with
+///   ([`Layout::installed`], `UiCore::metrics`), if that is the preset
+///   platform's. A core still on the defaults reports macOS whatever the
+///   host, which says nothing about the platform. That case is not a pass:
 ///   [`pending_criteria`] reports it as [`REPORTED_TABLE`].
 /// * **Produced.** Each metric probe produces the reference value: the
 ///   gaps between consecutive `metric.<space>:g` siblings (along the axis
@@ -1317,8 +1344,14 @@ pub fn pending_criteria(layout: &Layout) -> Vec<Pending> {
 pub fn metric_matches_platform(layout: &Layout) -> Vec<Violation> {
     let mut out = Vec::new();
     let reference = &layout.reference;
-    if layout.metrics.controls == Controls::Preset {
-        let reported = aluminium_core::metrics::PlatformMetrics::layout_metrics(&layout.metrics);
+    let reported = if layout.metrics.controls == Controls::Preset {
+        Some(aluminium_core::metrics::PlatformMetrics::layout_metrics(
+            &layout.metrics,
+        ))
+    } else {
+        installed_table(layout)
+    };
+    if let Some(reported) = reported {
         let reported = PlatformReference {
             source: String::new(),
             layout: reported,

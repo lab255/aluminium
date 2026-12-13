@@ -495,8 +495,57 @@ fn a_group_titles_its_content_on_the_group_surface() {
         );
         let group = &ui.widgets[&tagged(&ui, tags::GROUP)[0]];
         assert_eq!(group.a11y_label.as_deref(), Some("Network"));
-        assert_eq!(group.corner_radius, theme.metrics.radius.large, "{name}");
+        assert_eq!(group.corner_radius, theme.metrics.radius_group, "{name}");
         spacing_on_scale(&ui, &theme).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+/// WS-9 Phase D: a group and a plain (boxed) list are drawn with the
+/// group's own tokens, `RadiusGroup` and `GroupBorder`, not a step of the
+/// radius scale and the separator. Fluent's settings card is 4pt; a design
+/// kit's group is 1.5× its base radius, which is neither its control
+/// (`medium`) nor its large radius, so the kit tells the tokens apart. The
+/// border is checked with a `GroupBorder` no theme uses.
+#[test]
+fn a_group_and_a_boxed_list_use_the_group_radius_and_border() {
+    use crate::components::content::{List, ListRow};
+    use crate::protocol::Rgba;
+    use crate::theme::kit::DesignKit;
+    use crate::theme::ColorToken;
+    let own = Rgba::rgb(1, 2, 3);
+    for (name, mut theme) in [
+        ("fluent", Theme::fluent()),
+        ("kit", DesignKit::aluminium().build()),
+    ] {
+        let r = theme.metrics.radius;
+        let group_radius = theme.metrics.radius_group;
+        if name == "fluent" {
+            assert_eq!(group_radius, 4.0);
+        } else {
+            assert!(
+                group_radius != r.medium && group_radius != r.large,
+                "the kit's group radius {group_radius} is a radius step ({r:?})"
+            );
+        }
+        theme.colors.set(ColorToken::GroupBorder, own);
+        let ui = run(theme, 400.0, 400.0, || -> View {
+            crate::view::Column::new()
+                .child(Group::new("Network").child(Text::new("Connected")))
+                .child(
+                    List::new(
+                        || vec![1u32, 2],
+                        |n| *n,
+                        |n| ListRow::new(format!("row {n}")),
+                    )
+                    .label("Rows"),
+                )
+                .into()
+        });
+        for tag in [tags::GROUP, tags::LIST] {
+            let w = &ui.widgets[&tagged(&ui, tag)[0]];
+            assert_eq!(w.corner_radius, group_radius, "{name} {tag}");
+            assert_eq!(w.border_color, Some(own), "{name} {tag}");
+        }
     }
 }
 

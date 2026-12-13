@@ -414,9 +414,23 @@ impl Win32TestDriver {
     /// A widget's native rectangle in logical points, relative to its
     /// protocol parent's coordinate space (the space of `SetFrame`).
     fn native_frame(&self, id: WidgetId) -> Option<Rect> {
+        self.placed_frame(id, false)
+    }
+
+    /// Where a widget shows in its window's client area, in logical points
+    /// (the space of top-level frames, where a pointer press lands):
+    /// mapped by `MapWindowPoints`, so a scroll view's offset and a split
+    /// pane's position are counted as Win32 placed them.
+    pub fn window_frame(&self, id: WidgetId) -> Option<Rect> {
+        self.placed_frame(id, true)
+    }
+
+    /// [`Self::native_frame`], or with `in_window` [`Self::window_frame`].
+    fn placed_frame(&self, id: WidgetId, in_window: bool) -> Option<Rect> {
         let st = self.session.shared.state.borrow();
         let w = st.widgets.get(&id.0)?;
         let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
+        let window = st.windows.get(&w.window.0)?;
         let (parent, scroll_offset_px) = match w.parent {
             NativeParent::Window(win) => (st.windows.get(&win.0)?.hwnd, 0),
             NativeParent::SurfaceContent(s) => (st.widgets.get(&s.0)?.hwnd, 0),
@@ -424,6 +438,8 @@ impl Win32TestDriver {
                 let p = st.widgets.get(&s.0)?;
                 (p.hwnd, p.scroll.as_ref().map_or(0, |sc| sc.offset_px))
             }
+            // In the window's space the protocol parent is not needed.
+            _ if in_window => (window.hwnd, 0),
             _ => return None,
         };
         let mut rect = screen_rect(w.hwnd)?;
@@ -437,7 +453,6 @@ impl Win32TestDriver {
                 rect.bottom = rect.bottom.max(updown.bottom);
             }
         }
-        let window = st.windows.get(&w.window.0)?;
         let mut corners = [
             POINT {
                 x: rect.left,
@@ -463,9 +478,14 @@ impl Win32TestDriver {
         let scale = f64::from(dpi as f32 / 96.0);
         let edge = |px: i32| (f64::from(px) / scale) as f32;
         let (left, top) = (edge(corners[0].x), edge(corners[0].y));
+        let (origin_x, origin_y) = if in_window {
+            (0.0, 0.0)
+        } else {
+            (edge(corners[2].x), edge(corners[2].y - scroll_offset_px))
+        };
         Some(Rect::new(
-            left - edge(corners[2].x),
-            top - edge(corners[2].y - scroll_offset_px),
+            left - origin_x,
+            top - origin_y,
             edge(corners[1].x) - left,
             edge(corners[1].y) - top,
         ))
@@ -1165,6 +1185,22 @@ impl Win32TestDriver {
             .state
             .try_borrow()
             .is_ok_and(|st| st.window_ids.contains_key(&super::util::key(root)))
+    }
+
+    /// The insets `window` last reported to its core with
+    /// `WindowInsetsChanged` (its Fluent title band and caption buttons);
+    /// `None` for a window that never reported any (a standard frame).
+    pub fn reported_window_insets(
+        &self,
+        window: WindowId,
+    ) -> Option<aluminium_core::protocol::WindowInsets> {
+        self.session
+            .shared
+            .state
+            .borrow()
+            .windows
+            .get(&window.0)
+            .and_then(|w| w.insets)
     }
 
     pub fn window_hwnd(&self, window: WindowId) -> Option<HWND> {

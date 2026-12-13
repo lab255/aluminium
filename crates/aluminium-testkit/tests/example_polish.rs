@@ -80,9 +80,6 @@ struct Known {
 /// * `no_clipped_text` in crud's list at 200% text (WS-10): a `ListRow`
 ///   title neither wraps nor truncates, so a long name runs past the
 ///   sidebar.
-/// * `no_clipped_text` on colors' switch help under Fluent at the minimum
-///   width (WS-10): in a row card (Windows settings rows, d314ecd) the
-///   help label is given one line though its text wraps to two.
 /// * `window_margin` on counter's leading and top edges (WS-7): the
 ///   page's growing, centring `VStack` is not a native view, so the
 ///   assertion takes the content's union (centred in the page) for the
@@ -114,9 +111,6 @@ const KNOWN: &[Known] = &[
         assertion: "no_clipped_text",
         contains: "Mustermann",
     },
-    // TEMP until #45: colors-rs's "Snaps each channel to a multiple of
-    // 51." clip entry is removed here, because WS-9D's footnote line height
-    // (14 to 16) fixes it on the combined tree. Take #45's version.
     Known {
         example: "counter-rs",
         assertion: "window_margin",
@@ -535,10 +529,13 @@ fn check_stack(
 
 /// A centred page keeps its margin (which `window_margin` cannot see:
 /// [`KNOWN`]): mounted in a window too small for it, the page's scroll
-/// view holds exactly the content plus the margin on each side.
+/// view holds exactly the content plus the window margin at the sides
+/// and the block margin above and below (`Space::WindowMarginBlock`: 24
+/// on GNOME, where the sides are 12; the same as the sides elsewhere).
 fn centred_margin(content: impl Fn() -> View + Clone + 'static, preset: Preset) -> Vec<String> {
     let (layout, _) = tagged(MountOptions::new(preset, (40.0, 40.0)), content);
     let margin = layout.theme.space(Space::WindowMargin);
+    let block = layout.theme.space(Space::WindowMarginBlock);
     let mut out = Vec::new();
     for scroll in layout
         .nodes
@@ -563,10 +560,10 @@ fn centred_margin(content: impl Fn() -> View + Clone + 'static, preset: Preset) 
         };
         let (w, h) = scroll.content_size.unwrap_or((0.0, 0.0));
         let (around_x, around_y) = ((w - (x1 - x0)) / 2.0, (h - (y1 - y0)) / 2.0);
-        if (around_x - margin).abs() > 0.01 || (around_y - margin).abs() > 0.01 {
+        if (around_x - margin).abs() > 0.01 || (around_y - block).abs() > 0.01 {
             out.push(format!(
                 "{preset}: the page keeps {around_x} x {around_y} around its content \
-                 (scroll content {w}x{h}), not the window margin {margin}"
+                 (scroll content {w}x{h}), not the window margin {margin} x {block}"
             ));
         }
     }
@@ -575,21 +572,6 @@ fn centred_margin(content: impl Fn() -> View + Clone + 'static, preset: Preset) 
 
 /// The examples whose page centres its content.
 const CENTRED: [&str; 1] = ["counter-rs"];
-
-/// TEMP until #45 (WS-9D): on the combined WS-7D and WS-9D tree, a centred
-/// page under GNOME keeps 12 x 24 around its content, not 12 on each side.
-/// WS-9D fixes it when #45 merges; then take #45's version and drop this.
-/// Each entry is (preset, message fragment) and must still happen.
-const CENTRED_KNOWN: &[(Preset, &str)] =
-    &[(Preset::Gnome, "the page keeps 12 x 24 around its content")];
-
-/// Whether `failure` of [`centred_margin`] under `preset` is a
-/// [`CENTRED_KNOWN`] entry (TEMP until #45).
-fn centred_known(preset: Preset, failure: &str) -> Option<usize> {
-    CENTRED_KNOWN
-        .iter()
-        .position(|(p, contains)| *p == preset && failure.contains(contains))
-}
 
 /// How many nodes of `layout` carry a tag named `name`.
 fn count_tagged(layout: &Layout, name: &str) -> usize {
@@ -668,25 +650,14 @@ fn the_rebuilt_examples_pass_polish_under_every_preset() {
             }
         }
     }
-    // TEMP until #45: CENTRED_KNOWN entries are skipped here.
-    let mut centred_matched = vec![false; CENTRED_KNOWN.len()];
     for name in CENTRED {
         for preset in Preset::ALL {
             let content = move || (Example::named(name).app().windows[0].builder)();
-            for f in centred_margin(content, preset) {
-                match centred_known(preset, &f) {
-                    Some(i) => centred_matched[i] = true,
-                    None => failures.push(format!("{name} centred margin: {f}")),
-                }
-            }
-        }
-    }
-    for ((preset, contains), matched) in CENTRED_KNOWN.iter().zip(centred_matched) {
-        if !matched {
-            failures.push(format!(
-                "known centred-margin failure under {preset} ({contains:?}) no longer happens: \
-                 delete its entry"
-            ));
+            failures.extend(
+                centred_margin(content, preset)
+                    .into_iter()
+                    .map(|f| format!("{name} centred margin: {f}")),
+            );
         }
     }
     failures.extend(missing);
@@ -840,12 +811,7 @@ fn a_centred_page_without_its_margin_fails() {
             !centred_margin(page(false), preset).is_empty(),
             "{preset}: a zero margin passed"
         );
-        // TEMP until #45: CENTRED_KNOWN failures are left out.
-        let with_margin: Vec<String> = centred_margin(page(true), preset)
-            .into_iter()
-            .filter(|f| centred_known(preset, f).is_none())
-            .collect();
-        assert_eq!(with_margin, Vec::<String>::new());
+        assert_eq!(centred_margin(page(true), preset), Vec::<String>::new());
     }
 }
 

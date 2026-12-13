@@ -469,6 +469,12 @@ pub enum Step {
     /// bar. Both read back from the target
     /// ([`ScenarioTarget::window_insets`], [`ScenarioTarget::window_frame`]).
     ExpectClearsTitleBar { target: Locator, bar: f32 },
+    /// A pointer aimed at the located widget's centre (where
+    /// [`Step::PointerClick`] presses, [`ScenarioTarget::window_frame`])
+    /// lands inside its window and inside every scroll view enclosing it:
+    /// after a scroll, the pointer follows the content to where the
+    /// platform shows it.
+    ExpectPointerInView { target: Locator },
     /// Whether the located widget has been scrolled into view: the
     /// reference records the `ScrollToVisible` it was sent, a native
     /// driver reads whether the platform shows it within its scroll view
@@ -652,6 +658,9 @@ impl fmt::Display for Step {
             Step::PointerClick { target } => write!(f, "pointer click at the centre of {target}"),
             Step::ExpectClearsTitleBar { target, bar } => {
                 write!(f, "expect {target} below a title bar of at least {bar}pt")
+            }
+            Step::ExpectPointerInView { target } => {
+                write!(f, "expect a pointer aimed at {target} to land in view")
             }
             Step::ExpectScrolledIntoView { target, shown } => {
                 write!(f, "expect {target} scrolled into view {shown}")
@@ -1094,6 +1103,14 @@ impl Scenario {
         self.step(Step::ExpectClearsTitleBar {
             target: target.into(),
             bar,
+        })
+    }
+
+    /// Expect a pointer aimed at `target` to land inside its window and
+    /// every enclosing scroll view ([`Step::ExpectPointerInView`]).
+    pub fn expect_pointer_in_view(self, target: impl Into<Locator>) -> Self {
+        self.step(Step::ExpectPointerInView {
+            target: target.into(),
         })
     }
 
@@ -1913,6 +1930,47 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                         "expected {id} to clear the top inset {}, but its top edge is at {}",
                         insets.top, frame.y
                     ));
+                }
+                Ok(())
+            })(),
+            Step::ExpectPointerInView { target: locator } => (|| {
+                let tree = target.tree();
+                let id = locator.resolve(&tree)?;
+                let (window, frame) = target.window_frame(id)?;
+                let (x, y) = (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0);
+                let inside = |r: Rect| {
+                    x >= r.x - 0.01
+                        && x <= r.x + r.width + 0.01
+                        && y >= r.y - 0.01
+                        && y <= r.y + r.height + 0.01
+                };
+                let size = tree
+                    .windows
+                    .iter()
+                    .find(|w| w.id == window)
+                    .ok_or_else(|| format!("{window:?} is not open"))?;
+                if !inside(Rect::new(0.0, 0.0, size.width, size.height)) {
+                    return Err(format!(
+                        "expected a pointer aimed at {id} to land in {window:?} ({}x{}), but \
+                         it lands at ({x}, {y})",
+                        size.width, size.height
+                    ));
+                }
+                let mut parent = tree.node(id).map(|n| n.parent);
+                while let Some(up) = parent {
+                    let Some(container) = crate::tree::container_of(up) else {
+                        break;
+                    };
+                    if let aluminium_core::NativeParent::ScrollContent(scroll) = up {
+                        let (_, view) = target.window_frame(scroll)?;
+                        if !inside(view) {
+                            return Err(format!(
+                                "expected a pointer aimed at {id} to land in its scroll view \
+                                 {scroll} at {view:?}, but it lands at ({x}, {y})"
+                            ));
+                        }
+                    }
+                    parent = tree.node(container).map(|n| n.parent);
                 }
                 Ok(())
             })(),

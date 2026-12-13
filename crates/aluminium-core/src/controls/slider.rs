@@ -98,11 +98,13 @@ fn build(
         theme: theme.clone(),
         pick: Rc::new(|t: &Theme| t.components.slider),
         flags: flags.clone(),
+        cap: None,
     };
     let thumb = Painter {
         theme: theme.clone(),
         pick: Rc::new(|t: &Theme| t.components.slider_thumb),
         flags,
+        cap: None,
     };
 
     // The rail is two surfaces either side of the thumb, sharing the free
@@ -226,8 +228,5 @@ fn filled_paint(track: &Painter, el: &mut Element, filled: bool) {
         Prop::Background,
     );
     let p = track.clone();
-    el.push_dynamic(Prop::CornerRadius, move || {
-        let style = p.style();
-        p.theme.with(|t| style.radius.map_or(0.0, |r| r.resolve(t)))
-    });
+    el.push_dynamic(Prop::CornerRadius, move || p.radius());
 }

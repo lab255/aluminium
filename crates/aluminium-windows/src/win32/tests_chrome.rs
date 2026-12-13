@@ -209,6 +209,7 @@ fn a_full_size_content_window_reports_its_title_band_once() {
     assert!(insets.trailing >= 90.0, "the buttons cover {insets:?}");
     assert_eq!(insets.leading, 0.0);
     assert_eq!(driver.window_snapshot(W).unwrap().insets, insets);
+    assert_eq!(driver.reported_window_insets(W), Some(insets));
 
     // A resize that keeps the window restored changes nothing.
     driver.resize_window(W, 520.0, 360.0).unwrap();
@@ -248,6 +249,7 @@ fn a_plain_window_keeps_its_title_bar_and_reports_no_insets() {
     let _serial = serial();
     let (driver, events) = launch(chrome_app(WindowStyle::Plain));
     assert!(insets_reports(&events).is_empty(), "{events:?}");
+    assert_eq!(driver.reported_window_insets(W), None);
     let hwnd = driver.window_hwnd(W).unwrap();
     let surface = nth(&driver, WidgetKind::Surface, 0);
     let top = screen_rect(driver.hwnd(surface).unwrap()).top;

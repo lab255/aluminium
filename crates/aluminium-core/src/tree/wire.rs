@@ -649,7 +649,7 @@ mod tests {
     #[test]
     fn golden_bytes() {
         let cases: Vec<(Vec<u8>, &str)> = vec![
-            // version 4, Vec len 3, CreateNode(0) id 1 kind Label(3),
+            // version 5, Vec len 3, CreateNode(0) id 1 kind Label(3),
             // InsertChild(3) 1 2 None, RemoveNode(4) 300 (varint ac 02).
             (
                 encode(&vec![
