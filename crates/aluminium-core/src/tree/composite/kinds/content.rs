@@ -114,7 +114,10 @@ pub(crate) static FIELD: CompositeSpec =
         )
         .props(&[
             PropSpec::text("label", "The label, and the control's accessible name."),
-            PropSpec::opt_text("help", "Help text, and the control's accessible description."),
+            PropSpec::opt_text(
+                "help",
+                "Help text, and the control's accessible description.",
+            ),
             PropSpec::opt_text("error", "An error, shown in the danger colour while set."),
             PropSpec::flag("required", false, "Mark the label with an asterisk."),
         ])
@@ -172,8 +175,14 @@ pub(crate) static GROUP: CompositeSpec =
     .doc("A titled group box around content.")
     .props(&[
         PropSpec::opt_text("title", "The group's title."),
-        PropSpec::length("padding", "The padding inside the box (the theme's when unset)."),
-        PropSpec::length("spacing", "The gap between children (the theme's when unset)."),
+        PropSpec::length(
+            "padding",
+            "The padding inside the box (the theme's when unset).",
+        ),
+        PropSpec::length(
+            "spacing",
+            "The gap between children (the theme's when unset).",
+        ),
     ])
     .slots(&[SlotSpec::new("children", "The group's content, in order.")]);
 
@@ -181,8 +190,10 @@ pub(crate) static GROUP: CompositeSpec =
 
 const ROW_FIELDS: &[&str] = &["key", "title", "subtitle", "icon"];
 
-pub(crate) static LIST: CompositeSpec =
-    CompositeSpec::new("List", "components::content::List", |c| {
+pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
+    "List",
+    "components::content::List",
+    |c| {
         let items: Vec<ListItem<String>> = c
             .records("items")
             .into_iter()
@@ -206,10 +217,8 @@ pub(crate) static LIST: CompositeSpec =
             list = list.label(label);
         }
         // Reports the user's selections, not the client's.
-        let selected = c.bound_reporting::<Vec<String>>(
-            "selected",
-            c.emitter_with(NodeEventKind::Selected),
-        );
+        let selected =
+            c.bound_reporting::<Vec<String>>("selected", c.emitter_with(NodeEventKind::Selected));
         match c.choice("selection").as_str() {
             "Multiple" => list = list.multi_selection(selected),
             "Single" => {
@@ -231,35 +240,36 @@ pub(crate) static LIST: CompositeSpec =
             _ => {}
         }
         list.into()
-    })
-    .doc(
-        "A list of rows from data. Reports `Selected` with the selected keys when \
+    },
+)
+.doc(
+    "A list of rows from data. Reports `Selected` with the selected keys when \
          the user changes the selection, and `Activated` on a double click or \
          Return.",
+)
+.props(&[
+    PropSpec::new(
+        "items",
+        PropType::Records(ROW_FIELDS),
+        PropDefault::Null,
+        "The rows: records with a `key` (its index when unset), `title`, `subtitle` and `icon`.",
+    ),
+    PropSpec::opt_text("label", "The list's accessible name."),
+    PropSpec::choice(
+        "selection",
+        &["None", "Single", "Multiple"],
+        "Single",
+        "How many rows can be selected.",
+    ),
+    PropSpec::new(
+        "selected",
+        PropType::TextList,
+        PropDefault::Null,
+        "The selected rows' keys; the user's selection writes it back.",
     )
-    .props(&[
-        PropSpec::new(
-            "items",
-            PropType::Records(ROW_FIELDS),
-            PropDefault::Null,
-            "The rows: records with a `key` (its index when unset), `title`, `subtitle` and `icon`.",
-        ),
-        PropSpec::opt_text("label", "The list's accessible name."),
-        PropSpec::choice(
-            "selection",
-            &["None", "Single", "Multiple"],
-            "Single",
-            "How many rows can be selected.",
-        ),
-        PropSpec::new(
-            "selected",
-            PropType::TextList,
-            PropDefault::Null,
-            "The selected rows' keys; the user's selection writes it back.",
-        )
-        .bound(),
-    ])
-    .events(&["Selected", "Activated"]);
+    .bound(),
+])
+.events(&["Selected", "Activated"]);
 
 // --- Feedback -----------------------------------------------------------------
 
@@ -282,7 +292,10 @@ pub(crate) static EMPTY_STATE: CompositeSpec =
         PropSpec::text("title", "The headline."),
         PropSpec::opt_text("message", "Explanatory text."),
         PropSpec::opt_text("icon", "A symbol name."),
-        PropSpec::opt_text("action", "The action button's title (no button when unset)."),
+        PropSpec::opt_text(
+            "action",
+            "The action button's title (no button when unset).",
+        ),
     ])
     .events(&["Invoked"]);
 
@@ -330,7 +343,10 @@ pub(crate) static BANNER: CompositeSpec =
         PropSpec::text("title", "The headline."),
         PropSpec::opt_text("message", "Explanatory text."),
         PropSpec::opt_text("icon", "A symbol name (the severity's when unset)."),
-        PropSpec::opt_text("action", "The action button's title (no button when unset)."),
+        PropSpec::opt_text(
+            "action",
+            "The action button's title (no button when unset).",
+        ),
         PropSpec::flag("dismissible", false, "Show a close button."),
         PropSpec::opt_text("dismissTitle", "The close button's accessible name."),
     ])
@@ -357,7 +373,14 @@ pub(crate) static PROGRESS_VIEW: CompositeSpec =
         PropSpec::number("value", 0.0, "The progress, between min and max.").bound(),
         PropSpec::number("min", 0.0, "The smallest value."),
         PropSpec::number("max", 1.0, "The largest value."),
-        PropSpec::flag("indeterminate", false, "Show activity without a known amount."),
+        PropSpec::flag(
+            "indeterminate",
+            false,
+            "Show activity without a known amount.",
+        ),
         PropSpec::opt_text("label", "The label above the bar."),
-        PropSpec::opt_text("valueLabel", "Text describing the value (a percentage when unset)."),
+        PropSpec::opt_text(
+            "valueLabel",
+            "Text describing the value (a percentage when unset).",
+        ),
     ]);

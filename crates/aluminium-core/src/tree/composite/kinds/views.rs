@@ -20,18 +20,29 @@ pub(crate) static SPLIT_VIEW: CompositeSpec =
         if let Some(name) = c.opt_text("autosave") {
             split = split.autosave(name);
         }
-        for child in c.slot("panes") {
-            let pane = match child.as_kind(&PANE) {
+        // A split view has two or three panes: missing ones are empty,
+        // extra ones are not shown.
+        let mut panes: Vec<Pane> = c
+            .slot("panes")
+            .iter()
+            .take(3)
+            .map(|child| match child.as_kind(&PANE) {
                 Some(pane) => self::pane(&pane),
                 None => Pane::new(child.view()),
-            };
+            })
+            .collect();
+        while panes.len() < 2 {
+            panes.push(Pane::new(Column::new()));
+        }
+        for pane in panes {
             split = split.pane(pane);
         }
         split.into()
     })
     .doc(
-        "Side-by-side panes with draggable dividers. Its `panes` slot takes `Pane`s \
-         (any other node is a pane with the default size). Reports `SplitChanged` \
+        "Side-by-side panes with draggable dividers. Its `panes` slot takes two or \
+         three `Pane`s (any other node is a pane with the default size; missing \
+         panes are empty, a fourth and later are not shown). Reports `SplitChanged` \
          when the user drags a divider or collapses a pane.",
     )
     .props(&[
@@ -46,13 +57,25 @@ pub(crate) static SPLIT_VIEW: CompositeSpec =
     .events(&["SplitChanged"]);
 
 pub(crate) static PANE: CompositeSpec = CompositeSpec::new("Pane", "view::Pane", |c| {
-    SplitView::new().pane(pane(c)).into()
+    // Outside a split view a pane is just its content.
+    match c.first("content") {
+        Some(child) => child.view(),
+        None => Column::new().into(),
+    }
 })
-.doc("One pane of a `SplitView`, read as data by its split view.")
+.doc("One pane of a `SplitView`, read as data by its split view (outside one, just its content).")
 .props(&[
-    PropSpec::number("size", 240.0, "The initial width (ignored for the last pane)."),
+    PropSpec::number(
+        "size",
+        240.0,
+        "The initial width (ignored for the last pane).",
+    ),
     PropSpec::number("min", 0.0, "The narrowest the user may drag it."),
-    PropSpec::number("max", 0.0, "The widest the user may drag it (0 for no limit)."),
+    PropSpec::number(
+        "max",
+        0.0,
+        "The widest the user may drag it (0 for no limit).",
+    ),
     PropSpec::flag("collapsible", false, "Let the user collapse it."),
     PropSpec::flag("collapsed", false, "Start collapsed (implies collapsible)."),
 ])
@@ -142,7 +165,11 @@ pub(crate) static LOG_VIEW: CompositeSpec = CompositeSpec::new("LogView", "view:
         "Set to append text (lines end with a newline); it reads back as empty once appended.",
     )
     .bound(),
-    PropSpec::number("maxLines", 0.0, "Drop the oldest lines past this many (0 for no limit)."),
+    PropSpec::number(
+        "maxLines",
+        0.0,
+        "Drop the oldest lines past this many (0 for no limit).",
+    ),
     PropSpec::flag("followTail", true, "Keep the newest line in view."),
 ]);
 
@@ -171,7 +198,11 @@ pub(crate) static ICON: CompositeSpec = CompositeSpec::new("Icon", "view::IconVi
 )
 .props(&[
     PropSpec::text("icon", "The icon's kebab-case name (`chevron-left`)."),
-    PropSpec::number("size", 0.0, "The size in points (the body text size when 0)."),
+    PropSpec::number(
+        "size",
+        0.0,
+        "The size in points (the body text size when 0).",
+    ),
     PropSpec::color("color", "The tint (the label colour when unset)."),
     PropSpec::opt_text("a11yLabel", "The accessible name (decorative when unset)."),
 ]);

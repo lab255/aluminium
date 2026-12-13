@@ -20,7 +20,10 @@ pub fn color_token_named(name: &str) -> Option<ColorToken> {
 
 /// The space named `name` (its variant name).
 pub fn space_named(name: &str) -> Option<Space> {
-    Space::ALL.iter().copied().find(|s| format!("{s:?}") == name)
+    Space::ALL
+        .iter()
+        .copied()
+        .find(|s| format!("{s:?}") == name)
 }
 
 /// Every metric token, in declaration order.

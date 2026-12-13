@@ -5,6 +5,1806 @@ export const schema = {
     "expanded": 1000,
     "medium": 600
   },
+  "composites": [
+    {
+      "builder": "view::Button",
+      "doc": "A push button. Reports `Invoked` when pressed.",
+      "events": [
+        "Invoked"
+      ],
+      "name": "Button",
+      "props": [
+        {
+          "bound": false,
+          "default": "",
+          "doc": "The button's title.",
+          "name": "label",
+          "names": [],
+          "type": "Text"
+        },
+        {
+          "bound": false,
+          "default": "Normal",
+          "doc": "Default answers Return, Cancel answers Escape.",
+          "name": "role",
+          "names": [
+            "Normal",
+            "Default",
+            "Cancel",
+            "Destructive"
+          ],
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": "Automatic",
+          "doc": "The button's visual style (the role's and platform's when Automatic).",
+          "name": "buttonStyle",
+          "names": [
+            "Automatic",
+            "Bordered",
+            "Prominent",
+            "Plain",
+            "Link"
+          ],
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": true,
+          "doc": "Whether the control accepts input.",
+          "name": "enabled",
+          "names": [],
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": "Inherit",
+          "doc": "The size class: inherited from the enclosing container by default.",
+          "name": "controlSize",
+          "names": [
+            "Inherit",
+            "Small",
+            "Regular",
+            "Large"
+          ],
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The accessible name, when the visible label is not enough.",
+          "name": "a11yLabel",
+          "names": [],
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": "Auto",
+          "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "name": "controlStyle",
+          "names": [
+            "Auto",
+            "Native",
+            "Themed"
+          ],
+          "type": "Enum"
+        }
+      ],
+      "slots": [],
+      "tag": 864557713
+    },
+    {
+      "builder": "view::TextInput",
+      "doc": "A single-line text field. Reports `TextChanged` and `Submitted`.",
+      "events": [
+        "TextChanged",
+        "Submitted"
+      ],
+      "name": "TextInput",
+      "props": [
+        {
+          "bound": true,
+          "default": "",
+          "doc": "The text; the control writes the user's edits back.",
+          "name": "text",
+          "names": [],
+          "type": "Text"
+        },
+        {
+          "bound": false,
+          "default": "",
+          "doc": "Shown while the text is empty.",
+          "name": "placeholder",
+          "names": [],
+          "type": "Text"
+        },
+        {
+          "bound": false,
+          "default": true,
+          "doc": "Whether the control accepts input.",
+          "name": "enabled",
+          "names": [],
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": "Inherit",
+          "doc": "The size class: inherited from the enclosing container by default.",
+          "name": "controlSize",
+          "names": [
+            "Inherit",
+            "Small",
+            "Regular",
+            "Large"
+          ],
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The accessible name, when the visible label is not enough.",
+          "name": "a11yLabel",
+          "names": [],
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": "Auto",
+          "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "name": "controlStyle",
+          "names": [
+            "Auto",
+            "Native",
+            "Themed"
+          ],
+          "type": "Enum"
+        }
+      ],
+      "slots": [],
+      "tag": 3565472930
+    },
+    {
+      "builder": "view::SecureInput",
+      "doc": "A password field. Reports `TextChanged` and `Submitted`.",
+      "events": [
+        "TextChanged",
+        "Submitted"
+      ],
+      "name": "SecureInput",
+      "props": [
+        {
+          "bound": true,
+          "default": "",
+          "doc": "The text; the control writes the user's edits back.",
+          "name": "text",
+          "names": [],
+          "type": "Text"
+        },
+        {
+          "bound": false,
+          "default": "",
+          "doc": "Shown while the text is empty.",
+          "name": "placeholder",
+          "names": [],
+          "type": "Text"
+        },
+        {
+          "bound": false,
+          "default": true,
+          "doc": "Whether the control accepts input.",
+          "name": "enabled",
+          "names": [],
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": "Inherit",
+          "doc": "The size class: inherited from the enclosing container by default.",
+          "name": "controlSize",
+          "names": [
+            "Inherit",
+            "Small",
+            "Regular",
+            "Large"
+          ],
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The accessible name, when the visible label is not enough.",
+          "name": "a11yLabel",
+          "names": [],
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": "Auto",
+          "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "name": "controlStyle",
+          "names": [
+            "Auto",
+            "Native",
+            "Themed"
+          ],
+          "type": "Enum"
+        }
+      ],
+      "slots": [],
+      "tag": 3886582836
+    },
+    {
+      "builder": "controls::SearchField",
+      "doc": "A search field. Reports `TextChanged` and `Submitted`.",
+      "events": [
+        "TextChanged",
+        "Submitted"
+      ],
+      "name": "SearchField",
+      "props": [
+        {
+          "bound": true,
+          "default": "",
+          "doc": "The query; the field writes the user's edits back.",
+          "name": "text",
+          "names": [],
+          "type": "Text"
+        },
+        {
+          "bound": false,
+          "default": "",
+          "doc": "Shown while the query is empty.",
+          "name": "placeholder",
+          "names": [],
+          "type": "Text"
+        },
+        {
+          "bound": false,
+          "default": true,
+          "doc": "Whether the control accepts input.",
+          "name": "enabled",
+          "names": [],
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The accessible name, when the visible label is not enough.",
+          "name": "a11yLabel",
+          "names": [],
+          "type": "OptText"
+        }
+      ],
+      "slots": [],
+      "tag": 537749507
+    },
+    {
+      "builder": "view::Checkbox",
+      "doc": "A checkbox with a label. Reports `Toggled`.",
+      "events": [
+        "Toggled"
+      ],
+      "name": "Checkbox",
+      "props": [
+        {
+          "bound": false,
+          "default": "",
+          "doc": "The checkbox's label.",
+          "name": "label",
+          "names": [],
+          "type": "Text"
+        },
+        {
+          "bound": true,
+          "default": false,
+          "doc": "Whether it is checked; the user's clicks write it back.",
+          "name": "checked",
+          "names": [],
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": true,
+          "doc": "Whether the control accepts input.",
+          "name": "enabled",
+          "names": [],
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": "Inherit",
+          "doc": "The size class: inherited from the enclosing container by default.",
+          "name": "controlSize",
+          "names": [
+            "Inherit",
+            "Small",
+            "Regular",
+            "Large"
+          ],
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The accessible name, when the visible label is not enough.",
+          "name": "a11yLabel",
+          "names": [],
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": "Auto",
+          "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "name": "controlStyle",
+          "names": [
+            "Auto",
+            "Native",
+            "Themed"
+          ],
+          "type": "Enum"
+        }
+      ],
+      "slots": [],
+      "tag": 755256
+    },
+    {
+      "builder": "view::Switch",
+      "doc": "An on/off switch. Reports `Toggled`.",
+      "events": [
+        "Toggled"
+      ],
+      "name": "Switch",
+      "props": [
+        {
+          "bound": true,
+          "default": false,
+          "doc": "Whether it is on; the user's clicks write it back.",
+          "name": "on",
+          "names": [],
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": true,
+          "doc": "Whether the control accepts input.",
+          "name": "enabled",
+          "names": [],
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": "Inherit",
+          "doc": "The size class: inherited from the enclosing container by default.",
+          "name": "controlSize",
+          "names": [
+            "Inherit",
+            "Small",
+            "Regular",
+            "Large"
+          ],
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The accessible name, when the visible label is not enough.",
+          "name": "a11yLabel",
+          "names": [],
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": "Auto",
+          "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "name": "controlStyle",
+          "names": [
+            "Auto",
+            "Native",
+            "Themed"
+          ],
+          "type": "Enum"
+        }
+      ],
+      "slots": [],
+      "tag": 3656636817
+    },
+    {
+      "builder": "view::Select",
+      "doc": "A pop-up menu of choices. Reports `SelectionChanged`.",
+      "events": [
+        "SelectionChanged"
+      ],
+      "name": "Select",
+      "props": [
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The choices' titles.",
+          "name": "items",
+          "names": [],
+          "type": "TextList"
+        },
+        {
+          "bound": true,
+          "default": 0,
+          "doc": "The chosen item's index; the user's choice writes it back.",
+          "name": "selected",
+          "names": [],
+          "type": "Int"
+        },
+        {
+          "bound": false,
+          "default": true,
+          "doc": "Whether the control accepts input.",
+          "name": "enabled",
+          "names": [],
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": "Inherit",
+          "doc": "The size class: inherited from the enclosing container by default.",
+          "name": "controlSize",
+          "names": [
+            "Inherit",
+            "Small",
+            "Regular",
+            "Large"
+          ],
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The accessible name, when the visible label is not enough.",
+          "name": "a11yLabel",
+          "names": [],
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": "Auto",
+          "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "name": "controlStyle",
+          "names": [
+            "Auto",
+            "Native",
+            "Themed"
+          ],
+          "type": "Enum"
+        }
+      ],
+      "slots": [],
+      "tag": 1049176909
+    },
+    {
+      "builder": "view::RadioGroup",
+      "doc": "A column of radio buttons. Reports `SelectionChanged`.",
+      "events": [
+        "SelectionChanged"
+      ],
+      "name": "RadioGroup",
+      "props": [
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The choices' titles.",
+          "name": "items",
+          "names": [],
+          "type": "TextList"
+        },
+        {
+          "bound": true,
+          "default": 0,
+          "doc": "The chosen item's index; the user's choice writes it back.",
+          "name": "selected",
+          "names": [],
+          "type": "Int"
+        },
+        {
+          "bound": false,
+          "default": true,
+          "doc": "Whether the control accepts input.",
+          "name": "enabled",
+          "names": [],
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": "Inherit",
+          "doc": "The size class: inherited from the enclosing container by default.",
+          "name": "controlSize",
+          "names": [
+            "Inherit",
+            "Small",
+            "Regular",
+            "Large"
+          ],
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The accessible name, when the visible label is not enough.",
+          "name": "a11yLabel",
+          "names": [],
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": "Auto",
+          "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "name": "controlStyle",
+          "names": [
+            "Auto",
+            "Native",
+            "Themed"
+          ],
+          "type": "Enum"
+        }
+      ],
+      "slots": [],
+      "tag": 3935905351
+    },
+    {
+      "builder": "controls::Segmented",
+      "doc": "A segmented control. Reports `SelectionChanged`.",
+      "events": [
+        "SelectionChanged"
+      ],
+      "name": "Segmented",
+      "props": [
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The segments' titles.",
+          "name": "items",
+          "names": [],
+          "type": "TextList"
+        },
+        {
+          "bound": true,
+          "default": 0,
+          "doc": "The chosen segment's index; the user's choice writes it back.",
+          "name": "selected",
+          "names": [],
+          "type": "Int"
+        },
+        {
+          "bound": false,
+          "default": true,
+          "doc": "Whether the control accepts input.",
+          "name": "enabled",
+          "names": [],
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": "Inherit",
+          "doc": "The size class: inherited from the enclosing container by default.",
+          "name": "controlSize",
+          "names": [
+            "Inherit",
+            "Small",
+            "Regular",
+            "Large"
+          ],
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The accessible name, when the visible label is not enough.",
+          "name": "a11yLabel",
+          "names": [],
+          "type": "OptText"
+        }
+      ],
+      "slots": [],
+      "tag": 2697897479
+    },
+    {
+      "builder": "view::Slider",
+      "doc": "A slider over a range. Reports `ValueChanged`.",
+      "events": [
+        "ValueChanged"
+      ],
+      "name": "Slider",
+      "props": [
+        {
+          "bound": false,
+          "default": 0.0,
+          "doc": "The smallest value.",
+          "name": "min",
+          "names": [],
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": 1.0,
+          "doc": "The largest value.",
+          "name": "max",
+          "names": [],
+          "type": "Number"
+        },
+        {
+          "bound": true,
+          "default": 0.0,
+          "doc": "The value; the user's drags write it back.",
+          "name": "value",
+          "names": [],
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": true,
+          "doc": "Whether the control accepts input.",
+          "name": "enabled",
+          "names": [],
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": "Inherit",
+          "doc": "The size class: inherited from the enclosing container by default.",
+          "name": "controlSize",
+          "names": [
+            "Inherit",
+            "Small",
+            "Regular",
+            "Large"
+          ],
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The accessible name, when the visible label is not enough.",
+          "name": "a11yLabel",
+          "names": [],
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": "Auto",
+          "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "name": "controlStyle",
+          "names": [
+            "Auto",
+            "Native",
+            "Themed"
+          ],
+          "type": "Enum"
+        }
+      ],
+      "slots": [],
+      "tag": 2608119836
+    },
+    {
+      "builder": "view::NumberInput",
+      "doc": "A numeric field with a stepper. Reports `ValueChanged`.",
+      "events": [
+        "ValueChanged"
+      ],
+      "name": "NumberInput",
+      "props": [
+        {
+          "bound": false,
+          "default": 0.0,
+          "doc": "The smallest value.",
+          "name": "min",
+          "names": [],
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": 100.0,
+          "doc": "The largest value.",
+          "name": "max",
+          "names": [],
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": 1.0,
+          "doc": "The stepper's increment.",
+          "name": "step",
+          "names": [],
+          "type": "Number"
+        },
+        {
+          "bound": true,
+          "default": 0.0,
+          "doc": "The value; the user's edits write it back.",
+          "name": "value",
+          "names": [],
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": true,
+          "doc": "Whether the control accepts input.",
+          "name": "enabled",
+          "names": [],
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": "Inherit",
+          "doc": "The size class: inherited from the enclosing container by default.",
+          "name": "controlSize",
+          "names": [
+            "Inherit",
+            "Small",
+            "Regular",
+            "Large"
+          ],
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The accessible name, when the visible label is not enough.",
+          "name": "a11yLabel",
+          "names": [],
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": "Auto",
+          "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "name": "controlStyle",
+          "names": [
+            "Auto",
+            "Native",
+            "Themed"
+          ],
+          "type": "Enum"
+        }
+      ],
+      "slots": [],
+      "tag": 759828932
+    },
+    {
+      "builder": "view::ProgressBar",
+      "doc": "A progress bar.",
+      "events": [],
+      "name": "ProgressBar",
+      "props": [
+        {
+          "bound": false,
+          "default": 0.0,
+          "doc": "The smallest value.",
+          "name": "min",
+          "names": [],
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": 1.0,
+          "doc": "The largest value.",
+          "name": "max",
+          "names": [],
+          "type": "Number"
+        },
+        {
+          "bound": true,
+          "default": 0.0,
+          "doc": "The progress, between min and max.",
+          "name": "value",
+          "names": [],
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "Show activity without a known amount.",
+          "name": "indeterminate",
+          "names": [],
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": "Auto",
+          "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "name": "controlStyle",
+          "names": [
+            "Auto",
+            "Native",
+            "Themed"
+          ],
+          "type": "Enum"
+        }
+      ],
+      "slots": [],
+      "tag": 1398226719
+    },
+    {
+      "builder": "view::Divider",
+      "doc": "A separator line.",
+      "events": [],
+      "name": "Divider",
+      "props": [
+        {
+          "bound": false,
+          "default": "Auto",
+          "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "name": "controlStyle",
+          "names": [
+            "Auto",
+            "Native",
+            "Themed"
+          ],
+          "type": "Enum"
+        }
+      ],
+      "slots": [],
+      "tag": 1263386310
+    },
+    {
+      "builder": "components::layout::VStack",
+      "doc": "A vertical stack.",
+      "events": [],
+      "name": "VStack",
+      "props": [
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The gap between children (the theme's default when unset).",
+          "name": "spacing",
+          "names": [],
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": "Default",
+          "doc": "Cross-axis alignment of the children (the stack's default: stretched in a VStack, first baselines in an HStack).",
+          "name": "align",
+          "names": [
+            "Default",
+            "Start",
+            "Center",
+            "End",
+            "Stretch",
+            "Baseline"
+          ],
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": "Start",
+          "doc": "Main-axis distribution of the children.",
+          "name": "justify",
+          "names": [
+            "Start",
+            "Center",
+            "End",
+            "SpaceBetween",
+            "SpaceAround",
+            "SpaceEvenly"
+          ],
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "Fill the space the parent leaves.",
+          "name": "grow",
+          "names": [],
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": "Inherit",
+          "doc": "The size class: inherited from the enclosing container by default.",
+          "name": "controlSize",
+          "names": [
+            "Inherit",
+            "Small",
+            "Regular",
+            "Large"
+          ],
+          "type": "Enum"
+        }
+      ],
+      "slots": [
+        {
+          "doc": "The stack's children, in order.",
+          "name": "children"
+        }
+      ],
+      "tag": 1487339523
+    },
+    {
+      "builder": "components::layout::HStack",
+      "doc": "A horizontal stack.",
+      "events": [],
+      "name": "HStack",
+      "props": [
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The gap between children (the theme's default when unset).",
+          "name": "spacing",
+          "names": [],
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": "Default",
+          "doc": "Cross-axis alignment of the children (the stack's default: stretched in a VStack, first baselines in an HStack).",
+          "name": "align",
+          "names": [
+            "Default",
+            "Start",
+            "Center",
+            "End",
+            "Stretch",
+            "Baseline"
+          ],
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": "Start",
+          "doc": "Main-axis distribution of the children.",
+          "name": "justify",
+          "names": [
+            "Start",
+            "Center",
+            "End",
+            "SpaceBetween",
+            "SpaceAround",
+            "SpaceEvenly"
+          ],
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "Fill the space the parent leaves.",
+          "name": "grow",
+          "names": [],
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": "Inherit",
+          "doc": "The size class: inherited from the enclosing container by default.",
+          "name": "controlSize",
+          "names": [
+            "Inherit",
+            "Small",
+            "Regular",
+            "Large"
+          ],
+          "type": "Enum"
+        }
+      ],
+      "slots": [
+        {
+          "doc": "The stack's children, in order.",
+          "name": "children"
+        }
+      ],
+      "tag": 1780117481
+    },
+    {
+      "builder": "components::layout::Grid",
+      "doc": "A grid: children fill its columns row by row.",
+      "events": [],
+      "name": "Grid",
+      "props": [
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The columns: each `fit`, `fill`, `fill:<weight>` or a width in points.",
+          "name": "columns",
+          "names": [],
+          "type": "TextList"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The gap between rows and columns.",
+          "name": "spacing",
+          "names": [],
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The gap between rows.",
+          "name": "rowSpacing",
+          "names": [],
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The gap between columns.",
+          "name": "columnSpacing",
+          "names": [],
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": "Default",
+          "doc": "Cells' vertical alignment.",
+          "name": "align",
+          "names": [
+            "Default",
+            "Start",
+            "Center",
+            "End",
+            "Stretch",
+            "Baseline"
+          ],
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": "Inherit",
+          "doc": "The size class: inherited from the enclosing container by default.",
+          "name": "controlSize",
+          "names": [
+            "Inherit",
+            "Small",
+            "Regular",
+            "Large"
+          ],
+          "type": "Enum"
+        }
+      ],
+      "slots": [
+        {
+          "doc": "The stack's children, in order.",
+          "name": "children"
+        }
+      ],
+      "tag": 800286385
+    },
+    {
+      "builder": "components::layout::Inset",
+      "doc": "Content inset by a margin on every edge.",
+      "events": [],
+      "name": "Inset",
+      "props": [
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The margin (the theme's default when unset).",
+          "name": "insets",
+          "names": [],
+          "type": "Length"
+        }
+      ],
+      "slots": [
+        {
+          "doc": "The inset content.",
+          "name": "content"
+        }
+      ],
+      "tag": 621513670
+    },
+    {
+      "builder": "components::layout::Page",
+      "doc": "A window's or pane's content: margins, spacing and scrolling.",
+      "events": [],
+      "name": "Page",
+      "props": [
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The page margin (the idiom's when unset).",
+          "name": "margin",
+          "names": [],
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The gap between children (the idiom's when unset).",
+          "name": "spacing",
+          "names": [],
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": "Automatic",
+          "doc": "Whether the page scrolls when its content is taller.",
+          "name": "scroll",
+          "names": [
+            "Automatic",
+            "Never"
+          ],
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": "Inherit",
+          "doc": "The size class: inherited from the enclosing container by default.",
+          "name": "controlSize",
+          "names": [
+            "Inherit",
+            "Small",
+            "Regular",
+            "Large"
+          ],
+          "type": "Enum"
+        }
+      ],
+      "slots": [
+        {
+          "doc": "The stack's children, in order.",
+          "name": "children"
+        }
+      ],
+      "tag": 3896349078
+    },
+    {
+      "builder": "components::layout::ControlSizeScope",
+      "doc": "Gives the controls in its content a size class.",
+      "events": [],
+      "name": "ControlSizeScope",
+      "props": [
+        {
+          "bound": false,
+          "default": "Regular",
+          "doc": "The size class the content's controls inherit.",
+          "name": "controlSize",
+          "names": [
+            "Inherit",
+            "Small",
+            "Regular",
+            "Large"
+          ],
+          "type": "Enum"
+        }
+      ],
+      "slots": [
+        {
+          "doc": "The scoped content.",
+          "name": "content"
+        }
+      ],
+      "tag": 2715390109
+    },
+    {
+      "builder": "components::content::Form",
+      "doc": "A form of sections of labelled fields, in the idiom's form style. Its `sections` slot takes `Section`s; a `Field` or `LabeledContent` there joins the last section.",
+      "events": [],
+      "name": "Form",
+      "props": [
+        {
+          "bound": false,
+          "default": "Automatic",
+          "doc": "How labels and controls are laid out.",
+          "name": "style",
+          "names": [
+            "Automatic",
+            "Grouped",
+            "Columns",
+            "Stacked"
+          ],
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": "Page",
+          "doc": "Where the form is presented, for resolving `Automatic`.",
+          "name": "context",
+          "names": [
+            "Page",
+            "Dialog"
+          ],
+          "type": "Enum"
+        }
+      ],
+      "slots": [
+        {
+          "doc": "The form's sections, in order.",
+          "name": "sections"
+        }
+      ],
+      "tag": 3229946727
+    },
+    {
+      "builder": "components::content::Section",
+      "doc": "A form section: an optional title and footer around rows. Its `rows` slot takes `Field`s and `LabeledContent`s (any other node is a row without a label). Outside a `Form` it renders as a form of one section.",
+      "events": [],
+      "name": "Section",
+      "props": [
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The section's title.",
+          "name": "title",
+          "names": [],
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Text under the section.",
+          "name": "footer",
+          "names": [],
+          "type": "OptText"
+        }
+      ],
+      "slots": [
+        {
+          "doc": "The section's rows, in order.",
+          "name": "rows"
+        }
+      ],
+      "tag": 763853676
+    },
+    {
+      "builder": "components::content::Field",
+      "doc": "A labelled control: label, control, help, error and a required mark. The first control in its `control` slot is labelled by the field for assistive technology.",
+      "events": [],
+      "name": "Field",
+      "props": [
+        {
+          "bound": false,
+          "default": "",
+          "doc": "The label, and the control's accessible name.",
+          "name": "label",
+          "names": [],
+          "type": "Text"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Help text, and the control's accessible description.",
+          "name": "help",
+          "names": [],
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "An error, shown in the danger colour while set.",
+          "name": "error",
+          "names": [],
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "Mark the label with an asterisk.",
+          "name": "required",
+          "names": [],
+          "type": "Bool"
+        }
+      ],
+      "slots": [
+        {
+          "doc": "The field's control.",
+          "name": "control"
+        }
+      ],
+      "tag": 263732487
+    },
+    {
+      "builder": "components::content::LabeledContent",
+      "doc": "A label beside or above read-only content: a form row that is not a field.",
+      "events": [],
+      "name": "LabeledContent",
+      "props": [
+        {
+          "bound": false,
+          "default": "",
+          "doc": "The label.",
+          "name": "label",
+          "names": [],
+          "type": "Text"
+        }
+      ],
+      "slots": [
+        {
+          "doc": "The labelled content.",
+          "name": "content"
+        }
+      ],
+      "tag": 2064409553
+    },
+    {
+      "builder": "components::content::Group",
+      "doc": "A titled group box around content.",
+      "events": [],
+      "name": "Group",
+      "props": [
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The group's title.",
+          "name": "title",
+          "names": [],
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The padding inside the box (the theme's when unset).",
+          "name": "padding",
+          "names": [],
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The gap between children (the theme's when unset).",
+          "name": "spacing",
+          "names": [],
+          "type": "Length"
+        }
+      ],
+      "slots": [
+        {
+          "doc": "The group's content, in order.",
+          "name": "children"
+        }
+      ],
+      "tag": 91525164
+    },
+    {
+      "builder": "components::content::List",
+      "doc": "A list of rows from data. Reports `Selected` with the selected keys when the user changes the selection, and `Activated` on a double click or Return.",
+      "events": [
+        "Selected",
+        "Activated"
+      ],
+      "name": "List",
+      "props": [
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The rows: records with a `key` (its index when unset), `title`, `subtitle` and `icon`.",
+          "name": "items",
+          "names": [
+            "key",
+            "title",
+            "subtitle",
+            "icon"
+          ],
+          "type": "Records"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The list's accessible name.",
+          "name": "label",
+          "names": [],
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": "Single",
+          "doc": "How many rows can be selected.",
+          "name": "selection",
+          "names": [
+            "None",
+            "Single",
+            "Multiple"
+          ],
+          "type": "Enum"
+        },
+        {
+          "bound": true,
+          "default": null,
+          "doc": "The selected rows' keys; the user's selection writes it back.",
+          "name": "selected",
+          "names": [],
+          "type": "TextList"
+        }
+      ],
+      "slots": [],
+      "tag": 2368288673
+    },
+    {
+      "builder": "components::content::EmptyState",
+      "doc": "A placeholder for empty content. Reports `Invoked` when its action is pressed.",
+      "events": [
+        "Invoked"
+      ],
+      "name": "EmptyState",
+      "props": [
+        {
+          "bound": false,
+          "default": "",
+          "doc": "The headline.",
+          "name": "title",
+          "names": [],
+          "type": "Text"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Explanatory text.",
+          "name": "message",
+          "names": [],
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "A symbol name.",
+          "name": "icon",
+          "names": [],
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The action button's title (no button when unset).",
+          "name": "action",
+          "names": [],
+          "type": "OptText"
+        }
+      ],
+      "slots": [],
+      "tag": 2285939763
+    },
+    {
+      "builder": "components::content::Banner",
+      "doc": "An inline message with a severity. Reports `Invoked` for its action and `Dismissed` for its close button.",
+      "events": [
+        "Invoked",
+        "Dismissed"
+      ],
+      "name": "Banner",
+      "props": [
+        {
+          "bound": false,
+          "default": "Info",
+          "doc": "How serious the message is.",
+          "name": "severity",
+          "names": [
+            "Info",
+            "Success",
+            "Warning",
+            "Error"
+          ],
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": "",
+          "doc": "The headline.",
+          "name": "title",
+          "names": [],
+          "type": "Text"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Explanatory text.",
+          "name": "message",
+          "names": [],
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "A symbol name (the severity's when unset).",
+          "name": "icon",
+          "names": [],
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The action button's title (no button when unset).",
+          "name": "action",
+          "names": [],
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "Show a close button.",
+          "name": "dismissible",
+          "names": [],
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The close button's accessible name.",
+          "name": "dismissTitle",
+          "names": [],
+          "type": "OptText"
+        }
+      ],
+      "slots": [],
+      "tag": 784896431
+    },
+    {
+      "builder": "components::content::ProgressView",
+      "doc": "A labelled progress bar.",
+      "events": [],
+      "name": "ProgressView",
+      "props": [
+        {
+          "bound": true,
+          "default": 0.0,
+          "doc": "The progress, between min and max.",
+          "name": "value",
+          "names": [],
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": 0.0,
+          "doc": "The smallest value.",
+          "name": "min",
+          "names": [],
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": 1.0,
+          "doc": "The largest value.",
+          "name": "max",
+          "names": [],
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "Show activity without a known amount.",
+          "name": "indeterminate",
+          "names": [],
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The label above the bar.",
+          "name": "label",
+          "names": [],
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Text describing the value (a percentage when unset).",
+          "name": "valueLabel",
+          "names": [],
+          "type": "OptText"
+        }
+      ],
+      "slots": [],
+      "tag": 4098143159
+    },
+    {
+      "builder": "view::SplitView",
+      "doc": "Side-by-side panes with draggable dividers. Its `panes` slot takes two or three `Pane`s (any other node is a pane with the default size; missing panes are empty, a fourth and later are not shown). Reports `SplitChanged` when the user drags a divider or collapses a pane.",
+      "events": [
+        "SplitChanged"
+      ],
+      "name": "SplitView",
+      "props": [
+        {
+          "bound": false,
+          "default": 0.0,
+          "doc": "Collapse the first collapsible pane when narrower than this (0 for never).",
+          "name": "collapseBelow",
+          "names": [],
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "A name to save the pane sizes under.",
+          "name": "autosave",
+          "names": [],
+          "type": "OptText"
+        }
+      ],
+      "slots": [
+        {
+          "doc": "The panes, leading to trailing.",
+          "name": "panes"
+        }
+      ],
+      "tag": 1690228038
+    },
+    {
+      "builder": "view::Pane",
+      "doc": "One pane of a `SplitView`, read as data by its split view (outside one, just its content).",
+      "events": [],
+      "name": "Pane",
+      "props": [
+        {
+          "bound": false,
+          "default": 240.0,
+          "doc": "The initial width (ignored for the last pane).",
+          "name": "size",
+          "names": [],
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": 0.0,
+          "doc": "The narrowest the user may drag it.",
+          "name": "min",
+          "names": [],
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": 0.0,
+          "doc": "The widest the user may drag it (0 for no limit).",
+          "name": "max",
+          "names": [],
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "Let the user collapse it.",
+          "name": "collapsible",
+          "names": [],
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "Start collapsed (implies collapsible).",
+          "name": "collapsed",
+          "names": [],
+          "type": "Bool"
+        }
+      ],
+      "slots": [
+        {
+          "doc": "The pane's content.",
+          "name": "content"
+        }
+      ],
+      "tag": 3559369675
+    },
+    {
+      "builder": "view::WebView",
+      "doc": "A web page. Reports `Navigated`, `TitleChanged` and `Message` (from the page's script). Setting `postMessage` sends the text to the page.",
+      "events": [
+        "Navigated",
+        "TitleChanged",
+        "Message"
+      ],
+      "name": "WebView",
+      "props": [
+        {
+          "bound": false,
+          "default": "",
+          "doc": "The page's address.",
+          "name": "url",
+          "names": [],
+          "type": "Text"
+        },
+        {
+          "bound": true,
+          "default": "",
+          "doc": "Set to send a message to the page; it reads back as empty once sent.",
+          "name": "postMessage",
+          "names": [],
+          "type": "Text"
+        }
+      ],
+      "slots": [],
+      "tag": 2945439788
+    },
+    {
+      "builder": "view::LogView",
+      "doc": "A scrolling, append-only log. Setting `append` adds the text at the end. A change to `maxLines` or `followTail` starts a new, empty log.",
+      "events": [],
+      "name": "LogView",
+      "props": [
+        {
+          "bound": true,
+          "default": "",
+          "doc": "Set to append text (lines end with a newline); it reads back as empty once appended.",
+          "name": "append",
+          "names": [],
+          "type": "Text"
+        },
+        {
+          "bound": false,
+          "default": 0.0,
+          "doc": "Drop the oldest lines past this many (0 for no limit).",
+          "name": "maxLines",
+          "names": [],
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": true,
+          "doc": "Keep the newest line in view.",
+          "name": "followTail",
+          "names": [],
+          "type": "Bool"
+        }
+      ],
+      "slots": [],
+      "tag": 1907237612
+    },
+    {
+      "builder": "view::IconView",
+      "doc": "A standard icon: the platform's symbol where it has one, else the drawn fallback. Unknown names render nothing.",
+      "events": [],
+      "name": "Icon",
+      "props": [
+        {
+          "bound": false,
+          "default": "",
+          "doc": "The icon's kebab-case name (`chevron-left`).",
+          "name": "icon",
+          "names": [],
+          "type": "Text"
+        },
+        {
+          "bound": false,
+          "default": 0.0,
+          "doc": "The size in points (the body text size when 0).",
+          "name": "size",
+          "names": [],
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The tint (the label colour when unset).",
+          "name": "color",
+          "names": [],
+          "type": "Color"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The accessible name (decorative when unset).",
+          "name": "a11yLabel",
+          "names": [],
+          "type": "OptText"
+        }
+      ],
+      "slots": [],
+      "tag": 1759955728
+    },
+    {
+      "builder": "view::Surface",
+      "doc": "A surface in a role: the platform's own background, border and radius for it, or the theme's.",
+      "events": [],
+      "name": "Surface",
+      "props": [
+        {
+          "bound": false,
+          "default": "Group",
+          "doc": "What the surface is.",
+          "name": "role",
+          "names": [
+            "Group",
+            "Sidebar",
+            "Toolbar",
+            "Card",
+            "Banner",
+            "Popover"
+          ],
+          "type": "Enum"
+        }
+      ],
+      "slots": [
+        {
+          "doc": "The surface's content.",
+          "name": "children"
+        }
+      ],
+      "tag": 1984122524
+    }
+  ],
   "defaults": {
     "style": {
       "align_items": null,
@@ -16,9 +1816,11 @@ export const schema = {
       "flex_shrink": 1.0,
       "font_family": "System",
       "font_size": null,
+      "font_weight": null,
       "gap": 0.0,
       "height": "Auto",
       "justify_content": null,
+      "line_height": null,
       "margin": {
         "bottom": 0.0,
         "left": 0.0,
@@ -35,8 +1837,10 @@ export const schema = {
         "right": 0.0,
         "top": 0.0
       },
+      "semantics": null,
       "text_align": "Start",
       "text_color": null,
+      "tokens": null,
       "width": "Auto",
       "wrap": false
     },
@@ -55,9 +1859,13 @@ export const schema = {
     }
   },
   "eventMask": {
+    "ACTIVATED": 1024,
     "CLICKED": 1,
+    "CONTENT": 4096,
+    "DISMISSED": 2048,
     "FOCUS": 128,
     "HOVER": 64,
+    "INVOKED": 512,
     "KEY_DOWN": 256,
     "SELECTION": 32,
     "SUBMITTED": 4,
@@ -74,7 +1882,15 @@ export const schema = {
     "SelectionChanged",
     "HoverChanged",
     "FocusChanged",
-    "KeyDown"
+    "KeyDown",
+    "Invoked",
+    "Selected",
+    "Activated",
+    "Dismissed",
+    "SplitChanged",
+    "Navigated",
+    "TitleChanged",
+    "Message"
   ],
   "nodeIdReserved": "9223372036854775808",
   "nodeKinds": [
@@ -96,7 +1912,9 @@ export const schema = {
     "NumberInput",
     "Divider",
     "Surface",
-    "SecureInput"
+    "SecureInput",
+    "Shape",
+    "Composite"
   ],
   "props": [
     "Text",
@@ -163,7 +1981,7 @@ export const schema = {
     "AccessibilityRequired",
     "Backdrop"
   ],
-  "protocolVersion": 2,
+  "protocolVersion": 3,
   "registry": {
     "AccessibilityRole": {
       "ENUM": {
@@ -339,6 +2157,45 @@ export const schema = {
         }
       }
     },
+    "ColorSpec": {
+      "ENUM": {
+        "0": {
+          "Rgba": {
+            "NEWTYPE": {
+              "TYPENAME": "Rgba"
+            }
+          }
+        },
+        "1": {
+          "Token": {
+            "NEWTYPE": "STR"
+          }
+        },
+        "2": {
+          "System": {
+            "NEWTYPE": {
+              "TYPENAME": "SystemColor"
+            }
+          }
+        },
+        "3": {
+          "Adaptive": {
+            "STRUCT": [
+              {
+                "light": {
+                  "TYPENAME": "Rgba"
+                }
+              },
+              {
+                "dark": {
+                  "TYPENAME": "Rgba"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
     "ColorValue": {
       "ENUM": {
         "0": {
@@ -354,6 +2211,22 @@ export const schema = {
               "TYPENAME": "SystemColor"
             }
           }
+        }
+      }
+    },
+    "CompositeKind": {
+      "NEWTYPESTRUCT": "U32"
+    },
+    "Contrast": {
+      "ENUM": {
+        "0": {
+          "standard": "UNIT"
+        },
+        "1": {
+          "high": "UNIT"
+        },
+        "2": {
+          "system": "UNIT"
         }
       }
     },
@@ -420,6 +2293,129 @@ export const schema = {
         }
       }
     },
+    "Density": {
+      "ENUM": {
+        "0": {
+          "compact": "UNIT"
+        },
+        "1": {
+          "regular": "UNIT"
+        },
+        "2": {
+          "comfortable": "UNIT"
+        },
+        "3": {
+          "factor": {
+            "NEWTYPE": "F32"
+          }
+        }
+      }
+    },
+    "DesignKit": {
+      "STRUCT": [
+        {
+          "name": "STR"
+        },
+        {
+          "accent": "STR"
+        },
+        {
+          "neutral": {
+            "TYPENAME": "Neutral"
+          }
+        },
+        {
+          "status": {
+            "TYPENAME": "StatusColors"
+          }
+        },
+        {
+          "radius": {
+            "TYPENAME": "RadiusScale"
+          }
+        },
+        {
+          "density": {
+            "TYPENAME": "Density"
+          }
+        },
+        {
+          "type_scale": {
+            "TYPENAME": "TypeRamp"
+          }
+        },
+        {
+          "control_height": "F32"
+        },
+        {
+          "fit_hit_target": "BOOL"
+        },
+        {
+          "elevation": {
+            "TYPENAME": "ElevationStyle"
+          }
+        },
+        {
+          "stroke": {
+            "TYPENAME": "KitStroke"
+          }
+        },
+        {
+          "motion": {
+            "TYPENAME": "MotionStyle"
+          }
+        },
+        {
+          "focus_ring": {
+            "TYPENAME": "FocusRing"
+          }
+        },
+        {
+          "contrast": {
+            "TYPENAME": "Contrast"
+          }
+        }
+      ]
+    },
+    "Easing": {
+      "ENUM": {
+        "0": {
+          "linear": "UNIT"
+        },
+        "1": {
+          "ease_in": "UNIT"
+        },
+        "2": {
+          "ease_out": "UNIT"
+        },
+        "3": {
+          "ease_in_out": "UNIT"
+        },
+        "4": {
+          "cubic_bezier": {
+            "TUPLE": [
+              "F32",
+              "F32",
+              "F32",
+              "F32"
+            ]
+          }
+        }
+      }
+    },
+    "ElevationStyle": {
+      "ENUM": {
+        "0": {
+          "flat": "UNIT"
+        },
+        "1": {
+          "shadow": "UNIT"
+        },
+        "2": {
+          "tinted": "UNIT"
+        }
+      }
+    },
     "EventMask": {
       "NEWTYPESTRUCT": "U32"
     },
@@ -430,6 +2426,39 @@ export const schema = {
         },
         "1": {
           "EvenOdd": "UNIT"
+        }
+      }
+    },
+    "FocusRing": {
+      "STRUCT": [
+        {
+          "width": "F32"
+        },
+        {
+          "offset": "F32"
+        },
+        {
+          "color": {
+            "OPTION": "STR"
+          }
+        },
+        {
+          "style": {
+            "TYPENAME": "FocusRingStyle"
+          }
+        }
+      ]
+    },
+    "FocusRingStyle": {
+      "ENUM": {
+        "0": {
+          "outline": "UNIT"
+        },
+        "1": {
+          "two_tone": "UNIT"
+        },
+        "2": {
+          "inset": "UNIT"
         }
       }
     },
@@ -807,6 +2836,41 @@ export const schema = {
         }
       }
     },
+    "KitStroke": {
+      "STRUCT": [
+        {
+          "width": "F32"
+        },
+        {
+          "contrast": "F32"
+        }
+      ]
+    },
+    "LengthSpec": {
+      "ENUM": {
+        "0": {
+          "Points": {
+            "NEWTYPE": "F32"
+          }
+        },
+        "1": {
+          "Space": {
+            "TUPLE": [
+              "STR",
+              "F32"
+            ]
+          }
+        },
+        "2": {
+          "Metric": {
+            "TUPLE": [
+              "STR",
+              "F32"
+            ]
+          }
+        }
+      }
+    },
     "LineCap": {
       "ENUM": {
         "0": {
@@ -849,6 +2913,31 @@ export const schema = {
     "Modifiers": {
       "NEWTYPESTRUCT": "U8"
     },
+    "MotionStyle": {
+      "STRUCT": [
+        {
+          "speed": "F32"
+        },
+        {
+          "easing": {
+            "TYPENAME": "Easing"
+          }
+        }
+      ]
+    },
+    "Neutral": {
+      "STRUCT": [
+        {
+          "hue": "F32"
+        },
+        {
+          "chroma": "F32"
+        },
+        {
+          "contrast": "F32"
+        }
+      ]
+    },
     "NodeEventKind": {
       "ENUM": {
         "0": {
@@ -864,6 +2953,45 @@ export const schema = {
                 "composing": "BOOL"
               }
             ]
+          }
+        },
+        "10": {
+          "Selected": {
+            "NEWTYPE": {
+              "SEQ": "STR"
+            }
+          }
+        },
+        "11": {
+          "Activated": {
+            "NEWTYPE": {
+              "SEQ": "STR"
+            }
+          }
+        },
+        "12": {
+          "Dismissed": "UNIT"
+        },
+        "13": {
+          "SplitChanged": {
+            "NEWTYPE": {
+              "TYPENAME": "SplitChange"
+            }
+          }
+        },
+        "14": {
+          "Navigated": {
+            "NEWTYPE": "STR"
+          }
+        },
+        "15": {
+          "TitleChanged": {
+            "NEWTYPE": "STR"
+          }
+        },
+        "16": {
+          "Message": {
+            "NEWTYPE": "STR"
           }
         },
         "2": {
@@ -909,6 +3037,9 @@ export const schema = {
               }
             ]
           }
+        },
+        "9": {
+          "Invoked": "UNIT"
         }
       }
     },
@@ -950,8 +3081,18 @@ export const schema = {
         "18": {
           "SecureInput": "UNIT"
         },
+        "19": {
+          "Shape": "UNIT"
+        },
         "2": {
           "Spacer": "UNIT"
+        },
+        "20": {
+          "Composite": {
+            "NEWTYPE": {
+              "TYPENAME": "CompositeKind"
+            }
+          }
         },
         "3": {
           "Label": "UNIT"
@@ -1033,6 +3174,67 @@ export const schema = {
               {
                 "id": {
                   "TYPENAME": "NodeId"
+                }
+              }
+            ]
+          }
+        },
+        "12": {
+          "SetCompositeProp": {
+            "STRUCT": [
+              {
+                "id": {
+                  "TYPENAME": "NodeId"
+                }
+              },
+              {
+                "name": "STR"
+              },
+              {
+                "value": {
+                  "TYPENAME": "Value"
+                }
+              }
+            ]
+          }
+        },
+        "13": {
+          "InsertSlotChild": {
+            "STRUCT": [
+              {
+                "parent": {
+                  "TYPENAME": "NodeId"
+                }
+              },
+              {
+                "slot": "STR"
+              },
+              {
+                "child": {
+                  "TYPENAME": "NodeId"
+                }
+              },
+              {
+                "before": {
+                  "OPTION": {
+                    "TYPENAME": "NodeId"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "14": {
+          "SetTheme": {
+            "STRUCT": [
+              {
+                "target": {
+                  "TYPENAME": "ThemeTarget"
+                }
+              },
+              {
+                "theme": {
+                  "TYPENAME": "ThemeSpec"
                 }
               }
             ]
@@ -1192,6 +3394,69 @@ export const schema = {
         },
         "12": {
           "Quitting": "UNIT"
+        },
+        "13": {
+          "UnknownComposite": {
+            "NEWTYPE": {
+              "TYPENAME": "CompositeKind"
+            }
+          }
+        },
+        "14": {
+          "NotAComposite": {
+            "NEWTYPE": {
+              "TYPENAME": "NodeId"
+            }
+          }
+        },
+        "15": {
+          "UnknownProp": {
+            "STRUCT": [
+              {
+                "id": {
+                  "TYPENAME": "NodeId"
+                }
+              },
+              {
+                "name": "STR"
+              }
+            ]
+          }
+        },
+        "16": {
+          "BadPropValue": {
+            "STRUCT": [
+              {
+                "id": {
+                  "TYPENAME": "NodeId"
+                }
+              },
+              {
+                "name": "STR"
+              }
+            ]
+          }
+        },
+        "17": {
+          "UnknownSlot": {
+            "STRUCT": [
+              {
+                "id": {
+                  "TYPENAME": "NodeId"
+                }
+              },
+              {
+                "slot": "STR"
+              }
+            ]
+          }
+        },
+        "18": {
+          "NeedsRuntime": {
+            "NEWTYPE": {
+              "TYPENAME": "NodeId"
+            }
+          }
         },
         "2": {
           "ReservedId": {
@@ -1737,6 +4002,31 @@ export const schema = {
         }
       }
     },
+    "RadiusScale": {
+      "STRUCT": [
+        {
+          "base": "F32"
+        },
+        {
+          "style": {
+            "TYPENAME": "RadiusStyle"
+          }
+        }
+      ]
+    },
+    "RadiusStyle": {
+      "ENUM": {
+        "0": {
+          "sharp": "UNIT"
+        },
+        "1": {
+          "rounded": "UNIT"
+        },
+        "2": {
+          "pill": "UNIT"
+        }
+      }
+    },
     "Rgba": {
       "STRUCT": [
         {
@@ -1816,6 +4106,25 @@ export const schema = {
         }
       ]
     },
+    "SplitChange": {
+      "STRUCT": [
+        {
+          "id": {
+            "TYPENAME": "WidgetId"
+          }
+        },
+        {
+          "sizes": {
+            "SEQ": "F32"
+          }
+        },
+        {
+          "collapsed": {
+            "SEQ": "BOOL"
+          }
+        }
+      ]
+    },
     "SplitPane": {
       "STRUCT": [
         {
@@ -1832,6 +4141,30 @@ export const schema = {
         },
         {
           "collapsed": "BOOL"
+        }
+      ]
+    },
+    "StatusColors": {
+      "STRUCT": [
+        {
+          "danger": {
+            "OPTION": "STR"
+          }
+        },
+        {
+          "warning": {
+            "OPTION": "STR"
+          }
+        },
+        {
+          "success": {
+            "OPTION": "STR"
+          }
+        },
+        {
+          "info": {
+            "OPTION": "STR"
+          }
         }
       ]
     },
@@ -1926,6 +4259,67 @@ export const schema = {
         }
       }
     },
+    "ThemePreset": {
+      "ENUM": {
+        "0": {
+          "Macos": "UNIT"
+        },
+        "1": {
+          "Fluent": "UNIT"
+        },
+        "2": {
+          "Adwaita": "UNIT"
+        },
+        "3": {
+          "Aluminium": "UNIT"
+        }
+      }
+    },
+    "ThemeSpec": {
+      "ENUM": {
+        "0": {
+          "Inherit": "UNIT"
+        },
+        "1": {
+          "System": "UNIT"
+        },
+        "2": {
+          "Preset": {
+            "NEWTYPE": {
+              "TYPENAME": "ThemePreset"
+            }
+          }
+        },
+        "3": {
+          "Kit": {
+            "NEWTYPE": {
+              "TYPENAME": "DesignKit"
+            }
+          }
+        }
+      }
+    },
+    "ThemeTarget": {
+      "ENUM": {
+        "0": {
+          "App": "UNIT"
+        },
+        "1": {
+          "Window": {
+            "NEWTYPE": {
+              "TYPENAME": "WindowId"
+            }
+          }
+        },
+        "2": {
+          "Node": {
+            "NEWTYPE": {
+              "TYPENAME": "NodeId"
+            }
+          }
+        }
+      }
+    },
     "Truncation": {
       "ENUM": {
         "0": {
@@ -1938,6 +4332,101 @@ export const schema = {
           "Middle": "UNIT"
         }
       }
+    },
+    "TypeRamp": {
+      "STRUCT": [
+        {
+          "family": {
+            "TYPENAME": "FontFamily"
+          }
+        },
+        {
+          "base": "F32"
+        },
+        {
+          "ratio": "F32"
+        },
+        {
+          "regular": {
+            "TYPENAME": "FontWeight"
+          }
+        },
+        {
+          "emphasis": {
+            "TYPENAME": "FontWeight"
+          }
+        },
+        {
+          "relative_to_platform_body": "BOOL"
+        }
+      ]
+    },
+    "Value": {
+      "ENUM": {
+        "0": {
+          "Null": "UNIT"
+        },
+        "1": {
+          "Bool": {
+            "NEWTYPE": "BOOL"
+          }
+        },
+        "2": {
+          "Int": {
+            "NEWTYPE": "I64"
+          }
+        },
+        "3": {
+          "Number": {
+            "NEWTYPE": "F64"
+          }
+        },
+        "4": {
+          "Text": {
+            "NEWTYPE": "STR"
+          }
+        },
+        "5": {
+          "Color": {
+            "NEWTYPE": {
+              "TYPENAME": "ColorSpec"
+            }
+          }
+        },
+        "6": {
+          "Length": {
+            "NEWTYPE": {
+              "TYPENAME": "LengthSpec"
+            }
+          }
+        },
+        "7": {
+          "List": {
+            "NEWTYPE": {
+              "SEQ": {
+                "TYPENAME": "Value"
+              }
+            }
+          }
+        },
+        "8": {
+          "Record": {
+            "NEWTYPE": {
+              "SEQ": {
+                "TUPLE": [
+                  "STR",
+                  {
+                    "TYPENAME": "Value"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "WidgetId": {
+      "NEWTYPESTRUCT": "U64"
     },
     "WindowAppearance": {
       "ENUM": {
@@ -2078,6 +4567,62 @@ export const schema = {
         }
       }
     },
+    "WireCell": {
+      "STRUCT": [
+        {
+          "row": "U16"
+        },
+        {
+          "column": "U16"
+        },
+        {
+          "span": "U16"
+        },
+        {
+          "row_span": "U16"
+        },
+        {
+          "justify": {
+            "OPTION": {
+              "TYPENAME": "WireAlign"
+            }
+          }
+        }
+      ]
+    },
+    "WireColumn": {
+      "STRUCT": [
+        {
+          "width": {
+            "TYPENAME": "WireColumnWidth"
+          }
+        },
+        {
+          "align": {
+            "OPTION": {
+              "TYPENAME": "WireAlign"
+            }
+          }
+        }
+      ]
+    },
+    "WireColumnWidth": {
+      "ENUM": {
+        "0": {
+          "Fit": "UNIT"
+        },
+        "1": {
+          "Fill": {
+            "NEWTYPE": "F32"
+          }
+        },
+        "2": {
+          "Points": {
+            "NEWTYPE": "F32"
+          }
+        }
+      }
+    },
     "WireDim": {
       "ENUM": {
         "0": {
@@ -2111,6 +4656,20 @@ export const schema = {
         }
       ]
     },
+    "WireGrid": {
+      "STRUCT": [
+        {
+          "columns": {
+            "SEQ": {
+              "TYPENAME": "WireColumn"
+            }
+          }
+        },
+        {
+          "row_gap": "F32"
+        }
+      ]
+    },
     "WireJustify": {
       "ENUM": {
         "0": {
@@ -2132,6 +4691,27 @@ export const schema = {
           "SpaceEvenly": "UNIT"
         }
       }
+    },
+    "WireSemantics": {
+      "STRUCT": [
+        {
+          "alignment_rects": "BOOL"
+        },
+        {
+          "grid": {
+            "OPTION": {
+              "TYPENAME": "WireGrid"
+            }
+          }
+        },
+        {
+          "cell": {
+            "OPTION": {
+              "TYPENAME": "WireCell"
+            }
+          }
+        }
+      ]
     },
     "WireStyle": {
       "STRUCT": [
@@ -2241,6 +4821,74 @@ export const schema = {
         {
           "control_size": {
             "TYPENAME": "ControlSize"
+          }
+        },
+        {
+          "font_weight": {
+            "OPTION": {
+              "TYPENAME": "FontWeight"
+            }
+          }
+        },
+        {
+          "line_height": {
+            "OPTION": "F32"
+          }
+        },
+        {
+          "tokens": {
+            "OPTION": {
+              "TYPENAME": "WireTokens"
+            }
+          }
+        },
+        {
+          "semantics": {
+            "OPTION": {
+              "TYPENAME": "WireSemantics"
+            }
+          }
+        }
+      ]
+    },
+    "WireTokens": {
+      "STRUCT": [
+        {
+          "gap": {
+            "OPTION": {
+              "TYPENAME": "LengthSpec"
+            }
+          }
+        },
+        {
+          "padding": {
+            "OPTION": {
+              "TUPLEARRAY": {
+                "CONTENT": {
+                  "TYPENAME": "LengthSpec"
+                },
+                "SIZE": 4
+              }
+            }
+          }
+        },
+        {
+          "margin": {
+            "OPTION": {
+              "TUPLEARRAY": {
+                "CONTENT": {
+                  "TYPENAME": "LengthSpec"
+                },
+                "SIZE": 4
+              }
+            }
+          }
+        },
+        {
+          "row_gap": {
+            "OPTION": {
+              "TYPENAME": "LengthSpec"
+            }
           }
         }
       ]

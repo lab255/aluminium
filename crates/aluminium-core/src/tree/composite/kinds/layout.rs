@@ -9,9 +9,10 @@ use crate::style::{Align, Justify};
 use crate::tree::composite::{CompositeSpec, PropDefault, PropSpec, PropType, SlotSpec};
 use crate::view::View;
 
-const ALIGNS: &[&str] = &["Stretch", "Start", "Center", "End", "Baseline"];
+const ALIGNS: &[&str] = &["Default", "Start", "Center", "End", "Stretch", "Baseline"];
 const ALIGN_TABLE: &[(&str, Option<Align>)] = &[
-    ("Stretch", None),
+    ("Default", None),
+    ("Stretch", Some(Align::Stretch)),
     ("Start", Some(Align::Start)),
     ("Center", Some(Align::Center)),
     ("End", Some(Align::End)),
@@ -39,8 +40,8 @@ const STACK_PROPS: &[PropSpec] = &[
     PropSpec::choice(
         "align",
         ALIGNS,
-        "Stretch",
-        "Cross-axis alignment of the children.",
+        "Default",
+        "Cross-axis alignment of the children (the stack's default: stretched in a VStack, first baselines in an HStack).",
     ),
     PropSpec::choice(
         "justify",
@@ -121,7 +122,10 @@ pub(crate) static PAGE: CompositeSpec =
     .doc("A window's or pane's content: margins, spacing and scrolling.")
     .props(&[
         PropSpec::length("margin", "The page margin (the idiom's when unset)."),
-        PropSpec::length("spacing", "The gap between children (the idiom's when unset)."),
+        PropSpec::length(
+            "spacing",
+            "The gap between children (the idiom's when unset).",
+        ),
         PropSpec::choice(
             "scroll",
             &["Automatic", "Never"],
@@ -192,7 +196,7 @@ pub(crate) static GRID: CompositeSpec =
         PropSpec::length("spacing", "The gap between rows and columns."),
         PropSpec::length("rowSpacing", "The gap between rows."),
         PropSpec::length("columnSpacing", "The gap between columns."),
-        PropSpec::choice("align", ALIGNS, "Stretch", "Cells' vertical alignment."),
+        PropSpec::choice("align", ALIGNS, "Default", "Cells' vertical alignment."),
         CONTROL_SIZE,
     ])
     .slots(CHILDREN);

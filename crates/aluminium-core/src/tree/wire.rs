@@ -95,8 +95,13 @@ impl<'de> serde::Deserialize<'de> for crate::style::Style {
 
 /// Serde for [`Style`](crate::style::Style), through a mirror.
 mod style {
-    use crate::protocol::{ControlSize, FontFamily, Rgba, TextAlign};
-    use crate::style::{Align, Dim, Edges, Justify, Style};
+    use super::super::composite::{metric_token_named, space_named, LengthSpec};
+    use crate::components::layout::{ColumnWidth, GridColumn};
+    use crate::protocol::{ControlSize, FontFamily, FontWeight, Rgba, TextAlign};
+    use crate::style::{
+        Align, Dim, Edges, GridCell, GridTemplate, Justify, LayoutSemantics, LayoutTokens, Style,
+    };
+    use crate::theme::{Insets, Length};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     #[derive(Serialize, Deserialize)]
@@ -157,6 +162,190 @@ mod style {
         wrap: bool,
         text_align: TextAlign,
         control_size: ControlSize,
+        // Version 3 (WS-3 Phase B).
+        font_weight: Option<FontWeight>,
+        line_height: Option<f32>,
+        tokens: Option<WireTokens>,
+        semantics: Option<WireSemantics>,
+    }
+
+    /// The spacing set with theme tokens, by token name; resolved against
+    /// the node's theme in the core.
+    #[derive(Serialize, Deserialize)]
+    struct WireTokens {
+        gap: Option<LengthSpec>,
+        /// Left, top, right, bottom.
+        padding: Option<[LengthSpec; 4]>,
+        margin: Option<[LengthSpec; 4]>,
+        row_gap: Option<LengthSpec>,
+    }
+
+    /// The layout primitives' semantics: alignment rects, grid tracks and
+    /// cells.
+    #[derive(Serialize, Deserialize)]
+    struct WireSemantics {
+        alignment_rects: bool,
+        grid: Option<WireGrid>,
+        cell: Option<WireCell>,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct WireGrid {
+        columns: Vec<WireColumn>,
+        row_gap: f32,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct WireColumn {
+        width: WireColumnWidth,
+        align: Option<WireAlign>,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    enum WireColumnWidth {
+        Fit,
+        Fill(f32),
+        Points(f32),
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct WireCell {
+        row: u16,
+        column: u16,
+        span: u16,
+        row_span: u16,
+        justify: Option<WireAlign>,
+    }
+
+    fn length(l: Length) -> LengthSpec {
+        match l {
+            Length::Points(p) => LengthSpec::Points(p),
+            Length::Space(space, factor) => LengthSpec::Space(format!("{space:?}"), factor),
+            Length::Metric(token, factor) => LengthSpec::Metric(format!("{token:?}"), factor),
+        }
+    }
+
+    fn from_length<E: serde::de::Error>(l: LengthSpec) -> Result<Length, E> {
+        Ok(match l {
+            LengthSpec::Points(p) => Length::Points(p),
+            LengthSpec::Space(name, factor) => Length::Space(
+                space_named(&name).ok_or_else(|| E::custom(format!("unknown space {name:?}")))?,
+                factor,
+            ),
+            LengthSpec::Metric(name, factor) => Length::Metric(
+                metric_token_named(&name)
+                    .ok_or_else(|| E::custom(format!("unknown metric {name:?}")))?,
+                factor,
+            ),
+        })
+    }
+
+    fn insets(i: Insets) -> [LengthSpec; 4] {
+        [
+            length(i.left),
+            length(i.top),
+            length(i.right),
+            length(i.bottom),
+        ]
+    }
+
+    fn from_insets<E: serde::de::Error>(i: [LengthSpec; 4]) -> Result<Insets, E> {
+        let [left, top, right, bottom] = i;
+        Ok(Insets {
+            left: from_length(left)?,
+            top: from_length(top)?,
+            right: from_length(right)?,
+            bottom: from_length(bottom)?,
+        })
+    }
+
+    /// The tokens an ops client can set; the builder-only ones (a themed
+    /// control's sizer, layout-metric widths and heights) are not encoded.
+    fn wire_tokens(t: Option<Box<LayoutTokens>>) -> Option<WireTokens> {
+        let t = t?;
+        let wire = WireTokens {
+            gap: t.gap.map(length),
+            padding: t.padding.map(insets),
+            margin: t.margin.map(insets),
+            row_gap: t.row_gap.map(length),
+        };
+        let empty = wire.gap.is_none()
+            && wire.padding.is_none()
+            && wire.margin.is_none()
+            && wire.row_gap.is_none();
+        (!empty).then_some(wire)
+    }
+
+    fn from_tokens<E: serde::de::Error>(
+        t: Option<WireTokens>,
+    ) -> Result<Option<Box<LayoutTokens>>, E> {
+        let Some(t) = t else { return Ok(None) };
+        Ok(Some(Box::new(LayoutTokens {
+            gap: t.gap.map(from_length).transpose()?,
+            padding: t.padding.map(from_insets).transpose()?,
+            margin: t.margin.map(from_insets).transpose()?,
+            row_gap: t.row_gap.map(from_length).transpose()?,
+            ..LayoutTokens::default()
+        })))
+    }
+
+    fn column(c: &GridColumn) -> WireColumn {
+        WireColumn {
+            width: match c.width {
+                ColumnWidth::Fit => WireColumnWidth::Fit,
+                ColumnWidth::Fill(w) => WireColumnWidth::Fill(w),
+                ColumnWidth::Points(p) => WireColumnWidth::Points(p),
+            },
+            align: c.align.map(align),
+        }
+    }
+
+    fn from_column(c: WireColumn) -> GridColumn {
+        let column = GridColumn::new(match c.width {
+            WireColumnWidth::Fit => ColumnWidth::Fit,
+            WireColumnWidth::Fill(w) => ColumnWidth::Fill(w),
+            WireColumnWidth::Points(p) => ColumnWidth::Points(p),
+        });
+        match c.align {
+            Some(a) => column.align(from_align(a)),
+            None => column,
+        }
+    }
+
+    fn wire_semantics(s: Option<Box<LayoutSemantics>>) -> Option<WireSemantics> {
+        let s = s?;
+        Some(WireSemantics {
+            alignment_rects: s.alignment_rects,
+            grid: s.grid.map(|g| WireGrid {
+                columns: g.columns.iter().map(column).collect(),
+                row_gap: g.row_gap,
+            }),
+            cell: s.cell.map(|c| WireCell {
+                row: c.row,
+                column: c.column,
+                span: c.span,
+                row_span: c.row_span,
+                justify: c.justify.map(align),
+            }),
+        })
+    }
+
+    fn from_semantics(s: Option<WireSemantics>) -> Option<Box<LayoutSemantics>> {
+        let s = s?;
+        Some(Box::new(LayoutSemantics {
+            alignment_rects: s.alignment_rects,
+            grid: s.grid.map(|g| GridTemplate {
+                columns: g.columns.into_iter().map(from_column).collect(),
+                row_gap: g.row_gap,
+            }),
+            cell: s.cell.map(|c| GridCell {
+                row: c.row,
+                column: c.column,
+                span: c.span,
+                row_span: c.row_span,
+                justify: c.justify.map(from_align),
+            }),
+        }))
     }
 
     fn dim(d: Dim) -> WireDim {
@@ -266,24 +455,19 @@ mod style {
             wrap,
             text_align,
             control_size,
-            // Theme-token spacing is resolved in the core before layout and
-            // is not part of the wire format: an ops client sends points.
-            // (Token lengths in ops are WS-3 Phase B's `Op::SetTheme` work.)
-            tokens: _,
-            // WS-1 Phase D's numeric weight and line height are not on the
-            // wire yet: adding them changes the encoding, which is WS-3's
-            // call (a version bump). An ops client sends `bold`.
-            font_weight: _,
-            line_height: _,
+            // Token spacing goes by token name and is resolved against the
+            // node's theme in the core (version 3).
+            tokens,
+            font_weight,
+            line_height,
             // The overlay layer is built by the core, never by an ops client.
             absolute: _,
             // A themed control's layout kind is builder-layer state, like
             // the tokens: not encoded.
             control_kind: _,
-            // Layout-primitive semantics (alignment rects, grid tracks and
-            // cells) are not on the wire yet either: the primitives move
-            // below the seam in WS-3 Phase B.
-            semantics: _,
+            // Layout-primitive semantics: alignment rects, grid tracks and
+            // cells (version 3).
+            semantics,
         } = style.clone();
         WireStyle {
             width: dim(width),
@@ -308,6 +492,10 @@ mod style {
             wrap,
             text_align,
             control_size,
+            font_weight,
+            line_height,
+            tokens: wire_tokens(tokens),
+            semantics: wire_semantics(semantics),
         }
         .serialize(s)
     }
@@ -337,12 +525,12 @@ mod style {
             wrap: w.wrap,
             text_align: w.text_align,
             control_size: w.control_size,
-            tokens: None,
-            font_weight: None,
-            line_height: None,
+            tokens: from_tokens::<D::Error>(w.tokens)?,
+            font_weight: w.font_weight,
+            line_height: w.line_height,
             absolute: None,
             control_kind: None,
-            semantics: None,
+            semantics: from_semantics(w.semantics),
         })
     }
 
@@ -419,17 +607,26 @@ mod tags;
 
 #[cfg(test)]
 mod tests {
+    use super::super::composite::values::METRIC_TOKENS;
+    use super::super::composite::{
+        ColorSpec, CompositeKind, LengthSpec, ThemePreset, ThemeSpec, ThemeTarget, Value,
+    };
     use super::super::{
         AppEvent, EventMask, NodeEventKind, NodeId, NodeKind, Op, OpError, WindowEventKind,
         WindowOptions,
     };
     use super::*;
+    use crate::components::layout::{ColumnWidth, GridColumn};
+    use crate::protocol::FontWeight;
     use crate::protocol::{
         AccessibilityRole, Appearance, ButtonRole, ColorValue, Event, FontFamily, Key, Material,
         Modifiers, Mutation, NativeParent, Prop, Rect, Rgba, Shortcut, SystemColor, TextAlign,
         TextEdit, WidgetId, WidgetKind, WindowId,
     };
-    use crate::style::{Align, Dim, Edges, Justify, Style};
+    use crate::style::{
+        Align, Dim, Edges, GridCell, GridTemplate, Justify, LayoutSemantics, LayoutTokens, Style,
+    };
+    use crate::theme::{ColorToken, Insets, Length, Space};
 
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -440,7 +637,7 @@ mod tests {
     #[test]
     fn golden_bytes() {
         let cases: Vec<(Vec<u8>, &str)> = vec![
-            // version 2, Vec len 3, CreateNode(0) id 1 kind Label(3),
+            // version 3, Vec len 3, CreateNode(0) id 1 kind Label(3),
             // InsertChild(3) 1 2 None, RemoveNode(4) 300 (varint ac 02).
             (
                 encode(&vec![
@@ -456,7 +653,7 @@ mod tests {
                     Op::RemoveNode { id: NodeId(300) },
                 ])
                 .unwrap(),
-                "02030001030301020004ac02",
+                "03030001030301020004ac02",
             ),
             // SetProp(1) id 2, Prop::Text(0) "hi"; Listen(5) mask 1.
             (
@@ -471,7 +668,7 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "0202010200026869050201",
+                "0302010200026869050201",
             ),
             // SetText(10) id 7 "a" seq 3.
             (
@@ -481,7 +678,7 @@ mod tests {
                     seq: 3,
                 })
                 .unwrap(),
-                "020a07016103",
+                "030a07016103",
             ),
             // AppEvent::Node(0) id 3 seq 0 Clicked(0); Timer(2) 9.
             (
@@ -494,7 +691,7 @@ mod tests {
                     AppEvent::Timer { id: 9 },
                 ])
                 .unwrap(),
-                "0202000300000209",
+                "0302000300000209",
             ),
             // AppEvent::Rejected(3), OpError::UnknownNode(0) 4.
             (
@@ -502,16 +699,82 @@ mod tests {
                     error: OpError::UnknownNode(NodeId(4)),
                 })
                 .unwrap(),
-                "02030004",
+                "03030004",
             ),
             // Mutation::Destroy(6) 5; Event::Clicked(2) 5.
             (
                 encode(&Mutation::Destroy { id: WidgetId(5) }).unwrap(),
-                "020605",
+                "030605",
             ),
             (
                 encode(&Event::Clicked { id: WidgetId(5) }).unwrap(),
-                "020205",
+                "030205",
+            ),
+        ];
+        for (bytes, want) in cases {
+            assert_eq!(hex(&bytes), want);
+        }
+    }
+
+    /// Version 3's composite ops and events: the kind tag is the FNV-1a
+    /// hash of the kind's name (`Button` encodes as the varint
+    /// `91b5a09c03`), props and slots go by name, tokens by token name.
+    #[test]
+    fn composite_golden_bytes() {
+        let button = CompositeKind::named("Button");
+        let cases: Vec<(Vec<u8>, &str)> = vec![
+            // CreateNode(0) id 1, NodeKind::Composite(20 = 0x14) kind.
+            (
+                encode(&Op::CreateNode {
+                    id: NodeId(1),
+                    kind: NodeKind::Composite(button),
+                })
+                .unwrap(),
+                "0300011491b5a09c03",
+            ),
+            // SetCompositeProp(12) id 1 "label" Value::Text(4) "Go";
+            // InsertSlotChild(13) 1 "control" 2 None; SetTheme(14)
+            // Node(2) 1 Preset(2) Fluent(1).
+            (
+                encode(&vec![
+                    Op::SetCompositeProp {
+                        id: NodeId(1),
+                        name: "label".into(),
+                        value: Value::Text("Go".into()),
+                    },
+                    Op::InsertSlotChild {
+                        parent: NodeId(1),
+                        slot: "control".into(),
+                        child: NodeId(2),
+                        before: None,
+                    },
+                    Op::SetTheme {
+                        target: ThemeTarget::Node(NodeId(1)),
+                        theme: ThemeSpec::Preset(ThemePreset::Fluent),
+                    },
+                ])
+                .unwrap(),
+                "03030c01056c6162656c0402476f0d0107636f6e74726f6c02000e02010201",
+            ),
+            // Value::Color(5) Token(1) "Accent"; Value::Length(6)
+            // Space(1) "Control" 2.0.
+            (
+                encode(&vec![
+                    Value::Color(ColorSpec::Token("Accent".into())),
+                    Value::Length(LengthSpec::Space("Control".into(), 2.0)),
+                ])
+                .unwrap(),
+                "0302050106416363656e74060107436f6e74726f6c00000040",
+            ),
+            // AppEvent::Node(0) id 1 seq 0 Invoked(9).
+            (
+                encode(&AppEvent::Node {
+                    id: NodeId(1),
+                    seq: 0,
+                    kind: NodeEventKind::Invoked,
+                })
+                .unwrap(),
+                "0300010009",
             ),
         ];
         for (bytes, want) in cases {
@@ -572,13 +835,14 @@ mod tests {
         // grow 1, shrink 0, basis Percent(25); padding 1-4; margin 5-8;
         // gap 9; Some(Stretch 3), Some(SpaceEvenly 5), Some(Center 1);
         // Some(13.0); bold; Mono (1); Some(ff0080ff); wrap; Center;
-        // Small.
+        // Small; then version 3's font_weight, line_height, tokens and
+        // semantics, all None.
         assert_eq!(
             hex(&encode(&full_style()).unwrap()),
-            "020100002041020000484200010000803f020000c84201000000400000803f\
+            "030100002041020000484200010000803f020000c84201000000400000803f\
              00000000020000c8410000803f0000004000004040000080400000a0400000\
              c0400000e04000000041000010410103010501010100005041010101ff0080\
-             ff010100"
+             ff01010000000000"
         );
         let justified = |j| Style {
             justify_content: Some(j),
@@ -599,8 +863,8 @@ mod tests {
         let want: Vec<String> = (0..6)
             .map(|tag| {
                 format!(
-                    "02000000000000000000000000803f00000000000000000000000000000000\
-                     0000000000000000000000000000000000000000000001{tag:02x}0000000000000001"
+                    "03000000000000000000000000803f00000000000000000000000000000000\
+                     0000000000000000000000000000000000000000000001{tag:02x}000000000000000100000000"
                 )
             })
             .collect();
@@ -658,11 +922,13 @@ mod tests {
             root: NodeId(1),
         }])
         .unwrap();
-        assert_eq!(v1[0], 2, "the version varint");
+        assert_eq!(v1[0], PROTOCOL_VERSION as u8, "the version varint");
         v1[0] = 1;
         let err = decode::<Vec<Op>>(&v1).unwrap_err();
         assert_eq!(err, WireError::Version { found: 1 });
-        assert!(err.to_string().contains("protocol version 1, expected 2"));
+        assert!(err
+            .to_string()
+            .contains(&format!("protocol version 1, expected {PROTOCOL_VERSION}")));
     }
 
     #[test]
@@ -815,7 +1081,118 @@ mod tests {
                 text_color: self.bool().then(|| self.rgba()),
                 wrap: self.bool(),
                 text_align: TextAlign::Center,
+                font_weight: self.bool().then(|| FontWeight(self.below(1000) as u16)),
+                line_height: self.bool().then(|| self.f32()),
+                // An empty token set encodes as none, so none is generated.
+                tokens: Some(LayoutTokens {
+                    gap: self.bool().then(|| self.length()),
+                    padding: self.bool().then(|| self.insets()),
+                    margin: self.bool().then(|| self.insets()),
+                    row_gap: self.bool().then(|| self.length()),
+                    ..LayoutTokens::default()
+                })
+                .filter(|t| *t != LayoutTokens::default())
+                .map(Box::new),
+                semantics: self.bool().then(|| {
+                    Box::new(LayoutSemantics {
+                        alignment_rects: self.bool(),
+                        grid: self.bool().then(|| GridTemplate {
+                            columns: (0..self.below(4))
+                                .map(|_| match self.below(3) {
+                                    0 => GridColumn::fit(),
+                                    1 => GridColumn::fill().align(Align::End),
+                                    _ => GridColumn::new(ColumnWidth::Points(self.f32())),
+                                })
+                                .collect(),
+                            row_gap: self.f32(),
+                        }),
+                        cell: self.bool().then(|| GridCell {
+                            row: self.next() as u16,
+                            column: self.next() as u16,
+                            span: self.next() as u16,
+                            row_span: self.next() as u16,
+                            justify: self.bool().then_some(Align::Baseline),
+                        }),
+                    })
+                }),
                 ..Style::default()
+            }
+        }
+        fn length(&mut self) -> Length {
+            match self.below(3) {
+                0 => Length::Points(self.f32()),
+                1 => Length::Space(
+                    Space::ALL[self.below(Space::ALL.len() as u64) as usize],
+                    self.f32(),
+                ),
+                _ => Length::Metric(
+                    METRIC_TOKENS[self.below(METRIC_TOKENS.len() as u64) as usize],
+                    self.f32(),
+                ),
+            }
+        }
+        fn insets(&mut self) -> Insets {
+            Insets {
+                left: self.length(),
+                top: self.length(),
+                right: self.length(),
+                bottom: self.length(),
+            }
+        }
+        fn color_spec(&mut self) -> ColorSpec {
+            match self.below(4) {
+                0 => ColorSpec::Rgba(self.rgba()),
+                1 => ColorSpec::Token(format!(
+                    "{:?}",
+                    ColorToken::ALL[self.below(ColorToken::ALL.len() as u64) as usize]
+                )),
+                2 => ColorSpec::System(SystemColor::Label),
+                _ => ColorSpec::Adaptive {
+                    light: self.rgba(),
+                    dark: self.rgba(),
+                },
+            }
+        }
+        fn length_spec(&mut self) -> LengthSpec {
+            match self.below(3) {
+                0 => LengthSpec::Points(self.f32()),
+                1 => LengthSpec::Space("Control".into(), self.f32()),
+                _ => LengthSpec::Metric(self.string(), self.f32()),
+            }
+        }
+        fn value(&mut self, depth: u32) -> Value {
+            match self.below(if depth == 0 { 7 } else { 9 }) {
+                0 => Value::Null,
+                1 => Value::Bool(self.bool()),
+                2 => Value::Int(self.next() as i64),
+                3 => Value::Number(self.f64()),
+                4 => Value::Text(self.string()),
+                5 => Value::Color(self.color_spec()),
+                6 => Value::Length(self.length_spec()),
+                7 => Value::List((0..self.below(4)).map(|_| self.value(depth - 1)).collect()),
+                _ => Value::Record(
+                    (0..self.below(4))
+                        .map(|_| (self.string(), self.value(depth - 1)))
+                        .collect(),
+                ),
+            }
+        }
+        fn composite_kind(&mut self) -> NodeKind {
+            let registry = crate::tree::composite::registry();
+            if self.below(8) == 0 {
+                NodeKind::Composite(CompositeKind(self.next() as u32))
+            } else {
+                registry[self.below(registry.len() as u64) as usize]
+                    .kind
+                    .node_kind()
+            }
+        }
+        fn theme_spec(&mut self) -> ThemeSpec {
+            match self.below(4) {
+                0 => ThemeSpec::Inherit,
+                1 => ThemeSpec::System,
+                2 => ThemeSpec::Preset(ThemePreset::Fluent),
+                _ => ThemeSpec::Kit(Box::default()),
             }
         }
         fn prop(&mut self) -> Prop {
@@ -845,7 +1222,7 @@ mod tests {
             }
         }
         fn op(&mut self) -> Op {
-            match self.below(12) {
+            match self.below(16) {
                 0 => Op::CreateNode {
                     id: self.node(),
                     kind: NodeKind::ALL[self.below(NodeKind::ALL.len() as u64) as usize],
@@ -891,7 +1268,30 @@ mod tests {
                     text: self.string(),
                     seq: self.next(),
                 },
-                _ => Op::Focus { id: self.node() },
+                11 => Op::Focus { id: self.node() },
+                12 => Op::CreateNode {
+                    id: self.node(),
+                    kind: self.composite_kind(),
+                },
+                13 => Op::SetCompositeProp {
+                    id: self.node(),
+                    name: self.string(),
+                    value: self.value(2),
+                },
+                14 => Op::InsertSlotChild {
+                    parent: self.node(),
+                    slot: self.string(),
+                    child: self.node(),
+                    before: self.bool().then(|| self.node()),
+                },
+                _ => Op::SetTheme {
+                    target: match self.below(3) {
+                        0 => ThemeTarget::App,
+                        1 => ThemeTarget::Window(self.window()),
+                        _ => ThemeTarget::Node(self.node()),
+                    },
+                    theme: self.theme_spec(),
+                },
             }
         }
         fn app_event(&mut self) -> AppEvent {
@@ -899,7 +1299,7 @@ mod tests {
                 0 => AppEvent::Node {
                     id: self.node(),
                     seq: self.next(),
-                    kind: match self.below(9) {
+                    kind: match self.below(17) {
                         0 => NodeEventKind::Clicked,
                         1 => NodeEventKind::TextChanged {
                             text: self.string(),
@@ -911,10 +1311,26 @@ mod tests {
                         5 => NodeEventKind::SelectionChanged(self.next() as usize),
                         6 => NodeEventKind::HoverChanged(self.bool()),
                         7 => NodeEventKind::FocusChanged(self.bool()),
-                        _ => NodeEventKind::KeyDown {
+                        8 => NodeEventKind::KeyDown {
                             key: self.key(),
                             modifiers: self.modifiers(),
                         },
+                        9 => NodeEventKind::Invoked,
+                        10 => NodeEventKind::Selected(
+                            (0..self.below(3)).map(|_| self.string()).collect(),
+                        ),
+                        11 => NodeEventKind::Activated(
+                            (0..self.below(3)).map(|_| self.string()).collect(),
+                        ),
+                        12 => NodeEventKind::Dismissed,
+                        13 => NodeEventKind::SplitChanged(crate::protocol::SplitChange::new(
+                            WidgetId(self.next()),
+                            vec![self.f32()],
+                            vec![self.bool()],
+                        )),
+                        14 => NodeEventKind::Navigated(self.string()),
+                        15 => NodeEventKind::TitleChanged(self.string()),
+                        _ => NodeEventKind::Message(self.string()),
                     },
                 },
                 1 => AppEvent::Window {
@@ -931,7 +1347,12 @@ mod tests {
                 },
                 2 => AppEvent::Timer { id: self.next() },
                 _ => AppEvent::Rejected {
-                    error: match self.below(3) {
+                    error: match self.below(5) {
+                        3 => OpError::UnknownComposite(CompositeKind(self.next() as u32)),
+                        4 => OpError::BadPropValue {
+                            id: self.node(),
+                            name: self.string(),
+                        },
                         0 => OpError::UnknownNode(self.node()),
                         1 => OpError::CannotInsert {
                             parent: self.node(),
@@ -1018,11 +1439,15 @@ mod tests {
             (EventMask::HOVER, 1 << 6),
             (EventMask::FOCUS, 1 << 7),
             (EventMask::KEY_DOWN, 1 << 8),
+            (EventMask::INVOKED, 1 << 9),
+            (EventMask::ACTIVATED, 1 << 10),
+            (EventMask::DISMISSED, 1 << 11),
+            (EventMask::CONTENT, 1 << 12),
         ];
         for (mask, bit) in bits {
             assert_eq!(mask.0, bit);
         }
-        assert_eq!(EventMask::ALL.0, (1 << 9) - 1);
+        assert_eq!(EventMask::ALL.0, (1 << 13) - 1);
         assert_eq!(EventMask::NONE.0, 0);
     }
 

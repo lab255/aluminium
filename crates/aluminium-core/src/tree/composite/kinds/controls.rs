@@ -23,8 +23,10 @@ const TIER: PropSpec = PropSpec::choice(
 
 const ENABLED: PropSpec = PropSpec::flag("enabled", true, "Whether the control accepts input.");
 
-const A11Y_LABEL: PropSpec =
-    PropSpec::opt_text("a11yLabel", "The accessible name, when the visible label is not enough.");
+const A11Y_LABEL: PropSpec = PropSpec::opt_text(
+    "a11yLabel",
+    "The accessible name, when the visible label is not enough.",
+);
 
 fn tier(c: &Composite) -> Option<ControlStyle> {
     match c.choice("controlStyle").as_str() {
@@ -62,8 +64,10 @@ fn text_changed(text: String) -> NodeEventKind {
 // --- Button -----------------------------------------------------------------
 
 pub(crate) static BUTTON: CompositeSpec = CompositeSpec::new("Button", "view::Button", |c| {
-    let b = Button::new(c.text("label"))
-        .role(pick(
+    let mut b = Button::new(c.text("label")).on_click(c.emitter(NodeEventKind::Invoked));
+    // Applied only when set, so an unset prop leaves the builder's default.
+    if c.choice("role") != "Normal" {
+        b = b.role(pick(
             c,
             "role",
             &[
@@ -72,8 +76,10 @@ pub(crate) static BUTTON: CompositeSpec = CompositeSpec::new("Button", "view::Bu
                 ("Cancel", ButtonRole::Cancel),
                 ("Destructive", ButtonRole::Destructive),
             ],
-        ))
-        .button_style(pick(
+        ));
+    }
+    if c.choice("buttonStyle") != "Automatic" {
+        b = b.button_style(pick(
             c,
             "buttonStyle",
             &[
@@ -82,8 +88,8 @@ pub(crate) static BUTTON: CompositeSpec = CompositeSpec::new("Button", "view::Bu
                 ("Plain", ButtonStyle::Plain),
                 ("Link", ButtonStyle::Link),
             ],
-        ))
-        .on_click(c.emitter(NodeEventKind::Invoked));
+        ));
+    }
     common!(c, b).into()
 })
 .doc("A push button. Reports `Invoked` when pressed.")
@@ -97,9 +103,9 @@ pub(crate) static BUTTON: CompositeSpec = CompositeSpec::new("Button", "view::Bu
     ),
     PropSpec::choice(
         "buttonStyle",
-        &["Bordered", "Prominent", "Plain", "Link"],
-        "Bordered",
-        "The button's visual style.",
+        &["Automatic", "Bordered", "Prominent", "Plain", "Link"],
+        "Automatic",
+        "The button's visual style (the role's and platform's when Automatic).",
     ),
     ENABLED,
     CONTROL_SIZE,
@@ -111,7 +117,11 @@ pub(crate) static BUTTON: CompositeSpec = CompositeSpec::new("Button", "view::Bu
 // --- Text entry ---------------------------------------------------------------
 
 const TEXT_PROPS: &[PropSpec] = &[
-    PropSpec::text("text", "The text; the control writes the user's edits back.").bound(),
+    PropSpec::text(
+        "text",
+        "The text; the control writes the user's edits back.",
+    )
+    .bound(),
     PropSpec::text("placeholder", "Shown while the text is empty."),
     ENABLED,
     CONTROL_SIZE,
@@ -169,24 +179,27 @@ pub(crate) static SEARCH_FIELD: CompositeSpec =
 
 // --- Toggles ----------------------------------------------------------------
 
-pub(crate) static CHECKBOX: CompositeSpec =
-    CompositeSpec::new("Checkbox", "view::Checkbox", |c| {
-        let b = Checkbox::new(c.text("label"))
-            .bind(c.bound("checked"))
-            .on_toggle(c.emitter_with(NodeEventKind::Toggled));
-        common!(c, b).into()
-    })
-    .doc("A checkbox with a label. Reports `Toggled`.")
-    .props(&[
-        PropSpec::text("label", "The checkbox's label."),
-        PropSpec::flag("checked", false, "Whether it is checked; the user's clicks write it back.")
-            .bound(),
-        ENABLED,
-        CONTROL_SIZE,
-        A11Y_LABEL,
-        TIER,
-    ])
-    .events(&["Toggled"]);
+pub(crate) static CHECKBOX: CompositeSpec = CompositeSpec::new("Checkbox", "view::Checkbox", |c| {
+    let b = Checkbox::new(c.text("label"))
+        .bind(c.bound("checked"))
+        .on_toggle(c.emitter_with(NodeEventKind::Toggled));
+    common!(c, b).into()
+})
+.doc("A checkbox with a label. Reports `Toggled`.")
+.props(&[
+    PropSpec::text("label", "The checkbox's label."),
+    PropSpec::flag(
+        "checked",
+        false,
+        "Whether it is checked; the user's clicks write it back.",
+    )
+    .bound(),
+    ENABLED,
+    CONTROL_SIZE,
+    A11Y_LABEL,
+    TIER,
+])
+.events(&["Toggled"]);
 
 pub(crate) static SWITCH: CompositeSpec = CompositeSpec::new("Switch", "view::Switch", |c| {
     let b = Switch::new()
@@ -196,7 +209,12 @@ pub(crate) static SWITCH: CompositeSpec = CompositeSpec::new("Switch", "view::Sw
 })
 .doc("An on/off switch. Reports `Toggled`.")
 .props(&[
-    PropSpec::flag("on", false, "Whether it is on; the user's clicks write it back.").bound(),
+    PropSpec::flag(
+        "on",
+        false,
+        "Whether it is on; the user's clicks write it back.",
+    )
+    .bound(),
     ENABLED,
     CONTROL_SIZE,
     A11Y_LABEL,
@@ -207,7 +225,12 @@ pub(crate) static SWITCH: CompositeSpec = CompositeSpec::new("Switch", "view::Sw
 // --- Choices ------------------------------------------------------------------
 
 const CHOICE_PROPS: &[PropSpec] = &[
-    PropSpec::new("items", PropType::TextList, PropDefault::Null, "The choices' titles."),
+    PropSpec::new(
+        "items",
+        PropType::TextList,
+        PropDefault::Null,
+        "The choices' titles.",
+    ),
     PropSpec::new(
         "selected",
         PropType::Int,
@@ -258,7 +281,12 @@ pub(crate) static SEGMENTED: CompositeSpec =
     })
     .doc("A segmented control. Reports `SelectionChanged`.")
     .props(&[
-        PropSpec::new("items", PropType::TextList, PropDefault::Null, "The segments' titles."),
+        PropSpec::new(
+            "items",
+            PropType::TextList,
+            PropDefault::Null,
+            "The segments' titles.",
+        ),
         PropSpec::new(
             "selected",
             PropType::Int,
@@ -340,7 +368,11 @@ pub(crate) static PROGRESS_BAR: CompositeSpec =
         RANGE[0],
         RANGE[1],
         PropSpec::number("value", 0.0, "The progress, between min and max.").bound(),
-        PropSpec::flag("indeterminate", false, "Show activity without a known amount."),
+        PropSpec::flag(
+            "indeterminate",
+            false,
+            "Show activity without a known amount.",
+        ),
         TIER,
     ]);
 

@@ -64,7 +64,7 @@
 mod build;
 pub(crate) mod host;
 pub(crate) mod kinds;
-mod values;
+pub(crate) mod values;
 
 #[cfg(test)]
 mod tests;
@@ -255,6 +255,30 @@ pub enum PropType {
 }
 
 impl PropType {
+    /// The type's name, for generated bindings (`"Enum"`, `"TextList"`).
+    pub fn name(self) -> &'static str {
+        match self {
+            PropType::Bool => "Bool",
+            PropType::Int => "Int",
+            PropType::Number => "Number",
+            PropType::Text => "Text",
+            PropType::OptText => "OptText",
+            PropType::Enum(_) => "Enum",
+            PropType::Color => "Color",
+            PropType::Length => "Length",
+            PropType::TextList => "TextList",
+            PropType::Records(_) => "Records",
+        }
+    }
+
+    /// An enumeration's names, or a records type's fields.
+    pub fn names(self) -> &'static [&'static str] {
+        match self {
+            PropType::Enum(names) | PropType::Records(names) => names,
+            _ => &[],
+        }
+    }
+
     /// Whether `value` has this type. `Null` always does (the default).
     pub fn accepts(self, value: &Value) -> bool {
         match (self, value) {
@@ -272,10 +296,10 @@ impl PropType {
             }
             (PropType::Records(fields), Value::List(items)) => items.iter().all(|item| {
                 matches!(item, Value::Record(entries)
-                    if entries.iter().all(|(name, v)| {
-                        fields.contains(&name.as_str())
-                            && matches!(v, Value::Text(_) | Value::Null)
-                    }))
+                if entries.iter().all(|(name, v)| {
+                    fields.contains(&name.as_str())
+                        && matches!(v, Value::Text(_) | Value::Null)
+                }))
             }),
             _ => false,
         }

@@ -114,7 +114,12 @@ impl HostState {
 
     /// Keep the per-widget state of a node whose widget was destroyed by a
     /// detach, until it is attached again.
-    pub(crate) fn park(&mut self, node: NodeId, handlers: Option<Handlers>, focus: Option<FocusHandle>) {
+    pub(crate) fn park(
+        &mut self,
+        node: NodeId,
+        handlers: Option<Handlers>,
+        focus: Option<FocusHandle>,
+    ) {
         if handlers.is_some() || focus.is_some() {
             self.parked.insert(node, Parked { handlers, focus });
         }
@@ -285,8 +290,12 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
                         inner = rc.borrow_mut();
                     }
                 }
-                let key = inner.tree.key(id)?;
-                inner.tree.remove(key)
+                // The owner's re-render may already have removed it (it is
+                // no longer slotted, so its expansion did not rescue it).
+                match inner.tree.key(id) {
+                    Ok(key) => inner.tree.remove(key),
+                    Err(_) => Removed::default(),
+                }
             };
             rc.borrow_mut().forget(removed);
             crate::runtime::context::release_parked(rc);
@@ -469,8 +478,7 @@ fn insert_slot_child(
         let node = &inner.tree.nodes[child_key];
         let in_this_slot =
             node.slot_owner == Some(parent) && state.slot(slot_spec.name).contains(&child);
-        if node.is_root || (!in_this_slot && (node.parent.is_some() || node.slot_owner.is_some()))
-        {
+        if node.is_root || (!in_this_slot && (node.parent.is_some() || node.slot_owner.is_some())) {
             return Err(cannot);
         }
         if inner.tree.is_within(parent_key, child_key) {
@@ -519,6 +527,13 @@ fn set_style(rc: &Rc<RefCell<CoreInner>>, id: NodeId, style: Style) -> Result<()
     let old = rc.borrow_mut().composite.style_scopes.remove(&id);
     if let Some(scope) = old {
         crate::reactive::dispose_scope(scope);
+    }
+    if !style.has_tokens() {
+        // Points only: nothing to resolve or follow.
+        return rc
+            .borrow_mut()
+            .tree
+            .apply_client_op(Op::SetStyle { id, style });
     }
     let parent = client_scope(rc);
     let epoch = epoch(rc);
@@ -800,12 +815,7 @@ fn outer_layout(own: &mut Style, client: &Style) {
 /// Place the client node `id` under `parent` at `at` (adopted by a
 /// composite's expansion). A node still attached elsewhere is detached
 /// first.
-pub(crate) fn adopt(
-    rc: &Rc<RefCell<CoreInner>>,
-    id: NodeId,
-    parent: NodeId,
-    at: Option<usize>,
-) {
+pub(crate) fn adopt(rc: &Rc<RefCell<CoreInner>>, id: NodeId, parent: NodeId, at: Option<usize>) {
     let detached = {
         let mut inner = rc.borrow_mut();
         let Ok(key) = inner.tree.key(id) else {
@@ -872,7 +882,9 @@ fn first_focusable(inner: &CoreInner, key: LKey) -> Option<crate::protocol::Widg
             | K::Select
             | K::RadioGroup
             | K::NumberInput
-    ) || node.applied_props.contains(&crate::protocol::Prop::Focusable(true));
+    ) || node
+        .applied_props
+        .contains(&crate::protocol::Prop::Focusable(true));
     if focusable {
         if let Some(widget) = node.widget {
             return Some(widget);
@@ -928,7 +940,10 @@ pub(crate) fn emit(core: &Weak<RefCell<CoreInner>>, id: NodeId, kind: NodeEventK
         return;
     };
     let Ok(mut inner) = rc.try_borrow_mut() else {
-        debug_assert!(false, "a composite event was reported with the core borrowed");
+        debug_assert!(
+            false,
+            "a composite event was reported with the core borrowed"
+        );
         return;
     };
     let Ok(key) = inner.tree.key(id) else {

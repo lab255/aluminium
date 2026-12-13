@@ -27,7 +27,7 @@ use std::fmt::Write as _;
 const ROOTS: [&str; 2] = ["Op", "AppEvent"];
 
 /// Every [`EventMask`] bit, by the name of its constant.
-pub const EVENT_MASK_BITS: [(&str, EventMask); 9] = [
+pub const EVENT_MASK_BITS: [(&str, EventMask); 13] = [
     ("CLICKED", EventMask::CLICKED),
     ("TEXT", EventMask::TEXT),
     ("SUBMITTED", EventMask::SUBMITTED),
@@ -37,6 +37,10 @@ pub const EVENT_MASK_BITS: [(&str, EventMask); 9] = [
     ("HOVER", EventMask::HOVER),
     ("FOCUS", EventMask::FOCUS),
     ("KEY_DOWN", EventMask::KEY_DOWN),
+    ("INVOKED", EventMask::INVOKED),
+    ("ACTIVATED", EventMask::ACTIVATED),
+    ("DISMISSED", EventMask::DISMISSED),
+    ("CONTENT", EventMask::CONTENT),
 ];
 
 /// Trace the vocabulary into a registry of every named type.
@@ -48,7 +52,8 @@ pub const EVENT_MASK_BITS: [(&str, EventMask); 9] = [
 /// it misses is left incomplete and this panics naming it, and an enum
 /// that gains a variant is explored in full because it is a root.
 pub fn registry() -> Registry {
-    let mut tracer = Tracer::new(TracerConfig::default());
+    // A design kit colour is a string that must parse as one.
+    let mut tracer = Tracer::new(TracerConfig::default().default_string_value("#000000".into()));
     let samples = Samples::new();
     trace_roots(&mut tracer, &samples).expect("the vocabulary is traceable");
     match tracer.registry() {
@@ -64,6 +69,9 @@ pub fn registry() -> Registry {
 /// Trace each root type in full.
 fn trace_roots(tracer: &mut Tracer, samples: &Samples) -> serde_reflection::Result<()> {
     use aluminium_core::protocol::*;
+    use aluminium_core::tree::composite::{
+        ColorSpec, LengthSpec, ThemePreset, ThemeSpec, ThemeTarget, Value,
+    };
     use aluminium_core::tree::{NodeEventKind, NodeKind, OpError, WindowEventKind};
     macro_rules! roots {
         ($($ty:ty),* $(,)?) => {
@@ -101,9 +109,23 @@ fn trace_roots(tracer: &mut Tracer, samples: &Samples) -> serde_reflection::Resu
         WindowStyle,
         SurfaceRole,
         Icon,
+        Value,
+        ColorSpec,
+        LengthSpec,
+        ThemeTarget,
+        ThemeSpec,
+        ThemePreset,
+        // A `DesignKit` in `ThemeSpec::Kit`.
+        aluminium_core::theme::Contrast,
+        aluminium_core::theme::Easing,
+        aluminium_core::theme::FocusRingStyle,
+        aluminium_core::theme::kit::Density,
+        aluminium_core::theme::kit::ElevationStyle,
+        aluminium_core::theme::kit::RadiusStyle,
         mirror::WireDim,
         mirror::WireAlign,
         mirror::WireJustify,
+        mirror::WireColumnWidth,
     );
     Ok(())
 }
@@ -155,6 +177,14 @@ mod mirror {
 
     #[derive(serde::Deserialize)]
     #[allow(dead_code)]
+    pub enum WireColumnWidth {
+        Fit,
+        Fill(f32),
+        Points(f32),
+    }
+
+    #[derive(serde::Deserialize)]
+    #[allow(dead_code)]
     pub enum WireJustify {
         Start,
         Center,
@@ -190,6 +220,7 @@ pub fn schema() -> Value {
         "nodeEvents": variants(&registry, "NodeEventKind"),
         "windowEvents": variants(&registry, "WindowEventKind"),
         "eventMask": mask,
+        "composites": composites(),
         "nodeIdReserved": aluminium_core::tree::NodeId::RESERVED.to_string(),
         "breakpoints": {
             "medium": first_width(Breakpoint::Medium),
@@ -324,4 +355,52 @@ fn ts(format: &Format) -> String {
         Format::TupleArray { content, size } => tuple(&vec![(**content).clone(); *size]),
         Format::Variable(_) => unreachable!("normalised registry"),
     }
+}
+
+/// The composite kinds (`tree::composite`): each one's tag, props, slots
+/// and events, for generated bindings.
+pub fn composites() -> Value {
+    use aluminium_core::tree::composite::{registry, PropDefault};
+    let default = |d: PropDefault| match d {
+        PropDefault::Null => Value::Null,
+        PropDefault::Bool(b) => json!(b),
+        PropDefault::Int(i) => json!(i),
+        PropDefault::Number(n) => json!(n),
+        PropDefault::Text(t) => json!(t),
+        _ => Value::Null,
+    };
+    let kinds: Vec<Value> = registry()
+        .iter()
+        .map(|spec| {
+            let props: Vec<Value> = spec
+                .props
+                .iter()
+                .map(|p| {
+                    json!({
+                        "name": p.name,
+                        "type": p.ty.name(),
+                        "names": p.ty.names(),
+                        "default": default(p.default),
+                        "bound": p.bound,
+                        "doc": p.doc,
+                    })
+                })
+                .collect();
+            let slots: Vec<Value> = spec
+                .slots
+                .iter()
+                .map(|s| json!({ "name": s.name, "doc": s.doc }))
+                .collect();
+            json!({
+                "name": spec.name,
+                "tag": spec.kind.0,
+                "builder": spec.builder,
+                "doc": spec.doc,
+                "props": props,
+                "slots": slots,
+                "events": spec.events,
+            })
+        })
+        .collect();
+    Value::Array(kinds)
 }
