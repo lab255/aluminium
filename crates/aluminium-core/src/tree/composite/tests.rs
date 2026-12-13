@@ -793,3 +793,48 @@ fn reordering_a_slot_keeps_its_children() {
     ui.flush();
     assert!(ui.has_text("A2"));
 }
+
+/// A C host may prepare its first ops before declaring capabilities and
+/// calling `init`: composites expand with the backend's capabilities, not
+/// the defaults (a WebView mounts natively, not as its fallback label).
+#[test]
+fn composites_prepared_before_the_capabilities_use_them() {
+    let core = UiCore::new(App::new());
+    core.apply_ops(&[
+        create(1, "WebView"),
+        prop(1, "url", text("https://example.com/")),
+        open(1),
+    ])
+    .unwrap();
+    core.set_capabilities(headless_capabilities());
+    let batch = core.init();
+    let kinds: Vec<WidgetKind> = batch
+        .iter()
+        .filter_map(|m| match m {
+            Mutation::Create { kind, .. } => Some(*kind),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kinds, [WidgetKind::WebView], "{batch:?}");
+}
+
+/// Capabilities declared again after composites expanded re-render them.
+#[test]
+fn new_capabilities_re_render_expanded_composites() {
+    let core = UiCore::new(App::new());
+    core.set_capabilities(crate::protocol::Capabilities::default());
+    core.init();
+    core.apply_ops(&[create(1, "WebView"), open(1)]).unwrap();
+    let first = core.flush();
+    assert!(!first
+        .iter()
+        .any(|m| matches!(m, Mutation::Create { kind: WidgetKind::WebView, .. })));
+    core.set_capabilities(headless_capabilities());
+    let batch = core.flush();
+    assert!(
+        batch
+            .iter()
+            .any(|m| matches!(m, Mutation::Create { kind: WidgetKind::WebView, .. })),
+        "{batch:?}"
+    );
+}

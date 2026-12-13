@@ -483,14 +483,20 @@ impl UiCore {
     /// Declare what the backend supports. Call before [`UiCore::init`].
     /// Until a backend calls this, every capability reads as unsupported.
     pub fn set_capabilities(&self, capabilities: Capabilities) {
-        let mut inner = self.inner.borrow_mut();
-        inner.capabilities = capabilities;
-        if inner.tree.capabilities != capabilities {
-            inner.tree.capabilities = capabilities;
-            // Text an ops client prepared before the backend declared its
-            // capabilities is re-measured as the backend will show it.
-            inner.tree.refresh_metrics();
-        }
+        let changed = {
+            let mut inner = self.inner.borrow_mut();
+            inner.capabilities = capabilities;
+            let changed = inner.tree.capabilities != capabilities;
+            if changed {
+                inner.tree.capabilities = capabilities;
+                // Text an ops client prepared before the backend declared its
+                // capabilities is re-measured as the backend will show it.
+                inner.tree.refresh_metrics();
+            }
+            changed
+        };
+        // Composites an ops client prepared expand now, with these.
+        tree::composite::host::ready(&self.inner, changed);
     }
 
     /// Whether the handler of the last [`Event::KeyDown`] the core handled
@@ -521,6 +527,7 @@ impl UiCore {
 
     fn init_windows(&self) -> Vec<Mutation> {
         let _dispatch = self.inner.borrow_mut().presentation.enter_dispatch();
+        tree::composite::host::ready(&self.inner, false);
         let app = self.app.clone();
         crate::view::presentation::init_app(&mut *self.inner.borrow_mut(), app.on_reopen.clone());
         crate::view::chrome::init_activation_policy(

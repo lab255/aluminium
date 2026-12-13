@@ -40,6 +40,10 @@ pub(crate) struct HostState {
     dispose: Vec<Scope>,
     /// An op theme was added or removed while the core was borrowed.
     epoch_dirty: bool,
+    /// The backend has declared its capabilities (or the core started):
+    /// until then composites wait, unexpanded, so their controls pick the
+    /// backend's tiers rather than the defaults'.
+    ready: bool,
 }
 
 #[derive(Default)]
@@ -681,6 +685,9 @@ fn resolve_theme(
 /// Expand every composite the tree attached since the last call that is
 /// not expanded yet.
 pub(crate) fn expand_attached(rc: &Rc<RefCell<CoreInner>>) {
+    if !rc.borrow().composite.ready {
+        return; // `ready` expands what attached meanwhile
+    }
     loop {
         let attached = std::mem::take(&mut rc.borrow_mut().tree.attached_composites);
         if attached.is_empty() {
@@ -1004,4 +1011,33 @@ pub(crate) fn orphans_without_owner(inner: &CoreInner, removed: &Removed) -> Vec
             })
         })
         .collect()
+}
+
+/// The backend declared its capabilities, or the core started: expand the
+/// composites that attached before, and re-render the expanded ones if the
+/// capabilities changed (a control's tier, a native view or its fallback).
+pub(crate) fn ready(rc: &Rc<RefCell<CoreInner>>, capabilities_changed: bool) {
+    let _core = crate::runtime::context::CurrentCoreGuard::enter(rc);
+    let expanded: Vec<NodeId> = {
+        let mut inner = rc.borrow_mut();
+        inner.composite.ready = true;
+        if capabilities_changed {
+            let inner = &*inner;
+            inner
+                .composite
+                .composites
+                .keys()
+                .copied()
+                .filter(|id| inner.hosts.contains_key(id))
+                .collect()
+        } else {
+            Vec::new()
+        }
+    };
+    batch(|| {
+        for id in expanded {
+            bump(rc, id);
+        }
+    });
+    expand_attached(rc);
 }
