@@ -649,6 +649,11 @@ fn a_theme_change_that_keeps_the_tier_rebuilds_nothing() {
     );
     theme.set(kit);
     ui.flush();
+    // Themed to themed: every widget kept.
+    let mut kept: Vec<_> = ui.widgets.keys().copied().collect();
+    before.sort_unstable();
+    kept.sort_unstable();
+    assert_eq!(before, kept, "themed to themed kept every widget");
     // And a native-resolving theme to another one.
     theme.set(Theme::macos());
     ui.flush();
@@ -656,7 +661,6 @@ fn a_theme_change_that_keeps_the_tier_rebuilds_nothing() {
     theme.set(Theme::fluent());
     ui.flush();
     let mut after: Vec<_> = ui.widgets.keys().copied().collect();
-    before.sort_unstable();
     mid.sort_unstable();
     after.sort_unstable();
     assert_ne!(before, mid, "themed to native swapped");
