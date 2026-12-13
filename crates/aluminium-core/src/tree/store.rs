@@ -176,6 +176,9 @@ pub(crate) struct Tree {
     /// `LineLimit` and `Truncation` of labels, keyed by taffy node, which
     /// the measure pass applies on top of `layout::measure`.
     pub text_policies: HashMap<taffy::NodeId, TextPolicy>,
+    /// What the layout pass knew of each node at the last layout (WS-9
+    /// Phase D), so the next one visits only what changed.
+    pub layout_memo: slotmap::SecondaryMap<LKey, crate::layout::NodeMemo>,
     /// Focus requests to append after the batch's layout.
     pub pending_focus: Vec<WidgetId>,
     /// The widget with keyboard focus, as last reported by the backend.
@@ -431,6 +434,7 @@ impl Tree {
             scroll_content: HashMap::new(),
             hidden_applied: HashMap::new(),
             text_policies: HashMap::new(),
+            layout_memo: slotmap::SecondaryMap::new(),
             pending_focus: Vec::new(),
             focused: None,
             attached_composites: Vec::new(),

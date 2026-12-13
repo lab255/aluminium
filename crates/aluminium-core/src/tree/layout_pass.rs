@@ -6,8 +6,8 @@ use crate::layout::{self, MeasureCtx};
 use crate::metrics::PlatformMetrics;
 use crate::protocol::{Mutation, Prop, Rect, Size, TextMeasurer, Truncation, WidgetId, WidgetKind};
 use crate::view::ElementKind;
-use slotmap::SlotMap;
-use std::collections::HashMap;
+use slotmap::{SecondaryMap, SlotMap};
+use std::collections::{HashMap, HashSet};
 
 /// `layout::measure` plus the label text policies the runtime tracks
 /// (`LineLimit`, `Truncation`).
@@ -67,6 +67,7 @@ impl Tree {
             hidden_applied,
             pending_creates,
             text_policies,
+            layout_memo,
             ..
         } = self;
         *layout_dirty = false;
@@ -98,10 +99,10 @@ impl Tree {
             // ancestor stack of a Scroll from shrinking, so scrolling would
             // never activate for nested viewports. Relax auto min-heights to 0
             // on exactly those ancestors (explicit user minimums are kept).
-            relax_scroll_ancestors(nodes, taffy, root);
+            relax_scroll_ancestors(nodes, taffy, layout_memo, root);
             // WS-9 Phase D: margins that need no layout first, so the
             // semantic rounds below only run when a baseline moves.
-            let mut semantics = layout::SemanticState::new(text_policies);
+            let mut semantics = layout::SemanticState::new(text_policies, layout_memo);
             layout::apply_static_semantics(
                 nodes,
                 taffy,
@@ -166,6 +167,7 @@ impl Tree {
                 layout::SEMANTIC_ROUNDS
             );
 
+            let touched = semantics.touched();
             let root_layout = *taffy.layout(root_taffy).expect("taffy layout");
             let root_box = snapping::root_box(
                 root_layout.size.width,
@@ -181,6 +183,12 @@ impl Tree {
                 hidden_applied,
                 pending_creates,
                 scale: window.scale,
+                memo: layout_memo,
+                touched: &touched,
+                // A widget created in this batch needs its first frame even
+                // where its node is clean (a subtree attached again), so
+                // nothing is skipped then.
+                reuse: pending_creates.is_empty(),
             };
             emitter.emit(
                 root,
@@ -220,16 +228,28 @@ pub(crate) fn invalidate_measurements(tree: &mut Tree, key: LKey) {
 /// ancestor of one. Only `auto` minimums are touched — an explicit
 /// `min_height` from the user survives — and `set_style` is only called on
 /// an actual change, so already-relaxed nodes don't re-dirty the tree.
+///
+/// A subtree taffy has not marked dirty since the last layout is as it
+/// was (a change of children or style marks a node and its ancestors), so
+/// its answer from then stands and it is not walked.
 fn relax_scroll_ancestors(
     nodes: &SlotMap<LKey, Node>,
     taffy: &mut taffy::TaffyTree<MeasureCtx>,
+    memo: &mut SecondaryMap<LKey, layout::NodeMemo>,
     key: LKey,
 ) -> bool {
     let node = &nodes[key];
     let (kind, taffy_node, eligible) = (node.kind, node.taffy, node.relax_min_height);
+    if !taffy.dirty(taffy_node).unwrap_or(true) {
+        if let Some(known) = memo.get(key).and_then(|m| m.contains_scroll) {
+            return known;
+        }
+    }
+    #[cfg(test)]
+    RELAX_VISITS.with(|n| n.set(n.get() + 1));
     let mut contains = kind == ElementKind::Scroll;
     for &child in &node.children {
-        contains |= relax_scroll_ancestors(nodes, taffy, child);
+        contains |= relax_scroll_ancestors(nodes, taffy, memo, child);
     }
     // Two-way: relax while a Scroll lives below, restore min-content when it
     // no longer does (a Dyn may swap the Scroll out; its host node — and any
@@ -251,7 +271,39 @@ fn relax_scroll_ancestors(
             taffy.set_style(taffy_node, style).expect("taffy set_style");
         }
     }
+    if let Some(m) = memo.entry(key).map(|e| e.or_default()) {
+        m.contains_scroll = Some(contains);
+    }
     contains
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Nodes the scroll-ancestor relaxation walked, on this thread.
+    pub(crate) static RELAX_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Nodes the frame emission walked, on this thread.
+    pub(crate) static EMIT_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// What the frame emission last did at a node: the box and context it
+/// was emitted with, and its children's raw and snapped boxes. While the
+/// node is untouched and gets the same box, its subtree emits nothing new.
+pub(crate) struct Emitted {
+    edges: Box2,
+    native: (f32, f32),
+    visibility: (bool, bool),
+    scale: f32,
+    children: Option<ChildBoxes>,
+}
+
+/// A parent's children as last snapped: the same content box and raw
+/// boxes snap to the same boxes.
+struct ChildBoxes {
+    keys: Vec<LKey>,
+    content: Box2,
+    raw: Vec<[(f64, f64); 2]>,
+    hidden: Vec<bool>,
+    boxes: Vec<Box2>,
 }
 
 /// Walks the logical tree accumulating positions; emits `SetFrame` for real
@@ -267,9 +319,13 @@ struct FrameEmitter<'a> {
     hidden_applied: &'a mut HashMap<WidgetId, bool>,
     pending_creates: &'a HashMap<WidgetId, usize>,
     scale: f32,
+    memo: &'a mut SecondaryMap<LKey, layout::NodeMemo>,
+    touched: &'a HashSet<LKey>,
+    /// Whether an untouched subtree with the same box may be skipped.
+    reuse: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Visibility {
     /// A virtual ancestor below the nearest native ancestor is hidden. Its
     /// native descendants up to the next native parent get `Hidden(true)`;
@@ -284,6 +340,8 @@ impl FrameEmitter<'_> {
     /// is the snapped window-space origin of the current native parent,
     /// which frames are relative to.
     fn emit(&mut self, key: LKey, edges: Box2, native: (f32, f32), visibility: Visibility) {
+        #[cfg(test)]
+        EMIT_VISITS.with(|n| n.set(n.get() + 1));
         let nodes = self.nodes;
         let node = &nodes[key];
         let layout = *self.taffy.layout(node.taffy).expect("taffy layout");
@@ -335,7 +393,16 @@ impl FrameEmitter<'_> {
             }
         }
 
+        let previous = self.memo.get_mut(key).and_then(|m| m.emitted.take());
+        let mut emitted = Emitted {
+            edges,
+            native,
+            visibility: (visibility.virtual_hidden, visibility.subtree_hidden),
+            scale,
+            children: None,
+        };
         if node.children.is_empty() {
+            self.remember(key, emitted);
             return;
         }
         // Children of a scroll or surface live in its content coordinate
@@ -379,14 +446,66 @@ impl FrameEmitter<'_> {
         // A hidden child (`display: none`) is never on screen, so it shares
         // no edges; it still gets its own box for its initial frame.
         let hidden: Vec<bool> = node.children.iter().map(|&c| nodes[c].hidden).collect();
-        let boxes = snapping::snap_children(&content, &raw, &hidden, scale);
-        for (&child, child_edges) in node.children.iter().zip(boxes) {
+        // The same children in the same raw boxes snap as before.
+        let reused = previous
+            .filter(|p| p.scale == scale)
+            .and_then(|p| p.children)
+            .filter(|p| {
+                self.reuse
+                    && p.keys == node.children
+                    && p.content == content
+                    && p.raw == raw
+                    && p.hidden == hidden
+            })
+            .map(|p| p.boxes);
+        let boxes =
+            reused.unwrap_or_else(|| snapping::snap_children(&content, &raw, &hidden, scale));
+        for (&child, &child_edges) in node.children.iter().zip(&boxes) {
             let child_native = if split {
                 (child_edges[0].snapped_near, child_edges[1].snapped_near)
             } else {
                 child_native
             };
-            self.emit(child, child_edges, child_native, child_visibility);
+            if !self.unchanged(child, child_edges, child_native, child_visibility) {
+                self.emit(child, child_edges, child_native, child_visibility);
+            }
+        }
+        emitted.children = Some(ChildBoxes {
+            keys: node.children.clone(),
+            content,
+            raw,
+            hidden,
+            boxes,
+        });
+        self.remember(key, emitted);
+    }
+
+    /// Whether `key`'s subtree would emit nothing: untouched by this
+    /// layout, and given the box and context it was last emitted with.
+    fn unchanged(
+        &self,
+        key: LKey,
+        edges: Box2,
+        native: (f32, f32),
+        visibility: Visibility,
+    ) -> bool {
+        self.reuse
+            && !self.touched.contains(&key)
+            && self
+                .memo
+                .get(key)
+                .and_then(|m| m.emitted.as_ref())
+                .is_some_and(|e| {
+                    e.edges == edges
+                        && e.native == native
+                        && e.visibility == (visibility.virtual_hidden, visibility.subtree_hidden)
+                        && e.scale == self.scale
+                })
+    }
+
+    fn remember(&mut self, key: LKey, emitted: Emitted) {
+        if let Some(m) = self.memo.entry(key).map(|e| e.or_default()) {
+            m.emitted = Some(emitted);
         }
     }
 
