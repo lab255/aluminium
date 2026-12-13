@@ -2,7 +2,8 @@
 
 This is [taffy](https://github.com/DioxusLabs/taffy) 0.12.2 (MIT; upstream
 licence and Visly attribution in `LICENSE.md`, upstream readme in
-`README.upstream.md`), unchanged except for `src/tree/cache.rs`. Examples
+`README.upstream.md`, upstream `rustfmt.toml`), unchanged except for
+`src/tree/cache.rs`. Examples
 and the lockfile are removed; the `[[example]]` targets are dropped from
 `Cargo.toml`.
 
@@ -14,7 +15,8 @@ reach builds rooted in this repository: an app depending on aluminium-core
 resolved registry taffy and lost the fix. `aluminium-core/tests/
 downstream_taffy.rs` checks what an app outside the workspace resolves. The
 directory is excluded from the workspace, so its lints and tests stay
-upstream's. Remove it when aluminium-core moves to a taffy release with the
+upstream's; `cargo fmt --all` still formats path dependencies, which is
+why upstream's `rustfmt.toml` is kept (with it the code is unchanged). Remove it when aluminium-core moves to a taffy release with the
 fix (0.16 rewrote the cache and does not need it; the upgrade is its own
 backlog item).
 

@@ -28,6 +28,7 @@ include = [
     "README.md",
     "README.upstream.md",
     "LICENSE.md",
+    "rustfmt.toml",
 ]
 autolib = false
 autobins = false
