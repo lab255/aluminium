@@ -67,20 +67,25 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetSysColor, RedrawWindow, COLOR_BTNFACE, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HOTLIGHT,
-    COLOR_WINDOW, COLOR_WINDOWTEXT, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE,
-    SYS_COLOR_INDEX,
+    GetSysColor, RedrawWindow, COLOR_BTNFACE, COLOR_CAPTIONTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT,
+    COLOR_HOTLIGHT, COLOR_INACTIVECAPTIONTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, RDW_ALLCHILDREN,
+    RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, SYS_COLOR_INDEX,
 };
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
-use windows::Win32::UI::Controls::SetWindowTheme;
+use windows::Win32::UI::Controls::{SetWindowTheme, PBM_SETBARCOLOR, PBM_SETBKCOLOR};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GetClassNameW, SystemParametersInfoW, SPI_GETHIGHCONTRAST,
-    SPI_SETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    EnumChildWindows, GetClassNameW, GetWindowLongW, SendMessageW, SystemParametersInfoW,
+    ES_MULTILINE, GWL_STYLE, SPI_GETHIGHCONTRAST, SPI_SETHIGHCONTRAST,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
 /// The dark window colour (the Windows 11 dark "Mica alt" fallback).
 pub(super) const DARK_FACE: Rgba = Rgba::rgb(32, 32, 32);
+/// The light window colour: WinUI's `SolidBackgroundFillColorBase`
+/// (#F3F3F3, the Fluent preset's window colour and Mica's light fallback),
+/// in place of the classic button face (#F0F0F0).
+pub(super) const LIGHT_FACE: Rgba = Rgba::rgb(243, 243, 243);
 /// The dark control (edit) background.
 pub(super) const DARK_CONTROL: Rgba = Rgba::rgb(43, 43, 43);
 /// Text on dark windows.
@@ -214,12 +219,29 @@ impl Palette {
     pub(super) fn face(self) -> Rgba {
         match self {
             Palette::Dark => DARK_FACE,
-            _ => sys_color(COLOR_BTNFACE),
+            Palette::Light => LIGHT_FACE,
+            Palette::HighContrast => sys_color(COLOR_BTNFACE),
         }
     }
 
     pub(super) fn is_dark(self) -> bool {
         self == Palette::Dark
+    }
+}
+
+/// The colour of a window title the backend draws itself (a custom title
+/// band, `chrome.rs`): the caption text colours of the standard title bar,
+/// dimmed while the window is inactive.
+pub(super) fn title_text_color(palette: Palette, active: bool) -> Rgba {
+    match (palette, active) {
+        (Palette::HighContrast, true) => sys_color(COLOR_CAPTIONTEXT),
+        (Palette::HighContrast, false) => sys_color(COLOR_INACTIVECAPTIONTEXT),
+        (Palette::Dark, true) => DARK_TEXT,
+        // Windows 11's inactive caption text: about 40% white on dark,
+        // 40% black on light.
+        (Palette::Dark, false) => Rgba::rgb(153, 153, 153),
+        (Palette::Light, true) => Rgba::rgb(0, 0, 0),
+        (Palette::Light, false) => Rgba::rgb(153, 153, 153),
     }
 }
 
@@ -250,7 +272,7 @@ pub(super) fn system_rgba(color: SystemColor, palette: Palette) -> Rgba {
             S::PlaceholderText => Rgba::new(0, 0, 0, 158),
             S::Link => Rgba::rgb(0, 95, 184),
             S::Accent => accent(),
-            S::WindowBackground => sys_color(COLOR_BTNFACE),
+            S::WindowBackground => LIGHT_FACE,
             S::ControlBackground => sys_color(COLOR_WINDOW),
             S::Separator => Rgba::new(0, 0, 0, 41),
             S::SelectedContentBackground => sys_color(COLOR_HIGHLIGHT),
@@ -534,11 +556,40 @@ pub(super) fn theme_subtree(hwnd: HWND, dark: bool) {
 }
 
 /// The dark theme for one window, by class (`None` keeps the default).
-fn dark_theme_for(class: &str) -> Option<PCWSTR> {
+/// A multi-line edit takes Explorer's dark theme, whose scroll bars are
+/// dark (the common-file-dialog theme darkens only the field).
+fn dark_theme_for(class: &str, multiline: bool) -> Option<PCWSTR> {
     match class.to_ascii_lowercase().as_str() {
         "button" | "msctls_updown32" | "aluminiumscroll" => Some(w!("DarkMode_Explorer")),
+        "edit" if multiline => Some(w!("DarkMode_Explorer")),
         "edit" | "combobox" => Some(w!("DarkMode_CFD")),
         _ => None,
+    }
+}
+
+/// A progress bar draws without visual styles in both appearances, so it
+/// takes colours: the accent on a track of the separator colour (the
+/// themed bar is green on a light trough even in a dark window).
+fn style_progress_bar(hwnd: HWND, dark: bool) {
+    let palette = if dark { Palette::Dark } else { Palette::Light };
+    let track =
+        super::widgets::composite(system_rgba(SystemColor::Separator, palette), palette.face());
+    // SAFETY: hwnd is a live progress bar; empty theme names turn visual
+    // styles off for it.
+    unsafe {
+        let _ = SetWindowTheme(hwnd, w!(""), w!(""));
+        SendMessageW(
+            hwnd,
+            PBM_SETBARCOLOR,
+            None,
+            Some(LPARAM(colorref(accent()).0 as isize)),
+        );
+        SendMessageW(
+            hwnd,
+            PBM_SETBKCOLOR,
+            None,
+            Some(LPARAM(colorref(track).0 as isize)),
+        );
     }
 }
 
@@ -547,7 +598,24 @@ fn theme_one(hwnd: HWND, dark: bool) {
     // SAFETY: the buffer is valid for writes.
     let len = unsafe { GetClassNameW(hwnd, &mut buf) }.max(0) as usize;
     let class = String::from_utf16_lossy(&buf[..len]);
-    let Some(theme) = dark_theme_for(&class) else {
+    if class.eq_ignore_ascii_case("msctls_progress32") {
+        style_progress_bar(hwnd, dark);
+        return;
+    }
+    if class.eq_ignore_ascii_case("msctls_trackbar32") {
+        // A trackbar keeps the background it fetched with
+        // WM_CTLCOLORSTATIC; re-applying its (default) theme sends
+        // WM_THEMECHANGED, after which it fetches the new appearance's.
+        // SAFETY: hwnd is a live trackbar.
+        unsafe {
+            let _ = SetWindowTheme(hwnd, PCWSTR::null(), PCWSTR::null());
+        }
+        return;
+    }
+    // SAFETY: plain query on a live window.
+    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+    let multiline = style & ES_MULTILINE as u32 != 0;
+    let Some(theme) = dark_theme_for(&class, multiline) else {
         return;
     };
     // SAFETY: hwnd is live; the theme names are static strings. Null

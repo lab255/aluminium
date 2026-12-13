@@ -37,8 +37,9 @@ use super::util::{key, ComGuard};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationTreeWalker, IUIAutomationValuePattern, ToggleState_On,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationLegacyIAccessiblePattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationTreeWalker,
+    IUIAutomationValuePattern, ToggleState_On, UIA_LegacyIAccessiblePatternId,
     UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::Controls::EM_GETCUEBANNER;
@@ -189,7 +190,7 @@ impl Dumper<'_> {
                 let _ = write!(out, " value=\"{}\"", "•".repeat(len));
             }
             Some(AccessibilityRole::Slider | AccessibilityRole::SpinButton) => {
-                if let Some(v) = (self.value_of)(id) {
+                if let Some(v) = (self.value_of)(id).or_else(|| legacy_number(element)) {
                     let _ = write!(out, " value={}", number(v));
                 }
             }
@@ -197,7 +198,7 @@ impl Dumper<'_> {
                 let _ = write!(out, " value=indeterminate");
             }
             Some(AccessibilityRole::ProgressIndicator) => {
-                if let Some(v) = (self.value_of)(id) {
+                if let Some(v) = (self.value_of)(id).or_else(|| legacy_number(element)) {
                     let _ = write!(out, " value={}", number(v));
                 }
             }
@@ -207,16 +208,22 @@ impl Dumper<'_> {
                 }
                 .and_then(|p| unsafe { p.CurrentToggleState() })
                 .is_ok_and(|s| s == ToggleState_On);
-                if on {
+                // A themed check box's surface: its annotated state.
+                if on || legacy_state(element) & STATE_CHECKED != 0 {
                     let _ = write!(out, " checked");
                 }
             }
             Some(AccessibilityRole::PopUpButton) => {
-                let value = value_pattern(element).unwrap_or_default();
+                let value = value_pattern(element)
+                    .or_else(|| legacy_value(element))
+                    .unwrap_or_default();
                 let _ = write!(out, " selected={value:?}");
             }
             Some(AccessibilityRole::RadioGroup) => {
-                let value = self.selected_row(element).unwrap_or_default();
+                let value = self
+                    .selected_row(element)
+                    .or_else(|| legacy_value(element))
+                    .unwrap_or_default();
                 let _ = write!(out, " selected={value:?}");
             }
             _ => {}
@@ -232,6 +239,13 @@ impl Dumper<'_> {
         }
         if !unsafe { element.CurrentIsEnabled() }?.as_bool() {
             let _ = write!(out, " disabled");
+        }
+        // `AccessibilitySelected` and `AccessibilityRequired` (`a11y.rs`).
+        if kind != WidgetKind::RadioGroup && legacy_state(element) & STATE_SELECTED != 0 {
+            let _ = write!(out, " selected");
+        }
+        if unsafe { element.CurrentIsRequiredForForm() }.is_ok_and(|r| r.as_bool()) {
+            let _ = write!(out, " required");
         }
         // A surface the app gave an interactive role (a themed control)
         // is focusable as that control is; only a plain surface says so.
@@ -337,6 +351,41 @@ impl Dumper<'_> {
                 .flatten()
         })
     }
+}
+
+/// `STATE_SYSTEM_CHECKED` and `STATE_SYSTEM_SELECTED` (oleacc.h).
+const STATE_CHECKED: u32 = 0x10;
+const STATE_SELECTED: u32 = 0x2;
+
+/// The element's MSAA state through the LegacyIAccessible pattern (0 when
+/// it has none): annotated states included.
+fn legacy_state(element: &IUIAutomationElement) -> u32 {
+    // SAFETY: COM pattern reads on a live element.
+    unsafe {
+        element
+            .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
+                UIA_LegacyIAccessiblePatternId,
+            )
+            .and_then(|p| p.CurrentState())
+            .unwrap_or(0)
+    }
+}
+
+/// The element's MSAA value through the LegacyIAccessible pattern (a
+/// themed control's annotated value), if it is not empty.
+fn legacy_value(element: &IUIAutomationElement) -> Option<String> {
+    // SAFETY: COM pattern reads on a live element.
+    unsafe {
+        let pattern: IUIAutomationLegacyIAccessiblePattern = element
+            .GetCurrentPatternAs(UIA_LegacyIAccessiblePatternId)
+            .ok()?;
+        let value = pattern.CurrentValue().ok()?.to_string();
+        (!value.is_empty()).then_some(value)
+    }
+}
+
+fn legacy_number(element: &IUIAutomationElement) -> Option<f64> {
+    legacy_value(element)?.parse().ok()
 }
 
 fn value_pattern(element: &IUIAutomationElement) -> Option<String> {

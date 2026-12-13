@@ -365,3 +365,81 @@ fn a_select_keeps_its_frame_height_through_a_restyle() {
         "the restyle shrank the field to its font"
     );
 }
+
+/// W3 (wave 4b design pass): in a dark window a slider sits on the window
+/// colour (not a white rectangle), a progress bar is the accent on a dark
+/// track, and a text area's scroll bar is dark.
+#[test]
+fn sliders_progress_bars_and_text_area_scroll_bars_are_dark_in_a_dark_window() {
+    use aluminium_core::protocol::SystemColor;
+    let _serial = serial();
+    let notes = signal((1..60).map(|n| format!("line {n}\n")).collect::<String>());
+    let mut driver = start(super::tests::window(move || {
+        Column::new()
+            .padding(12.0)
+            .gap(12.0)
+            .child(Slider::new(0.0, 1.0).value(|| 0.5).width(200.0))
+            .child(ProgressBar::new().value(|| 0.5).width(200.0))
+            .child(TextArea::new().bind(notes).width(200.0).height(80.0))
+            // As the gallery has it: a slider inside a scroll view.
+            .child(
+                Scroll::new(Column::new().child(Slider::new(0.0, 1.0).value(|| 0.5).width(200.0)))
+                    .height(60.0),
+            )
+            .into()
+    }));
+    driver.set_system_appearance(Some(Appearance::Dark));
+    driver.pump(SETTLE);
+    if high_contrast() {
+        return; // high contrast paints system colours instead
+    }
+    let window = driver.window_hwnd(WindowId(1)).unwrap();
+    let capture = driver.capture(WindowId(1)).expect("PrintWindow capture");
+    let mut origin = windows::Win32::Foundation::POINT::default();
+    // SAFETY: plain coordinate query on a live window.
+    unsafe {
+        let _ = windows::Win32::Graphics::Gdi::ClientToScreen(window, &mut origin);
+    }
+    let pixel = |x: i32, y: i32| {
+        let (x, y) = ((x - origin.x) as u32, (y - origin.y) as u32);
+        let i = ((y * capture.width + x) * 4) as usize;
+        [capture.rgba[i], capture.rgba[i + 1], capture.rgba[i + 2]]
+    };
+    let near = |got: [u8; 3], want: Rgba| {
+        got.iter()
+            .zip([want.r, want.g, want.b])
+            .all(|(&g, w)| g.abs_diff(w) <= 4)
+    };
+    let rect = |kind| super::tests::screen_rect(driver.hwnd(nth(&driver, kind, 0)).unwrap());
+
+    for n in 0..2 {
+        let slider =
+            super::tests::screen_rect(driver.hwnd(nth(&driver, WidgetKind::Slider, n)).unwrap());
+        let corner = pixel(slider.left + 1, slider.top + 1);
+        assert!(near(corner, DARK_FACE), "slider {n} background {corner:?}");
+    }
+
+    let bar = rect(WidgetKind::ProgressBar);
+    let mid_y = (bar.top + bar.bottom) / 2;
+    let width = bar.right - bar.left;
+    let filled = pixel(bar.left + width / 4, mid_y);
+    let track = pixel(bar.left + width * 3 / 4, mid_y);
+    let accent = system_rgba(SystemColor::Accent, Palette::Dark);
+    let want_track = composite(
+        system_rgba(SystemColor::Separator, Palette::Dark),
+        DARK_FACE,
+    );
+    assert!(
+        near(filled, accent),
+        "progress fill {filled:?}, accent {accent:?}"
+    );
+    assert!(
+        near(track, want_track),
+        "progress track {track:?}, want {want_track:?}"
+    );
+
+    let area = rect(WidgetKind::TextArea);
+    let scroll = pixel(area.right - 6, (area.top + area.bottom) / 2);
+    let luma = scroll.iter().map(|&c| u32::from(c)).sum::<u32>() / 3;
+    assert!(luma < 110, "text area scroll bar {scroll:?} is light");
+}

@@ -468,15 +468,91 @@ fn escape_clicks_the_cancel_button() {
     assert_eq!(log_text(&driver), "cancel");
 }
 
+/// Whether `id`'s push button carries the default emphasis.
+fn emphasised(driver: &Win32TestDriver, id: WidgetId) -> bool {
+    let hwnd = driver.hwnd(id).unwrap();
+    // SAFETY: plain query.
+    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32 & 0xF;
+    style == windows::Win32::UI::WindowsAndMessaging::BS_DEFPUSHBUTTON as u32
+}
+
+/// "Who owns Return" on Windows (`ReturnKey::FocusedControl`): the
+/// focused push button takes plain Return and clicks; the default button
+/// does not fire. (Until wave 4 the default button fired here.)
 #[test]
-fn return_on_a_focused_push_button_clicks_the_default_button_not_it() {
+fn return_on_a_focused_push_button_clicks_it_not_the_default_button() {
     let _serial = serial();
     let mut driver = start(keyboard_form());
     let other = button_named(&driver, "Other");
     driver.perform(other, NativeAction::Focus);
+    driver.pump(SETTLE);
     driver.press_key(other, VK_RETURN.0);
     driver.pump(SETTLE);
-    assert_eq!(log_text(&driver), "ok");
+    assert_eq!(log_text(&driver), "other");
+    let ok = button_named(&driver, "OK");
+    let clicks: Vec<_> = driver
+        .take_events()
+        .into_iter()
+        .filter(|e| matches!(e, Event::Clicked { .. }))
+        .collect();
+    assert_eq!(clicks, vec![Event::Clicked { id: other }], "one owner");
+    assert!(!clicks.contains(&Event::Clicked { id: ok }));
+}
+
+/// The default emphasis (`BS_DEFPUSHBUTTON`) moves to a focused push
+/// button and back to the `Default` button when focus leaves buttons.
+#[test]
+fn the_default_emphasis_follows_a_focused_push_button() {
+    let _serial = serial();
+    let mut driver = start(keyboard_form());
+    let ok = button_named(&driver, "OK");
+    let other = button_named(&driver, "Other");
+    assert!(emphasised(&driver, ok) && !emphasised(&driver, other));
+    driver.perform(other, NativeAction::Focus);
+    driver.pump(SETTLE);
+    assert!(
+        emphasised(&driver, other) && !emphasised(&driver, ok),
+        "the focused button did not take the emphasis"
+    );
+    let input = nth(&driver, WidgetKind::TextInput, 0);
+    driver.perform(input, NativeAction::Focus);
+    driver.pump(SETTLE);
+    assert!(
+        emphasised(&driver, ok) && !emphasised(&driver, other),
+        "the emphasis did not return to the default button"
+    );
+}
+
+/// A focused clickable surface takes plain Return on Windows too (after
+/// reporting `KeyDown`), and the default button does not fire.
+#[test]
+fn return_on_a_focused_clickable_surface_clicks_it_not_the_default_button() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let log = signal(Vec::<String>::new());
+        let push = move |s: &'static str| move || log.update(|l| l.push(s.to_string()));
+        Column::new()
+            .child(
+                Surface::new()
+                    .width(80.0)
+                    .height(30.0)
+                    .focusable(true)
+                    .on_click(push("surface")),
+            )
+            .child(
+                Button::new("OK")
+                    .role(ButtonRole::Default)
+                    .on_click(push("ok")),
+            )
+            .child(Text::dynamic(move || log.get().join(",")))
+            .into()
+    }));
+    let surface = nth(&driver, WidgetKind::Surface, 0);
+    driver.perform(surface, NativeAction::Focus);
+    driver.pump(SETTLE);
+    driver.press_key(surface, VK_RETURN.0);
+    driver.pump(SETTLE);
+    assert_eq!(log_text(&driver), "surface");
 }
 
 #[test]
@@ -1138,7 +1214,7 @@ fn controls_get_the_size_windows_measures_for_them() {
 }
 
 #[test]
-fn the_body_font_is_the_system_message_font() {
+fn the_body_font_is_fluents_14_scaled_by_the_message_font_in_the_ui_face() {
     let _serial = serial();
     let driver = start(window(|| Column::new().child(Button::new("Body")).into()));
     let hwnd = driver.hwnd(nth(&driver, WidgetKind::Button, 0)).unwrap();
@@ -1159,6 +1235,18 @@ fn the_body_font_is_the_system_message_font() {
             Some(&mut lf as *mut _ as *mut std::ffi::c_void),
         );
         assert!(n > 0, "the button has no font");
+        let len = lf.lfFaceName.iter().position(|&u| u == 0).unwrap_or(32);
+        let face = super::text::ui_font_face();
+        let ui_len = face.iter().position(|&u| u == 0).unwrap_or(32);
+        println!(
+            "body face {:?}",
+            String::from_utf16_lossy(&lf.lfFaceName[..len])
+        );
+        assert_eq!(
+            lf.lfFaceName[..len],
+            face[..ui_len],
+            "controls use the UI face"
+        );
         (dpi, lf.lfHeight.abs())
     };
     let mut ncm = windows::Win32::UI::WindowsAndMessaging::NONCLIENTMETRICSW {
@@ -1177,10 +1265,13 @@ fn the_body_font_is_the_system_message_font() {
         )
     }
     .expect("SPI_GETNONCLIENTMETRICS");
+    // Fluent's 14 at the stock 9pt message font, scaled with it.
+    let message_em = crate::logic::to_pt(ncm.lfMessageFont.lfHeight.abs(), dpi);
+    let body = crate::logic::fluent_body(message_em);
     assert_eq!(
         font_height,
-        ncm.lfMessageFont.lfHeight.abs(),
-        "controls draw in the message font's size at {dpi} DPI"
+        crate::logic::font_height_px(body, dpi).abs(),
+        "controls draw at Fluent's {body}pt body ({message_em}pt message font) at {dpi} DPI"
     );
 }
 
@@ -1701,4 +1792,43 @@ fn a_backdrop_stays_below_the_rows_it_lies_behind() {
         "Tab follows document order"
     );
     assert!(driver.take_error().is_none());
+}
+
+/// `surface_button_roles`: Escape reaches a popover's scrim (its Cancel
+/// role surface) before the window's Cancel button, so it dismisses the
+/// popover from anywhere; once the popover is gone, Escape is the
+/// button's again.
+#[test]
+fn escape_dismisses_a_popover_through_its_scrim_before_the_cancel_button() {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    let _serial = serial();
+    let cancelled = Rc::new(Cell::new(0));
+    let handle: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+    let (c, h) = (cancelled.clone(), handle.clone());
+    let mut driver = start(window(move || {
+        let c = c.clone();
+        if h.borrow().is_none() {
+            *h.borrow_mut() = Some(Popover::new(|| Text::new("Details").into()).show());
+        }
+        Column::new()
+            .padding(12.0)
+            .child(
+                Button::new("Cancel")
+                    .role(ButtonRole::Cancel)
+                    .on_click(move || c.set(c.get() + 1)),
+            )
+            .into()
+    }));
+    let popover = handle.borrow().clone().expect("the popover was shown");
+    assert!(popover.is_open());
+    BackendTestDriver::send_key(&mut driver, WindowId(1), Key::Escape, Modifiers::default())
+        .unwrap();
+    driver.pump(SETTLE);
+    assert!(!popover.is_open(), "Escape dismissed the popover");
+    assert_eq!(cancelled.get(), 0, "the Cancel button kept out of it");
+    BackendTestDriver::send_key(&mut driver, WindowId(1), Key::Escape, Modifiers::default())
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(cancelled.get(), 1, "with the popover gone, Escape cancels");
 }

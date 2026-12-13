@@ -59,11 +59,15 @@ pub(super) fn place(shared: &Rc<Shared>, id: WidgetId, before: Option<WidgetId>)
             before.is_none() || anchor.is_some(),
             "{id}: `before` {before:?} is not a sibling"
         );
+        // The siblings' backdrops, from the per-parent index: placing a
+        // widget costs its parent's backdrop count, not the widget count.
         let backdrops: Vec<HWND> = st
-            .widgets
-            .iter()
-            .filter(|(other, s)| **other != id.0 && s.parent == w.parent && s.backdrop)
-            .map(|(_, s)| s.hwnd)
+            .backdrops
+            .get(&w.parent)
+            .into_iter()
+            .flatten()
+            .filter(|other| **other != id.0)
+            .filter_map(|other| st.widgets.get(other).map(|s| s.hwnd))
             .collect();
         (
             w.hwnd,
@@ -128,6 +132,35 @@ fn above_backdrops(hwnd: HWND, satellite: Option<HWND>, backdrops: &[HWND]) -> O
         at = previous(h);
     }
     topmost
+}
+
+/// Set widget `id`'s `Backdrop` flag and keep the per-parent index
+/// (`State::backdrops`) in step. Returns whether the flag changed.
+pub(super) fn set_backdrop(st: &mut State, id: WidgetId, backdrop: bool) -> bool {
+    let Some(w) = st.widgets.get_mut(&id.0) else {
+        return false;
+    };
+    if std::mem::replace(&mut w.backdrop, backdrop) == backdrop {
+        return false;
+    }
+    let parent = w.parent;
+    if backdrop {
+        st.backdrops.entry(parent).or_default().insert(id.0);
+    } else {
+        forget_backdrop(st, parent, id);
+    }
+    true
+}
+
+/// Drop widget `id` from `parent`'s backdrop index (it stopped being a
+/// backdrop, or it is being destroyed).
+pub(super) fn forget_backdrop(st: &mut State, parent: NativeParent, id: WidgetId) {
+    if let Some(set) = st.backdrops.get_mut(&parent) {
+        set.remove(&id.0);
+        if set.is_empty() {
+            st.backdrops.remove(&parent);
+        }
+    }
 }
 
 /// Restack widget `id` after its `Backdrop` prop changed: to the bottom as

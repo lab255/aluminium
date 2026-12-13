@@ -15,7 +15,6 @@ use super::appearance::{resolve, theme_subtree, Palette};
 use super::comctl::comctl32;
 use super::dispatch::dispatch_event;
 use super::images::{prune_image_cache, refresh_image};
-use super::keyboard::is_default;
 use super::order::place;
 use super::pointer::hover_prop_changed;
 use super::state::{
@@ -54,12 +53,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
     GetWindowTextW, SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-    BM_SETCHECK, BM_SETSTYLE, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, BS_RADIOBUTTON,
-    CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCOUNT, CB_GETCURSEL, CB_GETITEMHEIGHT, CB_RESETCONTENT,
-    CB_SETCURSEL, CB_SETITEMHEIGHT, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN,
-    GWL_STYLE, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNA, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_SETFONT, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_GROUP, WS_TABSTOP,
-    WS_VISIBLE, WS_VSCROLL,
+    BM_SETCHECK, BS_AUTOCHECKBOX, BS_PUSHBUTTON, BS_RADIOBUTTON, CBS_DROPDOWNLIST, CB_ADDSTRING,
+    CB_GETCOUNT, CB_GETCURSEL, CB_GETITEMHEIGHT, CB_RESETCONTENT, CB_SETCURSEL, CB_SETITEMHEIGHT,
+    ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, GWL_STYLE, SWP_NOACTIVATE,
+    SWP_NOZORDER, SW_HIDE, SW_SHOWNA, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SETFONT, WS_BORDER,
+    WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_GROUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 pub(super) fn create_widget(
@@ -242,7 +240,7 @@ pub(super) fn create_widget(
                 window,
                 frame: Rect::default(),
                 font_size: shared.body_size,
-                bold: false,
+                weight: 400,
                 color: None,
                 align: TextAlign::Start,
                 wrap: false,
@@ -287,6 +285,7 @@ pub(super) fn create_widget(
                 key_equivalent: None,
                 truncation: Truncation::None,
                 line_limit: 0,
+                line_height: None,
                 rendered: None,
                 focusable: false,
                 clickable: false,
@@ -481,6 +480,12 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         }
     };
     use WidgetKind as K;
+    // A themed control's state on its outer surface, and the accessibility
+    // states of any widget, are UI Automation annotations (`a11y.rs`).
+    if super::a11y::is_state_prop(kind, &prop) {
+        super::a11y::apply_state(shared, id, prop);
+        return;
+    }
     match prop {
         Prop::Text(text) => match kind {
             K::Label => {
@@ -647,10 +652,13 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         }
         Prop::Bold(bold) => {
             if matches!(kind, K::Label | K::Button) {
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
-                    w.bold = bold;
-                }
-                apply_font(shared, id);
+                set_weight(shared, id, if bold { 700 } else { 400 });
+            }
+        }
+        // Supersedes Bold (the later wins), so both write the one weight.
+        Prop::FontWeight(weight) => {
+            if kind == K::Label {
+                set_weight(shared, id, weight.0);
             }
         }
         Prop::TextColor(color) => {
@@ -964,33 +972,33 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             }
         }
         Prop::Tooltip(text) => set_tooltip(shared, id, text),
+        // A clickable surface takes a role too (`surface_button_roles`).
         Prop::ButtonRole(role) => {
-            if kind == K::Button {
+            if matches!(kind, K::Button | K::Surface) {
                 if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                     w.button_role = role;
                 }
-                // The default button is drawn with the platform's emphasis.
-                let style = if is_default(role) {
-                    BS_DEFPUSHBUTTON
-                } else {
-                    BS_PUSHBUTTON
-                };
-                // SAFETY: hwnd is a live button; BM_SETSTYLE (redraw)
-                // raises no notification.
-                unsafe {
-                    SendMessageW(
-                        hwnd,
-                        BM_SETSTYLE,
-                        Some(WPARAM(style as usize)),
-                        Some(LPARAM(1)),
-                    );
-                }
+                // The default button is drawn with the platform's emphasis,
+                // unless a focused push button holds it.
+                super::keyboard::sync_default_emphasis(shared);
             }
         }
         Prop::KeyEquivalent(shortcut) => {
             if kind == K::Button {
                 if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                     w.key_equivalent = Some(shortcut);
+                }
+            }
+        }
+        Prop::LineHeight(line_height) => {
+            if kind == K::Label {
+                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    w.line_height = line_height;
+                }
+                // Painted by `label_paint` while it is not the natural one.
+                // SAFETY: hwnd is a live label of this thread.
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), None, true);
                 }
             }
         }
@@ -1018,12 +1026,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             }
         }
         Prop::Backdrop(backdrop) => {
-            let changed = shared
-                .state
-                .borrow_mut()
-                .widgets
-                .get_mut(&id.0)
-                .is_some_and(|w| std::mem::replace(&mut w.backdrop, backdrop) != backdrop);
+            let changed = super::order::set_backdrop(&mut shared.state.borrow_mut(), id, backdrop);
             if changed {
                 super::order::restack(shared, id);
             }
@@ -1191,7 +1194,7 @@ pub(super) fn get_window_text(hwnd: HWND) -> String {
 /// (Re-)send WM_SETFONT with the widget's effective font at its window DPI.
 /// A radio group's rows render the text, so they receive the font too.
 pub(super) fn apply_font(shared: &Rc<Shared>, id: WidgetId) {
-    let (targets, size, bold, dpi) = {
+    let (targets, size, weight, dpi) = {
         let st = shared.state.borrow();
         let Some(w) = st.widgets.get(&id.0) else {
             return;
@@ -1201,9 +1204,9 @@ pub(super) fn apply_font(shared: &Rc<Shared>, id: WidgetId) {
         if let Some(r) = w.radio.as_ref() {
             targets.extend(r.buttons.iter().copied());
         }
-        (targets, w.font_size, w.bold, dpi)
+        (targets, w.font_size, w.weight, dpi)
     };
-    let Some((font, _)) = get_font(shared, size, bold, dpi) else {
+    let Some((font, _)) = get_font(shared, size, weight, dpi) else {
         return; // font creation failed; the control keeps the system font
     };
     let radio = shared
@@ -1271,20 +1274,28 @@ pub(super) fn fit_select_field(shared: &Rc<Shared>, id: WidgetId) {
     }
 }
 
-/// Cached control font for (size, bold) at `dpi`, with its line height
+/// A label's or button's numeric weight, then its font.
+fn set_weight(shared: &Rc<Shared>, id: WidgetId, weight: u16) {
+    if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+        w.weight = weight;
+    }
+    apply_font(shared, id);
+}
+
+/// Cached control font for (size, weight) at `dpi`, with its line height
 /// (`tmHeight`) in pixels.
 pub(super) fn get_font(
     shared: &Rc<Shared>,
     size: f32,
-    bold: bool,
+    weight: u16,
     dpi: u32,
 ) -> Option<(HFONT, i32)> {
     let mut st = shared.state.borrow_mut();
-    let cache_key = (size.to_bits(), bold, dpi);
+    let cache_key = (size.to_bits(), weight, dpi);
     if let Some(entry) = st.fonts.get(&cache_key) {
         return Some(*entry);
     }
-    let font = create_font(&st.face, size, bold, dpi);
+    let font = create_font(&st.face, size, weight, dpi);
     if font.0.is_null() {
         return None;
     }
@@ -1549,11 +1560,10 @@ fn theme_for_window(shared: &Shared, id: WidgetId) {
             Palette::of(&st, w.window).is_dark(),
         )
     };
-    if dark {
-        theme_subtree(hwnd, true);
-        if let Some(updown) = updown {
-            theme_subtree(updown, true);
-        }
+    // Light too: a progress bar is restyled in both appearances.
+    theme_subtree(hwnd, dark);
+    if let Some(updown) = updown {
+        theme_subtree(updown, dark);
     }
 }
 
@@ -1565,7 +1575,7 @@ fn theme_for_window(shared: &Shared, id: WidgetId) {
 /// the bottom. Row coordinates are relative to the group container, so
 /// scroll offsets never apply.
 pub(super) fn layout_radio_rows(shared: &Rc<Shared>, id: WidgetId) {
-    let (buttons, frame, dpi, size, bold) = {
+    let (buttons, frame, dpi, size, weight) = {
         let st = shared.state.borrow();
         let Some(w) = st.widgets.get(&id.0) else {
             return;
@@ -1574,12 +1584,12 @@ pub(super) fn layout_radio_rows(shared: &Rc<Shared>, id: WidgetId) {
             return;
         };
         let dpi = st.windows.get(&w.window.0).map(|d| d.dpi).unwrap_or(96);
-        (r.buttons.clone(), w.frame, dpi, w.font_size, w.bold)
+        (r.buttons.clone(), w.frame, dpi, w.font_size, w.weight)
     };
     if buttons.is_empty() {
         return;
     }
-    let row_h_pt = get_font(shared, size, bold, dpi)
+    let row_h_pt = get_font(shared, size, weight, dpi)
         .map(|(_, line_px)| to_pt(line_px, dpi))
         .unwrap_or_else(|| (size * 1.4).ceil());
     let frame_w = to_px(frame.width, dpi);
@@ -1765,6 +1775,9 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
         match st.widgets.remove(&id.0) {
             Some(w) => {
                 st.widget_ids.remove(&key(w.hwnd));
+                if w.backdrop {
+                    super::order::forget_backdrop(&mut st, w.parent, id);
+                }
                 let updown = w.number.as_ref().map(|n| n.updown);
                 if let Some(u) = updown {
                     st.widget_ids.remove(&key(u));

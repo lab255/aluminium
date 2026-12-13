@@ -41,6 +41,8 @@
 mod a11y;
 mod alerts;
 mod appearance;
+mod capture;
+mod chrome;
 mod comctl;
 mod dialogs;
 mod dispatch;
@@ -68,6 +70,8 @@ mod tests_alerts;
 #[cfg(test)]
 mod tests_appearance;
 #[cfg(test)]
+mod tests_chrome;
+#[cfg(test)]
 mod tests_hooks;
 #[cfg(test)]
 mod tests_interaction;
@@ -77,6 +81,10 @@ mod tests_lifecycle;
 mod tests_menus;
 #[cfg(test)]
 mod tests_primitives;
+#[cfg(test)]
+mod tests_states;
+#[cfg(test)]
+mod tests_type;
 mod text;
 mod tooltip;
 mod transactions;
@@ -100,7 +108,7 @@ use comctl::VisualStyles;
 use dispatch::{apply_batch, pump, show_created_windows, Dispatching};
 use procs::{group_proc, scroll_proc, surface_proc, take_panic, window_proc};
 use state::{Shared, State};
-use text::{message_font_face, Win32Measurer};
+use text::{ui_font_face, Win32Measurer};
 use util::colorref;
 
 use windows::core::{w, PCWSTR};
@@ -167,46 +175,11 @@ pub fn run(core: UiCore) -> Result<(), AluError> {
     Session::start(core, true, false)?.run_loop()
 }
 
-/// What this backend supports beyond the base protocol.
+/// What this backend supports beyond the base protocol, on this system:
+/// the declared set ([`crate::capabilities::declared`]) with the two that
+/// depend on the executable's manifest probed.
 fn capabilities() -> Capabilities {
-    let mut c = Capabilities::default();
-    c.sibling_order = true;
-    c.hidden = true;
-    c.accessibility = true;
-    c.focus = true;
-    c.key_events = true;
-    c.key_equivalents = true;
-    c.button_roles = true;
-    c.tooltips = true;
-    c.text_truncation = true;
-    c.ime_composition = true;
-    c.window_scale = true;
-    c.surface_pointer = true;
-    c.window_appearance_reports = true;
-    c.window_appearance_override = true;
-    c.system_colors = true;
-    c.file_dialogs = true;
-    c.timers = true;
-    c.menu_bar = true;
-    c.context_menus = true;
-    // Task dialogs need comctl32 6.0, which the session activates first.
-    c.alerts = alerts::supported();
-    // Alerts and file dialogs are owned by their window (a sheet, in the
-    // contract's terms); `Modal` alerts also disable the app's other
-    // windows.
-    c.sheets = true;
-    c.pointer_events = true;
-    c.cursors = true;
-    c.environment = true;
-    c.file_dialog_multiple = true;
-    c.file_dialog_directories = true;
-    c.surface_corner_radii = true;
-    c.surface_shadow = true;
-    c.shapes = true;
-    c.transactions = true;
-    // Layered child windows need the executable to declare Windows 8.
-    c.surface_opacity = draw::layered_children_supported();
-    c
+    crate::capabilities::declared(alerts::supported(), draw::layered_children_supported())
 }
 
 /// A started backend on the current thread: visual styles active, classes
@@ -244,7 +217,7 @@ impl Session {
         let hinstance = HINSTANCE::from(module);
         register_classes(hinstance)?;
 
-        let face = message_font_face();
+        let face = ui_font_face();
         // SAFETY: plain query.
         let measure_dpi = Rc::new(Cell::new(unsafe { GetDpiForSystem() }.max(1)));
         // The body font the core measures unsized text with; widgets start
@@ -278,7 +251,11 @@ impl Session {
                 broadcast_hwnd: HWND::default(),
                 skipped: SkippedWidgets::default(),
                 pending_frames: Vec::new(),
+                backdrops: HashMap::new(),
+                reveal: Vec::new(),
                 // SAFETY: plain GDI object creation; owned by the state.
+                light_face_brush: unsafe { CreateSolidBrush(colorref(appearance::LIGHT_FACE)) },
+                // SAFETY: as above.
                 dark_face_brush: unsafe { CreateSolidBrush(colorref(appearance::DARK_FACE)) },
                 dark_control_brush: unsafe { CreateSolidBrush(colorref(appearance::DARK_CONTROL)) },
             }),
@@ -613,5 +590,10 @@ fn register_classes(hinstance: HINSTANCE) -> Result<(), AluError> {
     register(ALU_GROUP_CLASS, group_proc, button_face)?;
     // Surfaces paint their whole client area in WM_PAINT and skip erasing.
     register(ALU_SURFACE_CLASS, surface_proc, HBRUSH::default())?;
+    register(
+        chrome::CAPTION_CLASS,
+        chrome::caption_proc,
+        HBRUSH::default(),
+    )?;
     Ok(())
 }

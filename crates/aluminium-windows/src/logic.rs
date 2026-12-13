@@ -17,6 +17,19 @@ pub(crate) fn to_px(v: f32, dpi: u32) -> i32 {
     (v * dpi as f32 / 96.0).round() as i32
 }
 
+/// Fluent's body size for a system message font whose em is `em` points.
+///
+/// Fluent's body text is 14px (WinUI's `BodyTextBlockStyle`, 14/20), the
+/// size Windows 11's own apps use in place of the 9pt (12px) message font.
+/// It is scaled by how far the message font is from that stock 12px, so a
+/// larger system text size still enlarges it, and rounded to whole points.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn fluent_body(em: f32) -> f32 {
+    const STOCK_MESSAGE_EM: f32 = 12.0;
+    const FLUENT_BODY: f32 = 14.0;
+    (FLUENT_BODY * em / STOCK_MESSAGE_EM).round()
+}
+
 /// Device pixels at `dpi` -> logical points.
 pub(crate) fn to_pt(px: i32, dpi: u32) -> f32 {
     px as f32 * 96.0 / dpi.max(1) as f32
@@ -515,6 +528,15 @@ pub(crate) const NUMBER_CASES: [(f64, f64, f64, f64); 10] = [
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_body_font_is_fluents_14_scaled_by_the_message_font() {
+        assert_eq!(super::fluent_body(12.0), 14.0);
+        // 150% text size: an 18px message font.
+        assert_eq!(super::fluent_body(18.0), 21.0);
+        // An odd user font still lands on whole points.
+        assert_eq!(super::fluent_body(13.0), 15.0);
+    }
+
     use super::*;
 
     #[test]
@@ -943,5 +965,37 @@ mod tests {
         let mut w = ClickCounter::default();
         assert_eq!(w.press(u32::MAX - 100, (0, 0), 0, limits), 1);
         assert_eq!(w.press(100, (0, 0), 0, limits), 2);
+    }
+}
+
+/// The scroll offset (pixels) that brings the span `top..bottom` of a
+/// scroll view's content into its `viewport` from `offset`, moving the
+/// least distance: unchanged when it is already in view; a span taller
+/// than the viewport shows its top.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn reveal_offset(offset: i32, viewport: i32, top: i32, bottom: i32) -> i32 {
+    if top < offset || bottom - top > viewport {
+        top
+    } else if bottom > offset + viewport {
+        bottom - viewport
+    } else {
+        offset
+    }
+}
+
+#[cfg(test)]
+mod reveal_tests {
+    use super::reveal_offset;
+
+    #[test]
+    fn reveal_moves_the_least_distance() {
+        // In view: unchanged.
+        assert_eq!(reveal_offset(100, 200, 150, 250), 100);
+        // Below: its bottom meets the viewport's.
+        assert_eq!(reveal_offset(0, 200, 300, 340), 140);
+        // Above: its top meets the viewport's.
+        assert_eq!(reveal_offset(300, 200, 120, 160), 120);
+        // Taller than the viewport: its top.
+        assert_eq!(reveal_offset(0, 100, 50, 400), 50);
     }
 }
