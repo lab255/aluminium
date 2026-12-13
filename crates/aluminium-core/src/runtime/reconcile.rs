@@ -31,6 +31,27 @@ pub(crate) fn reused_editor_text() -> Option<String> {
     REUSED_TEXT.with(|slot| slot.borrow().clone())
 }
 
+/// Makes a reused editor's text current (see [`reused_editor_text`]) and
+/// puts the previous value back when dropped, on return and on unwind.
+struct ReusedText(Option<String>);
+
+impl ReusedText {
+    fn enter(text: Option<String>) -> Self {
+        ReusedText(REUSED_TEXT.with(|slot| slot.replace(text)))
+    }
+}
+
+impl Drop for ReusedText {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        let _ = REUSED_TEXT.try_with(|slot| {
+            if let Ok(mut slot) = slot.try_borrow_mut() {
+                *slot = previous;
+            }
+        });
+    }
+}
+
 /// Positionally reconcile the children of `host` against freshly built
 /// views. A child whose shape matches the view at the same index is patched
 /// in place — same taffy node, same native widget, style/props/handlers
@@ -193,13 +214,16 @@ fn patch_element(
         let text = is_editable(kind)
             .then(|| rc.borrow().tree.native_text.get(&id).cloned())
             .flatten();
-        let previous = REUSED_TEXT.with(|slot| slot.replace(text));
-        for dyn_prop in &dyn_props {
-            let rc = rc.clone();
-            let dyn_prop = dyn_prop.clone();
-            effect(move || set_prop(&rc, key, dyn_prop.eval()));
+        {
+            // Restored on unwind too: a prop that panics must not leave the
+            // old editor's text for the next fresh mount to seed from (H10).
+            let _reused = ReusedText::enter(text);
+            for dyn_prop in &dyn_props {
+                let rc = rc.clone();
+                let dyn_prop = dyn_prop.clone();
+                effect(move || set_prop(&rc, key, dyn_prop.eval()));
+            }
         }
-        REUSED_TEXT.with(|slot| slot.replace(previous));
         interaction::attach_style_tokens(rc, key, kind, &style, interaction.restyle.take());
         interaction::attach(rc, key, widget, interaction, false);
         reconcile_children(rc, key, children);
