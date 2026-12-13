@@ -1358,6 +1358,41 @@ fn new_metrics_re_theme_an_ops_window() {
     assert_eq!(label_gap(&ui), 30.0);
 }
 
+/// An explicit `ThemeSpec::System` follows new metrics too, under a kit
+/// app theme that does not.
+#[test]
+fn new_metrics_re_theme_an_explicit_system_theme() {
+    let mut ops = vec![
+        Op::SetTheme {
+            target: ThemeTarget::App,
+            theme: ThemeSpec::Kit(Box::new(kit())),
+        },
+        create(1, "VStack"),
+    ];
+    ops.extend(label(2, "first"));
+    ops.extend(label(3, "second"));
+    ops.extend([slot(1, "children", 2), slot(1, "children", 3)]);
+    let group = Value::Length(LengthSpec::Space("Group".into(), 1.0));
+    ops.extend([
+        prop(1, "spacing", group),
+        Op::SetTheme {
+            target: ThemeTarget::Node(NodeId(1)),
+            theme: ThemeSpec::System,
+        },
+        open(1),
+    ]);
+    let mut ui = HeadlessUi::from_core(UiCore::new(App::new()), headless_capabilities());
+    ui.core().set_metrics(Spaced(10.0));
+    ui.flush();
+    ui.core().apply_ops(&ops).unwrap();
+    ui.flush();
+    assert_eq!(label_gap(&ui), 10.0);
+
+    ui.core().set_metrics(Spaced(30.0));
+    ui.flush();
+    assert_eq!(label_gap(&ui), 30.0);
+}
+
 // ---------------------------------------------------------------------------
 // Lifetimes
 

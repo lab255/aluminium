@@ -79,6 +79,9 @@ struct Themes {
     /// theme of its own (as a builder window holds it): new metrics
     /// re-theme what the client built.
     system: Option<Signal<Theme>>,
+    /// The targets whose op theme is `ThemeSpec::System`: new metrics
+    /// re-theme them too.
+    system_targets: HashSet<ThemeTarget>,
 }
 
 struct Parked {
@@ -141,6 +144,7 @@ impl HostState {
         self.parked.remove(&node);
         self.defaulted.remove(&node);
         self.adopted.remove(&node);
+        self.themes.system_targets.remove(&ThemeTarget::Node(node));
         if let Some(scope) = self.style_scopes.remove(&node) {
             self.dispose.push(scope);
         }
@@ -179,6 +183,9 @@ impl HostState {
         if self.themes.windows.remove(&window).is_some() {
             self.epoch_dirty = true;
         }
+        self.themes
+            .system_targets
+            .remove(&ThemeTarget::Window(window));
         self.retire_theme(ThemeTarget::Window(window));
     }
 
@@ -189,9 +196,20 @@ impl HostState {
         }
     }
 
-    /// The client's system theme signal, if the app has no theme.
-    pub(crate) fn system_theme(&self) -> Option<Signal<Theme>> {
-        self.themes.system
+    /// The theme signals that follow the platform's metrics: the client's
+    /// system theme (if the app has no theme) and every op theme set to
+    /// `ThemeSpec::System`.
+    pub(crate) fn system_themes(&self) -> Vec<Signal<Theme>> {
+        let themes = &self.themes;
+        let targets = themes
+            .system_targets
+            .iter()
+            .filter_map(|target| match target {
+                ThemeTarget::App => themes.app,
+                ThemeTarget::Window(w) => themes.windows.get(w).copied(),
+                ThemeTarget::Node(id) => themes.nodes.get(id).copied(),
+            });
+        themes.system.into_iter().chain(targets).collect()
     }
 
     /// Everything the host owns, for teardown.
@@ -819,6 +837,13 @@ fn set_theme(
         let _core = crate::runtime::context::CurrentCoreGuard::enter(rc);
         spec.build()
     };
+    {
+        let targets = &mut rc.borrow_mut().composite.themes.system_targets;
+        match spec {
+            super::ThemeSpec::System => targets.insert(target),
+            _ => targets.remove(&target),
+        };
+    }
     let existing = {
         let inner = rc.borrow();
         let themes = &inner.composite.themes;

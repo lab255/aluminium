@@ -418,7 +418,7 @@ impl UiCore {
                 .filter(|w| w.open)
                 .filter_map(|w| w.system_theme)
                 // And what the ops client built.
-                .chain(inner.composite.system_theme())
+                .chain(inner.composite.system_themes())
                 .filter(|signal| signal.with_untracked(|old| *old != theme))
                 .map(|signal| (signal, theme.clone()))
                 .collect::<Vec<_>>()
