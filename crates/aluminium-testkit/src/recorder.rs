@@ -64,6 +64,8 @@ pub struct MirrorWidget {
     pub posted_messages: Vec<String>,
     pub key_equivalent: Option<Shortcut>,
     pub button_role: ButtonRole,
+    /// `Prop::Modal`: a surface that keeps the keyboard to itself.
+    pub modal: bool,
     /// An input method has marked text in this input.
     pub composing: bool,
     /// A `Text` held while composing, discarded when the composition ends.
@@ -286,6 +288,7 @@ impl Mirror {
                         posted_messages: Vec::new(),
                         key_equivalent: None,
                         button_role: ButtonRole::Normal,
+                        modal: false,
                         composing: false,
                         deferred_text: None,
                         composition_base: None,
@@ -951,6 +954,7 @@ fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
         Prop::AccessibilityLabel(label) => w.a11y_label = Some(label.clone()),
         Prop::KeyEquivalent(shortcut) => w.key_equivalent = Some(*shortcut),
         Prop::ButtonRole(role) => w.button_role = *role,
+        Prop::Modal(on) => w.modal = *on,
         Prop::Tooltip(tip) => w.tooltip = Some(tip.clone()).filter(|t| !t.is_empty()),
         Prop::Selectable(on) => w.selectable = *on,
         Prop::LineLimit(n) => w.line_limit = *n,
@@ -1751,13 +1755,43 @@ impl RecordingTarget {
         self.move_focus(Some(next));
     }
 
-    /// Keyboard dispatch, as `HeadlessUi::press_key`.
+    /// The topmost visible modal surface in `window`, as `HeadlessUi`'s.
+    fn topmost_modal(&self, window: WindowId) -> Option<WidgetId> {
+        self.widgets_in_order(window)
+            .into_iter()
+            .rev()
+            .find(|id| self.mirror.widgets[id].modal && !self.mirror.is_hidden(*id))
+    }
+
+    /// Whether `id` lies inside the container `ancestor`.
+    fn is_inside(&self, id: WidgetId, ancestor: WidgetId) -> bool {
+        let mut current = self
+            .mirror
+            .widgets
+            .get(&id)
+            .and_then(|w| crate::tree::container_of(w.parent));
+        while let Some(c) = current {
+            if c == ancestor {
+                return true;
+            }
+            current = self
+                .mirror
+                .widgets
+                .get(&c)
+                .and_then(|w| crate::tree::container_of(w.parent));
+        }
+        false
+    }
+
+    /// Keyboard dispatch, as `HeadlessUi::press_key`: while a modal surface
+    /// is shown, only the widgets inside the topmost one take keys.
     fn press_key(&mut self, window: WindowId, key: Key, modifiers: Modifiers) {
         let plain = modifiers.is_empty();
-        let focused = self
-            .mirror
-            .focused
-            .filter(|id| self.window_of(*id) == Some(window));
+        let modal = self.topmost_modal(window);
+        let focused = self.mirror.focused.filter(|id| {
+            self.window_of(*id) == Some(window)
+                && modal.is_none_or(|modal| self.is_inside(*id, modal))
+        });
         if let Some(id) = focused {
             let w = &self.mirror.widgets[&id];
             let (kind, clickable, focusable, composing, checked) =
@@ -1779,6 +1813,11 @@ impl RecordingTarget {
                 WidgetKind::TextArea if key == Key::Enter => return,
                 WidgetKind::TextInput | WidgetKind::SecureInput if key == Key::Enter && plain => {
                     self.event(Event::Submitted { id });
+                    // One key, one owner: a submit handler that showed or
+                    // closed a modal took the key with it.
+                    if self.topmost_modal(window) != modal {
+                        return;
+                    }
                 }
                 WidgetKind::Button if key == Key::Space && plain => {
                     self.event(Event::Clicked { id });
@@ -1829,7 +1868,10 @@ impl RecordingTarget {
             .into_iter()
             .filter(|id| {
                 let w = &self.mirror.widgets[id];
-                w.kind == WidgetKind::Button && w.enabled && !self.mirror.is_hidden(*id)
+                w.kind == WidgetKind::Button
+                    && w.enabled
+                    && !self.mirror.is_hidden(*id)
+                    && modal.is_none_or(|modal| self.is_inside(*id, modal))
             })
             .collect();
         let shortcut = Shortcut::new(key, modifiers);
@@ -2103,6 +2145,15 @@ impl ScenarioTarget for RecordingTarget {
             .get(&id)
             .map(|w| w.posted_messages.clone())
             .ok_or_else(|| format!("{id} is not mounted"))
+    }
+
+    fn context_menu_items(&self, window: WindowId) -> Result<Option<Vec<String>>, String> {
+        Ok(self
+            .mirror
+            .context_menu
+            .as_ref()
+            .filter(|shown| self.window_of(shown.widget) == Some(window))
+            .map(|shown| crate::scenario::menu_items(&shown.menu)))
     }
 
     fn alert_titles(&self, window: WindowId) -> Result<Vec<String>, String> {

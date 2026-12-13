@@ -1415,3 +1415,145 @@ fn the_backends_installed_metrics_table_is_compared() {
     let layout = run(Preset::MacOS, None);
     assert_eq!(polish::pending_criteria(&layout).len(), 1);
 }
+
+/// WS-11C3 gap 3a: a view laid out with the app's commands. A
+/// `Button::command` takes its command's title (and so its width and its
+/// clipping at 200%) only when the app declares the command.
+#[test]
+fn the_app_builder_gives_command_buttons_their_titles() {
+    use aluminium_core::components::shell::{Command, CommandButton, CommandGroup, Commands};
+    use aluminium_core::prelude::*;
+    let content = || {
+        Column::new()
+            .padding(20.0)
+            .child(Button::command("doc.export"))
+            .into()
+    };
+    let bare = polish::mount_with(
+        polish::MountOptions::new(Preset::MacOS, (480.0, 320.0)),
+        content,
+    );
+    let button = |layout: &polish::Layout| {
+        layout
+            .nodes
+            .iter()
+            .find(|n| n.kind == WidgetKind::Button)
+            .map(|n| n.text.clone())
+            .expect("a button")
+    };
+    assert_ne!(button(&bare), "Export as PDF…");
+    let options = polish::MountOptions::new(Preset::MacOS, (480.0, 320.0)).app_with(|app| {
+        app.commands(|| {
+            Commands::new().command(
+                CommandGroup::File,
+                Command::new("doc.export", "Export as PDF…"),
+            )
+        })
+    });
+    let with_commands = polish::mount_with(options, content);
+    assert_eq!(button(&with_commands), "Export as PDF…");
+}
+
+/// WS-11C3 gap 3b: a page in a split view's pane. The checks find the
+/// same faults as on the same page alone in a window as wide as the pane,
+/// and the window margin is measured from the pane's edges (the split view
+/// filling the window is no page).
+#[test]
+fn a_page_in_a_split_pane_is_checked_as_the_page_alone() {
+    use aluminium_core::components::shell::NavigationSplit;
+    use aluminium_core::prelude::*;
+    use aluminium_core::NativeParent;
+    let kinds = |v: &[Violation]| {
+        let mut k: Vec<String> = v.iter().map(|v| v.assertion.to_string()).collect();
+        k.sort();
+        k
+    };
+    for preset in Preset::ALL {
+        for fault in [
+            Fault::None,
+            Fault::LiteralMargin,
+            Fault::MisalignedLabel,
+            Fault::OffScaleGap(5),
+            Fault::NarrowLabel,
+        ] {
+            let page = scenes::settings(fault);
+            let split = mount(preset, (760.0, 420.0), move || {
+                let page = page.clone();
+                NavigationSplit::new(|| Column::new().child(Text::new("Sidebar")), page).into()
+            });
+            // The page's scroll view fills the content pane.
+            let pane = split
+                .nodes
+                .iter()
+                .find(|n| matches!(n.parent, NativeParent::SplitPane { pane: 1, .. }))
+                .expect("the content pane")
+                .frame;
+            let alone = polish::check_layout(&mount(
+                preset,
+                (pane.width, pane.height),
+                scenes::settings(fault),
+            ));
+            let found = polish::check_layout(&split);
+            assert_eq!(
+                kinds(&found),
+                kinds(&alone),
+                "{preset} {fault:?}: {found:#?} alone {alone:#?}"
+            );
+            if fault == Fault::LiteralMargin {
+                assert!(
+                    found
+                        .iter()
+                        .any(|v| v.message.contains("pane 1: the content's leading inset")),
+                    "{preset}: {found:#?}"
+                );
+            }
+        }
+    }
+}
+
+/// A grouped row's control slot ends where what follows the control on
+/// its line ends: two rows whose controls are followed by units of
+/// different widths ("pt", "minutes") out to the row's trailing inset are
+/// aligned (measured by the controls alone, their insets differ).
+#[test]
+fn a_grouped_rows_trailing_value_ends_its_control_slot() {
+    use aluminium_core::components::content::{Field, Form, Section};
+    use aluminium_core::prelude::*;
+    fn with_unit(control: impl Into<View>, unit: &str) -> View {
+        HStack::new()
+            .align(Align::Center)
+            .child(control)
+            .child(Text::new(unit.to_string()).color(ColorToken::SecondaryLabel))
+            .into()
+    }
+    for preset in Preset::ALL {
+        let layout = mount(preset, (560.0, 240.0), || {
+            let size = signal(12.0);
+            let count = signal(5.0);
+            Page::new()
+                .child(
+                    Form::new().section(
+                        Section::new("Display")
+                            .field(Field::new("Text size", move || {
+                                with_unit(Slider::new(9.0, 24.0).bind(size).width(180.0), "pt")
+                            }))
+                            .field(Field::new("Lines", move || {
+                                with_unit(
+                                    NumberInput::new(1.0, 120.0).bind(count).width(80.0),
+                                    "minutes",
+                                )
+                            })),
+                    ),
+                )
+                .into()
+        });
+        let grouped = !layout.tagged("form.card", "").is_empty()
+            || !layout.tagged("form.row", "").is_empty()
+            || layout
+                .tagged("form.group", "")
+                .iter()
+                .any(|g| g.background.is_some_and(|bg| layout.rgba(bg).a > 0));
+        assert!(grouped, "{preset}: the form is grouped");
+        assert_eq!(polish::form_columns_align(&layout), [], "{preset}");
+    }
+}

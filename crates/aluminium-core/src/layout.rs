@@ -712,14 +712,23 @@ impl<'a> SemanticState<'a> {
     }
 }
 
+/// What the scroll-ancestor relaxation found for a subtree: whether a
+/// `Scroll` lives in it, and whether its height was bounded (a node is
+/// relaxed only in a bounded region, so the answer holds for that bound).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct ScrollWalk {
+    pub(crate) contains: bool,
+    pub(crate) bounded: bool,
+}
+
 /// What the layout pass knew of a node after the last layout (WS-9 Phase
 /// D), so the next layout looks only at what changed. Kept per node in
 /// `Tree::layout_memo`; a removed node's entry goes with its key.
 #[derive(Default)]
 pub(crate) struct NodeMemo {
     /// Whether a `Scroll` lives in the subtree (`None` until known), for
-    /// the scroll-ancestor relaxation.
-    pub(crate) contains_scroll: Option<bool>,
+    /// the scroll-ancestor relaxation, and the bound it was walked with.
+    pub(crate) contains_scroll: Option<ScrollWalk>,
     /// How a column last placed its children (see [`Placed`]).
     placed: Option<Placed>,
     /// A scroll view's committed gutter decision (see [`ScrollMemo`]).

@@ -14,4 +14,3 @@ Event::AppearanceChanged: the legacy process-wide event; the headless reference 
 # the gallery's title follows its page (gallery-accessibility).
 Mutation::SetWindowSubtitle: the core has no API that changes a subtitle after the window opens, so nothing sends it (WS-1 request; then a scenario from WS-7)
 
-Prop::Modal: new in WS-1D2 (for WS-10B dialogs); modal-dialog scenario pending (Return in a show_modal_overlay dialog presses its default, not the window's), needs Capabilities::modal_surfaces on a backend (WS-7 Phase D)

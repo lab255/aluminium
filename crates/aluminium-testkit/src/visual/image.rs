@@ -105,6 +105,40 @@ impl Image {
     }
 
     /// Fill a rectangle of device pixels (clamped to the image).
+    /// Draw `top` over this image with its top-left corner at pixel
+    /// (`x`, `y`), alpha-blended; what falls outside is clipped.
+    pub fn draw_over(&mut self, top: &Image, x: i64, y: i64) {
+        for ty in 0..top.height {
+            let dy = y + i64::from(ty);
+            if dy < 0 || dy >= i64::from(self.height) {
+                continue;
+            }
+            for tx in 0..top.width {
+                let dx = x + i64::from(tx);
+                if dx < 0 || dx >= i64::from(self.width) {
+                    continue;
+                }
+                let [r, g, b, a] = top.pixel(tx, ty);
+                let under = self.pixel(dx as u32, dy as u32);
+                let blend = |t: u8, u: u8| {
+                    ((u32::from(t) * u32::from(a) + u32::from(u) * (255 - u32::from(a)) + 127)
+                        / 255) as u8
+                };
+                let alpha = (u32::from(a) + u32::from(under[3]) * (255 - u32::from(a)) / 255) as u8;
+                self.set_pixel(
+                    dx as u32,
+                    dy as u32,
+                    [
+                        blend(r, under[0]),
+                        blend(g, under[1]),
+                        blend(b, under[2]),
+                        alpha,
+                    ],
+                );
+            }
+        }
+    }
+
     pub fn fill_rect(&mut self, x: u32, y: u32, w: u32, h: u32, rgba: [u8; 4]) {
         for yy in y..(y + h).min(self.height) {
             for xx in x..(x + w).min(self.width) {
@@ -331,6 +365,21 @@ impl Crc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An opaque top replaces what it covers; a clear one leaves it; what
+    /// falls outside is clipped.
+    #[test]
+    fn draw_over_blends_and_clips() {
+        let mut base = Image::filled(4, 4, [255, 255, 255, 255]);
+        let mut top = Image::filled(2, 2, [0, 0, 0, 255]);
+        top.set_pixel(1, 1, [0, 0, 0, 0]);
+        base.draw_over(&top, 3, -1);
+        assert_eq!(base.pixel(3, 0), [0, 0, 0, 255]);
+        assert_eq!(base.pixel(2, 0), [255, 255, 255, 255]);
+        base.draw_over(&top, 0, 2);
+        assert_eq!(base.pixel(0, 2), [0, 0, 0, 255]);
+        assert_eq!(base.pixel(1, 3), [255, 255, 255, 255]);
+    }
 
     #[test]
     fn flattening_composites_over_the_background() {

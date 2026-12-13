@@ -17,11 +17,16 @@ aluminium-macos = { workspace = true }
 aluminium-gtk = { path = "../aluminium-gtk", version = "0.1.0", default-features = false }
 
 [features]
-default = ["adwaita"]
+default = ["adwaita", "webkit"]
 # Linux: the GTK backend with libadwaita (D1). Without it
 # (`default-features = false`) the backend is plain GTK and libadwaita is
 # not needed to build or run.
 adwaita = ["aluminium-gtk/libadwaita"]
+# Linux: web views on WebKitGTK 6 (WS-6 Phase E). Without it the backend
+# declares no `web_view` and the core shows the URL as a label; WebKitGTK
+# is not needed to build or run. Checked through an app by
+# .github/scripts/facade-features.sh.
+webkit = ["aluminium-gtk/webkit"]
 
 [target.'cfg(target_os = "windows")'.dependencies]
 aluminium-windows = { workspace = true }

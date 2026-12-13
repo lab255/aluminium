@@ -76,6 +76,8 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                     buffer.set_text(&text);
                 }
             }
+            // A log's `Text` replaces everything it shows.
+            Native::Log(log) => log.set_text(&text),
             _ => {}
         },
         Prop::Placeholder(placeholder) => match &entry.native {
@@ -136,6 +138,7 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             _ => {}
         },
         Prop::Enabled(enabled) => {
+            entry.state.disabled = !enabled;
             if matches!(entry.native, Native::Button { .. }) {
                 shared.defaults_dirty.set(true);
             }
@@ -519,6 +522,24 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
         // GNOME has no per-window divider persistence; the app keeps the
         // positions it is told through `SplitChanged`.
         Prop::SplitAutosave(_) => {}
+        // WS-6E: web and log views.
+        Prop::Url(url) => {
+            #[cfg(feature = "webkit")]
+            if let Native::Web(web) = &entry.native {
+                web.load(&url);
+            }
+            let _ = url;
+        }
+        Prop::MaxLines(max) => {
+            if let Native::Log(log) = &entry.native {
+                log.set_max_lines(max);
+            }
+        }
+        Prop::FollowTail(follow) => {
+            if let Native::Log(log) = &entry.native {
+                log.set_follow_tail(follow);
+            }
+        }
         other => aluminium_core::unhandled!("gtk", "Prop", &other),
     }
 }
@@ -537,6 +558,11 @@ fn apply_enabled(entry: &WidgetEntry, enabled: bool) {
         | Native::Switch { .. }
         | Native::Radio { .. }
         | Native::Spin(_) => entry.native.root().set_sensitive(enabled),
+        // A themed composite (a segmented control drawn as surfaces) is
+        // disabled on its surfaces: insensitive, so it takes no input and
+        // assistive technology reports it disabled. Its look is the
+        // core's (the themed tier draws the disabled colours).
+        Native::Surface { canvas, .. } => canvas.set_sensitive(enabled),
         Native::TextArea { view, .. } => {
             // Not `set_sensitive` on the scrolled window: that would
             // freeze scrolling too. A disabled area is read-only and
@@ -989,6 +1015,11 @@ pub(super) fn refresh_font(shared: &Shared, entry: &mut WidgetEntry) {
             font_class,
             ..
         } => set_font_class(shared, drop_down, font_class, &entry.font),
+        // The app's size and weight, always monospaced.
+        Native::Log(log) => {
+            let font = super::log_view::LogView::font(&entry.font);
+            set_font_class(shared, &log.view, &mut log.font_class, &font);
+        }
         _ => {}
     }
 }

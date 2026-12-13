@@ -110,6 +110,29 @@ impl<A: ScenarioTarget, B: ScenarioTarget> ScenarioTarget for Lockstep<A, B> {
             ))
         }
     }
+    fn context_menu_items(&self, window: WindowId) -> Result<Option<Vec<String>>, String> {
+        let (a, b) = (
+            self.a.context_menu_items(window)?,
+            self.b.context_menu_items(window)?,
+        );
+        if a == b {
+            Ok(a)
+        } else {
+            Err(format!(
+                "targets disagree on the context menu: {a:?} and {b:?}"
+            ))
+        }
+    }
+    fn alert_titles(&self, window: WindowId) -> Result<Vec<String>, String> {
+        let (a, b) = (self.a.alert_titles(window)?, self.b.alert_titles(window)?);
+        if a == b {
+            Ok(a)
+        } else {
+            Err(format!(
+                "targets disagree on the alerts shown: {a:?} and {b:?}"
+            ))
+        }
+    }
     fn opened_urls(&self) -> Result<Vec<String>, String> {
         let (a, b) = (self.a.opened_urls()?, self.b.opened_urls()?);
         if a == b {

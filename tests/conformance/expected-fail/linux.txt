@@ -16,16 +16,8 @@
 # wave 4.
 crud-rs: step 35 missing-hook respond_to_next_alert_with_key — GtkTestDriver answers an alert with Escape only, not Return; the explicit Delete click and the Escape steps before it run (owner WS-6, wave 4)
 
-# The WS-1 Phase D scenarios (WS-7 Phase D). No backend declares the Phase D
-# capabilities or implements the Phase D BackendTestDriver methods yet.
-web-view: step 0 missing-hook web_navigate — GTK does not declare `web_view` (the core shows the URL as a label), and GtkTestDriver has no `web_navigate(&mut self, WidgetId, &str)`, which the test kit's by_name! adapter calls by name, nor web_set_page_title / web_post_from_page (owner WS-6, wave 4)
-status-item: step 0 missing-hook click_status_item — GTK does not declare `status_items`, so no status item is shown and GtkTestDriver has no `click_status_item` (owner WS-6, wave 4)
-reopen: step 0 missing-hook simulate_reopen — GtkTestDriver has no `simulate_reopen` (WS-1D's BackendTestDriver method; owner WS-6, wave 4)
-quit-request: step 0 missing-hook simulate_quit_request — GtkTestDriver has no `simulate_quit_request` (WS-1D's BackendTestDriver method; owner WS-6, wave 4)
-clipboard: step 1 missing-hook clipboard_text — GTK does not declare `clipboard_write` and GtkTestDriver cannot read the clipboard back (WS-1D's `clipboard_text`; owner WS-6, wave 4)
-open-url: step 0 missing-hook intercept_open_url — GtkTestDriver has no `intercept_open_url(&mut self)` (nor `opened_urls`), which the test kit's by_name! adapter calls by name, so the scenario stops before anything could launch a browser (owner WS-6, wave 4)
+# The WS-1 Phase D scenarios (WS-7 Phase D). GTK implements them in WS-6D
+# and WS-6E; what is left depends on the run's environment or the design.
+status-item: step 0 missing-hook click_status_item — GTK declares `status_items` only when a StatusNotifierWatcher with a registered host is on the session bus, checked at startup; the conformance run's session bus (dbus-run-session) has none, so the status item is left out and there is nothing to click. Natively tested against a fake watcher in aluminium-gtk's tests/native/tray.rs (owner WS-7: run the scenario with a watcher, or keep this line)
+reopen: step 0 missing-hook simulate_reopen — GTK leaves `reopen` off by design: an Aluminium GTK app is not a unique-instance GApplication, so nothing reactivates a running one (WS-6E)
 scroll-to-visible: step 0 missing-readback scrolled_into_view — the test kit cannot tell whether GTK shows a widget within its scroll view (no `TestDriverExt::scrolled_into_view` for GtkTestDriver: the visible rect of the enclosing scroll view against the widget's frame; owner WS-7, with a scroll-offset readback from WS-6, wave 4)
-
-# The gallery (WS-11 C1, #54).
-gallery-accessibility: step 0 mismatch #123.enabled — #123 is the disabled themed SegmentedControl's Surface: GTK's `apply_enabled` (linux/props.rs) leaves a Surface sensitive, so a disabled themed composite stays enabled natively (its accessible tree also lacks the selected and disabled flags the reference has; owner WS-6D, cc WS-2C)
-gallery-rs: step 0 mismatch #123.enabled — the same disabled themed SegmentedControl Surface as gallery-accessibility: GTK does not disable a Surface (owner WS-6D, cc WS-2C)
