@@ -540,6 +540,9 @@ impl Shared {
         // A removed or blurred composing child releases its parent's
         // held material.
         self.apply_pending_materials();
+        // Before the windows show, so a sidebar layout is in the first
+        // paint.
+        self.refresh_sidebar_hosts();
         if std::mem::take(&mut self.state.borrow_mut().key_loop_dirty) {
             self.rebuild_key_loops();
         }
@@ -581,7 +584,7 @@ impl Shared {
             self.sync_focus();
             // Contract: report the actual content size if the OS granted a
             // different one (e.g. clamped by the minimum content size).
-            let actual = window.contentRectForFrameRect(window.frame()).size;
+            let actual = super::window::content_size(&window);
             let (w, h) = (actual.width as f32, actual.height as f32);
             if (w - requested.0).abs() > 0.5 || (h - requested.1).abs() > 0.5 {
                 self.dispatch(Event::WindowResized {

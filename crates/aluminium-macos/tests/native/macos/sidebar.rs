@@ -1,0 +1,465 @@
+//! WS-4D2: the native sidebar layout. A split view at the window's root
+//! with a sidebar or inspector pane is hosted in an
+//! `NSSplitViewController`: full-height sidebar, AppKit's sidebar tracking
+//! separator and title placement, `toggleSidebar:`, AppKit's divider
+//! tracking, with the core still owning the sizes.
+
+use std::cell::RefCell;
+
+use aluminium_core::inspect::BackendTestDriver;
+use aluminium_core::prelude::*;
+use aluminium_core::{
+    Icon, Pane, SplitChange, SplitView, Toolbar, ToolbarItem, ToolbarPlacement, WidgetKind,
+    WindowId, WindowStyle,
+};
+use aluminium_macos::MacosTestDriver;
+
+use objc2::rc::Retained;
+use objc2::MainThreadMarker;
+use objc2_app_kit::{
+    NSSplitViewController, NSSplitViewItem, NSSplitViewItemBehavior, NSView, NSWindowStyleMask,
+    NSWindowTitleVisibility,
+};
+use objc2_foundation::{NSPoint, NSRect};
+
+use super::common::{driver, make_key, only, SETTLE};
+
+pub const TESTS: &[(&str, fn())] = &[
+    (
+        "sidebar::a_root_split_with_a_sidebar_gets_the_native_sidebar_layout",
+        a_root_split_with_a_sidebar_gets_the_native_sidebar_layout,
+    ),
+    (
+        "sidebar::the_hosted_sidebar_reports_drags_and_the_toggle_and_follows_the_core",
+        the_hosted_sidebar_reports_drags_and_the_toggle_and_follows_the_core,
+    ),
+    (
+        "sidebar::the_pointer_reaches_the_hosted_panes_through_the_root",
+        the_pointer_reaches_the_hosted_panes_through_the_root,
+    ),
+    (
+        "sidebar::a_split_losing_its_roles_goes_back_to_its_own_split_view",
+        a_split_losing_its_roles_goes_back_to_its_own_split_view,
+    ),
+    (
+        "sidebar::a_split_below_the_root_keeps_its_own_split_view",
+        a_split_below_the_root_keeps_its_own_split_view,
+    ),
+    (
+        "sidebar::an_inspector_pane_is_an_inspector_item",
+        an_inspector_pane_is_an_inspector_item,
+    ),
+];
+
+thread_local! {
+    static CHANGES: RefCell<Vec<SplitChange>> = const { RefCell::new(Vec::new()) };
+    static ROLES: RefCell<Option<Signal<bool>>> = const { RefCell::new(None) };
+    static TOGGLES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+fn take_changes() -> Vec<SplitChange> {
+    CHANGES.with(|c| std::mem::take(&mut *c.borrow_mut()))
+}
+
+fn sidebar_toolbar() -> Toolbar {
+    Toolbar::new()
+        .item(
+            ToolbarItem::button("Sidebar")
+                .icon(Icon::Sidebar)
+                .placement(ToolbarPlacement::Navigation)
+                .on_action(|| TOGGLES.with(|t| t.set(t.get() + 1))),
+        )
+        .item(ToolbarItem::button("Add").icon(Icon::Add))
+}
+
+fn sidebar_split(sidebar_role: bool) -> SplitView {
+    let mut sidebar = Pane::new(
+        Column::new()
+            .child(Button::new("Inbox").test_id("inbox"))
+            .child(Text::new("sidebar")),
+    )
+    .size(220.0)
+    .limits(150.0, 400.0)
+    .collapsible();
+    if sidebar_role {
+        sidebar = sidebar.sidebar();
+    }
+    SplitView::new()
+        .pane(sidebar)
+        .pane(Pane::new(Text::new("content").test_id("content")).limits(200.0, f32::INFINITY))
+        .collapse_below(600.0)
+        .on_change(|c| CHANGES.with(|l| l.borrow_mut().push(c)))
+        .test_id("split")
+}
+
+fn sidebar_app(style: WindowStyle) -> App {
+    take_changes();
+    App::new().window(
+        Window::new("Mailboxes", || sidebar_split(true).into())
+            .style(style)
+            .size(800.0, 500.0)
+            .toolbar(sidebar_toolbar),
+    )
+}
+
+fn sidebar_item(driver: &MacosTestDriver) -> aluminium_core::protocol::ToolbarItemId {
+    driver
+        .toolbar_model(WindowId(1))
+        .iter()
+        .find(|i| i.title == "Sidebar")
+        .map(|i| i.id)
+        .expect("the sidebar toggle")
+}
+
+/// The widget whose native view has this accessibility identifier.
+fn by_test_id(driver: &MacosTestDriver, test_id: &str) -> aluminium_core::WidgetId {
+    driver
+        .widget_ids()
+        .into_iter()
+        .find(|&id| {
+            driver.view(id).is_some_and(|v| {
+                objc2_app_kit::NSAccessibility::accessibilityIdentifier(&*v)
+                    .is_some_and(|i| i.to_string() == test_id)
+            })
+        })
+        .unwrap_or_else(|| panic!("no native widget with test id {test_id:?}"))
+}
+
+fn controller(driver: &MacosTestDriver) -> Retained<NSSplitViewController> {
+    driver
+        .sidebar_controller(WindowId(1))
+        .expect("the root split view is hosted in an NSSplitViewController")
+}
+
+fn items(controller: &NSSplitViewController) -> Vec<Retained<NSSplitViewItem>> {
+    controller.splitViewItems().iter().collect()
+}
+
+/// `view`'s frame in window coordinates (y up).
+fn in_window(view: &NSView) -> NSRect {
+    view.convertRect_toView(view.bounds(), None)
+}
+
+/// Pump until `done` (AppKit's collapse animation runs longer under load),
+/// for at most three seconds.
+fn settle_until(driver: &mut MacosTestDriver, mut done: impl FnMut() -> bool) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while !done() && std::time::Instant::now() < until {
+        driver.pump(std::time::Duration::from_millis(50));
+    }
+    driver.pump(SETTLE);
+}
+
+fn item_view(item: &NSSplitViewItem) -> Retained<NSView> {
+    item.viewController(MainThreadMarker::new().unwrap()).view()
+}
+
+fn a_root_split_with_a_sidebar_gets_the_native_sidebar_layout() {
+    let mut driver = driver(sidebar_app(WindowStyle::Unified));
+    let window = WindowId(1);
+    let native = make_key(&mut driver, window);
+    driver.pump(SETTLE);
+    let controller = controller(&driver);
+    let items = items(&controller);
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].behavior(), NSSplitViewItemBehavior::Sidebar);
+    assert_eq!(items[1].behavior(), NSSplitViewItemBehavior::Default);
+    assert!(items[0].allowsFullHeightLayout());
+
+    // The sidebar runs the window's full height, under the title bar...
+    assert!(native
+        .styleMask()
+        .contains(NSWindowStyleMask::FullSizeContentView));
+    let content = native.contentView().unwrap().frame();
+    let sidebar = in_window(&item_view(&items[0]));
+    assert_eq!(sidebar.origin.y, 0.0);
+    assert_eq!(sidebar.size.height, content.size.height, "full height");
+    assert_eq!(sidebar.size.width, 220.0);
+
+    // ...while the core still lays out below it, at the size it asked for.
+    let layout = native.contentLayoutRect();
+    let snapshot = driver.window_snapshot(window).unwrap();
+    assert_eq!(
+        (snapshot.width, snapshot.height),
+        (800.0, 500.0),
+        "the content area the core lays out in"
+    );
+    assert_eq!(layout.size.height, 500.0);
+    let root = driver.root_view(window).unwrap();
+    assert_eq!(
+        in_window(&root),
+        layout,
+        "the root is the content layout area"
+    );
+    let split = only(&driver, WidgetKind::SplitView);
+    let panes = driver.split_panes(split);
+    let sidebar_pane = in_window(&panes[0]);
+    assert_eq!(
+        sidebar_pane.origin.y + sidebar_pane.size.height,
+        layout.origin.y + layout.size.height,
+        "the sidebar's widgets start below the toolbar"
+    );
+    assert_eq!(
+        sidebar_pane.size,
+        objc2_foundation::NSSize::new(220.0, 500.0)
+    );
+    let content_pane = in_window(&panes[1]);
+    assert_eq!(content_pane.origin.x, 221.0, "after the 1 pt divider");
+    assert_eq!(content_pane.size.width, 800.0 - 221.0);
+
+    // AppKit's sidebar tracking separator, after the toggle; the title
+    // stays (AppKit places it past the separator).
+    let order = driver.toolbar_order(window);
+    assert_eq!(
+        order[..2],
+        [
+            format!("aluminium.item.{}", sidebar_item(&driver).0),
+            "NSToolbarSidebarTrackingSeparatorItemIdentifier".to_string()
+        ],
+        "{order:?}"
+    );
+    assert!(!order.iter().any(|o| o == "aluminium.tracking-separator"));
+    assert_eq!(native.titleVisibility(), NSWindowTitleVisibility::Visible);
+}
+
+fn the_hosted_sidebar_reports_drags_and_the_toggle_and_follows_the_core() {
+    let mut driver = driver(sidebar_app(WindowStyle::Unified));
+    let window = WindowId(1);
+    make_key(&mut driver, window);
+    driver.pump(SETTLE);
+    let controller = controller(&driver);
+    let items = items(&controller);
+    let split = only(&driver, WidgetKind::SplitView);
+    take_changes();
+
+    // A drag on AppKit's divider, as AppKit's own tracking moves it (a
+    // synthetic drag cannot drive that loop: it reads the real mouse
+    // buttons): the core hears it and lays the panes out to match.
+    controller
+        .splitView()
+        .setPosition_ofDividerAtIndex(300.0, 0);
+    driver.pump(SETTLE);
+    let last = take_changes().pop().expect("the drag is reported");
+    assert_eq!(last.sizes[0], 300.0);
+    assert_eq!(item_view(&items[0]).frame().size.width, 300.0);
+    let panes = driver.split_panes(split);
+    assert_eq!(panes[0].frame().size.width, 300.0);
+    assert_eq!(in_window(&panes[1]).origin.x, 301.0);
+
+    // The toolbar's sidebar toggle collapses the sidebar with AppKit's
+    // animation, and the core hears it.
+    let toggle = sidebar_item(&driver);
+    driver.click_toolbar_item(window, toggle).unwrap();
+    settle_until(&mut driver, || {
+        items[0].isCollapsed()
+            && CHANGES.with(|c| c.borrow().last().is_some_and(|c| c.collapsed[0]))
+    });
+    assert!(items[0].isCollapsed(), "toggleSidebar: collapsed it");
+    let changes = take_changes();
+    assert!(
+        changes.last().is_some_and(|c| c.collapsed[0]),
+        "the collapse is reported: {changes:?}"
+    );
+    // Toggled back: the width it had. (Not straight away: the toolbar
+    // re-lays out its items as the sidebar goes, and AppKit's collapse
+    // animation finishes, setting the item collapsed, a while after the
+    // frames stop moving; a toggle before that is undone.)
+    driver.pump(std::time::Duration::from_millis(1500));
+    driver.click_toolbar_item(window, toggle).unwrap();
+    settle_until(&mut driver, || {
+        !items[0].isCollapsed()
+            && controller
+                .splitView()
+                .arrangedSubviews()
+                .objectAtIndex(0)
+                .frame()
+                .size
+                .width
+                == 300.0
+            && CHANGES.with(|c| c.borrow().last().is_some_and(|c| !c.collapsed[0]))
+    });
+    assert!(
+        !items[0].isCollapsed(),
+        "toggled back ({} toolbar actions)",
+        TOGGLES.with(|t| t.get())
+    );
+    let changes = take_changes();
+    let last = changes.last().expect("the expansion is reported");
+    assert!(!last.collapsed[0]);
+    assert_eq!(last.sizes[0], 300.0);
+    assert_eq!(item_view(&items[0]).frame().size.width, 300.0);
+
+    // The core's own collapse (`collapse_below`) reaches the item.
+    driver.resize_window(window, 500.0, 500.0).unwrap();
+    settle_until(&mut driver, || items[0].isCollapsed());
+    assert!(items[0].isCollapsed(), "collapsed below 600 pt");
+    driver.resize_window(window, 800.0, 500.0).unwrap();
+    settle_until(&mut driver, || {
+        !items[0].isCollapsed()
+            && controller
+                .splitView()
+                .arrangedSubviews()
+                .objectAtIndex(0)
+                .frame()
+                .size
+                .width
+                == 300.0
+    });
+    assert!(!items[0].isCollapsed(), "expanded again");
+    assert_eq!(item_view(&items[0]).frame().size.width, 300.0);
+    let snapshot = driver.window_snapshot(window).unwrap();
+    assert_eq!((snapshot.width, snapshot.height), (800.0, 500.0));
+}
+
+fn the_pointer_reaches_the_hosted_panes_through_the_root() {
+    let mut driver = driver(sidebar_app(WindowStyle::Unified));
+    let window = WindowId(1);
+    let native = make_key(&mut driver, window);
+    driver.pump(SETTLE);
+    let content = native.contentView().unwrap();
+    // SAFETY: a plain property read.
+    let frame_view = unsafe { content.superview() }.unwrap();
+    let hit = |view: &NSView| {
+        let b = view.bounds();
+        let centre = view.convertPoint_toView(
+            NSPoint::new(b.size.width / 2.0, b.size.height / 2.0),
+            Some(&frame_view),
+        );
+        content.hitTest(centre)
+    };
+    let inbox = driver.view(by_test_id(&driver, "inbox")).unwrap();
+    let got = hit(&inbox).expect("something is hit");
+    assert!(
+        got.isDescendantOf(&inbox),
+        "the button in the sidebar takes the click, not the root over it: {got:?}"
+    );
+    // An empty spot of the content pane goes to the pane, not the root.
+    let root = driver.root_view(window).unwrap();
+    let split = only(&driver, WidgetKind::SplitView);
+    let panes = driver.split_panes(split);
+    let point = panes[1].convertPoint_toView(NSPoint::new(300.0, 400.0), Some(&frame_view));
+    let got = content.hitTest(point).expect("something is hit");
+    assert!(
+        !std::ptr::eq(&*got, &*root),
+        "the root lets the pointer through"
+    );
+}
+
+fn roles_app() -> App {
+    take_changes();
+    App::new().window(
+        Window::new("Main", || {
+            let on = signal(true);
+            ROLES.with(|s| *s.borrow_mut() = Some(on));
+            aluminium_core::view::Dyn::new(move || sidebar_split(on.get()).into()).into()
+        })
+        .style(WindowStyle::Unified)
+        .size(800.0, 500.0)
+        .toolbar(sidebar_toolbar),
+    )
+}
+
+fn a_split_losing_its_roles_goes_back_to_its_own_split_view() {
+    let mut driver = driver(roles_app());
+    let window = WindowId(1);
+    let native = make_key(&mut driver, window);
+    driver.pump(SETTLE);
+    assert!(driver.sidebar_controller(window).is_some());
+    let root = driver.root_view(window).unwrap();
+
+    ROLES.with(|s| s.borrow().unwrap().set(false));
+    let batch = driver.core().flush();
+    driver.apply(batch);
+    driver.pump(SETTLE);
+    assert!(driver.sidebar_controller(window).is_none(), "unhosted");
+    assert!(native.contentViewController().is_none());
+    assert!(
+        std::ptr::eq(&*native.contentView().unwrap(), &*root),
+        "the root is the content view again"
+    );
+    assert!(!native
+        .styleMask()
+        .contains(NSWindowStyleMask::FullSizeContentView));
+    let snapshot = driver.window_snapshot(window).unwrap();
+    assert_eq!((snapshot.width, snapshot.height), (800.0, 500.0));
+    let split = only(&driver, WidgetKind::SplitView);
+    let split_view = driver.view(split).unwrap();
+    let panes = driver.split_panes(split);
+    assert!(panes.iter().all(|p| {
+        // SAFETY: a plain property read.
+        unsafe { p.superview() }.is_some_and(|s| std::ptr::eq(&*s, &*split_view))
+    }));
+    assert_eq!(panes[0].frame().size.width, 220.0);
+    let order = driver.toolbar_order(window);
+    assert!(
+        order.iter().any(|o| o == "aluminium.tracking-separator"),
+        "our own separator again: {order:?}"
+    );
+    assert_eq!(native.titleVisibility(), NSWindowTitleVisibility::Hidden);
+
+    // And back.
+    ROLES.with(|s| s.borrow().unwrap().set(true));
+    let batch = driver.core().flush();
+    driver.apply(batch);
+    driver.pump(SETTLE);
+    assert!(driver.sidebar_controller(window).is_some(), "hosted again");
+    let snapshot = driver.window_snapshot(window).unwrap();
+    assert_eq!((snapshot.width, snapshot.height), (800.0, 500.0));
+}
+
+fn a_split_below_the_root_keeps_its_own_split_view() {
+    let app = App::new().window(
+        Window::new("Main", || {
+            Column::new()
+                .child(Text::new("A header above the split"))
+                .child(sidebar_split(true))
+                .into()
+        })
+        .size(800.0, 500.0),
+    );
+    let mut driver = driver(app);
+    driver.pump(SETTLE);
+    assert!(driver.sidebar_controller(WindowId(1)).is_none());
+    let native = driver.window(WindowId(1)).unwrap();
+    assert!(!native
+        .styleMask()
+        .contains(NSWindowStyleMask::FullSizeContentView));
+}
+
+fn an_inspector_pane_is_an_inspector_item() {
+    let app = App::new().window(
+        Window::new("Main", || {
+            SplitView::new()
+                .pane(Pane::new(Text::new("sidebar")).size(200.0).sidebar())
+                .pane(Pane::new(Text::new("content")).size(400.0))
+                .pane(Pane::new(Text::new("inspector")).inspector())
+                .into()
+        })
+        .style(WindowStyle::Unified)
+        .size(900.0, 500.0),
+    );
+    let mut driver = driver(app);
+    driver.pump(SETTLE);
+    let controller = controller(&driver);
+    let items = items(&controller);
+    assert_eq!(
+        items.iter().map(|i| i.behavior()).collect::<Vec<_>>(),
+        [
+            NSSplitViewItemBehavior::Sidebar,
+            NSSplitViewItemBehavior::Default,
+            NSSplitViewItemBehavior::Inspector
+        ]
+    );
+    // The core's geometry: each pane after a 1 pt divider, the
+    // inspector taking the rest.
+    let split = only(&driver, WidgetKind::SplitView);
+    let panes: Vec<(f64, f64)> = driver
+        .split_panes(split)
+        .iter()
+        .map(|p| {
+            let f = in_window(p);
+            (f.origin.x, f.size.width)
+        })
+        .collect();
+    assert_eq!(panes, [(0.0, 200.0), (201.0, 400.0), (602.0, 298.0)]);
+}

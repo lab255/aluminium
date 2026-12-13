@@ -33,6 +33,7 @@ mod macos {
     mod pointer;
     mod primitives;
     mod props;
+    mod sidebar;
     mod surface;
     mod text;
     mod threading;
@@ -64,6 +65,7 @@ mod macos {
         tests.extend_from_slice(pointer::TESTS);
         tests.extend_from_slice(primitives::TESTS);
         tests.extend_from_slice(props::TESTS);
+        tests.extend_from_slice(sidebar::TESTS);
         tests.extend_from_slice(surface::TESTS);
         tests.extend_from_slice(text::TESTS);
         tests.extend_from_slice(threading::TESTS);

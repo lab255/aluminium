@@ -20,11 +20,11 @@
 //! is reported as `SplitChanged` after the batch, which is how positions
 //! return to the core (it does not read the name).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{
-    split_pane_offsets_in, split_shown_sizes, Event, SplitChange, SplitPane, WidgetId,
+    split_pane_offsets_in, split_shown_sizes, Event, SplitChange, SplitPane, WidgetId, WindowId,
     SPLIT_DIVIDER_THICKNESS,
 };
 
@@ -57,6 +57,10 @@ pub(super) struct SplitIvars {
     /// A stored state read for the autosave name, to report once the
     /// batch is applied.
     restore: RefCell<Option<Vec<(f32, bool)>>>,
+    /// The window whose `NSSplitViewController` hosts the panes
+    /// (`sidebar.rs`): this view then stays in the root, empty, drawing
+    /// nothing and transparent to the pointer and to accessibility.
+    hosted: Cell<Option<WindowId>>,
 }
 
 define_class!(
@@ -92,11 +96,38 @@ define_class!(
         // SAFETY: overrides NSSplitView's method with the same signature.
         #[unsafe(method(drawDividerInRect:))]
         fn draw_divider_in_rect(&self, rect: NSRect) {
+            if self.ivars().hosted.get().is_some() {
+                return;
+            }
             let x = rect.origin.x as f32;
             if self.divider_positions().iter().any(|(_, at)| (at - x).abs() < 0.5) {
                 // SAFETY: the superclass implementation, same argument.
                 let _: () = unsafe { msg_send![super(self), drawDividerInRect: rect] };
             }
+        }
+
+        /// While hosted, the controller's split view under the root takes
+        /// the pointer.
+        // SAFETY: overrides NSView's method with the same signature.
+        #[unsafe(method_id(hitTest:))]
+        fn hit_test(&self, point: NSPoint) -> Option<Retained<NSView>> {
+            if self.ivars().hosted.get().is_some() {
+                None
+            } else {
+                // SAFETY: the superclass implementation, same argument.
+                unsafe { msg_send![super(self), hitTest: point] }
+            }
+        }
+
+        /// While hosted, the controller's split group is the one
+        /// assistive technology sees.
+        // SAFETY: overrides the NSAccessibility method with the same
+        // signature.
+        #[unsafe(method(isAccessibilityElement))]
+        fn is_accessibility_element(&self) -> bool {
+            // SAFETY: the superclass implementation takes no arguments.
+            self.ivars().hosted.get().is_none()
+                && unsafe { msg_send![super(self), isAccessibilityElement] }
         }
 
         /// A press on a divider drags it (see `track_divider`); anywhere
@@ -123,6 +154,7 @@ impl AluSplitView {
             model: RefCell::new(Vec::new()),
             autosave: RefCell::new(String::new()),
             restore: RefCell::new(None),
+            hosted: Cell::new(None),
         });
         // SAFETY: NSSplitView's designated initializer.
         let view: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] };
@@ -166,8 +198,32 @@ impl AluSplitView {
             ));
             return;
         }
-        *self.ivars().model.borrow_mut() = panes;
+        *self.ivars().model.borrow_mut() = panes.clone();
+        match (self.ivars().hosted.get(), self.ivars().shared.upgrade()) {
+            (Some(window), Some(shared)) => shared.apply_hosted_panes(window, &panes),
+            _ => self.layout_panes(),
+        }
+    }
+
+    /// Hosted in `window`'s `NSSplitViewController`, or back on this view.
+    pub(super) fn set_hosted(&self, window: Option<WindowId>) {
+        self.ivars().hosted.set(window);
+        self.setNeedsDisplay(true);
+    }
+
+    /// Place the panes again (back from being hosted).
+    pub(super) fn relayout(&self) {
         self.layout_panes();
+    }
+
+    /// The hosted layout's report of what AppKit shows. The last pane
+    /// takes the rest whatever its size, so its width is not news (a
+    /// window resize would report it every time).
+    pub(super) fn report_from_host(&self, mut panes: Vec<SplitPane>) {
+        if let (Some(last), Some(model)) = (panes.last_mut(), self.model().last()) {
+            last.size = model.size;
+        }
+        self.report(panes);
     }
 
     /// `SplitAutosave`: remember the name and read what is stored for it.
@@ -225,6 +281,9 @@ impl AluSplitView {
     /// Place every pane container from the model. A collapsed pane's
     /// container is hidden with its widgets, keeping them.
     fn layout_panes(&self) {
+        if self.ivars().hosted.get().is_some() {
+            return;
+        }
         let panes = self.ivars().panes.borrow().clone();
         let model = self.ivars().model.borrow().clone();
         if panes.len() != model.len() {

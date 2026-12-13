@@ -37,6 +37,8 @@ pub(super) struct WindowEntry {
     pub(super) content_size: (f32, f32),
     /// The window's toolbar, from `SetToolbar` (see `toolbar.rs`).
     pub(super) toolbar: Option<super::toolbar::Toolbar>,
+    /// The sidebar layout hosting the root's split view (`sidebar.rs`).
+    pub(super) sidebar: Option<super::sidebar::SidebarHost>,
 }
 
 impl Shared {
@@ -227,6 +229,7 @@ impl Shared {
                 insets: WindowInsets::ZERO,
                 content_size: size,
                 toolbar: None,
+                sidebar: None,
             },
         );
         // Shown after the whole batch so the first paint is fully laid out.
@@ -269,7 +272,7 @@ impl Shared {
             .map(|(&id, entry)| (id, entry.window.clone()))
             .collect::<Vec<_>>();
         for (id, native) in windows {
-            let content = native.contentRectForFrameRect(native.frame()).size;
+            let content = content_size(&native);
             let size = (content.width as f32, content.height as f32);
             let resized = {
                 let mut st = self.state.borrow_mut();
@@ -456,6 +459,9 @@ pub(super) struct FlippedViewIvars {
     /// `AccessibilityHidden` on the widget this view belongs to: it then
     /// answers no accessibility children, taking its subtree out.
     a11y_hidden: Cell<bool>,
+    /// The root over a hosted sidebar layout (`sidebar.rs`): where it has
+    /// no widget, the pointer goes to the split view under it.
+    pass_through: Cell<bool>,
 }
 
 define_class!(
@@ -508,6 +514,20 @@ define_class!(
             }
         }
 
+        // SAFETY: overrides NSView's method with the same signature.
+        #[unsafe(method_id(hitTest:))]
+        fn hit_test(&self, point: NSPoint) -> Option<Retained<NSView>> {
+            // SAFETY: the superclass implementation, same argument.
+            let hit: Option<Retained<NSView>> = unsafe { msg_send![super(self), hitTest: point] };
+            if self.ivars().pass_through.get()
+                && hit.as_deref().is_some_and(|h| std::ptr::eq(h, self as &NSView))
+            {
+                None
+            } else {
+                hit
+            }
+        }
+
         // SAFETY: overrides the NSAccessibility method with the same
         // signature; returns an autoreleased array or nil.
         #[unsafe(method_id(accessibilityChildren))]
@@ -527,6 +547,7 @@ impl FlippedView {
         let this = Self::alloc(mtm).set_ivars(FlippedViewIvars {
             root: RefCell::new(None),
             a11y_hidden: Cell::new(false),
+            pass_through: Cell::new(false),
         });
         // SAFETY: `NSView`'s designated initializer, called on an allocated
         // instance with initialized ivars.
@@ -539,6 +560,11 @@ impl FlippedView {
     /// back.
     pub(super) fn set_a11y_hidden(&self, hidden: bool) {
         self.ivars().a11y_hidden.set(hidden);
+    }
+
+    /// Let the pointer through where this view has no subview.
+    pub(super) fn set_pass_through(&self, pass: bool) {
+        self.ivars().pass_through.set(pass);
     }
 
     fn new_root(mtm: MainThreadMarker, shared: Weak<Shared>, window: WindowId) -> Retained<Self> {
@@ -699,10 +725,28 @@ impl AluWindow {
     }
 }
 
-/// The size of `window`'s content view, which is what the core lays out in.
+/// The size the core lays out in: `window`'s content view's, or the
+/// root's while a sidebar layout hosts it (the content view then runs
+/// under the title bar, the root does not).
 pub(super) fn content_size(window: &NSWindow) -> NSSize {
-    window
+    match window.contentView() {
+        Some(view) => match view.downcast::<super::sidebar::WindowHost>() {
+            Ok(host) => {
+                host.relayout();
+                host.root_size()
+            }
+            Err(view) => view.frame().size,
+        },
+        None => window.contentRectForFrameRect(window.frame()).size,
+    }
+}
+
+/// `setContentSize:` for the size the core lays out in (see
+/// [`content_size`]).
+pub(super) fn set_content_size(window: &NSWindow, size: NSSize) {
+    let top = window
         .contentView()
-        .map(|view| view.frame().size)
-        .unwrap_or_else(|| window.contentRectForFrameRect(window.frame()).size)
+        .and_then(|view| view.downcast::<super::sidebar::WindowHost>().ok())
+        .map_or(0.0, |host| host.top_inset());
+    window.setContentSize(NSSize::new(size.width, size.height + top));
 }

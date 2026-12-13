@@ -57,6 +57,7 @@ mod metrics;
 mod pointer;
 mod range;
 mod shape;
+mod sidebar;
 mod split;
 mod surface;
 mod surface_role;

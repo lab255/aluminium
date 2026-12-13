@@ -767,7 +767,12 @@ impl MacosTestDriver {
         let native = self
             .window(window)
             .ok_or_else(|| format!("no window {}", window.0))?;
-        let root = native.contentView().ok_or("no content view")?;
+        // The core's coordinates are the root's (under a hosted sidebar
+        // layout, the content view is not the root).
+        let root: Retained<NSView> = match self.shared.state.borrow().windows.get(&window) {
+            Some(entry) => entry.root.clone().into_super(),
+            None => native.contentView().ok_or("no content view")?,
+        };
         let point = root.convertPoint_toView(super::context_menu::view_point(&root, x, y), None);
         let mut flags = NSEventModifierFlags::empty();
         for (modifier, flag) in [
@@ -1391,7 +1396,7 @@ impl BackendTestDriver for MacosTestDriver {
             return Some(closed);
         };
         let native = &entry.window;
-        let content = native.contentRectForFrameRect(native.frame()).size;
+        let content = super::window::content_size(native);
         let mut snapshot = WindowSnapshot::new(
             native.title().to_string(),
             content.width as f32,
@@ -1413,10 +1418,10 @@ impl BackendTestDriver for MacosTestDriver {
         let native = self
             .window(window)
             .ok_or_else(|| format!("no window {}", window.0))?;
-        native.setContentSize(objc2_foundation::NSSize::new(
-            f64::from(width),
-            f64::from(height),
-        ));
+        super::window::set_content_size(
+            &native,
+            objc2_foundation::NSSize::new(f64::from(width), f64::from(height)),
+        );
         Ok(())
     }
 
@@ -2104,6 +2109,26 @@ impl MacosTestDriver {
             Some(NativeWidget::SplitView(split)) => split.divider_x(divider),
             _ => None,
         }
+    }
+
+    /// The `NSSplitViewController` hosting `window`'s root split view
+    /// with the native sidebar layout, if it does (`sidebar.rs`).
+    pub fn sidebar_controller(
+        &self,
+        window: WindowId,
+    ) -> Option<Retained<objc2_app_kit::NSSplitViewController>> {
+        self.shared
+            .sidebar_host_of(window)
+            .map(|host| host.controller.clone())
+    }
+
+    /// The root view of `window`: where the core's frames are relative
+    /// to (the content view, except under a hosted sidebar layout).
+    pub fn root_view(&self, window: WindowId) -> Option<Retained<NSView>> {
+        let st = self.shared.state.borrow();
+        st.windows
+            .get(&window)
+            .map(|entry| entry.root.clone().into_super())
     }
 
     /// The pane containers of split view `id`.
