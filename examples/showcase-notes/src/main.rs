@@ -619,8 +619,9 @@ impl Notes {
         }
         let permanent = note.folder == TRASH;
         let me = self.clone();
-        // TODO(WS-10B2): `Command::confirm` drops the suppression checkbox
-        // (it keeps only the alert's props), so Delete asks itself.
+        // TODO(WS-10B2): `Command::confirm(Alert)` fixes the alert when the
+        // commands are declared; this one names the note and differs in the
+        // Trash, so Delete builds it per invocation (`confirm_with`).
         Alert::new(format!("Delete “{}”?", note.display_title()))
             .message(if permanent {
                 "You can’t undo this action."
@@ -1069,11 +1070,7 @@ fn sidebar(state: &Notes) -> View {
                     .badge(badge(Place::Folder(folder.id))),
             );
         }
-        // The Trash ends the Library section: an untitled section's list
-        // has no accessible name.
-        // TODO(WS-10B2): an untitled `SidebarSection` named for assistive
-        // technology, so the Trash can sit below a divider of its own.
-        library = library.item(
+        let trash = SidebarSection::untitled().item(
             SidebarItem::new(Place::Folder(TRASH), "Trash")
                 .icon(Icon::Delete)
                 .badge(badge(Place::Folder(TRASH))),
@@ -1081,6 +1078,7 @@ fn sidebar(state: &Notes) -> View {
         Sidebar::new(s.place)
             .label("Folders")
             .section(library)
+            .section(trash)
             .into()
     })
     .grow();

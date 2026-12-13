@@ -17,6 +17,7 @@ window "Notes — Recipes"
             list-item "Recipes" selected
               group
                 text "2"
+          list "Folders" focusable
             list-item "Trash"
               group
                 text "0"

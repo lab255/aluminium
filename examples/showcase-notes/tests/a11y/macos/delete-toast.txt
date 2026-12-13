@@ -17,6 +17,7 @@ window "Notes — Work"
             list-item "Recipes"
               group
                 text "2"
+          list "Folders" focusable
             list-item "Trash"
               group
                 text "1"

@@ -4,7 +4,7 @@ window "Notes — Trash"
       group "Folders"
         scroll-area
           text "Library"
-          list "Library" focusable focused
+          list "Library" focusable
             list-item "All Notes"
               group
                 text "11"
@@ -17,6 +17,7 @@ window "Notes — Trash"
             list-item "Recipes"
               group
                 text "2"
+          list "Folders" focusable focused
             list-item "Trash" selected
               group
                 text "0"
