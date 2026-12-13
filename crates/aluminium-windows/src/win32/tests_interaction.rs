@@ -771,6 +771,12 @@ fn a_clickable_surface_reports_clicks_hover_and_space() {
         .take_events()
         .contains(&Event::Clicked { id: surface }));
 
+    // Start from outside: the real cursor may rest where the surface
+    // appeared, and Windows then reports a real move over it during the
+    // click, so the surface could already be hovered.
+    driver.perform(surface, NativeAction::Hover(false));
+    driver.pump(SETTLE);
+    driver.take_events();
     driver.perform(surface, NativeAction::Hover(true));
     driver.pump(SETTLE);
     assert!(driver.take_events().contains(&Event::HoverChanged {
