@@ -1769,11 +1769,19 @@ fn a_backdrop_stays_below_the_rows_it_lies_behind() {
             .filter(|id| st.widgets.get(&id.0).is_some_and(|w| w.backdrop))
             .collect()
     };
-    assert_eq!(backdrops.len(), 1, "one section background");
+    // The section's background (hidden while rows are cards) and, on
+    // Windows where grouped rows are separate cards, each row's card: all
+    // below every row.
     assert_eq!(
-        children.last(),
-        backdrops.first(),
-        "the backdrop is at the bottom of the z-order"
+        backdrops.len(),
+        3,
+        "one section background and a card for each of the two rows"
+    );
+    // Not their order among themselves: the background and cards never show together.
+    let rows = children.len() - backdrops.len();
+    assert!(
+        children[rows..].iter().all(|id| backdrops.contains(id)),
+        "the backdrops are at the bottom of the z-order"
     );
     let visible = |driver: &Win32TestDriver, kind: WidgetKind, text: Option<&str>| {
         driver
