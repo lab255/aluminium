@@ -13,8 +13,8 @@
 // TypeScript (WS-8 Phase D): text roles are font sizes and weights, colour
 // tokens are system colours, and spacing is in points. The values below are
 // the default theme's on macOS (spacing.control 8, related 6, group 20;
-// title1 22 pt, title3 15 pt, headline 13 pt semibold), so no literal here
-// has a token it should have used instead.
+// title1 22 pt, title3 15 pt, headline 13 pt bold; radius.large 10), so no
+// literal here has a token it should have used instead.
 //
 // Run natively:            cargo run -p alu -- run examples/gallery.ts
 //                          node packages/aluminium-node/bin/alu-node.js run examples/gallery.ts
@@ -75,7 +75,7 @@ const GRADIENT = 'examples/gallery-rs/assets/gradient.png';
 
 /** A titled section column, shared by the sections below. */
 function section(title: string, ...children: Parameters<typeof Column>): StackBuilder {
-  return Column(Text(title).fontSize(HEADLINE).fontWeight(600), ...children).gap(SPACE.control);
+  return Column(Text(title).fontSize(HEADLINE).bold(), ...children).gap(SPACE.control);
 }
 
 /** Extra room between two groups inside one section. */
@@ -214,7 +214,7 @@ function glassSection(
   appearance: { get(): 'light' | 'dark' },
 ) {
   return Surface(
-    Text('Glass & appearance').fontSize(HEADLINE).fontWeight(600),
+    Text('Glass & appearance').fontSize(HEADLINE).bold(),
     Text(() => `Effective appearance: ${appearance.get() === 'dark' ? 'Dark' : 'Light'}`),
     Text(() => `1-second clock: ${clock.get()}`).fontFamily('mono'),
     SecureInput().placeholder('Secure input').accessibilityLabel('Password').bind(password),
@@ -225,7 +225,7 @@ function glassSection(
     .background(() => (hovered.get() ? { system: 'selectedContentBackground' } : '#FFFFFF18'))
     .borderColor({ system: 'separator' })
     .borderWidth(1)
-    .cornerRadius(12)
+    .cornerRadius(10)
     .padding(SPACE.md)
     .gap(SPACE.control)
     .onHover((value) => hovered.set(value));

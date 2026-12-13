@@ -114,10 +114,10 @@ export const SESSIONS = {
     let v = ui.view();
     assert.ok(v.has('#87CEEB'), v.texts());
     assert.ok(v.has('rgb(135, 206, 235)'));
-    // The swatch is rebuilt in a Dyn with the new colour.
-    const swatch = v.widgets.find((w) => w.text.startsWith('█'));
+    // The swatch surface's background follows the mix.
+    const swatch = v.all('Surface')[0];
     assert.ok(swatch, 'swatch');
-    assert.deepEqual(swatch.color.slice(0, 3), [135, 206, 235]);
+    assert.deepEqual(swatch.background.slice(0, 3), [135, 206, 235]);
     await ui.toggle('Web safe');
     assert.ok(ui.view().has('#99CCFF'), ui.view().texts());
     const red = ui.view().all('Slider')[0].id;

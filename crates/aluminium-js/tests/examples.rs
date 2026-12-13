@@ -105,14 +105,10 @@ fn colors() {
     ui.click("Sky");
     assert!(ui.has_text("#87CEEB"), "{:?}", ui.texts());
     assert!(ui.has_text("rgb(135, 206, 235)"));
-    // The swatch is rebuilt in a Dyn with the new colour.
-    let swatch = ui
-        .widgets
-        .values()
-        .find(|w| w.text.starts_with('█'))
-        .expect("swatch");
-    let tint = swatch.text_color.expect("swatch colour");
-    assert_eq!((tint.r, tint.g, tint.b), (135, 206, 235));
+    // The swatch surface's background follows the mix.
+    let swatch = all(&ui, WidgetKind::Surface)[0].1;
+    let fill = swatch.background.expect("swatch colour");
+    assert_eq!((fill.r, fill.g, fill.b), (135, 206, 235));
     ui.toggle("Web safe");
     assert!(ui.has_text("#99CCFF"), "{:?}", ui.texts());
     let red = all(&ui, WidgetKind::Slider)[0].0;
