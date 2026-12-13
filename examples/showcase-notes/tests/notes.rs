@@ -693,7 +693,7 @@ fn every_scene_matches_its_accessibility_snapshot() {
                 continue;
             }
             match std::fs::read_to_string(&path) {
-                Ok(expected) if expected == tree => {}
+                Ok(expected) if same_snapshot(&expected, &tree) => {}
                 Ok(expected) => failures.push(format!(
                     "{}: differs\n--- expected\n{expected}\n--- actual\n{tree}",
                     path.display()
@@ -706,4 +706,18 @@ fn every_scene_matches_its_accessibility_snapshot() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Whether a stored snapshot matches the tree. A Windows checkout may turn
+/// the snapshot's line endings into CRLF, so they are normalised first.
+fn same_snapshot(stored: &str, tree: &str) -> bool {
+    stored.replace("\r\n", "\n") == tree
+}
+
+#[test]
+fn a_snapshot_checked_out_with_crlf_still_matches() {
+    let tree = "window \"Notes\"\n  button \"New Note\"\n";
+    assert!(same_snapshot(&tree.replace('\n', "\r\n"), tree));
+    assert!(same_snapshot(tree, tree));
+    assert!(!same_snapshot("window \"Notes\"\r\n", tree));
 }
