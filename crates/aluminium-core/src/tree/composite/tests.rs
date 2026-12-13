@@ -1479,6 +1479,21 @@ fn every_kind_with_default_props_matches_its_rust_builders_defaults() {
             || Group::new("Box").children(vec![Text::new("inside")]).into(),
         ),
         (
+            "Grid with no columns",
+            [
+                vec![create(1, "Grid")],
+                vec![create(2, "Button"), prop(2, "label", text("Name"))],
+                vec![create(3, "Button"), prop(3, "label", text("Value"))],
+                vec![slot(1, "children", 2), slot(1, "children", 3)],
+            ]
+            .concat(),
+            || {
+                crate::components::layout::Grid::new()
+                    .row([Button::new("Name"), Button::new("Value")])
+                    .into()
+            },
+        ),
+        (
             "List",
             vec![create(1, "List"), prop(1, "items", rows())],
             || List::from_items(rust_rows()).into(),

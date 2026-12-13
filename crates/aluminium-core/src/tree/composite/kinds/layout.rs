@@ -156,9 +156,19 @@ fn column(spec: &str) -> GridColumn {
 
 pub(crate) static GRID: CompositeSpec =
     CompositeSpec::new("Grid", "components::layout::Grid", |c| {
+        // The Rust builder's defaults, overridden only by what is set: no
+        // `columns` keeps its default columns, as `Grid::new()` does.
         let columns: Vec<GridColumn> = c.texts("columns").iter().map(|s| column(s)).collect();
-        let count = columns.len().max(1);
-        let mut grid = Grid::new().columns(columns);
+        let count = match columns.len() {
+            0 => crate::components::layout::GridProps::default()
+                .columns
+                .len(),
+            n => n,
+        };
+        let mut grid = Grid::new();
+        if !columns.is_empty() {
+            grid = grid.columns(columns);
+        }
         if let Some(spacing) = length(c, "spacing") {
             grid = grid.spacing(spacing);
         }
