@@ -1951,8 +1951,8 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                     .ok_or_else(|| format!("{window:?} is not open"))?;
                 if !inside(Rect::new(0.0, 0.0, size.width, size.height)) {
                     return Err(format!(
-                        "a pointer aimed at {id} lands at ({x}, {y}), outside {window:?} \
-                         ({}x{})",
+                        "expected a pointer aimed at {id} to land in {window:?} ({}x{}), but \
+                         it lands at ({x}, {y})",
                         size.width, size.height
                     ));
                 }
@@ -1965,8 +1965,8 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                         let (_, view) = target.window_frame(scroll)?;
                         if !inside(view) {
                             return Err(format!(
-                                "a pointer aimed at {id} lands at ({x}, {y}), outside its \
-                                 scroll view {scroll} at {view:?}"
+                                "expected a pointer aimed at {id} to land in its scroll view \
+                                 {scroll} at {view:?}, but it lands at ({x}, {y})"
                             ));
                         }
                     }
