@@ -342,17 +342,24 @@ fn pointer_failure(drop_moves: bool) -> conformance::Failure {
 }
 
 /// Astra (round 2): pointer positions are compared with a 0.01 pt
-/// tolerance, so GTK's float error passes and its entry names its first
+/// tolerance, so GTK's float error passes and the failure names its first
 /// real difference (the extra Move after a press, step 2); a backend that
-/// drops a move must then fail differently from that entry instead of
-/// hiding behind it.
+/// drops a move must then fail differently from that, and match no
+/// platform's entry, instead of hiding behind it. (GTK no longer has the
+/// extra Move since WS-6 Phase D, so Linux lists no pointer entry; when a
+/// list has one, a GTK-like failure must match it.)
 #[test]
 fn the_pointer_entry_accepts_float_error_but_not_a_dropped_move() {
     let linux = conformance::expected_failures("linux").unwrap();
-    let entry = linux.entries.get("pointer").expect("linux lists pointer");
     let gtk_like = pointer_failure(false);
-    assert!(gtk_like.matches(entry), "{gtk_like:?} vs {entry:?}");
+    if let Some(entry) = linux.entries.get("pointer") {
+        assert!(gtk_like.matches(entry), "{gtk_like:?} vs {entry:?}");
+    }
     let dropped = pointer_failure(true);
+    assert_ne!(
+        dropped, gtk_like,
+        "a dropped move fails differently from float error and an extra Move"
+    );
     for platform in PLATFORMS {
         if let Some(entry) = conformance::expected_failures(platform)
             .unwrap()

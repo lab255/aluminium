@@ -12,6 +12,13 @@
 //!   app-modal dialog's grab. While any app-modal dialog is up, every
 //!   sheet group's windows (owners and sheets) are made insensitive, so an
 //!   app-modal dialog blocks the whole application, sheets included.
+//!   Each window's sensitivity before it was blocked is kept and given
+//!   back when the block ends: a window the app (or another block) had
+//!   already made insensitive stays insensitive.
+//! * **In-window dialogs.** libadwaita's dialogs are drawn inside their
+//!   window, which they block themselves, and take no grab: an app-modal
+//!   one makes every other window insensitive the same way (its own
+//!   window is left alone; it would make the dialog insensitive too).
 
 use super::Shared;
 use gtk4::prelude::*;
@@ -22,8 +29,11 @@ pub(crate) struct Sheets {
     groups: Vec<SheetGroup>,
     /// App-modal dialogs up.
     app_modal: usize,
-    /// The windows made insensitive for them.
-    blocked: Vec<gtk4::Window>,
+    /// The windows showing an app-modal in-window dialog, once per dialog.
+    in_window: Vec<gtk4::Window>,
+    /// The windows blocked for them, each with its sensitivity before the
+    /// block, which is what unblocking gives back.
+    blocked: Vec<(gtk4::Window, bool)>,
 }
 
 /// A window with sheets up, its group and the sheets' dialog windows.
@@ -119,12 +129,40 @@ pub(crate) fn end_modal(shared: &Shared) {
     sync(shared);
 }
 
+/// An app-modal dialog drawn inside `owner` goes up. Pair with
+/// [`end_modal_in`].
+#[cfg(feature = "libadwaita")]
+pub(crate) fn begin_modal_in(shared: &Shared, owner: &gtk4::Window) {
+    shared.sheets.borrow_mut().in_window.push(owner.clone());
+    sync(shared);
+}
+
+/// An app-modal dialog drawn inside `owner` ended.
+#[cfg(feature = "libadwaita")]
+pub(crate) fn end_modal_in(shared: &Shared, owner: &gtk4::Window) {
+    {
+        let mut sheets = shared.sheets.borrow_mut();
+        if let Some(index) = sheets.in_window.iter().position(|w| w == owner) {
+            sheets.in_window.remove(index);
+        }
+    }
+    sync(shared);
+}
+
+/// Windows were presented: an app-modal dialog drawn inside a window
+/// blocks those too (a timer or a worker may open one while it is up).
+pub(crate) fn windows_presented(shared: &Shared) {
+    sync(shared);
+}
+
 /// Make exactly the sheet groups' windows insensitive while an app-modal
-/// dialog is up, and give back what it no longer blocks.
+/// dialog is up (and, while an in-window one is, every other window), and
+/// give back what it no longer blocks.
 fn sync(shared: &Shared) {
     let (unblock, block) = {
         let mut sheets = shared.sheets.borrow_mut();
-        let wanted: Vec<gtk4::Window> = if sheets.app_modal > 0 {
+        let mut wanted: Vec<gtk4::Window> = if sheets.app_modal > 0 || !sheets.in_window.is_empty()
+        {
             sheets
                 .groups
                 .iter()
@@ -133,22 +171,31 @@ fn sync(shared: &Shared) {
         } else {
             Vec::new()
         };
-        let unblock: Vec<gtk4::Window> = sheets
-            .blocked
-            .iter()
-            .filter(|w| !wanted.contains(w))
-            .cloned()
-            .collect();
+        if !sheets.in_window.is_empty() {
+            let others = gtk4::Window::list_toplevels()
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk4::Window>().ok())
+                .filter(|w| w.is_visible() && !wanted.contains(w));
+            wanted.extend(others.collect::<Vec<_>>());
+            wanted.retain(|w| !sheets.in_window.contains(w));
+        }
+        let (kept, unblock): (Vec<_>, Vec<_>) = std::mem::take(&mut sheets.blocked)
+            .into_iter()
+            .partition(|(w, _)| wanted.contains(w));
         let block: Vec<gtk4::Window> = wanted
-            .iter()
-            .filter(|w| !sheets.blocked.contains(w))
-            .cloned()
+            .into_iter()
+            .filter(|w| !kept.iter().any(|(k, _)| k == w))
             .collect();
-        sheets.blocked = wanted;
+        sheets.blocked = kept;
+        // The sensitivity each newly blocked window had, read before any is
+        // changed.
+        sheets
+            .blocked
+            .extend(block.iter().map(|w| (w.clone(), w.is_sensitive())));
         (unblock, block)
     };
-    for window in unblock {
-        window.set_sensitive(true);
+    for (window, was_sensitive) in unblock {
+        window.set_sensitive(was_sensitive);
     }
     for window in block {
         window.set_sensitive(false);

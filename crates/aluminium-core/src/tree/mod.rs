@@ -89,7 +89,10 @@ pub(crate) use store::{TextOutcome, Tree};
 /// (`KeyEquivalent` on a clickable `Surface`, for themed buttons) and
 /// `surface_accessibility_state` (a themed control's state reported from
 /// its surface) are new.
-pub const PROTOCOL_VERSION: u32 = 5;
+///
+/// Version 6 (WS-4D2): `SplitPane` gained `role`, a new `PaneRole`
+/// (content, sidebar or inspector).
+pub const PROTOCOL_VERSION: u32 = 6;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust

@@ -63,10 +63,13 @@ mod gtk {
         driver.pump(Duration::from_millis(500));
 
         let window = WindowId(1);
-        let content = driver
-            .window(window)
-            .and_then(|win| win.child())
-            .map(|child| (child.width() as f32, child.height() as f32));
+        // The core's content root: with libadwaita the window's child is
+        // its dialog host, header bar included, so sizes and bounds are
+        // both taken against the content root.
+        let content_root = driver.content_root(window);
+        let content = content_root
+            .as_ref()
+            .map(|root| (root.width() as f32, root.height() as f32));
         let margin = Theme::system().layout.window_margin;
         let mut problems = Vec::new();
         match content {
@@ -79,7 +82,7 @@ mod gtk {
         // where it is drawn. Widgets that are not drawn (unmapped, as a
         // form's cells for presenters it is not using are) or have no
         // area are skipped.
-        let Some(root) = driver.window(window).and_then(|win| win.child()) else {
+        let Some(root) = content_root else {
             problems.push("the window has no content".into());
             return report(name, w, h, margin, checked, problems);
         };
