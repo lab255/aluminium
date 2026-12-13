@@ -289,7 +289,6 @@ pub(super) fn create_widget(
                 tooltip: String::new(),
                 button_role: ButtonRole::Normal,
                 modal: false,
-                field_chrome: false,
                 key_equivalent: None,
                 truncation: Truncation::None,
                 line_limit: 0,
@@ -476,24 +475,14 @@ pub(super) fn create_widget(
     Ok(())
 }
 
-pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
-    let chrome_prop = matches!(
-        prop,
-        Prop::Background(_)
-            | Prop::BorderColor(_)
-            | Prop::BorderWidth(_)
-            | Prop::AccessibilityRole(_)
-    );
-    apply_one_prop(shared, id, prop);
-    if chrome_prop {
-        sync_field_chrome(shared, id);
-    }
-}
-
 /// Whether the widgets in `parent` sit in a text field's themed chrome:
 /// a group surface that paints a fill or a border around them (the core's
-/// field chrome, `controls::field`). An editor there draws no frame of its
-/// own; inside any other surface (a dialog panel, a card) it keeps it.
+/// field chrome, `controls::field`, sent with its props in its `Create`).
+/// An editor there is created without `WS_BORDER`, so it draws no frame of
+/// its own; inside any other surface (a dialog panel, a card) it keeps it.
+/// Decided at creation: a comctl32 6 `EDIT` turns `WS_BORDER` into its own
+/// themed border when it is created, which a later style change does not
+/// undo.
 fn in_field_chrome(st: &State, parent: NativeParent) -> bool {
     let NativeParent::SurfaceContent(s) = parent else {
         return false;
@@ -519,66 +508,7 @@ fn is_editor(kind: WidgetKind) -> bool {
     )
 }
 
-/// Surface `id`'s paint or role changed: if that made it field chrome or
-/// stopped it being so, its editors drop or regain their frame.
-fn sync_field_chrome(shared: &Rc<Shared>, id: WidgetId) {
-    let editors: Vec<(HWND, bool)> = {
-        let mut st = shared.state.borrow_mut();
-        let Some(w) = st.widgets.get_mut(&id.0) else {
-            return;
-        };
-        let chrome = is_field_chrome(w);
-        if std::mem::replace(&mut w.field_chrome, chrome) == chrome {
-            return;
-        }
-        let parent = NativeParent::SurfaceContent(id);
-        st.widgets
-            .values()
-            .filter(|e| e.parent == parent && is_editor(e.kind))
-            .map(|e| (e.hwnd, chrome))
-            .collect()
-    };
-    for (hwnd, chrome) in editors {
-        set_editor_frame(hwnd, !chrome);
-    }
-}
-
-/// Give an editor its frame, or take it away. An `EDIT` created with
-/// `WS_BORDER` turns it into `WS_EX_CLIENTEDGE` (applications marked for
-/// Windows 4.0 and later), so both bits count; the frame given back is
-/// the client edge such an `EDIT` has.
-fn set_editor_frame(hwnd: HWND, framed: bool) {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE,
-        WS_EX_CLIENTEDGE,
-    };
-    // SAFETY: plain style changes on a live child window; SWP_FRAMECHANGED
-    // recomputes its non-client area.
-    unsafe {
-        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
-        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-        let (want_style, want_ex) = if framed {
-            (style, ex | WS_EX_CLIENTEDGE.0)
-        } else {
-            (style & !WS_BORDER.0, ex & !WS_EX_CLIENTEDGE.0)
-        };
-        if (want_style, want_ex) != (style, ex) {
-            SetWindowLongW(hwnd, GWL_STYLE, want_style as i32);
-            SetWindowLongW(hwnd, GWL_EXSTYLE, want_ex as i32);
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-            );
-        }
-    }
-}
-
-fn apply_one_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
+pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
     let (hwnd, kind) = {
         let st = shared.state.borrow();
         match st.widgets.get(&id.0) {

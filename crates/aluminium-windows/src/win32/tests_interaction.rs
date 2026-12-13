@@ -2351,7 +2351,6 @@ fn a_themed_button_surface_takes_its_shortcut_and_role_from_a_text_field() {
 /// plain surface (a dialog panel).
 #[test]
 fn an_editor_in_themed_field_chrome_has_no_frame() {
-    use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, WS_BORDER, WS_EX_CLIENTEDGE};
     let _serial = serial();
     let driver = start(window(|| {
         Column::new()
@@ -2369,43 +2368,27 @@ fn an_editor_in_themed_field_chrome_has_no_frame() {
             ))
             .into()
     }));
-    let framed = |n: usize| {
+    // A comctl32 6 EDIT turns WS_BORDER into its own themed border when it
+    // is created, so the style bits do not say; the frame is the
+    // non-client width around the client area.
+    let frame = |n: usize| {
         let hwnd = driver.hwnd(nth(&driver, WidgetKind::TextInput, n)).unwrap();
-        // SAFETY: plain queries. An EDIT turns WS_BORDER into a client
-        // edge when it is created; either is a frame.
-        let (style, ex) = unsafe {
-            (
-                GetWindowLongW(hwnd, GWL_STYLE) as u32,
-                GetWindowLongW(hwnd, GWL_EXSTYLE) as u32,
-            )
-        };
-        style & WS_BORDER.0 != 0 || ex & WS_EX_CLIENTEDGE.0 != 0
+        let (mut window, mut client) = (RECT::default(), RECT::default());
+        // SAFETY: plain queries on a live window.
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut window);
+            let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut client);
+        }
+        (window.right - window.left) - (client.right - client.left)
     };
-    let describe = |n: usize| {
-        let id = nth(&driver, WidgetKind::TextInput, n);
-        let hwnd = driver.hwnd(id).unwrap();
-        let st = driver.session().shared.state.borrow();
-        let w = &st.widgets[&id.0];
-        let parent = match w.parent {
-            NativeParent::SurfaceContent(p) => st.widgets.get(&p.0).map(|p| {
-                format!(
-                    "surface role={:?} bg={:?} border={:?}/{}",
-                    p.a11y.role, p.background, p.border_color, p.border_width
-                )
-            }),
-            other => Some(format!("{other:?}")),
-        };
-        // SAFETY: plain queries.
-        let (style, ex) = unsafe {
-            (
-                GetWindowLongW(hwnd, GWL_STYLE) as u32,
-                GetWindowLongW(hwnd, GWL_EXSTYLE) as u32,
-            )
-        };
-        format!("#{n} style={style:#x} ex={ex:#x} parent={parent:?}")
-    };
-    let all = (0..3).map(describe).collect::<Vec<_>>().join("\n");
-    assert!(framed(0), "a native field keeps its frame\n{all}");
-    assert!(framed(1), "a field in a plain surface keeps its frame");
-    assert!(!framed(2), "a field in themed chrome draws none");
+    let frames = [frame(0), frame(1), frame(2)];
+    assert!(frames[0] > 0, "a native field keeps its frame: {frames:?}");
+    assert!(
+        frames[1] > 0,
+        "a field in a plain surface keeps its frame: {frames:?}"
+    );
+    assert_eq!(
+        frames[2], 0,
+        "a field in themed chrome draws none: {frames:?}"
+    );
 }
