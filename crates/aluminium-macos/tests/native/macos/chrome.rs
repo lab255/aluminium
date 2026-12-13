@@ -1527,4 +1527,22 @@ fn a_toolbar_keeps_the_content_size_and_the_core_agrees() {
         (700.0, 300.0),
         "the core laid the root out at {frame:?}"
     );
+
+    // Taking the toolbar away keeps the content size too: the frame, not
+    // the content, gives up the toolbar's height.
+    let mut driver = driver;
+    driver.apply(vec![aluminium_core::protocol::Mutation::SetToolbar {
+        window,
+        toolbar: None,
+    }]);
+    driver.pump(SETTLE);
+    assert!(driver.native_toolbar(window).is_none());
+    let view = native.contentView().unwrap().frame().size;
+    assert_eq!(
+        (view.width, view.height),
+        (700.0, 300.0),
+        "removing the toolbar"
+    );
+    let snapshot = driver.window_snapshot(window).unwrap();
+    assert_eq!((snapshot.width, snapshot.height), (700.0, 300.0));
 }

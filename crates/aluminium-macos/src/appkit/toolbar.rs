@@ -662,8 +662,14 @@ impl Shared {
             .get_mut(&window)
             .and_then(|entry| entry.toolbar.take());
         let Some(model) = toolbar else {
+            // As when a toolbar goes on: the content keeps its size, and the
+            // frame gives up the toolbar's height.
+            let content = super::window::content_size(&native);
             native.setToolbar(None);
             native.setTitleVisibility(NSWindowTitleVisibility::Visible);
+            if super::window::content_size(&native) != content {
+                native.setContentSize(content);
+            }
             drop(old);
             return;
         };
@@ -682,9 +688,10 @@ impl Shared {
             toolbar.setCenteredItemIdentifiers(&NSSet::from_slice(&refs));
         }
         native.setTitleVisibility(title_visibility(delegate.hides_title()));
-        // `setToolbar:` grows the frame by the toolbar's whole height, but a
-        // unified toolbar takes in the title bar, so the content view would
-        // come out a title bar taller than the app asked for. Keep the
+        // `setToolbar:` keeps the frame's height in step with the toolbar's
+        // whole height, but a unified toolbar takes in the title bar, so the
+        // content view would come out a title bar taller than the app asked
+        // for (and a title bar shorter when the toolbar goes). Keep the
         // content size the window had.
         let content = super::window::content_size(&native);
         native.setToolbar(Some(&toolbar));
