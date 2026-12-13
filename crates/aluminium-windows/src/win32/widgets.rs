@@ -15,7 +15,6 @@ use super::appearance::{resolve, theme_subtree, Palette};
 use super::comctl::comctl32;
 use super::dispatch::dispatch_event;
 use super::images::{prune_image_cache, refresh_image};
-use super::keyboard::is_default;
 use super::order::place;
 use super::pointer::hover_prop_changed;
 use super::state::{
@@ -54,12 +53,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
     GetWindowTextW, SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-    BM_SETCHECK, BM_SETSTYLE, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, BS_RADIOBUTTON,
-    CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCOUNT, CB_GETCURSEL, CB_GETITEMHEIGHT, CB_RESETCONTENT,
-    CB_SETCURSEL, CB_SETITEMHEIGHT, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN,
-    GWL_STYLE, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNA, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_SETFONT, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_GROUP, WS_TABSTOP,
-    WS_VISIBLE, WS_VSCROLL,
+    BM_SETCHECK, BS_AUTOCHECKBOX, BS_PUSHBUTTON, BS_RADIOBUTTON, CBS_DROPDOWNLIST, CB_ADDSTRING,
+    CB_GETCOUNT, CB_GETCURSEL, CB_GETITEMHEIGHT, CB_RESETCONTENT, CB_SETCURSEL, CB_SETITEMHEIGHT,
+    ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, GWL_STYLE, SWP_NOACTIVATE,
+    SWP_NOZORDER, SW_HIDE, SW_SHOWNA, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SETFONT, WS_BORDER,
+    WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_GROUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 pub(super) fn create_widget(
@@ -969,22 +967,9 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                     w.button_role = role;
                 }
-                // The default button is drawn with the platform's emphasis.
-                let style = if is_default(role) {
-                    BS_DEFPUSHBUTTON
-                } else {
-                    BS_PUSHBUTTON
-                };
-                // SAFETY: hwnd is a live button; BM_SETSTYLE (redraw)
-                // raises no notification.
-                unsafe {
-                    SendMessageW(
-                        hwnd,
-                        BM_SETSTYLE,
-                        Some(WPARAM(style as usize)),
-                        Some(LPARAM(1)),
-                    );
-                }
+                // The default button is drawn with the platform's emphasis,
+                // unless a focused push button holds it.
+                super::keyboard::sync_default_emphasis(shared);
             }
         }
         Prop::KeyEquivalent(shortcut) => {

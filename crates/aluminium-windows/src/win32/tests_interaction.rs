@@ -468,15 +468,91 @@ fn escape_clicks_the_cancel_button() {
     assert_eq!(log_text(&driver), "cancel");
 }
 
+/// Whether `id`'s push button carries the default emphasis.
+fn emphasised(driver: &Win32TestDriver, id: WidgetId) -> bool {
+    let hwnd = driver.hwnd(id).unwrap();
+    // SAFETY: plain query.
+    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32 & 0xF;
+    style == windows::Win32::UI::WindowsAndMessaging::BS_DEFPUSHBUTTON as u32
+}
+
+/// "Who owns Return" on Windows (`ReturnKey::FocusedControl`): the
+/// focused push button takes plain Return and clicks; the default button
+/// does not fire. (Until wave 4 the default button fired here.)
 #[test]
-fn return_on_a_focused_push_button_clicks_the_default_button_not_it() {
+fn return_on_a_focused_push_button_clicks_it_not_the_default_button() {
     let _serial = serial();
     let mut driver = start(keyboard_form());
     let other = button_named(&driver, "Other");
     driver.perform(other, NativeAction::Focus);
+    driver.pump(SETTLE);
     driver.press_key(other, VK_RETURN.0);
     driver.pump(SETTLE);
-    assert_eq!(log_text(&driver), "ok");
+    assert_eq!(log_text(&driver), "other");
+    let ok = button_named(&driver, "OK");
+    let clicks: Vec<_> = driver
+        .take_events()
+        .into_iter()
+        .filter(|e| matches!(e, Event::Clicked { .. }))
+        .collect();
+    assert_eq!(clicks, vec![Event::Clicked { id: other }], "one owner");
+    assert!(!clicks.contains(&Event::Clicked { id: ok }));
+}
+
+/// The default emphasis (`BS_DEFPUSHBUTTON`) moves to a focused push
+/// button and back to the `Default` button when focus leaves buttons.
+#[test]
+fn the_default_emphasis_follows_a_focused_push_button() {
+    let _serial = serial();
+    let mut driver = start(keyboard_form());
+    let ok = button_named(&driver, "OK");
+    let other = button_named(&driver, "Other");
+    assert!(emphasised(&driver, ok) && !emphasised(&driver, other));
+    driver.perform(other, NativeAction::Focus);
+    driver.pump(SETTLE);
+    assert!(
+        emphasised(&driver, other) && !emphasised(&driver, ok),
+        "the focused button did not take the emphasis"
+    );
+    let input = nth(&driver, WidgetKind::TextInput, 0);
+    driver.perform(input, NativeAction::Focus);
+    driver.pump(SETTLE);
+    assert!(
+        emphasised(&driver, ok) && !emphasised(&driver, other),
+        "the emphasis did not return to the default button"
+    );
+}
+
+/// A focused clickable surface takes plain Return on Windows too (after
+/// reporting `KeyDown`), and the default button does not fire.
+#[test]
+fn return_on_a_focused_clickable_surface_clicks_it_not_the_default_button() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let log = signal(Vec::<String>::new());
+        let push = move |s: &'static str| move || log.update(|l| l.push(s.to_string()));
+        Column::new()
+            .child(
+                Surface::new()
+                    .width(80.0)
+                    .height(30.0)
+                    .focusable(true)
+                    .on_click(push("surface")),
+            )
+            .child(
+                Button::new("OK")
+                    .role(ButtonRole::Default)
+                    .on_click(push("ok")),
+            )
+            .child(Text::dynamic(move || log.get().join(",")))
+            .into()
+    }));
+    let surface = nth(&driver, WidgetKind::Surface, 0);
+    driver.perform(surface, NativeAction::Focus);
+    driver.pump(SETTLE);
+    driver.press_key(surface, VK_RETURN.0);
+    driver.pump(SETTLE);
+    assert_eq!(log_text(&driver), "surface");
 }
 
 #[test]

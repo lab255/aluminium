@@ -14,6 +14,11 @@
 //!   window's `Default` button and plain Escape its `Cancel` button. A
 //!   text input's Return reaches the `EDIT` first (it submits), then the
 //!   default button, in that order.
+//! * Where the focused control owns Return (`ReturnKey::FocusedControl`,
+//!   Windows' idiom), a focused push button or clickable surface takes
+//!   plain Return: it clicks, and the default button does not fire. The
+//!   focused push button carries the default emphasis (`BS_DEFPUSHBUTTON`)
+//!   while it has focus (`sync_default_emphasis`), as in dialogs.
 //! * Plain Return that nothing takes is dropped: the dialog manager would
 //!   otherwise click the focused push button, which the contract forbids.
 
@@ -31,13 +36,17 @@ use crate::logic::{
     equivalent_button, focused_key, key_from_vk, role_button, FocusedKey, KeyButton,
 };
 
-use windows::Win32::Foundation::HWND;
+use aluminium_core::theme::ReturnKey;
+
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, IsWindowEnabled, MapVirtualKeyW, SetFocus, MAPVK_VK_TO_CHAR, VK_CONTROL,
     VK_LWIN, VK_MENU, VK_PROCESSKEY, VK_RWIN, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetNextDlgTabItem, IsWindowVisible, MSG, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST, WM_SYSKEYDOWN,
+    GetNextDlgTabItem, GetWindowLongW, IsWindowVisible, SendMessageW, BM_SETSTYLE,
+    BS_DEFPUSHBUTTON, BS_PUSHBUTTON, GWL_STYLE, MSG, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST,
+    WM_SYSKEYDOWN,
 };
 
 /// What the loop does with a key message after [`before_dispatch`].
@@ -147,11 +156,32 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
                     .state
                     .try_borrow()
                     .is_ok_and(|st| can_take_focus(&st, id));
-            if clickable && key == Key::Space && modifiers.is_empty() && still {
+            // Space presses it everywhere; plain Return too where the
+            // focused control owns Return (Windows: "Who owns Return").
+            let presses = key == Key::Space
+                || (key == Key::Enter && shared.core.return_key() == ReturnKey::FocusedControl);
+            if clickable && presses && modifiers.is_empty() && still {
                 dispatch_event(shared, Event::Clicked { id });
                 return KeyRoute::Consumed;
             }
             buttons_or_normal(shared, root, key, modifiers)
+        }
+        // Where the focused control owns Return, a focused push button
+        // takes plain Return: it clicks, and the default button does not
+        // fire (the dialog manager would otherwise send its own command).
+        Some((id, WidgetKind::Button, _, _))
+            if key == Key::Enter
+                && modifiers.is_empty()
+                && shared.core.return_key() == ReturnKey::FocusedControl =>
+        {
+            let usable = shared
+                .state
+                .try_borrow()
+                .is_ok_and(|st| can_take_focus(&st, id));
+            if usable {
+                dispatch_event(shared, Event::Clicked { id });
+            }
+            KeyRoute::Consumed
         }
         Some((_, kind, _, _)) => match focused_key(kind, key, modifiers) {
             FocusedKey::Consumed => KeyRoute::Normal,
@@ -254,6 +284,56 @@ fn buttons_in_order(st: &State, parent: NativeParent) -> Vec<KeyButton> {
 /// `BS_DEFPUSHBUTTON`).
 pub(super) fn is_default(role: ButtonRole) -> bool {
     role == ButtonRole::Default
+}
+
+/// Give the default emphasis (`BS_DEFPUSHBUTTON`) to the push button that
+/// owns Return: where the focused control owns it, a focused push button,
+/// as dialogs do; otherwise, and when focus is on anything else, the
+/// `Default`-role buttons. Called when focus moves and when a role changes.
+pub(super) fn sync_default_emphasis(shared: &Shared) {
+    let changes: Vec<(HWND, bool)> = {
+        let Ok(st) = shared.state.try_borrow() else {
+            return;
+        };
+        let focused_button = shared
+            .reported_focus
+            .get()
+            .filter(|_| shared.core.return_key() == ReturnKey::FocusedControl)
+            .and_then(|id| st.widgets.get(&id.0).map(|w| (id, w.kind, w.window)))
+            .filter(|(_, kind, _)| *kind == WidgetKind::Button);
+        st.widgets
+            .iter()
+            .filter(|(_, w)| w.kind == WidgetKind::Button)
+            .filter_map(|(id, w)| {
+                let emphasised = match focused_button {
+                    // Only the focused button's window changes.
+                    Some((focused, _, window)) if window == w.window => *id == focused.0,
+                    _ => is_default(w.button_role),
+                };
+                // SAFETY: plain query on a live button.
+                let style = unsafe { GetWindowLongW(w.hwnd, GWL_STYLE) } as u32 & 0xF;
+                let has = style == BS_DEFPUSHBUTTON as u32;
+                (has != emphasised).then_some((w.hwnd, emphasised))
+            })
+            .collect()
+    };
+    for (hwnd, emphasised) in changes {
+        let style = if emphasised {
+            BS_DEFPUSHBUTTON
+        } else {
+            BS_PUSHBUTTON
+        };
+        // SAFETY: hwnd is a live button; BM_SETSTYLE (redraw) raises no
+        // notification.
+        unsafe {
+            SendMessageW(
+                hwnd,
+                BM_SETSTYLE,
+                Some(WPARAM(style as usize)),
+                Some(LPARAM(1)),
+            );
+        }
+    }
 }
 
 /// Tab or Shift+Tab while the top-level window itself has focus (no
