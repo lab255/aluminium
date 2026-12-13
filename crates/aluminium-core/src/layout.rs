@@ -9,7 +9,7 @@
 use crate::components::layout::{ColumnWidth, GridCollapse};
 use crate::metrics::{ContentPlacement, ControlMetrics, PlatformMetrics};
 use crate::protocol::{ControlSize, Size, TextMeasurer, TextStyle, WidgetKind};
-use crate::runtime::tree::store::{LKey, Node};
+use crate::runtime::tree::store::{LKey, Node, TextPolicy};
 use crate::style::{Align, Dim, Edges, Justify, Style};
 use crate::view::{ElementKind, View, ViewNode};
 use slotmap::SlotMap;
@@ -635,7 +635,7 @@ pub(crate) fn apply_semantics(
     root: LKey,
     measurer: &dyn TextMeasurer,
     metrics: &dyn PlatformMetrics,
-    state: &mut SemanticState,
+    state: &mut SemanticState<'_>,
 ) -> bool {
     let mut pass = SemanticPass {
         nodes,
@@ -663,8 +663,10 @@ pub(crate) fn apply_semantics(
 }
 
 /// What the semantic passes of one window layout share.
-#[derive(Default)]
-pub(crate) struct SemanticState {
+pub(crate) struct SemanticState<'a> {
+    /// The labels' line limits and truncation, which the layout's measure
+    /// function applies, so the passes measure as it does.
+    policies: &'a HashMap<taffy::NodeId, TextPolicy>,
     /// The nodes taffy had marked dirty before the coming layout (a node
     /// whose style or content changed, and its ancestors).
     dirty: HashSet<LKey>,
@@ -674,6 +676,17 @@ pub(crate) struct SemanticState {
     /// Scroll views whose gutter this layout decided from a layout at the
     /// gutter-less width (see [`SemanticPass::scroll_gutter`]).
     gutters_decided: HashSet<LKey>,
+}
+
+impl<'a> SemanticState<'a> {
+    pub(crate) fn new(policies: &'a HashMap<taffy::NodeId, TextPolicy>) -> Self {
+        Self {
+            policies,
+            dirty: HashSet::new(),
+            sizes: HashMap::new(),
+            gutters_decided: HashSet::new(),
+        }
+    }
 }
 
 /// The part of [`apply_semantics`] that needs no computed layout, applied
@@ -690,7 +703,7 @@ pub(crate) fn apply_static_semantics(
     root: LKey,
     measurer: &dyn TextMeasurer,
     metrics: &dyn PlatformMetrics,
-    state: &mut SemanticState,
+    state: &mut SemanticState<'_>,
 ) {
     let mut pass = SemanticPass {
         nodes,
@@ -717,12 +730,12 @@ thread_local! {
     pub(crate) static SEMANTIC_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-struct SemanticPass<'a> {
+struct SemanticPass<'a, 's> {
     nodes: &'a SlotMap<LKey, Node>,
     taffy: &'a mut TaffyTree<MeasureCtx>,
     measurer: &'a dyn TextMeasurer,
     metrics: &'a dyn PlatformMetrics,
-    state: &'a mut SemanticState,
+    state: &'a mut SemanticState<'s>,
     changed: bool,
 }
 
@@ -734,7 +747,7 @@ enum Axis {
     Grid,
 }
 
-impl SemanticPass<'_> {
+impl SemanticPass<'_, '_> {
     fn visit(&mut self, key: LKey) {
         #[cfg(test)]
         SEMANTIC_VISITS.with(|n| n.set(n.get() + 1));
@@ -822,30 +835,38 @@ impl SemanticPass<'_> {
         }
         let width = self.layout(key).size.width;
         let collapse = width + MARGIN_EPSILON < self.grid_min_width(key);
-        if collapse == self.is_collapsed(node) {
+        let was = self.is_collapsed(node);
+        if !collapse && !was {
             return;
         }
-        let mut container = self.taffy.style(node.taffy).expect("taffy style").clone();
-        apply_grid(&mut container, &node.style);
-        if collapse {
-            container.grid_template_columns = vec![taffy::GridTemplateComponent::Single(minmax(
-                length(0.0_f32),
-                fr(1.0_f32),
-            ))];
+        let mut changed = false;
+        if collapse != was {
+            let mut container = self.taffy.style(node.taffy).expect("taffy style").clone();
+            apply_grid(&mut container, &node.style);
+            if collapse {
+                container.grid_template_columns = vec![taffy::GridTemplateComponent::Single(
+                    minmax(length(0.0_f32), fr(1.0_f32)),
+                )];
+            }
+            self.taffy
+                .set_style(node.taffy, container)
+                .expect("taffy set_style");
+            changed = true;
         }
-        self.taffy
-            .set_style(node.taffy, container)
-            .expect("taffy set_style");
-        // Stacked rows: each cell its own, in row-major order; a cell
-        // behind others spans the stacked rows of the rows it spanned.
+        // Stacked rows: each visible cell its own, in row-major order. A
+        // cell behind others (a section's background, one row or several)
+        // or spanning rows covers the stacked rows of the rows it covered
+        // instead of taking one; a hidden cell takes none, so it leaves no
+        // gap. A stacked grid is placed again whenever it is visited, since
+        // a cell may have been shown or hidden.
         let through: Vec<LKey> = node.children.iter().map(|&c| self.through(c)).collect();
         let cell_of = |i: usize| nodes[through[i]].style.semantics().and_then(|s| s.cell);
+        let hidden = |i: usize| nodes[node.children[i]].hidden || nodes[through[i]].hidden;
+        let covers = |cell: &crate::style::GridCell| cell.behind || cell.row_span > 1;
         let mut order: Vec<(u16, u16, usize)> = Vec::new();
         for i in 0..node.children.len() {
             if let Some(cell) = cell_of(i) {
-                // A cell spanning rows (a section's background) covers
-                // the stacked rows of those rows instead of taking one.
-                if cell.row_span == 1 {
+                if !covers(&cell) && !hidden(i) {
                     order.push((cell.row, cell.column, i));
                 }
             }
@@ -861,28 +882,31 @@ impl SemanticPass<'_> {
         }
         for (i, &c) in node.children.iter().enumerate() {
             let target = nodes[c].taffy;
-            let mut style = self.taffy.style(target).expect("taffy style").clone();
+            let current = self.taffy.style(target).expect("taffy style");
+            let mut style = current.clone();
             let child = &nodes[self.through(c)];
             apply_grid(&mut style, &child.style);
-            if collapse {
-                if let Some(cell) = cell_of(i) {
-                    let (start, rows) = match stacked.get(&i) {
-                        Some(&n) => (n, 1),
-                        None => {
-                            // Spanning rows: from the first stacked row of
-                            // its first row over every stacked row of the
-                            // rows it covers.
-                            let mut start = None;
-                            let mut rows = 0u16;
-                            for row in cell.row..cell.row.saturating_add(cell.row_span) {
-                                if let Some(&(first, count)) = first_of_row.get(&row) {
-                                    start.get_or_insert(first);
-                                    rows += count;
-                                }
+            if let (true, Some(cell)) = (collapse, cell_of(i)) {
+                let placed = match stacked.get(&i) {
+                    Some(&n) => Some((n, 1)),
+                    // Hidden: not laid out, so left where its cell is.
+                    None if hidden(i) => None,
+                    None => {
+                        // Covering: from the first stacked row of its
+                        // first row over every stacked row of the rows it
+                        // covers.
+                        let mut start = None;
+                        let mut rows = 0u16;
+                        for row in cell.row..cell.row.saturating_add(cell.row_span) {
+                            if let Some(&(first, count)) = first_of_row.get(&row) {
+                                start.get_or_insert(first);
+                                rows += count;
                             }
-                            (start.unwrap_or(0), rows.max(1))
                         }
-                    };
+                        Some((start.unwrap_or(0), rows.max(1)))
+                    }
+                };
+                if let Some((start, rows)) = placed {
                     style.grid_row = taffy::Line {
                         start: line(grid_line(start)),
                         end: span(rows.clamp(1, GRID_MAX_TRACKS)),
@@ -894,11 +918,16 @@ impl SemanticPass<'_> {
                     style.justify_self = None;
                 }
             }
-            self.taffy
-                .set_style(target, style)
-                .expect("taffy set_style");
+            if style != *current {
+                self.taffy
+                    .set_style(target, style)
+                    .expect("taffy set_style");
+                changed = true;
+            }
         }
-        self.changed = true;
+        if changed {
+            self.changed = true;
+        }
     }
 
     /// The narrowest a grid's columns go: per column the widest of its
@@ -954,16 +983,16 @@ impl SemanticPass<'_> {
         }
         let floor = points_dim(style.min_size.width).unwrap_or(0.0);
         if node.children.is_empty() {
+            // As the layout measures it: a truncating label can shrink.
             let measured = self.taffy.get_node_context(node.taffy).map_or(0.0, |ctx| {
-                measure(
+                self.measure_node(
+                    node.taffy,
                     taffy::Size::NONE,
                     taffy::Size {
                         width: AvailableSpace::MinContent,
                         height: AvailableSpace::MaxContent,
                     },
-                    Some(ctx),
-                    self.measurer,
-                    self.metrics,
+                    ctx,
                 )
                 .width
             });
@@ -1100,13 +1129,13 @@ impl SemanticPass<'_> {
         {
             return false;
         }
-        // A cell spanning rows (a background behind them) belongs to no
-        // one row's line.
+        // A cell spanning rows or lying behind others (a background)
+        // belongs to no one row's line.
         if child
             .style
             .semantics()
             .and_then(|s| s.cell)
-            .is_some_and(|cell| cell.row_span > 1)
+            .is_some_and(|cell| cell.row_span > 1 || cell.behind)
         {
             return false;
         }
@@ -1453,16 +1482,14 @@ impl SemanticPass<'_> {
         if ctx.is_none() && known.height.is_none() {
             return None;
         }
-        let natural = measure(
-            known,
-            taffy::Size {
-                width: AvailableSpace::MaxContent,
-                height: AvailableSpace::MaxContent,
-            },
-            ctx,
-            self.measurer,
-            self.metrics,
-        );
+        let available = taffy::Size {
+            width: AvailableSpace::MaxContent,
+            height: AvailableSpace::MaxContent,
+        };
+        let natural = match ctx {
+            Some(ctx) => self.measure_node(node.taffy, known, available, ctx),
+            None => measure(known, available, None, self.measurer, self.metrics),
+        };
         let edges = |a: LengthPercentage, b: LengthPercentage| Some(points(a)? + points(b)?);
         let clamp = |v: f32, min: taffy::Dimension, max: taffy::Dimension| {
             let v = min.into_option().map_or(v, |m| v.max(m));
@@ -1478,6 +1505,25 @@ impl SemanticPass<'_> {
             width: clamp(width, style.min_size.width, style.max_size.width),
             height: clamp(height, style.min_size.height, style.max_size.height),
         })
+    }
+
+    /// Measure a leaf as the layout's measure function does, with its
+    /// label's line limit and truncation.
+    fn measure_node(
+        &self,
+        node: taffy::NodeId,
+        known: taffy::Size<Option<f32>>,
+        available: taffy::Size<AvailableSpace>,
+        ctx: &MeasureCtx,
+    ) -> taffy::Size<f32> {
+        crate::runtime::tree::layout_pass::measure_with_policy(
+            known,
+            available,
+            Some(ctx),
+            self.state.policies.get(&node),
+            self.measurer,
+            self.metrics,
+        )
     }
 
     fn alignment_insets(&self, node: &Node) -> Edges {
@@ -1604,7 +1650,8 @@ impl SemanticPass<'_> {
             ContentPlacement::Top => frame_height,
             _ => match ctx {
                 Some(ctx) => {
-                    measure(
+                    self.measure_node(
+                        node.taffy,
                         taffy::Size {
                             width: Some(width),
                             height: None,
@@ -1613,9 +1660,7 @@ impl SemanticPass<'_> {
                             width: AvailableSpace::Definite(width),
                             height: AvailableSpace::MaxContent,
                         },
-                        Some(ctx),
-                        self.measurer,
-                        self.metrics,
+                        ctx,
                     )
                     .height
                 }
