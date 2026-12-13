@@ -1,23 +1,44 @@
 //! The seven small examples pass the `polish` assertions
 //! (`DESIGN_SYSTEM.md` §9.1) headless under each platform's design system
-//! (WS-11 Phase B acceptance): spacing on the scale, the page's window
-//! margin, aligned form columns and leading edges, no clipped text (also
-//! at 200% text), hit targets, the pixel grid at four scales, button order
-//! and contrast. Each example's window is mounted at its default and its
-//! minimum size, in light and dark.
+//! (WS-11 Phase B acceptance). Each example's window is mounted at its
+//! default and its minimum size, in light and dark, and checked with
+//! [`check_scene`] / [`check_layout`]: no clipped text (also at 200%
+//! text), hit targets, the pixel grid at four scales, button order and
+//! contrast.
 //!
-//! Failures that belong to another workstream are listed in [`KNOWN`],
-//! each with its owner; every entry must still match a violation, so it
-//! is deleted when the fix lands (as with the conformance expected-fail
-//! lists).
+//! The geometry assertions find their nodes by polish tags, which the
+//! polish model reads from test identifiers only, while components keep
+//! theirs as core-only metadata ([`UiCore::polish_tag`]) and `Page` and
+//! `VStack` set none. So [`tagged`] adds them here: the core's tags, read
+//! back from a second core built from the same view (widget ids are
+//! assigned in creation order, so they match), and `page.content` on a
+//! page's content. [`window_margin`] and [`form_columns_align`] then run
+//! on the tagged layout, and each example must give them nodes to check.
+//! (`leading_edges_align` and `spacing_on_scale` need `vstack.*` tags,
+//! which core does not set: the first runs but finds no stacks; the
+//! second is left out, since `page.content` alone, on a flat native tree,
+//! would group a surface's contents with the page's.)
+//!
+//! Failures that belong to another workstream are listed in [`KNOWN`] and
+//! [`WAIVERS`], each with its owner and reason; every entry must still
+//! match a violation, so it is deleted when the fix lands (as with the
+//! conformance expected-fail lists). A contrast waiver names the exact
+//! preset, appearance, colour pair and elements, so any other pair fails.
 //!
 //! Also checks that every capture scene the examples supply for the visual
 //! snapshots runs headless.
 
+use aluminium_core::headless::headless_capabilities;
+use aluminium_core::prelude::*;
 use aluminium_core::theme::Platform;
-use aluminium_core::Appearance;
+use aluminium_core::{
+    Appearance, HeuristicMeasurer, NativeParent, UiCore, WidgetKind, WindowAppearance,
+};
 use aluminium_testkit::examples::{capture_scenes, Example};
-use aluminium_testkit::polish::{check_layout, check_scene, mount_with, MountOptions, Preset};
+use aluminium_testkit::polish::{
+    check_layout, check_scene, form_columns_align, leading_edges_align, mount_with, window_margin,
+    Layout, MountOptions, Preset, PresetMetrics, Tag, Violation,
+};
 use aluminium_testkit::{run, HeadlessTarget};
 
 /// The rebuilt examples (the `no_literals` list).
@@ -39,18 +60,8 @@ struct Known {
     contains: &'static str,
 }
 
-/// Known failures, by owner.
+/// Known failures other than contrast (see [`WAIVERS`]), by owner.
 ///
-/// * `contrast` (WS-7): the layout-level check has no native-exception
-///   waiver (backlog: "use `Theme::contrast_issues` for the contrast
-///   assertion"), so the platforms' own secondary label (3.8–3.9:1) and
-///   white on the system accent (4.0:1) fail it; and the polish model
-///   resolves system colours in dark under the GNOME and Fluent presets to
-///   light-mode values (black secondary text on a dark window; a #BDBDBD
-///   control fill under white text). The examples colour text only with
-///   tokens (the `no_literals` lint), and the presets' token pairs are
-///   checked with the waiver in
-///   [`the_presets_pass_contrast_with_their_native_exceptions`].
 /// * `pixel_grid` on `0x0` frames (WS-7 / WS-10): a form keeps the cells
 ///   of the presenters it is not using as hidden 0×0 labels, which the
 ///   assertion still requires to sit on the device-pixel grid.
@@ -60,39 +71,23 @@ struct Known {
 /// * `no_clipped_text` in crud's list at 200% text (WS-10): a `ListRow`
 ///   title neither wraps nor truncates, so a long name runs past the
 ///   sidebar.
+/// * `window_margin` on counter's centred content (WS-7): the page's
+///   growing, centring `VStack` is not a native view, so the assertion
+///   takes the content's union (centred in the page) for the page's edge.
+///   It needs the stack's frame (`vstack.*` tags, which core does not set).
+/// * `window_margin` on crud under GNOME at its default width (WS-7 /
+///   WS-10): `Page` clamps its content to the preset's 600pt and centres
+///   it, which the assertion does not allow for (and `Page` has no way to
+///   opt a sidebar layout out of the clamp).
+/// * Labels 2pt (their AppKit alignment inset) off the edge (core layout,
+///   alignment rects, WS-10): a primitive outsets only its direct
+///   children, and only on its cross axis, so a label leading a row
+///   (tictactoe's score line) or in a stacked form's cell (temperature at
+///   its minimum width) keeps its frame, not its text, on the edge:
+///   `window_margin` and `form_columns_align` measure the text.
 const KNOWN: &[Known] = &[
     Known {
-        example: "calc-rs",
-        assertion: "contrast",
-        contains: "",
-    },
-    Known {
         example: "colors-rs",
-        assertion: "contrast",
-        contains: "",
-    },
-    Known {
-        example: "crud-rs",
-        assertion: "contrast",
-        contains: "",
-    },
-    Known {
-        example: "tictactoe-rs",
-        assertion: "contrast",
-        contains: "",
-    },
-    Known {
-        example: "todo-rs",
-        assertion: "contrast",
-        contains: "",
-    },
-    Known {
-        example: "colors-rs",
-        assertion: "pixel_grid",
-        contains: " 0x0]]",
-    },
-    Known {
-        example: "crud-rs",
         assertion: "pixel_grid",
         contains: " 0x0]]",
     },
@@ -111,23 +106,359 @@ const KNOWN: &[Known] = &[
         assertion: "no_clipped_text",
         contains: "Mustermann",
     },
+    Known {
+        example: "counter-rs",
+        assertion: "window_margin",
+        contains: "window 1: the content's",
+    },
+    Known {
+        example: "crud-rs",
+        assertion: "window_margin",
+        contains: "leading inset is 20, not exactly the window margin 12",
+    },
+    Known {
+        example: "tictactoe-rs",
+        assertion: "window_margin",
+        contains: "leading inset is 22, not exactly the window margin 20",
+    },
+    Known {
+        example: "tictactoe-rs",
+        assertion: "window_margin",
+        contains: "leading inset is 26, not exactly the window margin 24",
+    },
+    Known {
+        example: "tictactoe-rs",
+        assertion: "window_margin",
+        contains: "leading inset is 14, not exactly the window margin 12",
+    },
+    Known {
+        example: "temperature-rs",
+        assertion: "form_columns_align",
+        contains: "(stacked): the labels' and controls' leading edges differ",
+    },
 ];
 
-fn known(example: &str, v: &aluminium_testkit::polish::Violation) -> Option<usize> {
+/// A contrast failure another workstream owns: under `preset` in
+/// `appearance`, text of exactly the colour `text` on exactly `on`
+/// (RGBA), for these (example, element text) pairs only.
+struct Waiver {
+    preset: Preset,
+    appearance: Appearance,
+    text: [u8; 4],
+    on: [u8; 4],
+    why: &'static str,
+    elements: &'static [(&'static str, &'static str)],
+}
+
+/// The platforms' own secondary label (black at 50%, 44% on GNOME) on
+/// their window and list backgrounds: 3.2–4.0:1. A native exception
+/// (`Theme::contrast_issues` waives it; the layout check has no waiver
+/// yet, owner WS-7).
+const NATIVE_SECONDARY: &str =
+    "native secondary label (WS-7: layout check lacks the native waiver)";
+/// White on the system accent (#007AFF, #0A84FF in dark): 4.0:1 and
+/// 3.7:1, the platforms' own prominent buttons. A native exception, as
+/// above.
+const NATIVE_ACCENT: &str =
+    "native white on the system accent (WS-7: layout check lacks the native waiver)";
+/// Contrast waivers, exact to the colour pair and element.
+const WAIVERS: &[Waiver] = &[
+    Waiver {
+        preset: Preset::Gnome,
+        appearance: Appearance::Dark,
+        text: [255, 255, 255, 255],
+        on: [10, 132, 255, 255],
+        // 3.65:1
+        why: NATIVE_ACCENT,
+        elements: &[
+            ("calc-rs", "+"),
+            ("calc-rs", "="),
+            ("calc-rs", "×"),
+            ("calc-rs", "÷"),
+            ("calc-rs", "−"),
+        ],
+    },
+    Waiver {
+        preset: Preset::Gnome,
+        appearance: Appearance::Light,
+        text: [0, 0, 0, 112],
+        on: [250, 250, 250, 255],
+        // 3.22:1
+        why: NATIVE_SECONDARY,
+        elements: &[
+            ("colors-rs", "Snaps each channel to a multiple of 51."),
+            ("colors-rs", "rgb(58, 123, 213)"),
+            ("crud-rs", "Select a contact to edit it."),
+            ("tictactoe-rs", "X 0 · O 0 · Draws 0"),
+            ("todo-rs", "0 todos left"),
+        ],
+    },
+    Waiver {
+        preset: Preset::Gnome,
+        appearance: Appearance::Light,
+        text: [0, 0, 0, 112],
+        on: [255, 255, 255, 255],
+        // 3.23:1
+        why: NATIVE_SECONDARY,
+        elements: &[("todo-rs", "Add a task above to get started.")],
+    },
+    Waiver {
+        preset: Preset::Gnome,
+        appearance: Appearance::Light,
+        text: [255, 255, 255, 255],
+        on: [0, 122, 255, 255],
+        // 4.02:1
+        why: NATIVE_ACCENT,
+        elements: &[
+            ("calc-rs", "+"),
+            ("calc-rs", "="),
+            ("calc-rs", "×"),
+            ("calc-rs", "÷"),
+            ("calc-rs", "−"),
+        ],
+    },
+    Waiver {
+        preset: Preset::MacOS,
+        appearance: Appearance::Dark,
+        text: [255, 255, 255, 255],
+        on: [10, 132, 255, 255],
+        // 3.65:1
+        why: NATIVE_ACCENT,
+        elements: &[
+            ("calc-rs", "+"),
+            ("calc-rs", "="),
+            ("calc-rs", "×"),
+            ("calc-rs", "÷"),
+            ("calc-rs", "−"),
+        ],
+    },
+    Waiver {
+        preset: Preset::MacOS,
+        appearance: Appearance::Light,
+        text: [0, 0, 0, 128],
+        on: [236, 236, 236, 255],
+        // 3.84:1
+        why: NATIVE_SECONDARY,
+        elements: &[
+            ("colors-rs", "Snaps each channel to a multiple of 51."),
+            ("colors-rs", "rgb(58, 123, 213)"),
+            ("crud-rs", "Select a contact to edit it."),
+            ("tictactoe-rs", "X 0 · O 0 · Draws 0"),
+            ("todo-rs", "0 todos left"),
+        ],
+    },
+    Waiver {
+        preset: Preset::MacOS,
+        appearance: Appearance::Light,
+        text: [0, 0, 0, 128],
+        on: [255, 255, 255, 255],
+        // 4.00:1
+        why: NATIVE_SECONDARY,
+        elements: &[("todo-rs", "Add a task above to get started.")],
+    },
+    Waiver {
+        preset: Preset::MacOS,
+        appearance: Appearance::Light,
+        text: [255, 255, 255, 255],
+        on: [0, 122, 255, 255],
+        // 4.02:1
+        why: NATIVE_ACCENT,
+        elements: &[
+            ("calc-rs", "+"),
+            ("calc-rs", "="),
+            ("calc-rs", "×"),
+            ("calc-rs", "÷"),
+            ("calc-rs", "−"),
+        ],
+    },
+    Waiver {
+        preset: Preset::Windows,
+        appearance: Appearance::Dark,
+        text: [255, 255, 255, 255],
+        on: [10, 132, 255, 255],
+        // 3.65:1
+        why: NATIVE_ACCENT,
+        elements: &[
+            ("calc-rs", "+"),
+            ("calc-rs", "="),
+            ("calc-rs", "×"),
+            ("calc-rs", "÷"),
+            ("calc-rs", "−"),
+        ],
+    },
+    Waiver {
+        preset: Preset::Windows,
+        appearance: Appearance::Light,
+        text: [0, 0, 0, 128],
+        on: [243, 243, 243, 255],
+        // 3.92:1
+        why: NATIVE_SECONDARY,
+        elements: &[
+            ("colors-rs", "Snaps each channel to a multiple of 51."),
+            ("colors-rs", "rgb(58, 123, 213)"),
+            ("crud-rs", "Select a contact to edit it."),
+            ("tictactoe-rs", "X 0 · O 0 · Draws 0"),
+            ("todo-rs", "0 todos left"),
+        ],
+    },
+    Waiver {
+        preset: Preset::Windows,
+        appearance: Appearance::Light,
+        text: [0, 0, 0, 128],
+        on: [251, 251, 251, 255],
+        // 3.98:1
+        why: NATIVE_SECONDARY,
+        elements: &[("todo-rs", "Add a task above to get started.")],
+    },
+    Waiver {
+        preset: Preset::Windows,
+        appearance: Appearance::Light,
+        text: [255, 255, 255, 255],
+        on: [0, 122, 255, 255],
+        // 4.02:1
+        why: NATIVE_ACCENT,
+        elements: &[
+            ("calc-rs", "+"),
+            ("calc-rs", "="),
+            ("calc-rs", "×"),
+            ("calc-rs", "÷"),
+            ("calc-rs", "−"),
+        ],
+    },
+];
+
+/// A contrast violation's parts: the element's text, the text and
+/// background colours (RGBA) and the appearance.
+fn contrast_parts(message: &str) -> Option<(String, [u8; 4], [u8; 4], Appearance)> {
+    let text = message
+        .split_once('"')?
+        .1
+        .split_once("\" [[")?
+        .0
+        .to_string();
+    let rgba = |s: &str| -> Option<[u8; 4]> {
+        let body = s.split_once("Rgba {")?.1.split_once('}')?.0;
+        let mut out = [0u8; 4];
+        for (slot, part) in out.iter_mut().zip(body.split(',')) {
+            *slot = part.split_once(':')?.1.trim().parse().ok()?;
+        }
+        Some(out)
+    };
+    let after_text = message.split_once(": text ")?.1;
+    let (fg, bg) = after_text.split_once(" on ")?;
+    let appearance = if message.ends_with("(Dark)") {
+        Appearance::Dark
+    } else {
+        Appearance::Light
+    };
+    Some((text, rgba(fg)?, rgba(bg)?, appearance))
+}
+
+/// The waiver covering contrast violation `v` in `example` under
+/// `preset`, if one does.
+fn waived(example: &str, preset: Preset, v: &Violation) -> Option<usize> {
+    if v.assertion != "contrast" {
+        return None;
+    }
+    let (text, fg, bg, appearance) = contrast_parts(&v.message)?;
+    WAIVERS.iter().position(|w| {
+        w.preset == preset
+            && w.appearance == appearance
+            && w.text == fg
+            && w.on == bg
+            && w.elements.iter().any(|(e, t)| *e == example && *t == text)
+    })
+}
+
+fn known(example: &str, v: &Violation) -> Option<usize> {
     KNOWN.iter().position(|k| {
         k.example == example && k.assertion == v.assertion && v.message.contains(k.contains)
     })
 }
 
+/// `content` mounted under `options` with the polish tags the model
+/// cannot see (module docs): each widget's core tag, read back from a
+/// second core built the same way, and `page.content` on what a
+/// full-window page scroll view holds.
+fn tagged(options: MountOptions, content: impl Fn() -> View + Clone + 'static) -> Layout {
+    let mut layout = mount_with(options.clone(), content.clone());
+    let appearance = match options.appearance {
+        Appearance::Dark => WindowAppearance::Dark,
+        _ => WindowAppearance::Light,
+    };
+    let (width, height) = options.size;
+    let core = UiCore::new(
+        App::new().theme(options.preset.theme()).window(
+            Window::new("Polish", content)
+                .size(width, height)
+                .appearance(appearance),
+        ),
+    );
+    core.set_measurer(HeuristicMeasurer);
+    core.set_metrics(PresetMetrics {
+        preset: options.preset,
+        text_scale: options.text_scale,
+    });
+    core.set_capabilities(headless_capabilities());
+    let _ = core.init();
+    let pages: Vec<_> = layout
+        .nodes
+        .iter()
+        .filter(|n| n.top_level && n.kind == WidgetKind::Scroll)
+        .filter(|n| {
+            let w = layout.windows.iter().find(|w| w.id == n.window);
+            w.is_some_and(|w| {
+                n.frame.x == 0.0
+                    && n.frame.y == 0.0
+                    && n.frame.width == w.width
+                    && n.frame.height == w.height
+            })
+        })
+        .map(|n| n.id)
+        .collect();
+    for node in &mut layout.nodes {
+        if let Some(tag) = core.polish_tag(node.id) {
+            node.tags.extend(Tag::parse_all(tag));
+        }
+        if matches!(node.parent, NativeParent::ScrollContent(p) if pages.contains(&p)) {
+            node.tags.extend(Tag::parse_all("page.content"));
+        }
+    }
+    layout
+}
+
+/// How many nodes of `layout` carry a tag named `name`.
+fn count_tagged(layout: &Layout, name: &str) -> usize {
+    layout
+        .nodes
+        .iter()
+        .filter(|n| n.visible && n.tags.iter().any(|t| t.name == name))
+        .count()
+}
+
+/// The geometry assertions that find their nodes by tag.
+fn check_geometry(layout: &Layout) -> Vec<Violation> {
+    let mut all = window_margin(layout);
+    all.extend(form_columns_align(layout));
+    all.extend(leading_edges_align(layout));
+    all
+}
+
 #[test]
 fn the_rebuilt_examples_pass_polish_under_every_preset() {
     let mut failures = Vec::new();
+    let mut missing = Vec::new();
     let mut matched = vec![false; KNOWN.len()];
-    let mut check =
-        |name: &str, what: String, v: aluminium_testkit::polish::Violation| match known(name, &v) {
-            Some(i) => matched[i] = true,
-            None => failures.push(format!("{what}: {v}")),
-        };
+    let mut waivers_used = vec![false; WAIVERS.len()];
+    let mut check = |name: &str, preset: Preset, what: String, v: Violation| {
+        if let Some(i) = waived(name, preset, &v) {
+            waivers_used[i] = true;
+        } else if let Some(i) = known(name, &v) {
+            matched[i] = true;
+        } else {
+            failures.push(format!("{what}: {v}"));
+        }
+    };
     for name in EXAMPLES {
         let window = &Example::named(name).app().windows[0];
         let sizes = [
@@ -139,23 +470,52 @@ fn the_rebuilt_examples_pass_polish_under_every_preset() {
                 // A fresh app (and fresh state) for each mount.
                 let content = move || (Example::named(name).app().windows[0].builder)();
                 for v in check_scene(preset, size, content) {
-                    check(name, format!("{name} {preset} {which} {size:?}"), v);
+                    check(name, preset, format!("{name} {preset} {which} {size:?}"), v);
                 }
                 let dark = mount_with(
                     MountOptions::new(preset, size).appearance(Appearance::Dark),
                     content,
                 );
                 for v in check_layout(&dark) {
-                    check(name, format!("{name} {preset} {which} {size:?} dark"), v);
+                    check(
+                        name,
+                        preset,
+                        format!("{name} {preset} {which} {size:?} dark"),
+                        v,
+                    );
+                }
+                let geometry = tagged(MountOptions::new(preset, size), content);
+                if count_tagged(&geometry, "page.content") == 0 {
+                    missing.push(format!("{name} {preset} {which}: no page content found"));
+                }
+                if FORMS.contains(&name) && count_tagged(&geometry, "form.label") == 0 {
+                    missing.push(format!("{name} {preset} {which}: no form labels found"));
+                }
+                for v in check_geometry(&geometry) {
+                    check(
+                        name,
+                        preset,
+                        format!("{name} {preset} {which} {size:?} tagged"),
+                        v,
+                    );
                 }
             }
         }
     }
+    failures.extend(missing);
     for (k, matched) in KNOWN.iter().zip(matched) {
         if !matched {
             failures.push(format!(
                 "known {} failure in {} ({:?}) no longer happens: delete its entry",
                 k.assertion, k.example, k.contains
+            ));
+        }
+    }
+    for (w, used) in WAIVERS.iter().zip(waivers_used) {
+        if !used {
+            failures.push(format!(
+                "contrast waiver {} {:?} {:?} on {:?} ({}) matches nothing: delete it",
+                w.preset, w.appearance, w.text, w.on, w.why
             ));
         }
     }
@@ -165,6 +525,100 @@ fn the_rebuilt_examples_pass_polish_under_every_preset() {
         failures.len(),
         failures.join("\n")
     );
+}
+
+/// The examples whose first screen is a form.
+const FORMS: [&str; 2] = ["colors-rs", "temperature-rs"];
+
+/// The tagged geometry checks see a page: a page with no margin fails
+/// `window_margin`, and the same page with its margin passes.
+#[test]
+fn a_page_without_its_margin_fails_the_tagged_geometry_checks() {
+    let page = |margin: bool| {
+        move || {
+            let page = Page::new().child(VStack::new().child(Text::new("Margin")));
+            View::from(if margin {
+                page
+            } else {
+                page.margin(Insets::all(0.0))
+            })
+        }
+    };
+    for preset in Preset::ALL {
+        let options = MountOptions::new(preset, (400.0, 300.0));
+        let bare = tagged(options.clone(), page(false));
+        assert!(
+            count_tagged(&bare, "page.content") > 0,
+            "{preset}: no page content"
+        );
+        assert!(
+            window_margin(&bare)
+                .iter()
+                .any(|v| v.assertion == "window_margin"),
+            "{preset}: a zero page margin passed"
+        );
+        let good = tagged(options, page(true));
+        assert!(
+            window_margin(&good).is_empty(),
+            "{preset}: {:?}",
+            window_margin(&good)
+        );
+    }
+}
+
+/// The form tags reach the model: a form's labels and controls are found.
+#[test]
+fn the_tagged_layout_finds_form_labels_and_controls() {
+    let content = move || (Example::named("temperature-rs").app().windows[0].builder)();
+    let layout = tagged(MountOptions::new(Preset::MacOS, (480.0, 240.0)), content);
+    let labels: Vec<_> = layout
+        .nodes
+        .iter()
+        .filter(|n| n.tags.iter().any(|t| t.name == "form.label"))
+        .collect();
+    assert!(!labels.is_empty());
+    assert!(
+        labels.iter().all(|n| n.kind == WidgetKind::Label),
+        "{labels:?}"
+    );
+    assert!(count_tagged(&layout, "form.control") > 0);
+    // Its columns align: an unpainted (transparent) form backdrop is not
+    // a grouped form's rows, so the trailing-aligned macOS labels are
+    // checked as a column.
+    assert_eq!(form_columns_align(&layout), vec![]);
+}
+
+/// Contrast waivers are exact: text in the window's background colour
+/// (1.00:1) is not waived under any preset.
+#[test]
+fn a_one_to_one_contrast_is_never_waived() {
+    let content = || {
+        View::from(Page::new().child(
+            VStack::new().child(Text::new("Nothing to Do").color(ColorToken::WindowBackground)),
+        ))
+    };
+    for preset in Preset::ALL {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let layout = mount_with(
+                MountOptions::new(preset, (400.0, 300.0)).appearance(appearance),
+                content,
+            );
+            let contrast: Vec<_> = check_layout(&layout)
+                .into_iter()
+                .filter(|v| v.assertion == "contrast")
+                .collect();
+            assert!(
+                !contrast.is_empty(),
+                "{preset} {appearance:?}: no contrast failure"
+            );
+            for v in &contrast {
+                for example in EXAMPLES {
+                    assert_eq!(waived(example, preset, v), None, "{preset} waived {v}");
+                    assert_eq!(known(example, v), None, "{preset} knows {v}");
+                }
+            }
+        }
+    }
 }
 
 /// The token pairs the examples' text uses pass contrast under each
