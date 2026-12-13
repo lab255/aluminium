@@ -71,11 +71,14 @@ fn main() -> Result<(), aluminium::AluError> {
         .window(
             Window::new("Temperature", ui)
                 // Window sizes are the app's choice; no token describes
-                // them. The minimum fits both fields and the four presets
-                // inside the window margin on every platform.
+                // them. The minimum width is the default: any narrower and
+                // the label column (at most 40% of the form) is narrower
+                // than "Fahrenheit" at 200% text, which cannot wrap (on
+                // Windows' margin; GNOME's needs 412, macOS's 428). It fits
+                // both fields and the four presets on every platform.
                 .size(440.0, 220.0)
                 // As above.
-                .min_size(380.0, 200.0),
+                .min_size(440.0, 200.0),
         )
         .run()
 }

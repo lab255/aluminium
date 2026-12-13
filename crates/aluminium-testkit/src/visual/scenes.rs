@@ -38,7 +38,7 @@
 //! | `key Name` | press a key: `Enter`, `Tab`, `Space`, `Escape`, `Backspace`, `Delete`, `ArrowUp` (…`Down`, `Left`, `Right`), `Home`, `End`, `PageUp`, `PageDown`, `F1`…`F24`, or one character; with modifiers before it, joined by `+`: `primary` (⌘ on macOS, Ctrl elsewhere), `shift`, `alt`, `control`, `meta` (`key primary+shift+f`) |
 //! | `menu "Title" … "Item"` | choose a menu bar item by its path |
 //! | `toolbar-search "text"` | type into the window's toolbar search field; `toolbar-search "Placeholder" "text"` picks the field by its placeholder |
-//! | `context-menu L "Item" …` | open L's context menu (a secondary click 4pt inside its top-left corner) and choose the item by its path; with no path, dismiss it |
+//! | `context-menu L "Item" …` | open L's context menu (a secondary click 4pt inside its top-left corner) and choose the item by its path; with no path, dismiss it; `context-menu L hold` leaves it open, so the capture shows it |
 //! | `click-row L` | press and release the pointer at L's centre: a list row, by its title (rows take pointer events, not clicks) |
 //! | `alert N` / `alert dismiss` / `alert hold` | answer the next alert with its button N (from 0, as the app lists them), close it, or leave it up unanswered (so a later `expect-alert` and the capture see it); give it before the step that opens the alert |
 //! | `resize W H` | resize the window's content to W×H points |
@@ -90,6 +90,8 @@ pub enum SceneStep {
     /// the text.
     ToolbarSearch(String, String),
     ContextMenu(Locator, Option<Vec<String>>),
+    /// Open L's context menu and leave it up (`context-menu L hold`).
+    ContextMenuHold(Locator),
     ClickRow(Locator),
     Alert(AlertResponse),
     /// The primary button pressed at a window point and held.
@@ -315,6 +317,9 @@ pub fn apply(mut s: Scenario, steps: &[SceneStep]) -> Scenario {
             }
             SceneStep::ToolbarSearch(placeholder, text) => {
                 s.type_in_toolbar_search(&placeholder, &text)
+            }
+            SceneStep::ContextMenuHold(l) => {
+                s.hold_next_context_menu().secondary_click(l, 4.0, 4.0)
             }
             SceneStep::ContextMenu(l, path) => {
                 let path: Option<Vec<&str>> = path
@@ -554,6 +559,11 @@ fn step(verb: &str, args: &[Word]) -> Result<SceneStep, String> {
         },
         "context-menu" => {
             let (l, rest) = on()?;
+            if let [w] = rest {
+                if w.text == "hold" && !w.quoted {
+                    return Ok(SceneStep::ContextMenuHold(l));
+                }
+            }
             if rest.iter().any(|w| !w.quoted) {
                 return Err("`context-menu`: the item's path is quoted titles".into());
             }
@@ -802,6 +812,70 @@ mod tests {
         ] {
             assert!(parse(&format!("scene x\n  {bad}\n")).is_err(), "{bad}");
         }
+    }
+
+    /// `context-menu L hold` leaves L's menu open, so the capture lists
+    /// it; a later armed answer still closes it. Plain `context-menu L`
+    /// dismisses it, so the capture shows no menu.
+    #[test]
+    fn a_held_context_menu_is_captured_open() {
+        use crate::{run, HeadlessTarget};
+        use aluminium_core::prelude::*;
+        use aluminium_core::{Column, Menu, MenuItem, Text};
+        fn app() -> App {
+            let last = signal(String::from("none"));
+            App::new().window(Window::new("Notes", move || {
+                Column::new()
+                    .child(Text::new("Recipes").context_menu(move || {
+                        Menu::new("")
+                            .item(MenuItem::new("Rename", move || last.set("rename".into())))
+                            .item(MenuItem::new("Delete", || {}))
+                    }))
+                    .child(Text::dynamic(move || format!("last {}", last.get())))
+                    .into()
+            }))
+        }
+        let scene = |text: &str| {
+            let steps = parse(&format!("scene s\n  {text}\n")).unwrap();
+            apply(Scenario::new("s", app), &steps[0].1).capture("s")
+        };
+        let report = run(
+            &scene("context-menu \"Recipes\" hold"),
+            &mut HeadlessTarget::new(app()),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(
+            report.captures[0]
+                .layout
+                .contains("context menu [\"Rename\", \"Delete\"]"),
+            "{}",
+            report.captures[0].layout
+        );
+        // The visual harness runs headless through a driver: the menu
+        // reaches its capture too.
+        let report = run(
+            &scene("context-menu \"Recipes\" hold"),
+            &mut crate::DriverTarget::new(crate::HeadlessDriver::new(app()), app()),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(
+            report.captures[0]
+                .layout
+                .contains("context menu [\"Rename\", \"Delete\"]"),
+            "{}",
+            report.captures[0].layout
+        );
+        let report = run(
+            &scene("context-menu \"Recipes\""),
+            &mut HeadlessTarget::new(app()),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!report.captures[0].layout.contains("context menu"));
+        let answered = scene("context-menu \"Recipes\" hold")
+            .respond_to_next_context_menu(Some(&["Rename"]))
+            .key(aluminium_core::Key::Tab)
+            .expect_shown("last rename");
+        run(&answered, &mut HeadlessTarget::new(app())).unwrap_or_else(|e| panic!("{e}"));
     }
 
     /// `alert hold` leaves the next alert up for `expect-alert` and the

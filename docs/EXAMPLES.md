@@ -21,8 +21,9 @@ the platform's window margin), stacks space their children by
 secondary text uses `ColorToken::SecondaryLabel`. A number left in an
 example carries a comment saying why no token fits, and
 `crates/aluminium-testkit/tests/no_literals.rs` enforces that for the
-seven small apps. Commands live in the menu bar with keyboard shortcuts
-(`MenuBar`/`MenuItem`) until the shell's `Commands` component lands. The
+seven small apps. Menu-bar commands are declared with the shell's
+`Commands` (`App::commands`), which derives each platform's menu bar,
+and transient confirmations are `Toast`s. The
 TypeScript ports keep the earlier structure and literal values; they
 follow when the design system reaches the bindings.
 
@@ -67,23 +68,27 @@ cargo run -p alu -- run examples/counter.ts
 
 The canonical first app: one signal, a large-title count that re-renders
 from it, and a row of −1 / Reset / +1 buttons, centred on the page. Reset
-is also a command: the Counter menu has Increment (⌘=), Decrement (⌘−) and
-Reset (⌘R), and Reset greys itself out at zero in both places.
+is also a command: the Count menu has Increment (⌘=), Decrement (⌘−) and
+Reset (⌘R), and Reset greys itself out at zero in both places. (Not a
+"Counter" menu: on macOS that is the app menu, titled with the app's
+name.)
 
 Worth stealing:
 
 * **`Text::dynamic` / `Text(() => …)`** for reactive labels — one effect,
   one native label patched in place, no rebuild.
 * **`enabled` takes a closure**, not a bool — the disabled state is a live
-  binding, on a button or a menu item, so there is no "remember to
-  re-enable" bookkeeping anywhere.
-* **State the menu bar shares lives in `main`.** The signal is created
-  before the app and moved into both the window and `menu_bar`.
+  binding, on a button or a command (`enabled_with`), so there is no
+  "remember to re-enable" bookkeeping anywhere.
+* **State the commands share is app state.** The signal is created
+  before the app, in a scope the app owns, and moved into both the window
+  and `App::commands`.
 
 ```rust
-MenuItem::new("Reset", move || count.set(0))
+Command::new("count.reset", "Reset")
     .shortcut(Shortcut::primary('r'))
-    .enabled(move || count.get() != 0)
+    .enabled_with(move || count.get() != 0)
+    .on_invoke(move || count.set(0))
 ```
 
 ## 2. temperature — two-way bindings in a form
@@ -129,7 +134,7 @@ A todo list on the `List` component: Enter-to-add, checkbox rows,
 double-click (or Return) to toggle, a context menu, an `EmptyState` while
 there is nothing to do, and a footer pinned to the bottom of the page with
 the count left and Clear Completed. Clear Completed (⇧⌘K) and Delete Todo
-(⌘⌫) are also commands, and clearing offers Undo in a banner.
+(⌘⌫) are also commands, and clearing offers Undo in a `Toast`.
 
 Worth stealing:
 
@@ -139,7 +144,7 @@ Worth stealing:
 * **A row is a `ListRow`** with the checkbox as its accessory; the list
   owns selection, keyboard navigation and the empty state.
 * **Undo is just kept state**: Clear Completed stashes the removed items
-  with their positions, and Undo puts them back.
+  with their positions, and the toast's Undo action puts them back.
 
 ```rust
 ListRow::new(todo.title.clone()).accessory(
@@ -263,7 +268,9 @@ cargo run -p alu -- run examples/crud.ts
 The 7GUIs CRUD app as a list–detail window: a sidebar `List` of contacts
 with a surname filter, a `Form` editing the selected contact, and
 Delete…, New, Save and Create with reactive `enabled`. Deleting asks
-first in a warning `Alert`; New Contact (⌘N) is a command. At `Compact`
+first in a warning `Alert` (Delete… is disabled while it is up); New
+Contact (⌘N) and Delete Contact… are commands. Creating a contact the
+filter would hide clears the filter, so the new contact is shown. At `Compact`
 width the list stacks above the form; wider, the list is a sidebar of the
 theme's sidebar width.
 
@@ -276,7 +283,8 @@ Worth stealing:
 * **One derived list.** The `visible` memo filters and sorts; the list and
   its empty state ("No Contacts" or "No Results") both hang off it.
 * **Destructive actions confirm.** `show_alert` with a `Destructive` and a
-  `Cancel` button; only the first deletes.
+  `Cancel` button; only the first deletes. Escape answers Cancel; with no
+  `Default` button, Return chooses nothing.
 
 ```rust
 show_alert(

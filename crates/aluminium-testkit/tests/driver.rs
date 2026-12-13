@@ -350,3 +350,32 @@ fn the_title_bar_check_reads_the_native_inset() {
     let error = run(&scenario, &mut target).unwrap_err().to_string();
     assert!(error.contains("at least 28pt"), "{error}");
 }
+
+/// `expect_shown` wants a widget that is shown: a hidden label with the
+/// text (a list's unused empty slot) fails, as it would on screen; a
+/// visible one passes even beside a hidden twin; no match at all stays a
+/// locator miss.
+#[test]
+fn expect_shown_ignores_hidden_widgets() {
+    let app = |visible: bool| {
+        move || {
+            App::new().window(
+                Window::new("w", move || {
+                    Column::new()
+                        .child(Text::new("No Notes").hidden(true))
+                        .child(Text::new("No Notes").hidden(!visible))
+                        .into()
+                })
+                .size(320.0, 200.0),
+            )
+        }
+    };
+    let shown = Scenario::new("shown", app(true)).expect_shown("No Notes");
+    run(&shown, &mut HeadlessTarget::new(app(true)())).unwrap_or_else(|e| panic!("{e}"));
+    let hidden = Scenario::new("hidden", app(false)).expect_shown("No Notes");
+    let error = run(&hidden, &mut HeadlessTarget::new(app(false)())).unwrap_err();
+    assert!(error.message.contains("is hidden"), "{error}");
+    let missing = Scenario::new("missing", app(true)).expect_shown("Some Notes");
+    let error = run(&missing, &mut HeadlessTarget::new(app(true)())).unwrap_err();
+    assert!(error.message.starts_with("no widget matches"), "{error}");
+}

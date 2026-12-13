@@ -288,6 +288,7 @@ pub fn unified_signature(input: &crate::Input) -> Option<&'static str> {
         Input::WebSetPageTitle { .. } => "web_set_page_title(&mut self, WidgetId, &str)",
         Input::WebPostFromPage { .. } => "web_post_from_page(&mut self, WidgetId, &str)",
         Input::InterceptOpenUrl => "intercept_open_url(&mut self)",
+        Input::HoldNextContextMenu => "hold_next_context_menu(&mut self)",
         _ => return None,
     })
 }

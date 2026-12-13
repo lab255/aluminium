@@ -6,13 +6,12 @@
 //! text), hit targets, the pixel grid at four scales, button order and
 //! contrast.
 //!
-//! The geometry assertions find their nodes by polish tags, which the
-//! polish model reads from test identifiers only, while components keep
-//! theirs as core-only metadata ([`UiCore::polish_tag`]) and `Page` and
-//! `VStack` set none. So [`tagged`] adds them here: the core's tags, read
-//! back from a second core built from the same view (widget ids are
-//! assigned in creation order, so they match), and `page.content` on a
-//! page's content. [`window_margin`] and [`form_columns_align`] then run
+//! The geometry assertions find their nodes by polish tags. The polish
+//! model reads test identifiers and the components' core-only tags
+//! ([`UiCore::polish_tag`]), but `Page` and `VStack` set none. So
+//! [`tagged`] adds `page.content` on a page's content, and maps each
+//! widget to its test id, from a second core built from the same view
+//! (widget ids are assigned in creation order, so they match). [`window_margin`] and [`form_columns_align`] then run
 //! on the tagged layout, and each example must give them nodes to check.
 //!
 //! `leading_edges_align` and `spacing_on_scale` need `vstack.*` tags,
@@ -40,7 +39,7 @@ use aluminium_core::prelude::*;
 use aluminium_core::theme::Platform;
 use aluminium_core::{
     Appearance, HeuristicMeasurer, Length, Mutation, NativeParent, Prop, UiCore, WidgetId,
-    WidgetKind, WindowAppearance,
+    WidgetKind,
 };
 use aluminium_testkit::examples::{capture_scenes, Example};
 use aluminium_testkit::polish::{
@@ -71,14 +70,10 @@ struct Known {
 
 /// Known failures other than contrast (see [`WAIVERS`]), by owner.
 ///
-/// * `spacing_on_scale` between crud's list and the empty state below it
-///   in the compact layout (WS-7): the gap is the stack's `Space::Group`
-///   plus the `EmptyState`'s own `Space::Group` padding, but the empty
-///   state's column is not a native view, so the polish model sees one
-///   off-scale gap. It needs the frames of layout-only containers.
-/// * `no_clipped_text` on temperature's "Fahrenheit" label at 200% text and
-///   the minimum width under GNOME (WS-11B): the word is wider than the
-///   label column leaves it.
+/// * `spacing_on_scale` above crud's empty editor at the compact minimum
+///   size (WS-7): the editor's `EmptyState` is centred in the height left
+///   under the list, a flexible gap the assertion does not recognise (the
+///   resized mounts keep it).
 /// * `hit_targets` on the segmented control's segments (WS-2 / WS-7): each
 ///   segment is a clickable surface 23pt tall inside the 32pt (Fluent) or
 ///   34pt (GNOME) control, which is the hit target.
@@ -101,19 +96,13 @@ struct Known {
 /// * Labels 2pt (their AppKit alignment inset) off the edge (core layout,
 ///   alignment rects, WS-10): a primitive outsets only its direct
 ///   children, and only on its cross axis, so a label leading a row
-///   (tictactoe's score line) or in a stacked form's cell (temperature at
-///   its minimum width) keeps its frame, not its text, on the edge:
-///   `window_margin` and `form_columns_align` measure the text.
+///   (tictactoe's score line) keeps its frame, not its text, on the edge:
+///   `window_margin` measures the text.
 const KNOWN: &[Known] = &[
     Known {
         example: "crud-rs",
         assertion: "spacing_on_scale",
-        contains: "\"No Contact Selected\"",
-    },
-    Known {
-        example: "temperature-rs",
-        assertion: "no_clipped_text",
-        contains: "the word \"Fahrenheit\"",
+        contains: "and Label #17 \"No Contact Selected\"",
     },
     Known {
         example: "colors-rs",
@@ -157,11 +146,6 @@ const KNOWN: &[Known] = &[
         example: "tictactoe-rs",
         assertion: "window_margin",
         contains: "leading inset is 14, not exactly the window margin 12",
-    },
-    Known {
-        example: "temperature-rs",
-        assertion: "form_columns_align",
-        contains: "(stacked): the labels' and controls' leading edges differ",
     },
 ];
 
@@ -403,27 +387,15 @@ fn known(example: &str, v: &Violation) -> Option<usize> {
     })
 }
 
-/// `content` mounted under `options` with the polish tags the model
-/// cannot see (module docs): each widget's core tag, read back from a
-/// second core built the same way, and `page.content` on what a
-/// full-window page scroll view holds. Also returns each widget's test id.
+/// `content` mounted under `options`, with `page.content` on what a
+/// full-window page scroll view holds (module docs), and each widget's
+/// test id, read from a second core built the same way.
 fn tagged(
     options: MountOptions,
     content: impl Fn() -> View + Clone + 'static,
 ) -> (Layout, HashMap<WidgetId, String>) {
     let mut layout = mount_with(options.clone(), content.clone());
-    let appearance = match options.appearance {
-        Appearance::Dark => WindowAppearance::Dark,
-        _ => WindowAppearance::Light,
-    };
-    let (width, height) = options.size;
-    let core = UiCore::new(
-        App::new().theme(options.preset.theme()).window(
-            Window::new("Polish", content)
-                .size(width, height)
-                .appearance(appearance),
-        ),
-    );
+    let core = UiCore::new(options.app(content));
     core.set_measurer(HeuristicMeasurer);
     core.set_metrics(options.metrics());
     core.set_capabilities(headless_capabilities());
@@ -456,9 +428,6 @@ fn tagged(
         .map(|n| n.id)
         .collect();
     for node in &mut layout.nodes {
-        if let Some(tag) = core.polish_tag(node.id) {
-            node.tags.extend(Tag::parse_all(tag));
-        }
         if matches!(node.parent, NativeParent::ScrollContent(p) if pages.contains(&p)) {
             node.tags.extend(Tag::parse_all("page.content"));
         }
