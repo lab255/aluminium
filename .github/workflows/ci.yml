@@ -488,6 +488,24 @@ jobs:
       # PrintWindow), compared with tests/visual/baselines/<image>/. The
       # scenes are every example's initial window plus the named states in
       # tests/visual/scenes/<example>.scenes, light and dark, at 1x.
+      # GTK's default font (`gtk-font-name`) is GNOME's interface font, as
+      # on a GNOME desktop: without it GTK asks for "Sans" and fontconfig
+      # gives DejaVu Sans. Set for the visual steps only, through their own
+      # XDG_CONFIG_HOME (GTK reads gtk-4.0/settings.ini there). Adwaita
+      # Sans (GNOME 48 on) where the image has it, else Cantarell. Each
+      # capture's header names the face fontconfig resolved.
+      - name: Select GNOME's interface font for the GTK captures (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get install -y --no-install-recommends fonts-adwaita || true
+          if fc-list | grep -q "Adwaita Sans"; then font="Adwaita Sans 11"; else font="Cantarell 11"; fi
+          dir="$RUNNER_TEMP/gtk-capture-config"
+          mkdir -p "$dir/gtk-4.0"
+          printf '[Settings]\ngtk-font-name=%s\n' "$font" > "$dir/gtk-4.0/settings.ini"
+          cat "$dir/gtk-4.0/settings.ini"
+          echo "GTK_CAPTURE_CONFIG=$dir" >> "$GITHUB_ENV"
+
       - name: Visual snapshots on the native backend (report-only)
         if: ${{ !cancelled() }}
         shell: bash
@@ -499,7 +517,8 @@ jobs:
           GSK_RENDERER: cairo
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
-            dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
+            XDG_CONFIG_HOME="$GTK_CAPTURE_CONFIG" \
+              dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
               conformance-bin/visual
           else
             conformance-bin/visual
@@ -518,7 +537,8 @@ jobs:
           GSK_RENDERER: cairo
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
-            dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
+            XDG_CONFIG_HOME="$GTK_CAPTURE_CONFIG" \
+              dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
               conformance-bin/visual --tune
           else
             conformance-bin/visual --tune
@@ -532,6 +552,7 @@ jobs:
           path: |
             visual-report/
             target/visual-tune-report/
+            target/visual/${{ matrix.os }}/
           if-no-files-found: warn
           retention-days: 14
 
