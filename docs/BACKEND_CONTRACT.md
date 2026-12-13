@@ -49,6 +49,18 @@ quit:
   that closes the last window ends with `Quit`.
 * On `Quit` the core has already disposed every window's reactive state;
   destroy the native windows and widgets and return.
+* **Startup runs in `init`, windows or not.** `core.init()` runs the app's
+  start hooks (`App::on_start`) first, with the core current and no window
+  current, then builds the app's windows, menu bar and status items, all
+  with the core current (so `ui_handle()` works in every builder, and in
+  the menu-bar and status-item builders' later rebuilds too). A backend
+  needs nothing for this beyond the steps above: it must declare its
+  capabilities and install its measurer and metrics before `init`, because
+  a start hook may already open a window or start a timer, and the batch
+  `init` returns may hold no `CreateWindow` at all (a menu-bar app). Keep
+  the loop running in that case. Work a start hook's threads post before
+  the waker is installed is not lost: `set_waker` calls the new waker at
+  once when work is waiting.
 
 `UiCore` is `!Send`; everything happens on the main thread.
 

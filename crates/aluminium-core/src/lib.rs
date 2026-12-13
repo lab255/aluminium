@@ -41,7 +41,7 @@ pub mod view;
 mod layout_scaling;
 
 #[allow(deprecated)]
-pub use app::{App, Window, TRANSPARENT_TITLEBAR_INSET};
+pub use app::{App, StartContext, Window, TRANSPARENT_TITLEBAR_INSET};
 pub use backend::Backend;
 pub use components::{HStack, Inset, Page, VStack};
 pub use error::AluError;
@@ -222,7 +222,7 @@ pub fn use_environment() -> impl Fn() -> Environment {
 
 /// Everything an app typically needs.
 pub mod prelude {
-    pub use crate::app::{App, Window};
+    pub use crate::app::{App, StartContext, Window};
     pub use crate::components::{HStack, Inset, Page, VStack};
     // Content components (WS-10A).
     pub use crate::components::content::{

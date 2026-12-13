@@ -1,0 +1,250 @@
+//! WS-1 Phase D2: the app lifecycle. `App::on_start` runs once with the
+//! core current, before (or without) any window, and `ui_handle()` works
+//! inside the menu-bar and status-item builders, so a windowless menu-bar
+//! app reaches the core without a `RefCell` slot.
+
+use aluminium_core::headless::HeadlessUi;
+use aluminium_core::prelude::*;
+use aluminium_core::{ActivationPolicy, StatusItem, UiHandle};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// Run `work` on another thread and wait for it, then drain what it
+/// posted, as a backend's waker would.
+fn on_another_thread(ui: &mut HeadlessUi, work: impl FnOnce() + Send + 'static) {
+    std::thread::spawn(work).join().expect("worker thread");
+    ui.flush();
+}
+
+fn title(ui: &HeadlessUi) -> String {
+    let items: Vec<_> = ui.chrome.status_items.values().collect();
+    assert_eq!(items.len(), 1, "one status item");
+    items[0].title.clone()
+}
+
+#[test]
+fn a_windowless_app_gets_a_ui_handle_in_on_start_and_a_thread_posts_through_it() {
+    let status = signal(String::from("starting"));
+    let handle: Rc<RefCell<Option<UiHandle>>> = Rc::default();
+    let slot = handle.clone();
+    let mut ui = HeadlessUi::new(
+        App::new()
+            .quit_on_last_window_closed(false)
+            .status_item(move || StatusItem::new(status.get()))
+            .on_start(move |cx| {
+                assert!(
+                    aluminium_core::runtime::WindowHandle::current().is_none(),
+                    "no window is current in on_start"
+                );
+                assert!(ui_handle().is_some(), "the core is current in on_start");
+                // Kept only so the test can post later; the app needs none.
+                *slot.borrow_mut() = Some(cx.ui_handle());
+            }),
+    );
+    assert!(ui.windows.is_empty(), "no window was ever created");
+    assert!(!ui.is_quit(), "a windowless app keeps running");
+    assert_eq!(title(&ui), "starting");
+
+    let handle = handle.borrow().clone().expect("on_start ran during init");
+    let setter = handle.setter(&status);
+    on_another_thread(&mut ui, move || {
+        setter.set("posted".into());
+        handle
+            .run_on_ui(|| {
+                // Runs on the UI thread, with the core current.
+                assert!(ui_handle().is_some());
+            })
+            .expect("the app is running");
+    });
+    assert_eq!(title(&ui), "posted", "the setter's write reached the item");
+}
+
+#[test]
+fn a_handler_posted_from_on_start_runs_on_the_ui_thread() {
+    let count = signal(0);
+    let ui_thread = std::thread::current().id();
+    let worker: Rc<RefCell<Option<std::thread::JoinHandle<()>>>> = Rc::default();
+    let slot = worker.clone();
+    let mut ui = HeadlessUi::new(
+        App::new()
+            .quit_on_last_window_closed(false)
+            .status_item(move || StatusItem::new(format!("count {}", count.get())))
+            .on_start(move |cx| {
+                let handle = cx.ui_handle();
+                let set_count = handle.setter(&count);
+                // The background thread is started here, from the hook.
+                *slot.borrow_mut() = Some(std::thread::spawn(move || {
+                    for n in 1..=3 {
+                        set_count.set(n);
+                    }
+                    handle
+                        .run_on_ui(move || {
+                            assert_eq!(std::thread::current().id(), ui_thread);
+                        })
+                        .expect("running");
+                }));
+            }),
+    );
+    worker
+        .borrow_mut()
+        .take()
+        .expect("started in on_start")
+        .join()
+        .unwrap();
+    ui.flush();
+    assert_eq!(title(&ui), "count 3");
+}
+
+#[test]
+fn ui_handle_works_in_the_menu_bar_builder_at_startup_and_on_rebuilds() {
+    let label = signal(String::from("Sync"));
+    let synced = signal(false);
+    let builds = Rc::new(RefCell::new(Vec::<bool>::new()));
+    let taken: Rc<RefCell<Option<UiHandle>>> = Rc::default();
+    let (b, t) = (builds.clone(), taken.clone());
+    let mut ui = HeadlessUi::new(App::new().quit_on_last_window_closed(false).menu_bar(
+        move || {
+            let handle = ui_handle();
+            b.borrow_mut().push(handle.is_some());
+            if t.borrow().is_none() {
+                *t.borrow_mut() = handle;
+            }
+            MenuBar::new().menu(Menu::new("File").item(MenuItem::new(label.get(), || {})))
+        },
+    ));
+    assert_eq!(
+        *builds.borrow(),
+        [true],
+        "built once at startup, core current"
+    );
+    // A rebuild caused outside any core entry point (a test, or an app
+    // callback) still sees the core.
+    label.set("Sync Now".into());
+    ui.flush();
+    assert_eq!(*builds.borrow(), [true, true]);
+    assert!(ui.menu_item(&["File", "Sync Now"]).is_some());
+
+    // The handle taken in the builder works from another thread.
+    let handle = taken.borrow().clone().expect("taken at startup");
+    let set_synced = handle.setter(&synced);
+    on_another_thread(&mut ui, move || set_synced.set(true));
+    assert!(synced.get_untracked());
+}
+
+#[test]
+fn ui_handle_works_in_a_status_item_builder() {
+    let polls = signal(0);
+    let builds = Rc::new(RefCell::new(Vec::<bool>::new()));
+    let b = builds.clone();
+    let mut ui = HeadlessUi::new(App::new().quit_on_last_window_closed(false).status_item(
+        move || {
+            let handle = ui_handle();
+            b.borrow_mut().push(handle.is_some());
+            StatusItem::new(format!("polls {}", polls.get()))
+        },
+    ));
+    polls.set(1);
+    ui.flush();
+    assert_eq!(*builds.borrow(), [true, true]);
+    assert_eq!(title(&ui), "polls 1");
+}
+
+#[test]
+fn on_start_runs_once_before_the_windows_in_the_order_added() {
+    let order = Rc::new(RefCell::new(Vec::<String>::new()));
+    let (o1, o2, o3) = (order.clone(), order.clone(), order.clone());
+    let greeting = signal(String::new());
+    let mut ui = HeadlessUi::new(
+        App::new()
+            .window(Window::new("Main", move || {
+                o3.borrow_mut().push("window".into());
+                Text::dynamic(move || greeting.get()).into()
+            }))
+            .on_start(move |_| {
+                o1.borrow_mut().push("first".into());
+                greeting.set("set in on_start".into());
+            })
+            .on_start(move |_| o2.borrow_mut().push("second".into())),
+    );
+    assert_eq!(*order.borrow(), ["first", "second", "window"]);
+    assert!(ui.has_text("set in on_start"), "the window saw it at build");
+    // Later batches do not run the hooks again.
+    greeting.set("later".into());
+    ui.flush();
+    assert_eq!(order.borrow().len(), 3);
+}
+
+#[test]
+fn on_start_can_open_a_window_and_its_effects_live_as_long_as_the_app() {
+    let ticks = signal(0);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let s = seen.clone();
+    let mut ui = HeadlessUi::new(App::new().quit_on_last_window_closed(false).on_start(
+        move |cx| {
+            // An effect created here belongs to the app, not to a window.
+            effect(move || s.borrow_mut().push(ticks.get()));
+            cx.open_window(Window::new("Opened at start", || Text::new("hello").into()));
+        },
+    ));
+    assert_eq!(ui.windows.len(), 1);
+    assert!(ui.has_text("hello"));
+    let window = *ui.windows.keys().next().unwrap();
+    ui.request_close(window);
+    assert!(ui.windows.values().all(|w| !w.open), "closed");
+    ticks.set(1);
+    ui.flush();
+    assert_eq!(*seen.borrow(), [0, 1], "the effect outlives the window");
+}
+
+/// Appliance's pattern, example-sized: an accessory menu-bar app with a
+/// status item and no window, a background poller that reports through a
+/// `UiHandle` taken in `on_start`, and a Quit item. No `RefCell` slot.
+#[test]
+fn a_menu_bar_app_with_a_background_poller_needs_no_handle_slot() {
+    #[derive(Clone, PartialEq, Debug)]
+    enum Health {
+        Unknown,
+        Up(u32),
+        Down,
+    }
+    let health = signal(Health::Unknown);
+    let poller: Rc<RefCell<Option<std::thread::JoinHandle<()>>>> = Rc::default();
+    let p = poller.clone();
+    let app = App::new()
+        .activation_policy(ActivationPolicy::Accessory)
+        .quit_on_last_window_closed(false)
+        .status_item(move || {
+            let title = match health.get() {
+                Health::Unknown => "Appliance …".to_string(),
+                Health::Up(n) => format!("Appliance ✓ {n}"),
+                Health::Down => "Appliance ✗".to_string(),
+            };
+            StatusItem::new(title).menu(
+                Menu::new("")
+                    .item(MenuItem::new("Refresh", || {}))
+                    .separator()
+                    .item(MenuItem::role(MenuRole::Quit)),
+            )
+        })
+        .on_start(move |cx| {
+            let report = cx.ui_handle().setter(&health);
+            *p.borrow_mut() = Some(std::thread::spawn(move || {
+                for n in 1..=5 {
+                    report.set(Health::Up(n));
+                }
+                report.set(Health::Down);
+            }));
+        });
+    let mut ui = HeadlessUi::new(app);
+    assert_eq!(ui.chrome.activation_policy, ActivationPolicy::Accessory);
+    assert!(ui.windows.is_empty());
+    poller.borrow_mut().take().unwrap().join().unwrap();
+    ui.flush();
+    assert_eq!(title(&ui), "Appliance ✗");
+    let (id, _) = ui.status_item("Appliance ✗").unwrap();
+    ui.choose_status_menu_item(id, &["Quit"]).unwrap();
+    assert!(
+        ui.is_quit(),
+        "the tray's Quit item quits the windowless app"
+    );
+}

@@ -628,8 +628,11 @@ pub(crate) fn install_status_items(
     if !supported {
         return;
     }
+    // As for the menu bar: the core is current for every rebuild.
+    let context = crate::runtime::core_context();
     crate::reactive::run_in_scope(app_scope, || {
         for builder in builders {
+            let context = context.clone();
             let mut id = None;
             handle(&mut |host| {
                 let chrome = &mut host.presentation().chrome;
@@ -654,7 +657,10 @@ pub(crate) fn install_status_items(
                     return;
                 };
                 let (scope, (native, on_click, mut items)) = create_scope(|| {
-                    let item = builder();
+                    let item = match &context {
+                        Some(context) => context.enter(|| builder()),
+                        None => builder(),
+                    };
                     let mut items = Vec::new();
                     let menu = item
                         .menu
