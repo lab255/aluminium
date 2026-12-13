@@ -84,9 +84,6 @@ struct Known {
 /// * `no_clipped_text` in crud's list at 200% text (WS-10): a `ListRow`
 ///   title neither wraps nor truncates, so a long name runs past the
 ///   sidebar.
-/// * `no_clipped_text` on colors' switch help under Fluent at the minimum
-///   width (WS-10): in a row card (Windows settings rows, d314ecd) the
-///   help label is given one line though its text wraps to two.
 /// * `window_margin` on counter's leading and top edges (WS-7): the
 ///   page's growing, centring `VStack` is not a native view, so the
 ///   assertion takes the content's union (centred in the page) for the
@@ -127,11 +124,6 @@ const KNOWN: &[Known] = &[
         example: "crud-rs",
         assertion: "no_clipped_text",
         contains: "Mustermann",
-    },
-    Known {
-        example: "colors-rs",
-        assertion: "no_clipped_text",
-        contains: "\"Snaps each channel to a multiple of 51.\" [[40,286 256x16]]",
     },
     Known {
         example: "counter-rs",
@@ -551,10 +543,13 @@ fn check_stack(
 
 /// A centred page keeps its margin (which `window_margin` cannot see:
 /// [`KNOWN`]): mounted in a window too small for it, the page's scroll
-/// view holds exactly the content plus the margin on each side.
+/// view holds exactly the content plus the window margin at the sides
+/// and the block margin above and below (`Space::WindowMarginBlock`: 24
+/// on GNOME, where the sides are 12; the same as the sides elsewhere).
 fn centred_margin(content: impl Fn() -> View + Clone + 'static, preset: Preset) -> Vec<String> {
     let (layout, _) = tagged(MountOptions::new(preset, (40.0, 40.0)), content);
     let margin = layout.theme.space(Space::WindowMargin);
+    let block = layout.theme.space(Space::WindowMarginBlock);
     let mut out = Vec::new();
     for scroll in layout
         .nodes
@@ -579,10 +574,10 @@ fn centred_margin(content: impl Fn() -> View + Clone + 'static, preset: Preset) 
         };
         let (w, h) = scroll.content_size.unwrap_or((0.0, 0.0));
         let (around_x, around_y) = ((w - (x1 - x0)) / 2.0, (h - (y1 - y0)) / 2.0);
-        if (around_x - margin).abs() > 0.01 || (around_y - margin).abs() > 0.01 {
+        if (around_x - margin).abs() > 0.01 || (around_y - block).abs() > 0.01 {
             out.push(format!(
                 "{preset}: the page keeps {around_x} x {around_y} around its content \
-                 (scroll content {w}x{h}), not the window margin {margin}"
+                 (scroll content {w}x{h}), not the window margin {margin} x {block}"
             ));
         }
     }
