@@ -1,11 +1,12 @@
 [package]
 name = "theme-rs"
-description = "Aluminium example: the theme engine with a live theme switcher"
+description = "Aluminium example: the kit playground, every DesignKit parameter live beside the platform default"
 publish = false
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+build = "build.rs"
 
 [[bin]]
 name = "theme-rs"
@@ -13,3 +14,11 @@ path = "src/main.rs"
 
 [dependencies]
 aluminium = { workspace = true }
+# `DesignKit::to_toml` and `from_toml` (Copy TOML).
+aluminium-core = { workspace = true, features = ["wire"] }
+
+[dev-dependencies]
+# Walks the kit's serialised keys in the tests (already in the lockfile).
+toml = "1"
+# `polish` assertions for the kit column.
+aluminium-testkit = { path = "../../crates/aluminium-testkit" }

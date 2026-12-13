@@ -177,29 +177,31 @@ pub fn bespoke_scenario(example: Example) -> Option<Scenario> {
             .click("New Round")
             .expect_shown("O to move")
             .expect_absent("X wins"),
-        // The pickers start on Aluminium, whose kit draws controls in the
-        // themed tier, so they are themed pop-up buttons (a surface with
-        // the PopUpButton role), picked from with the keyboard: arrows
-        // step, Home and End jump. The accent swatch describes its
-        // resolved colour: the rose accent is #D6336C in light and #FF78A0
-        // in dark.
+        // The kit playground (WS-11 Phase C4): the window is the platform
+        // default, so the preset picker is a native pop-up; the parameter
+        // form's controls carry `kit.<key>` test ids. Sorbet, then a custom
+        // accent (the kit becomes Custom), then dark, then back to
+        // Aluminium.
         "theme-rs" => s
+            // The 1100x720 default does not fit a 1024x768 CI display
+            // (macOS runners clamp it to 1024x594 of content, Windows to
+            // 1028x720). 960x560 is above the 720x520 minimum and fits.
+            .resize(960.0, 560.0)
             .snapshot("aluminium")
-            // Aluminium (1) to Aluminium, rose (2).
-            .focus(Locator::test_id("theme-picker"))
-            .key(Key::ArrowDown)
-            .expect_shown("#D6336C")
-            .snapshot("rose")
-            // Follow system (0) to Dark (2).
-            .focus(Locator::test_id("appearance-picker"))
+            .select(Locator::test_id("kit.preset"), 2)
+            .expect(Locator::test_id("kit.name"), Expect::Text("Sorbet".into()))
+            .snapshot("sorbet")
+            .type_text(Locator::test_id("kit.accent"), "#D6336C")
+            .expect(Locator::test_id("kit.preset"), Expect::Selected(5))
+            .focus(Locator::test_id("kit.appearance"))
             .key(Key::End)
-            .expect_shown("#FF78A0")
-            .snapshot("rose-dark")
-            // Back to System (0).
-            .focus(Locator::test_id("theme-picker"))
-            .key(Key::Home)
-            .expect_absent("#FF78A0")
-            .snapshot("system-dark"),
+            .snapshot("custom-dark")
+            .select(Locator::test_id("kit.preset"), 0)
+            .expect(
+                Locator::test_id("kit.name"),
+                Expect::Text("Aluminium".into()),
+            )
+            .snapshot("aluminium-dark"),
         "todo-rs" => s
             .expect_shown("Nothing to Do")
             .type_text(Locator::placeholder("What needs doing?"), "Buy milk")
