@@ -104,6 +104,12 @@ pub(super) fn surface_message(
         {
             Some(to_parent(hwnd, msg, wparam, lparam))
         }
+        // Windows hands a disabled child's mouse input to its parent: a
+        // press on a disabled control inside the surface is that
+        // control's, which takes none, never the surface's.
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN if on_disabled_child(hwnd, lparam) => {
+            Some(LRESULT(0))
+        }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
             let button = button_of(msg);
             press(shared, hwnd, id, button, wparam, lparam)
@@ -712,5 +718,23 @@ fn to_parent(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         MapWindowPoints(Some(hwnd), Some(parent), &mut point);
         let packed = (point[0].x as u16 as u32) | ((point[0].y as u16 as u32) << 16);
         SendMessageW(parent, msg, Some(wparam), Some(LPARAM(packed as isize)))
+    }
+}
+
+/// Whether the client point in `lparam` is over a disabled child window of
+/// `hwnd` (input Windows passed up to `hwnd` from it).
+fn on_disabled_child(hwnd: HWND, lparam: LPARAM) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        ChildWindowFromPointEx, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT,
+    };
+    let point = POINT {
+        x: (lparam.0 & 0xffff) as i16 as i32,
+        y: ((lparam.0 >> 16) & 0xffff) as i16 as i32,
+    };
+    // SAFETY: plain queries on a live window and its children.
+    unsafe {
+        let child = ChildWindowFromPointEx(hwnd, point, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT);
+        !child.0.is_null() && child != hwnd && !IsWindowEnabled(child).as_bool()
     }
 }

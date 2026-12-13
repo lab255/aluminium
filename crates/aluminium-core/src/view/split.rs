@@ -10,7 +10,7 @@
 //! divider position.
 
 use super::{Column, Element, ElementBuilder, ElementKind, View, ViewNode};
-use crate::protocol::{Prop, SplitChange, SplitPane, SPLIT_DIVIDER_THICKNESS};
+use crate::protocol::{PaneRole, Prop, SplitChange, SplitPane, SPLIT_DIVIDER_THICKNESS};
 use crate::reactive::{effect, signal, untrack, Signal};
 use crate::style::{Align, Dim};
 use std::rc::Rc;
@@ -24,6 +24,7 @@ pub struct Pane {
     max: f32,
     collapsible: bool,
     collapsed: bool,
+    role: PaneRole,
 }
 
 impl Pane {
@@ -36,7 +37,27 @@ impl Pane {
             max: f32::INFINITY,
             collapsible: false,
             collapsed: false,
+            role: PaneRole::Content,
         }
+    }
+
+    /// Mark the pane as the window's sidebar: a source list or navigation
+    /// pane, normally the first. Where the platform has a native sidebar
+    /// layout (macOS, for a split view filling the window) the pane gets it:
+    /// full window height under a translucent title bar, the toolbar's
+    /// sidebar toggle and tracking separator bound to it. Elsewhere it is an
+    /// ordinary pane.
+    pub fn sidebar(mut self) -> Self {
+        self.role = PaneRole::Sidebar;
+        self
+    }
+
+    /// Mark the pane as an inspector: details of the selection, normally
+    /// the last. Like [`Pane::sidebar`], a hint the platform may honour
+    /// with its native inspector layout.
+    pub fn inspector(mut self) -> Self {
+        self.role = PaneRole::Inspector;
+        self
     }
 
     /// The ideal (initial) width. Ignored for the last pane, which takes
@@ -154,15 +175,21 @@ impl SplitView {
 }
 
 /// The protocol's view of the panes.
-fn native_panes(specs: &[(f32, f32, bool)], state: &[PaneState]) -> Vec<SplitPane> {
+fn native_panes(
+    specs: &[(f32, f32, bool)],
+    roles: &[PaneRole],
+    state: &[PaneState],
+) -> Vec<SplitPane> {
     specs
         .iter()
+        .zip(roles)
         .zip(state)
-        .map(|(&(min, max, collapsible), s)| {
+        .map(|((&(min, max, collapsible), &role), s)| {
             SplitPane::new(if s.collapsed { 0.0 } else { s.size })
                 .limits(min, max)
                 .collapsible(collapsible)
                 .collapsed(s.collapsed)
+                .role(role)
         })
         .collect()
 }
@@ -186,6 +213,7 @@ impl From<SplitView> for View {
             .iter()
             .map(|p| (p.min, p.max.max(p.min), p.collapsible))
             .collect();
+        let roles: Vec<PaneRole> = panes.iter().map(|p| p.role).collect();
         let initial: Vec<PaneState> = panes
             .iter()
             .map(|p| PaneState {
@@ -219,7 +247,7 @@ impl From<SplitView> for View {
             let specs = specs.clone();
             el.push_dyn_prop(
                 Prop::SplitPanes(Vec::new()),
-                Rc::new(move || Prop::SplitPanes(state.with(|s| native_panes(&specs, s)))),
+                Rc::new(move || Prop::SplitPanes(state.with(|s| native_panes(&specs, &roles, s)))),
             );
         }
         if native && !autosave.is_empty() {

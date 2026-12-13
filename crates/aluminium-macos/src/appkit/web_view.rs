@@ -28,6 +28,12 @@
 //! is loading and delivered in order once it has finished loading; while a
 //! load the app started with `Url` is on its way, that means the page it
 //! loads (WebKit's `WKNavigation` for it), never the page being left.
+//!
+//! **What the page received (test driver only).** Under the test driver
+//! a second script message handler, `aluminiumReceived`, is installed: the
+//! delivery script reports each message to it as the page's bridge takes
+//! it, before calling `onmessage`, and the backend logs it for
+//! `MacosTestDriver::page_messages`. An app never gets the handler.
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
@@ -54,6 +60,9 @@ use super::widget::{NativeWidget, WidgetEntry};
 
 /// The script message handler's name: `window.webkit.messageHandlers.<it>`.
 const HANDLER: &str = "aluminium";
+
+/// The test driver's handler for what the page received (module docs).
+const RECEIVED: &str = "aluminiumReceived";
 
 /// Defines `window.aluminium` before the page's own scripts run.
 const BRIDGE: &str = r#"(function () {
@@ -103,6 +112,11 @@ pub(super) struct WebView {
     document_ready: bool,
     /// Messages waiting for the page to finish loading, in order.
     queued: Vec<String>,
+    /// What the page's bridge received, in order (test driver only; see
+    /// the module docs).
+    pub(super) received: Vec<String>,
+    /// The `aluminiumReceived` handler is installed.
+    test_driver: bool,
     /// The title last reported.
     title: String,
     /// The URL the app set last.
@@ -259,8 +273,13 @@ define_class!(
             let Ok(text) = body.downcast::<NSString>() else {
                 return;
             };
-            let message = text.to_string();
-            self.dispatch(|id| Event::WebViewMessage { id, message });
+            let text = text.to_string();
+            // SAFETY: a plain property read on the main thread.
+            if unsafe { message.name() }.to_string() == RECEIVED {
+                self.with_web(|web| web.received.push(text));
+                return;
+            }
+            self.dispatch(|id| Event::WebViewMessage { id, message: text });
         }
     }
 
@@ -349,6 +368,9 @@ pub(super) fn create_web_view(
     shared: Weak<Shared>,
     id: WidgetId,
 ) -> NativeWidget {
+    let test_driver = shared
+        .upgrade()
+        .is_some_and(|shared| shared.state.borrow().test_driver);
     let delegate = WebDelegate::new(mtm, shared, id);
     // SAFETY (the block): the configuration, controller and script are
     // fresh objects configured on the main thread before the view exists;
@@ -369,6 +391,12 @@ pub(super) fn create_web_view(
             ProtocolObject::from_ref(&*delegate),
             &NSString::from_str(HANDLER),
         );
+        if test_driver {
+            controller.addScriptMessageHandler_name(
+                ProtocolObject::from_ref(&*delegate),
+                &NSString::from_str(RECEIVED),
+            );
+        }
         let view = WKWebView::initWithFrame_configuration(
             WKWebView::alloc(mtm),
             NSRect::ZERO,
@@ -396,6 +424,8 @@ pub(super) fn create_web_view(
         loaded: false,
         document_ready: false,
         queued: Vec::new(),
+        received: Vec::new(),
+        test_driver,
         title: String::new(),
         url: String::new(),
     }))
@@ -463,17 +493,26 @@ impl WebView {
                 .removeObserver_forKeyPath(&self.delegate, &NSString::from_str(TITLE));
             self.controller
                 .removeScriptMessageHandlerForName(&NSString::from_str(HANDLER));
+            if self.test_driver {
+                self.controller
+                    .removeScriptMessageHandlerForName(&NSString::from_str(RECEIVED));
+            }
         }
     }
 }
 
 use objc2::Message;
 
-/// Call the page's `window.aluminium.onmessage` with `message`.
+/// Call the page's `window.aluminium.onmessage` with `message`, first
+/// logging it to the test driver's handler where there is one (module
+/// docs) once the page's bridge is there to take it.
 fn deliver(view: &WKWebView, message: &str) {
     let script = format!(
-        "void (window.aluminium && typeof window.aluminium.onmessage === 'function' \
-         && window.aluminium.onmessage({}));",
+        "(function (m) {{ if (!window.aluminium) {{ return; }} \
+         var log = window.webkit.messageHandlers.{RECEIVED}; \
+         if (log) {{ log.postMessage(m); }} \
+         if (typeof window.aluminium.onmessage === 'function') {{ window.aluminium.onmessage(m); }} \
+         }})({});",
         js_string(message)
     );
     // SAFETY: evaluating a script on the main thread, with no completion

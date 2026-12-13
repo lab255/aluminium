@@ -26,15 +26,24 @@
 //! The Menu key and Shift-F10 ask for the focused widget's context menu
 //! when it has one.
 //!
+//! **Who owns Return** ("Who owns Return" in the contract) follows
+//! `UiCore::return_key()`, which GNOME sets to `FocusedControl`: a focused
+//! push button takes plain Return in step 2 and is clicked, and a focused
+//! clickable surface whose `KeyDown` went unconsumed is clicked (if it
+//! still has focus); the default button then does not fire. Under
+//! `DefaultButton` (the core's default metrics, which the test driver's
+//! heuristic mode keeps) Return goes to the default button.
+//!
 //! Plain Return is consumed whether or not anything matched, so GTK never
-//! activates a focused push button, check button or drop-down with it:
-//! in the contract Return belongs to the default button.
+//! activates a focused check button or drop-down with it, nor a push
+//! button outside the rule above.
 
 use super::native::Native;
 use super::{dispatch, focus, Shared};
 use aluminium_core::protocol::{
     ButtonRole, Event, Key, Modifiers, Shortcut, WidgetId, WidgetKind, WindowId,
 };
+use aluminium_core::theme::ReturnKey;
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::glib::translate::IntoGlib;
@@ -50,15 +59,16 @@ pub(super) fn attach(shared: &Rc<Shared>, window: WindowId, gtk_window: &gtk4::A
         let Some(shared) = weak.upgrade() else {
             return glib::Propagation::Proceed;
         };
-        if shared.suppress.get() {
+        if shared.suppress.get() || native_owns(&shared, window, keyval, state) {
             return glib::Propagation::Proceed;
         }
-        // The Menu key asks for the focused widget's context menu.
-        if keyval == gdk::Key::Menu
-            && !composing(&shared, window)
-            && request_context_menu(&shared, window)
-        {
-            return glib::Propagation::Stop;
+        // The Menu key asks for the focused widget's context menu (not
+        // one behind a modal surface).
+        if keyval == gdk::Key::Menu && !composing(&shared, window) {
+            let modal = topmost_modal(&shared, window);
+            if request_context_menu(&shared, window, modal.as_ref()) {
+                return glib::Propagation::Stop;
+            }
         }
         let Some((key, modifiers)) = translate(controller, keyval, keycode, state) else {
             return glib::Propagation::Proceed;
@@ -70,6 +80,45 @@ pub(super) fn attach(shared: &Rc<Shared>, window: WindowId, gtk_window: &gtk4::A
         }
     });
     gtk_window.add_controller(controller);
+}
+
+/// Whether GTK, not the core's dispatch, gets this key: everything while
+/// a libadwaita alert is shown inside the window (its buttons and Escape
+/// answer it, and the content behind is inert), and plain Return or Space
+/// while focus is on native chrome outside the content (a header-bar
+/// toolbar button or search field), which activates that widget, unless
+/// a modal surface is up: its scope decides first (chrome is behind it,
+/// so Return goes to the modal's default).
+fn native_owns(
+    shared: &Shared,
+    window: WindowId,
+    keyval: gdk::Key,
+    state: gdk::ModifierType,
+) -> bool {
+    if shared.alerts.borrow().in_window(window) {
+        return true;
+    }
+    let activates = matches!(
+        keyval,
+        gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter | gdk::Key::space
+    );
+    let modifiers = gdk::ModifierType::SHIFT_MASK
+        | gdk::ModifierType::CONTROL_MASK
+        | gdk::ModifierType::ALT_MASK
+        | gdk::ModifierType::SUPER_MASK
+        | gdk::ModifierType::META_MASK;
+    if !activates || state.intersects(modifiers) || topmost_modal(shared, window).is_some() {
+        return false;
+    }
+    let state = shared.state.borrow();
+    let Some(entry) = state.windows.get(&window) else {
+        return false;
+    };
+    let Some(focus) = gtk4::prelude::RootExt::focus(&entry.window) else {
+        return false;
+    };
+    let content: &gtk4::Widget = entry.root.upcast_ref();
+    !(focus == *content || focus.is_ancestor(content))
 }
 
 /// The protocol key and modifiers for a GDK key event. Letters are lower
@@ -179,11 +228,26 @@ pub(super) fn on_key(
         return false;
     }
     let plain = modifiers.is_empty();
-    // Shift-F10, like the Menu key, asks for a context menu.
-    if key == Key::F(10) && modifiers == Modifiers::SHIFT && request_context_menu(shared, window) {
+    // `Capabilities::modal_surfaces`: while a modal surface is shown, the
+    // widgets behind it are inert. A focused control outside it gets no key
+    // (the key goes on to the modal's roles), and key equivalents and
+    // button roles stay inside it.
+    let modal = topmost_modal(shared, window);
+    let all_focused = focused_in(shared, window);
+    let focused =
+        all_focused.filter(|(id, _)| modal.as_ref().is_none_or(|m| inside(shared, *id, m)));
+    // Shift-F10, like the Menu key, asks for the focused widget's context
+    // menu: not one behind a modal surface.
+    if key == Key::F(10)
+        && modifiers == Modifiers::SHIFT
+        && request_context_menu(shared, window, modal.as_ref())
+    {
         return true;
     }
-    let focused = focused_in(shared, window);
+    // Plain Return goes to a focused push button or clickable surface
+    // first where the platform gives it to the focused control.
+    let return_to_focused =
+        key == Key::Enter && plain && shared.core.return_key() == ReturnKey::FocusedControl;
     if let Some((id, kind)) = focused {
         let (focusable, clickable, entry_widget) = {
             let state = shared.state.borrow();
@@ -224,12 +288,22 @@ pub(super) fn on_key(
                 if let Some(activate) = entry_widget {
                     activate();
                 }
+                // One key, one owner: a submit handler that showed or
+                // closed a modal took the key with it.
+                if topmost_modal(shared, window) != modal {
+                    return true;
+                }
             }
             WidgetKind::NumberInput if key == Key::Enter && plain => {
                 // Commit the typed value (`ValueChanged`), then continue:
                 // the default button sees the committed value.
                 if let Some(commit) = entry_widget {
                     commit();
+                }
+                // A `ValueChanged` handler that showed or closed a modal
+                // took the key with it.
+                if topmost_modal(shared, window) != modal {
+                    return true;
                 }
             }
             WidgetKind::Button | WidgetKind::Checkbox | WidgetKind::Switch
@@ -238,17 +312,31 @@ pub(super) fn on_key(
                 // GTK clicks or toggles the focused control.
                 return false;
             }
+            WidgetKind::Button if return_to_focused => {
+                // The focused push button owns Return: clicked at once
+                // (`clicked`, as for a key equivalent), and the default
+                // button does not fire.
+                if let Some(button) = focused_button(shared, id) {
+                    button.emit_clicked();
+                    return true;
+                }
+            }
             WidgetKind::Surface if focusable => {
                 dispatch(shared, Event::KeyDown { id, key, modifiers });
                 // A key the surface's handler consumed goes no further: not
                 // a click, key equivalent or button role.
-                if shared.core.key_consumed() {
+                // Nor does one whose handler showed or closed a modal: it
+                // must not then click this surface behind a new dialog.
+                if shared.core.key_consumed() || topmost_modal(shared, window) != modal {
                     return true;
                 }
                 // The reply may have hidden, disabled or destroyed the
                 // surface, or moved focus: click only if it still has focus
                 // and can take it.
-                if clickable && key == Key::Space && plain && still_focused(shared, id) {
+                // Space presses it everywhere; Return where the platform
+                // gives Return to the focused control.
+                let presses = key == Key::Space && plain || return_to_focused;
+                if clickable && presses && still_focused(shared, id) {
                     dispatch(shared, Event::Clicked { id });
                     return true;
                 }
@@ -275,7 +363,7 @@ pub(super) fn on_key(
     // `clicked` at once, which reports `Clicked`. (`activate` would
     // animate a press and emit it from a timeout, after the key event has
     // been handled.)
-    if let Some(button) = equivalent_target(shared, window, key, modifiers) {
+    if let Some(button) = equivalent_target(shared, window, modal.as_ref(), key, modifiers) {
         button.emit_clicked();
         return true;
     }
@@ -283,19 +371,59 @@ pub(super) fn on_key(
     if super::menu::shortcut(shared, window, key, modifiers) {
         return true;
     }
-    if let Some(button) = role_target(shared, window, key, modifiers) {
-        button.emit_clicked();
-        return true;
+    match role_target(shared, window, modal.as_ref(), key, modifiers) {
+        Some(RoleTarget::Button(button)) => {
+            button.emit_clicked();
+            return true;
+        }
+        Some(RoleTarget::Surface(id)) => {
+            dispatch(shared, Event::Clicked { id });
+            return true;
+        }
+        None => {}
+    }
+    // A control behind a modal surface gets no key from GTK either (it
+    // would click a focused button with Space or type into an entry);
+    // Tab still moves focus, which the protocol does not trap.
+    if modal.is_some() && all_focused.is_some() && focused.is_none() {
+        return key != Key::Tab;
     }
     key == Key::Enter && plain
 }
 
+/// `Capabilities::modal_surfaces`: the native root of the topmost (last in
+/// document order) visible `Prop::Modal` surface of `window`.
+fn topmost_modal(shared: &Shared, window: WindowId) -> Option<gtk4::Widget> {
+    let order = focus::document_order(shared, window, true);
+    let state = shared.state.borrow();
+    order.iter().rev().find_map(|id| {
+        let entry = state.widgets.get(id)?;
+        entry.state.modal.then(|| entry.native.root())
+    })
+}
+
+/// Whether widget `id` is `modal` or inside it.
+fn inside(shared: &Shared, id: WidgetId, modal: &gtk4::Widget) -> bool {
+    let state = shared.state.borrow();
+    state.widgets.get(&id).is_some_and(|entry| {
+        let root = entry.native.root();
+        &root == modal || root.is_ancestor(modal)
+    })
+}
+
 /// The Menu key or Shift-F10: ask for the context menu of the focused
 /// widget of `window`, at its centre, when it has one. `true` when asked.
-fn request_context_menu(shared: &Rc<Shared>, window: WindowId) -> bool {
+fn request_context_menu(
+    shared: &Rc<Shared>,
+    window: WindowId,
+    modal: Option<&gtk4::Widget>,
+) -> bool {
     let Some((id, _)) = focused_in(shared, window) else {
         return false;
     };
+    if modal.is_some_and(|m| !inside(shared, id, m)) {
+        return false;
+    }
     let target = {
         let state = shared.state.borrow();
         state
@@ -364,9 +492,24 @@ fn still_focused(shared: &Shared, id: WidgetId) -> bool {
     has_focus && focus::can_take_focus(entry)
 }
 
-/// The visible, enabled buttons of `window`, in document order.
-fn buttons(shared: &Shared, window: WindowId) -> Vec<(super::WidgetState, gtk4::Button)> {
-    let order = focus::document_order(shared, window, true);
+/// The visible widgets of `window` in document order, only those inside
+/// `modal` when there is one.
+fn in_order(shared: &Shared, window: WindowId, modal: Option<&gtk4::Widget>) -> Vec<WidgetId> {
+    let mut order = focus::document_order(shared, window, true);
+    if let Some(modal) = modal {
+        order.retain(|id| inside(shared, *id, modal));
+    }
+    order
+}
+
+/// The visible, enabled buttons of `window` (inside `modal` when there is
+/// one), in document order.
+fn buttons(
+    shared: &Shared,
+    window: WindowId,
+    modal: Option<&gtk4::Widget>,
+) -> Vec<(super::WidgetState, gtk4::Button)> {
+    let order = in_order(shared, window, modal);
     let state = shared.state.borrow();
     order
         .iter()
@@ -382,36 +525,74 @@ fn buttons(shared: &Shared, window: WindowId) -> Vec<(super::WidgetState, gtk4::
         .collect()
 }
 
+/// The push button of widget `id`, when it is visible and enabled.
+fn focused_button(shared: &Shared, id: WidgetId) -> Option<gtk4::Button> {
+    let state = shared.state.borrow();
+    match &state.widgets.get(&id)?.native {
+        Native::Button { button, .. } if button.is_sensitive() && button.is_visible() => {
+            Some(button.clone())
+        }
+        _ => None,
+    }
+}
+
 /// Step 3: the first button whose key equivalent matches.
 fn equivalent_target(
     shared: &Shared,
     window: WindowId,
+    modal: Option<&gtk4::Widget>,
     key: Key,
     modifiers: Modifiers,
 ) -> Option<gtk4::Button> {
     let shortcut = Shortcut::new(key, modifiers);
-    buttons(shared, window)
+    buttons(shared, window, modal)
         .into_iter()
         .find(|(state, _)| state.key_equivalent == Some(shortcut))
         .map(|(_, button)| button)
 }
 
+/// What a button role clicks.
+enum RoleTarget {
+    Button(gtk4::Button),
+    /// A clickable surface (`Capabilities::surface_button_roles`).
+    Surface(WidgetId),
+}
+
 /// Step 4: plain Return's `Default` button, plain Escape's `Cancel` one.
+/// Role surfaces (a popover's scrim, a themed default or cancel button)
+/// come first, the topmost (last in document order) first; then native
+/// buttons in document order.
 fn role_target(
     shared: &Shared,
     window: WindowId,
+    modal: Option<&gtk4::Widget>,
     key: Key,
     modifiers: Modifiers,
-) -> Option<gtk4::Button> {
+) -> Option<RoleTarget> {
     let role = match (key, modifiers.is_empty()) {
         (Key::Enter, true) => ButtonRole::Default,
         (Key::Escape, true) => ButtonRole::Cancel,
         _ => return None,
     };
-    buttons(shared, window)
+    let surface = {
+        let order = in_order(shared, window, modal);
+        let state = shared.state.borrow();
+        order.into_iter().rev().find(|id| {
+            state.widgets.get(id).is_some_and(|entry| {
+                matches!(entry.native, Native::Surface { .. })
+                    && entry.state.clickable
+                    && entry.state.button_role == role
+                    && entry.native.root().is_sensitive()
+            })
+        })
+    };
+    if let Some(id) = surface {
+        return Some(RoleTarget::Surface(id));
+    }
+    buttons(shared, window, modal)
         .into_iter()
         .find(|(state, _)| state.button_role == role)
-        .map(|(_, button)| button)
+        .map(|(_, button)| RoleTarget::Button(button))
 }
 
 /// Mark the window holding `widget` for a default-button refresh at the end
@@ -434,7 +615,9 @@ pub(super) fn refresh_defaults(shared: &Shared) {
         .map(|(id, w)| (*id, w.window.clone()))
         .collect();
     for (id, window) in windows {
-        let order = focus::document_order(shared, id, true);
+        // Behind a modal surface the window's default button is inert.
+        let modal = topmost_modal(shared, id);
+        let order = in_order(shared, id, modal.as_ref());
         let default = {
             let state = shared.state.borrow();
             order.iter().find_map(|id| {
