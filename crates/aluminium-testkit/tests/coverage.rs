@@ -209,3 +209,22 @@ fn a_new_variant_without_a_scenario_fails() {
         );
     }
 }
+
+/// `Mutation::SetWindowBackground` has a scenario of its own rather than
+/// resting on an example app that happens to use a kit (WS-9 Phase D).
+#[test]
+fn the_window_background_scenario_sends_set_window_background() {
+    let scenario = scenarios()
+        .into_iter()
+        .find(|s| s.name == "window-background")
+        .expect("a window-background scenario");
+    let mut recorder = RecordingTarget::new(scenario.app());
+    run(&scenario, &mut recorder).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        recorder
+            .coverage()
+            .mutations
+            .contains("SetWindowBackground"),
+        "the scenario's kit window sends no SetWindowBackground"
+    );
+}

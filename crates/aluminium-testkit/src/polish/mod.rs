@@ -532,8 +532,9 @@ fn bands(nodes: &[&Node], span: impl Fn(&Rect) -> (f32, f32)) -> Vec<Band> {
 /// **`window_margin`**: in a window holding a `page.*` tag, the content
 /// (every visible widget placed directly in the window, or directly in a
 /// scrolling page's scroll view, which fills the window) starts exactly
-/// [`Space::WindowMargin`] from the leading and top edges and ends at
-/// least that far from the trailing and bottom ones (a scrolling page's:
+/// [`Space::WindowMargin`] from the leading edge and
+/// [`Space::WindowMarginBlock`] from the top, and ends at least those far
+/// from the trailing and bottom ones (a scrolling page's:
 /// the edges of its scrollable content, which may run past the window). It measures visible
 /// edges ([`Node::alignment_rect`]): a label's frame stands out by its
 /// text inset so its glyphs align with the margin.
@@ -636,6 +637,8 @@ fn page_regions(layout: &Layout, window: &WindowLayout) -> Vec<PageRegion> {
 /// [`window_margin`] for one page region.
 fn margin_of(layout: &Layout, region: &PageRegion, out: &mut Vec<Violation>) {
     let margin = layout.theme.space(Space::WindowMargin);
+    // WS-9 Phase D: a page's top and bottom margin is its own token.
+    let block = layout.theme.space(Space::WindowMarginBlock);
     let r = region.rect;
     let fills_region = |n: &Node| {
         (n.frame.x - r.x).abs() < EPSILON
@@ -678,12 +681,12 @@ fn margin_of(layout: &Layout, region: &PageRegion, out: &mut Vec<Violation>) {
         },
     );
     let checks = [
-        ("leading", bounds.x - r.x, true),
-        ("top", bounds.y - r.y, true),
-        ("trailing", end_x - right, false),
-        ("bottom", end_y - bottom, false),
+        ("leading", bounds.x - r.x, true, margin),
+        ("top", bounds.y - r.y, true, block),
+        ("trailing", end_x - right, false, margin),
+        ("bottom", end_y - bottom, false, block),
     ];
-    for (edge, inset, exact) in checks {
+    for (edge, inset, exact, margin) in checks {
         let ok = if exact {
             (inset - margin).abs() < EPSILON
         } else {

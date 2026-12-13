@@ -959,6 +959,11 @@ pub struct Capabilities {
     /// Honours `Prop::Modal`: key equivalents and button roles stay inside
     /// the topmost visible modal surface of the window.
     pub modal_surfaces: bool,
+    /// Honours `Mutation::SetWindowBackground`, repainting an open window
+    /// (and its title bar where the platform allows). Without it the core
+    /// does not send it, and a design kit's window keeps the platform's
+    /// background.
+    pub window_background_updates: bool,
 }
 
 /// A settable property of a native widget.
@@ -1498,6 +1503,19 @@ pub enum Mutation {
     Announce {
         window: Option<WindowId>,
         message: String,
+    },
+    /// Replace a window's background, as `CreateWindow`'s `background` sets
+    /// it (WS-9 Phase D). `Solid` paints the window, title bar included
+    /// where the platform allows, with the colour; `Default` gives the
+    /// window back to the platform. The core sends it for a window whose
+    /// theme paints its own window ([`Theme::window_background`]) when that
+    /// colour or the window's appearance changes, and only to a backend
+    /// with [`Capabilities::window_background_updates`].
+    ///
+    /// [`Theme::window_background`]: crate::theme::Theme::window_background
+    SetWindowBackground {
+        window: WindowId,
+        background: WindowBackground,
     },
 }
 

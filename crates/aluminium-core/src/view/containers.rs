@@ -1,9 +1,9 @@
 //! Container builders: stacks, surfaces, spacers and scroll viewports.
 
 use super::{Element, ElementBuilder, ElementKind, View, ViewNode};
-use crate::protocol::{Material, Prop, SurfaceRole};
+use crate::protocol::{CornerRadii, Material, Prop, SurfaceRole};
 use crate::style::{Align, Dim, Justify, Style};
-use crate::theme::{self, Color, ColorToken};
+use crate::theme::{self, Color, ColorToken, Length};
 use std::rc::Rc;
 
 // ---------------------------------------------------------------------------
@@ -77,15 +77,23 @@ impl Surface {
         theme::push_color_prop(&mut self.el, v.into(), Prop::BorderColor);
         self
     }
-    pub fn border_width(mut self, v: f32) -> Self {
-        self.el.push_static_prop(Prop::BorderWidth(v));
+    /// The border width: points, or a theme token
+    /// ([`MetricToken::StrokeHairline`](crate::theme::MetricToken), …)
+    /// resolved against the theme in scope and re-resolved when it changes
+    /// (a `SetProp`, nothing else). The last call wins.
+    pub fn border_width(mut self, v: impl Into<Length>) -> Self {
+        push_length_prop(&mut self.el, v.into(), Prop::BorderWidth);
         self
     }
-    /// The same radius on every corner. The last `corner_radius` or
-    /// `corner_radii` call wins.
-    pub fn corner_radius(mut self, v: f32) -> Self {
-        self.el.props.retain(|p| !matches!(p, Prop::CornerRadii(_)));
-        self.el.push_static_prop(Prop::CornerRadius(v));
+    /// The same radius on every corner: points, or a theme token
+    /// ([`MetricToken::RadiusGroup`](crate::theme::MetricToken::RadiusGroup),
+    /// a [`Radius`](crate::theme::Radius) step, …) resolved against the
+    /// theme in scope and re-resolved when it changes. The last
+    /// `corner_radius` or `corner_radii` call wins.
+    pub fn corner_radius(mut self, v: impl Into<Length>) -> Self {
+        self.el
+            .clear_prop(Prop::CornerRadii(CornerRadii::default()));
+        push_length_prop(&mut self.el, v.into(), Prop::CornerRadius);
         self
     }
     /// Lie behind the later siblings that overlap this surface (a
@@ -153,6 +161,22 @@ impl Surface {
         self
     }
 }
+/// Push a length prop onto `el`: static when the length is points, else
+/// reactive through the theme in scope (WS-9 Phase D), so a theme switch
+/// patches it with `SetProp`. Either way it overrides earlier setters.
+fn push_length_prop(el: &mut Element, length: Length, make: fn(f32) -> Prop) {
+    match length.as_points() {
+        Some(points) => el.push_static_prop(make(points)),
+        None => {
+            let theme = theme::LazyTheme::default();
+            el.push_dyn_prop(
+                make(0.0),
+                Rc::new(move || make(theme.get().with(|t| length.resolve(t)))),
+            );
+        }
+    }
+}
+
 /// The theme's look for a surface role, on backends without native roles.
 struct RoleLook {
     background: ColorToken,

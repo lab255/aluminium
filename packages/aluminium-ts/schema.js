@@ -2352,7 +2352,7 @@ export const schema = {
     "Backdrop",
     "Modal"
   ],
-  "protocolVersion": 6,
+  "protocolVersion": 7,
   "registry": {
     "AccessibilityRole": {
       "ENUM": {
@@ -4993,6 +4993,9 @@ export const schema = {
               "TYPENAME": "WireAlign"
             }
           }
+        },
+        {
+          "behind": "BOOL"
         }
       ]
     },
@@ -5073,6 +5076,9 @@ export const schema = {
         },
         {
           "row_gap": "F32"
+        },
+        {
+          "stack": "BOOL"
         }
       ]
     },
