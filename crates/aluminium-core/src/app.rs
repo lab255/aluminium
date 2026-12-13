@@ -4,7 +4,9 @@ use crate::backend::Backend;
 use crate::error::AluError;
 use crate::protocol::{ActivationPolicy, WindowAppearance, WindowBackground, WindowStyle};
 use crate::runtime::UiCore;
+use crate::runtime::{UiHandle, WindowHandle};
 use crate::view::{MenuBar, View};
+use std::cell::RefCell;
 
 /// Recommended top padding when extending content beneath a transparent titlebar.
 #[deprecated(
@@ -130,6 +132,69 @@ pub struct App {
     pub(crate) activation_policy: ActivationPolicy,
     /// Set with [`App::on_reopen`].
     pub(crate) on_reopen: Option<Rc<dyn Fn(bool)>>,
+    /// Set with [`App::on_start`]; taken (so each runs once) at `init`.
+    pub(crate) on_start: RefCell<Vec<StartHook>>,
+}
+
+type StartHook = Box<dyn FnOnce(&StartContext)>;
+
+/// What an [`App::on_start`] hook gets: the running core, before any
+/// window exists.
+///
+/// The core is current while the hook runs, so the free functions that
+/// need one work too ([`ui_handle`](crate::ui_handle),
+/// [`open_window`](crate::runtime::open_window),
+/// [`spawn_local`](crate::spawn_local),
+/// [`interval`](crate::interval), [`request_quit`](crate::runtime::request_quit),
+/// `use_environment`). No window is current.
+pub struct StartContext {
+    handle: UiHandle,
+    /// Not `Send`: the context belongs to the UI thread.
+    _ui_thread: std::marker::PhantomData<*const ()>,
+}
+
+impl StartContext {
+    /// A handle to the running core, for other threads to post work
+    /// through ([`UiHandle::run_on_ui`], [`UiHandle::setter`]). It stays
+    /// valid until the app quits.
+    pub fn ui_handle(&self) -> UiHandle {
+        self.handle.clone()
+    }
+
+    /// Open a window now. Its widgets are part of the startup batch.
+    pub fn open_window(&self, window: Window) -> WindowHandle {
+        crate::runtime::open_window(window)
+    }
+}
+
+/// Run the app's start hooks, once, in order: called by `UiCore::init`
+/// with the core current, no window current, inside the app scope (so
+/// effects and signals a hook creates live as long as the app) and in one
+/// reactive batch.
+pub(crate) fn run_start_hooks(app: &App, app_scope: Option<crate::reactive::Scope>) {
+    let hooks = std::mem::take(&mut *app.on_start.borrow_mut());
+    if hooks.is_empty() {
+        return;
+    }
+    let Some(handle) = crate::runtime::ui_handle() else {
+        debug_assert!(false, "start hooks run with the core current");
+        return;
+    };
+    let cx = StartContext {
+        handle,
+        _ui_thread: std::marker::PhantomData,
+    };
+    let run = move || {
+        crate::reactive::batch(move || {
+            for hook in hooks {
+                hook(&cx);
+            }
+        })
+    };
+    match app_scope {
+        Some(scope) => crate::reactive::run_in_scope(scope, run),
+        None => run(),
+    }
 }
 
 impl App {
@@ -189,6 +254,31 @@ impl App {
     /// visible. A typical handler opens a window when none is.
     pub fn on_reopen(mut self, handler: impl Fn(bool) + 'static) -> Self {
         self.on_reopen = Some(Rc::new(handler));
+        self
+    }
+
+    /// Run `start` once when the app starts: after the backend is up,
+    /// before the app's windows are built, and whether or not the app has
+    /// any. The core is current, so a windowless app (a menu-bar or tray
+    /// app) can take a [`UiHandle`] for a background thread here, open a
+    /// window, or start a timer. Effects and signals it creates live until
+    /// the app quits. Several hooks run in the order they were added.
+    ///
+    /// ```
+    /// # use aluminium_core::prelude::*;
+    /// # use aluminium_core::headless::HeadlessUi;
+    /// let status = signal(String::from("idle"));
+    /// let app = App::new()
+    ///     .quit_on_last_window_closed(false)
+    ///     .status_item(move || StatusItem::new(status.get()))
+    ///     .on_start(move |cx| {
+    ///         let set_status = cx.ui_handle().setter(&status);
+    ///         std::thread::spawn(move || set_status.set("polled".into()));
+    ///     });
+    /// # let _ = HeadlessUi::new(app);
+    /// ```
+    pub fn on_start(self, start: impl FnOnce(&StartContext) + 'static) -> Self {
+        self.on_start.borrow_mut().push(Box::new(start));
         self
     }
 

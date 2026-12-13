@@ -25,7 +25,11 @@
 //!
 //! [`AppExt::run`] selects the native backend for the current platform; set
 //! `ALUMINIUM_HEADLESS=1` to run the headless backend instead (build the UI,
-//! validate it, exit — useful in CI).
+//! validate it, exit — useful in CI). `ALUMINIUM_HEADLESS_UNTIL_IDLE_MS=<n>`
+//! runs headless too, but keeps going until the app is idle (no posted work
+//! and no running timer), for at most `n` ms of the headless clock, and
+//! prints `ALUMINIUM_HEADLESS_IDLE_AFTER_MS=<ms>`; an app still busy by then
+//! fails.
 
 pub use aluminium_core::*;
 
@@ -37,6 +41,11 @@ pub trait AppExt {
 
 impl AppExt for App {
     fn run(self) -> Result<(), AluError> {
+        // ALUMINIUM_HEADLESS_UNTIL_IDLE_MS=<n>: headless, running timers and
+        // posted work until idle (at most n ms of headless clock time).
+        if let Some(until_idle) = aluminium_core::headless::HeadlessUntilIdle::from_env() {
+            return self.run_with(until_idle?);
+        }
         if std::env::var_os("ALUMINIUM_HEADLESS").is_some() {
             return self.run_with(aluminium_core::headless::HeadlessBackend);
         }
