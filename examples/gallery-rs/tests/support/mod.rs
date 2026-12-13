@@ -71,12 +71,21 @@ pub fn mount_on(platform: Platform, menu_bar: bool) -> HeadlessUi {
 
 /// Click the visible widget showing `text` with the primary button, at
 /// its centre, through pointer events (a list row selects on a press).
+/// When several show it (a sidebar row and its page's heading), the
+/// leftmost, then topmost, is clicked: the sidebar row. The choice must
+/// not depend on the widget map's order, or the snapshots would flake.
 pub fn click_text(ui: &mut HeadlessUi, text: &str) {
     let id = ui
         .widgets
         .iter()
-        .find(|(id, w)| w.text == text && !ui.is_hidden(**id))
+        .filter(|(id, w)| w.text == text && !ui.is_hidden(**id))
         .map(|(id, _)| *id)
+        .min_by(|a, b| {
+            let (fa, fb) = (ui.absolute_frame(*a), ui.absolute_frame(*b));
+            (fa.x, fa.y, a.0)
+                .partial_cmp(&(fb.x, fb.y, b.0))
+                .expect("finite frames")
+        })
         .unwrap_or_else(|| panic!("no visible {text:?}"));
     let f = ui.absolute_frame(id);
     let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);

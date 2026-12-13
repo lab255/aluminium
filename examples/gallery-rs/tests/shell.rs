@@ -206,3 +206,17 @@ fn the_toast_buttons_show_their_toasts() {
         "the toast"
     );
 }
+
+/// The window opens with nothing focused (the backend contract: Tab
+/// starts at the top); choosing a page in the sidebar focuses its list.
+#[test]
+fn the_window_opens_with_nothing_focused_and_a_sidebar_choice_focuses_the_list() {
+    let mut ui = mount();
+    assert_eq!(ui.focused(), None, "at open");
+    go(&mut ui, Destination::Forms);
+    let focused = ui.focused().expect("a sidebar choice focuses its list");
+    assert_eq!(
+        ui.widgets[&focused].a11y_label.as_deref(),
+        Some("Components")
+    );
+}

@@ -4,7 +4,7 @@ window "Controls"
       group "Gallery"
         scroll-area
           text "Components"
-          list "Components" focusable
+          list "Components" focusable focused
             list-item "Controls" selected
             list-item "Text"
             list-item "Forms"
