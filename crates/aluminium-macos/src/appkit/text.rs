@@ -771,6 +771,29 @@ impl CenteredSecureTextFieldCell {
     }
 }
 
+/// A text field inside a surface's content (`NativeParent::SurfaceContent`,
+/// themed chrome around a native editor): no bezel and no background of
+/// its own, the surface draws them. A text area loses its scroll view's
+/// border and its background likewise. Other kinds are left alone.
+pub(super) fn drop_native_frame(widget: &NativeWidget) {
+    let field: Option<&NSTextField> = match widget {
+        NativeWidget::TextInput(field) => Some(field),
+        NativeWidget::SecureInput(field) => Some(field),
+        NativeWidget::NumberInput { field, .. } => Some(field),
+        _ => None,
+    };
+    if let Some(field) = field {
+        field.setBezeled(false);
+        field.setBordered(false);
+        field.setDrawsBackground(false);
+    }
+    if let NativeWidget::TextArea { scroll, text, .. } = widget {
+        scroll.setBorderType(objc2_app_kit::NSBorderType::NoBorder);
+        scroll.setDrawsBackground(false);
+        text.setDrawsBackground(false);
+    }
+}
+
 fn configure_single_line_field(field: &NSTextField) {
     field.setBezeled(true);
     field.setDrawsBackground(true);

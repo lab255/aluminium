@@ -300,6 +300,10 @@ impl Shared {
             Flipped(Retained<FlippedView>),
             Detached,
         }
+        // Themed chrome draws a text field's frame: the field draws none.
+        if matches!(parent, NativeParent::SurfaceContent(_)) {
+            super::text::drop_native_frame(&entry.widget);
+        }
         let parent_view = {
             let st = self.state.borrow();
             match parent {
