@@ -714,3 +714,34 @@ fn metric_matches_platform_compares_the_reported_table() {
         "{v:#?}"
     );
 }
+
+/// `polish::mount_native` reads a layout back from a driver the caller
+/// started, as `mount_on` does from one it launches: the same readback
+/// finds the 2pt label misalignment on either path.
+#[test]
+fn mount_native_reads_back_a_driver_the_caller_started() {
+    use aluminium_testkit::polish::{native, scenes, Controls};
+    use aluminium_testkit::HeadlessDriver;
+    for fault in [Fault::None, Fault::MisalignedLabel] {
+        let options =
+            polish::MountOptions::new(Preset::MacOS, scenes::SIZE).controls(Controls::CoreDefault);
+        let content = scenes::settings(fault);
+        let mut driver = HeadlessDriver::new(options.app(content.clone()));
+        let started = polish::mount_native(&mut driver, options.clone(), content.clone()).unwrap();
+        let launched =
+            native::mount_on(options, content, |app| Ok(HeadlessDriver::new(app))).unwrap();
+        let names = |layout: &polish::Layout| {
+            let mut v: Vec<String> = polish::check_layout(layout)
+                .iter()
+                .map(|v| format!("{v}"))
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(names(&started), names(&launched), "{fault:?}");
+        let misaligned = polish::check_layout(&started)
+            .iter()
+            .any(|v| v.assertion == "form_columns_align");
+        assert_eq!(misaligned, fault == Fault::MisalignedLabel, "{fault:?}");
+    }
+}

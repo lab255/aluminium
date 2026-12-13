@@ -42,11 +42,30 @@ pub fn mount_on<D: TestDriverExt>(
     content: impl Fn() -> View + Clone + 'static,
     launch: impl FnOnce(App) -> Result<D, String>,
 ) -> Result<Layout, String> {
-    let mut layout = mount_with(options.clone(), content.clone());
+    let mut driver = launch(options.app(content.clone()))?;
+    mount_native(&mut driver, options, content)
+}
+
+/// [`mount_on`] for a driver the caller has already started, on
+/// `options.app(content)` (a backend's own test, say, that launches its
+/// driver its own way). Mounts the headless shadow, then reads the
+/// geometry back from `driver` as [`mount_on`] does, resizing each window
+/// natively and leaving it at the last of [`RESIZES`]' sizes.
+///
+/// `options.controls` names the control metrics the driver lays out with.
+/// A driver laying out with a backend's measured `PlatformMetrics`
+/// (production mode) cannot be described yet: the core has no getter for
+/// a backend's metrics (a WS-1 request), so the shadow's text boxes and
+/// fallback baselines would come from other metrics than its frames.
+pub fn mount_native<D: TestDriverExt>(
+    driver: &mut D,
+    options: MountOptions,
+    content: impl Fn() -> View + Clone + 'static,
+) -> Result<Layout, String> {
+    let mut layout = mount_with(options, content);
     layout.resized.clear();
-    let mut driver = launch(options.app(content))?;
     driver.pump(SETTLE);
-    read_back(&mut driver, &mut layout)?;
+    read_back(driver, &mut layout)?;
     // The same window at the other sizes, natively, so flexible space is
     // told from fixed gaps by what the backend shows.
     for window in layout.windows.clone() {
@@ -59,7 +78,7 @@ pub fn mount_on<D: TestDriverExt>(
                 },
             );
             driver.pump(SETTLE);
-            let frames = frames(&driver, &layout, &[window.id])?;
+            let frames = frames(driver, &layout, &[window.id])?;
             layout
                 .resized
                 .push(frames.into_iter().map(|(id, f)| (id, f.0)).collect());

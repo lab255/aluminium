@@ -65,6 +65,7 @@
 mod contrast;
 mod model;
 pub mod native;
+pub use native::mount_native;
 pub mod scenes;
 
 pub use contrast::{
