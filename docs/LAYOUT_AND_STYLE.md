@@ -624,6 +624,16 @@ extra styling. It has the shared style methods but no `child`/`gap`/
 are positioned in the scroll content's own coordinate space; the core also
 tells the backend the total content size so the native scrollbar is right.
 
+**Shrinking to a window.** A column or row that holds a scroll view may
+shrink below its content's height, so the scroll view inside takes the
+height left to it and scrolls. The core sets such a container's minimum
+height to 0 (unless the app set one) only where its height is bounded:
+under the window, or under a node with a fixed height. Inside another
+scroll view's content nothing is bounded, so a column there keeps its
+minimum. A fixed-height block in a scrolling page (a 220pt navigation
+split, say) then keeps its height, and the content after it starts below
+it.
+
 **The scroll gutter.** Where scroll bars are not overlays (Windows, and
 macOS or GNOME when the user sets them to always show), a vertical scroll
 bar takes width from the viewport. The backend reports it with

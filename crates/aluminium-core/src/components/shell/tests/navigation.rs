@@ -821,3 +821,90 @@ fn a_stacked_detail_releases_the_toolbars_sidebar_item() {
         assert!(ui.toolbar_item(W, "Show Sidebar").is_some(), "{name}");
     }
 }
+
+/// A navigation split in a fixed-height block of a scrolling page (the
+/// gallery's Navigation page): the content after the block starts below
+/// it. The split holds scroll views, which relax the minimum height of
+/// their ancestors so they can shrink to a window; the page's columns are
+/// in a scroll view's content, which has no height to shrink to, so they
+/// keep theirs. Relaxed, the page's stack shrank below the 220pt block and
+/// the next heading overlapped it (headless: "Below" at 137, not 239).
+#[test]
+fn a_split_in_a_fixed_height_block_of_a_scrolling_page_keeps_its_block() {
+    use crate::components::VStack;
+    use crate::view::{Column, Scroll};
+    for (name, platform) in PLATFORMS {
+        for caps in CAPS {
+            let current = signal(Some("inbox"));
+            let app = App::new().window(
+                Window::new("Gallery", move || {
+                    Scroll::new(
+                        Column::new().child(
+                            VStack::new()
+                                .child(Text::new("Above"))
+                                .child(Column::new().height(220.0).child(NavigationSplit::new(
+                                    move || {
+                                        Sidebar::new(current).section(
+                                            SidebarSection::new("Mail")
+                                                .item(SidebarItem::new("inbox", "Inbox")),
+                                        )
+                                    },
+                                    || Text::new("body"),
+                                )))
+                                .child(Text::new("Below"))
+                                .child(Column::new().height(900.0)),
+                        ),
+                    )
+                    .into()
+                })
+                .size(600.0, 400.0),
+            );
+            let ui = mount(app, platform, caps);
+            let frame = |t: &str| ui.absolute_frame(ui.find_by_text(t).expect(t));
+            let (above, below) = (frame("Above"), frame("Below"));
+            assert!(
+                below.y >= above.y + above.height + 220.0,
+                "{name} {caps:?}: \"Below\" at {} overlaps the 220pt block under \"Above\" ({above:?})",
+                below.y
+            );
+        }
+    }
+}
+
+/// A scroll view in another scroll view's content keeps the height of its
+/// content: nothing above it is bounded, so nothing is relaxed to let it
+/// shrink, and the text after it starts below it.
+#[test]
+fn a_scroll_view_in_a_scroll_views_content_keeps_its_height() {
+    use crate::view::{Column, Scroll};
+    for (name, platform) in PLATFORMS {
+        let app = App::new().window(
+            Window::new("Nested", move || {
+                Scroll::new(
+                    Column::new()
+                        .child(Text::new("Top"))
+                        .child(
+                            Column::new().child(Scroll::new(
+                                Column::new()
+                                    .child(Column::new().height(150.0))
+                                    .child(Text::new("Inner end")),
+                            )),
+                        )
+                        .child(Text::new("After"))
+                        .child(Column::new().height(900.0)),
+                )
+                .into()
+            })
+            .size(400.0, 300.0),
+        );
+        let ui = mount(app, platform, Caps::Full);
+        let frame = |t: &str| ui.absolute_frame(ui.find_by_text(t).expect(t));
+        let (inner_end, after) = (frame("Inner end"), frame("After"));
+        assert!(
+            after.y >= inner_end.y + inner_end.height,
+            "{name}: \"After\" at {} overlaps the inner scroll view's content ending at {}",
+            after.y,
+            inner_end.y + inner_end.height
+        );
+    }
+}
