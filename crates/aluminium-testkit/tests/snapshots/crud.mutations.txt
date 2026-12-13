@@ -142,7 +142,6 @@ SetProp { id: WidgetId(45), prop: Background(System(SelectedContentBackground)) 
 SetProp { id: WidgetId(46), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 }))) }
 # step 13: key Modifiers(0)+Home in window 1
 > KeyDown { id: WidgetId(3), key: Home, modifiers: Modifiers(0) }
-ScrollToVisible { id: WidgetId(20) }
 SetProp { id: WidgetId(32), prop: Text("John") }
 SetProp { id: WidgetId(38), prop: Text("Doe") }
 SetProp { id: WidgetId(20), prop: AccessibilitySelected(true) }
@@ -151,6 +150,7 @@ SetProp { id: WidgetId(21), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 255, b: 
 SetProp { id: WidgetId(45), prop: AccessibilitySelected(false) }
 SetProp { id: WidgetId(45), prop: Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })) }
 SetProp { id: WidgetId(46), prop: TextColor(Some(System(Label))) }
+ScrollToVisible { id: WidgetId(20) }
 # step 14: expect placeholder "Name" Text("John")
 # step 15: SetText("Muster") on placeholder "Filter by surname"
 > TextChanged { id: WidgetId(2), text: "Muster" }
@@ -215,7 +215,6 @@ SetFrame { id: WidgetId(57), frame: Rect { x: 8.0, y: 5.0, width: 200.0, height:
 # step 19: Focus on Surface[0]
 # step 20: key Modifiers(0)+Home in window 1
 > KeyDown { id: WidgetId(3), key: Home, modifiers: Modifiers(0) }
-ScrollToVisible { id: WidgetId(50) }
 Destroy { id: WidgetId(47) }
 Destroy { id: WidgetId(48) }
 Destroy { id: WidgetId(49) }
@@ -242,6 +241,7 @@ SetMenuItemState { item: MenuItemId(12), enabled: true, checked: None }
 SetProp { id: WidgetId(50), prop: AccessibilitySelected(true) }
 SetProp { id: WidgetId(50), prop: Background(System(SelectedContentBackground)) }
 SetProp { id: WidgetId(51), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 }))) }
+ScrollToVisible { id: WidgetId(50) }
 SetFrame { id: WidgetId(58), frame: Rect { x: 260.0, y: 20.0, width: 37.0, height: 19.0 } }
 SetFrame { id: WidgetId(59), frame: Rect { x: 260.0, y: 45.0, width: 360.0, height: 97.0 } }
 SetFrame { id: WidgetId(60), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
@@ -319,7 +319,6 @@ SetFrame { id: WidgetId(79), frame: Rect { x: 387.0, y: 234.0, width: 107.0, hei
 # step 32: Focus on Surface[0]
 # step 33: key Modifiers(0)+Home in window 1
 > KeyDown { id: WidgetId(3), key: Home, modifiers: Modifiers(0) }
-ScrollToVisible { id: WidgetId(52) }
 Destroy { id: WidgetId(77) }
 Destroy { id: WidgetId(78) }
 Destroy { id: WidgetId(79) }
@@ -346,6 +345,7 @@ SetMenuItemState { item: MenuItemId(12), enabled: true, checked: None }
 SetProp { id: WidgetId(52), prop: AccessibilitySelected(true) }
 SetProp { id: WidgetId(52), prop: Background(System(SelectedContentBackground)) }
 SetProp { id: WidgetId(53), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 }))) }
+ScrollToVisible { id: WidgetId(52) }
 SetFrame { id: WidgetId(80), frame: Rect { x: 260.0, y: 20.0, width: 37.0, height: 19.0 } }
 SetFrame { id: WidgetId(81), frame: Rect { x: 260.0, y: 45.0, width: 360.0, height: 97.0 } }
 SetFrame { id: WidgetId(82), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
