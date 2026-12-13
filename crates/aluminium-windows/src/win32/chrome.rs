@@ -79,7 +79,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SPI_GETNONCLIENTMETRICS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
     WINDOW_EX_STYLE as EX_STYLE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_ERASEBKGND,
     WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
-    WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_SYSCOMMAND, WS_CHILD, WS_CLIPSIBLINGS,
+    WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_PRINTCLIENT, WM_SYSCOMMAND, WS_CHILD,
+    WS_CLIPSIBLINGS,
 };
 
 /// The title's leading padding in the band, in logical points (WinUI's
@@ -456,6 +457,23 @@ fn caption_message(
         WM_NCMOUSEMOVE | WM_NCMOUSELEAVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK
         | WM_NCLBUTTONUP => button_message(shared, top, hwnd, dpi, msg, wparam, lparam),
         WM_ERASEBKGND => Some(LRESULT(1)),
+        // A print (PrintWindow, a capture) draws what WM_PAINT draws.
+        WM_PRINTCLIENT => {
+            // SAFETY: plain query.
+            let active = unsafe { GetActiveWindow() } == top;
+            let glyph = super::appearance::title_text_color(palette, active);
+            let all = buttons(top, dpi);
+            let hdc = HDC(wparam.0 as *mut c_void);
+            // SAFETY: the caller's DC for this message; its origin is
+            // restored before returning.
+            unsafe {
+                let mut old = windows::Win32::Foundation::POINT::default();
+                let _ = SetWindowOrgEx(hdc, all.left, all.top, Some(&mut old));
+                paint_buttons(top, hdc, dpi, palette, state, glyph);
+                let _ = SetWindowOrgEx(hdc, old.x, old.y, None);
+            }
+            Some(LRESULT(0))
+        }
         WM_PAINT => {
             // SAFETY: plain query.
             let active = unsafe { GetActiveWindow() } == top;

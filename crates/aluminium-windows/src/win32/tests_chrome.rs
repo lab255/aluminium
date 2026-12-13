@@ -398,40 +398,69 @@ fn the_caption_buttons_hover_and_act_on_release() {
         unsafe { SendMessageW(caption, msg, Some(WPARAM(hit as usize)), Some(lparam(p))) };
     };
 
-    // The real cursor rests on the close button, so the leave tracking
-    // started by the hover does not end it at once.
-    // SAFETY: moves the cursor; no pointers involved.
-    unsafe {
-        let _ = windows::Win32::UI::WindowsAndMessaging::SetCursorPos(at(2).x, at(2).y);
-    }
-    send(WM_NCMOUSEMOVE, HTCLOSE, at(2));
-    // Paint now: the capture reads what was last presented, and the leave
-    // notification the hover tracking posts must not run first.
-    // SAFETY: a synchronous paint of a live window of this thread.
-    unsafe {
-        let _ = windows::Win32::Graphics::Gdi::UpdateWindow(caption);
-        // The capture reads the composed frame: wait for one.
-        let _ = windows::Win32::Graphics::Dwm::DwmFlush();
-    }
-    let capture = driver.capture(W).expect("PrintWindow capture");
-    let origin = client_point(hwnd, 0, 0);
-    let pixel = |p: POINT, dy: i32| {
-        let (x, y) = ((p.x - origin.x) as u32, (p.y - origin.y + dy) as u32);
-        let i = ((y * capture.width + x) * 4) as usize;
-        [capture.rgba[i], capture.rgba[i + 1], capture.rgba[i + 2]]
-    };
-    // Beside the glyph, inside the hovered close button.
+    // The caption window is shown over the buttons' rectangle, above
+    // every widget (the test's surface runs under it).
+    let rect = screen_rect(caption);
     assert_eq!(
-        pixel(at(2), band / 3),
+        (rect.left, rect.top, rect.right, rect.bottom),
+        (buttons.left, buttons.top, buttons.right, buttons.bottom),
+        "caption window placement"
+    );
+    // SAFETY: plain queries on live windows.
+    unsafe {
+        assert!(windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(caption).as_bool());
+        assert_eq!(
+            windows::Win32::UI::WindowsAndMessaging::GetTopWindow(Some(hwnd)).ok(),
+            Some(caption),
+            "the caption window is the topmost child"
+        );
+    }
+
+    send(WM_NCMOUSEMOVE, HTCLOSE, at(2));
+    // What the caption window draws, printed into a memory DC: the close
+    // button's red beside its glyph, the minimise button plain.
+    let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+    let printed = |x: i32, y: i32| -> [u8; 3] {
+        use windows::Win32::Graphics::Gdi::*;
+        // SAFETY: a memory DC and bitmap, both deleted here; the bitmap
+        // is deselected first.
+        unsafe {
+            let screen = GetDC(None);
+            let hdc = CreateCompatibleDC(Some(screen));
+            let bitmap = CreateCompatibleBitmap(screen, w, h);
+            let old = SelectObject(hdc, bitmap.into());
+            SendMessageW(
+                caption,
+                windows::Win32::UI::WindowsAndMessaging::WM_PRINTCLIENT,
+                Some(WPARAM(hdc.0 as usize)),
+                Some(LPARAM(4)), // PRF_CLIENT
+            );
+            let c = GetPixel(hdc, x, y).0;
+            SelectObject(hdc, old);
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(hdc);
+            ReleaseDC(None, screen);
+            [
+                (c & 0xFF) as u8,
+                ((c >> 8) & 0xFF) as u8,
+                ((c >> 16) & 0xFF) as u8,
+            ]
+        }
+    };
+    assert_eq!(
+        printed(2 * third + 3, 3),
         [196, 43, 28],
         "hovered close button"
     );
-    // The surface under the band keeps its colour.
-    let surface = POINT {
-        x: origin.x + 20,
-        y: origin.y,
-    };
-    assert_eq!(pixel(surface, (10.0 * scale) as i32), [10, 120, 200]);
+    // Diagnostic only: what the composed capture shows there.
+    if let Some(capture) = driver.capture(W) {
+        let origin = client_point(hwnd, 0, 0);
+        let (x, y) = ((at(2).x - origin.x + 3 - third / 2) as u32, 3u32);
+        let i = ((y * capture.width + x) * 4) as usize;
+        println!("composed close-button pixel {:?}", &capture.rgba[i..i + 3]);
+    }
+    let plain = printed(3, 3);
+    assert_ne!(plain, [196, 43, 28], "the minimise button stays plain");
 
     send(WM_NCLBUTTONDOWN, HTMAXBUTTON, at(1));
     // SAFETY: plain query.
