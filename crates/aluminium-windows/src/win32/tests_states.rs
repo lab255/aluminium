@@ -511,3 +511,64 @@ fn a_themed_checkboxs_own_accessible_object_reports_its_state() {
     let state = own_acc_state(agree);
     assert_ne!(state & UNAVAILABLE, 0, "disabled: {state:#x}");
 }
+
+/// A disabled themed control (here a segmented control, a surface) is a
+/// disabled window: the driver and UI Automation report it disabled, and
+/// enabling it again restores both.
+#[test]
+fn a_disabled_themed_surface_is_disabled_natively() {
+    use aluminium_core::protocol::{Mutation, Prop};
+    use windows::core::BSTR;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, TreeScope_Descendants, UIA_NamePropertyId,
+    };
+    let _serial = serial();
+    let driver = start(window(|| {
+        ThemeScope::control_style(
+            ControlStyle::Themed,
+            aluminium_core::controls::Segmented::new(["Day", "Week"])
+                .enabled(false)
+                .a11y_label("Range"),
+        )
+        .into()
+    }));
+    let window = driver.window_hwnd(driver.windows()[0]).expect("window");
+    let surface = widget_of(&driver, uia_handle(window, "Range"));
+    let _com = super::util::ComGuard::init();
+    // SAFETY: COM on this thread; standard in-process activation.
+    let automation: IUIAutomation =
+        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.expect("UIA");
+    let uia_enabled = || -> bool {
+        // SAFETY: COM calls on live objects.
+        unsafe {
+            let condition = automation
+                .CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(BSTR::from("Range")))
+                .expect("condition");
+            automation
+                .ElementFromHandle(window)
+                .expect("window element")
+                .FindFirst(TreeScope_Descendants, &condition)
+                .expect("the element")
+                .CurrentIsEnabled()
+                .expect("IsEnabled")
+                .as_bool()
+        }
+    };
+    assert!(
+        !driver.snapshot(surface).unwrap().enabled,
+        "disabled window"
+    );
+    assert!(!uia_enabled(), "UIA reports it disabled");
+    super::dispatch::apply_batch(
+        &driver.session().shared,
+        vec![Mutation::SetProp {
+            id: surface,
+            prop: Prop::Enabled(true),
+        }],
+    )
+    .expect("apply");
+    assert!(driver.snapshot(surface).unwrap().enabled, "enabled again");
+    assert!(uia_enabled(), "UIA reports it enabled");
+}
