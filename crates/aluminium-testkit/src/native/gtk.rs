@@ -344,6 +344,14 @@ impl NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
+    /// The table the backend's core lays out with (`UiCore::metrics`).
+    fn installed_layout_metrics(
+        &self,
+    ) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
+        let metrics = self.driver.core().metrics();
+        Some((metrics.platform(), metrics.layout_metrics()))
+    }
+
     /// GTK maps the widget's allocation origin (`compute_point`, which
     /// counts each viewport's scroll offset and where a paned placed its
     /// children) into the coordinate space of the top-level frames: that of

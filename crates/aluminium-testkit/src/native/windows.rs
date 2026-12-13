@@ -158,6 +158,14 @@ impl BackendTestDriver for NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
+    /// The table the backend's core lays out with (`UiCore::metrics`).
+    fn installed_layout_metrics(
+        &self,
+    ) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
+        let metrics = self.driver.core().metrics();
+        Some((metrics.platform(), metrics.layout_metrics()))
+    }
+
     /// Win32 maps the widget's rectangle into its window's client area
     /// (`MapWindowPoints`, the driver's `window_frame`), which counts a
     /// scroll view's offset and where a split view put its panes.

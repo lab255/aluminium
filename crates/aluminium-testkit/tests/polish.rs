@@ -1113,6 +1113,8 @@ fn a_dark_mount_resolves_the_views_colours_dark() {
 struct Dropping {
     inner: aluminium_testkit::HeadlessDriver,
     dropped: Option<aluminium_core::WidgetId>,
+    /// The metrics table its core lays out with, as it reports it.
+    installed: Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)>,
 }
 
 impl aluminium_core::inspect::BackendTestDriver for Dropping {
@@ -1153,6 +1155,11 @@ impl aluminium_testkit::TestDriverExt for Dropping {
     }
     fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
         self.inner.capabilities()
+    }
+    fn installed_layout_metrics(
+        &self,
+    ) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
+        self.installed
     }
     fn native_tree(
         &self,
@@ -1242,6 +1249,7 @@ fn native_polish_expects_the_tree_at_each_size() {
     let mut dropping = Dropping {
         inner,
         dropped: Some(always),
+        installed: None,
     };
     let error = polish::mount_native(&mut dropping, options, content).expect_err("dropped");
     assert!(error.contains("is not in the native tree"), "{error}");
@@ -1334,8 +1342,62 @@ fn a_widget_shown_only_when_wider_is_required_natively() {
     let mut dropping = Dropping {
         inner: aluminium_testkit::HeadlessDriver::new(options.app(content)),
         dropped: Some(wide),
+        installed: None,
     };
     let error = polish::mount_native(&mut dropping, options, content)
         .expect_err("the backend never shows the wide-only label");
     assert!(error.contains(&wide.to_string()), "{error}");
+}
+
+/// `metric_matches_platform` compares the table the driver's core lays out
+/// with (`UiCore::metrics`, the backend's production table) with the
+/// platform reference: a wrong window margin (20 changed to 120) is
+/// reported. A core on the default table (another platform's) or a driver
+/// that does not report its table leaves the comparison pending.
+#[test]
+fn the_backends_installed_metrics_table_is_compared() {
+    use aluminium_core::Platform;
+    use aluminium_testkit::polish::{scenes, Controls};
+    let run = |preset: Preset, installed| {
+        let options =
+            polish::MountOptions::new(preset, scenes::SIZE).controls(Controls::CoreDefault);
+        let content = scenes::stack(Fault::None);
+        let mut driver = Dropping {
+            inner: aluminium_testkit::HeadlessDriver::new(options.app(content.clone())),
+            dropped: None,
+            installed,
+        };
+        polish::native::mount_native(&mut driver, options, content).expect("mounts")
+    };
+    let right = polish::PlatformReference::of(Preset::MacOS).layout;
+    let layout = run(Preset::MacOS, Some((Platform::MacOS, right)));
+    assert_eq!(
+        polish::pending_criteria(&layout),
+        vec![],
+        "a read table is judged"
+    );
+    let reports = |layout: &polish::Layout| -> Vec<String> {
+        polish::metric_matches_platform(layout)
+            .into_iter()
+            .map(|v| v.message)
+            .filter(|m| m.contains("the backend reports"))
+            .collect()
+    };
+    assert_eq!(reports(&layout), Vec::<String>::new());
+    let mut wrong = right;
+    wrong.window_margin = 120.0;
+    let layout = run(Preset::MacOS, Some((Platform::MacOS, wrong)));
+    let found = reports(&layout);
+    assert!(
+        found.iter().any(|m| m.contains("window_margin = 120")),
+        "{found:#?}"
+    );
+    // The core's default table reports macOS: it says nothing about GNOME.
+    let layout = run(Preset::Gnome, Some((Platform::MacOS, right)));
+    assert_eq!(reports(&layout), Vec::<String>::new());
+    let pending = polish::pending_criteria(&layout);
+    assert_eq!(pending.len(), 1, "{pending:#?}");
+    assert!(pending[0].reason.contains("MacOS"), "{pending:#?}");
+    let layout = run(Preset::MacOS, None);
+    assert_eq!(polish::pending_criteria(&layout).len(), 1);
 }

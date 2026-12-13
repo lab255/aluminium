@@ -138,6 +138,17 @@ pub trait TestDriverExt: BackendTestDriver {
         None
     }
 
+    /// The metrics table the driver's core lays out with
+    /// (`UiCore::metrics`): its platform and layout metrics. A backend in
+    /// production mode installs its own table there; a test driver in
+    /// heuristic mode may keep the core's defaults, which report another
+    /// platform. `None` (the default): the driver does not say.
+    fn installed_layout_metrics(
+        &self,
+    ) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
+        None
+    }
+
     /// The titles of the alerts `window` shows, front first, read from
     /// the platform. `None` (the default): the driver cannot tell.
     fn alert_titles(&self, window: WindowId) -> Option<Vec<String>> {
@@ -959,6 +970,13 @@ impl TestDriverExt for HeadlessDriver {
 
     fn alert_titles(&self, window: WindowId) -> Option<Vec<String>> {
         self.target.alert_titles(window).ok()
+    }
+
+    fn installed_layout_metrics(
+        &self,
+    ) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
+        let metrics = self.target.ui.core().metrics();
+        Some((metrics.platform(), metrics.layout_metrics()))
     }
 
     fn window_frame(&self, id: WidgetId) -> Option<Result<aluminium_core::Rect, String>> {

@@ -629,6 +629,7 @@ impl Model {
             nodes,
             index_of,
             resized: Vec::new(),
+            installed: None,
             menu_bar: self.menu_bar.clone(),
             toolbars: self.toolbars.clone().into_iter().collect(),
             context_menus: self.context_menus.clone(),
@@ -898,6 +899,11 @@ pub struct Layout {
     pub menu_bar: Vec<NativeMenu>,
     /// Each window's toolbar as the core sent it (`SetToolbar`).
     pub toolbars: Vec<(WindowId, NativeToolbar)>,
+    /// The metrics table the driver's core lays out with, as the driver
+    /// reports it (`UiCore::metrics`: the backend's production table once
+    /// the backend installs it): its platform and layout metrics. `None`
+    /// for a shadow-only layout or a driver that does not report it.
+    pub installed: Option<(Platform, LayoutMetrics)>,
     /// Every widget's context menu, as shown when requested
     /// (`ShowContextMenu`).
     pub context_menus: Vec<(WidgetId, NativeMenu)>,

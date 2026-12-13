@@ -241,6 +241,14 @@ impl BackendTestDriver for NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
+    /// The table the backend's core lays out with (`UiCore::metrics`).
+    fn installed_layout_metrics(
+        &self,
+    ) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
+        let metrics = self.driver.core().metrics();
+        Some((metrics.platform(), metrics.layout_metrics()))
+    }
+
     /// AppKit converts the widget's bounds (`convertRect:toView:`) into
     /// the coordinate space of the top-level frames: that of the superview
     /// of the outermost widget view above it. The conversion counts each

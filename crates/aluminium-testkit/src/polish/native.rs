@@ -69,6 +69,7 @@ pub fn mount_native<D: TestDriverExt>(
         None => options,
     };
     let mut layout = mount_with(options, content);
+    layout.installed = driver.installed_layout_metrics();
     // The widgets the shadow has after each resize (resized in lockstep,
     // as below): what the backend must show at that size. A widget the app
     // removes at a size (a responsive layout) is not expected there.
