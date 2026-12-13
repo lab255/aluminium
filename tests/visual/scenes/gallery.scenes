@@ -4,8 +4,8 @@
 # the same page, named for the spec's scene list.
 #
 # Pages are chosen from the keyboard, as a sidebar row selects on a press
-# rather than on a click: focus a section's list (Surface#2 is
-# "Components", Surface#10 "System") and type the page's first letter, or
+# rather than on a click: focus a section's list by its accessible name
+# ("Components" or "System") and type the page's first letter, or
 # End for the last page of the section. Each scene starts from a fresh
 # window at the default size (960 × 640).
 
@@ -23,83 +23,83 @@ scene controls-focus-text
   expect-shown "Text entry"
 
 scene text
-  focus Surface#2
+  focus label "Components"
   key t
   expect-shown "Type ramp"
 
 scene forms
-  focus Surface#2
+  focus label "Components"
   key f
   expect-shown "Grouped"
 
 scene forms-error
-  focus Surface#2
+  focus label "Components"
   key f
   type id forms.email.error "not-an-email"
   expect-shown "Enter a valid email address."
 
 scene lists
-  focus Surface#2
+  focus label "Components"
   key l
   expect-shown "Single selection"
 
 scene dialogs-alert
-  focus Surface#2
+  focus label "Components"
   key d
   click id dialogs.alert
 
 scene dialogs-alert-destructive
-  focus Surface#2
+  focus label "Components"
   key d
   click id dialogs.alert-destructive
 
 scene dialogs-dialog
-  focus Surface#2
+  focus label "Components"
   key d
   click id dialogs.dialog
   expect-shown "New Project"
 
 scene navigation
-  focus Surface#2
+  focus label "Components"
   key n
   expect-shown "Tabs"
 
 # The inspector needs an expanded window (1000 points or more).
 scene navigation-inspector
   resize 1200 640
-  focus Surface#2
+  focus label "Components"
   key n
   expect-shown "Inspector"
 
 scene feedback
-  focus Surface#2
+  focus label "Components"
   key End
   expect-shown "Banners"
 
 scene feedback-toast
-  focus Surface#2
+  focus label "Components"
   key End
   click id feedback.toast-undo
   expect-shown "Note deleted"
 
 scene layout
-  focus Surface#10
+  focus label "System"
   key l
   expect-shown "Metrics overlay"
 
 scene layout-metrics
-  focus Surface#10
+  focus label "System"
   key l
   toggle id layout.metrics.toggle
 
 scene kit
-  focus Surface#10
+  focus label "System"
   key End
   expect-shown "Sorbet"
 
 # The minimum size: the sidebar collapses and the page is kept.
 scene compact
-  focus Surface#2
+  focus label "Components"
   key l
   resize 480 400
   expect-shown "Show Sidebar"

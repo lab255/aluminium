@@ -337,10 +337,6 @@ pub fn window(gallery: Gallery) -> View {
 /// The sidebar: Components and System, filtered by the toolbar search
 /// (case-insensitive). A filtered-out destination stays selected.
 pub fn sidebar(gallery: Gallery) -> View {
-    // The `Dyn` sits in a surface of its own: rebuilt straight inside the
-    // split view's pane, its new widgets were placed against a widget
-    // outside the pane (reported to WS-3/WS-10B).
-    // TODO(WS-3): drop the wrapper once #49 (fixed in 9e103a4) merges.
     let rebuilt = Dyn::new(move || {
         let query = gallery.filter.with(|f| f.trim().to_lowercase());
         let shown = |d: &Destination| query.is_empty() || d.title().to_lowercase().contains(&query);
@@ -372,7 +368,7 @@ pub fn sidebar(gallery: Gallery) -> View {
         sidebar.into()
     })
     .container_style(fill());
-    Surface::new().grow().child(rebuilt).into()
+    rebuilt.into()
 }
 
 /// The detail pane: the selected destination's page.
