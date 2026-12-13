@@ -4,7 +4,7 @@
 use super::{align_offset, measure, window_name, Command, PlatformReference, Preset, Tag};
 use aluminium_core::headless::headless_capabilities;
 use aluminium_core::metrics::{ContentPlacement, ControlMetrics, DefaultMetrics, PlatformMetrics};
-use aluminium_core::protocol::NativeToolbar;
+use aluminium_core::protocol::{split_pane_offsets_in, NativeToolbar, SplitPane};
 use aluminium_core::theme::{ColorToken, LayoutMetrics, Platform, Theme};
 use aluminium_core::{
     App, Appearance, ButtonRole, ColorValue, ControlSize, Event, HeuristicMeasurer, MenuBar,
@@ -479,7 +479,9 @@ impl Model {
         loop {
             match parent {
                 NativeParent::Window(w) => return Some(w),
-                NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) => {
+                NativeParent::ScrollContent(p)
+                | NativeParent::SurfaceContent(p)
+                | NativeParent::SplitPane { split: p, .. } => {
                     parent = self.widgets.get(&p)?.parent;
                 }
                 _ => return None,
@@ -497,10 +499,16 @@ impl Model {
             _ => None,
         });
         let mut parent = w.parent;
-        while let NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) = parent {
+        while let Some(p) = container(parent) {
             let Some(pw) = self.widgets.get(&p) else {
                 break;
             };
+            if let NativeParent::SplitPane { pane, .. } = parent {
+                let panes = last_split_panes(&pw.props);
+                let (offset, collapsed) = pane_origin(&panes, pw.frame.width, pane);
+                frame.x += offset;
+                hidden |= collapsed;
+            }
             frame.x += pw.frame.x;
             frame.y += pw.frame.y;
             hidden |= last_bool(&pw.props, |p| match p {
@@ -550,6 +558,7 @@ impl Model {
                 native_first_baseline: None,
                 native_alignment_rect: None,
                 body_size: metrics.body_font().size,
+                split_panes: Vec::new(),
             };
             for prop in &w.props {
                 node.apply(prop);
@@ -599,6 +608,40 @@ impl Model {
             commands: options.commands.clone(),
         }
     }
+}
+
+/// The widget whose content `parent` is: a scroll view, a surface or a
+/// split view (`None` for a window).
+pub(crate) fn container(parent: NativeParent) -> Option<WidgetId> {
+    match parent {
+        NativeParent::ScrollContent(p)
+        | NativeParent::SurfaceContent(p)
+        | NativeParent::SplitPane { split: p, .. } => Some(p),
+        _ => None,
+    }
+}
+
+/// Where pane `pane` of a split view `width` wide starts, from the split
+/// view's leading edge (panes sit side by side, as the core lays them
+/// out), and whether it is collapsed (which hides its content).
+pub(crate) fn pane_origin(panes: &[SplitPane], width: f32, pane: u32) -> (f32, bool) {
+    let offset = split_pane_offsets_in(panes, width)
+        .get(pane as usize)
+        .copied()
+        .unwrap_or(0.0);
+    let collapsed = panes.get(pane as usize).is_some_and(|p| p.collapsed);
+    (offset, collapsed)
+}
+
+fn last_split_panes(props: &[Prop]) -> Vec<SplitPane> {
+    props
+        .iter()
+        .rev()
+        .find_map(|p| match p {
+            Prop::SplitPanes(panes) => Some(panes.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
 }
 
 fn last_bool(props: &[Prop], f: impl Fn(&Prop) -> Option<bool>) -> bool {
@@ -659,6 +702,8 @@ pub struct Node {
     pub native_alignment_rect: Option<Rect>,
     /// The body font size of the metrics laid out with.
     pub body_size: f32,
+    /// A split view's panes, as the core set them (`Prop::SplitPanes`).
+    pub split_panes: Vec<SplitPane>,
     clickable: bool,
     focusable: bool,
 }
@@ -667,6 +712,7 @@ impl Node {
     fn apply(&mut self, prop: &Prop) {
         match prop {
             Prop::Text(t) => self.text = t.clone(),
+            Prop::SplitPanes(panes) => self.split_panes = panes.clone(),
             Prop::FontSize(s) => self.font.size = *s,
             Prop::Bold(b) => self.font = self.font.clone().bold(*b),
             Prop::FontWeight(w) => self.font.weight = *w,
@@ -968,7 +1014,7 @@ impl Layout {
     pub fn background_behind(&self, node: &Node) -> Rgba {
         let mut layers = Vec::new();
         let mut parent = node.parent;
-        while let NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p) = parent {
+        while let Some(p) = container(parent) {
             let Some(pn) = self.by_id(p) else { break };
             if let Some(bg) = pn.background {
                 layers.push(self.rgba(bg));

@@ -745,3 +745,44 @@ fn mount_native_reads_back_a_driver_the_caller_started() {
         assert_eq!(misaligned, fault == Fault::MisalignedLabel, "{fault:?}");
     }
 }
+
+/// A split view's panes are native containers: the polish model mounts the
+/// widgets inside them, in window coordinates (the second pane starts
+/// after the first pane and the divider), not the split view alone.
+#[test]
+fn split_view_panes_are_descended_into() {
+    use aluminium_core::prelude::*;
+    use aluminium_core::protocol::SPLIT_DIVIDER_THICKNESS;
+    let layout = polish::mount(Preset::MacOS, (800.0, 400.0), || {
+        SplitView::new()
+            .pane(Pane::new(Text::new("sidebar").test_id("sidebar")).size(200.0))
+            .pane(Pane::new(Text::new("detail").test_id("detail")))
+            .into()
+    });
+    let find = |text: &str| {
+        layout
+            .nodes
+            .iter()
+            .find(|n| n.text == text)
+            .unwrap_or_else(|| panic!("no {text:?} node in {:#?}", layout.nodes.len()))
+    };
+    let split = layout
+        .nodes
+        .iter()
+        .find(|n| n.kind == WidgetKind::SplitView)
+        .expect("the split view");
+    let sidebar = find("sidebar");
+    let detail = find("detail");
+    assert!(sidebar.visible && detail.visible);
+    assert!(
+        (sidebar.frame.x - split.frame.x).abs() < 0.01,
+        "{:?}",
+        sidebar.frame
+    );
+    let pane_1 = split.frame.x + 200.0 + SPLIT_DIVIDER_THICKNESS;
+    assert!(
+        detail.frame.x >= pane_1 - 0.01,
+        "detail at {:?}, pane 1 starts at {pane_1}",
+        detail.frame
+    );
+}

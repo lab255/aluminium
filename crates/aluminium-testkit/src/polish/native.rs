@@ -179,10 +179,19 @@ fn frames<D: TestDriverExt>(
         let (mut frame, mut hidden) = local[id];
         let mut origin = (0.0, 0.0);
         let mut up = parent.get(id).copied();
-        while let Some(NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p)) = up {
+        while let Some(p) = up.and_then(super::model::container) {
             let Some((pf, ph)) = local.get(&p).copied() else {
                 break;
             };
+            if let Some(NativeParent::SplitPane { pane, .. }) = up {
+                // Pane offsets from the core's panes, at the split view's
+                // native width (the backend places panes from them).
+                let panes = layout.by_id(p).map(|n| n.split_panes.as_slice());
+                let (offset, collapsed) =
+                    super::model::pane_origin(panes.unwrap_or(&[]), pf.width, pane);
+                origin.0 += offset;
+                hidden |= collapsed;
+            }
             origin.0 += pf.x;
             origin.1 += pf.y;
             hidden |= ph;
