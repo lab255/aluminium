@@ -190,6 +190,12 @@ pub fn missing_readback(field: Field) -> String {
     )
 }
 
+/// The error for a value the driver cannot read back that is not a
+/// [`Field`] of a widget (a window's insets): `missing-readback <name>`.
+pub fn missing_readback_named(name: &str) -> String {
+    format!("{MISSING_READBACK}{name}` back (see aluminium_testkit::native::hooks)")
+}
+
 /// The WS-1D method an input needs, for the inputs that have no test-kit
 /// hook (see [`missing_unified`]).
 pub fn unified_signature(input: &crate::Input) -> Option<&'static str> {

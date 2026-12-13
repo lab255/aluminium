@@ -1954,7 +1954,10 @@ fn window_insets() -> Scenario {
             Window::new("Insets", || {
                 SafeArea::new(
                     Text::dynamic(|| {
-                        format!("clears the title bar {}", use_window_insets().top >= 28.0)
+                        format!(
+                            "clears the title bar {}",
+                            use_window_insets().top >= TITLE_BAR
+                        )
                     })
                     .test_id("label"),
                 )
@@ -1964,8 +1967,16 @@ fn window_insets() -> Scenario {
             .size(420.0, 300.0),
         )
     })
+    // The app sees the reported inset as a title bar of at least 28pt…
+    .expect_text(Locator::test_id("label"), "clears the title bar true")
+    // …the window reports it, and the safe area puts the label below it.
+    .expect_clears_title_bar(Locator::test_id("label"), TITLE_BAR)
     .snapshot("insets")
 }
+
+/// The shortest title bar a full-size-content window may report: macOS's
+/// standard title bar (28pt), which the others' exceed.
+const TITLE_BAR: f32 = 28.0;
 
 /// `SetToolbar`, `SetToolbarItemState`, `ToolbarAction` and
 /// `ToolbarSearchChanged`.

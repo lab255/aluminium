@@ -610,8 +610,55 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
     /// The driver's clipboard, if it equals the shadow's.
     /// Placed by the shadow: frames match the backend's after every step
     /// (they are compared), so the point is where the platform shows it.
-    fn window_point(&self, id: WidgetId) -> Result<(WindowId, f32, f32), String> {
-        self.shadow.window_point(id)
+    /// Placed natively: the widget's frame as the driver reads it back,
+    /// plus each native ancestor's (the frames a production capture may
+    /// let differ from the shadow's). A split pane starts where the split
+    /// view's dividers put it, from the panes the backend was given and the
+    /// split view's native width.
+    fn window_frame(&self, id: WidgetId) -> Result<(WindowId, aluminium_core::Rect), String> {
+        let tree = self.driver_tree();
+        let native = |id: WidgetId| -> Result<(aluminium_core::Rect, NativeParent), String> {
+            let node = tree
+                .node(id)
+                .ok_or_else(|| format!("{id} is not in the native tree"))?;
+            let state = node
+                .state
+                .as_ref()
+                .ok_or_else(|| format!("{id} has no native widget"))?;
+            Ok((state.frame, node.parent))
+        };
+        let (mut frame, mut parent) = native(id)?;
+        loop {
+            let container = match parent {
+                NativeParent::Window(window) => return Ok((window, frame)),
+                other => {
+                    crate::tree::container_of(other).ok_or_else(|| format!("{id} has no window"))?
+                }
+            };
+            let (outer, up) = native(container)?;
+            if let NativeParent::SplitPane { split, pane } = parent {
+                let panes = self
+                    .shadow
+                    .ui
+                    .widgets
+                    .get(&split)
+                    .map(|w| w.chrome.split_panes.clone())
+                    .unwrap_or_default();
+                let offsets = aluminium_core::protocol::split_pane_offsets_in(&panes, outer.width);
+                frame.x += offsets.get(pane as usize).copied().unwrap_or(0.0);
+            }
+            frame.x += outer.x;
+            frame.y += outer.y;
+            parent = up;
+        }
+    }
+
+    /// The insets the platform reports, read back through the driver
+    /// ([`TestDriverExt::window_insets`]).
+    fn window_insets(&self, window: WindowId) -> Result<aluminium_core::WindowInsets, String> {
+        self.driver
+            .window_insets(window)
+            .ok_or_else(|| crate::native::hooks::missing_readback_named("window_insets"))
     }
 
     fn clipboard(&self) -> Result<Option<String>, String> {
@@ -798,6 +845,10 @@ impl TestDriverExt for HeadlessDriver {
 
     fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
         Some(self.target.ui.capabilities())
+    }
+
+    fn window_insets(&self, window: WindowId) -> Option<aluminium_core::WindowInsets> {
+        self.target.window_insets(window).ok()
     }
 
     fn opened_urls(&self) -> Result<Vec<String>, String> {

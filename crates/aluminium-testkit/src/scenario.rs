@@ -454,11 +454,17 @@ pub enum Step {
     /// The URLs the app opened since [`Step::InterceptOpenUrl`], in order.
     ExpectOpenedUrls(Vec<String>),
     /// Press and release the primary pointer button at the centre of the
-    /// located widget, in its window's coordinates (placed by the
-    /// reference layout, [`ScenarioTarget::window_point`]). For what takes
-    /// pointer events rather than clicks: a list row, located by its
-    /// title, gets the press its label lets through.
+    /// located widget, in its window's coordinates (where the target shows
+    /// it, [`ScenarioTarget::window_frame`]). For what takes pointer events
+    /// rather than clicks: a list row, located by its title, gets the press
+    /// its label lets through.
     PointerClick { target: Locator },
+    /// The located widget's window reports a top inset (its title bar, and
+    /// toolbar) of at least `bar` points, and the widget's top edge clears
+    /// it: content in a full-size-content window is not under the title
+    /// bar. Both read back from the target
+    /// ([`ScenarioTarget::window_insets`], [`ScenarioTarget::window_frame`]).
+    ExpectClearsTitleBar { target: Locator, bar: f32 },
 }
 
 /// A pointer press: WS-1D's `inspect::PointerPress`, mirrored until that
@@ -612,6 +618,9 @@ impl fmt::Display for Step {
             Step::ExpectClipboard(text) => write!(f, "expect the clipboard to hold {text:?}"),
             Step::ExpectOpenedUrls(urls) => write!(f, "expect opened URLs {urls:?}"),
             Step::PointerClick { target } => write!(f, "pointer click at the centre of {target}"),
+            Step::ExpectClearsTitleBar { target, bar } => {
+                write!(f, "expect {target} below a title bar of at least {bar}pt")
+            }
         }
     }
 }
@@ -1016,6 +1025,15 @@ impl Scenario {
         })
     }
 
+    /// Expect `target` below its window's title bar, which is at least
+    /// `bar` points tall ([`Step::ExpectClearsTitleBar`]).
+    pub fn expect_clears_title_bar(self, target: impl Into<Locator>, bar: f32) -> Self {
+        self.step(Step::ExpectClearsTitleBar {
+            target: target.into(),
+            bar,
+        })
+    }
+
     pub fn expect_opened_urls(self, urls: &[&str]) -> Self {
         self.step(Step::ExpectOpenedUrls(
             urls.iter().map(|u| u.to_string()).collect(),
@@ -1285,10 +1303,20 @@ pub trait ScenarioTarget {
         Err("this target cannot read the clipboard".to_string())
     }
 
-    /// Widget `id`'s centre in its window's content coordinates, and the
-    /// window ([`Step::PointerClick`]). The default refuses.
-    fn window_point(&self, id: WidgetId) -> Result<(WindowId, f32, f32), String> {
+    /// Widget `id`'s frame in its window's content coordinates, and the
+    /// window, as this target shows it ([`Step::PointerClick`],
+    /// [`Step::ExpectClearsTitleBar`]). The default refuses.
+    fn window_frame(&self, id: WidgetId) -> Result<(WindowId, Rect), String> {
         Err(format!("this target cannot place {id} in its window"))
+    }
+
+    /// The insets `window` reports ([`Step::ExpectClearsTitleBar`]). The
+    /// default cannot read them back.
+    fn window_insets(&self, window: WindowId) -> Result<aluminium_core::WindowInsets, String> {
+        let _ = window;
+        Err(crate::native::hooks::missing_readback_named(
+            "window_insets",
+        ))
     }
 
     /// The URLs opened since [`Step::InterceptOpenUrl`]
@@ -1716,7 +1744,8 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
             }
             Step::PointerClick { target: locator } => (|| {
                 let id = locator.resolve(&target.tree())?;
-                let (window, x, y) = target.window_point(id)?;
+                let (window, frame) = target.window_frame(id)?;
+                let (x, y) = (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0);
                 let press = PointerPress::new(aluminium_core::PointerButton::Primary);
                 target.input(&Input::PointerDown {
                     window,
@@ -1730,6 +1759,28 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                     y,
                     press,
                 })
+            })(),
+            Step::ExpectClearsTitleBar {
+                target: locator,
+                bar,
+            } => (|| {
+                let id = locator.resolve(&target.tree())?;
+                let (window, frame) = target.window_frame(id)?;
+                let insets = target.window_insets(window)?;
+                if insets.top < bar - 0.01 {
+                    return Err(format!(
+                        "expected a title bar of at least {bar}pt, but {window:?} reports a top \
+                         inset of {}",
+                        insets.top
+                    ));
+                }
+                if frame.y < insets.top - 0.01 {
+                    return Err(format!(
+                        "expected {id} to clear the top inset {}, but its top edge is at {}",
+                        insets.top, frame.y
+                    ));
+                }
+                Ok(())
             })(),
             Step::SimulateEnvironment(environment) => {
                 target.input(&Input::SimulateEnvironment(*environment))

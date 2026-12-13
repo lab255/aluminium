@@ -561,16 +561,19 @@ impl ScenarioTarget for HeadlessTarget {
         Ok(self.ui.chrome.clipboard.clone())
     }
 
-    fn window_point(&self, id: WidgetId) -> Result<(WindowId, f32, f32), String> {
+    fn window_frame(&self, id: WidgetId) -> Result<(WindowId, aluminium_core::Rect), String> {
         if !self.ui.widgets.contains_key(&id) {
             return Err(format!("{id} is not mounted"));
         }
-        let frame = self.ui.absolute_frame(id);
-        Ok((
-            self.ui.window_of(id),
-            frame.x + frame.width / 2.0,
-            frame.y + frame.height / 2.0,
-        ))
+        Ok((self.ui.window_of(id), self.ui.absolute_frame(id)))
+    }
+
+    fn window_insets(&self, window: WindowId) -> Result<aluminium_core::WindowInsets, String> {
+        self.ui
+            .windows
+            .get(&window)
+            .map(|w| w.insets)
+            .ok_or_else(|| format!("{window:?} is not open"))
     }
 
     fn opened_urls(&self) -> Result<Vec<String>, String> {

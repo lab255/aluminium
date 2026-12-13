@@ -115,6 +115,10 @@ pub struct MirrorWindow {
     pub open: bool,
     pub appearance: WindowAppearance,
     pub effective: Appearance,
+    /// The insets the window reports (the recorder reports the headless
+    /// title bar for a full-size-content window, when the core was told
+    /// the backend reports insets).
+    pub insets: WindowInsets,
 }
 
 /// A validating model of the native tree, built only from mutations.
@@ -223,11 +227,13 @@ impl Mirror {
                             open: true,
                             appearance: *appearance,
                             effective,
+                            insets: WindowInsets::ZERO,
                         },
                     );
                     reports.push((*window, effective));
                     if *style == WindowStyle::FullSizeContent && self.window_insets {
                         self.inset_reports.push((*window, HEADLESS_TITLEBAR_INSETS));
+                        self.window_mut(*window).insets = HEADLESS_TITLEBAR_INSETS;
                     }
                 }
                 Mutation::SetWindowTitle { window, title } => {
@@ -2035,16 +2041,19 @@ impl ScenarioTarget for RecordingTarget {
         Ok(self.mirror.clipboard.clone())
     }
 
-    fn window_point(&self, id: WidgetId) -> Result<(WindowId, f32, f32), String> {
+    fn window_frame(&self, id: WidgetId) -> Result<(WindowId, Rect), String> {
         let window = self
             .window_of(id)
             .ok_or_else(|| format!("{id} is in no window"))?;
-        let frame = self.mirror.absolute_frame(id);
-        Ok((
-            window,
-            frame.x + frame.width / 2.0,
-            frame.y + frame.height / 2.0,
-        ))
+        Ok((window, self.mirror.absolute_frame(id)))
+    }
+
+    fn window_insets(&self, window: WindowId) -> Result<WindowInsets, String> {
+        self.mirror
+            .windows
+            .get(&window)
+            .map(|w| w.insets)
+            .ok_or_else(|| format!("{window:?} is not open"))
     }
 
     fn opened_urls(&self) -> Result<Vec<String>, String> {
