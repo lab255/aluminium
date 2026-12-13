@@ -4,6 +4,7 @@
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
+use aluminium_core::runtime::UiCore;
 
 use super::common::{driver, SETTLE};
 
@@ -42,30 +43,40 @@ fn gallery_app() -> App {
 
 /// Every widget of the gallery appears in the platform accessibility tree
 /// with the role, name and state the headless reference gives it, in the
-/// same order and nesting.
+/// same order and nesting. The reference declares the backend's
+/// capabilities, so the core composes the same toolbar and split view for
+/// both.
 fn the_gallerys_accessibility_tree_is_the_headless_one() {
     let mut native = driver(gallery_app());
     native.pump(SETTLE);
-    let headless = HeadlessUi::new(gallery_app());
-    let expected = without_clock(&headless.a11y_tree());
-    let actual = without_clock(&native.a11y_tree());
+    let capabilities = native.core().capabilities();
+    let mut headless = HeadlessUi::from_core(UiCore::new(gallery_app()), capabilities);
+    let batch = headless.core().init();
+    headless.apply_mutations(batch);
+    let expected = without_unexposed_states(&headless.a11y_tree());
+    let actual = native.a11y_tree();
     assert_eq!(
         actual, expected,
         "\n--- native ---\n{actual}\n--- headless ---\n{expected}"
     );
 }
 
-/// The tree with the gallery's 1-second clock reading blanked: native
-/// timers run in real time and headless ones only when advanced, so on a
-/// slow machine the native clock may already have ticked.
-fn without_clock(tree: &str) -> String {
+/// The reference without the two states AppKit does not expose yet: a
+/// selected list row and a required field (the conformance expected-fail
+/// entry `accessibility-states`).
+// TODO(WS-4): drop this once AppKit exposes AccessibilitySelected and
+// AccessibilityRequired.
+fn without_unexposed_states(tree: &str) -> String {
     tree.lines()
-        .map(|line| match line.find("1-second clock: ") {
-            Some(at) => format!("{}1-second clock: _\"", &line[..at]),
-            None => line.to_string(),
+        .map(|line| {
+            // Bare flags only (`selected=` is the selected item's text).
+            let words: Vec<&str> = line
+                .split(' ')
+                .filter(|w| *w != "selected" && *w != "required")
+                .collect();
+            words.join(" ") + "\n"
         })
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect()
 }
 
 /// The accessibility props reach the platform tree: a label (and its

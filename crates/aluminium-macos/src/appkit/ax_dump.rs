@@ -39,7 +39,8 @@ fn role_name(role: &str, subrole: Option<&str>) -> Option<&'static str> {
         ("AXCheckBox", _) => "checkbox",
         ("AXRadioGroup", _) => "radio-group",
         ("AXSlider", _) => "slider",
-        ("AXProgressIndicator", _) => "progress",
+        // An indeterminate spinner reports itself as busy.
+        ("AXProgressIndicator" | "AXBusyIndicator", _) => "progress",
         ("AXPopUpButton", _) => "pop-up-button",
         ("AXTextField", Some("AXSecureTextField")) => "secure-text-field",
         ("AXTextField", _) => "text-field",
@@ -49,6 +50,7 @@ fn role_name(role: &str, subrole: Option<&str>) -> Option<&'static str> {
         ("AXScrollArea", _) => "scroll-area",
         ("AXSplitter", _) => "separator",
         ("AXList", _) => "list",
+        ("AXSplitGroup", _) => "split-group",
         _ => return None,
     })
 }
