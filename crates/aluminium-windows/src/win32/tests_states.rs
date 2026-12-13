@@ -291,3 +291,95 @@ fn a_themed_sliders_range_value_is_writable_and_indeterminate_progress_has_none(
         assert!(busy.is_err(), "an indeterminate progress bar has a value");
     }
 }
+
+/// The window handle of the element named `name` in `window`.
+fn uia_handle(
+    window: windows::Win32::Foundation::HWND,
+    name: &str,
+) -> windows::Win32::Foundation::HWND {
+    use windows::core::BSTR;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, TreeScope_Descendants, UIA_NamePropertyId,
+    };
+    let _com = super::util::ComGuard::init();
+    // SAFETY: COM on this thread; calls on live objects.
+    unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).expect("UIA");
+        let root = automation
+            .ElementFromHandle(window)
+            .expect("window element");
+        let condition = automation
+            .CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(BSTR::from(name)))
+            .expect("condition");
+        root.FindFirst(TreeScope_Descendants, &condition)
+            .expect("the element")
+            .CurrentNativeWindowHandle()
+            .expect("handle")
+    }
+}
+
+/// The MSAA state the window's own accessible object reports (what
+/// `WM_GETOBJECT` returns, before any annotation layer).
+fn own_acc_state(hwnd: windows::Win32::Foundation::HWND) -> i32 {
+    use windows::core::Interface;
+    use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::{IAccessible, ObjectFromLresult};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SendMessageW, CHILDID_SELF, OBJID_CLIENT, WM_GETOBJECT,
+    };
+    let _com = super::util::ComGuard::init();
+    // SAFETY: a synchronous WM_GETOBJECT to a live window of this thread,
+    // and the documented way to take its object.
+    unsafe {
+        let result: LRESULT = SendMessageW(
+            hwnd,
+            WM_GETOBJECT,
+            Some(WPARAM(0)),
+            Some(LPARAM(OBJID_CLIENT.0 as isize)),
+        );
+        assert_ne!(result.0, 0, "the window answers WM_GETOBJECT itself");
+        let mut raw = std::ptr::null_mut();
+        ObjectFromLresult(result, &IAccessible::IID, WPARAM(0), &mut raw).expect("object");
+        let acc = IAccessible::from_raw(raw);
+        let state = acc
+            .get_accState(&VARIANT::from(CHILDID_SELF as i32))
+            .expect("state");
+        i32::try_from(&state).expect("an integer state")
+    }
+}
+
+/// WS-2C item 2: a themed control's surface reports its state from its own
+/// props on its own accessible object (not only through the window's
+/// annotations): checked, and unavailable once disabled.
+#[test]
+fn a_themed_checkboxs_own_accessible_object_reports_its_state() {
+    use aluminium_core::protocol::{Mutation, Prop};
+    const UNAVAILABLE: i32 = 0x1;
+    const CHECKED: i32 = 0x10;
+    let _serial = serial();
+    let driver = start(themed_controls());
+    let window = driver.window_hwnd(driver.windows()[0]).expect("window");
+    let agree = uia_handle(window, "Agree");
+    let state = own_acc_state(agree);
+    assert_ne!(state & CHECKED, 0, "checked: {state:#x}");
+    assert_eq!(state & UNAVAILABLE, 0, "enabled: {state:#x}");
+    let id = driver
+        .widgets()
+        .into_iter()
+        .find(|&id| driver.hwnd(id) == Some(agree))
+        .expect("the checkbox's surface");
+    super::dispatch::apply_batch(
+        &driver.session().shared,
+        vec![Mutation::SetProp {
+            id,
+            prop: Prop::Enabled(false),
+        }],
+    )
+    .expect("apply");
+    let state = own_acc_state(agree);
+    assert_ne!(state & UNAVAILABLE, 0, "disabled: {state:#x}");
+}

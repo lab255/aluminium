@@ -421,7 +421,7 @@ pub(super) fn handle_surface_message(
         }
     }
     if msg == WM_GETOBJECT && clickable() {
-        return surface_acc::get_object(hwnd, wparam, lparam);
+        return surface_acc::get_object(shared, hwnd, wparam, lparam);
     }
     if msg == super::uia_provider::set_value_message() {
         // A themed slider's UIA SetValue (`uia_provider.rs`).

@@ -145,7 +145,11 @@ pub(super) fn apply_state(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
 
 /// The MSAA state bits (`STATE_SYSTEM_*`) widget annotations carry: a
 /// themed control's disabled and checked state, and `selected`.
-fn annotated_state(kind: WidgetKind, a: &A11yData, role: Option<AccessibilityRole>) -> u32 {
+pub(super) fn annotated_state(
+    kind: WidgetKind,
+    a: &A11yData,
+    role: Option<AccessibilityRole>,
+) -> u32 {
     const UNAVAILABLE: u32 = 0x1;
     const SELECTED: u32 = 0x2;
     const FOCUSABLE: u32 = 0x10_0000;
