@@ -364,3 +364,19 @@ fn run_until_idle_does_not_overflow_on_a_maximal_timer() {
     let error = ui.run_until_idle(Duration::MAX).unwrap_err();
     assert!(error.contains("still running"), "{error}");
 }
+
+/// Advancing a timer with a period near `u64::MAX` by a jump that, added
+/// to what it has already run, passes `u64::MAX`, does not overflow the
+/// clock: 1 ms, then `u64::MAX` ms, fires it exactly once.
+#[test]
+fn advancing_a_maximal_timer_past_u64_max_does_not_overflow() {
+    let ticks = signal(0u32);
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("Forever", move || {
+        interval(u64::MAX, move || ticks.update(|t| *t += 1)).detach();
+        Text::new("x").into()
+    })));
+    ui.advance_timers(1);
+    ui.advance_timers(u64::MAX);
+    assert_eq!(ticks.get_untracked(), 1);
+    assert_eq!(ui.next_timer_due(), Some(u64::MAX - 1));
+}
