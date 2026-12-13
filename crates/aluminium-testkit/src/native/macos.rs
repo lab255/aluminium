@@ -151,6 +151,25 @@ impl BackendTestDriver for NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
+    /// The content view's bounds less `contentLayoutRect` (what AppKit
+    /// says content can use unobscured), in whole half-points: the insets
+    /// the backend reports for a full-size-content window.
+    fn window_insets(&self, window: WindowId) -> Option<aluminium_core::WindowInsets> {
+        let native = self.driver.window(window)?;
+        let content = native.contentView()?;
+        let bounds = content.frame();
+        let layout = native.contentLayoutRect();
+        let top = bounds.size.height - (layout.origin.y + layout.size.height);
+        let leading = layout.origin.x - bounds.origin.x;
+        let trailing = bounds.size.width - (layout.origin.x + layout.size.width);
+        let clean = |v: f64| (v.max(0.0) * 2.0).round() as f32 / 2.0;
+        Some(aluminium_core::WindowInsets::new(
+            clean(top),
+            clean(leading),
+            clean(trailing),
+        ))
+    }
+
     /// What the backend declared to its core, for the shadow.
     fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
         Some(self.driver.core().capabilities())

@@ -1942,13 +1942,20 @@ fn log_view() -> Scenario {
 }
 
 /// `WindowInsetsChanged`: a full-size-content window reports the title
-/// bar it draws its content under, and padded content clears it.
+/// bar it draws its content under, and padded content clears it. The
+/// title bar is the platform's (AppKit's is 32pt on macOS 27), so the
+/// label says only that it is at least the reference's 28pt; natively the
+/// shadow takes the platform's insets (`TestDriverExt::window_insets`), so
+/// frames still compare exactly.
 fn window_insets() -> Scenario {
     Scenario::new("window-insets", || {
         App::new().window(
             Window::new("Insets", || {
                 SafeArea::new(
-                    Text::dynamic(|| format!("top {}", use_window_insets().top)).test_id("label"),
+                    Text::dynamic(|| {
+                        format!("clears the title bar {}", use_window_insets().top >= 28.0)
+                    })
+                    .test_id("label"),
                 )
                 .into()
             })
