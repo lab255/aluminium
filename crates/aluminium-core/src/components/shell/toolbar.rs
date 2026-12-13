@@ -197,8 +197,16 @@ impl From<Toolbar> for view::Toolbar {
         }
         if let Some(shell) = shell {
             let menu = primary_menu_commands(&shell, &shown);
+            let in_menu: Vec<String> = menu.iter().map(|c| c.props.id.clone()).collect();
             if !menu.is_empty() {
                 out = out.item(primary_menu_item(&shell, menu));
+            }
+            // This window's toolbar, as lowered now (a rebuild replaces it).
+            if let Some(window) = crate::runtime::WindowHandle::current() {
+                shell
+                    .reach
+                    .borrow_mut()
+                    .set_toolbar(window.id(), shown, in_menu);
             }
         }
         out
@@ -208,7 +216,6 @@ impl From<Toolbar> for view::Toolbar {
 /// The toolbar item for `command`.
 fn command_item(command: &Command, shell: &Rc<ShellShared>) -> view::ToolbarItem {
     let mut item = view::ToolbarItem::button(command.props.title.clone());
-    super::reachability::register_toolbar_command(&command.props.title, &command.props.id);
     if let Some(icon) = command.props.icon {
         item = item.icon(icon);
     }
@@ -277,12 +284,9 @@ fn primary_menu_item(shell: &Rc<ShellShared>, commands: Vec<Command>) -> view::T
                 for c in &commands {
                     let (weak, id, close) = (weak.clone(), c.props.id.clone(), close_inner.clone());
                     let enabled = c.clone();
-                    let handle = crate::runtime::FocusHandle::new();
-                    super::reachability::register_surface(&c.props.id, &handle);
                     column = column.child(slot_tagged(
                         Button::new(c.props.title.clone())
                             .button_style(ButtonStyle::Plain)
-                            .focus_handle(&handle)
                             .enabled(move || enabled.is_enabled())
                             .on_click(move || {
                                 let handle = close.borrow().clone();

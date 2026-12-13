@@ -33,6 +33,9 @@ pub(crate) struct ShellShared {
     /// The backend's platform, recorded as windows build (the menu bar is
     /// built where no core is current).
     platform: std::cell::Cell<Option<Platform>>,
+    /// Where the shell put each command, by id, for
+    /// [`command_reachability`](super::command_reachability).
+    pub(crate) reach: RefCell<super::reachability::Reach>,
 }
 
 /// The id of the command [`App::settings`] declares.
@@ -143,6 +146,9 @@ pub(crate) fn provide_window_shell(app: &App) {
             *name = Some(first.title.clone());
         }
     }
+    if let Some(shell) = &app.shell.0 {
+        THREAD_SHELL.with(|c| *c.borrow_mut() = Rc::downgrade(shell));
+    }
     provide_context(ShellContext {
         app: app.shell.0.clone(),
         window: Rc::new(WindowShell::default()),
@@ -207,7 +213,23 @@ impl Shell {
 /// window build or for an app with no [`App::name`], [`App::commands`] or
 /// [`App::settings`].
 pub fn use_shell() -> Option<Shell> {
-    shell_context().and_then(|c| c.app).map(Shell)
+    shell_context()
+        .and_then(|c| c.app)
+        .or_else(thread_shell)
+        .map(Shell)
+}
+
+thread_local! {
+    /// The shell of the app whose windows this thread builds (one app a UI
+    /// thread), for code running where no window's context is in scope:
+    /// an event handler (`open_settings` from a button), reachability.
+    static THREAD_SHELL: RefCell<std::rc::Weak<ShellShared>> =
+        const { RefCell::new(std::rc::Weak::new()) };
+}
+
+/// The shell of the app whose windows this thread builds, if any.
+pub(crate) fn thread_shell() -> Option<Rc<ShellShared>> {
+    THREAD_SHELL.with(|c| c.borrow().upgrade())
 }
 
 impl Shell {
@@ -264,6 +286,7 @@ impl App {
             Rc::new(crate::reactive::untrack(|| build())),
             platform_idiom().platform,
             Some(Rc::downgrade(&shell)),
+            None,
         );
         app.windows.push(window);
         app

@@ -134,22 +134,9 @@ pub(crate) fn current_idiom() -> Idiom {
     use_theme().with(|t| t.idiom)
 }
 
-/// The keyboard role of each action: Return's and Escape's bindings and
-/// the destructive style. Without a default action, the cancel action is
-/// also Return's, so Return never confirms a destructive action, whatever
-/// the platform does with an alert that names no default.
-fn keyboard_roles(roles: &[ActionRole]) -> Vec<ButtonRole> {
-    let no_default = !roles.contains(&ActionRole::Default);
-    roles
-        .iter()
-        .map(|r| match r {
-            ActionRole::Cancel if no_default => ButtonRole::Default,
-            r => r.button_role(),
-        })
-        .collect()
-}
-
-/// The action Return chooses: the default action, else the cancel action.
+/// The action Return chooses in a composed dialog: the default action,
+/// else the cancel action, which keeps Escape too. Never a destructive
+/// one.
 fn return_action(roles: &[ActionRole]) -> Option<usize> {
     roles
         .iter()
@@ -205,7 +192,10 @@ pub struct AlertProps {
 /// The idiom orders the actions ([`alert_order`]); Return chooses the
 /// [`ActionRole::Default`] action and Escape the [`ActionRole::Cancel`]
 /// one. A destructive action is never the default: with no default action,
-/// Return chooses nothing.
+/// Return chooses nothing and the alert stays up (a native alert button
+/// has one role, and the cancel button keeps Escape). A [`Dialog`],
+/// drawn by the core, gives Return to the cancel action instead, which
+/// keeps Escape too.
 ///
 /// ```no_run
 /// use aluminium_core::components::shell::{Alert, AlertAction};
@@ -287,7 +277,6 @@ impl Alert {
             self.props.actions.clone()
         };
         let roles = normalise(&actions);
-        let keys = keyboard_roles(&roles);
         let order = alert_order(idiom, &roles);
         let mut options = AlertOptions::new(self.props.title.clone())
             .style(self.props.style)
@@ -299,7 +288,11 @@ impl Alert {
             options = options.message(message.clone());
         }
         for &i in &order {
-            options = options.button(AlertButton::new(actions[i].title.clone()).role(keys[i]));
+            // The roles as declared: a cancel button keeps Escape, and with
+            // no default button the platform leaves Return unbound (one
+            // role a button: it cannot answer both).
+            options = options
+                .button(AlertButton::new(actions[i].title.clone()).role(roles[i].button_role()));
         }
         (options, order)
     }
@@ -532,7 +525,19 @@ impl Dialog {
         };
         let cancel = roles.iter().position(|r| *r == ActionRole::Cancel);
         let default = return_action(&roles);
-        let keys = keyboard_roles(&roles);
+        let declared_default = roles.contains(&ActionRole::Default);
+        // With no default action Return goes to the cancel action, whose
+        // button keeps Escape: a role surface takes Return where the
+        // backend has them (inside the modal surface, or ahead of the
+        // content beneath without one), the panel's handler otherwise.
+        let surface_roles = crate::runtime::with_current_host(|host, _, _| {
+            host.capabilities().surface_button_roles
+        })
+        .unwrap_or(false);
+        let return_surface = match default {
+            Some(i) if roles_cap || (modal && surface_roles && !declared_default) => Some(i),
+            _ => None,
+        };
         let title = props.title.clone();
         let focus = crate::runtime::FocusHandle::default();
         let focus_after = focus.clone();
@@ -546,7 +551,7 @@ impl Dialog {
                 // The cancel action's keyboard binding is the scrim's when
                 // the backend takes roles on surfaces: it comes before any
                 // button of the content beneath.
-                let role = match keys[i] {
+                let role = match roles[i].button_role() {
                     // Return and Escape are the role surfaces' below.
                     ButtonRole::Default | ButtonRole::Cancel if roles_cap => ButtonRole::Normal,
                     role => role,
@@ -622,7 +627,7 @@ impl Dialog {
                 .justify(Justify::Center)
                 .align(Align::Center)
                 .child(scrim);
-            if let (true, Some(i)) = (roles_cap, default) {
+            if let Some(i) = return_surface {
                 let choose_default = choose.clone();
                 let mut default_surface = Surface::new()
                     .focusable(false)
