@@ -103,7 +103,13 @@ pub(crate) use store::{TextOutcome, Tree};
 /// chrome surface, so a backend drops the frame of the editor inside it)
 /// and `Prop::Borderless` (a plain text editor), and the capability
 /// `borderless_text`, are new.
-pub const PROTOCOL_VERSION: u32 = 8;
+///
+/// Version 9 (WS-10B2): `Mutation::SetToolbarSearchText` and
+/// `Mutation::FocusToolbarItem` (two-way toolbar search) and
+/// `Capabilities::toolbar_search_control` are new, and a style's layout
+/// semantics end with a grid floor (a form's control column, as a share
+/// of its own grid's width).
+pub const PROTOCOL_VERSION: u32 = 9;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust

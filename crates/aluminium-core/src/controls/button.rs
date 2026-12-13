@@ -21,8 +21,13 @@ pub struct ButtonProps {
     pub role: ButtonRole,
     pub size: ControlSize,
     pub enabled: Reactive<bool>,
-    /// The keyboard shortcut that clicks it (`Button::shortcut`).
+    /// The keyboard shortcut that clicks it (`Button::shortcut`), in the
+    /// app's convention ([`Shortcut::primary`] for ⌘ or Ctrl): sent in the
+    /// backend's keyboard convention, resolved at mount.
     pub shortcut: Option<Shortcut>,
+    /// A `Button`'s shortcut, already resolved at mount by the button
+    /// (WS-10B2): it wins over `shortcut`.
+    resolved_shortcut: Option<Rc<dyn Fn() -> Shortcut>>,
 }
 
 impl ButtonProps {
@@ -34,6 +39,7 @@ impl ButtonProps {
             size: ControlSize::Regular,
             enabled: Reactive::Static(true),
             shortcut: None,
+            resolved_shortcut: None,
         }
     }
 }
@@ -84,8 +90,14 @@ pub(super) fn from_element(mut el: Element) -> View {
         role: static_or(role, ButtonRole::Normal),
         size: common.style.control_size,
         enabled: enabled.unwrap_or(Reactive::Static(true)),
-        shortcut: match shortcut {
-            Some(Reactive::Static(s)) => Some(s),
+        shortcut: match &shortcut {
+            Some(Reactive::Static(s)) => Some(*s),
+            _ => None,
+        },
+        // `Button::shortcut` resolves at mount (the keyboard platform is
+        // the core's), so its prop is reactive: keep it as it is.
+        resolved_shortcut: match shortcut {
+            Some(Reactive::Dynamic(f)) => Some(f),
             _ => None,
         },
     };
@@ -174,10 +186,19 @@ fn build(props: ButtonProps, on_click: Option<Rc<dyn Fn()>>, common: Common) -> 
         .button_role(props.role);
     // Its shortcut clicks it as a native button's does
     // (`surface_key_equivalents`, checked at mount).
-    if let Some(shortcut) = props.shortcut {
-        surface
-            .el_mut()
-            .push_static_prop(Prop::KeyEquivalent(shortcut));
+    let shortcut: Option<Rc<dyn Fn() -> Shortcut>> = match (props.resolved_shortcut, props.shortcut)
+    {
+        (Some(resolved), _) => Some(resolved),
+        (None, Some(shortcut)) => {
+            Some(Rc::new(move || crate::runtime::platform_shortcut(shortcut)))
+        }
+        (None, None) => None,
+    };
+    if let Some(shortcut) = shortcut {
+        surface.el_mut().push_dyn_prop(
+            Prop::KeyEquivalent(Shortcut::primary('a')),
+            Rc::new(move || Prop::KeyEquivalent(shortcut())),
+        );
     }
     let size = props.size;
     control_box(&mut surface, move |t| {

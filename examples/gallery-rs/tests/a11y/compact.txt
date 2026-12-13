@@ -1,6 +1,5 @@
 window "Lists"
   split-group
-    button "Show Sidebar"
     scroll-area
       text "Lists" id="nav.lists"
       text "Single selection"

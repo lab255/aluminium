@@ -547,18 +547,6 @@ const KNOWN: &[Known] = &[
                 ])
         },
     },
-    Known {
-        owner: "WS-10 (forms)",
-        what: "Windows form cards are a fixed 4pt apart, which is not on the scale of \
-               a kit whose spacing differs (Graphite, Sorbet)",
-        matches: |s| {
-            s.assertion == "spacing_on_scale"
-                && s.vertical
-                && s.preset == aluminium_testkit::polish::Preset::Windows
-                && s.controls.iter().any(|c| c == "form.card")
-                && s.only(&["form.card", "form.label", "name", "size", "sync"])
-        },
-    },
 ];
 
 #[test]

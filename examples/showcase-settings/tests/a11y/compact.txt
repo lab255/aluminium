@@ -1,6 +1,5 @@
 window "General"
   split-group
-    button "Show Sidebar"
     scroll-area
       text "Startup"
       text "Language"

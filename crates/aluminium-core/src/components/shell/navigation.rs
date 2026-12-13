@@ -12,9 +12,10 @@ use crate::protocol::{ButtonStyle, Icon, Key, SurfaceRole};
 use crate::reactive::{effect, memo, untrack, Signal};
 use crate::style::{Align, Justify};
 use crate::theme::{
-    use_theme, ColorToken, ControlState, Platform, SettingsPresentation, Space, TextRole,
-    WidthRange,
+    use_theme, ColorToken, ComponentStyle, ControlState, Platform, SettingsPresentation, Space,
+    TextRole, WidthRange,
 };
+use crate::view::Menu;
 use crate::view::{
     show, show_overlay, Button, Column, ElementBuilder, OverlayHandle, OverlayPlacement, Pane, Row,
     Scroll, SplitView, Surface, Text, View,
@@ -25,17 +26,55 @@ use std::rc::Rc;
 
 /// The window width below which a [`NavigationSplit`] collapses its
 /// sidebar: the end of [`Breakpoint::Compact`](crate::Breakpoint::Compact)
-/// (600 points), which `responsive.rs` does not export as a constant.
-// TODO(WS-9D): `Breakpoint::COMPACT_MAX`.
-pub const COMPACT_WIDTH: f32 = 600.0;
+/// ([`Breakpoint::COMPACT_MAX`](crate::Breakpoint::COMPACT_MAX)).
+pub const COMPACT_WIDTH: f32 = crate::Breakpoint::COMPACT_MAX;
 
 /// The window width below which an [`Inspector`] hides: the start of
-/// [`Breakpoint::Expanded`](crate::Breakpoint::Expanded) (1000 points). A
-/// sidebar, content and an inspector need an expanded window.
-pub const INSPECTOR_WIDTH: f32 = 1000.0;
+/// [`Breakpoint::Expanded`](crate::Breakpoint::Expanded)
+/// ([`Breakpoint::MEDIUM_MAX`](crate::Breakpoint::MEDIUM_MAX)). A sidebar,
+/// content and an inspector need an expanded window.
+pub const INSPECTOR_WIDTH: f32 = crate::Breakpoint::MEDIUM_MAX;
 
 // ---------------------------------------------------------------------------
 // Sidebar
+
+/// The prefix of a sidebar row's default test id.
+const TEST_ID_PREFIX: &str = "nav.";
+
+/// A sidebar item's test id: its own, else `nav.<key>` for a string or
+/// integer key.
+fn sidebar_test_id<K: 'static>(item: &SidebarItemProps<K>) -> Option<String> {
+    use std::any::Any;
+    if let Some(id) = &item.test_id {
+        return Some(id.clone());
+    }
+    let key: &dyn Any = &item.key;
+    macro_rules! shown {
+        ($($t:ty),*) => {
+            $(if let Some(k) = key.downcast_ref::<$t>() {
+                return Some(format!("{TEST_ID_PREFIX}{k}"));
+            })*
+        };
+    }
+    shown!(
+        &'static str,
+        String,
+        char,
+        u8,
+        u16,
+        u32,
+        u64,
+        u128,
+        usize,
+        i8,
+        i16,
+        i32,
+        i64,
+        i128,
+        isize
+    );
+    None
+}
 
 /// The props of a [`SidebarItem`].
 #[derive(Clone, Debug)]
@@ -46,6 +85,9 @@ pub struct SidebarItemProps<K> {
     pub icon: Option<Icon>,
     /// A count or status at the trailing edge ("3").
     pub badge: Option<Bound<String>>,
+    /// The row's identifier for UI tests. Without one, a string or integer
+    /// key gives `nav.<key>` (see [`SidebarItem::test_id`]).
+    pub test_id: Option<String>,
 }
 
 /// One destination in a [`Sidebar`]: an icon, a title and a badge.
@@ -62,8 +104,17 @@ impl<K> SidebarItem<K> {
                 title: title.into(),
                 icon: None,
                 badge: None,
+                test_id: None,
             },
         }
+    }
+
+    /// The row's identifier for UI tests. Without one, an item whose key
+    /// is a string or an integer is `nav.<key>` (`nav.inbox`, `nav.3`);
+    /// any other key needs one here to be found.
+    pub fn test_id(mut self, id: impl Into<String>) -> Self {
+        self.props.test_id = Some(id.into());
+        self
     }
 
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -136,6 +187,11 @@ pub struct Sidebar<K: 'static> {
     /// Items pinned at the foot of the sidebar (Settings, an account),
     /// sharing the selection.
     pub footer: Vec<SidebarItem<K>>,
+    /// The `context_menu` hook: the menu for the item context-clicked.
+    pub context_menu: Option<Rc<dyn Fn(K) -> Menu>>,
+    /// The `actions` slot: controls at the very foot of the sidebar ("New
+    /// Folder"), after the footer items.
+    pub actions: Vec<View>,
 }
 
 impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
@@ -145,7 +201,25 @@ impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
             selection,
             label: None,
             footer: Vec::new(),
+            context_menu: None,
+            actions: Vec::new(),
         }
+    }
+
+    /// The menu for an item the user context-clicks (or opens the menu on
+    /// from the keyboard), given its key. As in a source list, the click
+    /// leaves the selection where it was: the menu acts on the item
+    /// clicked, not the destination shown. An empty menu shows none.
+    pub fn context_menu(mut self, menu: impl Fn(K) -> Menu + 'static) -> Self {
+        self.context_menu = Some(Rc::new(menu));
+        self
+    }
+
+    /// Add a control at the very foot of the sidebar, after the footer
+    /// items: a "New Folder" button.
+    pub fn footer_action(mut self, action: impl Into<View>) -> Self {
+        self.actions.push(action.into());
+        self
     }
 
     /// Pin `item` at the foot of the sidebar.
@@ -172,9 +246,20 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
             selection,
             label,
             footer,
+            context_menu,
+            actions,
         } = sidebar;
-        // Choosing a destination leaves a settings page shown in its place.
-        if let Some(shell) = shell_context().and_then(|c| c.app) {
+        // The item's menu, for a list's context click (on no item: none).
+        let menu_for = context_menu.map(|menu| {
+            move |keys: Vec<K>| match keys.into_iter().next() {
+                Some(key) => menu(key),
+                None => Menu::new(""), // empty: no menu
+            }
+        });
+        // Choosing a destination leaves a settings page shown in its place
+        // (choosing one of the settings' own panes does not).
+        let in_settings = crate::reactive::use_context::<super::settings::InSettings>().is_some();
+        if let Some(shell) = shell_context().and_then(|c| c.app).filter(|_| !in_settings) {
             let page = shell.settings.page();
             let first = std::cell::Cell::new(true);
             effect(move || {
@@ -217,8 +302,10 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
                 .items
                 .into_iter()
                 .map(|i| {
+                    let test_id = sidebar_test_id(&i.props);
                     let mut row = ListRowProps::new(i.props.title);
                     row.icon = i.props.icon.map(Into::into);
+                    row.test_id = test_id;
                     ListItem::new(i.props.key, row)
                 })
                 .collect();
@@ -230,10 +317,15 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
             if let Some(title) = section.title.or_else(|| label.clone()) {
                 list = list.label(title);
             }
+            if let Some(menu) = menu_for.clone() {
+                list = list.context_menu(menu);
+            }
             if !badges.is_empty() {
                 list = list.accessory(move |key| {
                     let badge = badges.iter().find(|(k, _)| k == key)?.1.clone();
-                    Some(badge_view(badge))
+                    let key = key.clone();
+                    let selected = move || selection.with(|s| s.as_ref() == Some(&key));
+                    Some(badge_view(badge, selected))
                 });
             }
             column = column.child(list);
@@ -246,19 +338,32 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
             let items: Vec<ListItem<K>> = footer
                 .into_iter()
                 .map(|i| {
+                    let test_id = sidebar_test_id(&i.props);
                     let mut row = ListRowProps::new(i.props.title);
                     row.icon = i.props.icon.map(Into::into);
+                    row.test_id = test_id;
                     ListItem::new(i.props.key, row)
                 })
                 .collect();
-            surface = surface.child(
-                Column::new().padding(Space::Xs).child(
-                    List::from_items(items)
-                        .selection(selection)
-                        .style(ListStyle::Sidebar)
-                        .sizing(ListSizing::FitContent),
+            let mut list = List::from_items(items)
+                .selection(selection)
+                .style(ListStyle::Sidebar)
+                .sizing(ListSizing::FitContent);
+            if let Some(menu) = menu_for.clone() {
+                list = list.context_menu(menu);
+            }
+            surface = surface.child(Column::new().padding(Space::Xs).child(list));
+        }
+        if !actions.is_empty() {
+            surface = surface.child(slot_tagged(
+                Surface::new().padding(Space::Xs).child(
+                    Row::new()
+                        .gap(Space::Control)
+                        .align(Align::Center)
+                        .children(actions),
                 ),
-            );
+                tags::SIDEBAR_ACTIONS,
+            ));
         }
         if let Some(label) = label {
             surface = surface.a11y_label(label);
@@ -267,22 +372,46 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
     }
 }
 
-/// A sidebar item's badge, on the theme's badge style; hidden while empty.
-fn badge_view(badge: Bound<String>) -> View {
+/// A sidebar item's badge, hidden while empty, by idiom: a macOS source
+/// list shows a count as plain secondary text (a filled pill there means
+/// unread or attention); GNOME's sidebars and Windows' navigation views show
+/// it as a pill (an InfoBadge on Windows), on the theme's badge style.
+/// A plain count on the `selected` row takes the row's label colour, since
+/// secondary text on the selection fill is too faint to read (3.95:1 in
+/// macOS dark).
+fn badge_view(badge: Bound<String>, selected: impl Fn() -> bool + 'static) -> View {
     let text = badge.clone();
     let hidden = move || badge.get().is_empty();
-    let surface = crate::components::content::paint_component(
+    let theme = use_theme();
+    let surface = crate::components::content::paint_with(
         Surface::new()
             .padding((Space::Xs, Space::Xxs))
             .hidden(hidden)
             .child(
                 Text::dynamic(move || text.get())
                     .text_style(TextRole::Caption)
-                    .color(ColorToken::SecondaryLabel),
+                    .dynamic_color(move || {
+                        theme.with(|t| match badge_is_pill(t.idiom.platform) {
+                            true => (t.components.badge.rest.foreground)
+                                .unwrap_or(ColorToken::OnAccent.into()),
+                            false if selected() => ColorToken::Label.into(),
+                            false => ColorToken::SecondaryLabel.into(),
+                        })
+                    }),
             ),
-        |c| c.badge,
+        |t| match badge_is_pill(t.idiom.platform) {
+            true => t.components.badge,
+            false => ComponentStyle::default(),
+        },
+        || ControlState::Rest,
     );
     slot_tagged(surface, tags::SIDEBAR_BADGE).into()
+}
+
+/// Whether `platform`'s sidebars show a count as a filled pill (GNOME,
+/// Windows) rather than as plain text (macOS).
+fn badge_is_pill(platform: Platform) -> bool {
+    platform != Platform::MacOS
 }
 
 // ---------------------------------------------------------------------------
@@ -351,6 +480,12 @@ pub struct NavigationSplitProps {
     pub autosave: Option<String>,
     /// The title of the button that shows the collapsed sidebar.
     pub sidebar_title: String,
+    /// With a [`detail`](NavigationSplit::detail): the content pane's
+    /// width range beside it; `None`: the theme's sidebar width.
+    pub content_width: Option<WidthRange>,
+    /// The title of the button that goes back from a stacked detail to the
+    /// content.
+    pub back_title: String,
 }
 
 impl Default for NavigationSplitProps {
@@ -360,6 +495,8 @@ impl Default for NavigationSplitProps {
             collapse_below: COMPACT_WIDTH,
             autosave: None,
             sidebar_title: "Show Sidebar".to_string(),
+            content_width: None,
+            back_title: "Back".to_string(),
         }
     }
 }
@@ -375,6 +512,15 @@ impl Default for NavigationSplitProps {
 /// sidebar at the divider position it had. On a backend without split
 /// views the panes are composed from surfaces with fixed dividers, with
 /// the same collapsing.
+///
+/// With a [`detail`](Self::detail) the split has three panes: the
+/// sidebar, the content (a list of notes, say) at
+/// [`NavigationSplitProps::content_width`], and the detail (the note)
+/// taking the rest. Below `collapse_below` the content and the detail
+/// stack: the app's [`detail_shown`](Self::detail_shown) signal chooses
+/// which is shown, and a Back button above the detail clears it. The
+/// sidebar is shown from the stack's root (the content) only. Both stay
+/// built while hidden, so neither loses its state.
 ///
 /// Where the idiom presents settings as a page (Windows), the content
 /// pane shows the app's [`Settings`](super::Settings) when they are
@@ -400,6 +546,11 @@ pub struct NavigationSplit {
     pub content: Slot,
     /// The `inspector` slot.
     pub inspector: Option<Inspector>,
+    /// The `detail` slot: a third pane after the content. Built once.
+    pub detail: Option<Slot>,
+    /// Whether a stacked detail is shown rather than the content (at
+    /// compact width). `None`: the split's own, initially `false`.
+    pub detail_shown: Option<Signal<bool>>,
 }
 
 impl NavigationSplit {
@@ -412,7 +563,29 @@ impl NavigationSplit {
             sidebar: slot(sidebar),
             content: slot(content),
             inspector: None,
+            detail: None,
+            detail_shown: None,
         }
+    }
+
+    /// A third pane after the content (see the type's docs).
+    pub fn detail<D: Into<View>>(mut self, detail: impl Fn() -> D + 'static) -> Self {
+        self.detail = Some(slot(detail));
+        self
+    }
+
+    /// The signal that chooses between the content and the detail while
+    /// they stack: the app sets it when the user opens an item, and the
+    /// Back button clears it. It is left as it is when the window widens,
+    /// so narrowing again shows what was shown.
+    pub fn detail_shown(mut self, shown: Signal<bool>) -> Self {
+        self.detail_shown = Some(shown);
+        self
+    }
+
+    pub fn content_width(mut self, width: WidthRange) -> Self {
+        self.props.content_width = Some(width);
+        self
     }
 
     pub fn inspector(mut self, inspector: Inspector) -> Self {
@@ -445,18 +618,50 @@ impl From<NavigationSplit> for View {
 // TODO(wave 5): a sidebar and inspector toggle in a wide window needs
 // `SplitView` controlled collapse; until then only the compact-width
 // overlay reveals a collapsed sidebar.
+/// Whether the views in this scope are shown, for the ones that act on
+/// the window while shown (a split's Show Sidebar item): `Tabs` provides it
+/// to each tab's content, which stays mounted while another tab is
+/// current. None provided: shown.
+#[derive(Clone)]
+pub(crate) struct Shown(Rc<dyn Fn() -> bool>);
+
+impl Shown {
+    /// Whether the views in this scope are shown (reactive).
+    pub(crate) fn get(&self) -> bool {
+        (self.0)()
+    }
+}
+
+thread_local! {
+    static NEXT_SPLIT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn next_split_id() -> u64 {
+    NEXT_SPLIT.with(|n| {
+        n.set(n.get() + 1);
+        n.get()
+    })
+}
+
 fn build_split(split: NavigationSplit) -> View {
     let NavigationSplit {
         props,
         sidebar,
         content,
         inspector,
+        detail,
+        detail_shown,
     } = split;
     let theme = use_theme();
     let (sidebar_width, idiom) = theme.with(|t| (t.layout.sidebar_width, t.idiom));
     let width = props.sidebar_width.unwrap_or(sidebar_width);
     let size = crate::use_window_size();
     let compact = memo(move || size.get().width < props.collapse_below);
+    // With a detail: whether it is shown stacked over the content.
+    let detail_shown = detail
+        .as_ref()
+        .map(|_| detail_shown.unwrap_or_else(|| crate::reactive::signal(false)));
+    let stacked_detail = move || compact.get() && detail_shown.is_some_and(|s| s.get());
 
     // The settings page, where the idiom has one.
     let context = shell_context();
@@ -525,11 +730,15 @@ fn build_split(split: NavigationSplit) -> View {
     // A widened window takes the sidebar back into its pane, and opening
     // the settings page hides it; it never outlives the split (the overlay
     // belongs to the window).
+    // Whether this split is shown (not in another tab, say).
+    let shown = crate::reactive::use_context::<Shown>();
+    let is_shown = move || shown.as_ref().is_none_or(|s| (s.0)());
     {
         let overlay = overlay.clone();
+        let is_shown = is_shown.clone();
         effect(move || {
             let settings = settings_open.is_some_and(|open| open.get());
-            if !compact.get() || settings {
+            if !compact.get() || settings || !is_shown() {
                 let handle = overlay.borrow_mut().take();
                 if let Some(h) = handle {
                     untrack(|| h.close());
@@ -546,23 +755,82 @@ fn build_split(split: NavigationSplit) -> View {
             }
         });
     }
+    // While collapsed, the window's toolbar shows the sidebar toggle (a
+    // shell toolbar's leading item with the sidebar symbol); a window
+    // without one shows the same symbol as a button above the content.
+    // The window has one toggle: the split shown takes it while collapsed
+    // (another tab's split, mounted but hidden, does not), and a split
+    // takes back only its own.
+    let window_shell = shell_context().map(|c| c.window);
+    let show_sidebar: Rc<dyn Fn()> = Rc::new(show_sidebar);
+    if let Some(window) = window_shell.clone() {
+        let owner = next_split_id();
+        let toggle = super::app::SidebarToggle {
+            owner,
+            title: props.sidebar_title.clone(),
+            show: show_sidebar.clone(),
+        };
+        let slot = window.sidebar_toggle;
+        let owns = move || slot.with(|t| t.as_ref().is_some_and(|t| t.owner == owner));
+        effect(move || {
+            let active = compact.get() && is_shown() && !stacked_detail();
+            untrack(|| {
+                if active && !owns() {
+                    slot.set(Some(toggle.clone()));
+                } else if !active && owns() {
+                    slot.set(None);
+                }
+            });
+        });
+        crate::reactive::on_cleanup(move || {
+            if slot.try_with(|t| t.as_ref().is_some_and(|t| t.owner == owner)) == Ok(true) {
+                slot.set(None);
+            }
+        });
+    }
+    let in_toolbar = move || window_shell.as_ref().is_some_and(|w| w.shell_toolbar.get());
     let sidebar_title = props.sidebar_title.clone();
+    let target = theme.with(|t| t.layout.min_hit_target);
     let reveal = show(
-        move || compact.get(),
+        move || compact.get() && !in_toolbar() && !stacked_detail(),
         move || {
             let show_sidebar = show_sidebar.clone();
             Row::new()
                 .padding(Space::Xs)
                 .child(slot_tagged(
-                    Button::new(sidebar_title.clone())
-                        .button_style(ButtonStyle::Plain)
-                        .on_click(show_sidebar),
+                    Surface::new()
+                        .a11y_role(crate::protocol::AccessibilityRole::Button)
+                        .a11y_label(sidebar_title.clone())
+                        .tooltip(sidebar_title.clone())
+                        .padding(Space::Xxs)
+                        // At least the idiom's minimum hit target.
+                        .min_width(target)
+                        .min_height(target)
+                        .align(crate::style::Align::Center)
+                        .justify(crate::style::Justify::Center)
+                        .on_click(move || show_sidebar())
+                        .child(crate::view::icons::icon(Icon::Sidebar)),
                     tags::SIDEBAR_SHOW,
                 ))
                 .into()
         },
     );
 
+    let main: View = match (detail, detail_shown) {
+        (Some(detail), Some(shown)) => {
+            let content_width = props.content_width.unwrap_or(sidebar_width);
+            content_and_detail(
+                &content,
+                &detail,
+                shown,
+                compact,
+                content_width,
+                props.back_title.clone(),
+                idiom.platform,
+            )
+        }
+        _ => crate::components::content::build_slot(&content),
+    };
     let mut content_column = Column::new()
         .grow()
         .child(reveal)
@@ -572,10 +840,10 @@ fn build_split(split: NavigationSplit) -> View {
                 Column::new()
                     .grow()
                     .hidden(move || open.get())
-                    .child(crate::components::content::build_slot(&content))
+                    .child(main)
                     .into()
             }
-            None => crate::components::content::build_slot(&content),
+            None => main,
         });
     if let (Some(open), Some(shell)) = (settings_open, page_settings.clone()) {
         content_column = content_column.child(show(
@@ -627,6 +895,91 @@ fn build_split(split: NavigationSplit) -> View {
         view = view.autosave(name);
     }
     view.into()
+}
+
+/// The content and the detail of a three-pane split: side by side, the
+/// content at its width; stacked below the compact width, with a Back
+/// button above the detail.
+// TODO(wave 5): a draggable divider between them needs a `SplitView` whose
+// panes can hide (the stacked case); until then it is fixed, like the
+// inspector's.
+fn content_and_detail(
+    content: &Slot,
+    detail: &Slot,
+    shown: Signal<bool>,
+    compact: crate::reactive::Memo<bool>,
+    width: WidthRange,
+    back_title: String,
+    platform: Platform,
+) -> View {
+    let stacked = move || compact.get() && shown.get();
+    let ideal = width.ideal.clamp(width.min, width.max.max(width.min));
+    let mut list = Column::new()
+        .hidden(move || compact.get() && shown.get())
+        .child(crate::components::content::build_slot(content));
+    {
+        let el = list.el_mut();
+        el.style.align_self = Some(Align::Stretch);
+        el.interaction.restyle = Some(Rc::new(move |style| {
+            if compact.get() {
+                // The stack's root takes the window.
+                style.width = crate::style::Dim::Auto;
+                style.flex_grow = 1.0;
+                style.flex_shrink = 1.0;
+                style.flex_basis = crate::style::Dim::Px(0.0);
+                style.min_width = crate::style::Dim::Px(0.0);
+            } else {
+                style.width = crate::style::Dim::Px(ideal);
+                style.flex_grow = 0.0;
+                style.flex_shrink = 1.0;
+                style.flex_basis = crate::style::Dim::Auto;
+                style.min_width = crate::style::Dim::Px(width.min);
+            }
+        }));
+    }
+    let target = use_theme().with(|t| t.layout.min_hit_target);
+    let back = show(stacked, move || {
+        let icon = if platform == Platform::Windows {
+            Icon::ArrowLeft
+        } else {
+            Icon::ChevronLeft
+        };
+        Row::new()
+            .padding(Space::Xs)
+            .child(slot_tagged(
+                Surface::new()
+                    .a11y_role(crate::protocol::AccessibilityRole::Button)
+                    .a11y_label(back_title.clone())
+                    .tooltip(back_title.clone())
+                    .padding(Space::Xxs)
+                    // At least the idiom's minimum hit target.
+                    .min_width(target)
+                    .min_height(target)
+                    .align(crate::style::Align::Center)
+                    .justify(crate::style::Justify::Center)
+                    .on_click(move || shown.set(false))
+                    .child(crate::view::icons::icon(icon)),
+                tags::DETAIL_BACK,
+            ))
+            .into()
+    });
+    let mut detail_column = Column::new()
+        .grow()
+        .hidden(move || compact.get() && !shown.get())
+        .child(back)
+        .child(crate::components::content::build_slot(detail));
+    {
+        let el = detail_column.el_mut();
+        el.style.flex_basis = crate::style::Dim::Px(0.0);
+        el.style.align_self = Some(Align::Stretch);
+    }
+    Row::new()
+        .grow()
+        .align(Align::Stretch)
+        .child(list)
+        .child(crate::view::Divider::new().hidden(move || compact.get()))
+        .child(detail_column)
+        .into()
 }
 
 /// The settings-open signal of a page-presenting shell.
@@ -870,13 +1223,26 @@ fn build_tabs<K: PartialEq + Clone + 'static>(tabs: Tabs<K>) -> View {
         }
     };
     let mut body = Column::new().grow();
+    let parent = crate::reactive::use_context::<Shown>();
     for tab in tabs {
         let key = tab.props.key.clone();
+        // The tab's content is shown while the tab is current (and the
+        // tabs are shown).
+        let shown_key = key.clone();
+        let parent = parent.clone();
+        // Its own scope, built as it mounts, so what it builds (also
+        // scoped, built later) finds the context.
+        let content = crate::components::content::scoped(move || {
+            crate::reactive::provide_context(Shown(Rc::new(move || {
+                selection.with(|s| *s == shown_key) && parent.as_ref().is_none_or(|p| (p.0)())
+            })));
+            crate::components::content::build_slot(&tab.content)
+        });
         body = body.child(
             Column::new()
                 .grow()
                 .hidden(move || selection.with(|s| *s != key))
-                .child(crate::components::content::build_slot(&tab.content)),
+                .child(content),
         );
     }
     Column::new()

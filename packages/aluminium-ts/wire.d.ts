@@ -818,6 +818,7 @@ export interface WireSemantics {
   alignment_rects: boolean;
   grid: WireGrid | null;
   cell: WireCell | null;
+  grid_floor: [number, number] | null;
 }
 
 export interface WireStyle {

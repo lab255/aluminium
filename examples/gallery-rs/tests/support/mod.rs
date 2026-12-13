@@ -103,3 +103,24 @@ pub fn go(ui: &mut HeadlessUi, destination: gallery::Destination) {
         "{destination:?}: its page is shown"
     );
 }
+
+/// Show the collapsed sidebar with the window's Show Sidebar toggle: the
+/// shell toolbar's item (WS-10B2), a native toolbar item where the backend
+/// has toolbars and the composed toolbar's button where it has none.
+pub fn show_sidebar(ui: &mut HeadlessUi) {
+    if let Some(item) = ui.toolbar_item(W, "Show Sidebar").map(|i| i.id) {
+        ui.click_toolbar(W, item)
+            .expect("the Show Sidebar toolbar item");
+        return;
+    }
+    let id = ui
+        .widgets
+        .iter()
+        .find(|(id, w)| w.a11y_label.as_deref() == Some("Show Sidebar") && !ui.is_hidden(**id))
+        .map(|(id, _)| *id)
+        .expect("a Show Sidebar toggle");
+    let f = ui.absolute_frame(id);
+    let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+    ui.pointer_down(W, x, y, PointerButton::Primary);
+    ui.pointer_up(W, x, y, PointerButton::Primary);
+}

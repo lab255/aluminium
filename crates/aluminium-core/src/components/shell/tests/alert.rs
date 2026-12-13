@@ -449,10 +449,10 @@ fn a_cancel_action_keeps_escape_when_it_also_answers_return() {
 /// Without a modal surface, only the focused widget sees Return before
 /// the window's default button: from a field in the dialog, the
 /// document's default button answers.
-// TODO(WS-5D, WS-6D): Win32 and GTK declare `Capabilities::modal_surfaces`
-// (AppKit does since #40); then no backend takes this path.
+// TODO(WS-6D): GTK declares `Capabilities::modal_surfaces` (AppKit does
+// since #40, Win32 since #36); then no backend takes this path.
 #[test]
-#[ignore = "needs Capabilities::modal_surfaces on the Win32 and GTK backends (WS-5D/6D)"]
+#[ignore = "needs Capabilities::modal_surfaces on the GTK backend (WS-6D)"]
 fn return_from_a_field_under_a_dialog_without_modal_surfaces() {
     assert_eq!(
         return_under_a_dialog(true, Caps::NoModalSurfaces),

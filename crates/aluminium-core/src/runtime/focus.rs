@@ -43,6 +43,9 @@ struct FocusSlot {
     /// Drop, rather than take over, the state a previous handle carries
     /// when this one binds (see [`FocusHandle::decline_carried`]).
     decline: Cell<bool>,
+    /// How to focus what the handle is attached to when that is not a
+    /// widget: a toolbar search field (see [`FocusHandle::set_action`]).
+    action: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
 impl std::fmt::Debug for FocusHandle {
@@ -66,7 +69,24 @@ impl FocusHandle {
         let target = self.slot.target.borrow().clone();
         match target.and_then(|(id, core)| Some((id, core.upgrade()?))) {
             Some((id, core)) => request_focus(&core, id),
-            None => self.slot.pending.set(true),
+            None => {
+                let action = self.slot.action.borrow().clone();
+                match action {
+                    Some(focus) => focus(),
+                    None => self.slot.pending.set(true),
+                }
+            }
+        }
+    }
+
+    /// Attach the handle to something that is not a widget, focused by
+    /// `focus` (a native toolbar search field); `None` detaches it. A
+    /// focus request made while neither is attached runs when one is.
+    pub(crate) fn set_action(&self, focus: Option<Rc<dyn Fn()>>) {
+        let run = focus.clone().filter(|_| self.slot.pending.replace(false));
+        *self.slot.action.borrow_mut() = focus;
+        if let Some(run) = run {
+            run();
         }
     }
 

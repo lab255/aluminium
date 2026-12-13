@@ -7,6 +7,7 @@ mod alert;
 mod commands;
 mod navigation;
 mod settings;
+mod status;
 mod toast;
 
 use crate::headless::{headless_capabilities, HeadlessUi};

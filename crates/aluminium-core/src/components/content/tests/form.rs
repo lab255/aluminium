@@ -10,6 +10,7 @@ use crate::reactive::{signal, Signal};
 use crate::theme::{FormContext, FormStyle, Theme};
 use crate::view::{Select, Text, TextInput, View};
 use crate::{App, Window};
+use std::rc::Rc;
 
 #[derive(Clone, Copy)]
 struct Settings {
@@ -1255,5 +1256,546 @@ fn a_checkbox_row_aligns_to_the_control_column() {
             }
             assert!(checkbox.y >= input.y + input.height, "{what}: below");
         }
+    }
+}
+
+#[test]
+fn a_grouped_sections_footer_sits_inside_the_group_inset() {
+    for (name, theme) in IDIOMS {
+        for style in [FormStyle::Grouped, FormStyle::Columns] {
+            let theme = theme();
+            let inset = theme.layout.row_inset_horizontal;
+            let ui = run(theme, 560.0, 560.0, move || {
+                let s = Settings::new();
+                Page::new()
+                    .child(reference(s, FormContext::Page).style(style))
+                    .into()
+            });
+            let footer = ui.absolute_frame(tagged(&ui, tags::FORM_SECTION_FOOTER)[0]);
+            let label = frame_of(&ui, "Name");
+            if style == FormStyle::Grouped {
+                let group = ui.absolute_frame(group_surfaces(&ui)[0]);
+                assert_eq!(
+                    footer.x - group.x,
+                    inset,
+                    "{name}: the footer starts at the row inset"
+                );
+                assert_eq!(footer.x, label.x, "{name}: with the rows' text");
+                assert!(
+                    footer.x + footer.width <= group.x + group.width - inset + 0.01,
+                    "{name}: and wraps inside the trailing inset"
+                );
+            } else {
+                let header = frame_of(&ui, "Library");
+                assert_eq!(footer.x, header.x, "{name}: at the form's edge");
+            }
+        }
+    }
+}
+
+/// Review of #57 batch 2: a long footer under grouped rows, in a narrow
+/// window, wraps inside the group's trailing inset (a short footer never
+/// reaches the trailing edge, so it cannot tell).
+#[test]
+fn a_long_grouped_footer_wraps_inside_the_trailing_inset() {
+    for (name, theme) in IDIOMS {
+        let theme = theme();
+        let inset = theme.layout.row_inset_horizontal;
+        let ui = run(theme, 360.0, 600.0, move || {
+            let s = Settings::new();
+            Page::new()
+                .child(
+                    Form::new().style(FormStyle::Grouped).section(
+                        Section::new("Startup")
+                            .footer(
+                                "Syncing keeps notes up to date on every device you sign \
+                                 in to, over Wi-Fi or mobile data, and resolves edits made \
+                                 on two devices at once by keeping both.",
+                            )
+                            .field(Field::toggle("Open at login", s.launch)),
+                    ),
+                )
+                .into()
+        });
+        let footer = ui.absolute_frame(tagged(&ui, tags::FORM_SECTION_FOOTER)[0]);
+        let group = ui.absolute_frame(group_surfaces(&ui)[0]);
+        let line = frame_of(&ui, "Open at login").height;
+        assert!(footer.height > line * 1.5, "{name}: it wraps");
+        assert_eq!(footer.x - group.x, inset, "{name}: the leading inset");
+        assert!(
+            footer.x + footer.width <= group.x + group.width - inset + 0.01,
+            "{name}: inside the trailing inset: footer {footer:?}, group {group:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Keyed rows, navigable rows and a section's enabled state (WS-11C3, Appliance)
+
+use crate::components::content::NavigableRow;
+
+fn visible_dividers(ui: &HeadlessUi) -> usize {
+    ui.widgets
+        .iter()
+        .filter(|(id, w)| w.kind == WidgetKind::Divider && !ui.is_hidden(**id))
+        .count()
+}
+
+fn accounts_form(accounts: Signal<Vec<&'static str>>) -> View {
+    Page::new()
+        .child(
+            Form::new()
+                .section(
+                    Section::new("Accounts")
+                        .field(Field::new("Name", TextInput::new))
+                        .rows_keyed(
+                            move || accounts.get(),
+                            |a| *a,
+                            |a| {
+                                Field::new(format!("Account {a}"), {
+                                    let id = format!("account.{a}");
+                                    move || TextInput::new().test_id(id.clone())
+                                })
+                                .into()
+                            },
+                        ),
+                )
+                .section(Section::new("Devices").rows_keyed(
+                    move || accounts.get(),
+                    |a| *a,
+                    |a| LabeledContent::new(format!("Device {a}"), || Text::new("on")).into(),
+                )),
+        )
+        .into()
+}
+
+/// Keyed rows are the section's rows: grouped and separated like its
+/// others, labelled like its fields, and a row whose key stays keeps its
+/// control through additions, removals and reorders. A section of keyed
+/// rows with none draws no group.
+#[test]
+fn keyed_rows_keep_their_controls_and_are_grouped_like_the_sections_rows() {
+    for (name, theme) in IDIOMS {
+        let theme = theme();
+        let cards = theme.idiom.platform == crate::theme::Platform::Windows;
+        let accounts = signal(vec!["a", "b"]);
+        let mut ui = run(theme, 560.0, 700.0, move || accounts_form(accounts));
+        // Name, Account a, Account b; Device a, Device b.
+        let separators = if cards { 0 } else { 3 };
+        assert_eq!(visible_dividers(&ui), separators, "{name}");
+        if cards {
+            assert_eq!(
+                tagged(&ui, tags::FORM_CARD).len(),
+                5,
+                "{name}: a card per row"
+            );
+        } else {
+            assert_eq!(group_surfaces(&ui).len(), 2, "{name}");
+        }
+        let b = ui.find_by_test_id("account.b").unwrap();
+        assert_eq!(
+            ui.widgets[&b].a11y_label.as_deref(),
+            Some("Account b"),
+            "{name}"
+        );
+        ui.type_text(b, "kept");
+        let name_label = frame_of(&ui, "Name");
+        let a_label = frame_of(&ui, "Account a");
+        assert_eq!(a_label.x, name_label.x, "{name}: at the row inset");
+        assert!(a_label.y > name_label.y, "{name}: after the section's row");
+
+        accounts.set(vec!["c", "b"]);
+        ui.flush();
+        assert_eq!(ui.find_by_test_id("account.b"), Some(b), "{name}: kept");
+        assert_eq!(ui.widgets[&b].text, "kept", "{name}: with its text");
+        assert!(ui.find_by_test_id("account.a").is_none(), "{name}");
+        assert!(ui.has_text("Account c"), "{name}");
+        assert_eq!(visible_dividers(&ui), separators, "{name}");
+        assert!(
+            frame_of(&ui, "Account c").y < frame_of(&ui, "Account b").y,
+            "{name}: in the list's order"
+        );
+
+        accounts.set(Vec::new());
+        ui.flush();
+        assert_eq!(visible_dividers(&ui), 0, "{name}: Name is the last row");
+        assert_eq!(
+            group_surfaces(&ui).len(),
+            1,
+            "{name}: an empty keyed section draws no group"
+        );
+        assert!(ui.has_text("Devices"), "{name}: its header stays");
+
+        accounts.set(vec!["d"]);
+        ui.flush();
+        assert_eq!(visible_dividers(&ui), if cards { 0 } else { 1 }, "{name}");
+    }
+}
+
+/// A navigable row is one button named by its label, with its value and
+/// the disclosure chevron at the trailing edge; a click or Space runs it.
+#[test]
+fn a_navigable_row_is_one_button_with_its_value_and_a_disclosure() {
+    for (name, theme) in IDIOMS {
+        let opened = signal(0u32);
+        let mut ui = run(theme(), 560.0, 400.0, move || {
+            Page::new()
+                .child(
+                    Form::new().section(
+                        Section::new("Sync")
+                            .field(Field::new("Name", TextInput::new))
+                            .row(
+                                NavigableRow::new("Accounts", move || opened.update(|n| *n += 1))
+                                    .value("2")
+                                    .test_id("accounts"),
+                            ),
+                    ),
+                )
+                .into()
+        });
+        let row = ui.find_by_test_id("accounts").expect("the row");
+        let w = &ui.widgets[&row];
+        assert_eq!(
+            w.a11y_role,
+            Some(crate::protocol::AccessibilityRole::Button),
+            "{name}"
+        );
+        assert_eq!(w.a11y_label.as_deref(), Some("Accounts"), "{name}");
+        let row_frame = ui.absolute_frame(row);
+        let label = frame_of(&ui, "Accounts");
+        let value = frame_of(&ui, "2");
+        let chevron = ui.absolute_frame(tagged(&ui, tags::FORM_DISCLOSURE)[0]);
+        assert!(
+            label.x < value.x && value.x < chevron.x,
+            "{name}: label, value, chevron"
+        );
+        assert!(
+            chevron.x + chevron.width > row_frame.x + row_frame.width - 40.0,
+            "{name}: the chevron at the trailing edge: {chevron:?} in {row_frame:?}"
+        );
+        assert!(
+            label.x >= row_frame.x && label.x + label.width <= row_frame.x + row_frame.width,
+            "{name}: the label is in the button"
+        );
+        assert!(
+            ui.widgets[&tagged(&ui, tags::FORM_DISCLOSURE)[0]]
+                .a11y_label
+                .is_none(),
+            "{name}: the chevron is decoration"
+        );
+        ui.click_id(row);
+        assert_eq!(opened.get(), 1, "{name}");
+        ui.focus(row);
+        ui.press_key(
+            crate::protocol::WindowId(1),
+            crate::protocol::Key::Space,
+            crate::protocol::Modifiers::NONE,
+        );
+        assert_eq!(opened.get(), 2, "{name}: Space presses it");
+    }
+}
+
+/// A disabled section disables every control in its rows (its keyed rows
+/// and navigable rows too) and draws its labels disabled; enabling it
+/// again leaves a control the app disabled itself disabled.
+#[test]
+fn a_disabled_section_disables_its_rows() {
+    for (name, theme) in IDIOMS {
+        let on = signal(false);
+        let opened = signal(0u32);
+        let mut ui = run(theme(), 560.0, 600.0, move || {
+            Page::new()
+                .child(
+                    Form::new()
+                        .section(Section::new("Sync").field(Field::toggle("Sync", on)))
+                        .section(
+                            Section::new("Options")
+                                .enabled(on)
+                                .field(Field::new("Server", || TextInput::new().test_id("server")))
+                                .field(Field::new("Port", || {
+                                    TextInput::new().enabled(false).test_id("port")
+                                }))
+                                .rows_keyed(
+                                    || vec![1u8],
+                                    |k| *k,
+                                    |_| {
+                                        Field::new("Folder", || TextInput::new().test_id("folder"))
+                                            .into()
+                                    },
+                                )
+                                .row(
+                                    NavigableRow::new("Advanced", move || {
+                                        opened.update(|n| *n += 1)
+                                    })
+                                    .test_id("advanced"),
+                                ),
+                        ),
+                )
+                .into()
+        });
+        let ids = ["server", "port", "folder", "advanced"]
+            .map(|id| ui.find_by_test_id(id).unwrap_or_else(|| panic!("{id}")));
+        for id in ids {
+            assert!(!ui.widgets[&id].enabled, "{name}: {id:?}");
+        }
+        let disabled_label = ui.widgets[&visible_text(&ui, "Server")].text_color;
+        ui.click_id(ids[3]);
+        assert_eq!(opened.get(), 0, "{name}: a disabled row does nothing");
+
+        on.set(true);
+        ui.flush();
+        for (i, id) in ids.into_iter().enumerate() {
+            assert_eq!(ui.widgets[&id].enabled, i != 1, "{name}: {i}");
+        }
+        let enabled_label = ui.widgets[&visible_text(&ui, "Server")].text_color;
+        assert_ne!(
+            disabled_label, enabled_label,
+            "{name}: drawn disabled until enabled"
+        );
+        ui.click_id(ids[3]);
+        assert_eq!(opened.get(), 1, "{name}");
+    }
+}
+
+/// A disabled section also disables a control inside a keyed list in one
+/// of its fields (an app's `list_keyed`, not the section's own keyed
+/// rows): the list's rows are gated as they are built, including rows
+/// added while the section is disabled.
+#[test]
+fn a_disabled_section_disables_a_keyed_list_inside_a_field() {
+    for (name, theme) in IDIOMS {
+        let on = signal(false);
+        let jobs = signal(vec![1u8]);
+        let runs = signal(0u32);
+        let mut ui = run(theme(), 560.0, 600.0, move || {
+            Page::new()
+                .child(
+                    Form::new().section(Section::new("Jobs").enabled(on).field(Field::new(
+                        "Jobs",
+                        move || {
+                            crate::view::list_keyed(
+                                move || jobs.get(),
+                                |k| *k,
+                                move |_, k| {
+                                    crate::view::Button::new("Run")
+                                        .test_id(format!("run.{k}"))
+                                        .on_click(move || runs.update(|n| *n += 1))
+                                        .into()
+                                },
+                            )
+                        },
+                    ))),
+                )
+                .into()
+        });
+        let first = ui.find_by_test_id("run.1").expect("the first row's button");
+        assert!(
+            !ui.widgets[&first].enabled,
+            "{name}: disabled with its section"
+        );
+        let click = crate::inspect::NativeAction::Click;
+        assert!(
+            ui.perform(first, &click).is_err(),
+            "{name}: a user cannot click it"
+        );
+        assert_eq!(runs.get(), 0, "{name}: a disabled button does nothing");
+        jobs.set(vec![1, 2]);
+        ui.flush();
+        let second = ui.find_by_test_id("run.2").expect("an added row's button");
+        assert!(!ui.widgets[&second].enabled, "{name}: an added row too");
+        on.set(true);
+        ui.flush();
+        assert!(ui.widgets[&first].enabled, "{name}");
+        assert!(ui.widgets[&second].enabled, "{name}");
+        ui.perform(second, &click).expect("enabled again");
+        assert_eq!(runs.get(), 1, "{name}");
+    }
+}
+
+/// Keyed rows read their items a fixed number of times on mount, however
+/// many rows there are: whether a row is the last is worked out once per
+/// change, not by each row reading every item.
+#[test]
+fn keyed_rows_read_their_items_a_fixed_number_of_times() {
+    let reads = |n: u32| {
+        let count = Rc::new(std::cell::Cell::new(0u32));
+        let counter = count.clone();
+        let _ui = run(macos(), 560.0, 600.0, move || {
+            let counter = counter.clone();
+            Page::new()
+                .child(Form::new().section(Section::new("Rows").rows_keyed(
+                    move || {
+                        counter.set(counter.get() + 1);
+                        (0..n).collect::<Vec<_>>()
+                    },
+                    |k| *k,
+                    |k| Field::new(format!("Row {k}"), TextInput::new).into(),
+                )))
+                .into()
+        });
+        count.get()
+    };
+    let (few, many) = (reads(16), reads(64));
+    assert_eq!(few, many, "16 rows read {few} times, 64 rows {many}");
+}
+
+// ---------------------------------------------------------------------------
+// A label word wider than its room stacks (batch 4, WS-11C4 temperature)
+
+/// `theme` with its text at 200%, as the 200% text check lays it out.
+fn at_200_percent(mut theme: Theme) -> Theme {
+    use crate::metrics::PlatformMetrics as _;
+    use crate::theme::TextRole;
+    let body = crate::metrics::DefaultMetrics.body_font();
+    let scale = theme.type_scale;
+    for (role, slot) in [
+        (TextRole::LargeTitle, &mut theme.type_scale.large_title),
+        (TextRole::Title1, &mut theme.type_scale.title1),
+        (TextRole::Title2, &mut theme.type_scale.title2),
+        (TextRole::Title3, &mut theme.type_scale.title3),
+        (TextRole::Headline, &mut theme.type_scale.headline),
+        (TextRole::Body, &mut theme.type_scale.body),
+        (TextRole::Callout, &mut theme.type_scale.callout),
+        (TextRole::Footnote, &mut theme.type_scale.footnote),
+        (TextRole::Caption, &mut theme.type_scale.caption),
+    ] {
+        let mut style = scale.resolve(role, &body);
+        style.size *= 2.0;
+        style.line_height *= 2.0;
+        *slot = style;
+    }
+    theme.type_scale.relative_to_platform_body = false;
+    theme
+}
+
+fn temperature_ui(
+    theme: Theme,
+    word: &'static str,
+    context: FormContext,
+    style: Option<FormStyle>,
+    width: f32,
+) -> HeadlessUi {
+    run(theme, width, 600.0, move || {
+        let mut form = Form::new().context(context);
+        if let Some(style) = style {
+            form = form.style(style);
+        }
+        Page::new()
+            .child(
+                form.field(Field::new("Celsius", TextInput::new))
+                    .field(Field::new(word, TextInput::new)),
+            )
+            .into()
+    })
+}
+
+/// Whether `label`'s visible copy sits above `control` (stacked) rather
+/// than beside it.
+fn stacked_above(ui: &HeadlessUi, label: &str, control: crate::protocol::WidgetId) -> bool {
+    let l = frame_of(ui, label);
+    let c = ui.absolute_frame(control);
+    l.y + l.height <= c.y + 0.5
+}
+
+/// A label whose one word is wider than the room beside its control (a
+/// label column capped at 40% of the form, a grouped row's leading half)
+/// stacks above the control: on every preset, in every presenter and
+/// context, at every width, it is never clipped. "Fahrenheit" at 200% text
+/// clipped in a GNOME label column at 380 points (WS-11C4); a long German
+/// compound does at 100%. A label that fits keeps the presenter's layout.
+#[test]
+fn a_label_word_too_wide_for_its_room_stacks_and_is_never_clipped() {
+    type Case = (&'static str, fn(Theme) -> Theme, &'static str);
+    let cases: [Case; 2] = [
+        ("Fahrenheit", at_200_percent, "200%"),
+        ("Datenschutzeinstellungen", |t| t, "100%"),
+    ];
+    for (name, theme) in IDIOMS {
+        for (word, text, size) in cases {
+            for context in [FormContext::Page, FormContext::Dialog] {
+                for style in [
+                    None,
+                    Some(FormStyle::Grouped),
+                    Some(FormStyle::Columns),
+                    Some(FormStyle::Stacked),
+                ] {
+                    for width in [320.0, 380.0, 440.0, 520.0] {
+                        let theme = text(theme());
+                        let margin = theme.layout.window_margin;
+                        let ui = temperature_ui(theme, word, context, style, width);
+                        let what = format!("{name} {word} {size} {context:?} {style:?} at {width}");
+                        no_clipped_text(&ui).unwrap_or_else(|e| panic!("{what}: {e}"));
+                        let controls = tagged(&ui, tags::FORM_CONTROL);
+                        assert_eq!(controls.len(), 2, "{what}");
+                        let label = frame_of(&ui, word);
+                        let c = ui.absolute_frame(controls[1]);
+                        assert!(
+                            stacked_above(&ui, word, controls[1])
+                                || label.x + label.width <= c.x + 0.5,
+                            "{what}: {label:?} overlaps its control {c:?}"
+                        );
+                        // Beside its control, a label column keeps to its
+                        // share: a wider word stacks instead of squeezing
+                        // the controls.
+                        let share = ((width - 2.0 * margin) * 0.4).floor();
+                        assert!(
+                            style != Some(FormStyle::Columns)
+                                || stacked_above(&ui, word, controls[1])
+                                || label.width <= share + 0.5,
+                            "{what}: a {} pt label column beside its control (share {share})",
+                            label.width
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A label that fits beside its control stays there: stacking is for a
+/// word that does not fit, not for every narrow form.
+#[test]
+fn a_label_that_fits_keeps_its_column() {
+    for (name, theme) in IDIOMS {
+        let ui = temperature_ui(
+            theme(),
+            "Fahrenheit",
+            FormContext::Dialog,
+            Some(FormStyle::Columns),
+            520.0,
+        );
+        let controls = tagged(&ui, tags::FORM_CONTROL);
+        assert!(!stacked_above(&ui, "Fahrenheit", controls[1]), "{name}");
+        form_columns_align(&ui, FormLayout::Columns).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+/// A label of many words wider than the label column's share wraps inside
+/// it: the controls keep the rest of the form, and nothing stacks.
+#[test]
+fn a_long_label_wraps_inside_its_share() {
+    const LABEL: &str = "Show the temperature in the menu bar and on the lock screen";
+    for (name, theme) in IDIOMS {
+        let theme = theme();
+        let margin = theme.layout.window_margin;
+        let width = 640.0;
+        let ui = temperature_ui(
+            theme,
+            LABEL,
+            FormContext::Dialog,
+            Some(FormStyle::Columns),
+            width,
+        );
+        let controls = tagged(&ui, tags::FORM_CONTROL);
+        let label = frame_of(&ui, LABEL);
+        let share = ((width - 2.0 * margin) * 0.4).floor();
+        assert!(!stacked_above(&ui, LABEL, controls[1]), "{name}: stacked");
+        assert!(
+            label.width <= share + 0.5,
+            "{name}: a {} pt label beside its control (share {share})",
+            label.width
+        );
+        no_clipped_text(&ui).unwrap_or_else(|e| panic!("{name}: {e}"));
+        form_columns_align(&ui, FormLayout::Columns).unwrap_or_else(|e| panic!("{name}: {e}"));
     }
 }

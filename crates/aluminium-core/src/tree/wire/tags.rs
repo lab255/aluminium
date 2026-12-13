@@ -160,6 +160,8 @@ fn index_mutation(value: &Mutation) -> u8 {
         Mutation::ScrollToVisible { .. } => 31,
         Mutation::Announce { .. } => 32,
         Mutation::SetWindowBackground { .. } => 33,
+        Mutation::SetToolbarSearchText { .. } => 34,
+        Mutation::FocusToolbarItem { .. } => 35,
     }
 }
 
@@ -1065,8 +1067,17 @@ fn every_variant_encodes_as_its_declaration_index() {
             window: WindowId(1),
             background: WindowBackground::Default,
         },
+        Mutation::SetToolbarSearchText {
+            window: WindowId(1),
+            item: ToolbarItemId(1),
+            text: String::new(),
+        },
+        Mutation::FocusToolbarItem {
+            window: WindowId(1),
+            item: ToolbarItemId(1),
+        },
     ];
-    assert_eq!(samples.len(), 34, "one sample per variant of Mutation");
+    assert_eq!(samples.len(), 36, "one sample per variant of Mutation");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_mutation(value) as usize,

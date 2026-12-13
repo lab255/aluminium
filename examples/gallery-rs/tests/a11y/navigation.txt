@@ -26,11 +26,11 @@ window "Navigation"
           scroll-area
             text "Library"
             list "Library" focusable
-              list-item "All Notes" selected
+              list-item "All Notes" id="nav.all" selected
                 group
                   text "8"
-              list-item "Shared"
-              list-item "Trash"
+              list-item "Shared" id="nav.shared"
+              list-item "Trash" id="nav.trash"
         text "All Notes"
         text "The content follows the sidebar's selection."
       text "Toolbar placements"

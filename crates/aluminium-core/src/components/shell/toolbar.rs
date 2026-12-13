@@ -40,13 +40,24 @@ pub enum ToolbarItemRole {
     /// A search field.
     Search {
         placeholder: String,
-        /// Written on every edit, when bound.
+        /// Bound both ways: written on every edit, and what the field
+        /// shows when the app writes it.
         text: Option<Signal<String>>,
     },
     /// Space that pushes the items after it to the far edge.
     FlexibleSpace,
     /// A separator between groups.
     Separator,
+    /// One of several options, as a segmented control shows them: a
+    /// toggle per option, the selected one shown pressed.
+    Choice {
+        /// Names the choice for the bindings and tests.
+        id: String,
+        /// Each option's title (its label and accessible name) and icon.
+        options: Vec<(String, Option<Icon>)>,
+        /// The selected option's index, written when the user picks one.
+        selected: Signal<usize>,
+    },
 }
 
 /// The props of a [`ToolbarItem`].
@@ -66,6 +77,9 @@ pub struct ToolbarItem {
     pub props: ToolbarItemProps,
     /// The `search` event: a search field's text on every edit.
     pub on_search: Option<Rc<dyn Fn(String)>>,
+    /// Rust adapter: focuses a search field (see
+    /// [`ToolbarItem::focus_handle`]).
+    pub(crate) focus: Option<crate::runtime::FocusHandle>,
 }
 
 impl ToolbarItem {
@@ -76,6 +90,7 @@ impl ToolbarItem {
                 placement: None,
             },
             on_search: None,
+            focus: None,
         }
     }
 
@@ -90,6 +105,34 @@ impl ToolbarItem {
             placeholder: placeholder.into(),
             text: None,
         })
+    }
+
+    /// A choice among `options` (a view mode: Grid, List), like a
+    /// segmented control: each option is a toolbar toggle, the one at
+    /// `selected` pressed, and picking one writes its index. Composed from
+    /// toolbar buttons, so it is native wherever the toolbar is; it goes
+    /// in the centre (`Principal`) unless placed. Give the options icons
+    /// with [`ToolbarItem::icons`].
+    pub fn choice(
+        id: impl Into<String>,
+        options: impl IntoIterator<Item = impl Into<String>>,
+        selected: Signal<usize>,
+    ) -> Self {
+        Self::with_role(ToolbarItemRole::Choice {
+            id: id.into(),
+            options: options.into_iter().map(|o| (o.into(), None)).collect(),
+            selected,
+        })
+    }
+
+    /// Icons for a choice's options, in order. Ignored on other items.
+    pub fn icons(mut self, icons: impl IntoIterator<Item = Icon>) -> Self {
+        if let ToolbarItemRole::Choice { options, .. } = &mut self.props.role {
+            for (option, icon) in options.iter_mut().zip(icons) {
+                option.1 = Some(icon);
+            }
+        }
+        self
     }
 
     /// Space that pushes the items after it to the far edge.
@@ -108,10 +151,26 @@ impl ToolbarItem {
         self
     }
 
-    /// Write a search field's text to `text` on every edit.
+    /// Bind a search field's text to `text`, both ways: every edit writes
+    /// it, and writing it (clearing the search, say) changes the field.
+    /// On a native toolbar the second way needs
+    /// `Capabilities::toolbar_search_control`; without it the core warns
+    /// once and the field only reports its text.
     pub fn bind(mut self, text: Signal<String>) -> Self {
         if let ToolbarItemRole::Search { text: t, .. } = &mut self.props.role {
             *t = Some(text);
+        }
+        self
+    }
+
+    /// Focus a search field through `handle`: call
+    /// [`FocusHandle::focus`](crate::runtime::FocusHandle::focus) from a
+    /// Find command to move to the toolbar's search. On a native toolbar
+    /// it needs `Capabilities::toolbar_search_control`, as for
+    /// [`ToolbarItem::bind`]. Ignored on other items.
+    pub fn focus_handle(mut self, handle: &crate::runtime::FocusHandle) -> Self {
+        if matches!(self.props.role, ToolbarItemRole::Search { .. }) {
+            self.focus = Some(handle.clone());
         }
         self
     }
@@ -159,16 +218,55 @@ impl From<Toolbar> for view::Toolbar {
         let context = shell_context();
         let shell = context.as_ref().and_then(|c| c.app.clone());
         let mut out = view::Toolbar::new();
+        if let Some(context) = &context {
+            let window = &context.window;
+            if !window.shell_toolbar.get_untracked() {
+                window.shell_toolbar.set(true);
+            }
+            // A collapsed sidebar's toggle leads, as AppKit, libadwaita
+            // and the Windows command bar place it.
+            // TODO(WS-4D2): `toggleSidebar:` on AppKit once #55 maps a
+            // Navigation item with the sidebar icon to it.
+            if let Some(toggle) = window.sidebar_toggle.get() {
+                let show = toggle.show.clone();
+                out = out.item(
+                    view::ToolbarItem::button(toggle.title.clone())
+                        .icon(Icon::Sidebar)
+                        .placement(ToolbarPlacement::Navigation)
+                        .on_action(move || show()),
+                );
+            }
+        }
         let mut shown: Vec<String> = Vec::new();
         for item in toolbar.items {
             let placement = item.props.placement;
-            let lowered = match item.props.role {
+            let lowered: Vec<view::ToolbarItem> = match item.props.role {
+                ToolbarItemRole::Choice {
+                    options, selected, ..
+                } => options
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (title, icon))| {
+                        let mut button = view::ToolbarItem::button(title)
+                            .placement(ToolbarPlacement::Principal)
+                            .checked(move || selected.get() == i)
+                            .on_action(move || {
+                                if selected.get_untracked() != i {
+                                    selected.set(i);
+                                }
+                            });
+                        if let Some(icon) = icon {
+                            button = button.icon(icon);
+                        }
+                        button
+                    })
+                    .collect(),
                 ToolbarItemRole::Command(id) => {
                     let command = shell.as_ref().and_then(|s| s.command(&id));
                     match (command, &shell) {
                         (Some(command), Some(shell)) => {
                             shown.push(id);
-                            command_item(&command, shell)
+                            vec![command_item(&command, shell)]
                         }
                         _ => {
                             command::warn_unknown(&id);
@@ -178,22 +276,34 @@ impl From<Toolbar> for view::Toolbar {
                 }
                 ToolbarItemRole::Search { placeholder, text } => {
                     let on_search = item.on_search.clone();
-                    view::ToolbarItem::search(placeholder).on_change(move |s: String| {
-                        if let Some(t) = text {
-                            t.set(s.clone());
-                        }
-                        if let Some(f) = &on_search {
-                            f(s);
-                        }
-                    })
+                    let mut search =
+                        view::ToolbarItem::search(placeholder).on_change(move |s: String| {
+                            if let Some(t) = text {
+                                if t.get_untracked() != s {
+                                    t.set(s.clone());
+                                }
+                            }
+                            if let Some(f) = &on_search {
+                                f(s);
+                            }
+                        });
+                    if let Some(t) = text {
+                        search = search.text(move || t.get());
+                    }
+                    if let Some(focus) = &item.focus {
+                        search = search.focus_handle(focus);
+                    }
+                    vec![search]
                 }
-                ToolbarItemRole::FlexibleSpace => view::ToolbarItem::flexible_space(),
-                ToolbarItemRole::Separator => view::ToolbarItem::separator(),
+                ToolbarItemRole::FlexibleSpace => vec![view::ToolbarItem::flexible_space()],
+                ToolbarItemRole::Separator => vec![view::ToolbarItem::separator()],
             };
-            out = out.item(match placement {
-                Some(p) => lowered.placement(p),
-                None => lowered,
-            });
+            for lowered in lowered {
+                out = out.item(match placement {
+                    Some(p) => lowered.placement(p),
+                    None => lowered,
+                });
+            }
         }
         if let Some(shell) = shell {
             let menu = primary_menu_commands(&shell, &shown);
@@ -257,7 +367,8 @@ pub(crate) fn primary_menu_commands(shell: &Rc<ShellShared>, shown: &[String]) -
         .filter(|(g, _)| {
             !menu_bar || (gnome && matches!(g, CommandGroup::App | CommandGroup::Help))
         })
-        .flat_map(|(_, list)| list.iter())
+        // A primary menu lists a submenu's commands in its place.
+        .flat_map(|(_, list)| super::command::leaves(list))
         .filter(|c| !shown.contains(&c.props.id))
         .filter(|c| !(gnome && menu_bar && c.props.role == CommandRole::Quit))
         .cloned()
@@ -266,7 +377,10 @@ pub(crate) fn primary_menu_commands(shell: &Rc<ShellShared>, shown: &[String]) -
 
 /// The primary menu's button: shows `commands` in a popover, each a button
 /// that invokes its command.
-fn primary_menu_item(shell: &Rc<ShellShared>, commands: Vec<Command>) -> view::ToolbarItem {
+pub(crate) fn primary_menu_item(
+    shell: &Rc<ShellShared>,
+    commands: Vec<Command>,
+) -> view::ToolbarItem {
     let weak = Rc::downgrade(shell);
     let open: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
     view::ToolbarItem::button(PRIMARY_MENU_TITLE)

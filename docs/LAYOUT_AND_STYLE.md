@@ -197,8 +197,15 @@ the window's, so a grid beside a sidebar stacks sooner than one that has
 the window to itself. Only the layout changes: no widget is created or
 destroyed, and a field being edited keeps its edit. A column's minimum is
 the widest of its one-column cells at their minimum content width (a fixed
-column's is its width). A cell spanning rows (a section background) spans
-the stacked rows of the rows it covered. The default, `GridCollapse::Never`,
+column's is its width). While such a grid keeps its columns, a fill
+column is never narrower than that minimum, since the grid has room for it
+then. A cell can also ask for a floor relative to the grid's own width (a
+form's control column keeps what its label column at 40% and the gap
+after it leave): the floor counts in the decision to stack, and while it
+holds the fit columns are capped at what the other columns' minimums
+leave, rather than the floor becoming the grid's minimum width (which
+would hold the grid at its current width). A cell spanning rows (a section background)
+spans the stacked rows of the rows it covered. The default, `GridCollapse::Never`,
 keeps the columns and lets cells shrink.
 
 ### Page
@@ -210,9 +217,11 @@ bottom (`Insets::PAGE`; `.margin(..)` replaces it), and stacks its children
 `Space::Control` apart. With `.width(PageWidth::Readable)`, the default, its
 content column is clamped to the theme's `content_max_width` (none on
 macOS, 1000 on Windows, 600 on GNOME) and centred; `PageWidth::Full` lets
-it take the whole width (a table, a canvas). `.title("Appearance")` puts a
-`TextRole::Title1` heading above the content, `Space::Control` above the
-first child. `.test_id("settings")` names the page's scroll view
+it take the whole width (a table, a canvas). `.title("Appearance")` gives
+the page a title the idiom's way (a window has one title): on Windows a
+large `TextRole::Title1` heading above the content, `Space::Control` above
+the first child; on macOS and GNOME the window's title, with no heading. It
+follows an idiom switch. `.test_id("settings")` names the page's scroll view
 `"settings"` and its title heading `"settings.title"` for UI tests. Its content is in a scroll view that
 scrolls when the content is taller than the page (`PageScroll::Automatic`).
 A growing `Scroll` among its own children (a list, also when wrapped in a

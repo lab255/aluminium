@@ -19,8 +19,7 @@ window 1 "General" 420x480
           Surface #17 [2,114 208x28]
             Shape #18 [8,6 16x16]
             Label #19 "Advanced" [32,5 168x19]
-    Button #69 "Show Sidebar" [4,4 115x27]
-    Scroll #20 [0,35 420x445]
+    Scroll #20 [0,0 420x480]
       Label #21 "Startup" [20,20 61x19]
       Surface #22 [20,45 380x146]
       Surface #23 [20,20 0x0] hidden
@@ -68,7 +67,7 @@ window 1 "General" 420x480
       Label #65 "Last checked" [32,379 95x19]
       Label #66 "Today, 09:41" [193,379 95x19]
       Button #67 "Check Now" [296,375 92x27]
-      Label #68 "Updates are downloaded in the background." [20,416 266x16]
+      Label #68 "Updates are downloaded in the background." [32,416 266x16]
 
 ## default 820x600
 window 1 "General" 820x600
@@ -139,7 +138,7 @@ window 1 "General" 820x600
       Label #65 "Last checked" [32,379 95x19]
       Label #66 "Today, 09:41" [372,379 95x19]
       Button #67 "Check Now" [475,375 92x27]
-      Label #68 "Updates are downloaded in the background." [20,416 266x16]
+      Label #68 "Updates are downloaded in the background." [32,416 266x16]
 
 ## large 1280x900
 window 1 "General" 1280x900
@@ -210,5 +209,5 @@ window 1 "General" 1280x900
       Label #65 "Last checked" [32,379 95x19]
       Label #66 "Today, 09:41" [832,379 95x19]
       Button #67 "Check Now" [935,375 92x27]
-      Label #68 "Updates are downloaded in the background." [20,416 266x16]
+      Label #68 "Updates are downloaded in the background." [32,416 266x16]
 

@@ -1,6 +1,5 @@
 window "Notes — Work"
   split-group
-    button "Show Sidebar"
     split-group
       text "Work"
       list "Notes" focusable

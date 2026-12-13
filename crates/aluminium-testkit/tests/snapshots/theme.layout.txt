@@ -26,7 +26,7 @@ window 1 "Kit Playground" 720x520
       Label #24 "Name" [32,108 0x0] hidden
       Label #25 "Name" [32,120 35x19]
       TextInput #26 "Aluminium" [164,116 124x24]
-      Label #27 "Colour" [20,168 53x19]
+      Label #27 "Colour" [20,168 280x19]
       Surface #28 [20,193 280x355]
       Surface #29 [20,20 0x0] hidden
       Label #30 "Accent" [20,20 0x0] hidden
@@ -88,7 +88,7 @@ window 1 "Kit Playground" 720x520
       TextInput #86 "" [164,516 124x24]
       Label #87 "" [32,508 0x0] hidden
       Label #88 "" [20,20 0x0] hidden
-      Label #89 "Shape" [20,568 45x19]
+      Label #89 "Shape" [20,568 280x19]
       Surface #90 [20,593 280x224]
       Surface #91 [20,20 0x0] hidden
       Label #92 "Radius" [20,20 0x0] hidden
@@ -128,7 +128,7 @@ window 1 "Kit Playground" 720x520
       Label #126 "Elevation" [32,774 0x0] hidden
       Label #127 "Elevation" [32,786 72x19]
       Select #128 [210,782 78x27] selected=1
-      Label #129 "Size" [20,837 37x19]
+      Label #129 "Size" [20,837 280x19]
       Surface #130 [20,862 280x441]
       Surface #131 [20,20 0x0] hidden
       Label #132 "Density" [20,20 0x0] hidden
@@ -186,7 +186,7 @@ window 1 "Kit Playground" 720x520
       Label #184 "Follow text size" [32,1263 0x0] hidden
       Label #185 "Follow text size" [32,1274 125x19]
       Switch #186 [234,1271 54x24] unchecked
-      Label #187 "Focus and motion" [20,1323 133x19]
+      Label #187 "Focus and motion" [20,1323 280x19]
       Surface #188 [20,1348 280x323]
       Surface #189 [20,20 0x0] hidden
       Label #190 "Ring width" [20,20 0x0] hidden
@@ -294,7 +294,7 @@ window 1 "Kit Playground" 720x520
             Label #754 "Selected row" [8,5 339x19]
       Label #755 "This kit" [-2,546 363x19]
       Label #756 "ThemeScope" [-2,571 363x16]
-      Surface #757 [0,607 359x136]
+      Surface #757 [0,607 359x140]
       Surface #758 [0,607 0x0] hidden
       Label #759 "Name" [0,607 0x0] hidden
       Label #760 "Name" [12,607 0x0] hidden
@@ -312,25 +312,25 @@ window 1 "Kit Playground" 720x520
       Surface #772 [12,702 347x1]
       Surface #773 [0,607 0x0] hidden
       Label #774 "Sync" [0,607 0x0] hidden
-      Label #775 "Sync" [12,703 0x0] hidden
-      Label #776 "Sync" [12,713 37x20]
-      Surface #777 [293,711 54x24]
+      Label #775 "Sync" [12,705 0x0] hidden
+      Label #776 "Sync" [12,715 37x20]
+      Surface #777 [293,713 54x24]
         Surface #778 [0,0 48x24]
           Surface #779 [26,2 20x20]
-      Surface #780 [0,763 205x32]
+      Surface #780 [0,767 205x32]
         Shape #781 [8,9 14x14]
         TextInput #782 "" [26,4 171x24]
         Surface #783 [8,4 0x0] hidden
           Shape #784 [0,0 0x0]
-      Surface #785 [213,764 77x30]
+      Surface #785 [213,768 77x30]
         Label #786 "Cancel" [12,5 53x20]
-      Surface #787 [298,764 61x30]
+      Surface #787 [298,768 61x30]
         Label #788 "Save" [12,5 37x20]
-      Surface #789 [0,827 69x20]
+      Surface #789 [0,831 69x20]
         Surface #790 [0,0 20x20]
           Shape #791 [0,0 20x20]
         Label #792 "Check" [24,0 45x20]
-      Surface #793 [77,815 69x44]
+      Surface #793 [77,819 69x44]
         Surface #794 [0,0 69x20]
           Surface #795 [0,0 20x20]
             Shape #796 [0,0 20x20]
@@ -339,27 +339,27 @@ window 1 "Kit Playground" 720x520
           Surface #799 [0,0 20x20]
             Shape #800 [0,0 0x0] hidden
           Label #801 "Other" [24,0 45x20]
-      Surface #802 [154,822 205x30]
+      Surface #802 [154,826 205x30]
         Surface #803 [0,13 111x4]
         Surface #804 [111,5 20x20]
         Surface #805 [131,13 74x4]
-      Surface #806 [0,892 236x4]
+      Surface #806 [0,896 236x4]
         Surface #807 [0,0 0x4]
         Surface #808 [0,0 142x4]
         Surface #809 [142,0 94x4]
-      Surface #810 [244,879 115x30]
+      Surface #810 [244,883 115x30]
         Surface #811 [2,3 37x24]
           Label #812 "A" [12,2 13x20]
         Surface #813 [39,3 37x24]
           Label #814 "B" [12,2 13x20]
         Surface #815 [76,3 37x24]
           Label #816 "C" [12,2 13x20]
-      Surface #817 [0,929 359x76]
+      Surface #817 [0,933 359x76]
         Label #818 "Banner" [12,8 242x20]
         Label #819 "A kit changes appearance, not behaviour." [12,30 242x38]
         Surface #820 [262,23 85x30]
           Label #821 "Dismiss" [12,5 61x20]
-      Surface #822 [0,1025 359x76]
+      Surface #822 [0,1029 359x76]
         Scroll #823 [0,0 359x76]
           Surface #824 [2,2 355x36]
             Label #825 "List row" [8,8 339x20]
@@ -734,7 +734,7 @@ window 1 "Kit Playground" 1100x720
       Label #24 "Name" [32,108 0x0] hidden
       Label #25 "Name" [32,120 35x19]
       TextInput #26 "Aluminium" [164,116 124x24]
-      Label #27 "Colour" [20,168 53x19]
+      Label #27 "Colour" [20,168 280x19]
       Surface #28 [20,193 280x355]
       Surface #29 [20,20 0x0] hidden
       Label #30 "Accent" [20,20 0x0] hidden
@@ -796,7 +796,7 @@ window 1 "Kit Playground" 1100x720
       TextInput #86 "" [164,516 124x24]
       Label #87 "" [32,508 0x0] hidden
       Label #88 "" [20,20 0x0] hidden
-      Label #89 "Shape" [20,568 45x19]
+      Label #89 "Shape" [20,568 280x19]
       Surface #90 [20,593 280x224]
       Surface #91 [20,20 0x0] hidden
       Label #92 "Radius" [20,20 0x0] hidden
@@ -836,7 +836,7 @@ window 1 "Kit Playground" 1100x720
       Label #126 "Elevation" [32,774 0x0] hidden
       Label #127 "Elevation" [32,786 72x19]
       Select #128 [210,782 78x27] selected=1
-      Label #129 "Size" [20,837 37x19]
+      Label #129 "Size" [20,837 280x19]
       Surface #130 [20,862 280x441]
       Surface #131 [20,20 0x0] hidden
       Label #132 "Density" [20,20 0x0] hidden
@@ -894,7 +894,7 @@ window 1 "Kit Playground" 1100x720
       Label #184 "Follow text size" [32,1263 0x0] hidden
       Label #185 "Follow text size" [32,1274 125x19]
       Switch #186 [234,1271 54x24] unchecked
-      Label #187 "Focus and motion" [20,1323 133x19]
+      Label #187 "Focus and motion" [20,1323 280x19]
       Surface #188 [20,1348 280x323]
       Surface #189 [20,20 0x0] hidden
       Label #190 "Ring width" [20,20 0x0] hidden
@@ -1002,7 +1002,7 @@ window 1 "Kit Playground" 1100x720
             Label #292 "Selected row" [8,5 326x19]
       Label #293 "This kit" [364,0 377x19]
       Label #294 "ThemeScope" [364,25 377x16]
-      Surface #295 [366,61 373x136]
+      Surface #295 [366,61 373x140]
       Surface #296 [366,61 0x0] hidden
       Label #297 "Name" [366,61 0x0] hidden
       Label #298 "Name" [378,61 0x0] hidden
@@ -1020,25 +1020,25 @@ window 1 "Kit Playground" 1100x720
       Surface #310 [378,156 361x1]
       Surface #311 [366,61 0x0] hidden
       Label #312 "Sync" [366,61 0x0] hidden
-      Label #313 "Sync" [378,157 0x0] hidden
-      Label #314 "Sync" [378,167 37x20]
-      Surface #315 [673,165 54x24]
+      Label #313 "Sync" [378,159 0x0] hidden
+      Label #314 "Sync" [378,169 37x20]
+      Surface #315 [673,167 54x24]
         Surface #316 [0,0 48x24]
           Surface #317 [26,2 20x20]
-      Surface #318 [366,217 219x32]
+      Surface #318 [366,221 219x32]
         Shape #319 [8,9 14x14]
         TextInput #320 "" [26,4 185x24]
         Surface #321 [8,4 0x0] hidden
           Shape #322 [0,0 0x0]
-      Surface #323 [593,218 77x30]
+      Surface #323 [593,222 77x30]
         Label #324 "Cancel" [12,5 53x20]
-      Surface #325 [678,218 61x30]
+      Surface #325 [678,222 61x30]
         Label #326 "Save" [12,5 37x20]
-      Surface #327 [366,281 69x20]
+      Surface #327 [366,285 69x20]
         Surface #328 [0,0 20x20]
           Shape #329 [0,0 20x20]
         Label #330 "Check" [24,0 45x20]
-      Surface #331 [443,269 69x44]
+      Surface #331 [443,273 69x44]
         Surface #332 [0,0 69x20]
           Surface #333 [0,0 20x20]
             Shape #334 [0,0 20x20]
@@ -1047,27 +1047,27 @@ window 1 "Kit Playground" 1100x720
           Surface #337 [0,0 20x20]
             Shape #338 [0,0 0x0] hidden
           Label #339 "Other" [24,0 45x20]
-      Surface #340 [520,276 219x30]
+      Surface #340 [520,280 219x30]
         Surface #341 [0,13 119x4]
         Surface #342 [119,5 21x20]
         Surface #343 [140,13 79x4]
-      Surface #344 [366,346 250x4]
+      Surface #344 [366,350 250x4]
         Surface #345 [0,0 0x4]
         Surface #346 [0,0 150x4]
         Surface #347 [150,0 100x4]
-      Surface #348 [624,333 115x30]
+      Surface #348 [624,337 115x30]
         Surface #349 [2,3 37x24]
           Label #350 "A" [12,2 13x20]
         Surface #351 [39,3 37x24]
           Label #352 "B" [12,2 13x20]
         Surface #353 [76,3 37x24]
           Label #354 "C" [12,2 13x20]
-      Surface #355 [366,383 373x76]
+      Surface #355 [366,387 373x76]
         Label #356 "Banner" [12,8 256x20]
         Label #357 "A kit changes appearance, not behaviour." [12,30 256x38]
         Surface #358 [276,23 85x30]
           Label #359 "Dismiss" [12,5 61x20]
-      Surface #360 [366,479 373x76]
+      Surface #360 [366,483 373x76]
         Scroll #361 [0,0 373x76]
           Surface #362 [2,2 369x36]
             Label #363 "List row" [8,8 353x20]
@@ -1443,7 +1443,7 @@ window 1 "Kit Playground" 1280x900
       Label #24 "Name" [32,108 0x0] hidden
       Label #25 "Name" [32,120 35x19]
       TextInput #26 "Aluminium" [164,116 124x24]
-      Label #27 "Colour" [20,168 53x19]
+      Label #27 "Colour" [20,168 280x19]
       Surface #28 [20,193 280x355]
       Surface #29 [20,20 0x0] hidden
       Label #30 "Accent" [20,20 0x0] hidden
@@ -1505,7 +1505,7 @@ window 1 "Kit Playground" 1280x900
       TextInput #86 "" [164,516 124x24]
       Label #87 "" [32,508 0x0] hidden
       Label #88 "" [20,20 0x0] hidden
-      Label #89 "Shape" [20,568 45x19]
+      Label #89 "Shape" [20,568 280x19]
       Surface #90 [20,593 280x224]
       Surface #91 [20,20 0x0] hidden
       Label #92 "Radius" [20,20 0x0] hidden
@@ -1545,7 +1545,7 @@ window 1 "Kit Playground" 1280x900
       Label #126 "Elevation" [32,774 0x0] hidden
       Label #127 "Elevation" [32,786 72x19]
       Select #128 [210,782 78x27] selected=1
-      Label #129 "Size" [20,837 37x19]
+      Label #129 "Size" [20,837 280x19]
       Surface #130 [20,862 280x441]
       Surface #131 [20,20 0x0] hidden
       Label #132 "Density" [20,20 0x0] hidden
@@ -1603,7 +1603,7 @@ window 1 "Kit Playground" 1280x900
       Label #184 "Follow text size" [32,1263 0x0] hidden
       Label #185 "Follow text size" [32,1274 125x19]
       Switch #186 [234,1271 54x24] unchecked
-      Label #187 "Focus and motion" [20,1323 133x19]
+      Label #187 "Focus and motion" [20,1323 280x19]
       Surface #188 [20,1348 280x323]
       Surface #189 [20,20 0x0] hidden
       Label #190 "Ring width" [20,20 0x0] hidden
@@ -1711,7 +1711,7 @@ window 1 "Kit Playground" 1280x900
             Label #292 "Selected row" [8,5 414x19]
       Label #293 "This kit" [452,0 469x19]
       Label #294 "ThemeScope" [452,25 469x16]
-      Surface #295 [454,61 465x136]
+      Surface #295 [454,61 465x140]
       Surface #296 [366,61 0x0] hidden
       Label #297 "Name" [366,61 0x0] hidden
       Label #298 "Name" [378,61 0x0] hidden
@@ -1729,25 +1729,25 @@ window 1 "Kit Playground" 1280x900
       Surface #310 [466,156 453x1]
       Surface #311 [366,61 0x0] hidden
       Label #312 "Sync" [366,61 0x0] hidden
-      Label #313 "Sync" [378,157 0x0] hidden
-      Label #314 "Sync" [466,167 37x20]
-      Surface #315 [853,165 54x24]
+      Label #313 "Sync" [378,159 0x0] hidden
+      Label #314 "Sync" [466,169 37x20]
+      Surface #315 [853,167 54x24]
         Surface #316 [0,0 48x24]
           Surface #317 [26,2 20x20]
-      Surface #318 [454,217 311x32]
+      Surface #318 [454,221 311x32]
         Shape #319 [8,9 14x14]
         TextInput #320 "" [26,4 277x24]
         Surface #321 [8,4 0x0] hidden
           Shape #322 [0,0 0x0]
-      Surface #323 [773,218 77x30]
+      Surface #323 [773,222 77x30]
         Label #324 "Cancel" [12,5 53x20]
-      Surface #325 [858,218 61x30]
+      Surface #325 [858,222 61x30]
         Label #326 "Save" [12,5 37x20]
-      Surface #327 [454,281 69x20]
+      Surface #327 [454,285 69x20]
         Surface #328 [0,0 20x20]
           Shape #329 [0,0 20x20]
         Label #330 "Check" [24,0 45x20]
-      Surface #331 [531,269 69x44]
+      Surface #331 [531,273 69x44]
         Surface #332 [0,0 69x20]
           Surface #333 [0,0 20x20]
             Shape #334 [0,0 20x20]
@@ -1756,27 +1756,27 @@ window 1 "Kit Playground" 1280x900
           Surface #337 [0,0 20x20]
             Shape #338 [0,0 0x0] hidden
           Label #339 "Other" [24,0 45x20]
-      Surface #340 [608,276 311x30]
+      Surface #340 [608,280 311x30]
         Surface #341 [0,13 175x4]
         Surface #342 [175,5 20x20]
         Surface #343 [195,13 116x4]
-      Surface #344 [454,346 342x4]
+      Surface #344 [454,350 342x4]
         Surface #345 [0,0 0x4]
         Surface #346 [0,0 205x4]
         Surface #347 [205,0 137x4]
-      Surface #348 [804,333 115x30]
+      Surface #348 [804,337 115x30]
         Surface #349 [2,3 37x24]
           Label #350 "A" [12,2 13x20]
         Surface #351 [39,3 37x24]
           Label #352 "B" [12,2 13x20]
         Surface #353 [76,3 37x24]
           Label #354 "C" [12,2 13x20]
-      Surface #355 [454,383 465x57]
+      Surface #355 [454,387 465x57]
         Label #356 "Banner" [12,8 348x20]
         Label #357 "A kit changes appearance, not behaviour." [12,30 348x19]
         Surface #358 [368,14 85x30]
           Label #359 "Dismiss" [12,5 61x20]
-      Surface #360 [454,460 465x76]
+      Surface #360 [454,464 465x76]
         Scroll #361 [0,0 465x76]
           Surface #362 [2,2 461x36]
             Label #363 "List row" [8,8 445x20]

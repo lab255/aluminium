@@ -67,5 +67,5 @@ window 1 "General" 820x600
       Label #65 "Last checked" [32,379 95x19]
       Label #66 "Today, 09:41" [372,379 95x19]
       Button #67 "Check Now" [475,375 92x27]
-      Label #68 "Updates are downloaded in the background." [20,416 266x16]
+      Label #68 "Updates are downloaded in the background." [32,416 266x16]
 

@@ -78,12 +78,24 @@ struct WindowState {
     /// `Theme::system` for the core's metrics, provided as the window's
     /// theme when the app sets none, and replaced when the metrics change.
     system_theme: Option<Signal<crate::theme::Theme>>,
+    /// The window's own title: the app's, from its spec or
+    /// [`WindowHandle::set_title`].
+    title: String,
+    /// Titles claimed by the content shown (a page's title where the idiom
+    /// puts it in the title bar), each with its claimant; the last one is
+    /// the window's, ahead of its own.
+    title_claims: Vec<(u64, String)>,
+    /// The title last sent to the backend.
+    shown_title: String,
 }
 
 pub(crate) struct CoreInner {
     /// The node tree, layout and native emission. The builder layer below
     /// is its client.
     tree: Tree,
+    /// The platform whose keyboard receives the app's input
+    /// ([`UiCore::set_keyboard_platform`]); `None`: the host's.
+    keyboard_platform: Option<crate::theme::Platform>,
     /// Builder-layer hosts (`Dyn`, keyed lists), by node.
     hosts: HashMap<NodeId, Host>,
     /// The next builder-layer node id (in the reserved range).
@@ -341,6 +353,7 @@ impl UiCore {
         let shared = handle::Shared::new();
         let inner = Rc::new(RefCell::new(CoreInner {
             tree: Tree::new(),
+            keyboard_platform: None,
             hosts: HashMap::new(),
             next_node: NodeId::RESERVED,
             handlers: HashMap::new(),
@@ -441,6 +454,37 @@ impl UiCore {
     /// [`DefaultMetrics`](crate::metrics::DefaultMetrics) until it calls it.
     pub fn metrics(&self) -> Rc<dyn PlatformMetrics> {
         self.inner.borrow().tree.metrics.clone()
+    }
+
+    /// The platform whose keyboard the app's input comes from: the
+    /// backend's own. Menu role shortcuts are this platform's, and
+    /// shortcuts written in the binary's convention
+    /// ([`Shortcut::primary`](crate::protocol::Shortcut::primary),
+    /// [`Modifiers::PRIMARY`](crate::protocol::Modifiers::PRIMARY)) are
+    /// sent in it. A native backend runs on its platform and need not set
+    /// it (the default is the host's); the headless reference backends set
+    /// [`Platform::MacOS`](crate::theme::Platform::MacOS), so they answer
+    /// the same on every host.
+    ///
+    /// Independent of [`UiCore::set_metrics`]: a test driver that lays out
+    /// with another platform's metrics keeps its own keyboard. Set it
+    /// before `init`.
+    pub fn set_keyboard_platform(&self, platform: crate::theme::Platform) {
+        self.inner.borrow_mut().keyboard_platform = Some(platform);
+    }
+
+    /// The platform whose keyboard conventions apply
+    /// ([`UiCore::set_keyboard_platform`]; the host's until set).
+    pub fn keyboard_platform(&self) -> crate::theme::Platform {
+        self.inner
+            .borrow()
+            .keyboard_platform
+            .unwrap_or_else(host_platform)
+    }
+
+    /// Whether [`UiCore::set_keyboard_platform`] was called.
+    pub(crate) fn keyboard_platform_set(&self) -> bool {
+        self.inner.borrow().keyboard_platform.is_some()
     }
 
     /// Who handles plain Return while a clickable control has focus, by
@@ -809,6 +853,51 @@ pub(crate) fn provide_system_theme(theme: Signal<crate::theme::Theme>) {
 /// convention of the backend's platform ([`PlatformMetrics::platform`]).
 /// Themed controls built from surfaces read this to decide whether to
 /// take Return. Outside a core, the platform this binary was built for.
+/// The platform of the backend the current core runs on
+/// ([`PlatformMetrics::platform`]); outside a core, the host's
+/// ([`host_platform`]). Shortcuts and the primary modifier the core
+/// chooses follow it, as themes do.
+pub(crate) fn keyboard_platform() -> crate::theme::Platform {
+    CURRENT_CORE
+        .with(|slot| slot.borrow().clone())
+        .and_then(|core| core.upgrade())
+        .and_then(|core| core.try_borrow().ok()?.keyboard_platform)
+        .unwrap_or_else(host_platform)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A host platform a test stands in for the one the binary runs on.
+    static HOST_OVERRIDE: std::cell::Cell<Option<crate::theme::Platform>> = const { std::cell::Cell::new(None) };
+}
+
+/// The platform the binary runs on, whose convention
+/// [`Modifiers::PRIMARY`](crate::protocol::Modifiers::PRIMARY) and
+/// [`Shortcut::primary`](crate::protocol::Shortcut::primary) follow.
+/// Tests may stand in another ([`with_host_platform`]).
+pub(crate) fn host_platform() -> crate::theme::Platform {
+    #[cfg(test)]
+    if let Some(p) = HOST_OVERRIDE.with(std::cell::Cell::get) {
+        return p;
+    }
+    crate::theme::Platform::current()
+}
+
+/// Run `f` as if the binary ran on `host`.
+#[cfg(test)]
+pub(crate) fn with_host_platform<R>(host: crate::theme::Platform, f: impl FnOnce() -> R) -> R {
+    let before = HOST_OVERRIDE.with(|h| h.replace(Some(host)));
+    let out = f();
+    HOST_OVERRIDE.with(|h| h.set(before));
+    out
+}
+
+/// A shortcut written in the host's convention, for the current backend's
+/// platform (see [`Modifiers::for_platform`](crate::protocol::Modifiers::for_platform)).
+pub(crate) fn platform_shortcut(shortcut: crate::protocol::Shortcut) -> crate::protocol::Shortcut {
+    shortcut.for_platform(host_platform(), keyboard_platform())
+}
+
 pub fn return_key() -> crate::theme::ReturnKey {
     let platform = current_metrics()
         .map(|m| m.platform())

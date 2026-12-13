@@ -11,7 +11,7 @@ use aluminium::components::shell::command_reachability;
 use aluminium::headless::HeadlessUi;
 use aluminium::WindowAppearance;
 use gallery::{Destination, Gallery};
-use support::{go, mount, mount_on, PLATFORMS, W};
+use support::{go, mount, mount_on, show_sidebar, PLATFORMS, W};
 
 /// The (id, title) of every command the gallery declares.
 fn declared() -> Vec<(String, String)> {
@@ -101,7 +101,7 @@ fn at_the_minimum_size_the_sidebar_collapses_and_keeps_its_selection() {
         "the page is kept"
     );
     // The sidebar comes back over the content, with Lists still chosen.
-    ui.click("Show Sidebar");
+    show_sidebar(&mut ui);
     assert_eq!(sidebar_rows(&ui).len(), Destination::ALL.len());
     go(&mut ui, Destination::Forms);
     assert!(
@@ -357,7 +357,7 @@ fn the_state_matrices_keep_their_cells_apart_across_the_breakpoint() {
                     if width < 600.0 {
                         // The sidebar is collapsed: show it, choose, and
                         // it hides again.
-                        ui.click("Show Sidebar");
+                        show_sidebar(&mut ui);
                     }
                     go(&mut ui, destination);
                 }

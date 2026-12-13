@@ -7,7 +7,7 @@
 //! | Presenter | Used for | Structure |
 //! |---|---|---|
 //! | Grouped rows | `Grouped`, and `Automatic` on every page | Each section's rows on one group surface, separated by inset dividers. A row has the label (and help) at the leading row inset and the control at the trailing one. |
-//! | Label column | `Columns` (`Automatic` in macOS dialogs) | One label column through the whole form, as wide as its widest label up to [`LABEL_COLUMN_SHARE`] of the form (longer labels wrap), labels at the idiom's [`LabelAlignment`] edge; every control starts at one edge, label and control on one first baseline; help and errors under the control. |
+//! | Label column | `Columns` (`Automatic` in macOS dialogs) | One label column through the whole form, as wide as its widest label up to [`LABEL_COLUMN_SHARE`] of the form (longer labels wrap; a label word wider than that stacks the form, `GridCollapse::Stack`, rather than being clipped), labels at the idiom's [`LabelAlignment`] edge; every control starts at one edge, label and control on one first baseline; help and errors under the control. |
 //! | Stacked labels | `Stacked`, and `Columns` in a window too narrow for a label column beside a [`MIN_CONTROL_WIDTH`] control | Each label above its control, [`Space::Related`] apart; help and errors under the control. |
 //!
 //! A form is one [`Grid`]: each row is a grid row of its label cell and
@@ -21,10 +21,10 @@
 
 use super::slot::{self, label_control, tagged, tags, Bound, ControlA11y, Slot};
 use super::style::{self, ContentStyles};
-use crate::components::layout::{ColumnWidth, Grid, GridColumn, GridItem};
+use crate::components::layout::{ColumnWidth, Grid, GridCollapse, GridColumn, GridItem};
 use crate::protocol::TextAlign;
 use crate::reactive::{memo, Memo, Signal};
-use crate::style::{Align, Dim};
+use crate::style::{Align, Dim, GridFloor};
 use crate::theme::{
     use_theme, ColorToken, ComponentStyle, ControlState, FormContext, FormStyle, Insets,
     LabelAlignment, Length, Space, TextRole, Theme,
@@ -152,6 +152,10 @@ pub struct SectionProps {
     pub title: Option<String>,
     /// The footnote under them.
     pub footer: Option<String>,
+    /// Whether the section's rows are enabled: while it is `false` every
+    /// control in them is disabled (whatever its own `enabled`) and their
+    /// labels are drawn disabled. `None`: enabled.
+    pub enabled: Option<Bound<bool>>,
 }
 
 /// A titled group of rows in a [`Form`].
@@ -168,7 +172,7 @@ impl Section {
         Self {
             props: SectionProps {
                 title: Some(title.into()),
-                footer: None,
+                ..SectionProps::default()
             },
             rows: Vec::new(),
         }
@@ -203,6 +207,131 @@ impl Section {
     pub fn content(self, content: LabeledContent) -> Self {
         self.row(content)
     }
+
+    /// Enable or disable the section's rows together (a group of settings
+    /// that depend on a switch above them): a value, or a signal.
+    pub fn enabled(mut self, enabled: impl Into<Bound<bool>>) -> Self {
+        self.props.enabled = Some(enabled.into());
+        self
+    }
+
+    /// Append one row per item of a reactive list, keyed: a row whose key
+    /// is unchanged keeps its controls (their widgets, values and focus)
+    /// when the list changes, as [`list_keyed`](crate::view::list_keyed)
+    /// does. `row` builds an item's row (a field, labelled content or a
+    /// [`NavigableRow`]).
+    ///
+    /// Keyed rows are grouped and separated like the section's other rows.
+    /// Under a label column each keyed row aligns its own label and
+    /// control; the column through the form's other rows does not run
+    /// through them.
+    pub fn rows_keyed<T, K>(
+        mut self,
+        items: impl Fn() -> Vec<T> + 'static,
+        key: impl Fn(&T) -> K + 'static,
+        row: impl Fn(&T) -> FormRow + 'static,
+    ) -> Self
+    where
+        T: 'static,
+        K: Eq + std::hash::Hash + Clone + 'static,
+    {
+        let items = Rc::new(items);
+        let key = Rc::new(key);
+        let row = Rc::new(row);
+        let count: Rc<dyn Fn() -> usize> = {
+            let items = items.clone();
+            Rc::new(move || items().len())
+        };
+        let build: Rc<dyn Fn(KeyedEnv) -> View> = Rc::new(move |env: KeyedEnv| {
+            let (items, key, row) = (items.clone(), key.clone(), row.clone());
+            let source = items.clone();
+            let keyer = key.clone();
+            // The last item's key, read from the items once per change and
+            // shared by the rows (each asking the items itself would read
+            // them once per row).
+            let last_key = {
+                let (items, key) = (items.clone(), key.clone());
+                crate::reactive::memo(move || items().last().map(|l| key(l)))
+            };
+            crate::view::list_keyed(
+                move || source(),
+                move |item| keyer(item),
+                move |_, item| {
+                    let own = key(item);
+                    let after = env.after.clone();
+                    let last: Gate =
+                        Rc::new(move || !after() && last_key.with(|l| l.as_ref() == Some(&own)));
+                    keyed_row(&row(item), env.p, Last::When(last), env.enabled.clone())
+                },
+            )
+        });
+        self.rows.push(FormRow::Keyed(KeyedRows { count, build }));
+        self
+    }
+}
+
+/// A reactive yes or no.
+type Gate = Rc<dyn Fn() -> bool>;
+
+/// The rows [`Section::rows_keyed`] adds: one row of the section, holding
+/// one row per item.
+pub struct KeyedRows {
+    /// How many rows it holds now, tracked.
+    count: Rc<dyn Fn() -> usize>,
+    build: Rc<dyn Fn(KeyedEnv) -> View>,
+}
+
+/// What keyed rows are presented with.
+#[derive(Clone)]
+struct KeyedEnv {
+    p: Presentation,
+    enabled: Option<Gate>,
+    /// Whether the section has rows after these, tracked.
+    after: Gate,
+}
+
+/// A row that opens something (a page, a detail, a sheet): its label, an
+/// optional value, and the idiom's disclosure chevron at the trailing
+/// edge. The whole row is one button: clicking it, or pressing it from the
+/// keyboard as the platform presses a focused button (Space; Return too
+/// where Return goes to the focused control), runs `on_activate`.
+pub struct NavigableRow {
+    /// The label, and the row's accessible name.
+    pub label: String,
+    /// A value shown before the chevron (the current choice, a count).
+    pub value: Option<Bound<String>>,
+    /// The row's test id.
+    pub test_id: Option<String>,
+    /// What activating the row does.
+    pub on_activate: Rc<dyn Fn()>,
+}
+
+impl NavigableRow {
+    pub fn new(label: impl Into<String>, on_activate: impl Fn() + 'static) -> Self {
+        Self {
+            label: label.into(),
+            value: None,
+            test_id: None,
+            on_activate: Rc::new(on_activate),
+        }
+    }
+
+    /// A value shown before the chevron: a string or a signal.
+    pub fn value(mut self, value: impl Into<Bound<String>>) -> Self {
+        self.value = Some(value.into());
+        self
+    }
+
+    pub fn test_id(mut self, id: impl Into<String>) -> Self {
+        self.test_id = Some(id.into());
+        self
+    }
+}
+
+impl From<NavigableRow> for FormRow {
+    fn from(row: NavigableRow) -> Self {
+        FormRow::Navigable(row)
+    }
 }
 
 /// One row of a [`Section`].
@@ -210,6 +339,10 @@ impl Section {
 pub enum FormRow {
     Field(Field),
     Content(LabeledContent),
+    /// A row that opens something.
+    Navigable(NavigableRow),
+    /// One row per item of a list ([`Section::rows_keyed`]).
+    Keyed(KeyedRows),
 }
 
 impl From<Field> for FormRow {
@@ -403,9 +536,13 @@ struct Presentation {
     cards: Memo<bool>,
     /// The gap between cards.
     row_gap: Memo<f32>,
-    /// The widest a label in the label column may be, in points: labels
-    /// wrap rather than take the controls' width.
-    label_cap: Memo<f32>,
+    /// The gap after the label column, in points. The control column
+    /// beside the label column is at least what the form's own width
+    /// leaves after the label column at its widest
+    /// ([`LABEL_COLUMN_SHARE`]) and this gap (see [`control_floor_strut`]):
+    /// labels wrap rather than take the controls' width, and a form whose
+    /// grid cannot give the widest word of a label beside it stacks.
+    label_gap: Memo<f32>,
     /// Labels in the label column sit against its trailing edge (the
     /// idiom's [`LabelAlignment`]).
     trailing: Memo<bool>,
@@ -483,13 +620,17 @@ impl From<Form> for View {
                 let theme = theme.clone();
                 memo(move || theme.with(row_gap))
             };
+            let label_gap = {
+                let theme = theme.clone();
+                memo(move || theme.with(|t| t.space(Space::Control)))
+            };
             let p = Presentation {
                 grouped,
                 columns: memo(move || presenter.get() == Presenter::Columns),
                 row_height: memo(move || theme.with(form_row_min_height)),
                 cards: memo(move || grouped.get() && row_gap.get() > 0.0),
                 row_gap,
-                label_cap: memo(move || (width.get() * LABEL_COLUMN_SHARE).floor()),
+                label_gap,
                 trailing,
             };
             present_form(&form, p)
@@ -520,7 +661,8 @@ impl From<LabeledContent> for View {
 fn present_form(form: &Form, p: Presentation) -> View {
     let mut grid = Grid::new()
         .columns([GridColumn::new(ColumnWidth::Fit), GridColumn::fill()])
-        .spacing(Length::Points(0.0));
+        .spacing(Length::Points(0.0))
+        .collapse(GridCollapse::Stack);
     for (i, section) in form.sections.iter().enumerate() {
         grid = present_section(grid, section, p, i == 0);
     }
@@ -555,20 +697,54 @@ fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bo
                 )),
         )]);
     }
-    let count = section.rows.len();
-    let cells: Vec<RowCells> = section
-        .rows
+    let enabled: Option<Gate> = section.props.enabled.as_ref().map(|e| e.reader());
+    let rows = &section.rows;
+    let cells: Vec<Presented> = rows
         .iter()
         .enumerate()
-        .map(|(i, row)| present_row(row, p, i + 1 == count))
+        .map(|(i, row)| {
+            let after = rows_after(&rows[i + 1..]);
+            match row {
+                FormRow::Keyed(keyed) => Presented::Keyed((keyed.build)(KeyedEnv {
+                    p,
+                    enabled: enabled.clone(),
+                    after: match after {
+                        Last::Yes => Rc::new(|| false),
+                        Last::No => Rc::new(|| true),
+                        Last::When(last) => Rc::new(move || !last()),
+                    },
+                })),
+                row => Presented::Row(Box::new(present_row(row, p, after, enabled.clone()))),
+            }
+        })
         .collect();
-    let spanned: usize = cells.iter().map(RowCells::grid_rows).sum();
+    let spanned: usize = cells
+        .iter()
+        .map(|c| match c {
+            Presented::Row(row) => row.grid_rows(),
+            Presented::Keyed(_) => 1,
+        })
+        .sum();
+    // A section of keyed rows only, all empty, draws no group.
+    let empty: Option<Gate> = rows
+        .iter()
+        .all(|r| matches!(r, FormRow::Keyed(_)))
+        .then(|| {
+            let counts: Vec<_> = rows
+                .iter()
+                .filter_map(|r| match r {
+                    FormRow::Keyed(k) => Some(k.count.clone()),
+                    _ => None,
+                })
+                .collect();
+            Rc::new(move || counts.iter().all(|c| c() == 0)) as Gate
+        });
     // The group surface's chrome while grouped in one group, none
     // otherwise: behind the section's rows, not their parent, so the label
     // column runs through every section.
     let (grouped, cards) = (p.grouped, p.cards);
-    let surface =
-        group_surface(memo(move || grouped.get() && !cards.get())).hidden(move || cards.get());
+    let surface = group_surface(memo(move || grouped.get() && !cards.get()))
+        .hidden(move || cards.get() || empty.as_ref().is_some_and(|e| e()));
     let mut background = Some(
         GridItem::new(tagged(surface, tags::FORM_GROUP))
             .span(FORM_COLUMNS)
@@ -577,8 +753,20 @@ fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bo
             .justify(Align::Stretch)
             .align(Align::Stretch),
     );
-    for row in cells {
+    for cell in cells {
         let mut line: Vec<GridItem> = background.take().into_iter().collect();
+        let row = match cell {
+            Presented::Row(row) => *row,
+            Presented::Keyed(view) => {
+                line.push(
+                    GridItem::new(view)
+                        .span(FORM_COLUMNS)
+                        .justify(Align::Stretch),
+                );
+                grid = grid.row(line);
+                continue;
+            }
+        };
         // The row's own card, shown while grouped rows are cards.
         let card_rows = 1 + usize::from(row.below.is_some());
         line.push(
@@ -607,19 +795,107 @@ fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bo
         grid = grid.row([background]);
     }
     if let Some(footer) = &section.props.footer {
-        grid = grid.row([across(
-            Column::new()
+        // Under grouped rows the footer starts where their text does, at
+        // the row inset, as the platforms' grouped lists draw it; it
+        // stretches across the form so it wraps inside the trailing inset.
+        let grouped = p.grouped;
+        // The label at its own width (it wraps at the column's).
+        let text = from_zero(Column::new())
+            .grow()
+            .align(Align::Start)
+            .child(tagged(
+                Text::new(footer.clone())
+                    .text_style(TextRole::Footnote)
+                    .color(ColorToken::SecondaryLabel)
+                    .wrap(),
+                tags::FORM_SECTION_FOOTER,
+            ));
+        grid = grid.row([GridItem::new(
+            Row::new()
                 .margin(edge(zero, Space::SectionHeader.into(), zero, zero))
-                .child(tagged(
-                    Text::new(footer.clone())
-                        .text_style(TextRole::Footnote)
-                        .color(ColorToken::SecondaryLabel)
-                        .wrap(),
-                    tags::FORM_SECTION_FOOTER,
+                .child(inset_spacer(
+                    edge(Space::RowInsetHorizontal.into(), zero, zero, zero),
+                    grouped,
+                ))
+                .child(text)
+                .child(inset_spacer(
+                    edge(zero, zero, Space::RowInsetHorizontal.into(), zero),
+                    grouped,
                 )),
-        )]);
+        )
+        .span(FORM_COLUMNS)
+        .justify(Align::Stretch)]);
     }
     grid
+}
+
+/// A section's row, presented.
+enum Presented {
+    Row(Box<RowCells>),
+    /// Keyed rows: one view across the form, holding them.
+    Keyed(View),
+}
+
+/// Whether a row before `after` is the section's last: never with a row
+/// that always shows after it, and only while keyed rows after it are all
+/// empty.
+fn rows_after(after: &[FormRow]) -> Last {
+    if after.iter().any(|r| !matches!(r, FormRow::Keyed(_))) {
+        return Last::No;
+    }
+    let counts: Vec<_> = after
+        .iter()
+        .filter_map(|r| match r {
+            FormRow::Keyed(k) => Some(k.count.clone()),
+            _ => None,
+        })
+        .collect();
+    if counts.is_empty() {
+        Last::Yes
+    } else {
+        Last::When(Rc::new(move || counts.iter().all(|c| c() == 0)))
+    }
+}
+
+/// Whether a row is its section's last, so draws no separator after it.
+#[derive(Clone)]
+enum Last {
+    Yes,
+    No,
+    /// While this holds (rows after it can come and go).
+    When(Gate),
+}
+
+/// A keyed row: its own form grid of the label column and the line, with
+/// its card behind it while grouped rows are cards.
+fn keyed_row(row: &FormRow, p: Presentation, last: Last, enabled: Option<Gate>) -> View {
+    let row = present_row(row, p, last, enabled);
+    let cards = p.cards;
+    let card_rows = 1 + usize::from(row.below.is_some());
+    let mut grid = Grid::new()
+        .columns([GridColumn::new(ColumnWidth::Fit), GridColumn::fill()])
+        .spacing(Length::Points(0.0))
+        .collapse(GridCollapse::Stack)
+        .row([
+            GridItem::new(tagged(
+                group_surface(cards).hidden(move || !cards.get()),
+                tags::FORM_CARD,
+            ))
+            .span(FORM_COLUMNS)
+            .row_span(u16::try_from(card_rows).unwrap_or(u16::MAX))
+            .behind()
+            .justify(Align::Stretch)
+            .align(Align::Stretch),
+            GridItem::new(row.label),
+            GridItem::new(row.line),
+        ]);
+    if let Some(below) = row.below {
+        grid = grid.row([GridItem::new(Column::new()), GridItem::new(below)]);
+    }
+    if let Some(separator) = row.separator {
+        grid = grid.row([GridItem::new(separator).span(FORM_COLUMNS)]);
+    }
+    grid.into()
 }
 
 /// A group surface for a section or a card, painted while `shown` (and
@@ -655,26 +931,19 @@ fn group_surface(shown: Memo<bool>) -> Surface {
     }
 }
 
-// TODO(WS-9D): `LayoutMetrics::form_row_min_height` and `row_gap`
-// (docs/design/WAVE4B.md §3); these are its proposed values until then.
-
-/// The minimum height of a grouped form's row: System Settings rows (36),
-/// a WinUI `SettingsCard` (68), an `AdwActionRow` (50).
+/// The minimum height of a grouped form's row
+/// ([`LayoutMetrics::form_row_min_height`](crate::theme::LayoutMetrics):
+/// a System Settings row, a WinUI `SettingsCard`, an `AdwActionRow`).
 fn form_row_min_height(theme: &crate::theme::Theme) -> f32 {
-    match theme.idiom.platform {
-        crate::theme::Platform::MacOS => 36.0,   // System Settings row
-        crate::theme::Platform::Windows => 68.0, // SettingsCard MinHeight
-        _ => 50.0,                               // AdwActionRow min-height
-    }
+    theme.layout.form_row_min_height
 }
 
-/// The gap between a grouped form's rows: zero joins them in one group
-/// with separators (macOS, GNOME); WinUI settings cards are 4 apart.
+/// The gap between a grouped form's rows
+/// ([`LayoutMetrics::row_gap`](crate::theme::LayoutMetrics)): zero joins
+/// them in one group with separators (macOS, GNOME); WinUI settings cards
+/// stand apart.
 fn row_gap(theme: &crate::theme::Theme) -> f32 {
-    match theme.idiom.platform {
-        crate::theme::Platform::Windows => 4.0, // SettingsCard spacing
-        _ => 0.0,
-    }
+    theme.layout.row_gap
 }
 
 /// Whether a grouped section shows the platform's group surface
@@ -725,10 +994,21 @@ struct Line<'a> {
     help: Option<&'a str>,
     /// The error, tracked (empty for none), if the row can have one.
     error: Option<Rc<dyn Fn() -> String>>,
+    /// The section's enabled state, if it has one.
+    enabled: Option<Gate>,
+    /// A navigable row: the whole row is a button.
+    activate: Option<Activate>,
+}
+
+/// What makes a row one button.
+struct Activate {
+    name: String,
+    test_id: Option<String>,
+    on_activate: Rc<dyn Fn()>,
 }
 
 /// A form row's grid cells.
-fn present_row(row: &FormRow, p: Presentation, last: bool) -> RowCells {
+fn present_row(row: &FormRow, p: Presentation, last: Last, enabled: Option<Gate>) -> RowCells {
     match row {
         FormRow::Field(field) => {
             let FieldProps {
@@ -739,6 +1019,9 @@ fn present_row(row: &FormRow, p: Presentation, last: bool) -> RowCells {
             } = &field.props;
             let error = field.may_err().then(|| field.error_reader());
             let mut control = slot::build(&field.control);
+            if let Some(gate) = &enabled {
+                slot::gate_enabled(&mut control, gate);
+            }
             label_control(
                 &mut control,
                 &Rc::new(ControlA11y {
@@ -761,18 +1044,40 @@ fn present_row(row: &FormRow, p: Presentation, last: bool) -> RowCells {
                 label: shown,
                 help: help.as_deref(),
                 error,
+                enabled,
+                activate: None,
             };
             present_line(line, control, p, last)
         }
         FormRow::Content(content) => {
-            let view = slot::build(&content.content);
+            let mut view = slot::build(&content.content);
+            if let Some(gate) = &enabled {
+                slot::gate_enabled(&mut view, gate);
+            }
             let line = Line {
                 label: content.label.clone(),
                 help: None,
                 error: None,
+                enabled,
+                activate: None,
             };
             present_line(line, view, p, last)
         }
+        FormRow::Navigable(row) => {
+            let line = Line {
+                label: row.label.clone(),
+                help: None,
+                error: None,
+                enabled,
+                activate: Some(Activate {
+                    name: row.label.clone(),
+                    test_id: row.test_id.clone(),
+                    on_activate: row.on_activate.clone(),
+                }),
+            };
+            present_line(line, disclosure(row.value.as_ref()), p, last)
+        }
+        FormRow::Keyed(_) => unreachable!("keyed rows are presented by their section"),
     }
 }
 
@@ -795,28 +1100,69 @@ fn describe(
     }
 }
 
-/// A field's label. It wraps, so a long label beside a control takes more
-/// lines rather than the control's width.
-fn label_text(label: &str) -> View {
-    tagged(
-        Text::new(label.to_string())
+/// A navigable row's trailing content: its value, if any, and the
+/// disclosure chevron (decoration: the row is the button).
+fn disclosure(value: Option<&Bound<String>>) -> View {
+    let value = value.map(|v| {
+        let read = v.reader();
+        Text::dynamic(move || read())
             .text_style(TextRole::Body)
-            .wrap(),
-        tags::FORM_LABEL,
-    )
-    .into()
+            .color(ColorToken::SecondaryLabel)
+    });
+    // Without an accessible name, the icon is decorative.
+    let chevron: View = crate::view::icons::icon(crate::protocol::Icon::ChevronRight)
+        .color(ColorToken::TertiaryLabel)
+        .into();
+    Row::new()
+        .gap(Space::Xs)
+        .align(Align::Center)
+        .children(value)
+        .child(tagged_view(chevron, tags::FORM_DISCLOSURE))
+        .into()
+}
+
+/// `view` with the polish tag `name`, if it is an element.
+fn tagged_view(mut view: View, name: &'static str) -> View {
+    if let ViewNode::Element(el) = &mut view.node {
+        slot::tag(el, name);
+    }
+    view
+}
+
+/// A field's label. It wraps, so a long label beside a control takes more
+/// lines rather than the control's width. Drawn disabled while `enabled`
+/// is false.
+fn label_text(label: &str, enabled: Option<&Gate>) -> View {
+    label_text_in(label, None, enabled)
 }
 
 /// [`label_text`] with its lines aligned to `align`.
-fn label_text_aligned(label: &str, align: TextAlign) -> View {
-    tagged(
-        Text::new(label.to_string())
-            .text_style(TextRole::Body)
-            .align_text(align)
-            .wrap(),
-        tags::FORM_LABEL,
-    )
-    .into()
+fn label_text_aligned(label: &str, align: TextAlign, enabled: Option<&Gate>) -> View {
+    label_text_in(label, Some(align), enabled)
+}
+
+fn label_text_in(label: &str, align: Option<TextAlign>, enabled: Option<&Gate>) -> View {
+    // The props in the order the label always had (align before wrap), so
+    // the mutation streams stay as they were.
+    let mut text = Text::new(label.to_string()).text_style(TextRole::Body);
+    if let Some(align) = align {
+        text = text.align_text(align);
+    }
+    let mut text = text.wrap();
+    if let Some(enabled) = enabled.cloned() {
+        crate::theme::push_dynamic_color_prop(
+            text.el_mut(),
+            move || {
+                if enabled() {
+                    ColorToken::Label
+                } else {
+                    ColorToken::TertiaryLabel
+                }
+            },
+            |c| crate::protocol::Prop::TextColor(Some(c)),
+        );
+    }
+    tagged(text, tags::FORM_LABEL).into()
 }
 
 fn help_text(help: &str) -> View {
@@ -936,16 +1282,18 @@ fn edge(left: Length, top: Length, right: Length, bottom: Length) -> Insets {
 }
 
 /// The label column's cell for `label`: shown only in that presenter,
-/// `Space::Control` before the control, at most [`Presentation::label_cap`]
-/// wide (it wraps) and against the edge the idiom puts labels at. Only
-/// text: it is rebuilt when the cap or the alignment changes.
-fn label_cell(label: &str, p: Presentation) -> View {
+/// `Space::Control` before the control and against the edge the idiom
+/// puts labels at. The column is at most what the control column's floor
+/// ([`control_floor_strut`]) leaves, so a long label wraps; a
+/// word wider than that stacks the form instead of being clipped. Only
+/// text: it is rebuilt when the alignment changes.
+fn label_cell(label: &str, p: Presentation, enabled: Option<Gate>) -> View {
     let zero = Length::Points(0.0);
     if label.is_empty() {
         // Nothing to show: the control column still starts at the column.
         return Column::new().into();
     }
-    let (columns, cap, trailing) = (p.columns, p.label_cap, p.trailing);
+    let (columns, trailing) = (p.columns, p.trailing);
     let label = label.to_string();
     Column::new()
         .margin(edge(zero, zero, Space::Control.into(), zero))
@@ -958,11 +1306,11 @@ fn label_cell(label: &str, p: Presentation) -> View {
             };
             Column::new()
                 .align(align)
-                .child(
-                    Column::new()
-                        .max_width(cap.get())
-                        .child(label_text_aligned(&label, text_align)),
-                )
+                .child(Column::new().child(label_text_aligned(
+                    &label,
+                    text_align,
+                    enabled.as_ref(),
+                )))
                 .into()
         }))
         .into()
@@ -992,11 +1340,17 @@ fn label_cell(label: &str, p: Presentation) -> View {
 ///   Divider       grouped, between rows
 ///   spacer        not grouped, between rows: Space::Control
 /// ```
-fn present_line(line: Line<'_>, control: View, p: Presentation, last: bool) -> RowCells {
+fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> RowCells {
     let (grouped, columns) = (p.grouped, p.columns);
     let stacked = move || !grouped.get();
     let zero = Length::Points(0.0);
-    let Line { label, help, error } = line;
+    let Line {
+        label,
+        help,
+        error,
+        enabled,
+        activate,
+    } = line;
     // A control that shows its own label (a checkbox) has none drawn: it
     // starts the line, in the control column.
     let unlabelled = label.is_empty();
@@ -1009,7 +1363,7 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: bool) -> R
         .align(Align::Start)
         .margin(edge(zero, zero, Space::Control.into(), zero))
         .hidden(move || stacked() || unlabelled)
-        .children((!unlabelled).then(|| label_text(&label)));
+        .children((!unlabelled).then(|| label_text(&label, enabled.as_ref())));
     if !unlabelled {
         lead = lead.grow();
     }
@@ -1031,7 +1385,7 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: bool) -> R
     let above = Column::new()
         .margin(edge(zero, zero, zero, Space::Related.into()))
         .hidden(move || unlabelled || grouped.get() || columns.get())
-        .children((!unlabelled).then(|| label_text(&label)));
+        .children((!unlabelled).then(|| label_text(&label, enabled.as_ref())));
     let below = (help.is_some() || error.is_some()).then(|| {
         let has_help = help.is_some();
         let err = error.clone();
@@ -1088,7 +1442,8 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: bool) -> R
         .child(inset_spacer(
             edge(zero, zero, zero, Space::RowInsetVertical.into()),
             grouped,
-        ));
+        ))
+        .child(control_floor_strut(p));
     let field = Row::new()
         .align(Align::Center)
         .child(inset_spacer(
@@ -1103,7 +1458,7 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: bool) -> R
         ));
 
     let cards = p.cards;
-    let separator = (!last).then(|| {
+    let separator = (!matches!(last, Last::Yes)).then(|| {
         Column::new()
             // Inset at the leading edge, like the platforms' grouped lists.
             .child(
@@ -1123,12 +1478,100 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: bool) -> R
                 inset_spacer(edge(zero, Space::Control.into(), zero, zero), grouped)
                     .hidden(move || grouped.get()),
             )
-            .into()
     });
+    let separator = separator.map(|column| match last {
+        // Shown while a row follows.
+        Last::When(last) => Column::new().hidden(move || last()).child(column).into(),
+        _ => column.into(),
+    });
+    let line: View = match activate {
+        None => field.into(),
+        Some(activate) => button_row(field, activate, enabled.clone()),
+    };
     RowCells {
-        label: label_cell(&label, p),
-        line: field.into(),
+        label: label_cell(&label, p, enabled),
+        line,
         below,
         separator,
     }
+}
+
+/// The control column's floor in the label column presenter, as a strut
+/// no taller than nothing: what the form grid's own width leaves after
+/// the label column at its widest ([`LABEL_COLUMN_SHARE`]) and the gap
+/// after it ([`GridFloor`]). The grid keeps its fill column at least this
+/// wide, and stacks (`GridCollapse::Stack`) when a label's widest word
+/// does not fit beside it. Relative to the form rather than its window,
+/// so forms side by side each keep their label column. Last in the line,
+/// so the line's first baseline stays the control's.
+fn control_floor_strut(p: Presentation) -> Column {
+    let (columns, gap) = (p.columns, p.label_gap);
+    Column::new()
+        .hidden(move || !columns.get())
+        .child(Dyn::new(move || {
+            let mut strut = Column::new();
+            strut.el_mut().style.semantics_mut().grid_floor = Some(GridFloor {
+                leave: LABEL_COLUMN_SHARE,
+                less: gap.get(),
+            });
+            strut.into()
+        }))
+}
+
+/// A navigable row's line as one button: named by its label, pressed like
+/// any button, highlighted under the pointer.
+fn button_row(field: Row, activate: Activate, enabled: Option<Gate>) -> View {
+    let Activate {
+        name,
+        test_id,
+        on_activate,
+    } = activate;
+    let on = move || enabled.as_ref().is_none_or(|e| e());
+    let hovered = crate::reactive::signal(false);
+    let run = {
+        let on = on.clone();
+        move || {
+            if on() {
+                on_activate();
+            }
+        }
+    };
+    let mut surface = Surface::new()
+        .a11y_role(crate::protocol::AccessibilityRole::Button)
+        .a11y_label(name)
+        .on_hover(move |inside| hovered.set(inside))
+        // Focusable as a clickable surface: Space presses it, and Return
+        // where the platform gives Return to the focused control.
+        .on_click(run)
+        .child(field);
+    if let Some(id) = test_id {
+        surface = surface.test_id(id);
+    }
+    {
+        let on = on.clone();
+        surface.el_mut().push_dyn_prop(
+            crate::protocol::Prop::Enabled(true),
+            Rc::new(move || crate::protocol::Prop::Enabled(on())),
+        );
+    }
+    let surface = style::paint(
+        surface,
+        move |c: &ContentStyles| {
+            if hovered.get() {
+                c.list_row
+            } else {
+                ComponentStyle::default()
+            }
+        },
+        move || {
+            if !on() {
+                ControlState::Disabled
+            } else if hovered.get() {
+                ControlState::Hover
+            } else {
+                ControlState::Rest
+            }
+        },
+    );
+    tagged(surface, tags::FORM_NAVIGABLE_ROW).into()
 }

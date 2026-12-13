@@ -496,8 +496,21 @@ so the two can be compared.
   letters are lower case; Shift is in `modifiers`.
 * `KeyEquivalent(shortcut)` on a button and `ButtonRole` (Default, Cancel)
   are resolved by [keyboard dispatch](#keyboard-dispatch). Modifiers are the
-  physical flags; `Modifiers::PRIMARY` is resolved at compile time to Command
-  on Apple platforms and Control elsewhere. Backends draw the default button
+  physical flags. `Modifiers::PRIMARY` is resolved at compile time to Command
+  on Apple platforms and Control elsewhere. The core sends every shortcut in
+  the convention of the backend's keyboard (`UiCore::keyboard_platform`):
+  role items get that platform's standard shortcut
+  (`MenuRole::shortcut_for`), and an app's shortcut written with `PRIMARY`
+  has Command and Control traded where that platform's primary modifier
+  differs from the host's (`Modifiers::for_platform`), resolved when the
+  menu is sent or the button mounts. The keyboard is not the metrics'
+  platform: a native backend's keyboard is the host's (the default), even
+  when a test driver lays out with another platform's metrics. Only the
+  headless reference backends differ: they set macOS'
+  (`UiCore::set_keyboard_platform`), so their goldens are the same on every
+  host and their test input (`press_key`, `pointer_down_with`) reads
+  `PRIMARY` as macOS'. A backend's dispatch comparison against headless
+  sets its own platform there. Backends draw the default button
   with the platform's emphasis (AppKit key equivalent `\r`, Win32
   `BS_DEFPUSHBUTTON`, GTK `suggested-action` plus `set_default_widget`).
   `Destructive` uses the platform's destructive style where one exists
@@ -1018,7 +1031,7 @@ are `NativeMenuEntry::Item(NativeMenuItem)`, `Submenu(NativeMenu)` or
 |------------|---------|
 | `id`       | Core-allocated `MenuItemId`, unique across every menu ever sent. |
 | `title`    | The visible title. For a role item the core fills in the role's standard English title (`MenuRole::title`); a backend may substitute the platform's localized title. |
-| `shortcut` | `Option<Shortcut>`, shown in the menu and matched by [keyboard dispatch](#menu-shortcuts-in-keyboard-dispatch). `Modifiers::PRIMARY` is Command on Apple platforms and Control elsewhere. For a role item the core fills in the role's standard shortcut. |
+| `shortcut` | `Option<Shortcut>`, shown in the menu and matched by [keyboard dispatch](#menu-shortcuts-in-keyboard-dispatch). `Modifiers::PRIMARY` is Command on Apple platforms and Control elsewhere. For a role item the core fills in the role's standard shortcut on the backend's keyboard platform (`UiCore::keyboard_platform`). |
 | `enabled`  | Whether the item can be chosen. A disabled item is drawn disabled and reports nothing. |
 | `checked`  | `None`: not a checkable item. `Some(state)`: show a check mark when `true`. |
 | `role`     | `Option<MenuRole>`: a standard item. See below. |
@@ -1545,6 +1558,25 @@ place.
   A disabled item reports nothing, and a test driver's action on it does
   nothing.
 * Editing a search item reports `ToolbarSearchChanged { window, item, text }`.
+* With `toolbar_search_control`, the core also writes and focuses search
+  items. `SetToolbarSearchText { window, item, text }` replaces the field's
+  text, as the app wrote it. It comes right after `SetToolbar` for a field
+  that starts with text. It is not reported back with `ToolbarSearchChanged`,
+  and the insertion point goes to the end. `FocusToolbarItem { window, item }`
+  gives the field keyboard focus without activating the window, revealing it
+  first if it is collapsed or in the overflow:
+  * AppKit: the `NSSearchToolbarItem`'s field becomes first responder.
+  * Win32: the edit control takes focus.
+  * GTK: the entry grabs focus, opening its search bar.
+
+  Both ignore an id that is not a search item of the current toolbar. A
+  window has one focus owner: the field takes focus from the window's
+  focused widget, which reports `FocusChanged { focused: false }`, and keys
+  (Return included) go to the field until a widget takes focus again, when
+  the field loses it as usual. The core sends `FocusToolbarItem` only after
+  the `SetToolbar` that shows the field: a request made earlier waits. The core
+  sends neither without the capability: the field's text is then only
+  reported, and the app's attempt to write or focus it warns once.
 * Placements map to the platform's regions: AppKit's navigation, principal
   and trailing areas, GTK's `AdwHeaderBar` start, title and end. Win32 has
   no native toolbar worth using, so it declares the capability off.
@@ -1836,6 +1868,7 @@ nothing; the headless reference records each message in
 | `window_styles` | `WindowStyle` other than `Plain`, `SetWindowSubtitle`. |
 | `window_insets` | `WindowInsetsChanged`. |
 | `toolbars` | `SetToolbar`, `SetToolbarItemState`, `ToolbarAction`, `ToolbarSearchChanged`. |
+| `toolbar_search_control` | `SetToolbarSearchText`, `FocusToolbarItem` on a native toolbar's search item. |
 | `split_views` | `WidgetKind::SplitView`, `SplitPanes`, `SplitAutosave`, `SplitChanged`. |
 | `surface_roles` | `Prop::SurfaceRole`. |
 | `icons` | `Prop::Icon`. |
@@ -1856,7 +1889,7 @@ nothing; the headless reference records each message in
 
 The headless reference claims all of these except `surface_roles` and
 `icons`. It validates both, but does not claim them, because it draws
-nothing. The wire format is `PROTOCOL_VERSION` 8: version 2 added
+nothing. The wire format is `PROTOCOL_VERSION` 9: version 2 added
 `style` and `subtitle` to `CreateWindow` and `WindowOptions`,
 version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
 colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
@@ -1867,8 +1900,12 @@ capabilities, version 6 (WS-4D2) added `SplitPane.role` and its
 `PaneRole` (content, sidebar or inspector), version 7 (WS-9 Phase D)
 added `Mutation::SetWindowBackground` (see [Window backgrounds](#window-backgrounds)),
 the grid's collapse and behind cells, and `MetricToken::RadiusGroup`,
-and version 8 (WS-2 Phase C2) added `Prop::FieldChrome`,
-`Prop::Borderless` and the `borderless_text` capability. A message with
+version 8 (WS-2 Phase C2) added `Prop::FieldChrome`,
+`Prop::Borderless` and the `borderless_text` capability, and version 9
+(WS-10B2) added `Mutation::SetToolbarSearchText`,
+`Mutation::FocusToolbarItem`, the `toolbar_search_control` capability
+and a style's grid floor (`GridFloor`, a form's control column as a
+share of its grid's width). A message with
 any other version is refused with
 a version error.
 

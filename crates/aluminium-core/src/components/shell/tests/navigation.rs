@@ -5,10 +5,10 @@ use crate::components::shell::{
     tags, Inspector, NavigationSplit, Sidebar, SidebarItem, SidebarSection, Tab, Tabs,
 };
 use crate::headless::HeadlessUi;
-use crate::protocol::{WidgetKind, WindowId};
+use crate::protocol::{Icon, ToolbarPlacement, WidgetKind, WindowId};
 use crate::reactive::{signal, Signal};
 use crate::theme::Platform;
-use crate::view::{Dyn, Text, TextInput};
+use crate::view::{Column, Dyn, Text, TextInput};
 use crate::{App, Window};
 
 const W: WindowId = WindowId(1);
@@ -125,6 +125,31 @@ fn sidebar_badges_show_their_text_and_hide_when_empty() {
     assert_eq!(badges.len(), 1, "the empty badge is hidden");
     assert_eq!(visible(&ui, "3"), 1);
     assert_eq!(visible(&ui, "Trash"), 1, "the footer item");
+}
+
+#[test]
+fn a_sidebar_count_is_plain_text_on_macos_and_a_pill_elsewhere() {
+    // (background, the count's colour) per idiom, under the same tokens.
+    let look = |platform| {
+        let ui = mount(mail(signal(None), false), platform, Caps::Full);
+        let badge = tagged(&ui, tags::SIDEBAR_BADGE)[0];
+        let count = ui.find_by_text("3").expect("the count shows");
+        let background = ui.widgets[&badge].background.filter(|c| c.a > 0);
+        (background, ui.widgets[&count].text_color)
+    };
+    let (mac_background, mac_text) = look(Platform::MacOS);
+    assert_eq!(mac_background, None, "a source list's count has no pill");
+    for (name, platform) in PLATFORMS {
+        if platform == Platform::MacOS {
+            continue;
+        }
+        let (background, text) = look(platform);
+        assert!(background.is_some(), "{name}: the count is a filled pill");
+        assert_ne!(
+            text, mac_text,
+            "{name}: the count is drawn on the pill's colour"
+        );
+    }
 }
 
 #[test]
@@ -362,6 +387,441 @@ fn a_collapsed_sidebar_over_the_content_keeps_the_settings_entry() {
     );
 }
 
+#[test]
+fn sidebar_rows_have_test_ids_from_their_keys_or_their_own() {
+    #[derive(Clone, PartialEq, Eq, Hash)]
+    enum Page {
+        Archive,
+    }
+    let words = signal(Some("inbox"));
+    let numbers = signal(Some(3u8));
+    let pages = signal(None::<Page>);
+    let app = App::new().window(Window::new("t", move || {
+        crate::view::Column::new()
+            .child(
+                Sidebar::new(words)
+                    .section(SidebarSection::new("Mail").item(SidebarItem::new("inbox", "Inbox")))
+                    .footer(SidebarItem::new("trash", "Trash").test_id("bin")),
+            )
+            .child(
+                Sidebar::new(numbers)
+                    .section(SidebarSection::untitled().item(SidebarItem::new(3u8, "Three"))),
+            )
+            .child(
+                Sidebar::new(pages).section(
+                    SidebarSection::untitled()
+                        .item(SidebarItem::new(Page::Archive, "Archive").test_id("nav.archive")),
+                ),
+            )
+            .into()
+    }));
+    let mut ui = mount(app, Platform::MacOS, Caps::Full);
+    for (id, title) in [
+        ("nav.inbox", "Inbox"),
+        ("bin", "Trash"),
+        ("nav.3", "Three"),
+        ("nav.archive", "Archive"),
+    ] {
+        let row = ui
+            .find_by_test_id(id)
+            .unwrap_or_else(|| panic!("no row with test id {id}"));
+        assert_eq!(ui.widgets[&row].a11y_label.as_deref(), Some(title));
+    }
+    assert!(ui.find_by_test_id("nav.trash").is_none(), "its own id wins");
+    // The test id is the row: clicking it chooses the destination.
+    let archive = ui.find_by_test_id("nav.archive").expect("archive");
+    let f = ui.absolute_frame(archive);
+    let window = ui.window_of(archive);
+    let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+    let button = crate::protocol::PointerButton::Primary;
+    ui.pointer_down(window, x, y, button);
+    ui.pointer_up(window, x, y, button);
+    assert!(pages.get() == Some(Page::Archive));
+}
+
+/// [`mail`] with a shell toolbar.
+fn mail_with_toolbar(current: Signal<Option<&'static str>>) -> App {
+    use crate::components::shell::{Command, CommandGroup, Commands, Toolbar, ToolbarItem};
+    let mut app = mail(current, false).commands(|| {
+        Commands::new().command(CommandGroup::File, Command::new("mail.new", "New Message"))
+    });
+    let window = app
+        .windows
+        .remove(0)
+        .toolbar(|| Toolbar::new().item(ToolbarItem::command("mail.new")).into());
+    app.window(window)
+}
+
+/// The coordinator (WS-11C3 capture): the control that shows a collapsed
+/// sidebar is the toolbar's leading item with the sidebar symbol, not a
+/// text button above the content.
+#[test]
+fn a_collapsed_sidebar_is_shown_from_the_toolbars_sidebar_item() {
+    for (name, platform) in PLATFORMS {
+        let current = signal(Some("inbox"));
+        let mut ui = mount(mail_with_toolbar(current), platform, Caps::Full);
+        assert!(
+            ui.toolbar_item(W, "Show Sidebar").is_none(),
+            "{name}: not while the sidebar is in its pane"
+        );
+        ui.resize(W, 500.0, 500.0);
+        let item = ui
+            .toolbar_item(W, "Show Sidebar")
+            .unwrap_or_else(|| panic!("{name}: a toolbar item"))
+            .clone();
+        assert_eq!(item.icon, Some(Icon::Sidebar), "{name}");
+        assert_eq!(item.placement, ToolbarPlacement::Navigation, "{name}");
+        assert!(
+            tagged(&ui, tags::SIDEBAR_SHOW).is_empty(),
+            "{name}: nothing above the content"
+        );
+        ui.click_toolbar(W, item.id).unwrap();
+        ui.flush();
+        assert_eq!(visible(&ui, "Inbox"), 1, "{name}: shown over the content");
+        current.set(Some("sent"));
+        ui.flush();
+        assert_eq!(visible(&ui, "Inbox"), 0, "{name}: and hidden by a choice");
+        ui.resize(W, 1200.0, 500.0);
+        assert!(
+            ui.toolbar_item(W, "Show Sidebar").is_none(),
+            "{name}: gone once widened"
+        );
+    }
+}
+
+/// Without a toolbar, the control above the content is the sidebar symbol,
+/// named for assistive technology, rather than a text button.
+#[test]
+fn without_a_toolbar_the_sidebar_control_is_the_sidebar_symbol() {
+    let mut ui = mount(mail(signal(None), false), Platform::MacOS, Caps::Full);
+    ui.resize(W, 500.0, 500.0);
+    let show = tagged(&ui, tags::SIDEBAR_SHOW)[0];
+    let w = &ui.widgets[&show];
+    assert_ne!(w.kind, WidgetKind::Button, "not a text button");
+    assert_eq!(w.a11y_label.as_deref(), Some("Show Sidebar"));
+    assert!(
+        !ui.widgets.values().any(|w| w.text == "Show Sidebar"),
+        "no visible title"
+    );
+}
+
+/// Where the toolbar is composed, the sidebar item is in it too.
+#[test]
+fn a_composed_toolbar_has_the_sidebar_item_while_collapsed() {
+    let current = signal(Some("inbox"));
+    let mut ui = mount(
+        mail_with_toolbar(current),
+        Platform::Linux,
+        Caps::NoToolbars,
+    );
+    let shows = |ui: &HeadlessUi| {
+        ui.widgets
+            .iter()
+            .filter(|(id, w)| {
+                !ui.is_hidden(**id)
+                    && (w.text == "Show Sidebar" || w.a11y_label.as_deref() == Some("Show Sidebar"))
+            })
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>()
+    };
+    assert!(shows(&ui).is_empty());
+    ui.resize(W, 500.0, 500.0);
+    let found = shows(&ui);
+    assert_eq!(found.len(), 1, "one control: the toolbar's");
+    assert!(tagged(&ui, tags::SIDEBAR_SHOW).is_empty());
+    // The sidebar symbol alone, named "Show Sidebar" (review of #57).
+    assert!(!ui.has_text("Show Sidebar"), "no title shown");
+    assert!(
+        ui.widgets.values().any(|w| w.parent
+            == crate::protocol::NativeParent::SurfaceContent(found[0])
+            && w.kind == WidgetKind::Shape),
+        "the sidebar symbol"
+    );
+    ui.click_id(found[0]);
+    assert_eq!(visible(&ui, "Inbox"), 1, "shown over the content");
+}
+
+/// A folder sidebar: a context menu per folder, and a "New Folder" action
+/// at its foot.
+fn folders(current: Signal<Option<&'static str>>, log: Signal<Vec<String>>) -> App {
+    use crate::view::{Button, Menu, MenuItem};
+    App::new().window(
+        Window::new("Notes", move || {
+            Sidebar::new(current)
+                .section(
+                    SidebarSection::new("Folders")
+                        .item(SidebarItem::new("notes", "Notes"))
+                        .item(SidebarItem::new("ideas", "Ideas")),
+                )
+                .footer(SidebarItem::new("trash", "Trash"))
+                .context_menu(move |key| {
+                    Menu::new("").item(MenuItem::new("Rename", move || {
+                        log.update(|l| l.push(format!("rename {key}")))
+                    }))
+                })
+                .footer_action(
+                    Button::new("New Folder")
+                        .on_click(move || log.update(|l| l.push("new".into()))),
+                )
+                .into()
+        })
+        .size(300.0, 500.0),
+    )
+}
+
+/// The row titled `title` in a sidebar.
+fn sidebar_row(ui: &HeadlessUi, title: &str) -> crate::protocol::WidgetId {
+    tagged(ui, crate::components::content::tags::LIST_ROW)
+        .into_iter()
+        .find(|id| ui.widgets[id].a11y_label.as_deref() == Some(title))
+        .unwrap_or_else(|| panic!("no row {title}"))
+}
+
+#[test]
+fn a_sidebar_items_context_menu_acts_on_it_and_keeps_the_destination() {
+    for (name, platform) in PLATFORMS {
+        let current = signal(Some("notes"));
+        let log = signal(Vec::<String>::new());
+        let mut ui = mount(folders(current, log), platform, Caps::Full);
+        for (title, key) in [("Ideas", "ideas"), ("Trash", "trash")] {
+            let row = sidebar_row(&ui, title);
+            assert!(ui.request_context_menu(row, 1.0, 1.0), "{name}: a menu");
+            ui.choose_context_menu_item(&["Rename"]).unwrap();
+            assert_eq!(
+                log.get().last().cloned(),
+                Some(format!("rename {key}")),
+                "{name}"
+            );
+            assert_eq!(
+                current.get(),
+                Some("notes"),
+                "{name}: the destination stays"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_sidebars_footer_action_sits_at_its_foot() {
+    for (name, platform) in PLATFORMS {
+        let log = signal(Vec::<String>::new());
+        let mut ui = mount(folders(signal(Some("notes")), log), platform, Caps::Full);
+        let actions = tagged(&ui, tags::SIDEBAR_ACTIONS);
+        assert_eq!(actions.len(), 1, "{name}");
+        let trash = ui.absolute_frame(sidebar_row(&ui, "Trash"));
+        let row = ui.absolute_frame(actions[0]);
+        assert!(
+            row.y >= trash.y + trash.height,
+            "{name}: after the footer items"
+        );
+        ui.click("New Folder");
+        assert_eq!(log.get(), vec!["new".to_string()], "{name}");
+    }
+}
+
+/// Review of #57 batch 2: two splits mounted in tabs share the window's
+/// one Show Sidebar item. It belongs to the split shown: after switching
+/// to tab B it shows B's sidebar, and back on A, A's; neither split's
+/// release clears the other's.
+#[test]
+fn the_toolbars_sidebar_item_shows_the_current_tabs_split() {
+    let current = signal(0u8);
+    let app = App::new().window(
+        Window::new("Notes", move || {
+            Tabs::new(current)
+                .tab(Tab::new(0, "A", || {
+                    NavigationSplit::new(|| Text::new("A sidebar"), || Text::new("A detail"))
+                }))
+                .tab(Tab::new(1, "B", || {
+                    NavigationSplit::new(|| Text::new("B sidebar"), || Text::new("B detail"))
+                }))
+                .into()
+        })
+        .size(1200.0, 500.0)
+        .toolbar(|| crate::components::shell::Toolbar::new().into()),
+    );
+    let mut ui = mount(app, Platform::MacOS, Caps::Full);
+    ui.resize(W, 500.0, 500.0);
+    let open = |ui: &mut HeadlessUi| {
+        let item = ui.toolbar_item(W, "Show Sidebar").expect("the item").id;
+        ui.click_toolbar(W, item).unwrap();
+        ui.flush();
+        (visible(ui, "A sidebar"), visible(ui, "B sidebar"))
+    };
+    current.set(1);
+    ui.flush();
+    assert_eq!(open(&mut ui), (0, 1), "tab B's sidebar");
+    current.set(0);
+    ui.flush();
+    assert_eq!(open(&mut ui), (1, 0), "tab A's sidebar");
+    ui.resize(W, 1200.0, 500.0);
+    assert!(
+        ui.toolbar_item(W, "Show Sidebar").is_none(),
+        "wide: no item"
+    );
+}
+
+/// Review of #57 batch 2: while a collapsed sidebar's overlay is open its
+/// rows exist twice (the hidden pane's and the overlay's); a destination's
+/// test id finds the one on screen, and the hidden pane's only while the
+/// overlay is closed.
+#[test]
+fn a_compact_sidebars_test_ids_find_the_rows_on_screen() {
+    let mut ui = mount(
+        mail(signal(Some("inbox")), false),
+        Platform::MacOS,
+        Caps::Full,
+    );
+    ui.resize(W, 500.0, 500.0);
+    assert!(
+        ui.find_by_test_id("nav.sent").is_some(),
+        "the hidden pane's"
+    );
+    ui.click_id(tagged(&ui, tags::SIDEBAR_SHOW)[0]);
+    let id = ui.find_by_test_id("nav.sent").unwrap();
+    assert!(!ui.is_hidden(id), "the overlay's row");
+    let f = ui.absolute_frame(id);
+    let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+    let button = crate::protocol::PointerButton::Primary;
+    ui.pointer_down(W, x, y, button);
+    ui.pointer_up(W, x, y, button);
+    assert!(ui.has_text("Showing Some(\"sent\")"), "the row chose it");
+}
+
+// ---------------------------------------------------------------------------
+// A detail pane (WS-11C2 notes: folders, notes, the note)
+
+fn notes(current: Signal<Option<&'static str>>, shown: Signal<bool>, toolbar: bool) -> App {
+    use crate::components::shell::{Command, CommandGroup, Commands, Toolbar, ToolbarItem};
+    let mut window = Window::new("Notes", move || {
+        NavigationSplit::new(
+            move || {
+                Sidebar::new(current)
+                    .label("Folders")
+                    .section(SidebarSection::untitled().item(SidebarItem::new("all", "All Notes")))
+            },
+            || Text::new("Note list"),
+        )
+        .detail(|| {
+            Column::new()
+                .child(Text::new("Note title"))
+                .child(TextInput::new().test_id("note.body"))
+        })
+        .detail_shown(shown)
+        .content_width(crate::theme::WidthRange::new(200.0, 260.0, 400.0))
+        .into()
+    })
+    .size(1200.0, 500.0);
+    let mut app = App::new();
+    if toolbar {
+        app = app.commands(|| {
+            Commands::new().command(CommandGroup::File, Command::new("note.new", "New Note"))
+        });
+        window = window.toolbar(|| Toolbar::new().item(ToolbarItem::command("note.new")).into());
+    }
+    app.window(window)
+}
+
+fn text_id(ui: &HeadlessUi, text: &str) -> crate::protocol::WidgetId {
+    ui.widgets
+        .iter()
+        .find(|(_, w)| w.text == text)
+        .map(|(id, _)| *id)
+        .unwrap_or_else(|| panic!("{text}"))
+}
+
+/// Wide: three panes, the content at its width and the detail taking the
+/// rest. Compact: the content and the detail stack, `detail_shown`
+/// choosing, with Back above the detail; neither is rebuilt.
+#[test]
+fn a_detail_is_a_third_pane_and_stacks_behind_back_at_compact_width() {
+    for (name, platform) in PLATFORMS {
+        for caps in CAPS {
+            let shown = signal(false);
+            let mut ui = mount(notes(signal(Some("all")), shown, false), platform, caps);
+            let body = ui.find_by_test_id("note.body").unwrap();
+            ui.type_text(body, "unsaved");
+            let list = text_id(&ui, "Note list");
+            assert_eq!(visible(&ui, "All Notes"), 1, "{name} {caps:?}");
+            assert!(
+                !ui.is_hidden(list) && !ui.is_hidden(body),
+                "{name} {caps:?}"
+            );
+            let (lf, bf) = (ui.absolute_frame(list), ui.absolute_frame(body));
+            assert!(lf.x + 150.0 < bf.x, "{name} {caps:?}: side by side");
+            let title = ui.absolute_frame(text_id(&ui, "Note title"));
+            assert!(
+                title.width > 600.0,
+                "{name} {caps:?}: the detail takes the rest: {title:?}"
+            );
+            assert!(tagged(&ui, tags::DETAIL_BACK).is_empty(), "{name} {caps:?}");
+
+            ui.resize(W, 500.0, 500.0);
+            assert!(!ui.is_hidden(list), "{name} {caps:?}: the stack's root");
+            assert!(ui.is_hidden(body), "{name} {caps:?}");
+            assert!(ui.absolute_frame(list).x < 50.0, "{name} {caps:?}");
+            assert_eq!(tagged(&ui, tags::SIDEBAR_SHOW).len(), 1, "{name} {caps:?}");
+
+            shown.set(true);
+            ui.flush();
+            assert!(ui.is_hidden(list), "{name} {caps:?}");
+            assert!(!ui.is_hidden(body), "{name} {caps:?}");
+            let title = ui.absolute_frame(text_id(&ui, "Note title"));
+            assert!(
+                title.x < 50.0 && title.width > 400.0,
+                "{name} {caps:?}: {title:?}"
+            );
+            assert!(
+                tagged(&ui, tags::SIDEBAR_SHOW).is_empty(),
+                "{name} {caps:?}: the sidebar is shown from the root"
+            );
+            let back = tagged(&ui, tags::DETAIL_BACK);
+            assert_eq!(back.len(), 1, "{name} {caps:?}");
+            assert_eq!(ui.widgets[&back[0]].a11y_label.as_deref(), Some("Back"));
+            assert_eq!(ui.widgets[&body].text, "unsaved", "{name} {caps:?}");
+
+            ui.click_id(back[0]);
+            assert!(!shown.get(), "{name} {caps:?}: Back clears it");
+            assert!(!ui.is_hidden(list) && ui.is_hidden(body), "{name} {caps:?}");
+
+            shown.set(true);
+            ui.resize(W, 1200.0, 500.0);
+            assert!(
+                !ui.is_hidden(list) && !ui.is_hidden(body),
+                "{name} {caps:?}"
+            );
+            assert!(tagged(&ui, tags::DETAIL_BACK).is_empty(), "{name} {caps:?}");
+            assert_eq!(
+                ui.find_by_test_id("note.body"),
+                Some(body),
+                "{name} {caps:?}"
+            );
+            assert_eq!(ui.widgets[&body].text, "unsaved", "{name} {caps:?}");
+        }
+    }
+}
+
+/// The toolbar's Show Sidebar item belongs to the stack's root: it goes
+/// while the detail is stacked over the content and comes back with Back.
+#[test]
+fn a_stacked_detail_releases_the_toolbars_sidebar_item() {
+    for (name, platform) in PLATFORMS {
+        let shown = signal(false);
+        let mut ui = mount(
+            notes(signal(Some("all")), shown, true),
+            platform,
+            Caps::Full,
+        );
+        ui.resize(W, 500.0, 500.0);
+        assert!(ui.toolbar_item(W, "Show Sidebar").is_some(), "{name}");
+        shown.set(true);
+        ui.flush();
+        assert!(ui.toolbar_item(W, "Show Sidebar").is_none(), "{name}");
+        ui.click_id(tagged(&ui, tags::DETAIL_BACK)[0]);
+        assert!(ui.toolbar_item(W, "Show Sidebar").is_some(), "{name}");
+    }
+}
+
 /// A navigation split in a fixed-height block of a scrolling page (the
 /// gallery's Navigation page): the content after the block starts below
 /// it. The split holds scroll views, which relax the minimum height of
@@ -447,4 +907,82 @@ fn a_scroll_view_in_a_scroll_views_content_keeps_its_height() {
             inner_end.y + inner_end.height
         );
     }
+}
+
+/// The controls that show a collapsed sidebar are at least the idiom's
+/// minimum hit target (32 on Windows, 34 on GNOME), whether composed into
+/// the toolbar or above the content: the 20-point symbol alone failed the
+/// notes app's polish on Windows and GNOME.
+#[test]
+fn the_sidebar_controls_meet_the_idioms_hit_target() {
+    for (name, platform) in PLATFORMS {
+        let target = super::theme(platform).layout.min_hit_target;
+        let check = |ui: &HeadlessUi, what: &str| {
+            let found: Vec<_> = ui
+                .widgets
+                .iter()
+                .filter(|(id, w)| {
+                    !ui.is_hidden(**id) && w.a11y_label.as_deref() == Some("Show Sidebar")
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            assert_eq!(found.len(), 1, "{name} {what}");
+            let f = ui.absolute_frame(found[0]);
+            assert!(
+                f.width >= target && f.height >= target,
+                "{name} {what}: {}x{} below {target}",
+                f.width,
+                f.height
+            );
+        };
+        let mut ui = mount(mail(signal(None), false), platform, Caps::Full);
+        ui.resize(W, 500.0, 500.0);
+        check(&ui, "above the content");
+        let mut ui = mount(
+            mail_with_toolbar(signal(Some("inbox"))),
+            platform,
+            Caps::NoToolbars,
+        );
+        ui.resize(W, 500.0, 500.0);
+        check(&ui, "in the composed toolbar");
+        // A compact detail's Back too.
+        let shown = signal(true);
+        let mut ui = mount(
+            notes(signal(Some("all")), shown, false),
+            platform,
+            Caps::Full,
+        );
+        ui.resize(W, 500.0, 500.0);
+        let back = tagged(&ui, tags::DETAIL_BACK);
+        assert_eq!(back.len(), 1, "{name}");
+        let f = ui.absolute_frame(back[0]);
+        assert!(
+            f.width >= target && f.height >= target,
+            "{name} Back: {}x{} below {target}",
+            f.width,
+            f.height
+        );
+    }
+}
+
+/// A macOS sidebar's plain count on the selected row takes the row's label
+/// colour: secondary text on the selection fill read at 3.95:1 in dark
+/// mode (the notes app's polish). Off the selection it is secondary again.
+#[test]
+fn a_plain_count_on_the_selected_row_reads_in_the_label_colour() {
+    let current = signal(Some("inbox"));
+    let mut ui = mount(mail(current, false), Platform::MacOS, Caps::Full);
+    let colour = |ui: &HeadlessUi, text: &str| {
+        let id = ui
+            .widgets
+            .iter()
+            .find(|(id, w)| w.text == text && !ui.is_hidden(**id))
+            .map(|(id, _)| *id)
+            .unwrap_or_else(|| panic!("no {text}"));
+        ui.widgets[&id].text_color
+    };
+    assert_eq!(colour(&ui, "3"), colour(&ui, "Inbox"), "selected");
+    current.set(Some("sent"));
+    ui.flush();
+    assert_ne!(colour(&ui, "3"), colour(&ui, "Inbox"), "not selected");
 }

@@ -90,12 +90,14 @@ scene kit
   key End
   expect-shown "Sorbet"
 
-# The minimum size: the sidebar collapses and the page is kept.
+# The minimum size: the sidebar collapses and the page is kept. The
+# toggle that brings the sidebar back is the shell toolbar's Show Sidebar
+# item (WS-10B2), which a scene cannot find.
 scene compact
   focus label "Components"
   key l
   resize 480 400
-  expect-shown "Show Sidebar"
+  expect-shown "Single selection"
 
 # These pass headless but cannot be captured natively yet (each line:
 # the scene's steps, then why). Restore each when its owner fixes it.

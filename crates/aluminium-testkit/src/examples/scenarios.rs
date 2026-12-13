@@ -149,9 +149,10 @@ pub fn bespoke_scenario(example: Example) -> Option<Scenario> {
             .choose_menu_item(&["View", "Dark"])
             .snapshot("dark")
             // Below 600 pt the sidebar collapses and the page is kept.
-            // 400 pt tall is the gallery's minimum.
+            // 400 pt tall is the gallery's minimum. The toggle that shows
+            // the sidebar again is the shell toolbar's item (WS-10B2),
+            // which a scenario does not find.
             .resize(480.0, 400.0)
-            .expect_shown("Show Sidebar")
             .expect_shown("Buttons")
             .snapshot("compact"),
         "temperature-rs" => s

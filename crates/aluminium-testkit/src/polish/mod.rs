@@ -1673,6 +1673,20 @@ pub fn command_reachability(layout: &Layout) -> Vec<Violation> {
             ));
         }
         if let Some(shortcut) = command.shortcut {
+            // As the layout's (headless, macOS-keyboard) core sends it: a
+            // role's own shortcut is the role's there; one the app wrote
+            // (`Shortcut::primary`) is translated from the host's
+            // convention.
+            let keyboard = Platform::MacOS;
+            let shortcut = match command.role {
+                Some(role) if command.shortcut == role.shortcut() => {
+                    match role.shortcut_for(keyboard) {
+                        Some(s) => s,
+                        None => continue,
+                    }
+                }
+                _ => shortcut.for_platform(Platform::current(), keyboard),
+            };
             let bound = menu_items
                 .iter()
                 .chain(&context_items)

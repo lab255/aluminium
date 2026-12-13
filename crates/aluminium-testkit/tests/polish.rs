@@ -751,7 +751,10 @@ fn a_shortcut_binds_only_its_own_command() {
             layout
                 .nodes
                 .iter()
-                .any(|n| n.text == holder && n.key_equivalent == Some(j)),
+                // The polish model has macOS' keyboard on every host.
+                .any(|n| n.text == holder
+                    && n.key_equivalent
+                        == Some(Shortcut::primary_for('j', aluminium_core::Platform::MacOS))),
             "the button holds ⌘J"
         );
         let v = polish::command_reachability(&layout);

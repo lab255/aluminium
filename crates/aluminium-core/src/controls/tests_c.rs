@@ -1625,7 +1625,12 @@ fn a_themed_button_keeps_its_shortcut() {
     });
     let save = ui.find_by_test_id("save").unwrap();
     assert_eq!(ui.widget(save).kind, WidgetKind::Surface, "themed");
-    assert_eq!(ui.widget(save).key_equivalent, Some(Shortcut::primary('s')));
+    // The headless backend is macOS: the host's primary arrives as ⌘
+    // (WS-10B2's keyboard platform), on every host.
+    assert_eq!(
+        ui.widget(save).key_equivalent,
+        Some(Shortcut::primary_for('s', Platform::MacOS))
+    );
     let window = ui.window_of(save);
     ui.press_key(window, Key::Character('s'), Modifiers::PRIMARY);
     assert_eq!(saved.get(), 1);

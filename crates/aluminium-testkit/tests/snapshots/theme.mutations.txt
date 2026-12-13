@@ -737,7 +737,7 @@ SetFrame { id: WidgetId(23), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height:
 SetFrame { id: WidgetId(24), frame: Rect { x: 32.0, y: 108.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(25), frame: Rect { x: 32.0, y: 120.0, width: 35.0, height: 19.0 } }
 SetFrame { id: WidgetId(26), frame: Rect { x: 164.0, y: 116.0, width: 124.0, height: 24.0 } }
-SetFrame { id: WidgetId(27), frame: Rect { x: 20.0, y: 168.0, width: 53.0, height: 19.0 } }
+SetFrame { id: WidgetId(27), frame: Rect { x: 20.0, y: 168.0, width: 280.0, height: 19.0 } }
 SetFrame { id: WidgetId(28), frame: Rect { x: 20.0, y: 193.0, width: 280.0, height: 355.0 } }
 SetFrame { id: WidgetId(29), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(30), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
@@ -799,7 +799,7 @@ SetFrame { id: WidgetId(85), frame: Rect { x: 32.0, y: 520.0, width: 35.0, heigh
 SetFrame { id: WidgetId(86), frame: Rect { x: 164.0, y: 516.0, width: 124.0, height: 24.0 } }
 SetFrame { id: WidgetId(87), frame: Rect { x: 32.0, y: 508.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(88), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(89), frame: Rect { x: 20.0, y: 568.0, width: 45.0, height: 19.0 } }
+SetFrame { id: WidgetId(89), frame: Rect { x: 20.0, y: 568.0, width: 280.0, height: 19.0 } }
 SetFrame { id: WidgetId(90), frame: Rect { x: 20.0, y: 593.0, width: 280.0, height: 224.0 } }
 SetFrame { id: WidgetId(91), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(92), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
@@ -839,7 +839,7 @@ SetFrame { id: WidgetId(125), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height
 SetFrame { id: WidgetId(126), frame: Rect { x: 32.0, y: 774.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(127), frame: Rect { x: 32.0, y: 786.0, width: 72.0, height: 19.0 } }
 SetFrame { id: WidgetId(128), frame: Rect { x: 210.0, y: 782.0, width: 78.0, height: 27.0 } }
-SetFrame { id: WidgetId(129), frame: Rect { x: 20.0, y: 837.0, width: 37.0, height: 19.0 } }
+SetFrame { id: WidgetId(129), frame: Rect { x: 20.0, y: 837.0, width: 280.0, height: 19.0 } }
 SetFrame { id: WidgetId(130), frame: Rect { x: 20.0, y: 862.0, width: 280.0, height: 441.0 } }
 SetFrame { id: WidgetId(131), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(132), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
@@ -897,7 +897,7 @@ SetFrame { id: WidgetId(183), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height
 SetFrame { id: WidgetId(184), frame: Rect { x: 32.0, y: 1263.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(185), frame: Rect { x: 32.0, y: 1274.0, width: 125.0, height: 19.0 } }
 SetFrame { id: WidgetId(186), frame: Rect { x: 234.0, y: 1271.0, width: 54.0, height: 24.0 } }
-SetFrame { id: WidgetId(187), frame: Rect { x: 20.0, y: 1323.0, width: 133.0, height: 19.0 } }
+SetFrame { id: WidgetId(187), frame: Rect { x: 20.0, y: 1323.0, width: 280.0, height: 19.0 } }
 SetFrame { id: WidgetId(188), frame: Rect { x: 20.0, y: 1348.0, width: 280.0, height: 323.0 } }
 SetFrame { id: WidgetId(189), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(190), frame: Rect { x: 20.0, y: 20.0, width: 0.0, height: 0.0 } }
@@ -1007,7 +1007,7 @@ SetFrame { id: WidgetId(291), frame: Rect { x: 2.0, y: 30.0, width: 342.0, heigh
 SetFrame { id: WidgetId(292), frame: Rect { x: 8.0, y: 5.0, width: 326.0, height: 19.0 } }
 SetFrame { id: WidgetId(293), frame: Rect { x: 364.0, y: 0.0, width: 377.0, height: 19.0 } }
 SetFrame { id: WidgetId(294), frame: Rect { x: 364.0, y: 25.0, width: 377.0, height: 16.0 } }
-SetFrame { id: WidgetId(295), frame: Rect { x: 366.0, y: 61.0, width: 373.0, height: 136.0 } }
+SetFrame { id: WidgetId(295), frame: Rect { x: 366.0, y: 61.0, width: 373.0, height: 140.0 } }
 SetFrame { id: WidgetId(296), frame: Rect { x: 366.0, y: 61.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(297), frame: Rect { x: 366.0, y: 61.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(298), frame: Rect { x: 378.0, y: 61.0, width: 0.0, height: 0.0 } }
@@ -1025,25 +1025,25 @@ SetFrame { id: WidgetId(309), frame: Rect { x: 69.0, y: 8.0, width: 14.0, height
 SetFrame { id: WidgetId(310), frame: Rect { x: 378.0, y: 156.0, width: 361.0, height: 1.0 } }
 SetFrame { id: WidgetId(311), frame: Rect { x: 366.0, y: 61.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(312), frame: Rect { x: 366.0, y: 61.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(313), frame: Rect { x: 378.0, y: 157.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(314), frame: Rect { x: 378.0, y: 167.0, width: 37.0, height: 20.0 } }
-SetFrame { id: WidgetId(315), frame: Rect { x: 673.0, y: 165.0, width: 54.0, height: 24.0 } }
+SetFrame { id: WidgetId(313), frame: Rect { x: 378.0, y: 159.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(314), frame: Rect { x: 378.0, y: 169.0, width: 37.0, height: 20.0 } }
+SetFrame { id: WidgetId(315), frame: Rect { x: 673.0, y: 167.0, width: 54.0, height: 24.0 } }
 SetFrame { id: WidgetId(316), frame: Rect { x: 0.0, y: 0.0, width: 48.0, height: 24.0 } }
 SetFrame { id: WidgetId(317), frame: Rect { x: 26.0, y: 2.0, width: 20.0, height: 20.0 } }
-SetFrame { id: WidgetId(318), frame: Rect { x: 366.0, y: 217.0, width: 219.0, height: 32.0 } }
+SetFrame { id: WidgetId(318), frame: Rect { x: 366.0, y: 221.0, width: 219.0, height: 32.0 } }
 SetFrame { id: WidgetId(319), frame: Rect { x: 8.0, y: 9.0, width: 14.0, height: 14.0 } }
 SetFrame { id: WidgetId(320), frame: Rect { x: 26.0, y: 4.0, width: 185.0, height: 24.0 } }
 SetFrame { id: WidgetId(321), frame: Rect { x: 8.0, y: 4.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(322), frame: Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(323), frame: Rect { x: 593.0, y: 218.0, width: 77.0, height: 30.0 } }
+SetFrame { id: WidgetId(323), frame: Rect { x: 593.0, y: 222.0, width: 77.0, height: 30.0 } }
 SetFrame { id: WidgetId(324), frame: Rect { x: 12.0, y: 5.0, width: 53.0, height: 20.0 } }
-SetFrame { id: WidgetId(325), frame: Rect { x: 678.0, y: 218.0, width: 61.0, height: 30.0 } }
+SetFrame { id: WidgetId(325), frame: Rect { x: 678.0, y: 222.0, width: 61.0, height: 30.0 } }
 SetFrame { id: WidgetId(326), frame: Rect { x: 12.0, y: 5.0, width: 37.0, height: 20.0 } }
-SetFrame { id: WidgetId(327), frame: Rect { x: 366.0, y: 281.0, width: 69.0, height: 20.0 } }
+SetFrame { id: WidgetId(327), frame: Rect { x: 366.0, y: 285.0, width: 69.0, height: 20.0 } }
 SetFrame { id: WidgetId(328), frame: Rect { x: 0.0, y: 0.0, width: 20.0, height: 20.0 } }
 SetFrame { id: WidgetId(329), frame: Rect { x: 0.0, y: 0.0, width: 20.0, height: 20.0 } }
 SetFrame { id: WidgetId(330), frame: Rect { x: 24.0, y: 0.0, width: 45.0, height: 20.0 } }
-SetFrame { id: WidgetId(331), frame: Rect { x: 443.0, y: 269.0, width: 69.0, height: 44.0 } }
+SetFrame { id: WidgetId(331), frame: Rect { x: 443.0, y: 273.0, width: 69.0, height: 44.0 } }
 SetFrame { id: WidgetId(332), frame: Rect { x: 0.0, y: 0.0, width: 69.0, height: 20.0 } }
 SetFrame { id: WidgetId(333), frame: Rect { x: 0.0, y: 0.0, width: 20.0, height: 20.0 } }
 SetFrame { id: WidgetId(334), frame: Rect { x: 0.0, y: 0.0, width: 20.0, height: 20.0 } }
@@ -1052,27 +1052,27 @@ SetFrame { id: WidgetId(336), frame: Rect { x: 0.0, y: 24.0, width: 69.0, height
 SetFrame { id: WidgetId(337), frame: Rect { x: 0.0, y: 0.0, width: 20.0, height: 20.0 } }
 SetFrame { id: WidgetId(338), frame: Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(339), frame: Rect { x: 24.0, y: 0.0, width: 45.0, height: 20.0 } }
-SetFrame { id: WidgetId(340), frame: Rect { x: 520.0, y: 276.0, width: 219.0, height: 30.0 } }
+SetFrame { id: WidgetId(340), frame: Rect { x: 520.0, y: 280.0, width: 219.0, height: 30.0 } }
 SetFrame { id: WidgetId(341), frame: Rect { x: 0.0, y: 13.0, width: 119.0, height: 4.0 } }
 SetFrame { id: WidgetId(342), frame: Rect { x: 119.0, y: 5.0, width: 21.0, height: 20.0 } }
 SetFrame { id: WidgetId(343), frame: Rect { x: 140.0, y: 13.0, width: 79.0, height: 4.0 } }
-SetFrame { id: WidgetId(344), frame: Rect { x: 366.0, y: 346.0, width: 250.0, height: 4.0 } }
+SetFrame { id: WidgetId(344), frame: Rect { x: 366.0, y: 350.0, width: 250.0, height: 4.0 } }
 SetFrame { id: WidgetId(345), frame: Rect { x: 0.0, y: 0.0, width: 0.0, height: 4.0 } }
 SetFrame { id: WidgetId(346), frame: Rect { x: 0.0, y: 0.0, width: 150.0, height: 4.0 } }
 SetFrame { id: WidgetId(347), frame: Rect { x: 150.0, y: 0.0, width: 100.0, height: 4.0 } }
-SetFrame { id: WidgetId(348), frame: Rect { x: 624.0, y: 333.0, width: 115.0, height: 30.0 } }
+SetFrame { id: WidgetId(348), frame: Rect { x: 624.0, y: 337.0, width: 115.0, height: 30.0 } }
 SetFrame { id: WidgetId(349), frame: Rect { x: 2.0, y: 3.0, width: 37.0, height: 24.0 } }
 SetFrame { id: WidgetId(350), frame: Rect { x: 12.0, y: 2.0, width: 13.0, height: 20.0 } }
 SetFrame { id: WidgetId(351), frame: Rect { x: 39.0, y: 3.0, width: 37.0, height: 24.0 } }
 SetFrame { id: WidgetId(352), frame: Rect { x: 12.0, y: 2.0, width: 13.0, height: 20.0 } }
 SetFrame { id: WidgetId(353), frame: Rect { x: 76.0, y: 3.0, width: 37.0, height: 24.0 } }
 SetFrame { id: WidgetId(354), frame: Rect { x: 12.0, y: 2.0, width: 13.0, height: 20.0 } }
-SetFrame { id: WidgetId(355), frame: Rect { x: 366.0, y: 383.0, width: 373.0, height: 76.0 } }
+SetFrame { id: WidgetId(355), frame: Rect { x: 366.0, y: 387.0, width: 373.0, height: 76.0 } }
 SetFrame { id: WidgetId(356), frame: Rect { x: 12.0, y: 8.0, width: 256.0, height: 20.0 } }
 SetFrame { id: WidgetId(357), frame: Rect { x: 12.0, y: 30.0, width: 256.0, height: 38.0 } }
 SetFrame { id: WidgetId(358), frame: Rect { x: 276.0, y: 23.0, width: 85.0, height: 30.0 } }
 SetFrame { id: WidgetId(359), frame: Rect { x: 12.0, y: 5.0, width: 61.0, height: 20.0 } }
-SetFrame { id: WidgetId(360), frame: Rect { x: 366.0, y: 479.0, width: 373.0, height: 76.0 } }
+SetFrame { id: WidgetId(360), frame: Rect { x: 366.0, y: 483.0, width: 373.0, height: 76.0 } }
 SetFrame { id: WidgetId(361), frame: Rect { x: 0.0, y: 0.0, width: 373.0, height: 76.0 } }
 SetScrollContentSize { id: WidgetId(361), width: 373.0, height: 76.0 }
 SetFrame { id: WidgetId(362), frame: Rect { x: 2.0, y: 2.0, width: 369.0, height: 36.0 } }
@@ -1987,7 +1987,7 @@ SetFrame { id: WidgetId(1), frame: Rect { x: 0.0, y: 0.0, width: 960.0, height: 
 SetFrame { id: WidgetId(2), frame: Rect { x: 0.0, y: 0.0, width: 320.0, height: 533.0 } }
 SetFrame { id: WidgetId(235), frame: Rect { x: 166.0, y: 20.0, width: 307.0, height: 27.0 } }
 SetFrame { id: WidgetId(244), frame: Rect { x: 20.0, y: 55.0, width: 599.0, height: 458.0 } }
-SetScrollContentSize { id: WidgetId(244), width: 603.0, height: 1065.0 }
+SetScrollContentSize { id: WidgetId(244), width: 603.0, height: 1069.0 }
 SetFrame { id: WidgetId(707), frame: Rect { x: -2.0, y: 0.0, width: 603.0, height: 19.0 } }
 SetFrame { id: WidgetId(708), frame: Rect { x: -2.0, y: 25.0, width: 603.0, height: 16.0 } }
 SetFrame { id: WidgetId(709), frame: Rect { x: 0.0, y: 61.0, width: 599.0, height: 125.0 } }
@@ -2039,7 +2039,7 @@ SetFrame { id: WidgetId(753), frame: Rect { x: 2.0, y: 30.0, width: 595.0, heigh
 SetFrame { id: WidgetId(754), frame: Rect { x: 8.0, y: 5.0, width: 579.0, height: 19.0 } }
 SetFrame { id: WidgetId(755), frame: Rect { x: -2.0, y: 529.0, width: 603.0, height: 19.0 } }
 SetFrame { id: WidgetId(756), frame: Rect { x: -2.0, y: 554.0, width: 603.0, height: 16.0 } }
-SetFrame { id: WidgetId(757), frame: Rect { x: 0.0, y: 590.0, width: 599.0, height: 136.0 } }
+SetFrame { id: WidgetId(757), frame: Rect { x: 0.0, y: 590.0, width: 599.0, height: 140.0 } }
 SetFrame { id: WidgetId(758), frame: Rect { x: 0.0, y: 590.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(759), frame: Rect { x: 0.0, y: 590.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(760), frame: Rect { x: 12.0, y: 590.0, width: 0.0, height: 0.0 } }
@@ -2057,25 +2057,25 @@ SetFrame { id: WidgetId(771), frame: Rect { x: 69.0, y: 8.0, width: 14.0, height
 SetFrame { id: WidgetId(772), frame: Rect { x: 12.0, y: 685.0, width: 587.0, height: 1.0 } }
 SetFrame { id: WidgetId(773), frame: Rect { x: 0.0, y: 590.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(774), frame: Rect { x: 0.0, y: 590.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(775), frame: Rect { x: 12.0, y: 686.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(776), frame: Rect { x: 12.0, y: 696.0, width: 37.0, height: 20.0 } }
-SetFrame { id: WidgetId(777), frame: Rect { x: 533.0, y: 694.0, width: 54.0, height: 24.0 } }
+SetFrame { id: WidgetId(775), frame: Rect { x: 12.0, y: 688.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(776), frame: Rect { x: 12.0, y: 698.0, width: 37.0, height: 20.0 } }
+SetFrame { id: WidgetId(777), frame: Rect { x: 533.0, y: 696.0, width: 54.0, height: 24.0 } }
 SetFrame { id: WidgetId(778), frame: Rect { x: 0.0, y: 0.0, width: 48.0, height: 24.0 } }
 SetFrame { id: WidgetId(779), frame: Rect { x: 26.0, y: 2.0, width: 20.0, height: 20.0 } }
-SetFrame { id: WidgetId(780), frame: Rect { x: 0.0, y: 746.0, width: 445.0, height: 32.0 } }
+SetFrame { id: WidgetId(780), frame: Rect { x: 0.0, y: 750.0, width: 445.0, height: 32.0 } }
 SetFrame { id: WidgetId(781), frame: Rect { x: 8.0, y: 9.0, width: 14.0, height: 14.0 } }
 SetFrame { id: WidgetId(782), frame: Rect { x: 26.0, y: 4.0, width: 411.0, height: 24.0 } }
 SetFrame { id: WidgetId(783), frame: Rect { x: 8.0, y: 4.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(784), frame: Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(785), frame: Rect { x: 453.0, y: 747.0, width: 77.0, height: 30.0 } }
+SetFrame { id: WidgetId(785), frame: Rect { x: 453.0, y: 751.0, width: 77.0, height: 30.0 } }
 SetFrame { id: WidgetId(786), frame: Rect { x: 12.0, y: 5.0, width: 53.0, height: 20.0 } }
-SetFrame { id: WidgetId(787), frame: Rect { x: 538.0, y: 747.0, width: 61.0, height: 30.0 } }
+SetFrame { id: WidgetId(787), frame: Rect { x: 538.0, y: 751.0, width: 61.0, height: 30.0 } }
 SetFrame { id: WidgetId(788), frame: Rect { x: 12.0, y: 5.0, width: 37.0, height: 20.0 } }
-SetFrame { id: WidgetId(789), frame: Rect { x: 0.0, y: 810.0, width: 69.0, height: 20.0 } }
+SetFrame { id: WidgetId(789), frame: Rect { x: 0.0, y: 814.0, width: 69.0, height: 20.0 } }
 SetFrame { id: WidgetId(790), frame: Rect { x: 0.0, y: 0.0, width: 20.0, height: 20.0 } }
 SetFrame { id: WidgetId(791), frame: Rect { x: 0.0, y: 0.0, width: 20.0, height: 20.0 } }
 SetFrame { id: WidgetId(792), frame: Rect { x: 24.0, y: 0.0, width: 45.0, height: 20.0 } }
-SetFrame { id: WidgetId(793), frame: Rect { x: 77.0, y: 798.0, width: 69.0, height: 44.0 } }
+SetFrame { id: WidgetId(793), frame: Rect { x: 77.0, y: 802.0, width: 69.0, height: 44.0 } }
 SetFrame { id: WidgetId(794), frame: Rect { x: 0.0, y: 0.0, width: 69.0, height: 20.0 } }
 SetFrame { id: WidgetId(795), frame: Rect { x: 0.0, y: 0.0, width: 20.0, height: 20.0 } }
 SetFrame { id: WidgetId(796), frame: Rect { x: 0.0, y: 0.0, width: 20.0, height: 20.0 } }
@@ -2084,27 +2084,27 @@ SetFrame { id: WidgetId(798), frame: Rect { x: 0.0, y: 24.0, width: 69.0, height
 SetFrame { id: WidgetId(799), frame: Rect { x: 0.0, y: 0.0, width: 20.0, height: 20.0 } }
 SetFrame { id: WidgetId(800), frame: Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(801), frame: Rect { x: 24.0, y: 0.0, width: 45.0, height: 20.0 } }
-SetFrame { id: WidgetId(802), frame: Rect { x: 154.0, y: 805.0, width: 445.0, height: 30.0 } }
+SetFrame { id: WidgetId(802), frame: Rect { x: 154.0, y: 809.0, width: 445.0, height: 30.0 } }
 SetFrame { id: WidgetId(803), frame: Rect { x: 0.0, y: 13.0, width: 255.0, height: 4.0 } }
 SetFrame { id: WidgetId(804), frame: Rect { x: 255.0, y: 5.0, width: 20.0, height: 20.0 } }
 SetFrame { id: WidgetId(805), frame: Rect { x: 275.0, y: 13.0, width: 170.0, height: 4.0 } }
-SetFrame { id: WidgetId(806), frame: Rect { x: 0.0, y: 875.0, width: 476.0, height: 4.0 } }
+SetFrame { id: WidgetId(806), frame: Rect { x: 0.0, y: 879.0, width: 476.0, height: 4.0 } }
 SetFrame { id: WidgetId(807), frame: Rect { x: 0.0, y: 0.0, width: 0.0, height: 4.0 } }
 SetFrame { id: WidgetId(808), frame: Rect { x: 0.0, y: 0.0, width: 286.0, height: 4.0 } }
 SetFrame { id: WidgetId(809), frame: Rect { x: 286.0, y: 0.0, width: 190.0, height: 4.0 } }
-SetFrame { id: WidgetId(810), frame: Rect { x: 484.0, y: 862.0, width: 115.0, height: 30.0 } }
+SetFrame { id: WidgetId(810), frame: Rect { x: 484.0, y: 866.0, width: 115.0, height: 30.0 } }
 SetFrame { id: WidgetId(811), frame: Rect { x: 2.0, y: 3.0, width: 37.0, height: 24.0 } }
 SetFrame { id: WidgetId(812), frame: Rect { x: 12.0, y: 2.0, width: 13.0, height: 20.0 } }
 SetFrame { id: WidgetId(813), frame: Rect { x: 39.0, y: 3.0, width: 37.0, height: 24.0 } }
 SetFrame { id: WidgetId(814), frame: Rect { x: 12.0, y: 2.0, width: 13.0, height: 20.0 } }
 SetFrame { id: WidgetId(815), frame: Rect { x: 76.0, y: 3.0, width: 37.0, height: 24.0 } }
 SetFrame { id: WidgetId(816), frame: Rect { x: 12.0, y: 2.0, width: 13.0, height: 20.0 } }
-SetFrame { id: WidgetId(817), frame: Rect { x: 0.0, y: 912.0, width: 599.0, height: 57.0 } }
+SetFrame { id: WidgetId(817), frame: Rect { x: 0.0, y: 916.0, width: 599.0, height: 57.0 } }
 SetFrame { id: WidgetId(818), frame: Rect { x: 12.0, y: 8.0, width: 482.0, height: 20.0 } }
 SetFrame { id: WidgetId(819), frame: Rect { x: 12.0, y: 30.0, width: 482.0, height: 19.0 } }
 SetFrame { id: WidgetId(820), frame: Rect { x: 502.0, y: 14.0, width: 85.0, height: 30.0 } }
 SetFrame { id: WidgetId(821), frame: Rect { x: 12.0, y: 5.0, width: 61.0, height: 20.0 } }
-SetFrame { id: WidgetId(822), frame: Rect { x: 0.0, y: 989.0, width: 599.0, height: 76.0 } }
+SetFrame { id: WidgetId(822), frame: Rect { x: 0.0, y: 993.0, width: 599.0, height: 76.0 } }
 SetFrame { id: WidgetId(823), frame: Rect { x: 0.0, y: 0.0, width: 599.0, height: 76.0 } }
 SetScrollContentSize { id: WidgetId(823), width: 599.0, height: 76.0 }
 SetFrame { id: WidgetId(824), frame: Rect { x: 2.0, y: 2.0, width: 595.0, height: 36.0 } }
@@ -2733,8 +2733,8 @@ SetFrame { id: WidgetId(41), frame: Rect { x: 97.0, y: 249.0, width: 156.0, heig
 SetFrame { id: WidgetId(42), frame: Rect { x: 261.0, y: 252.0, width: 27.0, height: 19.0 } }
 SetFrame { id: WidgetId(95), frame: Rect { x: 90.0, y: 601.0, width: 148.0, height: 24.0 } }
 SetFrame { id: WidgetId(96), frame: Rect { x: 246.0, y: 604.0, width: 42.0, height: 19.0 } }
-SetScrollContentSize { id: WidgetId(244), width: 603.0, height: 1136.0 }
-SetFrame { id: WidgetId(757), frame: Rect { x: 0.0, y: 590.0, width: 599.0, height: 165.0 } }
+SetScrollContentSize { id: WidgetId(244), width: 603.0, height: 1138.0 }
+SetFrame { id: WidgetId(757), frame: Rect { x: 0.0, y: 590.0, width: 599.0, height: 167.0 } }
 SetFrame { id: WidgetId(761), frame: Rect { x: 14.0, y: 609.0, width: 39.0, height: 21.0 } }
 SetFrame { id: WidgetId(762), frame: Rect { x: 304.0, y: 599.0, width: 281.0, height: 39.0 } }
 SetProp { id: WidgetId(762), prop: CornerRadius(19.5) }
@@ -2746,27 +2746,27 @@ SetProp { id: WidgetId(769), prop: CornerRadius(19.5) }
 SetFrame { id: WidgetId(770), frame: Rect { x: 14.0, y: 9.0, width: 57.0, height: 21.0 } }
 SetFrame { id: WidgetId(771), frame: Rect { x: 76.0, y: 12.0, width: 15.0, height: 15.0 } }
 SetFrame { id: WidgetId(772), frame: Rect { x: 14.0, y: 705.0, width: 585.0, height: 1.0 } }
-SetFrame { id: WidgetId(776), frame: Rect { x: 14.0, y: 720.0, width: 39.0, height: 21.0 } }
-SetFrame { id: WidgetId(777), frame: Rect { x: 531.0, y: 715.0, width: 54.0, height: 31.0 } }
+SetFrame { id: WidgetId(776), frame: Rect { x: 14.0, y: 721.0, width: 39.0, height: 21.0 } }
+SetFrame { id: WidgetId(777), frame: Rect { x: 531.0, y: 716.0, width: 54.0, height: 31.0 } }
 SetFrame { id: WidgetId(778), frame: Rect { x: 0.0, y: 0.0, width: 62.0, height: 31.0 } }
 SetProp { id: WidgetId(778), prop: CornerRadius(15.5) }
 SetFrame { id: WidgetId(779), frame: Rect { x: 33.0, y: 2.0, width: 27.0, height: 27.0 } }
 SetProp { id: WidgetId(779), prop: CornerRadius(13.052631) }
-SetFrame { id: WidgetId(780), frame: Rect { x: 0.0, y: 775.0, width: 429.0, height: 39.0 } }
+SetFrame { id: WidgetId(780), frame: Rect { x: 0.0, y: 777.0, width: 429.0, height: 39.0 } }
 SetProp { id: WidgetId(780), prop: CornerRadius(19.5) }
 SetFrame { id: WidgetId(781), frame: Rect { x: 9.0, y: 12.0, width: 15.0, height: 15.0 } }
 SetFrame { id: WidgetId(782), frame: Rect { x: 29.0, y: 8.0, width: 391.0, height: 24.0 } }
-SetFrame { id: WidgetId(785), frame: Rect { x: 438.0, y: 775.0, width: 85.0, height: 39.0 } }
+SetFrame { id: WidgetId(785), frame: Rect { x: 438.0, y: 777.0, width: 85.0, height: 39.0 } }
 SetProp { id: WidgetId(785), prop: CornerRadius(19.5) }
 SetFrame { id: WidgetId(786), frame: Rect { x: 14.0, y: 9.0, width: 57.0, height: 21.0 } }
-SetFrame { id: WidgetId(787), frame: Rect { x: 532.0, y: 775.0, width: 67.0, height: 39.0 } }
+SetFrame { id: WidgetId(787), frame: Rect { x: 532.0, y: 777.0, width: 67.0, height: 39.0 } }
 SetProp { id: WidgetId(787), prop: CornerRadius(19.5) }
 SetFrame { id: WidgetId(788), frame: Rect { x: 14.0, y: 9.0, width: 39.0, height: 21.0 } }
-SetFrame { id: WidgetId(789), frame: Rect { x: 0.0, y: 850.0, width: 79.0, height: 26.0 } }
+SetFrame { id: WidgetId(789), frame: Rect { x: 0.0, y: 852.0, width: 79.0, height: 26.0 } }
 SetFrame { id: WidgetId(790), frame: Rect { x: 0.0, y: 0.0, width: 26.0, height: 26.0 } }
 SetFrame { id: WidgetId(791), frame: Rect { x: 0.0, y: 0.0, width: 26.0, height: 26.0 } }
 SetFrame { id: WidgetId(792), frame: Rect { x: 31.0, y: 2.0, width: 48.0, height: 21.0 } }
-SetFrame { id: WidgetId(793), frame: Rect { x: 88.0, y: 834.0, width: 79.0, height: 57.0 } }
+SetFrame { id: WidgetId(793), frame: Rect { x: 88.0, y: 836.0, width: 79.0, height: 57.0 } }
 SetFrame { id: WidgetId(794), frame: Rect { x: 0.0, y: 0.0, width: 79.0, height: 26.0 } }
 SetFrame { id: WidgetId(795), frame: Rect { x: 0.0, y: 0.0, width: 26.0, height: 26.0 } }
 SetProp { id: WidgetId(795), prop: CornerRadius(13.0) }
@@ -2776,21 +2776,21 @@ SetFrame { id: WidgetId(798), frame: Rect { x: 0.0, y: 31.0, width: 79.0, height
 SetFrame { id: WidgetId(799), frame: Rect { x: 0.0, y: 0.0, width: 26.0, height: 26.0 } }
 SetProp { id: WidgetId(799), prop: CornerRadius(13.0) }
 SetFrame { id: WidgetId(801), frame: Rect { x: 31.0, y: 3.0, width: 48.0, height: 21.0 } }
-SetFrame { id: WidgetId(802), frame: Rect { x: 176.0, y: 843.0, width: 423.0, height: 39.0 } }
+SetFrame { id: WidgetId(802), frame: Rect { x: 176.0, y: 845.0, width: 423.0, height: 39.0 } }
 SetFrame { id: WidgetId(803), frame: Rect { x: 0.0, y: 17.0, width: 238.0, height: 5.0 } }
 SetProp { id: WidgetId(803), prop: CornerRadius(2.5) }
 SetFrame { id: WidgetId(804), frame: Rect { x: 238.0, y: 7.0, width: 26.0, height: 26.0 } }
 SetProp { id: WidgetId(804), prop: CornerRadius(13.0) }
 SetFrame { id: WidgetId(805), frame: Rect { x: 264.0, y: 17.0, width: 159.0, height: 5.0 } }
 SetProp { id: WidgetId(805), prop: CornerRadius(2.5) }
-SetFrame { id: WidgetId(806), frame: Rect { x: 0.0, y: 928.0, width: 463.0, height: 5.0 } }
+SetFrame { id: WidgetId(806), frame: Rect { x: 0.0, y: 930.0, width: 463.0, height: 5.0 } }
 SetProp { id: WidgetId(806), prop: CornerRadius(2.5) }
 SetFrame { id: WidgetId(807), frame: Rect { x: 0.0, y: 0.0, width: 0.0, height: 5.0 } }
 SetFrame { id: WidgetId(808), frame: Rect { x: 0.0, y: 0.0, width: 278.0, height: 5.0 } }
 SetProp { id: WidgetId(808), prop: CornerRadius(2.5) }
 SetFrame { id: WidgetId(809), frame: Rect { x: 278.0, y: 0.0, width: 185.0, height: 5.0 } }
 SetProp { id: WidgetId(809), prop: CornerRadius(2.5) }
-SetFrame { id: WidgetId(810), frame: Rect { x: 472.0, y: 911.0, width: 127.0, height: 39.0 } }
+SetFrame { id: WidgetId(810), frame: Rect { x: 472.0, y: 913.0, width: 127.0, height: 39.0 } }
 SetProp { id: WidgetId(810), prop: CornerRadius(19.5) }
 SetFrame { id: WidgetId(811), frame: Rect { x: 2.0, y: 7.0, width: 41.0, height: 25.0 } }
 SetFrame { id: WidgetId(812), frame: Rect { x: 14.0, y: 2.0, width: 13.0, height: 21.0 } }
@@ -2798,14 +2798,14 @@ SetFrame { id: WidgetId(813), frame: Rect { x: 43.0, y: 7.0, width: 41.0, height
 SetFrame { id: WidgetId(814), frame: Rect { x: 14.0, y: 2.0, width: 13.0, height: 21.0 } }
 SetFrame { id: WidgetId(815), frame: Rect { x: 84.0, y: 7.0, width: 41.0, height: 25.0 } }
 SetFrame { id: WidgetId(816), frame: Rect { x: 14.0, y: 2.0, width: 13.0, height: 21.0 } }
-SetFrame { id: WidgetId(817), frame: Rect { x: 0.0, y: 970.0, width: 599.0, height: 60.0 } }
+SetFrame { id: WidgetId(817), frame: Rect { x: 0.0, y: 972.0, width: 599.0, height: 60.0 } }
 SetProp { id: WidgetId(817), prop: CornerRadius(30.0) }
 SetFrame { id: WidgetId(818), frame: Rect { x: 14.0, y: 9.0, width: 469.0, height: 21.0 } }
 SetFrame { id: WidgetId(819), frame: Rect { x: 14.0, y: 32.0, width: 469.0, height: 19.0 } }
 SetFrame { id: WidgetId(820), frame: Rect { x: 492.0, y: 11.0, width: 93.0, height: 39.0 } }
 SetProp { id: WidgetId(820), prop: CornerRadius(19.5) }
 SetFrame { id: WidgetId(821), frame: Rect { x: 14.0, y: 9.0, width: 65.0, height: 21.0 } }
-SetFrame { id: WidgetId(822), frame: Rect { x: 0.0, y: 1050.0, width: 599.0, height: 86.0 } }
+SetFrame { id: WidgetId(822), frame: Rect { x: 0.0, y: 1052.0, width: 599.0, height: 86.0 } }
 SetFrame { id: WidgetId(823), frame: Rect { x: 0.0, y: 0.0, width: 599.0, height: 86.0 } }
 SetScrollContentSize { id: WidgetId(823), width: 599.0, height: 86.0 }
 SetFrame { id: WidgetId(824), frame: Rect { x: 2.0, y: 2.0, width: 595.0, height: 41.0 } }
@@ -3739,8 +3739,8 @@ SetFrame { id: WidgetId(41), frame: Rect { x: 97.0, y: 249.0, width: 148.0, heig
 SetFrame { id: WidgetId(42), frame: Rect { x: 253.0, y: 252.0, width: 35.0, height: 19.0 } }
 SetFrame { id: WidgetId(95), frame: Rect { x: 90.0, y: 601.0, width: 155.0, height: 24.0 } }
 SetFrame { id: WidgetId(96), frame: Rect { x: 253.0, y: 604.0, width: 35.0, height: 19.0 } }
-SetScrollContentSize { id: WidgetId(244), width: 603.0, height: 1065.0 }
-SetFrame { id: WidgetId(757), frame: Rect { x: 0.0, y: 590.0, width: 599.0, height: 136.0 } }
+SetScrollContentSize { id: WidgetId(244), width: 603.0, height: 1069.0 }
+SetFrame { id: WidgetId(757), frame: Rect { x: 0.0, y: 590.0, width: 599.0, height: 140.0 } }
 SetFrame { id: WidgetId(761), frame: Rect { x: 12.0, y: 605.0, width: 37.0, height: 20.0 } }
 SetFrame { id: WidgetId(762), frame: Rect { x: 304.0, y: 598.0, width: 283.0, height: 32.0 } }
 SetFrame { id: WidgetId(763), frame: Rect { x: 8.0, y: 4.0, width: 267.0, height: 24.0 } }
@@ -3750,23 +3750,23 @@ SetFrame { id: WidgetId(769), frame: Rect { x: 492.0, y: 647.0, width: 95.0, hei
 SetFrame { id: WidgetId(770), frame: Rect { x: 12.0, y: 5.0, width: 53.0, height: 20.0 } }
 SetFrame { id: WidgetId(771), frame: Rect { x: 69.0, y: 8.0, width: 14.0, height: 14.0 } }
 SetFrame { id: WidgetId(772), frame: Rect { x: 12.0, y: 685.0, width: 587.0, height: 1.0 } }
-SetFrame { id: WidgetId(776), frame: Rect { x: 12.0, y: 696.0, width: 37.0, height: 20.0 } }
-SetFrame { id: WidgetId(777), frame: Rect { x: 533.0, y: 694.0, width: 54.0, height: 24.0 } }
+SetFrame { id: WidgetId(776), frame: Rect { x: 12.0, y: 698.0, width: 37.0, height: 20.0 } }
+SetFrame { id: WidgetId(777), frame: Rect { x: 533.0, y: 696.0, width: 54.0, height: 24.0 } }
 SetFrame { id: WidgetId(778), frame: Rect { x: 0.0, y: 0.0, width: 48.0, height: 24.0 } }
 SetFrame { id: WidgetId(779), frame: Rect { x: 26.0, y: 2.0, width: 20.0, height: 20.0 } }
 SetProp { id: WidgetId(779), prop: CornerRadius(10.0) }
-SetFrame { id: WidgetId(780), frame: Rect { x: 0.0, y: 746.0, width: 445.0, height: 32.0 } }
+SetFrame { id: WidgetId(780), frame: Rect { x: 0.0, y: 750.0, width: 445.0, height: 32.0 } }
 SetFrame { id: WidgetId(781), frame: Rect { x: 8.0, y: 9.0, width: 14.0, height: 14.0 } }
 SetFrame { id: WidgetId(782), frame: Rect { x: 26.0, y: 4.0, width: 411.0, height: 24.0 } }
-SetFrame { id: WidgetId(785), frame: Rect { x: 453.0, y: 747.0, width: 77.0, height: 30.0 } }
+SetFrame { id: WidgetId(785), frame: Rect { x: 453.0, y: 751.0, width: 77.0, height: 30.0 } }
 SetFrame { id: WidgetId(786), frame: Rect { x: 12.0, y: 5.0, width: 53.0, height: 20.0 } }
-SetFrame { id: WidgetId(787), frame: Rect { x: 538.0, y: 747.0, width: 61.0, height: 30.0 } }
+SetFrame { id: WidgetId(787), frame: Rect { x: 538.0, y: 751.0, width: 61.0, height: 30.0 } }
 SetFrame { id: WidgetId(788), frame: Rect { x: 12.0, y: 5.0, width: 37.0, height: 20.0 } }
-SetFrame { id: WidgetId(789), frame: Rect { x: 0.0, y: 810.0, width: 69.0, height: 20.0 } }
+SetFrame { id: WidgetId(789), frame: Rect { x: 0.0, y: 814.0, width: 69.0, height: 20.0 } }
 SetFrame { id: WidgetId(790), frame: Rect { x: 0.0, y: 0.0, width: 20.0, height: 20.0 } }
 SetFrame { id: WidgetId(791), frame: Rect { x: 0.0, y: 0.0, width: 20.0, height: 20.0 } }
 SetFrame { id: WidgetId(792), frame: Rect { x: 24.0, y: 0.0, width: 45.0, height: 20.0 } }
-SetFrame { id: WidgetId(793), frame: Rect { x: 77.0, y: 798.0, width: 69.0, height: 44.0 } }
+SetFrame { id: WidgetId(793), frame: Rect { x: 77.0, y: 802.0, width: 69.0, height: 44.0 } }
 SetFrame { id: WidgetId(794), frame: Rect { x: 0.0, y: 0.0, width: 69.0, height: 20.0 } }
 SetFrame { id: WidgetId(795), frame: Rect { x: 0.0, y: 0.0, width: 20.0, height: 20.0 } }
 SetProp { id: WidgetId(795), prop: CornerRadius(10.0) }
@@ -3776,28 +3776,28 @@ SetFrame { id: WidgetId(798), frame: Rect { x: 0.0, y: 24.0, width: 69.0, height
 SetFrame { id: WidgetId(799), frame: Rect { x: 0.0, y: 0.0, width: 20.0, height: 20.0 } }
 SetProp { id: WidgetId(799), prop: CornerRadius(10.0) }
 SetFrame { id: WidgetId(801), frame: Rect { x: 24.0, y: 0.0, width: 45.0, height: 20.0 } }
-SetFrame { id: WidgetId(802), frame: Rect { x: 154.0, y: 805.0, width: 445.0, height: 30.0 } }
+SetFrame { id: WidgetId(802), frame: Rect { x: 154.0, y: 809.0, width: 445.0, height: 30.0 } }
 SetFrame { id: WidgetId(803), frame: Rect { x: 0.0, y: 13.0, width: 255.0, height: 4.0 } }
 SetFrame { id: WidgetId(804), frame: Rect { x: 255.0, y: 5.0, width: 20.0, height: 20.0 } }
 SetProp { id: WidgetId(804), prop: CornerRadius(10.0) }
 SetFrame { id: WidgetId(805), frame: Rect { x: 275.0, y: 13.0, width: 170.0, height: 4.0 } }
-SetFrame { id: WidgetId(806), frame: Rect { x: 0.0, y: 875.0, width: 476.0, height: 4.0 } }
+SetFrame { id: WidgetId(806), frame: Rect { x: 0.0, y: 879.0, width: 476.0, height: 4.0 } }
 SetFrame { id: WidgetId(807), frame: Rect { x: 0.0, y: 0.0, width: 0.0, height: 4.0 } }
 SetFrame { id: WidgetId(808), frame: Rect { x: 0.0, y: 0.0, width: 286.0, height: 4.0 } }
 SetFrame { id: WidgetId(809), frame: Rect { x: 286.0, y: 0.0, width: 190.0, height: 4.0 } }
-SetFrame { id: WidgetId(810), frame: Rect { x: 484.0, y: 862.0, width: 115.0, height: 30.0 } }
+SetFrame { id: WidgetId(810), frame: Rect { x: 484.0, y: 866.0, width: 115.0, height: 30.0 } }
 SetFrame { id: WidgetId(811), frame: Rect { x: 2.0, y: 3.0, width: 37.0, height: 24.0 } }
 SetFrame { id: WidgetId(812), frame: Rect { x: 12.0, y: 2.0, width: 13.0, height: 20.0 } }
 SetFrame { id: WidgetId(813), frame: Rect { x: 39.0, y: 3.0, width: 37.0, height: 24.0 } }
 SetFrame { id: WidgetId(814), frame: Rect { x: 12.0, y: 2.0, width: 13.0, height: 20.0 } }
 SetFrame { id: WidgetId(815), frame: Rect { x: 76.0, y: 3.0, width: 37.0, height: 24.0 } }
 SetFrame { id: WidgetId(816), frame: Rect { x: 12.0, y: 2.0, width: 13.0, height: 20.0 } }
-SetFrame { id: WidgetId(817), frame: Rect { x: 0.0, y: 912.0, width: 599.0, height: 57.0 } }
+SetFrame { id: WidgetId(817), frame: Rect { x: 0.0, y: 916.0, width: 599.0, height: 57.0 } }
 SetFrame { id: WidgetId(818), frame: Rect { x: 12.0, y: 8.0, width: 482.0, height: 20.0 } }
 SetFrame { id: WidgetId(819), frame: Rect { x: 12.0, y: 30.0, width: 482.0, height: 19.0 } }
 SetFrame { id: WidgetId(820), frame: Rect { x: 502.0, y: 14.0, width: 85.0, height: 30.0 } }
 SetFrame { id: WidgetId(821), frame: Rect { x: 12.0, y: 5.0, width: 61.0, height: 20.0 } }
-SetFrame { id: WidgetId(822), frame: Rect { x: 0.0, y: 989.0, width: 599.0, height: 76.0 } }
+SetFrame { id: WidgetId(822), frame: Rect { x: 0.0, y: 993.0, width: 599.0, height: 76.0 } }
 SetFrame { id: WidgetId(823), frame: Rect { x: 0.0, y: 0.0, width: 599.0, height: 76.0 } }
 SetScrollContentSize { id: WidgetId(823), width: 599.0, height: 76.0 }
 SetFrame { id: WidgetId(824), frame: Rect { x: 2.0, y: 2.0, width: 595.0, height: 36.0 } }

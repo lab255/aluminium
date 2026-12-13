@@ -2177,3 +2177,185 @@ fn a_split_view_is_as_tall_as_its_window_and_a_tall_pane_scrolls() {
         "the page's content is taller than the window, so it scrolls"
     );
 }
+
+// ---- toolbar search control (WS-10B2) ---------------------------------------
+
+/// A window whose toolbar search field shows `query` and is focused
+/// through `find`.
+fn search_app(query: Signal<String>, find: FocusHandle, caps: Capabilities) -> HeadlessUi {
+    HeadlessUi::with_capabilities(
+        App::new().window(
+            Window::new("Notes", || TextInput::new().test_id("body").into()).toolbar(move || {
+                Toolbar::new().item(
+                    ToolbarItem::search("Search")
+                        .text(move || query.get())
+                        .focus_handle(&find)
+                        .on_change(move |t| query.set(t)),
+                )
+            }),
+        ),
+        caps,
+    )
+}
+
+fn search_id(ui: &HeadlessUi) -> ToolbarItemId {
+    ui.windows[&WindowId(1)]
+        .toolbar
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .find(|i| {
+            matches!(
+                i.kind,
+                aluminium_core::protocol::ToolbarItemKind::Search { .. }
+            )
+        })
+        .unwrap()
+        .id
+}
+
+#[test]
+fn the_app_writes_and_focuses_a_native_toolbar_search_field() {
+    let query = signal("start".to_string());
+    let find = FocusHandle::new();
+    let mut ui = search_app(query, find.clone(), headless_capabilities());
+    let w = WindowId(1);
+    assert_eq!(
+        ui.toolbar_search_text(w, "Search"),
+        Some("start"),
+        "sent with the toolbar"
+    );
+    query.set("milk".into());
+    ui.flush();
+    assert_eq!(
+        ui.toolbar_search_text(w, "Search"),
+        Some("milk"),
+        "the app's write"
+    );
+    let writes = ui.windows[&w].toolbar_search_writes;
+
+    // The user's typing reaches the signal and is not sent back.
+    let item = search_id(&ui);
+    ui.search_toolbar(w, item, "eggs");
+    ui.flush();
+    assert_eq!(query.get(), "eggs");
+    assert_eq!(ui.windows[&w].toolbar_search_writes, writes, "no echo");
+    assert_eq!(ui.toolbar_search_text(w, "Search"), Some("eggs"));
+
+    // Focus moves to the field, and back to a widget.
+    find.focus();
+    ui.flush();
+    assert_eq!(ui.windows[&w].focused_toolbar_item, Some(item));
+    let body = ui.find_by_test_id("body").unwrap();
+    ui.focus(body);
+    assert_eq!(ui.windows[&w].focused_toolbar_item, None);
+}
+
+#[test]
+fn without_search_control_the_core_sends_neither_write_nor_focus() {
+    let query = signal("start".to_string());
+    let find = FocusHandle::new();
+    // The headless backend panics on either mutation without the capability.
+    let mut ui = search_app(
+        query,
+        find.clone(),
+        caps(|c| c.toolbar_search_control = false),
+    );
+    let w = WindowId(1);
+    query.set("milk".into());
+    find.focus();
+    ui.flush();
+    assert_eq!(ui.toolbar_search_text(w, "Search"), Some(""));
+    assert_eq!(ui.windows[&w].focused_toolbar_item, None);
+    // Typing still reports.
+    let item = search_id(&ui);
+    ui.search_toolbar(w, item, "eggs");
+    assert_eq!(query.get(), "eggs");
+}
+
+#[test]
+fn a_composed_toolbar_search_field_is_written_and_focused_too() {
+    let query = signal("start".to_string());
+    let find = FocusHandle::new();
+    let mut ui = search_app(query, find.clone(), caps(|c| c.toolbars = false));
+    let field = ui
+        .widgets
+        .iter()
+        .find(|(_, w)| w.placeholder == "Search")
+        .map(|(id, _)| *id)
+        .expect("a composed search field");
+    assert_eq!(ui.widgets[&field].text, "start");
+    query.set("milk".into());
+    ui.flush();
+    assert_eq!(ui.widgets[&field].text, "milk");
+    find.focus();
+    ui.flush();
+    assert_eq!(ui.focused(), Some(field));
+}
+
+/// Review of #57 batch 2: a focus request made before the toolbar exists
+/// is sent once its field is on the backend's toolbar, after `SetToolbar`
+/// (the backend drops one for an item it has not seen).
+#[test]
+fn a_search_focus_requested_before_the_toolbar_mounts_follows_it() {
+    let find = FocusHandle::new();
+    find.focus();
+    let ui = search_app(signal(String::new()), find, headless_capabilities());
+    assert_eq!(
+        ui.windows[&WindowId(1)].focused_toolbar_item,
+        Some(search_id(&ui))
+    );
+}
+
+/// Review of #57 batch 2: one focus owner. Focusing the search field while
+/// the document's editor has focus takes focus from the editor, so Return
+/// searches instead of submitting the document or pressing the default
+/// button; focusing the editor again takes it back.
+#[test]
+fn focusing_the_search_field_takes_focus_from_the_document() {
+    let find = FocusHandle::new();
+    let pressed = log();
+    let (on_submit, on_save) = (pressed.clone(), pressed.clone());
+    let finder = find.clone();
+    let mut ui = HeadlessUi::with_capabilities(
+        App::new().window(
+            Window::new("Notes", move || {
+                let (on_submit, on_save) = (on_submit.clone(), on_save.clone());
+                Column::new()
+                    .child(
+                        TextInput::new()
+                            .test_id("body")
+                            .on_submit(move || on_submit.borrow_mut().push("submit".into())),
+                    )
+                    .child(
+                        Button::new("Save")
+                            .role(ButtonRole::Default)
+                            .on_click(move || on_save.borrow_mut().push("save".into())),
+                    )
+                    .into()
+            })
+            .toolbar(move || {
+                Toolbar::new().item(ToolbarItem::search("Search").focus_handle(&finder))
+            }),
+        ),
+        headless_capabilities(),
+    );
+    let w = WindowId(1);
+    let body = ui.find_by_test_id("body").unwrap();
+    ui.focus(body);
+    find.focus();
+    ui.flush();
+    assert_eq!(ui.windows[&w].focused_toolbar_item, Some(search_id(&ui)));
+    assert_eq!(ui.focused(), None, "the editor lost focus");
+    assert_eq!(ui.press_key(w, Key::Enter, Modifiers::NONE), None);
+    assert!(
+        pressed.borrow().is_empty(),
+        "Return searched: {:?}",
+        pressed.borrow()
+    );
+    ui.focus(body);
+    assert_eq!(ui.windows[&w].focused_toolbar_item, None);
+    ui.press_key(w, Key::Enter, Modifiers::NONE);
+    assert_eq!(pressed.borrow()[0], "submit", "the editor has Return again");
+}

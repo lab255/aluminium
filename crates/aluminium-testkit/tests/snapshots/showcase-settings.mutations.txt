@@ -142,6 +142,6 @@ SetFrame { id: WidgetId(64), frame: Rect { x: 32.0, y: 367.0, width: 0.0, height
 SetFrame { id: WidgetId(65), frame: Rect { x: 32.0, y: 379.0, width: 95.0, height: 19.0 } }
 SetFrame { id: WidgetId(66), frame: Rect { x: 372.0, y: 379.0, width: 95.0, height: 19.0 } }
 SetFrame { id: WidgetId(67), frame: Rect { x: 475.0, y: 375.0, width: 92.0, height: 27.0 } }
-SetFrame { id: WidgetId(68), frame: Rect { x: 20.0, y: 416.0, width: 266.0, height: 16.0 } }
+SetFrame { id: WidgetId(68), frame: Rect { x: 32.0, y: 416.0, width: 266.0, height: 16.0 } }
 > WindowAppearanceChanged { window: WindowId(1), appearance: Light }
 # step 0: snapshot "initial"

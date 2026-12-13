@@ -85,7 +85,9 @@ fn example_scenarios_pass_and_match_snapshots() {
 /// written `<role default>`; the app's own shortcuts are kept, with the
 /// primary modifier spelt as on macOS.
 fn host_independent(log: &str) -> String {
-    primary_as_on_macos(&role_shortcuts_elided(log))
+    // Shortcuts need no rewriting: the recorder has macOS' keyboard on
+    // every host, so `Modifiers::PRIMARY` already arrives as Command.
+    role_shortcuts_elided(log)
 }
 
 /// `log` with the shortcut of every menu item that has a role replaced by
@@ -120,46 +122,22 @@ fn role_shortcuts_are_elided() {
     assert_eq!(role_shortcuts_elided(log), expected);
 }
 
-/// `log` with every `Modifiers(n)` spelt as on macOS, so one golden
-/// serves every host: `Modifiers::PRIMARY` resolves at compile time to
-/// Command (`META`) on macOS and to `CONTROL` elsewhere, so off macOS the
-/// two flags are swapped back.
-fn primary_as_on_macos(log: &str) -> String {
-    if cfg!(target_os = "macos") {
-        return log.to_owned();
-    }
-    const CONTROL: u8 = 1 << 1;
-    const META: u8 = 1 << 3;
-    let mut out = String::with_capacity(log.len());
-    let mut rest = log;
-    while let Some(at) = rest.find("Modifiers(") {
-        let (head, tail) = rest.split_at(at + "Modifiers(".len());
-        out.push_str(head);
-        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
-        match tail[..digits].parse::<u8>() {
-            Ok(bits) => {
-                let swapped = (bits & !(CONTROL | META))
-                    | if bits & CONTROL != 0 { META } else { 0 }
-                    | if bits & META != 0 { CONTROL } else { 0 };
-                out.push_str(&swapped.to_string());
-            }
-            Err(_) => out.push_str(&tail[..digits]),
-        }
-        rest = &tail[digits..];
-    }
-    out.push_str(rest);
-    out
-}
-
+/// The goldens need no host rewriting of shortcuts: the recorder has
+/// macOS' keyboard on every host, so the app's `Shortcut::primary` arrives
+/// as Command (`Modifiers(8)`), never as the host's Control.
 #[test]
-fn primary_is_spelt_as_on_macos() {
-    let log = "a Modifiers(2) b Modifiers(3) c Modifiers(8) d Modifiers(0)";
-    let expected = if cfg!(target_os = "macos") {
-        log
-    } else {
-        "a Modifiers(8) b Modifiers(9) c Modifiers(2) d Modifiers(0)"
-    };
-    assert_eq!(primary_as_on_macos(log), expected);
+fn the_recorder_sends_the_primary_as_on_macos() {
+    use aluminium_core::{App, Button, Shortcut, Window};
+    let app = App::new().window(Window::new("t", || {
+        Button::new("Save").shortcut(Shortcut::primary('s')).into()
+    }));
+    let recorder = RecordingTarget::new(app);
+    let log = host_independent(recorder.log());
+    assert!(
+        log.contains("KeyEquivalent(Shortcut { key: Character('s'), modifiers: Modifiers(8) })"),
+        "{log}"
+    );
+    assert_eq!(host_independent("a Modifiers(2)"), "a Modifiers(2)");
 }
 
 #[test]

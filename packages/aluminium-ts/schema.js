@@ -1968,7 +1968,7 @@ export const schema = {
     },
     {
       "builder": "components::shell::NavigationSplit",
-      "doc": "A sidebar, content and an optional inspector on a split view. Below `collapseBelow` the sidebar collapses behind a button above the content.",
+      "doc": "A sidebar, content and an optional inspector on a split view. Below `collapseBelow` the sidebar collapses; a Show Sidebar item in the window's toolbar (or, without one, a sidebar button above the content) shows it.",
       "events": [],
       "name": "NavigationSplit",
       "props": [
@@ -2139,7 +2139,7 @@ export const schema = {
     },
     {
       "builder": "components::shell::StatusBar",
-      "doc": "Leading and trailing status items along the bottom of a window.",
+      "doc": "Leading and trailing status items along the bottom of a window. Not shown on GNOME, which has no status bars.",
       "events": [],
       "name": "StatusBar",
       "props": [
@@ -2354,7 +2354,7 @@ export const schema = {
     "FieldChrome",
     "Borderless"
   ],
-  "protocolVersion": 8,
+  "protocolVersion": 9,
   "registry": {
     "AccessibilityRole": {
       "ENUM": {
@@ -5132,6 +5132,16 @@ export const schema = {
           "cell": {
             "OPTION": {
               "TYPENAME": "WireCell"
+            }
+          }
+        },
+        {
+          "grid_floor": {
+            "OPTION": {
+              "TUPLEARRAY": {
+                "CONTENT": "F32",
+                "SIZE": 2
+              }
             }
           }
         }

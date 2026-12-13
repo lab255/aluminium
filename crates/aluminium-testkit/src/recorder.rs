@@ -171,6 +171,14 @@ pub struct Mirror {
     inset_reports: Vec<(WindowId, WindowInsets)>,
     /// Each window's native toolbar.
     pub toolbars: BTreeMap<WindowId, NativeToolbar>,
+    /// The text of each toolbar search field: what the app wrote
+    /// (`SetToolbarSearchText`) or the user typed.
+    pub toolbar_search_text: BTreeMap<(WindowId, ToolbarItemId), String>,
+    /// The toolbar search field holding each window's keyboard focus
+    /// (`FocusToolbarItem`), until a widget takes it.
+    pub focused_toolbar_item: BTreeMap<WindowId, ToolbarItemId>,
+    /// `FocusToolbarItem`s to apply after the batch, as focus requests are.
+    toolbar_focus_requests: Vec<(WindowId, ToolbarItemId)>,
     /// The status items shown.
     pub status_items: BTreeMap<StatusItemId, NativeStatusItem>,
     pub clipboard: Option<String>,
@@ -491,6 +499,20 @@ impl Mirror {
                             self.toolbars.remove(window);
                         }
                     }
+                    // A new toolbar has new fields.
+                    self.toolbar_search_text.retain(|(w, _), _| w != window);
+                    self.focused_toolbar_item.remove(window);
+                }
+                Mutation::SetToolbarSearchText { window, item, text } => {
+                    if self.is_toolbar_search(*window, *item) {
+                        self.toolbar_search_text
+                            .insert((*window, *item), text.clone());
+                    }
+                }
+                Mutation::FocusToolbarItem { window, item } => {
+                    if self.is_toolbar_search(*window, *item) {
+                        self.toolbar_focus_requests.push((*window, *item));
+                    }
                 }
                 Mutation::SetToolbarItemState {
                     window,
@@ -605,6 +627,15 @@ impl Mirror {
     /// The `Focus` requests of the batch just applied, in order.
     pub fn take_focus_requests(&mut self) -> Vec<WidgetId> {
         std::mem::take(&mut self.focus_requests)
+    }
+
+    /// Whether `item` is a search field of `window`'s current toolbar.
+    fn is_toolbar_search(&self, window: WindowId, item: ToolbarItemId) -> bool {
+        self.toolbars.get(&window).is_some_and(|t| {
+            t.items
+                .iter()
+                .any(|i| i.id == item && matches!(i.kind, ToolbarItemKind::Search { .. }))
+        })
     }
 
     /// The context menus the batch just applied closed, to report.
@@ -1030,6 +1061,9 @@ impl RecordingTarget {
     pub fn with_capabilities(app: App, capabilities: Capabilities) -> Self {
         let core = UiCore::new(app);
         core.set_measurer(HeuristicMeasurer);
+        // A headless reference: macOS' keyboard on every host, as
+        // `HeadlessUi`'s.
+        core.set_keyboard_platform(aluminium_core::Platform::MacOS);
         core.set_capabilities(capabilities);
         let mirror = Mirror {
             window_insets: capabilities.window_insets,
@@ -1402,6 +1436,9 @@ impl RecordingTarget {
                             window.0
                         )
                     })?;
+                self.mirror
+                    .toolbar_search_text
+                    .insert((*window, item), text.clone());
                 self.event(Event::ToolbarSearchChanged {
                     window: *window,
                     item,
@@ -1634,6 +1671,18 @@ impl RecordingTarget {
                 self.move_focus(Some(id));
             }
         }
+        // A toolbar search field takes focus from its window's widget (one
+        // focus owner), as the headless reference does.
+        for (window, item) in std::mem::take(&mut self.mirror.toolbar_focus_requests) {
+            if self
+                .mirror
+                .focused
+                .is_some_and(|id| self.window_of(id) == Some(window))
+            {
+                self.move_focus(None);
+            }
+            self.mirror.focused_toolbar_item.insert(window, item);
+        }
         for (window, appearance) in reports {
             self.event(Event::WindowAppearanceChanged { window, appearance });
         }
@@ -1662,6 +1711,10 @@ impl RecordingTarget {
             }
         }
         if let Some(id) = target.filter(|id| self.mirror.can_take_focus(*id)) {
+            // A widget taking focus takes it from a toolbar search field.
+            if let Some(window) = self.window_of(id) {
+                self.mirror.focused_toolbar_item.remove(&window);
+            }
             self.mirror.focused = Some(id);
             self.event(Event::FocusChanged { id, focused: true });
         }
@@ -1755,6 +1808,15 @@ impl RecordingTarget {
         self.move_focus(Some(next));
     }
 
+    /// `modifiers` in the scenario's (the host's) convention, in the
+    /// core's platform's, as `HeadlessUi::platform_modifiers`.
+    fn platform_modifiers(&self, modifiers: Modifiers) -> Modifiers {
+        modifiers.for_platform(
+            aluminium_core::Platform::current(),
+            self.core.keyboard_platform(),
+        )
+    }
+
     /// The topmost visible modal surface in `window`, as `HeadlessUi`'s.
     fn topmost_modal(&self, window: WindowId) -> Option<WidgetId> {
         self.widgets_in_order(window)
@@ -1806,7 +1868,7 @@ impl RecordingTarget {
                     | WidgetKind::TextArea
                     | WidgetKind::NumberInput
             );
-            if text_entry && is_editing_key(key, modifiers) {
+            if text_entry && is_editing_key(key, modifiers, self.core.keyboard_platform()) {
                 return;
             }
             match kind {
@@ -2012,9 +2074,10 @@ impl ScenarioTarget for RecordingTarget {
                 }
                 // The input method has first refusal on every key, Tab
                 // included (see the headless reference).
-                match tab_direction(*key, *modifiers) {
+                let modifiers = self.platform_modifiers(*modifiers);
+                match tab_direction(*key, modifiers) {
                     Some(forward) if !self.composing_in(*window) => self.tab(*window, forward),
-                    _ => self.press_key(*window, *key, *modifiers),
+                    _ => self.press_key(*window, *key, modifiers),
                 }
             }
             Input::Compose { id, text } => {
@@ -2078,11 +2141,12 @@ impl ScenarioTarget for RecordingTarget {
                 press,
             } => {
                 self.open_window(*window)?;
+                let modifiers = self.platform_modifiers(press.modifiers);
                 self.pointer_down(
                     *window,
                     (*x, *y),
                     press.button,
-                    press.modifiers,
+                    modifiers,
                     press.click_count,
                 );
             }
@@ -2249,10 +2313,10 @@ impl ScenarioTarget for RecordingTarget {
 
 /// Keys a focused text-entry control consumes; the same table as the
 /// headless reference's (`is_editing_key` in `aluminium-core/src/headless.rs`).
-fn is_editing_key(key: Key, modifiers: Modifiers) -> bool {
+fn is_editing_key(key: Key, modifiers: Modifiers, platform: aluminium_core::Platform) -> bool {
     let shift_only = (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT;
-    let primary = Modifiers::PRIMARY;
-    let apple = cfg!(any(target_os = "macos", target_os = "ios"));
+    let primary = Modifiers::primary_for(platform);
+    let apple = platform == aluminium_core::Platform::MacOS;
     match key {
         Key::Character(_) if shift_only => true,
         Key::Character(c) => {

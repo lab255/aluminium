@@ -61,7 +61,9 @@ impl GridColumn {
         self
     }
 
-    /// The column's taffy track.
+    /// The column's taffy track. (A [`GridCollapse::Stack`] grid's fill
+    /// columns get their cells' minimum as the track's minimum during
+    /// layout, while the grid keeps its columns.)
     pub(crate) fn track(&self) -> taffy::GridTemplateComponent<String> {
         use taffy::prelude::*;
         let track: TrackSizingFunction = match self.width {
@@ -82,7 +84,9 @@ pub enum GridCollapse {
     Never,
     /// Lay the cells out as one column, in row-major order, while the
     /// grid's own width is less than its columns' minimum widths plus the
-    /// gaps between them; back to columns when it is wide enough. The
+    /// gaps between them; back to columns when it is wide enough. While it
+    /// has columns, a [`ColumnWidth::Fill`] column is never narrower than
+    /// its cells' minimum width. The
     /// decision uses the grid's width, not the window's, and no widget is
     /// created or destroyed either way. A cell spanning rows takes a
     /// stacked row of its own like any other; a [`GridItem::behind`] cell
