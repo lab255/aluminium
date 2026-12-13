@@ -498,10 +498,10 @@ pub fn form_columns_align(layout: &Layout) -> Vec<Violation> {
         if rows.is_empty() {
             // The content components' grouped style: rows sit directly on
             // a painted `form.group` surface (it is there, unpainted, in
-            // the other styles too).
+            // the other styles too: no background, or a transparent one).
             rows = tagged("form.group")
                 .into_iter()
-                .filter(|g| g.background.is_some())
+                .filter(|g| g.background.is_some_and(|c| c.placeholder_rgba().a > 0))
                 .collect();
         }
         if !rows.is_empty() {
