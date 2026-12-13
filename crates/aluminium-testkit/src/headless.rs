@@ -8,7 +8,7 @@ use crate::scenario::{
 use crate::tree::{document_positions, state_snapshot, NodeInfo, Tree, WindowInfo};
 use aluminium_core::headless::{FakeWidget, HeadlessUi};
 use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
-use aluminium_core::{App, Event, Key, Modifiers, WidgetId, WidgetKind, WindowId};
+use aluminium_core::{App, ButtonRole, Event, Key, Modifiers, WidgetId, WidgetKind, WindowId};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
@@ -64,18 +64,22 @@ impl Armed {
 }
 
 /// The alert button an answer chooses, checked against the alert's
-/// `buttons` count.
+/// buttons (their roles, in order). Dismissing an alert is pressing
+/// Escape in it: its Cancel-role button, if it has one, on every backend.
 pub(crate) fn alert_button(
     id: u64,
     response: Option<AlertResponse>,
-    buttons: usize,
+    roles: &[ButtonRole],
 ) -> Result<Option<usize>, String> {
+    let buttons = roles.len();
     match response {
         Some(AlertResponse::Button(index)) if index < buttons => Ok(Some(index)),
         Some(AlertResponse::Button(index)) => Err(format!(
             "alert {id} has {buttons} buttons, so button {index} cannot be chosen"
         )),
-        Some(AlertResponse::Dismiss) | None => Ok(None),
+        Some(AlertResponse::Dismiss) | None => {
+            Ok(roles.iter().position(|r| *r == ButtonRole::Cancel))
+        }
     }
 }
 
@@ -143,8 +147,9 @@ impl HeadlessTarget {
                 }
             } else if let Some(id) = self.ui.alerts.keys().min().copied() {
                 // The lowest id is the front alert of its window.
-                let buttons = self.ui.alerts[&id].buttons.len();
-                let button = alert_button(id, self.armed.alerts.pop_front(), buttons)?;
+                let roles: Vec<ButtonRole> =
+                    self.ui.alerts[&id].buttons.iter().map(|b| b.role).collect();
+                let button = alert_button(id, self.armed.alerts.pop_front(), &roles)?;
                 self.ui.complete_alert(id, button);
             } else {
                 return Ok(());
