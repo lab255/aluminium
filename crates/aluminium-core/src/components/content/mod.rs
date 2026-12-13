@@ -46,4 +46,4 @@ pub use list::{
 pub(crate) use slot::{build as build_slot, tag as slot_tag, tagged as slot_tagged};
 pub use slot::{slot, tags, Bound, Slot};
 pub use style::{content_styles, ContentStyles};
-pub(crate) use style::{paint_component, paint_component_in};
+pub(crate) use style::{paint_component, paint_component_in, paint_with};

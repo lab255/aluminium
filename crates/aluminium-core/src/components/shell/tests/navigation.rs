@@ -128,6 +128,31 @@ fn sidebar_badges_show_their_text_and_hide_when_empty() {
 }
 
 #[test]
+fn a_sidebar_count_is_plain_text_on_macos_and_a_pill_elsewhere() {
+    // (background, the count's colour) per idiom, under the same tokens.
+    let look = |platform| {
+        let ui = mount(mail(signal(None), false), platform, Caps::Full);
+        let badge = tagged(&ui, tags::SIDEBAR_BADGE)[0];
+        let count = ui.find_by_text("3").expect("the count shows");
+        let background = ui.widgets[&badge].background.filter(|c| c.a > 0);
+        (background, ui.widgets[&count].text_color)
+    };
+    let (mac_background, mac_text) = look(Platform::MacOS);
+    assert_eq!(mac_background, None, "a source list's count has no pill");
+    for (name, platform) in PLATFORMS {
+        if platform == Platform::MacOS {
+            continue;
+        }
+        let (background, text) = look(platform);
+        assert!(background.is_some(), "{name}: the count is a filled pill");
+        assert_ne!(
+            text, mac_text,
+            "{name}: the count is drawn on the pill's colour"
+        );
+    }
+}
+
+#[test]
 fn sidebar_sections_share_one_selection() {
     let current = signal(Some("inbox"));
     let ui = mount(mail(current, false), Platform::MacOS, Caps::Full);

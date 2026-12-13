@@ -12,8 +12,8 @@ use crate::protocol::{ButtonStyle, Icon, Key, SurfaceRole};
 use crate::reactive::{effect, memo, untrack, Signal};
 use crate::style::{Align, Justify};
 use crate::theme::{
-    use_theme, ColorToken, ControlState, Platform, SettingsPresentation, Space, TextRole,
-    WidthRange,
+    use_theme, ColorToken, ComponentStyle, ControlState, Platform, SettingsPresentation, Space,
+    TextRole, WidthRange,
 };
 use crate::view::Menu;
 use crate::view::{
@@ -368,22 +368,42 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
     }
 }
 
-/// A sidebar item's badge, on the theme's badge style; hidden while empty.
+/// A sidebar item's badge, hidden while empty, by idiom: a macOS source
+/// list shows a count as plain secondary text (a filled pill there means
+/// unread or attention); GNOME's sidebars and Windows' navigation views show
+/// it as a pill (an InfoBadge on Windows), on the theme's badge style.
 fn badge_view(badge: Bound<String>) -> View {
     let text = badge.clone();
     let hidden = move || badge.get().is_empty();
-    let surface = crate::components::content::paint_component(
+    let theme = use_theme();
+    let surface = crate::components::content::paint_with(
         Surface::new()
             .padding((Space::Xs, Space::Xxs))
             .hidden(hidden)
             .child(
                 Text::dynamic(move || text.get())
                     .text_style(TextRole::Caption)
-                    .color(ColorToken::SecondaryLabel),
+                    .dynamic_color(move || {
+                        theme.with(|t| match badge_is_pill(t.idiom.platform) {
+                            true => (t.components.badge.rest.foreground)
+                                .unwrap_or(ColorToken::OnAccent.into()),
+                            false => ColorToken::SecondaryLabel.into(),
+                        })
+                    }),
             ),
-        |c| c.badge,
+        |t| match badge_is_pill(t.idiom.platform) {
+            true => t.components.badge,
+            false => ComponentStyle::default(),
+        },
+        || ControlState::Rest,
     );
     slot_tagged(surface, tags::SIDEBAR_BADGE).into()
+}
+
+/// Whether `platform`'s sidebars show a count as a filled pill (GNOME,
+/// Windows) rather than as plain text (macOS).
+fn badge_is_pill(platform: Platform) -> bool {
+    platform != Platform::MacOS
 }
 
 // ---------------------------------------------------------------------------
