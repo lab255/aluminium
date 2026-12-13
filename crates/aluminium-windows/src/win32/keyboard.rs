@@ -292,7 +292,7 @@ fn click_matching_button(shared: &Rc<Shared>, root: HWND, key: Key, modifiers: M
         .chain(&buttons.buttons)
         .copied()
         .collect();
-    let hit = match equivalent_button(&buttons.buttons, key, modifiers) {
+    let hit = match equivalent_button(&buttons.equivalents, key, modifiers) {
         Some(id) => Some(id),
         None if super::menus::perform_shortcut(shared, root, key, modifiers) => return true,
         None => role_button(&by_role, key, modifiers),
@@ -311,6 +311,9 @@ fn click_matching_button(shared: &Rc<Shared>, root: HWND, key: Key, modifiers: M
 struct KeyTargets {
     /// Visible, enabled push buttons.
     buttons: Vec<KeyButton>,
+    /// The push buttons and clickable surfaces with a key equivalent
+    /// (`surface_key_equivalents`), in document order: step 3.
+    equivalents: Vec<KeyButton>,
     /// Visible, enabled clickable surfaces with a `Default` or `Cancel`
     /// role (`surface_button_roles`). A disabled one never takes Return or
     /// Escape (coordinator ruling, wave 4).
@@ -334,15 +337,26 @@ fn collect_key_targets(st: &State, parent: NativeParent, out: &mut KeyTargets) {
             WidgetKind::Button => {
                 // SAFETY: as above.
                 if unsafe { IsWindowEnabled(w.hwnd) }.as_bool() {
-                    out.buttons.push(KeyButton {
+                    let button = KeyButton {
+                        id,
+                        equivalent: w.key_equivalent,
+                        role: w.button_role,
+                    };
+                    out.buttons.push(button);
+                    if button.equivalent.is_some() {
+                        out.equivalents.push(button);
+                    }
+                }
+            }
+            WidgetKind::Scroll => collect_key_targets(st, NativeParent::ScrollContent(id), out),
+            WidgetKind::Surface => {
+                if w.clickable && w.key_equivalent.is_some() && w.a11y.themed.enabled {
+                    out.equivalents.push(KeyButton {
                         id,
                         equivalent: w.key_equivalent,
                         role: w.button_role,
                     });
                 }
-            }
-            WidgetKind::Scroll => collect_key_targets(st, NativeParent::ScrollContent(id), out),
-            WidgetKind::Surface => {
                 if w.clickable && w.button_role != ButtonRole::Normal && w.a11y.themed.enabled {
                     out.surfaces.push(KeyButton {
                         id,
