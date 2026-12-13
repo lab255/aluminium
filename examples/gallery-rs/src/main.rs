@@ -28,17 +28,18 @@
 
 use aluminium::components::layout::{ControlSizeScope, Grid, GridColumn, GridItem, PageWidth};
 use aluminium::components::shell::{
-    Alert, AlertAction, Command, CommandButton, CommandGroup, CommandMenu, Commands,
-    Dialog, Inspector, NavigationSplit, Sidebar, SidebarItem, SidebarSection, StatusBar, Tab,
-    Tabs, Toast, Toolbar as ShellToolbar, ToolbarItem as ShellToolbarItem,
+    Alert, AlertAction, Command, CommandButton, CommandGroup, CommandMenu, Commands, Dialog,
+    Inspector, NavigationSplit, Sidebar, SidebarItem, SidebarSection, StatusBar, Tab, Tabs, Toast,
+    Toolbar as ShellToolbar, ToolbarItem as ShellToolbarItem,
 };
 use aluminium::controls::{SearchField, Segmented};
 use aluminium::prelude::*;
+use aluminium::style::{Align, Dim, Style};
 use aluminium::theme::{DesignKit, FormContext, FormStyle};
 
 /// The window's default content size (WAVE4B §3.2: 960 × 640), in points.
 /// A window size is the app's choice; no token describes it.
-const DEFAULT_SIZE: (f32, f32) = (960.0, 640.0);
+pub const DEFAULT_SIZE: (f32, f32) = (960.0, 640.0);
 
 /// The window's minimum content size (WAVE4B §3.2: 480 × 400), in points:
 /// below the 600-point compact breakpoint, so the sidebar collapses.
@@ -253,7 +254,10 @@ pub fn commands(gallery: Gallery) -> Commands {
     let appearance = Mode::ALL.map(|mode| {
         Command::new(mode.command_id(), mode.title())
             .icon(mode.icon())
-            .help(format!("Show the gallery in the {} appearance", mode.title()))
+            .help(format!(
+                "Show the gallery in the {} appearance",
+                mode.title()
+            ))
             .checked_with(move || gallery.mode.get() == mode)
             .on_invoke(move || gallery.mode.set(mode))
     });
@@ -275,8 +279,12 @@ pub fn commands(gallery: Gallery) -> Commands {
             [
                 sample("item.duplicate", "Duplicate", "Duplicated Report.pdf"),
                 sample("item.rename", "Rename…", "Renamed Report.pdf"),
-                sample("item.trash", "Move to Trash", "Moved Report.pdf to the Trash")
-                    .role(aluminium::components::shell::CommandRole::Destructive),
+                sample(
+                    "item.trash",
+                    "Move to Trash",
+                    "Moved Report.pdf to the Trash",
+                )
+                .role(aluminium::components::shell::CommandRole::Destructive),
             ],
         )
 }
@@ -291,7 +299,7 @@ pub fn toolbar(gallery: Gallery) -> ShellToolbar {
             ShellToolbarItem::command(mode.command_id()).placement(ToolbarPlacement::Secondary),
         );
     }
-    // TODO(WS-10B): a segmented toolbar item over the three appearance
+    // TODO(WS-10B2): a segmented toolbar item over the three appearance
     // commands (WAVE4B §3.2's "( Auto │ Light │ Dark )").
     toolbar.item(ShellToolbarItem::search("Search").bind(gallery.filter))
 }
@@ -303,7 +311,11 @@ pub fn window(gallery: Gallery) -> View {
     // bar on Windows, the header bar on GNOME).
     if let Some(handle) = WindowHandle::current() {
         effect(move || {
-            let title = gallery.selection.get().unwrap_or(Destination::Controls).title();
+            let title = gallery
+                .selection
+                .get()
+                .unwrap_or(Destination::Controls)
+                .title();
             handle.set_title(title);
         });
     }
@@ -328,7 +340,7 @@ pub fn sidebar(gallery: Gallery) -> View {
     // The `Dyn` sits in a surface of its own: rebuilt straight inside the
     // split view's pane, its new widgets were placed against a widget
     // outside the pane (reported to WS-3/WS-10B).
-    // TODO(WS-3): drop the wrapper when the placement bug is fixed.
+    // TODO(WS-3): drop the wrapper once #49 (fixed in 9e103a4) merges.
     let rebuilt = Dyn::new(move || {
         let query = gallery.filter.with(|f| f.trim().to_lowercase());
         let shown = |d: &Destination| query.is_empty() || d.title().to_lowercase().contains(&query);
@@ -358,7 +370,8 @@ pub fn sidebar(gallery: Gallery) -> View {
             }
         }
         sidebar.into()
-    });
+    })
+    .container_style(fill());
     Surface::new().grow().child(rebuilt).into()
 }
 
@@ -368,7 +381,21 @@ pub fn content(gallery: Gallery) -> View {
         let destination = gallery.selection.get().unwrap_or(Destination::Controls);
         page(gallery, destination)
     })
+    .container_style(fill())
     .into()
+}
+
+/// The style of a `Dyn` that fills its pane: it grows, and it may shrink
+/// below its content, so a page's scroll view, not the window, takes the
+/// overflow.
+fn fill() -> Style {
+    let mut style = Style::default();
+    style.flex_grow = 1.0;
+    style.flex_shrink = 1.0;
+    style.min_width = Dim::Px(0.0);
+    style.min_height = Dim::Px(0.0);
+    style.align_self = Some(Align::Stretch);
+    style
 }
 
 /// The page for `destination`, with its heading and `nav.<id>` test id.
@@ -435,10 +462,7 @@ fn result(text: Signal<String>, id: &str) -> Text {
 /// Two specimens side by side when the window has room, stacked at compact
 /// width. The views are built again when the breakpoint changes; their
 /// state lives in signals created outside.
-fn pair(
-    left: impl Fn() -> View + 'static,
-    right: impl Fn() -> View + 'static,
-) -> View {
+fn pair(left: impl Fn() -> View + 'static, right: impl Fn() -> View + 'static) -> View {
     let breakpoint = use_breakpoint();
     Dyn::new(move || {
         if breakpoint.get() == Breakpoint::Compact {
@@ -536,7 +560,6 @@ fn cell_id(page: &str, control: &str, state: &str) -> String {
 /// The Controls page's states, as columns.
 const CONTROL_STATES: [&str; 4] = ["Rest", "Focused", "Disabled", "Small"];
 
-
 /// Options for the selection specimens.
 const FRUITS: [&str; 3] = ["Apple", "Banana", "Cherry"];
 const SEGMENTS: [&str; 3] = ["A", "B", "C"];
@@ -588,78 +611,92 @@ fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
     const BUTTONS: [&str; 4] = ["Bordered", "Prominent", "Plain", "Destructive"];
     let buttons = BUTTONS;
     let id_page = page.to_string();
-    let button_group = Group::new("Buttons").child(matrix(&CONTROL_STATES, &BUTTONS, move |v, s| {
-        let page = id_page.as_str();
-        let (enabled, size) = state_props(s);
-        let (title, style, role) = match v {
-            0 => ("Button", ButtonStyle::Bordered, ButtonRole::Normal),
-            1 => ("Button", ButtonStyle::Prominent, ButtonRole::Normal),
-            2 => ("Button", ButtonStyle::Plain, ButtonRole::Normal),
-            _ => ("Delete", ButtonStyle::Bordered, ButtonRole::Destructive),
-        };
-        Some(
-            Button::new(title)
-                .button_style(style)
-                .role(role)
-                .enabled(enabled)
-                .control_size(size)
-                .a11y_label(format!("{} button, {}", buttons[v], CONTROL_STATES[s]))
-                .test_id(cell_id(page, &format!("button {}", buttons[v]), CONTROL_STATES[s]))
-                .into(),
-        )
-    }));
+    let button_group =
+        Group::new("Buttons").child(matrix(&CONTROL_STATES, &BUTTONS, move |v, s| {
+            let page = id_page.as_str();
+            let (enabled, size) = state_props(s);
+            let (title, style, role) = match v {
+                0 => ("Button", ButtonStyle::Bordered, ButtonRole::Normal),
+                1 => ("Button", ButtonStyle::Prominent, ButtonRole::Normal),
+                2 => ("Button", ButtonStyle::Plain, ButtonRole::Normal),
+                _ => ("Delete", ButtonStyle::Bordered, ButtonRole::Destructive),
+            };
+            Some(
+                Button::new(title)
+                    .button_style(style)
+                    .role(role)
+                    .enabled(enabled)
+                    .control_size(size)
+                    .a11y_label(format!("{} button, {}", buttons[v], CONTROL_STATES[s]))
+                    .test_id(cell_id(
+                        page,
+                        &format!("button {}", buttons[v]),
+                        CONTROL_STATES[s],
+                    ))
+                    .into(),
+            )
+        }));
 
-    const TOGGLES: [&str; 5] = ["Checkbox off", "Checkbox on", "Switch off", "Switch on", "Radio"];
+    const TOGGLES: [&str; 5] = [
+        "Checkbox off",
+        "Checkbox on",
+        "Switch off",
+        "Switch on",
+        "Radio",
+    ];
     let toggles = TOGGLES;
     let id_page = page.to_string();
-    let toggle_group = Group::new("Toggles").child(matrix(&CONTROL_STATES, &TOGGLES, move |v, s| {
-        let page = id_page.as_str();
-        let (enabled, size) = state_props(s);
-        let id = cell_id(page, toggles[v], CONTROL_STATES[s]);
-        let label = format!("{}, {}", toggles[v], CONTROL_STATES[s]);
-        let view: View = match v {
-            0 | 1 => {
-                let on = state.toggles[v * 4 + s];
-                ControlSizeScope::new(
+    let toggle_group =
+        Group::new("Toggles").child(matrix(&CONTROL_STATES, &TOGGLES, move |v, s| {
+            let page = id_page.as_str();
+            let (enabled, size) = state_props(s);
+            let id = cell_id(page, toggles[v], CONTROL_STATES[s]);
+            let label = format!("{}, {}", toggles[v], CONTROL_STATES[s]);
+            let view: View = match v {
+                0 | 1 => {
+                    let on = state.toggles[v * 4 + s];
+                    ControlSizeScope::new(
+                        size,
+                        Checkbox::new(if v == 0 { "Off" } else { "On" })
+                            .bind(on)
+                            .enabled(enabled)
+                            .a11y_label(label)
+                            .test_id(id),
+                    )
+                    .into()
+                }
+                2 | 3 => {
+                    let on = state.toggles[v * 4 + s];
+                    ControlSizeScope::new(
+                        size,
+                        Switch::new()
+                            .bind(on)
+                            .enabled(enabled)
+                            .a11y_label(label)
+                            .test_id(id),
+                    )
+                    .into()
+                }
+                _ => ControlSizeScope::new(
                     size,
-                    Checkbox::new(if v == 0 { "Off" } else { "On" })
-                        .bind(on)
+                    RadioGroup::new(RADIO)
+                        .bind(state.choices[s])
                         .enabled(enabled)
                         .a11y_label(label)
                         .test_id(id),
                 )
-                .into()
-            }
-            2 | 3 => {
-                let on = state.toggles[v * 4 + s];
-                ControlSizeScope::new(
-                    size,
-                    Switch::new()
-                        .bind(on)
-                        .enabled(enabled)
-                        .a11y_label(label)
-                        .test_id(id),
-                )
-                .into()
-            }
-            _ => ControlSizeScope::new(
-                size,
-                RadioGroup::new(RADIO)
-                    .bind(state.choices[s])
-                    .enabled(enabled)
-                    .a11y_label(label)
-                    .test_id(id),
-            )
-            .into(),
-        };
-        Some(view)
-    }));
+                .into(),
+            };
+            Some(view)
+        }));
 
     const SELECTION: [&str; 5] = ["Select", "Segmented", "Slider", "Number", "Progress"];
     let selection = SELECTION;
     let id_page = page.to_string();
-    let selection_group =
-        Group::new("Selection and range").child(matrix(&CONTROL_STATES, &SELECTION, move |v, s| {
+    let selection_group = Group::new("Selection and range").child(matrix(
+        &CONTROL_STATES,
+        &SELECTION,
+        move |v, s| {
             let page = id_page.as_str();
             let (enabled, size) = state_props(s);
             let id = cell_id(page, selection[v], CONTROL_STATES[s]);
@@ -720,7 +757,8 @@ fn controls_page(state: ControlsState, page: &str) -> Vec<View> {
                 },
             };
             Some(view)
-        }));
+        },
+    ));
 
     const ENTRIES: [&str; 4] = ["Text field", "Secure field", "Search field", "Text area"];
     let entries = ENTRIES;
@@ -917,13 +955,15 @@ fn forms_page(state: FormsState) -> Vec<View> {
                 Field::toggle("Open at login", state.login)
                     .help("Start in the background when you sign in."),
             )
-            .field(Field::new("Sync over mobile data", move || {
-                Switch::new()
-                    .bind(state.mobile)
-                    .enabled(false)
-                    .test_id("forms.mobile.disabled")
-            })
-            .help("Needs a signed-in account.")),
+            .field(
+                Field::new("Sync over mobile data", move || {
+                    Switch::new()
+                        .bind(state.mobile)
+                        .enabled(false)
+                        .test_id("forms.mobile.disabled")
+                })
+                .help("Needs a signed-in account."),
+            ),
     );
     let columns = move || -> View {
         Form::new()
@@ -1048,15 +1088,11 @@ fn lists_page(state: ListsState) -> Vec<View> {
         .into()
     };
     let multiple = move || -> View {
-        List::new(
-            || FILES.to_vec(),
-            |f| f.0,
-            |f| ListRow::new(f.1).icon(f.2),
-        )
-        .label("Files")
-        .multi_selection(state.files)
-        .sizing(aluminium::components::content::ListSizing::FitContent)
-        .into()
+        List::new(|| FILES.to_vec(), |f| f.0, |f| ListRow::new(f.1).icon(f.2))
+            .label("Files")
+            .multi_selection(state.files)
+            .sizing(aluminium::components::content::ListSizing::FitContent)
+            .into()
     };
     let detail = move || -> View {
         List::new(
@@ -1164,15 +1200,17 @@ fn trigger(button: Button, result_view: Text) -> HStack {
 fn dialogs_page(state: DialogsState) -> Vec<View> {
     let alerts = Group::new("Alerts")
         .child(trigger(
-            Button::new("Show Alert").test_id("dialogs.alert").on_click(move || {
-                let titles = ["Save", "Cancel"];
-                Alert::new("Save changes to “Report”?")
-                    .message("Your changes will be lost if you don’t save them.")
-                    .action(AlertAction::default(titles[0]))
-                    .action(AlertAction::cancel())
-                    .on_choose(move |i| state.alert.set(chose(&titles, i)))
-                    .show();
-            }),
+            Button::new("Show Alert")
+                .test_id("dialogs.alert")
+                .on_click(move || {
+                    let titles = ["Save", "Cancel"];
+                    Alert::new("Save changes to “Report”?")
+                        .message("Your changes will be lost if you don’t save them.")
+                        .action(AlertAction::default(titles[0]))
+                        .action(AlertAction::cancel())
+                        .on_choose(move |i| state.alert.set(chose(&titles, i)))
+                        .show();
+                }),
             result(state.alert, "dialogs.alert.result"),
         ))
         .child(trigger(
@@ -1214,59 +1252,65 @@ fn dialogs_page(state: DialogsState) -> Vec<View> {
         ));
 
     let dialog = Group::new("Dialog with a form").child(trigger(
-        Button::new("Show Dialog").test_id("dialogs.dialog").on_click(move || {
-            let name = state.dialog_name;
-            Dialog::new("New Project", move || {
-                Form::new()
-                    .context(FormContext::Dialog)
-                    .section(Section::untitled().field(Field::new("Name", move || {
-                        TextInput::new().placeholder("Untitled").bind(name)
-                    })))
-            })
-            .action(AlertAction::default("Create"))
-            .action(AlertAction::cancel())
-            .on_action(move |i| {
-                let text = match i {
-                    Some(0) => format!("Created “{}”", name.with(|n| n.clone())),
-                    _ => "Cancelled".to_string(),
-                };
-                state.dialog.set(text);
-            })
-            .show();
-        }),
+        Button::new("Show Dialog")
+            .test_id("dialogs.dialog")
+            .on_click(move || {
+                let name = state.dialog_name;
+                Dialog::new("New Project", move || {
+                    Form::new()
+                        .context(FormContext::Dialog)
+                        .section(Section::untitled().field(Field::new("Name", move || {
+                            TextInput::new().placeholder("Untitled").bind(name)
+                        })))
+                })
+                .action(AlertAction::default("Create"))
+                .action(AlertAction::cancel())
+                .on_action(move |i| {
+                    let text = match i {
+                        Some(0) => format!("Created “{}”", name.with(|n| n.clone())),
+                        _ => "Cancelled".to_string(),
+                    };
+                    state.dialog.set(text);
+                })
+                .show();
+            }),
         result(state.dialog, "dialogs.dialog.result"),
     ));
 
-    let files = Group::new("File dialogs").child(trigger(
-        Button::new("Open…").on_click(move || {
-            open_file_dialog(FileDialogOptions::default(), move |path| {
+    let files = Group::new("File dialogs").child(
+        trigger(
+            Button::new("Open…").on_click(move || {
+                open_file_dialog(FileDialogOptions::default(), move |path| {
+                    state.files.set(match path {
+                        Some(p) => format!(
+                            "Opened {}",
+                            p.file_name()
+                                .map_or_else(String::new, |n| n.to_string_lossy().into())
+                        ),
+                        None => "Cancelled".to_string(),
+                    });
+                });
+            }),
+            result(state.files, "dialogs.files.result"),
+        )
+        .child(Button::new("Save…").on_click(move || {
+            save_file_dialog(FileDialogOptions::default(), move |path| {
                 state.files.set(match path {
                     Some(p) => format!(
-                        "Opened {}",
-                        p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into())
+                        "Saved {}",
+                        p.file_name()
+                            .map_or_else(String::new, |n| n.to_string_lossy().into())
                     ),
                     None => "Cancelled".to_string(),
                 });
             });
-        }),
-        result(state.files, "dialogs.files.result"),
-    ).child(Button::new("Save…").on_click(move || {
-        save_file_dialog(FileDialogOptions::default(), move |path| {
-            state.files.set(match path {
-                Some(p) => format!(
-                    "Saved {}",
-                    p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into())
-                ),
-                None => "Cancelled".to_string(),
-            });
-        });
-    })));
+        })),
+    );
 
     let anchor = FocusHandle::new();
-    let popover = Group::new("Popover").child(
-        Button::new("Show Popover")
-            .focus_handle(&anchor)
-            .on_click(move || {
+    let popover =
+        Group::new("Popover").child(Button::new("Show Popover").focus_handle(&anchor).on_click(
+            move || {
                 Popover::new(|| {
                     VStack::new()
                         .spacing(Space::Related)
@@ -1276,8 +1320,8 @@ fn dialogs_page(state: DialogsState) -> Vec<View> {
                 })
                 .anchor(&anchor)
                 .show();
-            }),
-    );
+            },
+        ));
 
     vec![
         alerts.into(),
@@ -1325,41 +1369,49 @@ fn navigation_page(gallery: Gallery) -> Vec<View> {
         });
 
     let folder = state.folder;
-    let split = Column::new().height(FRAME_HEIGHT)
-            .min_height(FRAME_HEIGHT).child(
-        NavigationSplit::new(
-            move || {
-                Sidebar::new(folder).label("Folders").section(
-                    SidebarSection::new("Library")
-                        .item(SidebarItem::new("all", "All Notes").icon(Icon::Folder).badge("8"))
-                        .item(SidebarItem::new("shared", "Shared").icon(Icon::Users))
-                        .item(SidebarItem::new("trash", "Trash").icon(Icon::Delete)),
-                )
-            },
-            move || {
-                Dyn::new(move || {
-                    let title = match folder.get() {
-                        Some("shared") => "Shared",
-                        Some("trash") => "Trash",
-                        _ => "All Notes",
-                    };
-                    Column::new()
-                        .padding(Space::Md)
-                        .gap(Space::Related)
-                        .child(Text::new(title).text_style(TextRole::Title3))
-                        .child(note("The content follows the sidebar's selection."))
-                        .into()
-                })
-            },
-        )
-        .inspector(Inspector::new(|| {
-            Column::new()
-                .padding(Space::Md)
-                .gap(Space::Related)
-                .child(Text::new("Inspector").text_style(TextRole::Headline))
-                .child(note("Shown in an expanded window; hidden below 1000 points."))
-        })),
-    );
+    let split = Column::new()
+        .height(FRAME_HEIGHT)
+        .min_height(FRAME_HEIGHT)
+        .child(
+            NavigationSplit::new(
+                move || {
+                    Sidebar::new(folder).label("Folders").section(
+                        SidebarSection::new("Library")
+                            .item(
+                                SidebarItem::new("all", "All Notes")
+                                    .icon(Icon::Folder)
+                                    .badge("8"),
+                            )
+                            .item(SidebarItem::new("shared", "Shared").icon(Icon::Users))
+                            .item(SidebarItem::new("trash", "Trash").icon(Icon::Delete)),
+                    )
+                },
+                move || {
+                    Dyn::new(move || {
+                        let title = match folder.get() {
+                            Some("shared") => "Shared",
+                            Some("trash") => "Trash",
+                            _ => "All Notes",
+                        };
+                        Column::new()
+                            .padding(Space::Md)
+                            .gap(Space::Related)
+                            .child(Text::new(title).text_style(TextRole::Title3))
+                            .child(note("The content follows the sidebar's selection."))
+                            .into()
+                    })
+                },
+            )
+            .inspector(Inspector::new(|| {
+                Column::new()
+                    .padding(Space::Md)
+                    .gap(Space::Related)
+                    .child(Text::new("Inspector").text_style(TextRole::Headline))
+                    .child(note(
+                        "Shown in an expanded window; hidden below 1000 points.",
+                    ))
+            })),
+        );
 
     let placements = Group::new("Toolbar placements").child(note(
         "This window's toolbar holds the three appearance commands \
@@ -1390,7 +1442,13 @@ fn navigation_page(gallery: Gallery) -> Vec<View> {
         .child(trigger(
             Button::command("item.duplicate"),
             Text::dynamic(move || {
-                last.with(|l| if l.is_empty() { "No command yet".to_string() } else { l.clone() })
+                last.with(|l| {
+                    if l.is_empty() {
+                        "No command yet".to_string()
+                    } else {
+                        l.clone()
+                    }
+                })
             })
             .color(ColorToken::SecondaryLabel)
             .test_id("navigation.menu.result"),
@@ -1423,26 +1481,48 @@ impl FeedbackState {
 }
 
 fn feedback_page(state: FeedbackState) -> Vec<View> {
-    let banner = |i: usize, severity: Severity, title: &'static str, action: Option<&'static str>| {
-        let shown = state.banners[i];
-        show(
-            move || shown.get(),
-            move || {
-                let mut banner = Banner::new(severity, title).on_dismiss(move || shown.set(false));
-                if let Some(action) = action {
-                    banner = banner.action(action, || {});
-                }
-                banner.into()
-            },
-        )
-    };
+    let banner =
+        |i: usize, severity: Severity, title: &'static str, action: Option<&'static str>| {
+            let shown = state.banners[i];
+            show(
+                move || shown.get(),
+                move || {
+                    let mut banner =
+                        Banner::new(severity, title).on_dismiss(move || shown.set(false));
+                    if let Some(action) = action {
+                        banner = banner.action(action, || {});
+                    }
+                    banner.into()
+                },
+            )
+        };
     let any_dismissed = move || state.banners.iter().any(|b| !b.get());
     let banners = VStack::new()
         .spacing(Space::Related)
-        .child(banner(0, Severity::Info, "A new version is available.", Some("Update")))
-        .child(banner(1, Severity::Success, "Your changes were saved.", None))
-        .child(banner(2, Severity::Warning, "Storage is almost full.", Some("Manage")))
-        .child(banner(3, Severity::Error, "Couldn’t connect to the server.", Some("Retry")))
+        .child(banner(
+            0,
+            Severity::Info,
+            "A new version is available.",
+            Some("Update"),
+        ))
+        .child(banner(
+            1,
+            Severity::Success,
+            "Your changes were saved.",
+            None,
+        ))
+        .child(banner(
+            2,
+            Severity::Warning,
+            "Storage is almost full.",
+            Some("Manage"),
+        ))
+        .child(banner(
+            3,
+            Severity::Error,
+            "Couldn’t connect to the server.",
+            Some("Retry"),
+        ))
         .child(show(any_dismissed, move || {
             Button::new("Show All Banners")
                 .on_click(move || state.banners.iter().for_each(|b| b.set(true)))
@@ -1488,25 +1568,29 @@ fn feedback_page(state: FeedbackState) -> Vec<View> {
         || {
             specimen(
                 "Empty state with an action",
-                Column::new().height(FRAME_HEIGHT)
-            .min_height(FRAME_HEIGHT).child(
-                    EmptyState::new("No Documents")
-                        .icon("doc")
-                        .message("Documents you create appear here.")
-                        .action("New Document", || {}),
-                ),
+                Column::new()
+                    .height(FRAME_HEIGHT)
+                    .min_height(FRAME_HEIGHT)
+                    .child(
+                        EmptyState::new("No Documents")
+                            .icon("doc")
+                            .message("Documents you create appear here.")
+                            .action("New Document", || {}),
+                    ),
             )
             .into()
         },
         || {
             specimen(
                 "Empty state",
-                Column::new().height(FRAME_HEIGHT)
-            .min_height(FRAME_HEIGHT).child(
-                    EmptyState::new("No Selection")
-                        .icon("square.dashed")
-                        .message("Select an item to see its details."),
-                ),
+                Column::new()
+                    .height(FRAME_HEIGHT)
+                    .min_height(FRAME_HEIGHT)
+                    .child(
+                        EmptyState::new("No Selection")
+                            .icon("square.dashed")
+                            .message("Select an item to see its details."),
+                    ),
             )
             .into()
         },
@@ -1547,7 +1631,11 @@ fn layout_page(overlay: Signal<bool>) -> Vec<View> {
             .spacing(Space::Control)
             .align(Align::Baseline)
             .child(Text::new("Label"))
-            .child(TextInput::new().placeholder("Field").a11y_label("Baseline field"))
+            .child(
+                TextInput::new()
+                    .placeholder("Field")
+                    .a11y_label("Baseline field"),
+            )
             .child(Button::new("Button"))
             .child(Text::new("Caption").text_style(TextRole::Caption)),
     );
@@ -1573,12 +1661,15 @@ fn layout_page(overlay: Signal<bool>) -> Vec<View> {
         "A page grows to the theme's readable width and centres beyond it; \
          a full-width page (a split view, an editor) takes the whole window.",
     ));
-    let inset = Group::new("Inset").child(Inset::new(
-        Surface::new()
-            .padding(Space::Md)
-            .background(ColorToken::ControlBackground)
-            .child(Text::new("Inset by the window margin").wrap()),
-    ).insets(Space::WindowMargin));
+    let inset = Group::new("Inset").child(
+        Inset::new(
+            Surface::new()
+                .padding(Space::Md)
+                .background(ColorToken::ControlBackground)
+                .child(Text::new("Inset by the window margin").wrap()),
+        )
+        .insets(Space::WindowMargin),
+    );
 
     let metrics = Group::new("Metrics overlay")
         .child(
@@ -1613,10 +1704,18 @@ fn overlay_tints() -> [(Space, &'static str, Rgba); 4] {
     [
         // Translucent red, green, blue and amber: measurement marks, not
         // theme colours (see above).
-        (Space::WindowMargin, "WindowMargin", Rgba::new(230, 60, 60, 90)),
+        (
+            Space::WindowMargin,
+            "WindowMargin",
+            Rgba::new(230, 60, 60, 90),
+        ),
         (Space::Control, "Control", Rgba::new(40, 170, 90, 90)),
         (Space::Group, "Group", Rgba::new(50, 110, 230, 90)),
-        (Space::RowInsetHorizontal, "RowInsetHorizontal", Rgba::new(230, 160, 30, 90)),
+        (
+            Space::RowInsetHorizontal,
+            "RowInsetHorizontal",
+            Rgba::new(230, 160, 30, 90),
+        ),
     ]
 }
 
@@ -1684,21 +1783,24 @@ fn metrics_reference(overlay: Signal<bool>) -> View {
                 tints
                     .iter()
                     .zip(lengths)
-                    .fold(VStack::new().spacing(Space::Related), |legend, ((_, name, tint), length)| {
-                        legend.child(
-                            HStack::new()
-                                .spacing(Space::Related)
-                                .align(Align::Center)
-                                .child(
-                                    Surface::new()
-                                        .background(Color::from(*tint))
-                                        .width(swatch)
-                                        .height(swatch)
-                                        .a11y_hidden(true),
-                                )
-                                .child(note(format!("{name}: {length} pt"))),
-                        )
-                    })
+                    .fold(
+                        VStack::new().spacing(Space::Related),
+                        |legend, ((_, name, tint), length)| {
+                            legend.child(
+                                HStack::new()
+                                    .spacing(Space::Related)
+                                    .align(Align::Center)
+                                    .child(
+                                        Surface::new()
+                                            .background(Color::from(*tint))
+                                            .width(swatch)
+                                            .height(swatch)
+                                            .a11y_hidden(true),
+                                    )
+                                    .child(note(format!("{name}: {length} pt"))),
+                            )
+                        },
+                    )
                     .into()
             },
         );
@@ -1728,9 +1830,11 @@ fn kits() -> Vec<(&'static str, Theme)> {
 fn kit_page() -> Vec<View> {
     let mut views: Vec<View> = vec![specimen(
         "Platform",
-        VStack::new()
-            .spacing(Space::Group)
-            .children(controls_page(ControlsState::new(), "kit.platform").into_iter().take(2)),
+        VStack::new().spacing(Space::Group).children(
+            controls_page(ControlsState::new(), "kit.platform")
+                .into_iter()
+                .take(2),
+        ),
     )
     .into()];
     for (name, theme) in kits() {
@@ -1739,9 +1843,11 @@ fn kit_page() -> Vec<View> {
                 name,
                 ThemeScope::new_with(theme, move || {
                     let prefix = format!("kit.{}", name.to_lowercase());
-                    VStack::new()
-                        .spacing(Space::Group)
-                        .children(controls_page(ControlsState::new(), &prefix).into_iter().take(2))
+                    VStack::new().spacing(Space::Group).children(
+                        controls_page(ControlsState::new(), &prefix)
+                            .into_iter()
+                            .take(2),
+                    )
                 }),
             )
             .into(),

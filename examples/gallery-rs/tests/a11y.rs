@@ -17,7 +17,9 @@ use std::path::Path;
 use support::{go, mount, W};
 
 fn check_snapshot(name: &str, actual: &str) {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("a11y");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("a11y");
     let path = dir.join(name);
     if std::env::var_os("ALUMINIUM_BLESS").is_some() {
         std::fs::create_dir_all(&dir).expect("create the snapshot directory");

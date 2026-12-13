@@ -7,8 +7,8 @@ use aluminium::headless::{headless_capabilities, HeadlessUi};
 use aluminium::runtime::UiCore;
 use aluminium::theme::{Idiom, LayoutMetrics, Platform, Theme};
 use aluminium::{
-    Appearance, PointerButton, ControlMetrics, ControlSize, DefaultMetrics, PlatformMetrics, Rgba, SystemColor,
-    TextStyle, WidgetKind, WindowId,
+    Appearance, ControlMetrics, ControlSize, DefaultMetrics, PlatformMetrics, PointerButton, Rgba,
+    SystemColor, TextStyle, WidgetKind, WindowId,
 };
 
 use super::gallery;
@@ -89,7 +89,8 @@ pub fn click_text(ui: &mut HeadlessUi, text: &str) {
 pub fn go(ui: &mut HeadlessUi, destination: gallery::Destination) {
     click_text(ui, destination.title());
     assert!(
-        ui.find_by_test_id(&format!("nav.{}", destination.id())).is_some(),
+        ui.find_by_test_id(&format!("nav.{}", destination.id()))
+            .is_some(),
         "{destination:?}: its page is shown"
     );
 }

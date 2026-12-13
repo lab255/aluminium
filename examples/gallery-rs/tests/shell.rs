@@ -58,7 +58,11 @@ fn every_destination_has_its_page_and_test_id() {
     let mut ui = mount();
     for page in Destination::ALL {
         go(&mut ui, page);
-        assert_eq!(ui.windows[&W].title, page.title(), "the window title follows the page");
+        assert_eq!(
+            ui.windows[&W].title,
+            page.title(),
+            "the window title follows the page"
+        );
     }
 }
 
@@ -66,11 +70,14 @@ fn every_destination_has_its_page_and_test_id() {
 fn the_search_field_filters_the_sidebar_case_insensitively() {
     let mut ui = mount();
     assert_eq!(sidebar_rows(&ui).len(), Destination::ALL.len());
-    let search = ui
-        .windows[&W]
+    let search = ui.windows[&W]
         .toolbar
         .as_ref()
-        .and_then(|t| t.items.iter().find(|i| matches!(i.kind, aluminium::protocol::ToolbarItemKind::Search { .. })))
+        .and_then(|t| {
+            t.items
+                .iter()
+                .find(|i| matches!(i.kind, aluminium::protocol::ToolbarItemKind::Search { .. }))
+        })
         .map(|i| i.id)
         .expect("a search field in the toolbar");
     ui.search_toolbar(W, search, "LI");
@@ -89,12 +96,18 @@ fn at_the_minimum_size_the_sidebar_collapses_and_keeps_its_selection() {
     go(&mut ui, Destination::Lists);
     ui.resize(W, 480.0, 400.0);
     assert!(sidebar_rows(&ui).is_empty(), "the sidebar is collapsed");
-    assert!(ui.find_by_test_id("nav.lists").is_some(), "the page is kept");
+    assert!(
+        ui.find_by_test_id("nav.lists").is_some(),
+        "the page is kept"
+    );
     // The sidebar comes back over the content, with Lists still chosen.
     ui.click("Show Sidebar");
     assert_eq!(sidebar_rows(&ui).len(), Destination::ALL.len());
     go(&mut ui, Destination::Forms);
-    assert!(sidebar_rows(&ui).is_empty(), "choosing a page hides it again");
+    assert!(
+        sidebar_rows(&ui).is_empty(),
+        "choosing a page hides it again"
+    );
     ui.resize(W, 960.0, 640.0);
     assert_eq!(sidebar_rows(&ui).len(), Destination::ALL.len());
     assert!(ui.find_by_test_id("nav.forms").is_some());
@@ -109,7 +122,8 @@ fn the_appearance_commands_force_the_window_appearance() {
         ("Light", WindowAppearance::Light),
         ("Automatic", WindowAppearance::System),
     ] {
-        ui.choose_menu_item(&["View", title]).expect("the View menu");
+        ui.choose_menu_item(&["View", title])
+            .expect("the View menu");
         assert_eq!(ui.windows[&W].appearance, expected, "{title}");
         assert_eq!(
             ui.menu_item(&["View", title]).map(|i| i.checked),
@@ -123,11 +137,53 @@ fn the_appearance_commands_force_the_window_appearance() {
 fn the_metrics_overlay_tints_bands_that_always_take_their_space() {
     let mut ui = mount();
     go(&mut ui, Destination::Layout);
-    let band = ui.find_by_test_id("layout.metrics.windowmargin").expect("a band");
+    let band = ui
+        .find_by_test_id("layout.metrics.windowmargin")
+        .expect("a band");
     let before = ui.absolute_frame(band);
     assert!(!ui.texts().iter().any(|t| t.starts_with("WindowMargin:")));
-    ui.choose_menu_item(&["View", "Show Metrics Overlay"]).expect("the command");
-    let band = ui.find_by_test_id("layout.metrics.windowmargin").expect("a band");
-    assert_eq!(ui.absolute_frame(band), before, "turning it on moves nothing");
-    assert!(ui.texts().iter().any(|t| t.starts_with("WindowMargin:")), "the legend shows");
+    ui.choose_menu_item(&["View", "Show Metrics Overlay"])
+        .expect("the command");
+    let band = ui
+        .find_by_test_id("layout.metrics.windowmargin")
+        .expect("a band");
+    assert_eq!(
+        ui.absolute_frame(band),
+        before,
+        "turning it on moves nothing"
+    );
+    assert!(
+        ui.texts().iter().any(|t| t.starts_with("WindowMargin:")),
+        "the legend shows"
+    );
+}
+
+/// The sidebar fills its pane's height, so its background and scroll
+/// view reach the bottom of the window. (Its pane, the split view, is held
+/// to the window by the core: see the request to WS-3 in the PR.)
+#[test]
+fn the_sidebar_fills_its_pane() {
+    let mut ui = mount();
+    let (width, height) = gallery::DEFAULT_SIZE;
+    ui.resize(W, width, height);
+    let of_kind = |kind: aluminium::WidgetKind| {
+        ui.widgets
+            .iter()
+            .filter(|(_, w)| w.kind == kind)
+            .map(|(id, _)| *id)
+            .min()
+            .expect("a widget of the kind")
+    };
+    let split = of_kind(aluminium::WidgetKind::SplitView);
+    let sidebar = ui
+        .widgets
+        .iter()
+        .find(|(_, w)| w.a11y_label.as_deref() == Some("Gallery"))
+        .map(|(id, _)| *id)
+        .expect("the sidebar");
+    assert_eq!(
+        ui.absolute_frame(sidebar).height,
+        ui.absolute_frame(split).height,
+        "the sidebar"
+    );
 }

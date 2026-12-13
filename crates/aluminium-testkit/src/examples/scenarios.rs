@@ -78,8 +78,11 @@ pub fn bespoke_scenario(example: Example) -> Option<Scenario> {
             .click("Delete")
             .expect_absent("   Doe, John")
             .snapshot("deleted"),
-        // The rebuilt gallery (WS-11 C1): a sidebar app. Pages are chosen
-        // by clicking their sidebar row; cells are found by test id.
+        // The rebuilt gallery (WS-11 C1): a sidebar app opening on its
+        // Controls page, whose cells are found by test id. The other pages
+        // are not reached here: a sidebar row selects on a pointer press or
+        // a key, which the recorder does not model on themed list rows, so
+        // gallery-rs's own tests (shell, a11y, polish) drive every page.
         "gallery-rs" => s
             .expect_shown("Buttons")
             .toggle(Locator::test_id("controls.checkbox-off.rest"))
@@ -92,24 +95,13 @@ pub fn bespoke_scenario(example: Example) -> Option<Scenario> {
             .set_value(Locator::test_id("controls.slider.rest"), 0.8)
             .select(Locator::test_id("controls.select.rest"), 2)
             .snapshot("controls")
-            .click("Forms")
-            .type_text(Locator::test_id("forms.email.error"), "not-an-email")
-            .expect_shown("Enter a valid email address.")
-            .snapshot("forms-error")
-            .click("Dialogs")
-            .click(Locator::test_id("dialogs.dialog"))
-            .expect_shown("New Project")
-            .type_text(Locator::placeholder("Untitled"), "Atlas")
-            .click("Create")
-            .expect_text(Locator::test_id("dialogs.dialog.result"), "Created “Atlas”")
             .choose_menu_item(&["View", "Dark"])
-            .click("Layout")
-            .toggle(Locator::test_id("layout.metrics.toggle"))
-            .snapshot("layout-metrics")
+            .snapshot("dark")
             // Below 600 pt the sidebar collapses and the page is kept.
             // 400 pt tall is the gallery's minimum.
             .resize(480.0, 400.0)
             .expect_shown("Show Sidebar")
+            .expect_shown("Buttons")
             .snapshot("compact"),
         "temperature-rs" => s
             .type_text(input(0), "100")

@@ -130,14 +130,12 @@ fn check_page(page: Destination) {
     let entries: Vec<&Known> = KNOWN.iter().filter(|k| k.pages.contains(&page)).collect();
     let mut matched = vec![false; entries.len()];
     let mut failures = Vec::new();
-    let mut check = |what: String, v: Violation| {
-        match entries
-            .iter()
-            .position(|k| k.assertion == v.assertion && v.message.contains(k.contains))
-        {
-            Some(i) => matched[i] = true,
-            None => failures.push(format!("{what}: {v}")),
-        }
+    let mut check = |what: String, v: Violation| match entries
+        .iter()
+        .position(|k| k.assertion == v.assertion && v.message.contains(k.contains))
+    {
+        Some(i) => matched[i] = true,
+        None => failures.push(format!("{what}: {v}")),
     };
     for preset in Preset::ALL {
         for (which, size) in sizes {
