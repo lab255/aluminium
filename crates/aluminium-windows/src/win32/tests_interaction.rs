@@ -2658,15 +2658,15 @@ fn a_press_on_a_disabled_surface_does_not_click_the_surface_around_it() {
             )
             .into()
     }));
-    let inner = driver
-        .widgets()
-        .into_iter()
-        .find(|&id| {
-            driver
-                .snapshot(id)
-                .is_some_and(|s| s.a11y_label.as_deref() == Some("Inner"))
-        })
-        .expect("the inner surface");
+    let inner = {
+        let st = driver.session().shared.state.borrow();
+        let found = st
+            .widgets
+            .iter()
+            .find(|(_, w)| w.a11y.label == "Inner")
+            .map(|(id, _)| WidgetId(*id));
+        found.expect("the inner surface")
+    };
     let click = |driver: &mut Win32TestDriver| {
         let window = WindowId(1);
         let scale = driver.window_scale(window);
