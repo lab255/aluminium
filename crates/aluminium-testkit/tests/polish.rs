@@ -297,13 +297,15 @@ fn window_margin_matches_each_preset_exactly() {
     for preset in Preset::ALL {
         let layout = mount(preset, scenes::SIZE, scenes::settings(Fault::None));
         let margin = preset.layout_metrics().window_margin;
+        // WS-9 Phase D: the top is the block margin.
+        let block = preset.layout_metrics().window_margin_block;
         let title = layout
             .nodes
             .iter()
             .find(|n| n.text == "Account")
             .expect("the title");
         let edge = title.alignment_rect();
-        assert_eq!((edge.x, edge.y), (margin, margin), "{preset}");
+        assert_eq!((edge.x, edge.y), (margin, block), "{preset}");
         assert_eq!(polish::window_margin(&layout), [], "{preset}");
     }
 }
@@ -340,7 +342,7 @@ fn button_order_follows_each_idiom() {
 #[test]
 fn theme_contrast_of_the_built_in_themes() {
     use ColorToken::{
-        Accent, ControlBackground, GroupBackground, Link, OnAccent, SecondaryLabel,
+        Accent, AccentText, ControlBackground, GroupBackground, Link, OnAccent, SecondaryLabel,
         WindowBackground,
     };
     type Waived = (Preset, Appearance, bool, ColorToken, ColorToken);
@@ -357,6 +359,18 @@ fn theme_contrast_of_the_built_in_themes() {
         (MAC, L, true, OnAccent, Accent),
         (MAC, D, false, OnAccent, Accent),
         (MAC, D, true, OnAccent, Accent),
+        // WS-9D: AccentText is macOS's controlAccentColor, as AppKit
+        // draws accent-coloured text (accepted by the coordinator).
+        (MAC, L, false, AccentText, WindowBackground),
+        (MAC, L, false, AccentText, ControlBackground),
+        (MAC, L, false, AccentText, GroupBackground),
+        (MAC, L, true, AccentText, WindowBackground),
+        (MAC, L, true, AccentText, ControlBackground),
+        (MAC, L, true, AccentText, GroupBackground),
+        (MAC, D, false, AccentText, WindowBackground),
+        (MAC, D, false, AccentText, GroupBackground),
+        (MAC, D, true, AccentText, WindowBackground),
+        (MAC, D, true, AccentText, GroupBackground),
         (GNOME, L, false, SecondaryLabel, WindowBackground),
         (GNOME, L, false, SecondaryLabel, ControlBackground),
         (GNOME, L, false, SecondaryLabel, GroupBackground),

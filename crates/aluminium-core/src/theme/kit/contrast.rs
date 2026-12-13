@@ -110,6 +110,10 @@ pub const CONTRAST_PAIRS: &[(ColorToken, ColorToken, ContrastClass)] = {
         (T::Danger, T::ControlBackground, C::Graphic),
         (T::Success, T::ControlBackground, C::Graphic),
         (T::Info, T::ControlBackground, C::Graphic),
+        // WS-9 Phase D: the accent as text, on everything it sits on.
+        (T::AccentText, T::WindowBackground, C::SecondaryText),
+        (T::AccentText, T::ControlBackground, C::SecondaryText),
+        (T::AccentText, T::GroupBackground, C::SecondaryText),
     ]
 };
 
@@ -275,6 +279,7 @@ const NATIVE_EXCEPTION_TABLE: &[NativeException] = {
     use Platform::{Linux, MacOS};
     const MAC_SECONDARY: &str =
         "NSColor.secondaryLabelColor: 3.8-4.0:1 on the light window and content backgrounds";
+    const MAC_ACCENT_TEXT: &str = "NSColor.controlAccentColor as text, as AppKit draws accent-coloured labels: 3.4:1 on the window, 4.0:1 on content and 3.1:1 on a group in light; 3.5:1 and 3.0:1 on the window and a group in dark (system blue)";
     const ADW_SECONDARY: &str =
         "libadwaita's .dim-label (55% of the foreground): 3.2:1 on the light backgrounds";
     &[
@@ -293,6 +298,13 @@ const NATIVE_EXCEPTION_TABLE: &[NativeException] = {
             T::Accent,
             "white on the system accent, as AppKit's own default buttons: 4.0:1 light, 3.65:1 dark (system blue)",
         ),
+        // WS-9 Phase D (WAVE4B §2.3): AppKit draws accent-coloured text
+        // with the accent itself. Measured against the reference colours
+        // (system blue on aqua and dark aqua), not only the 4.02:1 on
+        // white the design assumed.
+        exception(MacOS, T::AccentText, T::WindowBackground, MAC_ACCENT_TEXT),
+        exception(MacOS, T::AccentText, T::ControlBackground, MAC_ACCENT_TEXT),
+        exception(MacOS, T::AccentText, T::GroupBackground, MAC_ACCENT_TEXT),
         exception(Linux, T::SecondaryLabel, T::WindowBackground, ADW_SECONDARY),
         exception(Linux, T::SecondaryLabel, T::ControlBackground, ADW_SECONDARY),
         exception(Linux, T::SecondaryLabel, T::GroupBackground, ADW_SECONDARY),

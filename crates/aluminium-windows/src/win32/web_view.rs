@@ -99,11 +99,19 @@ const PAGE_API: &str = r#"(() => {
   Object.defineProperty(window, "aluminium", { value: api, writable: false, configurable: false });
   if (webview) {
     webview.addEventListener("message", (event) => {
+      /*RECEIVED*/
       const handler = api.onmessage;
       if (typeof handler === "function") handler(event.data);
     });
   }
 })();"#;
+
+/// Under the test driver, the page API reports each message as it takes
+/// it, before `onmessage`, as an object (an app's messages are strings).
+const RECEIVED_REPORT: &str = "webview.postMessage({ aluminiumReceived: String(event.data) });";
+
+/// The key of that report.
+const RECEIVED_KEY: &str = "\"aluminiumReceived\":";
 
 /// New-window requests get navigation ids of their own, above WebView2's.
 const NEW_WINDOW_IDS: u64 = 1 << 63;
@@ -140,6 +148,8 @@ pub(super) struct WebViews {
     env: Env,
     views: HashMap<u64, View>,
     next_new_window: u64,
+    /// The test driver logs what each page received (`page_messages`).
+    pub(super) log_received: bool,
 }
 
 #[derive(Default)]
@@ -184,6 +194,8 @@ struct View {
     deferred: HashMap<u64, String>,
     /// The app asked for focus before the controller existed.
     focus_wanted: bool,
+    /// What the page API received, in order (test driver only).
+    received: Vec<String>,
 }
 
 /// A navigation the host started (the app's `Url`), until WebView2
@@ -472,6 +484,7 @@ pub(super) fn created(shared: &Rc<Shared>, id: WidgetId, host: HWND) {
             decisions: HashMap::new(),
             deferred: HashMap::new(),
             focus_wanted: false,
+            received: Vec::new(),
         },
     );
     let env = {
@@ -724,7 +737,8 @@ fn controller_ready(
     }
     // The page API first; the first navigation waits for it.
     let weak = Rc::downgrade(shared);
-    let script = wide(PAGE_API);
+    let report = shared.appliance.web.borrow().log_received;
+    let script = wide(&PAGE_API.replace("/*RECEIVED*/", if report { RECEIVED_REPORT } else { "" }));
     let done = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
         move |_result, _id| {
             if let Some(shared) = weak.upgrade() {
@@ -1150,7 +1164,31 @@ fn title_changed(shared: &Rc<Shared>, id: WidgetId) {
     // SAFETY: an out-parameter WebView2 fills with a CoTaskMem string.
     let _ = unsafe { webview.DocumentTitle(&mut title) };
     let title = take_string(title);
+    let mut source = PWSTR::null();
+    // SAFETY: as above.
+    let _ = unsafe { webview.Source(&mut source) };
+    let source = take_string(source);
+    if !is_page_title(&title, &source) {
+        return;
+    }
     dispatch_event(shared, Event::WebViewTitleChanged { id, title });
+}
+
+/// Whether WebView2's `title` for a page at `url` is the page's own: for
+/// a page with no (or an empty) `<title>` it reports the URL instead (a
+/// file's name for a file), which AppKit and the headless reference do not report as a title.
+fn is_page_title(title: &str, url: &str) -> bool {
+    fn bare(s: &str) -> &str {
+        s.split_once("://")
+            .map_or(s, |(_, rest)| rest)
+            .trim_start_matches('/')
+    }
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let name = path.rsplit('/').next().unwrap_or(path);
+    !title.is_empty()
+        && title != url
+        && bare(title) != bare(url)
+        && !(url.starts_with("file:") && title == name)
 }
 
 fn message_received(
@@ -1163,7 +1201,52 @@ fn message_received(
     if unsafe { args.TryGetWebMessageAsString(&mut message) }.is_ok() {
         let message = take_string(message);
         dispatch_event(shared, Event::WebViewMessage { id, message });
+        return;
     }
+    // Not a string: the page API's report of a message it received, when
+    // the test driver asked for them.
+    let mut web = shared.appliance.web.borrow_mut();
+    if !web.log_received {
+        return;
+    }
+    let mut json = PWSTR::null();
+    // SAFETY: an out-parameter WebView2 fills with a CoTaskMem string.
+    let _ = unsafe { args.WebMessageAsJson(&mut json) };
+    let json = take_string(json);
+    let received = json
+        .trim()
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .and_then(|s| s.trim().strip_prefix(RECEIVED_KEY))
+        .and_then(|s| json_string(s.trim()));
+    if let (Some(text), Some(view)) = (received, web.views.get_mut(&id.0)) {
+        view.received.push(text);
+    }
+}
+
+/// Decode one JSON string literal (the whole of `json`).
+fn json_string(json: &str) -> Option<String> {
+    let inner = json.strip_prefix('"')?.strip_suffix('"')?;
+    let mut units: Vec<u16> = Vec::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            let mut buf = [0u16; 2];
+            units.extend_from_slice(c.encode_utf16(&mut buf));
+            continue;
+        }
+        let unit = match chars.next()? {
+            'n' => '\n' as u16,
+            't' => '\t' as u16,
+            'r' => '\r' as u16,
+            'b' => 0x08,
+            'f' => 0x0c,
+            'u' => u16::from_str_radix(&chars.by_ref().take(4).collect::<String>(), 16).ok()?,
+            other => other as u16,
+        };
+        units.push(unit);
+    }
+    String::from_utf16(&units).ok()
 }
 
 fn new_window_requested(
@@ -1286,6 +1369,17 @@ pub(super) fn url(shared: &Shared, id: WidgetId) -> Option<String> {
     webview(shared, id).map(|w| source(&w))
 }
 
+/// What widget `id`'s page API received so far, in order (test driver).
+pub(super) fn page_messages(shared: &Shared, id: WidgetId) -> Option<Vec<String>> {
+    shared
+        .appliance
+        .web
+        .borrow()
+        .views
+        .get(&id.0)
+        .map(|v| v.received.clone())
+}
+
 /// `NotifyParentWindowPositionChanged` calls for widget `id` so far.
 pub(super) fn position_notices(shared: &Shared, id: WidgetId) -> Option<usize> {
     shared
@@ -1367,5 +1461,40 @@ mod tests {
             let _ = canonical(text);
         }
         assert_eq!(canonical("not a url"), "not a url");
+    }
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::is_page_title;
+
+    #[test]
+    fn a_url_standing_in_for_a_missing_title_is_no_title() {
+        let url = "file:///C:/Temp/pages/untitled.html";
+        assert!(!is_page_title(url, url));
+        assert!(!is_page_title("C:/Temp/pages/untitled.html", url));
+        assert!(!is_page_title("", url));
+        assert!(!is_page_title("untitled.html", url));
+        assert!(is_page_title("a", "https://example.com/a"));
+        assert!(!is_page_title("example.com/a", "https://example.com/a"));
+        assert!(is_page_title("Untitled", url));
+        assert!(is_page_title("Example", "https://example.com/a"));
+    }
+}
+
+#[cfg(test)]
+mod json_tests {
+    use super::json_string;
+
+    #[test]
+    fn a_reported_message_decodes_from_json() {
+        assert_eq!(json_string(r#""plain""#).as_deref(), Some("plain"));
+        assert_eq!(
+            json_string(r#""two \"quoted\"\nlines\\ \/""#).as_deref(),
+            Some("two \"quoted\"\nlines\\ /")
+        );
+        // A character outside the BMP arrives as a surrogate pair.
+        assert_eq!(json_string(r#""😀 é""#).as_deref(), Some("😀 é"));
+        assert_eq!(json_string("not a string"), None);
     }
 }

@@ -3,7 +3,7 @@
 use super::{aligning_visible_edges, ControlSizeScope};
 use crate::protocol::ControlSize;
 use crate::style::{Align, Justify};
-use crate::theme::{Length, Space};
+use crate::theme::{Insets, Length, Space};
 use crate::view::{Column, Row, View};
 
 /// The props of a [`VStack`] or [`HStack`].
@@ -12,6 +12,9 @@ use crate::view::{Column, Row, View};
 pub struct StackProps {
     /// The gap between children.
     pub spacing: Length,
+    /// Padding inside the stack, around its children; `None` for none.
+    /// Tokens resolve against the theme in scope.
+    pub padding: Option<Insets>,
     /// Cross-axis alignment of the children; `None` stretches them.
     pub align: Option<Align>,
     /// Main-axis distribution of the children; `None` packs them at the
@@ -31,6 +34,7 @@ impl StackProps {
     pub const fn vertical() -> Self {
         Self {
             spacing: Length::Space(Space::Control, 1.0),
+            padding: None,
             align: None,
             justify: None,
             grow: false,
@@ -80,6 +84,14 @@ macro_rules! stack {
                 self
             }
 
+            /// Padding around the children: a [`Space`], an
+            /// [`Insets`](crate::theme::Insets), points, or a
+            /// `(horizontal, vertical)` pair. Tokens follow the theme.
+            pub fn padding(mut self, padding: impl Into<Insets>) -> Self {
+                self.props.padding = Some(padding.into());
+                self
+            }
+
             /// Cross-axis alignment of the children.
             pub fn align(mut self, align: Align) -> Self {
                 self.props.align = Some(align);
@@ -121,12 +133,16 @@ macro_rules! stack {
             fn from(stack: $name) -> View {
                 let StackProps {
                     spacing,
+                    padding,
                     align,
                     justify,
                     grow,
                     control_size,
                 } = stack.props;
                 let mut c = $container::new().gap(spacing).children(stack.content);
+                if let Some(padding) = padding {
+                    c = c.padding(padding);
+                }
                 if let Some(align) = align {
                     c = c.align(align);
                 }

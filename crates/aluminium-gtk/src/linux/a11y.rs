@@ -84,6 +84,7 @@ pub(crate) fn node(native: &Native) -> gtk4::Widget {
         Native::Switch { switch, .. } => switch.clone().upcast(),
         Native::Scale { scale, .. } => scale.clone().upcast(),
         Native::TextArea { view, .. } => view.clone().upcast(),
+        Native::Log(log) => log.view.clone().upcast(),
         other => other.root(),
     }
 }
@@ -166,6 +167,9 @@ fn apply_control_state(entry: &mut WidgetEntry, prop: &Prop) -> bool {
     match prop {
         Prop::Enabled(enabled) => {
             node.update_state(&[gtk4::accessible::State::Disabled(!*enabled)]);
+            // Keyboard dispatch reads it too: a disabled role surface takes
+            // no Return or Escape.
+            entry.state.disabled = !*enabled;
             return false;
         }
         Prop::Checked(checked) => {
@@ -518,6 +522,8 @@ pub(crate) mod atspi {
         FirstChild,
         /// The text box inside (a text view in its scrolled window).
         TextBox,
+        /// The log inside (a log view's text view in its scrolled window).
+        Log,
     }
 
     /// One presented widget, copied out of the backend's state.
@@ -561,6 +567,7 @@ pub(crate) mod atspi {
                 let control = match &entry.native {
                     Native::Switch { .. } | Native::Scale { .. } => Control::FirstChild,
                     Native::TextArea { .. } => Control::TextBox,
+                    Native::Log(_) => Control::Log,
                     _ => Control::Own,
                 };
                 let widget_name = super::node(&entry.native).widget_name().to_string();
@@ -712,6 +719,7 @@ pub(crate) mod atspi {
                         match item.control {
                             Control::FirstChild => bus.children(&node)?.into_iter().next(),
                             Control::TextBox => bus.find(&node, "text box")?,
+                            Control::Log => bus.find(&node, "log")?,
                             Control::Own => Some(node),
                         }
                         .ok_or_else(|| format!("{id}: control not in AT-SPI"))?,
@@ -921,6 +929,9 @@ pub(crate) mod atspi {
                 Control::TextBox => bus
                     .find(&node, "text box")?
                     .ok_or_else(|| format!("{id}: text area without a text box in AT-SPI"))?,
+                Control::Log => bus
+                    .find(&node, "log")?
+                    .ok_or_else(|| format!("{id}: log view without a log in AT-SPI"))?,
                 Control::Own => node.clone(),
             };
             let states = bus.states(&control);
@@ -935,7 +946,17 @@ pub(crate) mod atspi {
             // displayed item and a button-role surface after the text inside
             // it. The contract computes no such names (headless leaves them
             // unnamed), so they are not part of the comparison.
-            if !item.has_label && matches!(item.kind, WidgetKind::Select | WidgetKind::Surface) {
+            // WebKit names a page's document after its title, which the
+            // contract leaves to the page's own tree.
+            if !item.has_label
+                && matches!(
+                    item.kind,
+                    WidgetKind::Select
+                        | WidgetKind::Surface
+                        | WidgetKind::WebView
+                        | WidgetKind::LogView
+                )
+            {
                 name.clear();
             }
             if !name.is_empty() {
@@ -1069,6 +1090,9 @@ pub(crate) mod atspi {
             "generic" if kind == WidgetKind::Scroll => "scroll-area",
             "list" => "list",
             "list item" => "list-item",
+            // WS-6E: a web view is built with the document role.
+            "document frame" | "document web" if kind == WidgetKind::WebView => "web-area",
+            "log" => "log",
             _ => return None,
         })
     }

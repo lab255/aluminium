@@ -1,7 +1,7 @@
 ## coral
 window 1 "Color Mixer" 560x360
   Scroll #1 [0,0 560x360]
-    Surface #2 [20,20 340x179]
+    Surface #2 [20,20 340x181]
     Surface #3 [20,20 0x0] hidden
     Label #4 "Red" [20,20 0x0] hidden
     Label #5 "Red" [32,20 0x0] hidden
@@ -25,7 +25,7 @@ window 1 "Color Mixer" 560x360
     Label #23 "Web safe" [32,143 0x0] hidden
     Label #24 "Web safe" [32,154 65x19]
     Switch #25 [294,151 54x24] unchecked
-    Label #26 "Snaps each channel to a multiple of 51." [32,177 316x14]
+    Label #26 "Snaps each channel to a multiple of 51." [32,177 316x16]
     Label #27 "Snaps each channel to a multiple of 51." [20,20 0x0] hidden
     Surface #28 [380,20 160x218]
     Label #29 "#FF7F50" [423,244 74x24]
@@ -49,7 +49,7 @@ window 1 "Color Mixer" 560x360
 ## web-safe-custom
 window 1 "Color Mixer" 560x360
   Scroll #1 [0,0 560x360]
-    Surface #2 [20,20 340x179]
+    Surface #2 [20,20 340x181]
     Surface #3 [20,20 0x0] hidden
     Label #4 "Red" [20,20 0x0] hidden
     Label #5 "Red" [32,20 0x0] hidden
@@ -73,7 +73,7 @@ window 1 "Color Mixer" 560x360
     Label #23 "Web safe" [32,143 0x0] hidden
     Label #24 "Web safe" [32,154 65x19]
     Switch #25 [294,151 54x24] checked
-    Label #26 "Snaps each channel to a multiple of 51." [32,177 316x14]
+    Label #26 "Snaps each channel to a multiple of 51." [32,177 316x16]
     Label #27 "Snaps each channel to a multiple of 51." [20,20 0x0] hidden
     Surface #28 [380,20 160x218]
     Label #29 "#006666" [423,244 74x24]

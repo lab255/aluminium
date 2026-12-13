@@ -96,7 +96,7 @@ impl<'de> serde::Deserialize<'de> for crate::style::Style {
 /// Serde for [`Style`](crate::style::Style), through a mirror.
 mod style {
     use super::super::composite::{metric_token_named, space_named, LengthSpec};
-    use crate::components::layout::{ColumnWidth, GridColumn};
+    use crate::components::layout::{ColumnWidth, GridCollapse, GridColumn};
     use crate::protocol::{ControlSize, FontFamily, FontWeight, Rgba, TextAlign};
     use crate::style::{
         Align, Dim, Edges, GridCell, GridTemplate, Justify, LayoutSemantics, LayoutTokens, Style,
@@ -193,6 +193,8 @@ mod style {
     struct WireGrid {
         columns: Vec<WireColumn>,
         row_gap: f32,
+        /// `GridCollapse::Stack` (version 7).
+        stack: bool,
     }
 
     #[derive(Serialize, Deserialize)]
@@ -215,6 +217,8 @@ mod style {
         span: u16,
         row_span: u16,
         justify: Option<WireAlign>,
+        /// `GridItem::behind` (version 7).
+        behind: bool,
     }
 
     fn length(l: Length) -> LengthSpec {
@@ -319,6 +323,7 @@ mod style {
             grid: s.grid.map(|g| WireGrid {
                 columns: g.columns.iter().map(column).collect(),
                 row_gap: g.row_gap,
+                stack: g.collapse == GridCollapse::Stack,
             }),
             cell: s.cell.map(|c| WireCell {
                 row: c.row,
@@ -326,6 +331,7 @@ mod style {
                 span: c.span,
                 row_span: c.row_span,
                 justify: c.justify.map(align),
+                behind: c.behind,
             }),
         })
     }
@@ -337,6 +343,11 @@ mod style {
             grid: s.grid.map(|g| GridTemplate {
                 columns: g.columns.into_iter().map(from_column).collect(),
                 row_gap: g.row_gap,
+                collapse: if g.stack {
+                    GridCollapse::Stack
+                } else {
+                    GridCollapse::Never
+                },
             }),
             cell: s.cell.map(|c| GridCell {
                 row: c.row,
@@ -344,6 +355,7 @@ mod style {
                 span: c.span,
                 row_span: c.row_span,
                 justify: c.justify.map(from_align),
+                behind: c.behind,
             }),
         }))
     }
@@ -616,7 +628,7 @@ mod tests {
         WindowOptions,
     };
     use super::*;
-    use crate::components::layout::{ColumnWidth, GridColumn};
+    use crate::components::layout::{ColumnWidth, GridCollapse, GridColumn};
     use crate::protocol::FontWeight;
     use crate::protocol::{
         AccessibilityRole, Appearance, ButtonRole, ColorValue, Event, FontFamily, Key, Material,
@@ -637,7 +649,7 @@ mod tests {
     #[test]
     fn golden_bytes() {
         let cases: Vec<(Vec<u8>, &str)> = vec![
-            // version 6, Vec len 3, CreateNode(0) id 1 kind Label(3),
+            // version 7, Vec len 3, CreateNode(0) id 1 kind Label(3),
             // InsertChild(3) 1 2 None, RemoveNode(4) 300 (varint ac 02).
             (
                 encode(&vec![
@@ -653,7 +665,7 @@ mod tests {
                     Op::RemoveNode { id: NodeId(300) },
                 ])
                 .unwrap(),
-                "06030001030301020004ac02",
+                "07030001030301020004ac02",
             ),
             // SetProp(1) id 2, Prop::Text(0) "hi"; Listen(5) mask 1.
             (
@@ -668,7 +680,7 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "0602010200026869050201",
+                "0702010200026869050201",
             ),
             // SetText(10) id 7 "a" seq 3.
             (
@@ -678,7 +690,7 @@ mod tests {
                     seq: 3,
                 })
                 .unwrap(),
-                "060a07016103",
+                "070a07016103",
             ),
             // AppEvent::Node(0) id 3 seq 0 Clicked(0); Timer(2) 9.
             (
@@ -691,7 +703,7 @@ mod tests {
                     AppEvent::Timer { id: 9 },
                 ])
                 .unwrap(),
-                "0602000300000209",
+                "0702000300000209",
             ),
             // AppEvent::Rejected(3), OpError::UnknownNode(0) 4.
             (
@@ -699,16 +711,16 @@ mod tests {
                     error: OpError::UnknownNode(NodeId(4)),
                 })
                 .unwrap(),
-                "06030004",
+                "07030004",
             ),
             // Mutation::Destroy(6) 5; Event::Clicked(2) 5.
             (
                 encode(&Mutation::Destroy { id: WidgetId(5) }).unwrap(),
-                "060605",
+                "070605",
             ),
             (
                 encode(&Event::Clicked { id: WidgetId(5) }).unwrap(),
-                "060205",
+                "070205",
             ),
         ];
         for (bytes, want) in cases {
@@ -730,7 +742,7 @@ mod tests {
                     kind: NodeKind::Composite(button),
                 })
                 .unwrap(),
-                "0600011491b5a09c03",
+                "0700011491b5a09c03",
             ),
             // SetCompositeProp(12) id 1 "label" Value::Text(4) "Go";
             // InsertSlotChild(13) 1 "control" 2 None; SetTheme(14)
@@ -754,7 +766,7 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "06030c01056c6162656c0402476f0d0107636f6e74726f6c02000e02010201",
+                "07030c01056c6162656c0402476f0d0107636f6e74726f6c02000e02010201",
             ),
             // Value::Color(5) Token(1) "Accent"; Value::Length(6)
             // Space(1) "Control" 2.0.
@@ -764,7 +776,7 @@ mod tests {
                     Value::Length(LengthSpec::Space("Control".into(), 2.0)),
                 ])
                 .unwrap(),
-                "0602050106416363656e74060107436f6e74726f6c00000040",
+                "0702050106416363656e74060107436f6e74726f6c00000040",
             ),
             // AppEvent::Node(0) id 1 seq 0 Invoked(9).
             (
@@ -774,7 +786,7 @@ mod tests {
                     kind: NodeEventKind::Invoked,
                 })
                 .unwrap(),
-                "0600010009",
+                "0700010009",
             ),
         ];
         for (bytes, want) in cases {
@@ -839,7 +851,7 @@ mod tests {
         // semantics, all None.
         assert_eq!(
             hex(&encode(&full_style()).unwrap()),
-            "060100002041020000484200010000803f020000c84201000000400000803f\
+            "070100002041020000484200010000803f020000c84201000000400000803f\
              00000000020000c8410000803f0000004000004040000080400000a0400000\
              c0400000e04000000041000010410103010501010100005041010101ff0080\
              ff01010000000000"
@@ -863,7 +875,7 @@ mod tests {
         let want: Vec<String> = (0..6)
             .map(|tag| {
                 format!(
-                    "06000000000000000000000000803f00000000000000000000000000000000\
+                    "07000000000000000000000000803f00000000000000000000000000000000\
                      0000000000000000000000000000000000000000000001{tag:02x}000000000000000100000000"
                 )
             })
@@ -1105,6 +1117,11 @@ mod tests {
                                 })
                                 .collect(),
                             row_gap: self.f32(),
+                            collapse: if self.bool() {
+                                GridCollapse::Stack
+                            } else {
+                                GridCollapse::Never
+                            },
                         }),
                         cell: self.bool().then(|| GridCell {
                             row: self.next() as u16,
@@ -1112,6 +1129,7 @@ mod tests {
                             span: self.next() as u16,
                             row_span: self.next() as u16,
                             justify: self.bool().then_some(Align::Baseline),
+                            behind: self.bool(),
                         }),
                     })
                 }),

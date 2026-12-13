@@ -1,7 +1,7 @@
 ## minimum 520x330
 window 1 "Color Mixer" 520x330
   Scroll #1 [0,0 520x330]
-    Surface #2 [20,20 300x179]
+    Surface #2 [20,20 300x181]
     Surface #3 [20,20 0x0] hidden
     Label #4 "Red" [20,20 0x0] hidden
     Label #5 "Red" [32,20 0x0] hidden
@@ -25,7 +25,7 @@ window 1 "Color Mixer" 520x330
     Label #23 "Web safe" [32,143 0x0] hidden
     Label #24 "Web safe" [32,154 65x19]
     Switch #25 [254,151 54x24] unchecked
-    Label #26 "Snaps each channel to a multiple of 51." [32,177 276x14]
+    Label #26 "Snaps each channel to a multiple of 51." [32,177 276x16]
     Label #27 "Snaps each channel to a multiple of 51." [20,20 0x0] hidden
     Surface #28 [340,20 160x188]
     Label #29 "#3A7BD5" [383,214 74x24]
@@ -49,7 +49,7 @@ window 1 "Color Mixer" 520x330
 ## default 560x360
 window 1 "Color Mixer" 560x360
   Scroll #1 [0,0 560x360]
-    Surface #2 [20,20 340x179]
+    Surface #2 [20,20 340x181]
     Surface #3 [20,20 0x0] hidden
     Label #4 "Red" [20,20 0x0] hidden
     Label #5 "Red" [32,20 0x0] hidden
@@ -73,7 +73,7 @@ window 1 "Color Mixer" 560x360
     Label #23 "Web safe" [32,143 0x0] hidden
     Label #24 "Web safe" [32,154 65x19]
     Switch #25 [294,151 54x24] unchecked
-    Label #26 "Snaps each channel to a multiple of 51." [32,177 316x14]
+    Label #26 "Snaps each channel to a multiple of 51." [32,177 316x16]
     Label #27 "Snaps each channel to a multiple of 51." [20,20 0x0] hidden
     Surface #28 [380,20 160x218]
     Label #29 "#3A7BD5" [423,244 74x24]
@@ -97,7 +97,7 @@ window 1 "Color Mixer" 560x360
 ## large 1280x900
 window 1 "Color Mixer" 1280x900
   Scroll #1 [0,0 1280x900]
-    Surface #2 [20,20 1060x179]
+    Surface #2 [20,20 1060x181]
     Surface #3 [20,20 0x0] hidden
     Label #4 "Red" [20,20 0x0] hidden
     Label #5 "Red" [32,20 0x0] hidden
@@ -121,7 +121,7 @@ window 1 "Color Mixer" 1280x900
     Label #23 "Web safe" [32,143 0x0] hidden
     Label #24 "Web safe" [32,154 65x19]
     Switch #25 [1014,151 54x24] unchecked
-    Label #26 "Snaps each channel to a multiple of 51." [32,177 1036x14]
+    Label #26 "Snaps each channel to a multiple of 51." [32,177 1036x16]
     Label #27 "Snaps each channel to a multiple of 51." [20,20 0x0] hidden
     Surface #28 [1100,20 160x758]
     Label #29 "#3A7BD5" [1143,784 74x24]

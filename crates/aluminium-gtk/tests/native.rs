@@ -15,6 +15,9 @@
 //! --test native -- radio`.
 
 #[cfg(target_os = "linux")]
+#[path = "native/appliance_e.rs"]
+mod appliance_e;
+#[cfg(target_os = "linux")]
 #[path = "native/apps.rs"]
 mod apps;
 #[cfg(target_os = "linux")]
@@ -48,6 +51,12 @@ mod review_c;
 #[path = "native/review_d.rs"]
 mod review_d;
 #[cfg(target_os = "linux")]
+#[path = "native/themed_d.rs"]
+mod themed_d;
+#[cfg(target_os = "linux")]
+#[path = "native/tray.rs"]
+mod tray;
+#[cfg(target_os = "linux")]
 #[path = "native/vocabulary.rs"]
 mod vocabulary;
 
@@ -65,6 +74,8 @@ fn main() {
             phase_d::CASES,
             chrome_d::CASES,
             review_d::CASES,
+            themed_d::CASES,
+            appliance_e::CASES,
         ]
         .concat(),
     ));

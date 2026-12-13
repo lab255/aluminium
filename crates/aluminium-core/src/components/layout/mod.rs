@@ -8,7 +8,7 @@
 //! | [`VStack`], [`HStack`] | A column or row with semantic spacing. | Gap [`Space::Control`](crate::theme::Space::Control); an `HStack` aligns first baselines. |
 //! | [`Grid`] | Rows and columns with shared column widths. | Gaps [`Space::Control`](crate::theme::Space::Control); a fitted column, then a filling one; rows align first baselines. |
 //! | [`Inset`] | Padding by a space. | [`Space::Md`](crate::theme::Space::Md) on every edge. |
-//! | [`Page`] | The content root of a window or pane. | Fills, margin [`Space::WindowMargin`](crate::theme::Space::WindowMargin), clamped to `content_max_width`, scrolls on overflow. |
+//! | [`Page`] | The content root of a window or pane. | Fills, margin [`Space::WindowMargin`](crate::theme::Space::WindowMargin) at the sides and [`Space::WindowMarginBlock`](crate::theme::Space::WindowMarginBlock) above and below, clamped to `content_max_width` ([`PageWidth::Readable`]), scrolls on overflow. |
 //! | [`ControlSizeScope`] | A control size for every control inside. | — |
 //!
 //! Stacks, grids and pages align the *visible* edges of their controls
@@ -30,9 +30,9 @@ mod stack;
 mod tests;
 
 pub use control_size::{use_control_size, ControlSizeScope};
-pub use grid::{ColumnWidth, Grid, GridColumn, GridItem, GridProps};
+pub use grid::{ColumnWidth, Grid, GridCollapse, GridColumn, GridItem, GridProps};
 pub use inset::{Inset, InsetProps};
-pub use page::{Page, PageProps, PageScroll};
+pub use page::{Page, PageProps, PageScroll, PageWidth};
 pub use stack::{HStack, StackProps, VStack};
 
 use crate::style::Style;

@@ -92,7 +92,13 @@ pub(crate) use store::{TextOutcome, Tree};
 ///
 /// Version 6 (WS-4D2): `SplitPane` gained `role`, a new `PaneRole`
 /// (content, sidebar or inspector).
-pub const PROTOCOL_VERSION: u32 = 6;
+///
+/// Version 7 (WS-9 Phase D):
+/// `Mutation::SetWindowBackground` and
+/// `Capabilities::window_background_updates`; a style's grid carries its
+/// collapse (`GridCollapse::Stack`) and a grid cell whether it lies
+/// behind the others; `MetricToken::RadiusGroup` is a token name.
+pub const PROTOCOL_VERSION: u32 = 7;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust

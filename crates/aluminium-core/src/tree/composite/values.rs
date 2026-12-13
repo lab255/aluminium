@@ -27,7 +27,7 @@ pub fn space_named(name: &str) -> Option<Space> {
 }
 
 /// Every metric token, in declaration order.
-pub(crate) const METRIC_TOKENS: [MetricToken; 21] = [
+pub(crate) const METRIC_TOKENS: [MetricToken; 22] = [
     MetricToken::SpacingXxs,
     MetricToken::SpacingXs,
     MetricToken::SpacingSm,
@@ -49,6 +49,7 @@ pub(crate) const METRIC_TOKENS: [MetricToken; 21] = [
     MetricToken::ControlHeightLarge,
     MetricToken::FocusRingWidth,
     MetricToken::FocusRingOffset,
+    MetricToken::RadiusGroup,
 ];
 
 /// The metric token named `name` (its variant name).
@@ -158,7 +159,8 @@ mod tests {
                 | M::ControlHeightRegular
                 | M::ControlHeightLarge
                 | M::FocusRingWidth
-                | M::FocusRingOffset => METRIC_TOKENS.contains(&token),
+                | M::FocusRingOffset
+                | M::RadiusGroup => METRIC_TOKENS.contains(&token),
             }
         }
         assert!(METRIC_TOKENS.iter().all(|t| listed(*t)));

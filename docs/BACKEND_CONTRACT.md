@@ -158,6 +158,10 @@ debug; ignore in release).
   content size, and min content size. Show it only after the whole initial
   batch is applied (so the first paint is fully laid out).
 * `SetWindowTitle`.
+* `SetWindowBackground { window, background }` — replace the background
+  `CreateWindow` gave the window, as if it had been created with this one
+  (see [Window backgrounds](#window-backgrounds)). Only sent to a backend
+  that claims `window_background_updates`.
 * `ShowFileDialog { id, window, kind, options }` — after the current batch is
   fully applied, present one native open/save panel for `window`, then deliver
   exactly one `FileDialogCompleted { id, path }` or `FileDialogFinished`
@@ -1820,13 +1824,45 @@ nothing; the headless reference records each message in
 
 The headless reference claims all of these except `surface_roles` and
 `icons`. It validates both, but does not claim them, because it draws
-nothing. The wire format is `PROTOCOL_VERSION` 6: version 2 added
+nothing. The wire format is `PROTOCOL_VERSION` 7: version 2 added
 `style` and `subtitle` to `CreateWindow` and `WindowOptions`,
 version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
 colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
 `Mutation::Announce`, version 4 (WS-3 Phase B) added composites below
 the tree-ops seam, version 5 (WS-2 Phase C) added the
 `surface_key_equivalents` and `surface_accessibility_state`
-capabilities, and version 6 (WS-4D2) added `SplitPane.role` and its
-`PaneRole` (content, sidebar or inspector). A message with any other version is refused with
+capabilities, version 6 (WS-4D2) added `SplitPane.role` and its
+`PaneRole` (content, sidebar or inspector), and version 7 (WS-9 Phase D)
+added `Mutation::SetWindowBackground` (see [Window backgrounds](#window-backgrounds)),
+the grid's collapse and behind cells, and `MetricToken::RadiusGroup`.
+A message with any other version is refused with
 a version error.
+
+## Window backgrounds
+
+A theme can paint its own windows (WS-9 Phase D): built-in kits set
+`Theme::window_background` to their `WindowBackground` token, platform
+presets leave it `None`. When a window was created with
+`WindowBackground::Default`, the core follows the theme with
+`SetWindowBackground`: `Solid(colour)` resolved in the window's effective
+appearance, sent again when the theme or the window's appearance changes the
+colour, and `Default` when the theme goes back to one that leaves the window
+to the platform. It is ordered after the window's `CreateWindow` in the same
+batch. A window the app gave an explicit background keeps it; nothing is
+sent for it.
+
+The backend applies the background as it would `CreateWindow`'s:
+`Default` restores the platform's own window background, `Solid` fills the
+content area behind every widget, `Glass` uses the platform material. The
+change must not resize the window, move its content or change its
+appearance.
+
+| Capability | Covers |
+|------------|--------|
+| `window_background_updates` | `Mutation::SetWindowBackground`. |
+
+The headless reference claims it and records the result in
+`FakeWindow::background` (counted in `FakeWindow::background_updates`).
+Native backends leave it off until they implement it (WS-4D, WS-5D, WS-6D);
+without it, a kit's window keeps the platform background and only the
+widgets take the theme's colours. Wire: `PROTOCOL_VERSION` 7.
