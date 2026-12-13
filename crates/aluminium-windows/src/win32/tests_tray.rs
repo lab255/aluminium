@@ -676,7 +676,6 @@ fn return_skips_a_hidden_or_disabled_default_role_surface() {
     let _serial = serial();
     let (surface, button) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
     let (s, b) = (surface.clone(), button.clone());
-    let show = signal(true);
     let app = App::new().window(
         Window::new("Roles", move || {
             let (s, b) = (s.clone(), b.clone());
@@ -687,12 +686,10 @@ fn return_skips_a_hidden_or_disabled_default_role_surface() {
                         .role(ButtonRole::Default)
                         .on_click(move || b.set(b.get() + 1)),
                 )
-                .child(Button::new("Hide").on_click(move || show.set(false)))
                 .child(
                     Surface::new()
                         .width(80.0)
                         .height(30.0)
-                        .hidden(move || !show.get())
                         .on_click(move || s.set(s.get() + 1)),
                 )
                 .into()
@@ -719,7 +716,15 @@ fn return_skips_a_hidden_or_disabled_default_role_surface() {
         .unwrap();
     press(&mut driver, Key::Enter);
     assert_eq!((surface.get(), button.get()), (1, 0), "the surface first");
-    click(&mut driver, "Hide");
+    // Hidden as the core hides it (clicking a push button would leave it
+    // focused, and a focused push button takes Return itself).
+    driver
+        .apply_mutations(vec![Mutation::SetProp {
+            id: target,
+            prop: Prop::Hidden(true),
+        }])
+        .unwrap();
+    driver.pump(SETTLE);
     press(&mut driver, Key::Enter);
     assert_eq!(
         (surface.get(), button.get()),

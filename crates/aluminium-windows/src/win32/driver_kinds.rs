@@ -397,17 +397,24 @@ impl Win32TestDriver {
     pub fn log_scroll_wheel(&mut self, id: WidgetId, notches: i32) -> Result<(), String> {
         let hwnd = super::log_view::hwnd(self.shared(), id)
             .ok_or_else(|| format!("no log view {}", id.0))?;
-        let delta = (notches * 120) as i16 as u16 as usize;
-        // SAFETY: a live control of this thread; the pointer position is
-        // unused by the EDIT's wheel handling.
-        unsafe {
-            SendMessageW(
-                hwnd,
-                WM_MOUSEWHEEL,
-                Some(WPARAM(delta << 16)),
-                Some(LPARAM(0)),
-            )
-        };
+        // A wheel delta is a 16-bit count of 120ths: send large turns in
+        // steps a message can carry.
+        let mut left = notches;
+        while left != 0 {
+            let step = left.clamp(-200, 200);
+            left -= step;
+            let delta = (step * 120) as i16 as u16 as usize;
+            // SAFETY: a live control of this thread; the pointer position
+            // is unused by the EDIT's wheel handling.
+            unsafe {
+                SendMessageW(
+                    hwnd,
+                    WM_MOUSEWHEEL,
+                    Some(WPARAM(delta << 16)),
+                    Some(LPARAM(0)),
+                )
+            };
+        }
         self.pump(Duration::from_millis(50));
         Ok(())
     }

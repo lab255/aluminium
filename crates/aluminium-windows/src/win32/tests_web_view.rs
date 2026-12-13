@@ -342,6 +342,8 @@ fn an_allowed_link_navigates() {
     assert_eq!(p.seen.requests.borrow().len(), 1);
 }
 
+/// A page's own script setting `location` (with no user gesture behind
+/// it) is asked about as `Other`.
 #[test]
 fn a_script_navigation_is_asked_about_as_other() {
     let _serial = serial();
@@ -349,18 +351,26 @@ fn a_script_navigation_is_asked_about_as_other() {
         return;
     }
     let mut p = open(Some(Rc::new(|_| false)));
-    let c = file_url(&p.dir, "c.html");
-    p.driver.web_navigate(p.id, &c).expect("navigate");
+    std::fs::write(
+        p.dir.join("jump.html"),
+        "<!doctype html><title>jump</title>\
+         <script>setTimeout(function () { location.href = 'c.html'; }, 200);</script>",
+    )
+    .expect("jump.html");
+    let (url, jump) = (p.url, file_url(&p.dir, "jump.html"));
+    p.run(move || url.set(jump.clone()));
     let seen = p.seen.clone();
-    assert!(p
-        .driver
-        .pump_until(WAIT, |_| !seen.requests.borrow().is_empty()));
+    assert!(
+        p.driver
+            .pump_until(WAIT, |_| !seen.requests.borrow().is_empty()),
+        "the script's navigation was not asked about"
+    );
     let (url, kind, new_window) = p.seen.requests.borrow()[0].clone();
     assert!(url.ends_with("/c.html"), "{url}");
     assert_eq!(kind, NavigationKind::Other);
     assert!(!new_window);
     p.settle(Duration::from_millis(500));
-    assert!(p.url().ends_with("/a.html"), "refused: {}", p.url());
+    assert!(p.url().ends_with("/jump.html"), "refused: {}", p.url());
 }
 
 #[test]
@@ -500,10 +510,19 @@ fn a_failed_load_drops_the_messages_queued_for_it() {
     }
     let mut p = open(None);
     let (url, missing, handle) = (p.url, file_url(&p.dir, "missing.html"), p.handle.clone());
+    // As in `a_message_sent_with_a_new_url_waits_for_the_new_page`: an
+    // effect newer than the `Url` effect posts after `SetProp(Url)`, so
+    // the message waits for the load (a message posted before it would
+    // rightly go to the page still shown).
     p.run(move || {
-        url.set(missing.clone());
-        assert!(handle.post_message("for the missing page"));
+        let handle = handle.clone();
+        effect(move || {
+            if url.get().ends_with("/missing.html") {
+                assert!(handle.post_message("for the missing page"));
+            }
+        });
     });
+    p.run(move || url.set(missing.clone()));
     let id = p.id;
     assert!(
         p.driver.pump_until(WAIT, |d| d.web_view_idle(id)),
