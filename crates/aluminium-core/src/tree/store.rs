@@ -732,7 +732,7 @@ impl Tree {
         }
         let gone = node.children.split_off(start);
         for child in gone {
-            self.remove_subtree(child, &mut removed);
+            self.remove_or_rescue(child, &mut removed);
         }
         // Any removal reshapes the taffy tree, whether or not a native
         // widget was involved (virtual columns and spacers still occupy
@@ -761,6 +761,21 @@ impl Tree {
         removed
     }
 
+    /// Remove the unlinked child `key` of a node being removed, unless it
+    /// is slotted: a slotted node outlives the expansion that placed it, so
+    /// it is detached (its widgets destroyed, the node kept) and reported
+    /// as an orphan for its owner to place again.
+    fn remove_or_rescue(&mut self, key: LKey, removed: &mut Removed) {
+        if self.nodes[key].slot_owner.is_some() {
+            self.unlink_taffy(key);
+            self.nodes[key].parent = None;
+            self.detach_subtree(key, removed);
+            removed.orphans.push(self.nodes[key].id);
+        } else {
+            self.remove_subtree(key, removed);
+        }
+    }
+
     /// Destroy native widgets leaf-first, drop logical and taffy nodes, and
     /// clear lookup entries. The caller has unlinked `key` from its parent.
     pub(crate) fn remove_subtree(&mut self, key: LKey, removed: &mut Removed) {
@@ -769,15 +784,7 @@ impl Tree {
         };
         let children = std::mem::take(&mut node.children);
         for child in children {
-            if self.nodes[child].slot_owner.is_some() {
-                // A slotted node outlives the expansion that placed it.
-                self.unlink_taffy(child);
-                self.nodes[child].parent = None;
-                self.detach_subtree(child, removed);
-                removed.orphans.push(self.nodes[child].id);
-            } else {
-                self.remove_subtree(child, removed);
-            }
+            self.remove_or_rescue(child, removed);
         }
         let node = self.nodes.remove(key).expect("node exists");
         self.ids.remove(&node.id);

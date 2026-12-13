@@ -739,3 +739,57 @@ fn random_composite_batches_never_panic() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Review fixes (PR #49)
+
+fn label(id: u64, text: &str) -> Vec<Op> {
+    use crate::Prop;
+    vec![
+        Op::CreateNode {
+            id: NodeId(id),
+            kind: NodeKind::Label,
+        },
+        Op::SetProp {
+            id: NodeId(id),
+            prop: Prop::Text(text.into()),
+        },
+    ]
+}
+
+/// Moving a slotted node within its slot keeps every node alive (a
+/// re-render's tail removal must rescue directly slotted children too).
+#[test]
+fn reordering_a_slot_keeps_its_children() {
+    let mut ops = vec![create(1, "VStack")];
+    ops.extend(label(2, "A"));
+    ops.extend(label(3, "B"));
+    ops.extend([slot(1, "children", 2), slot(1, "children", 3), open(1)]);
+    let mut ui = client(&ops);
+    ui.core()
+        .apply_ops(&[Op::InsertSlotChild {
+            parent: NodeId(1),
+            slot: "children".into(),
+            child: NodeId(3),
+            before: Some(NodeId(2)),
+        }])
+        .unwrap();
+    ui.flush();
+    let window = *ui.windows.keys().next().unwrap();
+    let order: Vec<String> = ui
+        .native_children(NativeParent::Window(window))
+        .into_iter()
+        .map(|w| ui.widget(w).text.clone())
+        .collect();
+    assert_eq!(order, ["B", "A"]);
+    // Both nodes are still the client's.
+    use crate::Prop;
+    ui.core()
+        .apply_ops(&[Op::SetProp {
+            id: NodeId(2),
+            prop: Prop::Text("A2".into()),
+        }])
+        .unwrap();
+    ui.flush();
+    assert!(ui.has_text("A2"));
+}
