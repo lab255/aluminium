@@ -1832,3 +1832,64 @@ fn without_modal_surfaces_a_dialog_leaves_return_to_the_window() {
     assert_eq!(*hits.borrow(), ["dialog ok", "window cancel"]);
     assert_eq!(ui.alerts.len(), 0);
 }
+
+/// Windows conventions (`ReturnKey::FocusedControl`): Return on a focused
+/// "Open" button opens a modal dialog. With the dialog up, the focused
+/// button and a focused text field behind it are inert: Return goes to
+/// the dialog's default instead of opening a second dialog or submitting
+/// the field.
+#[test]
+fn a_focused_control_behind_a_modal_gets_no_key() {
+    use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
+    let hits = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+    let h = hits.clone();
+    let app = App::new().window(Window::new("Main", move || {
+        let (h, hs) = (h.clone(), h.clone());
+        Column::new()
+            .child(
+                TextInput::new()
+                    .test_id("field")
+                    .on_submit(move || hs.borrow_mut().push("submitted")),
+            )
+            .child(Button::new("Open").test_id("open").on_click(move || {
+                h.borrow_mut().push("open");
+                let h = h.clone();
+                let handle: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+                let slot = handle.clone();
+                *handle.borrow_mut() =
+                    Some(show_modal_overlay(OverlayPlacement::Center, move || {
+                        let (h, slot) = (h.clone(), slot.clone());
+                        Button::new("Dialog OK")
+                            .role(ButtonRole::Default)
+                            .on_click(move || {
+                                h.borrow_mut().push("dialog ok");
+                                if let Some(d) = slot.borrow().as_ref() {
+                                    d.close();
+                                }
+                            })
+                            .into()
+                    }));
+            }))
+            .into()
+    }));
+    let mut ui = HeadlessUi::with_metrics(app, On(Platform::Windows));
+    let modals = |ui: &HeadlessUi| ui.widgets.values().filter(|w| w.chrome.modal).count();
+    let open = ui.find_by_test_id("open").unwrap();
+    ui.focus(open);
+    assert_eq!(press(&mut ui, Key::Enter), Some(open), "opens the dialog");
+    assert_eq!(modals(&ui), 1);
+    // Focus stays on "Open", behind the dialog: Return is the dialog's.
+    assert_eq!(ui.focused(), Some(open));
+    press(&mut ui, Key::Enter);
+    assert_eq!(modals(&ui), 0, "the dialog closed; no second one opened");
+    // A focused field behind the dialog does not submit.
+    let field = ui.find_by_test_id("field").unwrap();
+    ui.focus(field);
+    ui.click("Open");
+    press(&mut ui, Key::Enter);
+    assert_eq!(
+        *hits.borrow(),
+        ["open", "dialog ok", "open", "dialog ok"],
+        "nothing behind the dialog took Return"
+    );
+}

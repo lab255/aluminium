@@ -578,11 +578,14 @@ consumes it ends dispatch. "Plain" means no modifiers.
 
    **Modal surfaces.** With `modal_surfaces`, while a window shows a
    visible `Surface` with `Modal(true)` (an in-window dialog on the overlay
-   layer, from `show_modal_overlay`), steps 3 and 4 consider only the
+   layer, from `show_modal_overlay`), every step considers only the
    widgets inside the topmost such surface (the last in document order):
    the dialog's default and cancel buttons take Return and Escape, and
    the window's buttons, role surfaces and key equivalents beneath it are
-   inert until it closes. Menu shortcuts (step 3) still work. Focus is
+   inert until it closes. A control behind the dialog that still has
+   focus gets no key at all (step 2 is skipped for it, so Return does not
+   press a focused button or submit a field beneath the dialog), and the
+   key goes on to the dialog's roles. Menu shortcuts (step 3) still work. Focus is
    not trapped by the protocol (the app autofocuses the dialog's first
    control). Without the capability the core sends no `Modal`, and dispatch
    runs over the whole window.
@@ -1797,7 +1800,10 @@ nothing; the headless reference records each message in
 | `modal_surfaces` | `Prop::Modal`: key equivalents and button roles stay inside the topmost modal surface (keyboard dispatch). |
 
 The headless reference claims all of these except `surface_roles` and
-`icons`. The wire format is `PROTOCOL_VERSION` 2 from this phase on:
-`CreateWindow` and `WindowOptions` gained `style` and `subtitle`, so a
-version 1 message is refused with a version error. It validates both, but does not claim them, because it draws
-nothing.
+`icons`. It validates both, but does not claim them, because it draws
+nothing. The wire format is `PROTOCOL_VERSION` 3: version 2 added
+`style` and `subtitle` to `CreateWindow` and `WindowOptions`, and
+version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
+colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
+`Mutation::Announce`. A message with any other version is refused with
+a version error.

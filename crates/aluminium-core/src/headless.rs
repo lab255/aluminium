@@ -1633,6 +1633,15 @@ impl HeadlessUi {
         self.move_focus(Some(next));
     }
 
+    /// The topmost (last in document order) visible modal surface in
+    /// `window`, if one is shown.
+    fn topmost_modal(&self, window: WindowId) -> Option<WidgetId> {
+        self.widgets_in_order(window)
+            .into_iter()
+            .rev()
+            .find(|id| self.widgets[id].chrome.modal && !self.is_hidden(*id))
+    }
+
     /// Simulate a key press while `id` has focus: [`HeadlessUi::press_key`]
     /// in `id`'s window, asserting that `id` is the focused widget.
     pub fn key_down(&mut self, id: WidgetId, key: Key, modifiers: Modifiers) -> Option<WidgetId> {
@@ -1680,8 +1689,9 @@ impl HeadlessUi {
     ///    clickable surface with that role (`surface_button_roles`), the
     ///    topmost first, then a native button, in document order.
     ///
-    /// While a modal surface (`Prop::Modal`) is shown in `window`, steps 3
-    /// and 4 consider only the widgets inside the topmost one.
+    /// While a modal surface (`Prop::Modal`) is shown in `window`, every
+    /// step considers only the widgets inside the topmost one: a focused
+    /// control behind it gets no key, which goes on to step 3.
     pub fn press_key(
         &mut self,
         window: WindowId,
@@ -1689,9 +1699,15 @@ impl HeadlessUi {
         modifiers: Modifiers,
     ) -> Option<WidgetId> {
         let plain = modifiers.is_empty();
-        let focused = self
-            .focused
-            .filter(|id| self.widgets.contains_key(id) && self.window_of(*id) == window);
+        // While a modal surface is shown, the widgets behind it are inert:
+        // a focused control outside it gets no key (it falls through to
+        // the modal's roles), and equivalents and roles stay inside it.
+        let modal = self.topmost_modal(window);
+        let focused = self.focused.filter(|id| {
+            self.widgets.contains_key(id)
+                && self.window_of(*id) == window
+                && modal.is_none_or(|modal| self.is_inside(*id, modal))
+        });
         if let Some(id) = focused {
             let w = &self.widgets[&id];
             let (kind, clickable, focusable, composing, checked) =
@@ -1779,14 +1795,8 @@ impl HeadlessUi {
             return None;
         }
         let mut in_order = self.widgets_in_order(window);
-        // While a modal surface is shown, key equivalents and roles stay
-        // inside the topmost one (last in document order).
-        let modal = in_order
-            .iter()
-            .rev()
-            .copied()
-            .find(|id| self.widgets[id].chrome.modal && !self.is_hidden(*id));
-        if let Some(modal) = modal {
+        // The focused surface's handler may have opened or closed a modal.
+        if let Some(modal) = self.topmost_modal(window) {
             in_order.retain(|id| self.is_inside(*id, modal));
         }
         // Role surfaces (a popover's scrim, a themed default or cancel
