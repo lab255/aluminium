@@ -945,6 +945,23 @@ fn the_sidebar_controls_meet_the_idioms_hit_target() {
         );
         ui.resize(W, 500.0, 500.0);
         check(&ui, "in the composed toolbar");
+        // A compact detail's Back too.
+        let shown = signal(true);
+        let mut ui = mount(
+            notes(signal(Some("all")), shown, false),
+            platform,
+            Caps::Full,
+        );
+        ui.resize(W, 500.0, 500.0);
+        let back = tagged(&ui, tags::DETAIL_BACK);
+        assert_eq!(back.len(), 1, "{name}");
+        let f = ui.absolute_frame(back[0]);
+        assert!(
+            f.width >= target && f.height >= target,
+            "{name} Back: {}x{} below {target}",
+            f.width,
+            f.height
+        );
     }
 }
 

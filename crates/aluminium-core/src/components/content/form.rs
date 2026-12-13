@@ -246,14 +246,21 @@ impl Section {
             let (items, key, row) = (items.clone(), key.clone(), row.clone());
             let source = items.clone();
             let keyer = key.clone();
+            // The last item's key, read from the items once per change and
+            // shared by the rows (each asking the items itself would read
+            // them once per row).
+            let last_key = {
+                let (items, key) = (items.clone(), key.clone());
+                crate::reactive::memo(move || items().last().map(|l| key(l)))
+            };
             crate::view::list_keyed(
                 move || source(),
                 move |item| keyer(item),
                 move |_, item| {
                     let own = key(item);
-                    let (items, key, after) = (items.clone(), key.clone(), env.after.clone());
+                    let after = env.after.clone();
                     let last: Gate =
-                        Rc::new(move || !after() && items().last().is_some_and(|l| key(l) == own));
+                        Rc::new(move || !after() && last_key.with(|l| l.as_ref() == Some(&own)));
                     keyed_row(&row(item), env.p, Last::When(last), env.enabled.clone())
                 },
             )

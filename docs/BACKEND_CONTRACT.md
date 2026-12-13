@@ -1889,7 +1889,7 @@ nothing; the headless reference records each message in
 
 The headless reference claims all of these except `surface_roles` and
 `icons`. It validates both, but does not claim them, because it draws
-nothing. The wire format is `PROTOCOL_VERSION` 8: version 2 added
+nothing. The wire format is `PROTOCOL_VERSION` 9: version 2 added
 `style` and `subtitle` to `CreateWindow` and `WindowOptions`,
 version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
 colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
@@ -1900,8 +1900,12 @@ capabilities, version 6 (WS-4D2) added `SplitPane.role` and its
 `PaneRole` (content, sidebar or inspector), version 7 (WS-9 Phase D)
 added `Mutation::SetWindowBackground` (see [Window backgrounds](#window-backgrounds)),
 the grid's collapse and behind cells, and `MetricToken::RadiusGroup`,
-and version 8 (WS-2 Phase C2) added `Prop::FieldChrome`,
-`Prop::Borderless` and the `borderless_text` capability. A message with
+version 8 (WS-2 Phase C2) added `Prop::FieldChrome`,
+`Prop::Borderless` and the `borderless_text` capability, and version 9
+(WS-10B2) added `Mutation::SetToolbarSearchText`,
+`Mutation::FocusToolbarItem`, the `toolbar_search_control` capability
+and a style's grid floor (`GridFloor`, a form's control column as a
+share of its grid's width). A message with
 any other version is refused with
 a version error.
 

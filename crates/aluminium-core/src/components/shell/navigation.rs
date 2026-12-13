@@ -937,6 +937,7 @@ fn content_and_detail(
             }
         }));
     }
+    let target = use_theme().with(|t| t.layout.min_hit_target);
     let back = show(stacked, move || {
         let icon = if platform == Platform::Windows {
             Icon::ArrowLeft
@@ -951,6 +952,11 @@ fn content_and_detail(
                     .a11y_label(back_title.clone())
                     .tooltip(back_title.clone())
                     .padding(Space::Xxs)
+                    // At least the idiom's minimum hit target.
+                    .min_width(target)
+                    .min_height(target)
+                    .align(crate::style::Align::Center)
+                    .justify(crate::style::Justify::Center)
                     .on_click(move || shown.set(false))
                     .child(crate::view::icons::icon(icon)),
                 tags::DETAIL_BACK,

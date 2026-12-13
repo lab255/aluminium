@@ -10,6 +10,7 @@ use crate::reactive::{signal, Signal};
 use crate::theme::{FormContext, FormStyle, Theme};
 use crate::view::{Select, Text, TextInput, View};
 use crate::{App, Window};
+use std::rc::Rc;
 
 #[derive(Clone, Copy)]
 struct Settings {
@@ -1609,6 +1610,33 @@ fn a_disabled_section_disables_a_keyed_list_inside_a_field() {
         ui.perform(second, &click).expect("enabled again");
         assert_eq!(runs.get(), 1, "{name}");
     }
+}
+
+/// Keyed rows read their items a fixed number of times on mount, however
+/// many rows there are: whether a row is the last is worked out once per
+/// change, not by each row reading every item.
+#[test]
+fn keyed_rows_read_their_items_a_fixed_number_of_times() {
+    let reads = |n: u32| {
+        let count = Rc::new(std::cell::Cell::new(0u32));
+        let counter = count.clone();
+        let _ui = run(macos(), 560.0, 600.0, move || {
+            let counter = counter.clone();
+            Page::new()
+                .child(Form::new().section(Section::new("Rows").rows_keyed(
+                    move || {
+                        counter.set(counter.get() + 1);
+                        (0..n).collect::<Vec<_>>()
+                    },
+                    |k| *k,
+                    |k| Field::new(format!("Row {k}"), TextInput::new).into(),
+                )))
+                .into()
+        });
+        count.get()
+    };
+    let (few, many) = (reads(16), reads(64));
+    assert_eq!(few, many, "16 rows read {few} times, 64 rows {many}");
 }
 
 // ---------------------------------------------------------------------------
