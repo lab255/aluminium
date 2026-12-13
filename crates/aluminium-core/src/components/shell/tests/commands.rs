@@ -1,1 +1,311 @@
-//! Tests: commands.
+//! Commands: every declared command is reachable on every idiom and
+//! capability set; menus, toolbar items and buttons share its state; a
+//! disabled command does nothing; a confirmation asks first.
+
+use super::{mount, Caps, CAPS, PLATFORMS};
+use crate::components::shell::{
+    command_reachability, Alert, AlertAction, Command, CommandButton, CommandGroup, CommandMenu,
+    CommandRole, Commands, Settings, SettingsPane, Toolbar, ToolbarItem,
+};
+use crate::inspect::{AlertResponse, BackendTestDriver};
+use crate::protocol::{Icon, Key, Modifiers, Shortcut, ToolbarPlacement, WindowId};
+use crate::reactive::{signal, Signal};
+use crate::theme::Platform;
+use crate::view::{Button, Column, Text};
+use crate::{App, Window};
+
+const W: WindowId = WindowId(1);
+
+/// The contacts app of `DESIGN_SYSTEM.md` §7.1, reduced: commands in File,
+/// Edit, View, a menu of its own and App, settings, and a toolbar showing
+/// two of the commands.
+fn contacts(log: Signal<Vec<&'static str>>, selected: Signal<bool>) -> App {
+    App::new()
+        .name("Contacts")
+        .commands(move || {
+            Commands::standard()
+                .group(
+                    CommandGroup::File,
+                    [Command::new("contact.new", "New Contact")
+                        .icon(Icon::Add)
+                        .shortcut(Shortcut::primary('n'))
+                        .on_invoke(move || log.update(|l| l.push("new")))],
+                )
+                .group(
+                    CommandGroup::Edit,
+                    [Command::new("contact.duplicate", "Duplicate")
+                        .enabled(selected)
+                        .on_invoke(move || log.update(|l| l.push("duplicate")))],
+                )
+                .group(
+                    CommandGroup::View,
+                    [Command::new("view.inspector", "Show Inspector")
+                        .icon(Icon::Inspector)
+                        .checked(false)],
+                )
+                .group(
+                    CommandGroup::Custom("Contact".into()),
+                    [Command::new("contact.delete", "Delete Contact")
+                        .icon(Icon::Delete)
+                        .role(CommandRole::Destructive)
+                        .enabled(selected)
+                        .confirm(
+                            Alert::new("Delete this contact?")
+                                .action(AlertAction::destructive("Delete"))
+                                .action(AlertAction::cancel()),
+                        )
+                        .on_invoke(move || log.update(|l| l.push("delete")))],
+                )
+                .group(
+                    CommandGroup::App,
+                    [Command::new("app.about", "About Contacts").role(CommandRole::About)],
+                )
+        })
+        .settings(|| {
+            Settings::new().pane(SettingsPane::new("General", Icon::Settings, || {
+                Text::new("general")
+            }))
+        })
+        .window(
+            Window::new("Contacts", move || {
+                Column::new()
+                    .child(Text::new("content"))
+                    .child(Button::command("contact.duplicate"))
+                    .into()
+            })
+            .size(800.0, 500.0)
+            .toolbar(|| {
+                Toolbar::new()
+                    .item(ToolbarItem::command("contact.new").placement(ToolbarPlacement::Primary))
+                    .item(ToolbarItem::command("contact.delete"))
+                    .into()
+            }),
+        )
+}
+
+/// What [`contacts`] declares, as `command_reachability` takes it.
+fn declared(platform: Platform) -> Vec<(String, String)> {
+    let settings = match platform {
+        Platform::MacOS => "Settings…",
+        Platform::Windows => "Settings",
+        _ => "Preferences",
+    };
+    [
+        ("contact.new", "New Contact"),
+        ("contact.duplicate", "Duplicate"),
+        ("view.inspector", "Show Inspector"),
+        ("contact.delete", "Delete Contact"),
+        ("app.about", "About Contacts"),
+        ("app.settings", settings),
+    ]
+    .into_iter()
+    .map(|(a, b)| (a.to_string(), b.to_string()))
+    .collect()
+}
+
+#[test]
+fn every_declared_command_is_reachable_on_every_idiom_and_capability_set() {
+    for (name, platform) in PLATFORMS {
+        for caps in CAPS {
+            let mut ui = mount(contacts(signal(vec![]), signal(true)), platform, caps);
+            let missing = command_reachability(&mut ui, W, &declared(platform));
+            assert!(
+                missing.is_empty(),
+                "{name} {caps:?}: unreachable {missing:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn without_a_menu_bar_the_primary_menu_reaches_every_command() {
+    for (name, platform) in PLATFORMS {
+        for caps in CAPS {
+            let core = crate::runtime::UiCore::new(
+                contacts(signal(vec![]), signal(true)).theme(super::theme(platform)),
+            );
+            core.set_metrics(super::On(platform));
+            let mut c = caps.capabilities();
+            c.menu_bar = false;
+            let mut ui = crate::headless::HeadlessUi::from_core(core, c);
+            let batch = ui.core().init();
+            ui.apply_mutations(batch);
+            assert!(ui.menu_bar.is_none(), "{name}");
+            let missing = command_reachability(&mut ui, W, &declared(platform));
+            assert!(
+                missing.is_empty(),
+                "{name} {caps:?}: unreachable {missing:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn reachability_reports_a_command_no_surface_shows() {
+    let mut ui = mount(
+        contacts(signal(vec![]), signal(true)),
+        Platform::MacOS,
+        Caps::Full,
+    );
+    let mut declared = declared(Platform::MacOS);
+    declared.push(("ghost".into(), "Ghost".into()));
+    assert_eq!(
+        command_reachability(&mut ui, W, &declared),
+        vec!["Ghost".to_string()]
+    );
+}
+
+#[test]
+fn the_menu_bar_follows_the_idiom() {
+    for (name, platform) in PLATFORMS {
+        let ui = mount(contacts(signal(vec![]), signal(true)), platform, Caps::Full);
+        let titles: Vec<String> = ui
+            .menu_bar
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|m| m.title.clone())
+            .collect();
+        let want: &[&str] = match platform {
+            Platform::MacOS => &[
+                "Contacts", "File", "Edit", "View", "Contact", "Window", "Help",
+            ],
+            _ => &["File", "Edit", "View", "Contact", "Help"],
+        };
+        assert_eq!(titles, want, "{name}");
+        match platform {
+            Platform::MacOS => {
+                assert!(ui.menu_item(&["Contacts", "Settings…"]).is_some());
+                assert!(ui.menu_item(&["Contacts", "Quit Contacts"]).is_some());
+            }
+            Platform::Windows => {
+                assert!(ui.menu_item(&["File", "Settings"]).is_some());
+                assert!(ui.menu_item(&["File", "Exit"]).is_some());
+                assert!(ui.menu_item(&["Help", "About Contacts"]).is_some());
+            }
+            _ => {
+                assert!(ui.menu_item(&["File", "Preferences"]).is_some());
+                assert!(ui.menu_item(&["File", "Quit"]).is_some());
+            }
+        }
+        let settings = match platform {
+            Platform::MacOS => ui.menu_item(&["Contacts", "Settings…"]),
+            Platform::Windows => ui.menu_item(&["File", "Settings"]),
+            _ => ui.menu_item(&["File", "Preferences"]),
+        };
+        assert_eq!(
+            settings.unwrap().shortcut,
+            Some(Shortcut::new(Key::Character(','), Modifiers::PRIMARY)),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn every_surface_shares_the_commands_state_and_a_disabled_command_does_nothing() {
+    let log = signal(vec![]);
+    let selected = signal(false);
+    let mut ui = mount(contacts(log, selected), Platform::MacOS, Caps::Full);
+    // Disabled: the menu item, the toolbar item and the button.
+    assert!(!ui.menu_item(&["Edit", "Duplicate"]).unwrap().enabled);
+    assert!(!ui.toolbar_item(W, "Delete Contact").unwrap().enabled);
+    let button = ui.find_by_text("Duplicate").unwrap();
+    assert!(!ui.widgets[&button].enabled);
+    assert!(ui.choose_menu_item(&["Edit", "Duplicate"]).is_err());
+    selected.set(true);
+    ui.flush();
+    assert!(ui.menu_item(&["Edit", "Duplicate"]).unwrap().enabled);
+    assert!(ui.toolbar_item(W, "Delete Contact").unwrap().enabled);
+    assert!(ui.widgets[&button].enabled);
+    ui.click("Duplicate");
+    ui.choose_menu_item(&["Edit", "Duplicate"]).unwrap();
+    assert_eq!(log.get(), vec!["duplicate", "duplicate"]);
+    // A shortcut invokes its command.
+    ui.press_key(W, Key::Character('n'), Modifiers::PRIMARY);
+    assert_eq!(log.get(), vec!["duplicate", "duplicate", "new"]);
+    let new = ui.toolbar_item(W, "New Contact").unwrap();
+    assert_eq!(new.icon, Some(Icon::Add));
+    let id = new.id;
+    ui.click_toolbar(W, id).unwrap();
+    assert_eq!(log.get().len(), 4);
+}
+
+#[test]
+fn a_confirmed_command_runs_only_when_the_user_confirms() {
+    let log = signal(vec![]);
+    let mut ui = mount(contacts(log, signal(true)), Platform::MacOS, Caps::Full);
+    ui.respond_to_next_alert(AlertResponse::Key(Key::Escape))
+        .unwrap();
+    ui.choose_menu_item(&["Contact", "Delete Contact"]).unwrap();
+    assert!(log.get().is_empty(), "cancelled");
+    ui.choose_menu_item(&["Contact", "Delete Contact"]).unwrap();
+    let (id, alert) = ui.only_alert();
+    let delete = alert
+        .buttons
+        .iter()
+        .position(|b| b.title == "Delete")
+        .unwrap();
+    ui.complete_alert(id, Some(delete));
+    assert_eq!(log.get(), vec!["delete"]);
+}
+
+#[test]
+fn a_command_menu_builds_a_context_menu_from_commands() {
+    let log = signal(vec![]);
+    let selected = signal(false);
+    let mut app = contacts(log, selected);
+    let first = app.windows.remove(0);
+    let builder = first.builder.clone();
+    let app = app.window(Window::new("Contacts", move || {
+        Column::new()
+            .child(
+                crate::view::Surface::new()
+                    .test_id("target")
+                    .context_menu(|| {
+                        CommandMenu::new()
+                            .command("contact.new")
+                            .separator()
+                            .command("contact.duplicate")
+                            .into()
+                    }),
+            )
+            .child(builder())
+            .into()
+    }));
+    let mut ui = mount(app, Platform::MacOS, Caps::Full);
+    let target = ui.find_by_test_id("target").unwrap();
+    ui.request_context_menu(target, 1.0, 1.0);
+    assert!(!ui.context_menu_item(&["Duplicate"]).unwrap().enabled);
+    ui.choose_context_menu_item(&["New Contact"]).unwrap();
+    assert_eq!(log.get(), vec!["new"]);
+}
+
+#[test]
+fn a_toggle_command_shows_its_checked_state() {
+    let on = signal(false);
+    let app = App::new()
+        .commands(move || {
+            Commands::new().group(
+                CommandGroup::View,
+                [Command::new("v.side", "Sidebar")
+                    .checked(on)
+                    .on_invoke(move || on.update(|v| *v = !*v))],
+            )
+        })
+        .window(
+            Window::new("t", || Text::new("x").into())
+                .toolbar(|| Toolbar::new().item(ToolbarItem::command("v.side")).into()),
+        );
+    let mut ui = mount(app, Platform::MacOS, Caps::Full);
+    assert_eq!(
+        ui.menu_item(&["View", "Sidebar"]).unwrap().checked,
+        Some(false)
+    );
+    assert_eq!(ui.toolbar_item(W, "Sidebar").unwrap().checked, Some(false));
+    ui.choose_menu_item(&["View", "Sidebar"]).unwrap();
+    assert_eq!(
+        ui.menu_item(&["View", "Sidebar"]).unwrap().checked,
+        Some(true)
+    );
+    assert_eq!(ui.toolbar_item(W, "Sidebar").unwrap().checked, Some(true));
+}

@@ -30,6 +30,9 @@ pub(crate) struct ShellShared {
     commands: RefCell<Option<Rc<CommandSet>>>,
     pub(crate) build_settings: RefCell<Option<Rc<dyn Fn() -> Settings>>>,
     pub(crate) settings: SettingsState,
+    /// The backend's platform, recorded as windows build (the menu bar is
+    /// built where no core is current).
+    platform: std::cell::Cell<Option<Platform>>,
 }
 
 /// The id of the command [`App::settings`] declares.
@@ -94,10 +97,13 @@ impl ShellShared {
 /// commands surface, the Settings shortcut) follow the platform, not the
 /// theme (`DESIGN_SYSTEM.md` §2.4).
 pub(crate) fn platform_idiom() -> Idiom {
-    let platform = crate::runtime::current_metrics()
-        .map(|m| m.platform())
-        .unwrap_or_else(Platform::current);
-    Idiom::for_platform(platform)
+    Idiom::for_platform(current_platform().unwrap_or_else(Platform::current))
+}
+
+/// The platform of the core building or handling an event here, if any.
+fn current_platform() -> Option<Platform> {
+    crate::runtime::with_current_host(|host, _, _| host.platform())
+        .or_else(|| crate::runtime::current_metrics().map(|m| m.platform()))
 }
 
 /// What each window of an app keeps for the shell components: its toast
@@ -117,6 +123,9 @@ pub(crate) struct ShellContext {
 /// Provide the shell context in a window's scope, as the window is built.
 /// Called by the runtime for every window, shell app or not.
 pub(crate) fn provide_window_shell(app: &App) {
+    if let (Some(shell), Some(platform)) = (&app.shell.0, current_platform()) {
+        shell.platform.set(Some(platform));
+    }
     if let (Some(shell), Some(first)) = (&app.shell.0, app.windows.first()) {
         let mut name = shell.name.borrow_mut();
         if name.is_none() {
@@ -237,7 +246,11 @@ impl App {
             }
         }
         self.menu_bar = Some(Rc::new(move || {
-            command::menu_bar(&shell, &platform_idiom())
+            let idiom = match current_platform().or(shell.platform.get()) {
+                Some(p) => Idiom::for_platform(p),
+                None => platform_idiom(),
+            };
+            command::menu_bar(&shell, &idiom)
         }));
     }
 }

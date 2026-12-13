@@ -24,6 +24,7 @@ mod app;
 mod command;
 mod dialog;
 mod navigation;
+mod reachability;
 mod settings;
 mod status;
 mod toast;
@@ -44,6 +45,7 @@ pub use navigation::{
     Inspector, InspectorProps, NavigationSplit, NavigationSplitProps, Sidebar, SidebarItem,
     SidebarItemProps, SidebarSection, Tab, TabProps, Tabs, TabsStyle,
 };
+pub use reachability::{command_reachability, declared_commands};
 pub use settings::{open_settings, Settings, SettingsPane, SettingsPaneProps};
 pub use status::{StatusBar, StatusBarProps};
 pub use toast::{use_toasts, Toast, ToastProps, Toasts};

@@ -90,3 +90,23 @@ pub(super) fn mount(app: App, platform: Platform, caps: Caps) -> HeadlessUi {
     ui.apply_mutations(batch);
     ui
 }
+
+/// The texts of the visible widgets tagged `tag`, in document order.
+pub(super) fn tagged_texts(ui: &HeadlessUi, tag: &str) -> Vec<String> {
+    tagged(ui, tag)
+        .into_iter()
+        .map(|id| ui.widgets[&id].text.clone())
+        .collect()
+}
+
+/// The visible widgets tagged `tag`, in creation order.
+pub(super) fn tagged(ui: &HeadlessUi, tag: &str) -> Vec<crate::protocol::WidgetId> {
+    let mut hits: Vec<(u64, crate::protocol::WidgetId)> = ui
+        .widgets
+        .iter()
+        .filter(|(id, _)| ui.core().polish_tag(**id) == Some(tag) && !ui.is_hidden(**id))
+        .map(|(id, w)| (w.order, *id))
+        .collect();
+    hits.sort();
+    hits.into_iter().map(|(_, id)| id).collect()
+}

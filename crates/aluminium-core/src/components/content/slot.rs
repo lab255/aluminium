@@ -116,6 +116,12 @@ impl From<Option<String>> for Bound<Option<String>> {
     }
 }
 
+impl From<bool> for Bound<bool> {
+    fn from(v: bool) -> Self {
+        Bound::Value(v)
+    }
+}
+
 impl From<f64> for Bound<f64> {
     fn from(v: f64) -> Self {
         Bound::Value(v)

@@ -1,1 +1,209 @@
-//! Tests: alert.
+//! Alerts and dialogs: order by idiom, Return and Escape by role, and a
+//! destructive action never the default.
+
+use super::{mount, theme, Caps, PLATFORMS};
+use crate::components::shell::{alert_order, ActionRole, Alert, AlertAction, Dialog};
+use crate::inspect::{AlertResponse, BackendTestDriver};
+use crate::protocol::{ButtonRole, Key, Modifiers, WindowId};
+use crate::reactive::signal;
+use crate::theme::{Idiom, Platform};
+use crate::view::{Button, Column, TextInput};
+use crate::{App, Window};
+
+const W: WindowId = WindowId(1);
+
+/// An alert with default, cancel and destructive actions: Save, Cancel,
+/// Don't Save.
+fn save_alert() -> Alert {
+    Alert::new("Save changes?")
+        .action(AlertAction::default("Save"))
+        .action(AlertAction::cancel())
+        .action(AlertAction::destructive("Don't Save"))
+}
+
+#[test]
+fn actions_are_ordered_by_the_idiom() {
+    use ActionRole::*;
+    let roles = [Default, Cancel, Destructive];
+    let titles = ["Save", "Cancel", "Don't Save"];
+    let expected = [
+        (Platform::MacOS, ["Don't Save", "Cancel", "Save"]),
+        (Platform::Windows, ["Save", "Don't Save", "Cancel"]),
+        (Platform::Linux, ["Cancel", "Don't Save", "Save"]),
+    ];
+    for (platform, want) in expected {
+        let order = alert_order(&Idiom::for_platform(platform), &roles);
+        let got: Vec<&str> = order.iter().map(|&i| titles[i]).collect();
+        assert_eq!(got, want, "{platform:?}");
+    }
+    // A destructive action with no default takes the primary place.
+    let roles = [Cancel, Destructive];
+    for (platform, want) in [
+        (Platform::MacOS, [0, 1]),
+        (Platform::Windows, [1, 0]),
+        (Platform::Linux, [0, 1]),
+    ] {
+        assert_eq!(
+            alert_order(&Idiom::for_platform(platform), &roles),
+            want,
+            "{platform:?}"
+        );
+    }
+}
+
+/// Mount a window whose button shows `alert` and records the choice.
+fn shown(
+    platform: Platform,
+    alert: impl Fn() -> Alert + 'static,
+) -> (
+    crate::headless::HeadlessUi,
+    crate::Signal<Vec<Option<usize>>>,
+) {
+    let chosen = signal(Vec::<Option<usize>>::new());
+    let app = App::new().window(Window::new("t", move || {
+        let alert = std::rc::Rc::new(alert());
+        Button::new("Ask")
+            .on_click(move || {
+                let a = (*alert).clone();
+                a.on_choose(move |c| chosen.update(|v| v.push(c))).show();
+            })
+            .into()
+    }));
+    (mount(app, platform, Caps::Full), chosen)
+}
+
+#[test]
+fn an_alert_is_ordered_per_idiom_and_return_and_escape_follow_roles() {
+    for (name, platform) in PLATFORMS {
+        let (mut ui, chosen) = shown(platform, save_alert);
+        ui.click("Ask");
+        let (_, alert) = ui.only_alert();
+        let titles: Vec<&str> = alert.buttons.iter().map(|b| b.title.as_str()).collect();
+        let want: &[&str] = match platform {
+            Platform::MacOS => &["Don't Save", "Cancel", "Save"],
+            Platform::Windows => &["Save", "Don't Save", "Cancel"],
+            _ => &["Cancel", "Don't Save", "Save"],
+        };
+        assert_eq!(titles, want, "{name}");
+        // The destructive button is never the default.
+        for b in &alert.buttons {
+            let role_ok = match b.title.as_str() {
+                "Save" => b.role == ButtonRole::Default,
+                "Cancel" => b.role == ButtonRole::Cancel,
+                _ => b.role == ButtonRole::Destructive,
+            };
+            assert!(role_ok, "{name}: {b:?}");
+        }
+        let id = ui.only_alert().0;
+        ui.complete_alert(id, None);
+
+        // Return chooses Save (declared 0), Escape Cancel (declared 1),
+        // wherever the idiom puts them.
+        ui.respond_to_next_alert(AlertResponse::Key(Key::Enter))
+            .unwrap();
+        ui.click("Ask");
+        ui.respond_to_next_alert(AlertResponse::Key(Key::Escape))
+            .unwrap();
+        ui.click("Ask");
+        assert_eq!(chosen.get(), vec![None, Some(0), Some(1)], "{name}");
+    }
+}
+
+#[test]
+fn return_never_chooses_a_destructive_action() {
+    for (name, platform) in PLATFORMS {
+        let (mut ui, chosen) = shown(platform, || {
+            Alert::new("Delete this contact?")
+                .action(AlertAction::destructive("Delete"))
+                .action(AlertAction::cancel())
+        });
+        ui.click("Ask");
+        let (_, alert) = ui.only_alert();
+        assert!(
+            alert.buttons.iter().all(|b| b.role != ButtonRole::Default),
+            "{name}: {:?}",
+            alert.buttons
+        );
+        let id = ui.only_alert().0;
+        ui.complete_alert(id, None);
+        ui.respond_to_next_alert(AlertResponse::Key(Key::Enter))
+            .unwrap();
+        ui.click("Ask");
+        assert_eq!(
+            chosen.get(),
+            vec![None, None],
+            "{name}: Return chose nothing"
+        );
+    }
+}
+
+#[test]
+fn a_second_default_or_cancel_action_becomes_an_alternate() {
+    let (options, order) = Alert::new("t")
+        .action(AlertAction::default("A"))
+        .action(AlertAction::default("B"))
+        .action(AlertAction::cancel())
+        .action(AlertAction::new("Stop", ActionRole::Cancel))
+        .options(&Idiom::macos());
+    let defaults = options
+        .buttons
+        .iter()
+        .filter(|b| b.role == ButtonRole::Default)
+        .count();
+    let cancels = options
+        .buttons
+        .iter()
+        .filter(|b| b.role == ButtonRole::Cancel)
+        .count();
+    assert_eq!((defaults, cancels), (1, 1));
+    assert_eq!(order.len(), 4);
+}
+
+#[test]
+fn an_alert_is_a_sheet_on_macos_only() {
+    use crate::protocol::DialogPresentation;
+    for (_, platform) in PLATFORMS {
+        let (options, _) = save_alert().options(&Idiom::for_platform(platform));
+        let want = if platform == Platform::MacOS {
+            DialogPresentation::Sheet
+        } else {
+            DialogPresentation::Modal
+        };
+        assert_eq!(options.presentation, want, "{platform:?}");
+    }
+}
+
+#[test]
+fn a_dialog_orders_its_actions_and_answers_return_and_escape() {
+    for (name, platform) in PLATFORMS {
+        let chosen = signal(Vec::<Option<usize>>::new());
+        let app = App::new().window(Window::new("t", move || {
+            Column::new()
+                .child(Button::new("Open").on_click(move || {
+                    Dialog::new("Rename", || TextInput::new())
+                        .action(AlertAction::default("Rename"))
+                        .action(AlertAction::cancel())
+                        .on_action(move |i| chosen.update(|v| v.push(i)))
+                        .show();
+                }))
+                .into()
+        }));
+        let mut ui = mount(app, platform, Caps::Full);
+        let _ = theme(platform);
+        ui.click("Open");
+        let buttons = super::tagged_texts(&ui, crate::components::shell::tags::DIALOG_BUTTON);
+        let want: &[&str] = match platform {
+            Platform::Windows => &["Rename", "Cancel"],
+            _ => &["Cancel", "Rename"],
+        };
+        assert_eq!(buttons, want, "{name}");
+        // Return chooses the default action.
+        ui.press_key(W, Key::Enter, Modifiers::NONE);
+        assert_eq!(chosen.get(), vec![Some(0)], "{name}");
+        assert!(super::tagged_texts(&ui, crate::components::shell::tags::DIALOG_BUTTON).is_empty());
+        // Escape the cancel action.
+        ui.click("Open");
+        ui.press_key(W, Key::Escape, Modifiers::NONE);
+        assert_eq!(chosen.get(), vec![Some(0), Some(1)], "{name}");
+    }
+}
