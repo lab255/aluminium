@@ -161,9 +161,10 @@ export const schema = {
     "FollowTail",
     "AccessibilitySelected",
     "AccessibilityRequired",
-    "Backdrop"
+    "Backdrop",
+    "Modal"
   ],
-  "protocolVersion": 3,
+  "protocolVersion": 4,
   "registry": {
     "AccessibilityRole": {
       "ENUM": {
@@ -214,6 +215,12 @@ export const schema = {
         },
         "22": {
           "SplitGroup": "UNIT"
+        },
+        "23": {
+          "RadioButton": "UNIT"
+        },
+        "24": {
+          "Status": "UNIT"
         },
         "3": {
           "Button": "UNIT"
@@ -1716,6 +1723,11 @@ export const schema = {
             "NEWTYPE": "BOOL"
           }
         },
+        "63": {
+          "Modal": {
+            "NEWTYPE": "BOOL"
+          }
+        },
         "7": {
           "Bold": {
             "NEWTYPE": "BOOL"
@@ -1886,6 +1898,12 @@ export const schema = {
         },
         "1": {
           "SecondaryLabel": "UNIT"
+        },
+        "10": {
+          "TextOnAccent": "UNIT"
+        },
+        "11": {
+          "SelectedContentText": "UNIT"
         },
         "2": {
           "TertiaryLabel": "UNIT"

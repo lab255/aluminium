@@ -71,7 +71,8 @@ pub(crate) const fn macos_palette() -> Palette {
         secondary_label: sys(SystemColor::SecondaryLabel),
         tertiary_label: sys(SystemColor::TertiaryLabel),
         accent: sys(SystemColor::Accent),
-        on_accent: Color::Rgba(WHITE),
+        // WAVE4B §2.3: alternateSelectedControlTextColor (WS-1D2).
+        on_accent: sys(SystemColor::TextOnAccent),
         window_background: sys(SystemColor::WindowBackground),
         control_background: sys(SystemColor::ControlBackground),
         elevated_background: sys(SystemColor::ControlBackground),
@@ -241,10 +242,9 @@ pub(crate) const fn fluent_palette() -> Palette {
         secondary_label: sys(SystemColor::SecondaryLabel),
         tertiary_label: sys(SystemColor::TertiaryLabel),
         accent: sys(SystemColor::Accent),
-        // TODO(WS-1D2): `TextOnAccentFillColorPrimary` (white in light,
-        // black in dark) through the protocol's text-on-accent colour once
-        // it is on `main` (WAVE4B §2.4); white until then.
-        on_accent: Color::Rgba(WHITE),
+        // WAVE4B §2.4: `TextOnAccentFillColorPrimary` (white in light,
+        // black in dark), the protocol's text-on-accent colour (WS-1D2).
+        on_accent: sys(SystemColor::TextOnAccent),
         // SolidBackgroundFillColorBase (the Mica fallback).
         window_background: adaptive(rgb(243, 243, 243), rgb(32, 32, 32)),
         // ControlFillColorDefault.

@@ -35,13 +35,14 @@ let ui: View = Page::new()                   // fills the window, WindowMargin f
 
 | `Space` | Meaning | macOS | Windows | GNOME |
 |---|---|---|---|---|
-| `WindowMargin` | Content to window edge | 20 | 24 | 12 |
+| `WindowMargin` | Content to the leading and trailing window edges | 20 | 24 | 12 |
+| `WindowMarginBlock` | Content to the top and bottom window edges | 20 | 24 | 24 |
 | `Control` | Between sibling controls | 8 | 8 | 6 |
-| `Related` | A label to its control | 6 | 4 | 6 |
-| `Group` | Between groups or sections | 20 | 24 | 24 |
-| `SectionHeader` | A section header to its body | 6 | 8 | 12 |
+| `Related` | A label to its control | 6 | 8 | 6 |
+| `Group` | Between groups or sections | 20 | 30 | 24 |
+| `SectionHeader` | A section header to its body | 6 | 6 | 12 |
 | `Button` | Between adjacent push buttons | 12 | 8 | 6 |
-| `RowInsetHorizontal` × `RowInsetVertical` | Inside a grouped row (`Insets::ROW`) | 12 × 8 | 16 × 12 | 12 × 8 |
+| `RowInsetHorizontal` × `RowInsetVertical` | Inside a grouped row (`Insets::ROW`) | 12 × 8 | 16 × 16 | 12 × 8 |
 | `Xxs` … `Xxl` | The spacing scale, for bespoke layouts | 2 4 8 12 16 24 32 | | |
 
 The semantic values live in `theme.layout` (`LayoutMetrics`); the
@@ -71,10 +72,10 @@ number (`DESIGN_SYSTEM.md` §6.3):
 
 | Primitive | What it does | Defaults |
 |---|---|---|
-| `VStack`, `HStack` | A `Column` or `Row` with semantic spacing | Gap `Space::Control`; `HStack` aligns its children's first baselines |
-| `Grid` | Rows and columns with shared column widths | A fitted column then a filling one; gaps `Space::Control`; each row aligns first baselines |
+| `VStack`, `HStack` | A `Column` or `Row` with semantic spacing | Gap `Space::Control`; `HStack` aligns its children's first baselines; `.padding(impl Into<Insets>)` takes tokens |
+| `Grid` | Rows and columns with shared column widths | A fitted column then a filling one; gaps `Space::Control`; each row aligns first baselines; `.padding(..)` takes tokens; `.collapse(GridCollapse::Stack)` stacks it when too narrow |
 | `Inset` | Pads its content by a space | `Space::Md` on every edge |
-| `Page` | The content root of a window or pane | Fills, margin `Space::WindowMargin`, children `Space::Control` apart, clamped to `content_max_width`, scrolls on overflow |
+| `Page` | The content root of a window or pane | Fills, margin `Insets::PAGE` (`WindowMargin` at the sides, `WindowMarginBlock` above and below), children `Space::Control` apart, clamped to `content_max_width` (`PageWidth::Readable`), scrolls on overflow |
 | `ControlSizeScope` | A control size for every control inside | — |
 
 Each is plain data: a public props struct (`StackProps`, `GridProps`,
@@ -187,13 +188,32 @@ Grid::new()
     .row([GridItem::new(Text::new("Email:")), GridItem::new(TextInput::new())])
 ```
 
+`.collapse(GridCollapse::Stack)` makes a grid stack when it is too narrow
+for its columns: while the grid's own width is less than its columns'
+minimum widths plus the gaps between them, its cells lay out as one
+column, in row-major order (a label above its control), and the columns
+come back when it is wide enough. The decision uses the grid's width, not
+the window's, so a grid beside a sidebar stacks sooner than one that has
+the window to itself. Only the layout changes: no widget is created or
+destroyed, and a field being edited keeps its edit. A column's minimum is
+the widest of its one-column cells at their minimum content width (a fixed
+column's is its width). A cell spanning rows (a section background) spans
+the stacked rows of the rows it covered. The default, `GridCollapse::Never`,
+keeps the columns and lets cells shrink.
+
 ### Page
 
 `Page` is the content root of a window or pane. It fills what it is given
 and is exactly that tall, keeps its content `Space::WindowMargin` from its
-edges, and stacks its children `Space::Control` apart. Its content column
-is clamped to the theme's `content_max_width` (none on macOS, 1000 on
-Windows, 600 on GNOME) and centred. Its content is in a scroll view that
+leading and trailing edges and `Space::WindowMarginBlock` from its top and
+bottom (`Insets::PAGE`; `.margin(..)` replaces it), and stacks its children
+`Space::Control` apart. With `.width(PageWidth::Readable)`, the default, its
+content column is clamped to the theme's `content_max_width` (none on
+macOS, 1000 on Windows, 600 on GNOME) and centred; `PageWidth::Full` lets
+it take the whole width (a table, a canvas). `.title("Appearance")` puts a
+`TextRole::Title1` heading above the content, `Space::Control` above the
+first child. `.test_id("settings")` names the page's scroll view
+`"settings"` and its title heading `"settings.title"` for UI tests. Its content is in a scroll view that
 scrolls when the content is taller than the page (`PageScroll::Automatic`).
 A growing `Scroll` among its own children (a list, also when wrapped in a
 `ThemeScope` or `ControlSizeScope`) takes the height the
@@ -599,6 +619,22 @@ extra styling. It has the shared style methods but no `child`/`gap`/
 `align`/`justify`, and scrolling is vertical only. Children inside a scroll
 are positioned in the scroll content's own coordinate space; the core also
 tells the backend the total content size so the native scrollbar is right.
+
+**The scroll gutter.** Where scroll bars are not overlays (Windows, and
+macOS or GNOME when the user sets them to always show), a vertical scroll
+bar takes width from the viewport. The backend reports it with
+`PlatformMetrics::scroll_metrics()` (`ScrollMetrics { gutter, overlay }`;
+the default is an overlay, no gutter). When a scroll view's content is
+taller than its viewport, the core lays the content out `gutter` narrower,
+so nothing ends under the bar; content that fits keeps the full width. A
+backend that reserves its bar's width permanently reports it as the
+measurer's `scrollbar_inset()` instead, which applies whether or not the
+content overflows.
+
+Layout cost does not grow with nesting: a label in a dozen nested stacks is
+measured as often as in one, and changing one row of a long list measures
+that row only (`layout_cost_tests.rs`). The workspace patches taffy 0.12's
+measure cache for this (`vendor/taffy/README.md`).
 
 ## Responsive layout
 

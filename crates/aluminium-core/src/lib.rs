@@ -41,7 +41,7 @@ pub mod view;
 mod layout_scaling;
 
 #[allow(deprecated)]
-pub use app::{App, Window, TRANSPARENT_TITLEBAR_INSET};
+pub use app::{App, StartContext, Window, TRANSPARENT_TITLEBAR_INSET};
 pub use backend::Backend;
 pub use components::{HStack, Inset, Page, VStack};
 pub use error::AluError;
@@ -222,7 +222,7 @@ pub fn use_environment() -> impl Fn() -> Environment {
 
 /// Everything an app typically needs.
 pub mod prelude {
-    pub use crate::app::{App, Window};
+    pub use crate::app::{App, StartContext, Window};
     pub use crate::components::{HStack, Inset, Page, VStack};
     // Content components (WS-10A).
     pub use crate::components::content::{
@@ -281,9 +281,10 @@ mod chrome_exports {
     pub use crate::runtime::{request_quit, return_key};
     pub use crate::theme::ReturnKey;
     pub use crate::view::{
-        icon, open_url, set_clipboard_text, show_overlay, use_window_insets, Edge, IconView,
-        LogHandle, LogView, OverlayHandle, OverlayPlacement, Pane, Popover, SafeArea, SplitView,
-        StatusItem, Toolbar, ToolbarItem, WebView, WebViewHandle,
+        announce, icon, open_url, set_clipboard_text, show_modal_overlay, show_overlay,
+        use_window_insets, Edge, IconView, LogHandle, LogView, OverlayHandle, OverlayPlacement,
+        Pane, Popover, SafeArea, SplitView, StatusItem, Toolbar, ToolbarItem, WebView,
+        WebViewHandle,
     };
 }
 pub use chrome_exports::*;

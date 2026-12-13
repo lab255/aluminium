@@ -104,8 +104,7 @@ fn macos_preset_matches_wave4b_2_3() {
         adaptive(rgba(0, 0, 0, 15), rgba(255, 255, 255, 15))
     );
     assert_eq!(c.accent, Color::System(SystemColor::Accent));
-    // TODO(WS-1D2): the protocol's text-on-accent colour once on `main`.
-    assert_eq!(c.on_accent, Color::Rgba(rgb(255, 255, 255)));
+    assert_eq!(c.on_accent, Color::System(SystemColor::TextOnAccent));
     assert_eq!(c.accent_text, Color::System(SystemColor::Accent));
     // Focus ring: 3pt, offset 0, outline, accent (unchanged).
     assert_eq!(t.metrics.focus_ring_width, 3.0);
@@ -177,8 +176,7 @@ fn fluent_preset_matches_wave4b_2_4() {
         adaptive(rgba(0, 0, 0, 114), rgba(255, 255, 255, 139))
     );
     assert_eq!(c.accent, Color::System(SystemColor::Accent));
-    // TODO(WS-1D2): white until the protocol's text-on-accent colour lands.
-    assert_eq!(c.on_accent, Color::Rgba(rgb(255, 255, 255)));
+    assert_eq!(c.on_accent, Color::System(SystemColor::TextOnAccent));
     assert_eq!(c.accent_text, Color::System(SystemColor::Link));
     // Focus ring: 2px outer, offset 1, two-tone (unchanged).
     assert_eq!(t.metrics.focus_ring_width, 2.0);

@@ -178,6 +178,8 @@ pub(crate) struct GridTemplate {
     pub columns: Vec<crate::components::layout::GridColumn>,
     /// The gap between rows, in points (the column gap is `Style::gap`).
     pub row_gap: f32,
+    /// Whether the grid stacks its cells when it is too narrow.
+    pub collapse: crate::components::layout::GridCollapse,
 }
 
 /// A grid child's cell: zero-based row and column, the columns and rows it
