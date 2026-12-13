@@ -723,7 +723,9 @@ fn union(frames: impl Iterator<Item = Rect>) -> Option<Rect> {
 /// * **Grouped** (it has `form.row`s, or a painted `form.group` surface,
 ///   the content components' grouped style): every row container insets
 ///   its labels from its leading edge by the same amount, and its controls
-///   from its trailing edge by the same amount.
+///   from its trailing edge by the same amount. A control's trailing edge
+///   is its slot's: what follows the control on its line (a value, a
+///   unit) ends the slot.
 /// * **Stacked** (each label sits above its control): labels and controls
 ///   share one leading alignment edge.
 /// * **Column** (labels beside controls): the labels' alignment edges
@@ -762,11 +764,8 @@ pub fn form_columns_align(layout: &Layout) -> Vec<Violation> {
                     leading.push((label.text_box().x - row.frame.x, *label));
                 }
                 for control in controls.iter().filter(inside) {
-                    let edge = control.alignment_rect();
-                    trailing.push((
-                        row.frame.x + row.frame.width - (edge.x + edge.width),
-                        *control,
-                    ));
+                    let slot = control_slot_trailing(layout, row, control);
+                    trailing.push((row.frame.x + row.frame.width - slot, *control));
                 }
             }
             out.extend(all_equal(
@@ -928,6 +927,41 @@ pub fn forms(layout: &Layout) -> Vec<(String, Vec<&Node>)> {
         }
     }
     out
+}
+
+/// The trailing edge of a grouped row's control slot: the control's
+/// alignment edge, or past it the trailing edge of whatever the app put
+/// after the control on its line (a slider's "14 pt", a number's
+/// "minutes", a row of swatches). Those are visible nodes in the row that
+/// start at or after the control's trailing edge and overlap it
+/// vertically, and are not the row's label, help or error text.
+fn control_slot_trailing(layout: &Layout, row: &Node, control: &Node) -> f32 {
+    let edge = control.alignment_rect();
+    let end = edge.x + edge.width;
+    let on_line = |n: &&Node| {
+        n.visible
+            && n.window == control.window
+            && n.frame.width > 0.0
+            && contains(&row.frame, &n.frame)
+            && n.frame.x >= end - EPSILON
+            && n.frame.y < control.frame.y + control.frame.height - EPSILON
+            && control.frame.y < n.frame.y + n.frame.height - EPSILON
+            && !n.tags.iter().any(|t| {
+                matches!(
+                    t.name.as_str(),
+                    "form.label" | "form.help" | "form.error" | "form.control"
+                )
+            })
+    };
+    layout
+        .nodes
+        .iter()
+        .filter(on_line)
+        .map(|n| {
+            let r = n.alignment_rect();
+            r.x + r.width
+        })
+        .fold(end, f32::max)
 }
 
 /// The members carrying a tag named `name` (of any group).

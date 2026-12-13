@@ -1496,3 +1496,50 @@ fn a_page_in_a_split_pane_is_checked_as_the_page_alone() {
         }
     }
 }
+
+/// A grouped row's control slot ends where what follows the control on
+/// its line ends: two rows whose controls are followed by units of
+/// different widths ("pt", "minutes") out to the row's trailing inset are
+/// aligned (measured by the controls alone, their insets differ).
+#[test]
+fn a_grouped_rows_trailing_value_ends_its_control_slot() {
+    use aluminium_core::components::content::{Field, Form, Section};
+    use aluminium_core::prelude::*;
+    fn with_unit(control: impl Into<View>, unit: &str) -> View {
+        HStack::new()
+            .align(Align::Center)
+            .child(control)
+            .child(Text::new(unit.to_string()).color(ColorToken::SecondaryLabel))
+            .into()
+    }
+    for preset in Preset::ALL {
+        let layout = mount(preset, (560.0, 240.0), || {
+            let size = signal(12.0);
+            let count = signal(5.0);
+            Page::new()
+                .child(
+                    Form::new().section(
+                        Section::new("Display")
+                            .field(Field::new("Text size", move || {
+                                with_unit(Slider::new(9.0, 24.0).bind(size).width(180.0), "pt")
+                            }))
+                            .field(Field::new("Lines", move || {
+                                with_unit(
+                                    NumberInput::new(1.0, 120.0).bind(count).width(80.0),
+                                    "minutes",
+                                )
+                            })),
+                    ),
+                )
+                .into()
+        });
+        let grouped = !layout.tagged("form.card", "").is_empty()
+            || !layout.tagged("form.row", "").is_empty()
+            || layout
+                .tagged("form.group", "")
+                .iter()
+                .any(|g| g.background.is_some_and(|bg| layout.rgba(bg).a > 0));
+        assert!(grouped, "{preset}: the form is grouped");
+        assert_eq!(polish::form_columns_align(&layout), [], "{preset}");
+    }
+}
