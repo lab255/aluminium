@@ -161,6 +161,9 @@ pub(super) struct WidgetData {
     pub(super) tooltip: String,
     /// A Button's `ButtonRole` and `KeyEquivalent`.
     pub(super) button_role: ButtonRole,
+    /// A surface's `Prop::Modal`: while it is shown, keyboard dispatch
+    /// considers only its subtree (`keyboard.rs`).
+    pub(super) modal: bool,
     pub(super) key_equivalent: Option<Shortcut>,
     /// A Label's text policy.
     pub(super) truncation: Truncation,

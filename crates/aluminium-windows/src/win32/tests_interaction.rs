@@ -1954,3 +1954,74 @@ fn a_popover_takes_the_clicks_over_the_content_behind_it() {
     assert!(!popover.is_open(), "a click beside the panel dismissed it");
     assert_eq!(behind.get(), 0, "the content behind never saw either click");
 }
+
+/// `modal_surfaces`: while a modal overlay is shown, Return from a field
+/// inside it fires the dialog's default (not the document's), Escape its
+/// Cancel, and a key equivalent behind it does nothing.
+#[test]
+fn return_in_a_modal_dialog_field_fires_the_dialogs_default_only() {
+    use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let _serial = serial();
+    let hits = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+    let h = hits.clone();
+    let mut driver = start(window(move || {
+        let h = h.clone();
+        let (h1, h2) = (h.clone(), h.clone());
+        Column::new()
+            .child(
+                Button::new("Window OK")
+                    .role(ButtonRole::Default)
+                    .on_click(move || h1.borrow_mut().push("window ok")),
+            )
+            .child(
+                Button::new("Find")
+                    .shortcut(Shortcut::primary('f'))
+                    .on_click(move || h2.borrow_mut().push("find")),
+            )
+            .child(Button::new("Open dialog").on_click(move || {
+                let h = h.clone();
+                let handle: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+                let slot = handle.clone();
+                *handle.borrow_mut() =
+                    Some(show_modal_overlay(OverlayPlacement::Center, move || {
+                        let (h1, h2) = (h.clone(), h.clone());
+                        let s1 = slot.clone();
+                        Column::new()
+                            .child(TextInput::new().a11y_label("Name"))
+                            .child(Button::new("Dialog OK").role(ButtonRole::Default).on_click(
+                                move || {
+                                    h1.borrow_mut().push("dialog ok");
+                                    if let Some(d) = s1.borrow().as_ref() {
+                                        d.close();
+                                    }
+                                },
+                            ))
+                            .child(
+                                Button::new("Dialog Cancel")
+                                    .role(ButtonRole::Cancel)
+                                    .on_click(move || h2.borrow_mut().push("dialog cancel")),
+                            )
+                            .into()
+                    }));
+            }))
+            .into()
+    }));
+    let open = button_named(&driver, "Open dialog");
+    driver.perform(open, NativeAction::Click);
+    driver.pump(SETTLE);
+    let field = nth(&driver, WidgetKind::TextInput, 0);
+    driver.perform(field, NativeAction::Focus);
+    driver.pump(SETTLE);
+    // A key equivalent behind the modal does nothing; Escape is the
+    // dialog's Cancel.
+    press_with_control(&mut driver, field, b'F');
+    driver.press_key(field, VK_ESCAPE.0);
+    driver.pump(SETTLE);
+    assert_eq!(*hits.borrow(), vec!["dialog cancel"]);
+    hits.borrow_mut().clear();
+    driver.press_key(field, VK_RETURN.0);
+    driver.pump(SETTLE);
+    assert_eq!(*hits.borrow(), vec!["dialog ok"]);
+}

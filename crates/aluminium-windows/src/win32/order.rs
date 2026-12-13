@@ -154,9 +154,7 @@ fn stack_parent(shared: &Shared, parent: NativeParent) {
         }
         // Document order: the unlifted siblings top to bottom, then the
         // lifted ones bottom to top (overlays follow the content).
-        let (up, flat): (Vec<WidgetId>, Vec<WidgetId>) =
-            z.iter().partition(|id| st.lifted.contains(&id.0));
-        let doc: Vec<WidgetId> = flat.into_iter().chain(up.into_iter().rev()).collect();
+        let doc = in_document_order(&st, z.clone());
         let shown = |id: &WidgetId| -> Option<Rect> {
             let w = st.widgets.get(&id.0)?;
             // SAFETY: plain query on a live window.
@@ -317,6 +315,21 @@ pub(super) fn parent_hwnd(st: &State, parent: NativeParent) -> Option<HWND> {
         }
         _ => None,
     }
+}
+
+/// Siblings listed in z-order (top first) put back in document order: the
+/// unlifted ones top to bottom, then the lifted ones bottom to top
+/// (overlays follow the content they cover).
+fn in_document_order(st: &State, z: Vec<WidgetId>) -> Vec<WidgetId> {
+    let (up, flat): (Vec<WidgetId>, Vec<WidgetId>) =
+        z.into_iter().partition(|id| st.lifted.contains(&id.0));
+    flat.into_iter().chain(up.into_iter().rev()).collect()
+}
+
+/// The widgets among `parent`'s child windows in document (core) order,
+/// whatever `stack_overlaps` did to their z-order.
+pub(super) fn document_children(st: &State, parent: NativeParent) -> Vec<WidgetId> {
+    in_document_order(st, native_children(st, parent))
 }
 
 /// The widgets among `parent`'s child windows, in z-order (top first),

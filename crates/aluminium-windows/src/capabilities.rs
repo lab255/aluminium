@@ -56,6 +56,7 @@ pub(crate) fn declared(alerts: bool, surface_opacity: bool) -> Capabilities {
     // Return and Escape reach a role surface before any button
     // (`keyboard.rs`), skipping a disabled one.
     c.surface_button_roles = true;
+    c.modal_surfaces = true;
     // Off, so the core composes them: Win32 has no native toolbar or
     // navigation pane worth using (DESIGN_REVIEW WS-5 Phase D), and the
     // Appliance kinds (web view, log view, status items, clipboard, URLs)

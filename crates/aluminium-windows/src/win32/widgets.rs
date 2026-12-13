@@ -282,6 +282,7 @@ pub(super) fn create_widget(
                 backdrop: false,
                 tooltip: String::new(),
                 button_role: ButtonRole::Normal,
+                modal: false,
                 key_equivalent: None,
                 truncation: Truncation::None,
                 line_limit: 0,
@@ -980,6 +981,14 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 }
                 // The default button is drawn with the platform's emphasis,
                 // unless a focused push button holds it.
+                super::keyboard::sync_default_emphasis(shared);
+            }
+        }
+        Prop::Modal(on) => {
+            if kind == K::Surface {
+                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    w.modal = on;
+                }
                 super::keyboard::sync_default_emphasis(shared);
             }
         }
