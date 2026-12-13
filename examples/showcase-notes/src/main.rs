@@ -906,8 +906,7 @@ pub const MIN_SIZE: (f32, f32) = (400.0, 480.0);
 /// The window width below which the sidebar collapses and the list and
 /// editor stack: the end of `Breakpoint::Compact`, as `NavigationSplit`
 /// uses.
-// TODO(WS-9D): `Breakpoint::COMPACT_MAX`.
-pub const COMPACT_WIDTH: f32 = 600.0;
+pub const COMPACT_WIDTH: f32 = Breakpoint::COMPACT_MAX;
 
 /// The app, as `main` runs it.
 pub fn app() -> App {
@@ -1274,13 +1273,12 @@ fn editor(state: &Notes) -> View {
         let (title, body, date) = (s.clone(), s.clone(), s.clone());
         let (et, eb) = (s.clone(), s.clone());
         let title_size = use_theme().type_style(TextRole::Title2).size;
-        // TODO(WS-9D): `Page::new().width(PageWidth::Full)` for the editor
-        // pane once WS-9D lands; until then a column with the window margin.
-        Column::new()
-            .grow()
-            .align(Align::Stretch)
-            .padding(Space::WindowMargin)
-            .gap(Space::Related)
+        // The editor is a full-width page: a readable column would leave
+        // the pane's sides empty. It does not scroll; its text area does.
+        Page::new()
+            .width(aluminium::components::PageWidth::Full)
+            .scroll(aluminium::components::PageScroll::Never)
+            .spacing(Space::Related)
             .child(
                 Text::dynamic(move || {
                     date.note(id)

@@ -1,0 +1,41 @@
+window "Notes — Work"
+  split-group
+    group
+      group "Folders"
+        scroll-area
+          text "Library"
+          list "Library" focusable
+            list-item "All Notes"
+              group
+                text "10"
+            list-item "Work" selected
+              group
+                text "4"
+            list-item "Personal"
+              group
+                text "4"
+            list-item "Recipes"
+              group
+                text "2"
+            list-item "Trash"
+              group
+                text "1"
+      button "New Folder"
+    button "Settings"
+    split-group
+      text "Work"
+      list "Notes" focusable
+        scroll-area
+          list-item "Release notes" help="Mon · Draft of the 0.4 notes: shell components, platform defaults, the gallery." selected
+          list-item "Offsite ideas" help="3 Dec · A boat. No laptops. Someone else cooks."
+          list-item "Hiring loop" help="26 Nov · Two design engineers, one Windows specialist."
+          list-item "Quarterly goals" help="2 Nov · Ship wave 4. Bindings for Node and Bun. Fewer flaky tests."
+      text "7 December 2026" id="editor.date"
+      text-field "Title" id="editor.title" value="Release notes" placeholder="Title"
+      text-area "Note" id="editor.body" value="Draft of the 0.4 notes: shell components, platform defaults, the gallery."
+  group
+    text "4 notes" id="status.count"
+    text "Edited 7 December 2026" id="status.edited"
+  group "Note moved to Trash"
+    text "Note moved to Trash"
+    button "Undo"

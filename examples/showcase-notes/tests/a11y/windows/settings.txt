@@ -1,0 +1,38 @@
+window "Notes — Work"
+  split-group
+    group
+      group "Folders"
+        scroll-area
+          text "Library"
+          list "Library" focusable
+            list-item "All Notes"
+              group
+                text "11"
+            list-item "Work" selected
+              group
+                text "5"
+            list-item "Personal"
+              group
+                text "4"
+            list-item "Recipes"
+              group
+                text "2"
+            list-item "Trash"
+              group
+                text "0"
+      button "New Folder"
+    button "Settings"
+    scroll-area
+      button "General" selected focusable
+        text "General"
+      button "Editor" focusable
+        text "Editor"
+      text "Default folder"
+      pop-up-button "Default folder" id="settings.default-folder" selected="Work"
+      text "Sort notes by"
+      pop-up-button "Sort notes by" id="settings.sort" selected="Date Edited"
+      text "Confirm before deleting"
+      switch "Confirm before deleting" checked
+  group
+    text "5 notes" id="status.count"
+    text "Edited 12 December 2026" id="status.edited"

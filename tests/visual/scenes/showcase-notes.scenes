@@ -1,0 +1,30 @@
+# Visual scenes for examples/showcase-notes (docs/TESTING.md, "Visual
+# snapshots"; WAVE4B.md §3.3). The initial window is notes.main
+# (showcase-notes.light, showcase-notes.dark).
+#
+# Every scene is also reached through input, under all three presets, by
+# examples/showcase-notes/tests/notes.rs (`scene`), and `NOTES_SCENE=<name>`
+# opens the app in it for screenshots.
+
+# Minimum size: one column, the sidebar behind a button.
+scene compact
+  resize 400 480
+  expect-shown "Release notes"
+
+# Delete (the Delete key) asks first; the suppression checkbox makes it an
+# in-window dialog.
+scene delete-alert
+  key Delete
+  expect-shown "Don’t ask again"
+
+# TODO(WS-7D): these need steps the scene format does not have yet. Each
+# line says what the scene does and the step it needs.
+#
+# no-selection       choose the "Recipes" sidebar row         (click a list row by title)
+# empty-folder       choose the "Trash" sidebar row           (click a list row by title)
+# search             type "release" in the toolbar search     (toolbar-search "text")
+# search-empty       type "zzz" in the toolbar search         (toolbar-search "text")
+# context-menu       secondary-click "Release notes"          (context-menu L)
+# delete-toast       Delete, check "Don’t ask again", Delete  (click the dialog's button: a role or id locator)
+# settings           ⌘, / Ctrl+,                              (key with modifiers: key primary+,)
+# sidebar-collapsed  View > Toggle Sidebar                    (menu "View" "Toggle Sidebar")

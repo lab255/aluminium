@@ -1,0 +1,37 @@
+window "Notes — Work"
+  split-group
+    group
+      group "Folders"
+        scroll-area
+          text "Library"
+          list "Library" focusable
+            list-item "All Notes"
+              group
+                text "11"
+            list-item "Work" selected
+              group
+                text "5"
+            list-item "Personal"
+              group
+                text "4"
+            list-item "Recipes"
+              group
+                text "2"
+            list-item "Trash"
+              group
+                text "0"
+      button "New Folder"
+    button "Settings"
+    split-group
+      text "Search Results"
+      list "Notes" focusable
+        image
+        text "No Results for “zzz”"
+        text "Check the spelling or try another search."
+      image
+      text "No Note Selected"
+      text "Select a note, or create a new one."
+      button "New Note"
+  group
+    text "0 notes" id="status.count"
+    text id="status.edited"

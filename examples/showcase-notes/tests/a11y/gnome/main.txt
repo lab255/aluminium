@@ -1,0 +1,36 @@
+window "Notes — Work"
+  split-group
+    group
+      group "Folders"
+        scroll-area
+          text "Library"
+          list "Library" focusable
+            list-item "All Notes"
+              group
+                text "11"
+            list-item "Work" selected
+              group
+                text "5"
+            list-item "Personal"
+              group
+                text "4"
+            list-item "Recipes"
+              group
+                text "2"
+            list-item "Trash"
+              group
+                text "0"
+      button "New Folder"
+    split-group
+      text "Work"
+      text "5 notes" id="list.count"
+      list "Notes" focusable
+        scroll-area
+          list-item "Design review" help="Yesterday · Agenda for Thursday" selected
+          list-item "Release notes" help="Mon · Draft of the 0.4 notes: shell components, platform defaults, the gallery."
+          list-item "Offsite ideas" help="3 Dec · A boat. No laptops. Someone else cooks."
+          list-item "Hiring loop" help="26 Nov · Two design engineers, one Windows specialist."
+          list-item "Quarterly goals" help="2 Nov · Ship wave 4. Bindings for Node and Bun. Fewer flaky tests."
+      text "12 December 2026" id="editor.date"
+      text-field "Title" id="editor.title" value="Design review" placeholder="Title"
+      text-area "Note" id="editor.body" value="Agenda for Thursday\n- Wave 4 captures\n- Fluent flip\n- Open questions"

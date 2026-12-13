@@ -1,0 +1,36 @@
+window "Notes — Recipes"
+  split-group
+    group
+      group "Folders"
+        scroll-area
+          text "Library"
+          list "Library" focusable focused
+            list-item "All Notes"
+              group
+                text "11"
+            list-item "Work"
+              group
+                text "5"
+            list-item "Personal"
+              group
+                text "4"
+            list-item "Recipes" selected
+              group
+                text "2"
+            list-item "Trash"
+              group
+                text "0"
+      button "New Folder"
+    split-group
+      text "Recipes"
+      list "Notes" focusable
+        scroll-area
+          list-item "Sourdough" help="Wed · 500 g flour, 350 g water, 100 g starter, 10 g salt. Fold every 30 minutes."
+          list-item "Weeknight dal" help="20 Nov · Red lentils, turmeric, cumin, a tin of tomatoes, lemon at the end."
+      image
+      text "No Note Selected"
+      text "Select a note, or create a new one."
+      button "New Note"
+  group
+    text "2 notes" id="status.count"
+    text id="status.edited"
