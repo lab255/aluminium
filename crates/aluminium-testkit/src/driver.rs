@@ -539,7 +539,14 @@ pub fn compare_trees(native: &Tree, reference: &Tree) -> Vec<String> {
             );
             continue;
         }
-        if actual.frame != expected.frame {
+        let (hidden, want_hidden) = (
+            native.effectively_hidden(id),
+            reference.effectively_hidden(id),
+        );
+        // The core does not lay hidden nodes out again, so a widget hidden on
+        // both sides keeps whatever frame it last had: a platform's from when
+        // it was shown, the reference's 0x0. Neither is drawn.
+        if actual.frame != expected.frame && !(hidden && want_hidden) {
             differ("frame", frame(actual.frame), frame(expected.frame));
         }
         if actual.enabled != expected.enabled {
@@ -549,10 +556,6 @@ pub fn compare_trees(native: &Tree, reference: &Tree) -> Vec<String> {
                 expected.enabled.to_string(),
             );
         }
-        let (hidden, want_hidden) = (
-            native.effectively_hidden(id),
-            reference.effectively_hidden(id),
-        );
         if hidden != want_hidden {
             differ("hidden", hidden.to_string(), want_hidden.to_string());
         }
