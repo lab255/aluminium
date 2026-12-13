@@ -14,10 +14,17 @@
 //! assigned in creation order, so they match), and `page.content` on a
 //! page's content. [`window_margin`] and [`form_columns_align`] then run
 //! on the tagged layout, and each example must give them nodes to check.
-//! (`leading_edges_align` and `spacing_on_scale` need `vstack.*` tags,
-//! which core does not set: the first runs but finds no stacks; the
-//! second is left out, since `page.content` alone, on a flat native tree,
-//! would group a surface's contents with the page's.)
+//!
+//! `leading_edges_align` and `spacing_on_scale` need `vstack.*` tags,
+//! which core does not set either, and on a flat native tree a native
+//! parent is no stack (a page's content is one parent). So [`STACKS`]
+//! names each example's real stacks by their items (test ids, or text),
+//! and [`check_stacks`] runs the two assertions on one stack at a time,
+//! with only its items tagged `vstack.item:<stack>`.
+//!
+//! A centred page's content is not at the margin, so `window_margin`
+//! cannot see it (counter: [`KNOWN`]); [`centred_margin`] checks it
+//! instead, from what the page needs when the window is too small for it.
 //!
 //! Failures that belong to another workstream are listed in [`KNOWN`] and
 //! [`WAIVERS`], each with its owner and reason; every entry must still
@@ -32,14 +39,17 @@ use aluminium_core::headless::headless_capabilities;
 use aluminium_core::prelude::*;
 use aluminium_core::theme::Platform;
 use aluminium_core::{
-    Appearance, HeuristicMeasurer, NativeParent, UiCore, WidgetKind, WindowAppearance,
+    Appearance, HeuristicMeasurer, Length, Mutation, NativeParent, Prop, UiCore, WidgetId,
+    WidgetKind, WindowAppearance,
 };
 use aluminium_testkit::examples::{capture_scenes, Example};
 use aluminium_testkit::polish::{
-    check_layout, check_scene, form_columns_align, leading_edges_align, mount_with, window_margin,
-    Layout, MountOptions, Preset, PresetMetrics, Tag, Violation,
+    check_layout, check_scene, form_columns_align, leading_edges_align, mount_with,
+    spacing_on_scale, window_margin, Layout, MountOptions, Node, Preset, PresetMetrics, Tag,
+    Violation,
 };
 use aluminium_testkit::{run, HeadlessTarget};
+use std::collections::HashMap;
 
 /// The rebuilt examples (the `no_literals` list).
 const EXAMPLES: [&str; 7] = [
@@ -71,10 +81,15 @@ struct Known {
 /// * `no_clipped_text` in crud's list at 200% text (WS-10): a `ListRow`
 ///   title neither wraps nor truncates, so a long name runs past the
 ///   sidebar.
-/// * `window_margin` on counter's centred content (WS-7): the page's
-///   growing, centring `VStack` is not a native view, so the assertion
-///   takes the content's union (centred in the page) for the page's edge.
-///   It needs the stack's frame (`vstack.*` tags, which core does not set).
+/// * `no_clipped_text` on colors' switch help under Fluent at the minimum
+///   width (WS-10): in a row card (Windows settings rows, d314ecd) the
+///   help label is given one line though its text wraps to two.
+/// * `window_margin` on counter's leading and top edges (WS-7): the
+///   page's growing, centring `VStack` is not a native view, so the
+///   assertion takes the content's union (centred in the page) for the
+///   page's edge. It needs the stack's frame (`vstack.*` tags, which core
+///   does not set). Only those two edges are waived, and
+///   [`centred_margin`] checks the margin itself.
 /// * `window_margin` on crud under GNOME at its default width (WS-7 /
 ///   WS-10): `Page` clamps its content to the preset's 600pt and centres
 ///   it, which the assertion does not allow for (and `Page` has no way to
@@ -107,9 +122,19 @@ const KNOWN: &[Known] = &[
         contains: "Mustermann",
     },
     Known {
+        example: "colors-rs",
+        assertion: "no_clipped_text",
+        contains: "\"Snaps each channel to a multiple of 51.\" [[40,286 256x16]]",
+    },
+    Known {
         example: "counter-rs",
         assertion: "window_margin",
-        contains: "window 1: the content's",
+        contains: "window 1: the content's leading inset is",
+    },
+    Known {
+        example: "counter-rs",
+        assertion: "window_margin",
+        contains: "window 1: the content's top inset is",
     },
     Known {
         example: "crud-rs",
@@ -379,8 +404,11 @@ fn known(example: &str, v: &Violation) -> Option<usize> {
 /// `content` mounted under `options` with the polish tags the model
 /// cannot see (module docs): each widget's core tag, read back from a
 /// second core built the same way, and `page.content` on what a
-/// full-window page scroll view holds.
-fn tagged(options: MountOptions, content: impl Fn() -> View + Clone + 'static) -> Layout {
+/// full-window page scroll view holds. Also returns each widget's test id.
+fn tagged(
+    options: MountOptions,
+    content: impl Fn() -> View + Clone + 'static,
+) -> (Layout, HashMap<WidgetId, String>) {
     let mut layout = mount_with(options.clone(), content.clone());
     let appearance = match options.appearance {
         Appearance::Dark => WindowAppearance::Dark,
@@ -400,7 +428,19 @@ fn tagged(options: MountOptions, content: impl Fn() -> View + Clone + 'static) -
         text_scale: options.text_scale,
     });
     core.set_capabilities(headless_capabilities());
-    let _ = core.init();
+    let mut test_ids = HashMap::new();
+    for mutation in core.init() {
+        let (id, props) = match mutation {
+            Mutation::Create { id, props, .. } => (id, props),
+            Mutation::SetProp { id, prop } => (id, vec![prop]),
+            _ => continue,
+        };
+        for prop in props {
+            if let Prop::AccessibilityIdentifier(test_id) = prop {
+                test_ids.insert(id, test_id);
+            }
+        }
+    }
     let pages: Vec<_> = layout
         .nodes
         .iter()
@@ -424,8 +464,149 @@ fn tagged(options: MountOptions, content: impl Fn() -> View + Clone + 'static) -
             node.tags.extend(Tag::parse_all("page.content"));
         }
     }
-    layout
+    (layout, test_ids)
 }
+
+/// A stack an example lays out: its items, each a test id (a trailing
+/// `*` matches a prefix) or, for an example without test ids, its text.
+struct Stack {
+    example: &'static str,
+    name: &'static str,
+    items: &'static [&'static str],
+    /// Its items share a leading edge (a leading or stretching vertical
+    /// stack); centred stacks and grids only keep their spacing.
+    leading: bool,
+}
+
+/// The examples' stacks, checked by [`check_stacks`].
+const STACKS: &[Stack] = &[
+    // The display: the pending expression over the value.
+    Stack {
+        example: "calc-rs",
+        name: "display",
+        items: &["pending", "display"],
+        leading: true,
+    },
+    // The keypad: five rows of four keys.
+    Stack {
+        example: "calc-rs",
+        name: "keypad",
+        items: &["key-*"],
+        leading: false,
+    },
+    // The count over its row of buttons, centred.
+    Stack {
+        example: "counter-rs",
+        name: "count",
+        items: &["0", "−1", "Reset", "+1"],
+        leading: false,
+    },
+    // The 3×3 board.
+    Stack {
+        example: "tictactoe-rs",
+        name: "board",
+        items: &["cell-*"],
+        leading: false,
+    },
+];
+
+/// Whether `node` (with test id `test_id`) is one of `stack`'s items.
+fn in_stack(stack: &Stack, node: &Node, test_id: Option<&str>) -> bool {
+    stack.items.iter().any(|item| match item.strip_suffix('*') {
+        Some(prefix) => test_id.is_some_and(|t| t.starts_with(prefix)),
+        None => test_id == Some(*item) || (test_id.is_none() && node.text == *item),
+    })
+}
+
+/// `spacing_on_scale` (and, for a leading stack, `leading_edges_align`)
+/// on each of `example`'s [`STACKS`], one at a time: only that stack's
+/// items are tagged, `vstack.item:<name>`. A stack with fewer than two
+/// visible items is reported, since then nothing is checked.
+fn check_stacks(
+    example: &str,
+    layout: &Layout,
+    test_ids: &HashMap<WidgetId, String>,
+) -> Vec<Violation> {
+    STACKS
+        .iter()
+        .filter(|s| s.example == example)
+        .flat_map(|stack| check_stack(stack, layout, test_ids))
+        .collect()
+}
+
+/// [`check_stacks`] for one stack.
+fn check_stack(
+    stack: &Stack,
+    layout: &Layout,
+    test_ids: &HashMap<WidgetId, String>,
+) -> Vec<Violation> {
+    let mut out = Vec::new();
+    let mut only = layout.clone();
+    let mut members = 0;
+    for node in &mut only.nodes {
+        let item = in_stack(stack, node, test_ids.get(&node.id).map(String::as_str));
+        node.tags = if item {
+            Tag::parse_all(&format!("vstack.item:{}", stack.name))
+        } else {
+            Vec::new()
+        };
+        members += usize::from(item && node.visible);
+    }
+    if members < 2 {
+        out.push(Violation {
+            assertion: "stacks",
+            message: format!("stack {:?}: {members} visible items found", stack.name),
+        });
+    }
+    out.extend(spacing_on_scale(&only));
+    if stack.leading {
+        out.extend(leading_edges_align(&only));
+    }
+    out
+}
+
+/// A centred page keeps its margin (which `window_margin` cannot see:
+/// [`KNOWN`]): mounted in a window too small for it, the page's scroll
+/// view holds exactly the content plus the margin on each side.
+fn centred_margin(content: impl Fn() -> View + Clone + 'static, preset: Preset) -> Vec<String> {
+    let (layout, _) = tagged(MountOptions::new(preset, (40.0, 40.0)), content);
+    let margin = layout.theme.space(Space::WindowMargin);
+    let mut out = Vec::new();
+    for scroll in layout
+        .nodes
+        .iter()
+        .filter(|n| n.top_level && n.kind == WidgetKind::Scroll)
+    {
+        let frames = layout.nodes.iter().filter(|n| {
+            n.visible && matches!(n.parent, NativeParent::ScrollContent(p) if p == scroll.id)
+        });
+        let Some((x0, y0, x1, y1)) = frames.fold(None, |acc, n| {
+            let f = n.frame;
+            let (x0, y0, x1, y1) = acc.unwrap_or((f32::MAX, f32::MAX, f32::MIN, f32::MIN));
+            Some((
+                x0.min(f.x),
+                y0.min(f.y),
+                x1.max(f.x + f.width),
+                y1.max(f.y + f.height),
+            ))
+        }) else {
+            out.push(format!("{preset}: the page holds nothing"));
+            continue;
+        };
+        let (w, h) = scroll.content_size.unwrap_or((0.0, 0.0));
+        let (around_x, around_y) = ((w - (x1 - x0)) / 2.0, (h - (y1 - y0)) / 2.0);
+        if (around_x - margin).abs() > 0.01 || (around_y - margin).abs() > 0.01 {
+            out.push(format!(
+                "{preset}: the page keeps {around_x} x {around_y} around its content \
+                 (scroll content {w}x{h}), not the window margin {margin}"
+            ));
+        }
+    }
+    out
+}
+
+/// The examples whose page centres its content.
+const CENTRED: [&str; 1] = ["counter-rs"];
 
 /// How many nodes of `layout` carry a tag named `name`.
 fn count_tagged(layout: &Layout, name: &str) -> usize {
@@ -484,14 +665,16 @@ fn the_rebuilt_examples_pass_polish_under_every_preset() {
                         v,
                     );
                 }
-                let geometry = tagged(MountOptions::new(preset, size), content);
+                let (geometry, test_ids) = tagged(MountOptions::new(preset, size), content);
                 if count_tagged(&geometry, "page.content") == 0 {
                     missing.push(format!("{name} {preset} {which}: no page content found"));
                 }
                 if FORMS.contains(&name) && count_tagged(&geometry, "form.label") == 0 {
                     missing.push(format!("{name} {preset} {which}: no form labels found"));
                 }
-                for v in check_geometry(&geometry) {
+                let mut geometry_violations = check_geometry(&geometry);
+                geometry_violations.extend(check_stacks(name, &geometry, &test_ids));
+                for v in geometry_violations {
                     check(
                         name,
                         preset,
@@ -500,6 +683,16 @@ fn the_rebuilt_examples_pass_polish_under_every_preset() {
                     );
                 }
             }
+        }
+    }
+    for name in CENTRED {
+        for preset in Preset::ALL {
+            let content = move || (Example::named(name).app().windows[0].builder)();
+            failures.extend(
+                centred_margin(content, preset)
+                    .into_iter()
+                    .map(|f| format!("{name} centred margin: {f}")),
+            );
         }
     }
     failures.extend(missing);
@@ -546,7 +739,7 @@ fn a_page_without_its_margin_fails_the_tagged_geometry_checks() {
     };
     for preset in Preset::ALL {
         let options = MountOptions::new(preset, (400.0, 300.0));
-        let bare = tagged(options.clone(), page(false));
+        let (bare, _) = tagged(options.clone(), page(false));
         assert!(
             count_tagged(&bare, "page.content") > 0,
             "{preset}: no page content"
@@ -557,7 +750,7 @@ fn a_page_without_its_margin_fails_the_tagged_geometry_checks() {
                 .any(|v| v.assertion == "window_margin"),
             "{preset}: a zero page margin passed"
         );
-        let good = tagged(options, page(true));
+        let (good, _) = tagged(options, page(true));
         assert!(
             window_margin(&good).is_empty(),
             "{preset}: {:?}",
@@ -566,11 +759,102 @@ fn a_page_without_its_margin_fails_the_tagged_geometry_checks() {
     }
 }
 
+/// The stack checks measure real gaps: calc's display stack with its
+/// items 7pt apart (off every preset's scale) fails `spacing_on_scale`,
+/// and at its `Related` spacing passes.
+#[test]
+fn an_off_scale_gap_in_calcs_display_fails_its_stack() {
+    let display = |spacing: Length| {
+        move || {
+            Page::new()
+                .child(
+                    VStack::new()
+                        .spacing(spacing)
+                        .child(Text::new("12 +").test_id("pending"))
+                        .child(
+                            Text::new("3")
+                                .text_style(TextRole::LargeTitle)
+                                .test_id("display"),
+                        ),
+                )
+                .into()
+        }
+    };
+    let stack = STACKS
+        .iter()
+        .find(|s| s.example == "calc-rs" && s.name == "display")
+        .unwrap();
+    for preset in Preset::ALL {
+        let options = MountOptions::new(preset, (320.0, 200.0));
+        let (bad, ids) = tagged(options.clone(), display(Length::from(7.0)));
+        let found = check_stack(stack, &bad, &ids);
+        assert!(
+            found
+                .iter()
+                .any(|v| v.assertion == "spacing_on_scale" && v.message.contains("gap of 7")),
+            "{preset}: a 7pt gap passed: {found:?}"
+        );
+        let (good, ids) = tagged(options, display(Space::Related.into()));
+        assert_eq!(check_stack(stack, &good, &ids), vec![], "{preset}");
+    }
+}
+
+/// A stack check that finds fewer than two items fails, so a renamed
+/// test id cannot turn it off.
+#[test]
+fn a_stack_without_its_items_fails() {
+    let stack = STACKS.iter().find(|s| s.name == "keypad").unwrap();
+    let (layout, ids) = tagged(MountOptions::new(Preset::MacOS, (320.0, 200.0)), || {
+        Page::new().child(Text::new("No keys")).into()
+    });
+    assert!(check_stack(stack, &layout, &ids)
+        .iter()
+        .any(|v| v.assertion == "stacks"));
+}
+
+/// Counter's waiver covers only where its centred content sits:
+/// [`centred_margin`] fails the same centred page without its margin and
+/// passes it with.
+#[test]
+fn a_centred_page_without_its_margin_fails() {
+    let page = |margin: bool| {
+        move || {
+            let page = Page::new().child(
+                VStack::new()
+                    .grow()
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .spacing(Space::Group)
+                    .child(Text::new("0").text_style(TextRole::LargeTitle))
+                    .child(
+                        HStack::new()
+                            .spacing(Space::Button)
+                            .child(Button::new("−1"))
+                            .child(Button::new("Reset"))
+                            .child(Button::new("+1")),
+                    ),
+            );
+            View::from(if margin {
+                page
+            } else {
+                page.margin(Insets::all(0.0))
+            })
+        }
+    };
+    for preset in Preset::ALL {
+        assert!(
+            !centred_margin(page(false), preset).is_empty(),
+            "{preset}: a zero margin passed"
+        );
+        assert_eq!(centred_margin(page(true), preset), Vec::<String>::new());
+    }
+}
+
 /// The form tags reach the model: a form's labels and controls are found.
 #[test]
 fn the_tagged_layout_finds_form_labels_and_controls() {
     let content = move || (Example::named("temperature-rs").app().windows[0].builder)();
-    let layout = tagged(MountOptions::new(Preset::MacOS, (480.0, 240.0)), content);
+    let (layout, _) = tagged(MountOptions::new(Preset::MacOS, (480.0, 240.0)), content);
     let labels: Vec<_> = layout
         .nodes
         .iter()
