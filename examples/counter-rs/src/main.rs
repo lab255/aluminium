@@ -17,23 +17,60 @@
 use aluminium::prelude::*;
 
 fn main() -> Result<(), aluminium::AluError> {
+    app().0.run()
+}
+
+/// The app, and the state it owns (returned for the tests).
+fn app() -> (App, Signal<i64>) {
     // The count is app state: the window and the menu bar both use it.
-    let count = signal(0i64);
-    App::new()
+    // The state lives in a scope of its own, which goes when the app and
+    // its windows do.
+    let (scope, count) = aluminium::reactive::create_scope(|| signal(0i64));
+    let owner = Owner::new(scope);
+    let app = App::new()
         // TODO(WS-10B): declare these as `Commands`, so each idiom places
         // them (menu bar on macOS, command bar on Windows, primary menu on
         // GNOME). Until then they are a menu of the menu bar.
         .menu_bar(move || commands(count))
         .window(
-            Window::new("Counter", move || ui(count))
-                // Window sizes are the app's choice; no token describes
-                // them. The minimum holds the count and its three buttons
-                // inside the window margin on every platform.
-                .size(320.0, 220.0)
-                // As above.
-                .min_size(280.0, 200.0),
-        )
-        .run()
+            Window::new("Counter", move || {
+                owner.hold();
+                ui(count)
+            })
+            // Window sizes are the app's choice; no token describes
+            // them. The minimum holds the count and its three buttons
+            // inside the window margin on every platform.
+            .size(320.0, 220.0)
+            // As above.
+            .min_size(280.0, 200.0),
+        );
+    (app, count)
+}
+
+/// Owns the scope the app's state lives in, and disposes it when its last
+/// holder lets go: the window builder (so the state goes with the app)
+/// and each window built from it (so no window outlives its state).
+#[derive(Clone)]
+struct Owner(std::rc::Rc<OwnedScope>);
+
+struct OwnedScope(aluminium::reactive::Scope);
+
+impl Drop for OwnedScope {
+    fn drop(&mut self) {
+        aluminium::reactive::dispose_scope(self.0);
+    }
+}
+
+impl Owner {
+    fn new(scope: aluminium::reactive::Scope) -> Self {
+        Owner(std::rc::Rc::new(OwnedScope(scope)))
+    }
+
+    /// Keep the state alive while the window being built is open.
+    fn hold(&self) {
+        let held = self.clone();
+        on_cleanup(move || drop(held));
+    }
 }
 
 /// The standard menus, plus the counter's own commands.
@@ -86,4 +123,19 @@ fn ui(count: Signal<i64>) -> View {
                 ),
         )
         .into()
+}
+
+#[cfg(test)]
+mod owner_tests {
+    use super::*;
+
+    /// Dropping the app disposes the state it built, so building it again
+    /// (as the test kit does, many times) leaves no signals behind.
+    #[test]
+    fn dropping_the_app_disposes_its_state() {
+        let (app, count) = app();
+        assert!(count.try_get().is_some());
+        drop(app);
+        assert!(count.try_get().is_none());
+    }
 }
