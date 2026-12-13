@@ -15,7 +15,12 @@ use crate::headless::{alert_button, field_of, tab_direction, Armed, FieldValues}
 use crate::scenario::{refuse_if_disabled, Field, Input, ScenarioTarget, WindowAction};
 use crate::tree::{document_positions, state_snapshot, NodeInfo, Tree, WindowInfo};
 use aluminium_core::headless::headless_capabilities;
+use aluminium_core::headless::HEADLESS_TITLEBAR_INSETS;
 use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
+use aluminium_core::protocol::{
+    split_pane_offsets_in, split_shown_sizes, NativeStatusItem, NativeToolbar, SplitPane,
+    StatusItemId, ToolbarItemId, ToolbarItemKind, SPLIT_DIVIDER_THICKNESS,
+};
 use aluminium_core::{
     App, Appearance, ButtonRole, Environment, Event, FileDialogResult, HeuristicMeasurer, Key,
     MenuItemId, MenuRole, Modifiers, Mutation, NativeMenu, NativeMenuEntry, NativeMenuItem,
@@ -23,6 +28,9 @@ use aluminium_core::{
     TextEdit, UiCore, WidgetId, WidgetKind, WindowAppearance, WindowId,
 };
 use aluminium_core::{ButtonStyle, ControlSize, Truncation};
+use aluminium_core::{
+    Capabilities, NavigationKind, NavigationRequest, SplitChange, WindowInsets, WindowStyle,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
@@ -50,6 +58,8 @@ pub struct MirrorWidget {
     pub clickable: bool,
     /// `Prop::AccessibilityIdentifier`.
     pub test_id: Option<String>,
+    /// `Prop::AccessibilityLabel`, to locate a widget by it.
+    pub a11y_label: Option<String>,
     pub key_equivalent: Option<Shortcut>,
     pub button_role: ButtonRole,
     /// An input method has marked text in this input.
@@ -70,6 +80,10 @@ pub struct MirrorWidget {
     pub context_menu: bool,
     /// `Prop::PointerEvents`.
     pub pointer_events: PointerMask,
+    /// `Prop::MaxLines` of a log view (0: no cap).
+    pub max_lines: u32,
+    /// `Prop::SplitPanes` of a split view.
+    pub split_panes: Vec<SplitPane>,
 }
 
 impl MirrorWidget {
@@ -141,6 +155,21 @@ pub struct Mirror {
     pub buttons_down: Vec<PointerButton>,
     /// The platform settings last reported.
     pub environment: Environment,
+    /// Whether the core was told the backend reports window insets.
+    pub window_insets: bool,
+    /// Insets to report after the batch (`WindowInsetsChanged`).
+    inset_reports: Vec<(WindowId, WindowInsets)>,
+    /// Each window's native toolbar.
+    pub toolbars: BTreeMap<WindowId, NativeToolbar>,
+    /// The status items shown.
+    pub status_items: BTreeMap<StatusItemId, NativeStatusItem>,
+    pub clipboard: Option<String>,
+    pub opened_urls: Vec<String>,
+    /// The core's decisions, by navigation id.
+    pub navigation_decisions: BTreeMap<u64, bool>,
+    next_navigation: u64,
+    /// Widgets the core asked to scroll into view.
+    pub scrolled_into_view: Vec<WidgetId>,
 }
 
 /// A context menu on screen, as the headless reference keeps it.
@@ -177,6 +206,7 @@ impl Mirror {
                     width,
                     height,
                     appearance,
+                    style,
                     ..
                 } => {
                     assert!(
@@ -196,6 +226,9 @@ impl Mirror {
                         },
                     );
                     reports.push((*window, effective));
+                    if *style == WindowStyle::FullSizeContent && self.window_insets {
+                        self.inset_reports.push((*window, HEADLESS_TITLEBAR_INSETS));
+                    }
                 }
                 Mutation::SetWindowTitle { window, title } => {
                     self.window_mut(*window).title = title.clone();
@@ -239,6 +272,7 @@ impl Mirror {
                         focusable: false,
                         clickable: false,
                         test_id: None,
+                        a11y_label: None,
                         key_equivalent: None,
                         button_role: ButtonRole::Normal,
                         composing: false,
@@ -254,6 +288,8 @@ impl Mirror {
                         opacity: 1.0,
                         context_menu: false,
                         pointer_events: PointerMask::NONE,
+                        max_lines: 0,
+                        split_panes: Vec::new(),
                     };
                     for prop in props {
                         apply_prop(&mut w, prop);
@@ -287,10 +323,7 @@ impl Mirror {
                     let inside: Vec<WidgetId> = self
                         .widgets
                         .iter()
-                        .filter(|(_, w)| {
-                            w.parent == NativeParent::ScrollContent(*id)
-                                || w.parent == NativeParent::SurfaceContent(*id)
-                        })
+                        .filter(|(_, w)| crate::tree::container_of(w.parent) == Some(*id))
                         .map(|(child, _)| *child)
                         .collect();
                     assert!(
@@ -426,6 +459,83 @@ impl Mirror {
                         "contract: ShowAlert {id} while alert {id} is still shown"
                     );
                 }
+                Mutation::SetWindowSubtitle { window, .. } => {
+                    self.window_mut(*window);
+                }
+                Mutation::SetToolbar { window, toolbar } => {
+                    assert!(
+                        self.windows.get(window).is_some_and(|w| w.open),
+                        "contract: SetToolbar for a window that is not open: {window:?}"
+                    );
+                    match toolbar {
+                        Some(toolbar) => {
+                            self.toolbars.insert(*window, toolbar.clone());
+                        }
+                        None => {
+                            self.toolbars.remove(window);
+                        }
+                    }
+                }
+                Mutation::SetToolbarItemState {
+                    window,
+                    item,
+                    enabled,
+                    checked,
+                } => {
+                    if let Some(found) = self
+                        .toolbars
+                        .get_mut(window)
+                        .and_then(|t| t.items.iter_mut().find(|i| i.id == *item))
+                    {
+                        found.enabled = *enabled;
+                        found.checked = *checked;
+                    }
+                }
+                Mutation::DecideNavigation {
+                    id,
+                    navigation,
+                    allow,
+                } => {
+                    self.widget_mut(*id, "DecideNavigation");
+                    assert!(
+                        self.navigation_decisions
+                            .insert(*navigation, *allow)
+                            .is_none(),
+                        "contract: navigation {navigation} decided twice"
+                    );
+                }
+                Mutation::PostWebMessage { id, .. } => {
+                    let w = self.widget_mut(*id, "PostWebMessage");
+                    assert_eq!(
+                        w.kind,
+                        WidgetKind::WebView,
+                        "contract: PostWebMessage to {id}"
+                    );
+                }
+                Mutation::AppendText { id, text } => {
+                    let w = self.widget_mut(*id, "AppendText");
+                    assert_eq!(w.kind, WidgetKind::LogView, "contract: AppendText to {id}");
+                    w.text.push_str(text);
+                    trim_lines(w);
+                }
+                Mutation::SetStatusItem { id, item } => match item {
+                    Some(item) => {
+                        self.status_items.insert(*id, item.clone());
+                    }
+                    None => {
+                        self.status_items.remove(id);
+                    }
+                },
+                Mutation::SetActivationPolicy { .. } => {}
+                Mutation::SetClipboardText { text } => self.clipboard = Some(text.clone()),
+                Mutation::OpenUrl { url } => {
+                    assert!(!url.is_empty(), "contract: OpenUrl without a URL");
+                    self.opened_urls.push(url.clone());
+                }
+                Mutation::ScrollToVisible { id } => {
+                    self.widget_mut(*id, "ScrollToVisible");
+                    self.scrolled_into_view.push(*id);
+                }
                 other => panic!("mirror: no model for {other:?}; add it to recorder.rs"),
             }
         }
@@ -480,14 +590,42 @@ impl Mirror {
         let w = &self.widgets[&id];
         let mut frame = w.frame.unwrap_or_default();
         let mut parent = w.parent;
-        while let NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) = parent {
+        while let Some(p) = crate::tree::container_of(parent) {
             let pw = &self.widgets[&p];
             let f = pw.frame.unwrap_or_default();
-            frame.x += f.x;
-            frame.y += f.y;
+            let (ox, oy) = self.content_origin(parent);
+            frame.x += f.x + ox;
+            frame.y += f.y + oy;
             parent = pw.parent;
         }
         frame
+    }
+
+    /// Where `parent`'s coordinate space starts relative to its
+    /// container's frame origin: a split pane's offset, as
+    /// `HeadlessUi::content_origin` places it.
+    fn content_origin(&self, parent: NativeParent) -> (f32, f32) {
+        match parent {
+            NativeParent::SplitPane { split, pane } => {
+                let w = &self.widgets[&split];
+                let width = w.frame.map_or(0.0, |f| f.width);
+                let offsets = split_pane_offsets_in(&w.split_panes, width);
+                (offsets.get(pane as usize).copied().unwrap_or(0.0), 0.0)
+            }
+            _ => (0.0, 0.0),
+        }
+    }
+
+    /// Whether `parent` hides its content: a collapsed split pane does.
+    fn parent_hides(&self, parent: NativeParent) -> bool {
+        match parent {
+            NativeParent::SplitPane { split, pane } => self
+                .widgets
+                .get(&split)
+                .and_then(|w| w.split_panes.get(pane as usize))
+                .is_some_and(|p| p.collapsed),
+            _ => false,
+        }
     }
 
     /// The widget that takes a pointer press at `(x, y)` in `window`, by
@@ -507,12 +645,16 @@ impl Mirror {
             if !contains(f, x, y) {
                 continue;
             }
-            let content = match w.kind {
-                WidgetKind::Surface => Some(NativeParent::SurfaceContent(id)),
-                WidgetKind::Scroll => Some(NativeParent::ScrollContent(id)),
-                _ => None,
+            let content: Vec<NativeParent> = match w.kind {
+                WidgetKind::Surface => vec![NativeParent::SurfaceContent(id)],
+                WidgetKind::Scroll => vec![NativeParent::ScrollContent(id)],
+                WidgetKind::SplitView => (0..w.split_panes.len() as u32)
+                    .map(|pane| NativeParent::SplitPane { split: id, pane })
+                    .filter(|p| !self.parent_hides(*p))
+                    .collect(),
+                _ => Vec::new(),
             };
-            if let Some(hit) = content.and_then(|c| self.hit_in(c, x, y)) {
+            if let Some(hit) = content.into_iter().find_map(|c| self.hit_in(c, x, y)) {
                 return Some(hit);
             }
             let takes_pointer = match w.kind {
@@ -546,13 +688,10 @@ impl Mirror {
             let Some(w) = self.widgets.get(&id) else {
                 return false;
             };
-            if w.hidden {
+            if w.hidden || self.parent_hides(w.parent) {
                 return true;
             }
-            current = match w.parent {
-                NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) => Some(p),
-                _ => None,
-            };
+            current = crate::tree::container_of(w.parent);
         }
         false
     }
@@ -622,6 +761,7 @@ impl Mirror {
             ),
             NativeParent::ScrollContent(p) => container(p, WidgetKind::Scroll),
             NativeParent::SurfaceContent(p) => container(p, WidgetKind::Surface),
+            NativeParent::SplitPane { split, .. } => container(split, WidgetKind::SplitView),
             other => panic!("mirror: no model for parent {other:?}"),
         }
     }
@@ -683,6 +823,9 @@ impl Mirror {
                     placeholder: w.placeholder.clone(),
                     test_id: w.test_id.clone(),
                     clickable: w.clickable,
+                    context_menu: w.context_menu,
+                    button_role: w.button_role,
+                    a11y_label: w.a11y_label.clone(),
                     state: Some(self.snapshot(*id, w)),
                 })
                 .collect(),
@@ -731,6 +874,25 @@ fn find_in_menu<'a>(menu: &'a NativeMenu, path: &[String]) -> Option<&'a NativeM
 }
 
 /// Same semantics as the headless reference for the observed fields.
+/// Drop a log view's oldest lines beyond its cap, as the headless
+/// reference does.
+fn trim_lines(w: &mut MirrorWidget) {
+    let max = w.max_lines as usize;
+    if max == 0 {
+        return;
+    }
+    let lines = w.text.split_inclusive('\n').count();
+    if lines > max {
+        let cut: usize = w
+            .text
+            .split_inclusive('\n')
+            .take(lines - max)
+            .map(str::len)
+            .sum();
+        w.text.drain(..cut);
+    }
+}
+
 fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
     match prop {
         // The marked-text guard, as in the headless reference.
@@ -761,6 +923,7 @@ fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
         Prop::Focusable(f) => w.focusable = *f,
         Prop::Clickable(c) => w.clickable = *c,
         Prop::AccessibilityIdentifier(id) => w.test_id = Some(id.clone()),
+        Prop::AccessibilityLabel(label) => w.a11y_label = Some(label.clone()),
         Prop::KeyEquivalent(shortcut) => w.key_equivalent = Some(*shortcut),
         Prop::ButtonRole(role) => w.button_role = *role,
         Prop::Tooltip(tip) => w.tooltip = Some(tip.clone()).filter(|t| !t.is_empty()),
@@ -773,6 +936,11 @@ fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
         Prop::Opacity(o) => w.opacity = *o,
         Prop::ContextMenu(on) => w.context_menu = *on,
         Prop::PointerEvents(mask) => w.pointer_events = *mask,
+        Prop::MaxLines(n) => {
+            w.max_lines = *n;
+            trim_lines(w);
+        }
+        Prop::SplitPanes(panes) => w.split_panes = panes.clone(),
         // Recorded in the mutation log; not observed by scenarios.
         _ => {}
     }
@@ -815,20 +983,37 @@ pub struct RecordingTarget {
     scales: HashMap<WindowId, f32>,
     /// Answers armed for file panels, context menus and alerts.
     armed: Armed,
+    /// Each web view's page title, as the page last set it.
+    page_titles: HashMap<WidgetId, String>,
 }
 
 impl RecordingTarget {
     pub fn new(app: App) -> Self {
+        Self::with_capabilities(app, headless_capabilities())
+    }
+
+    /// The recorder for `scenario`, declaring its
+    /// [`reference_capabilities`](crate::Scenario::reference_capabilities).
+    pub fn for_scenario(scenario: &crate::Scenario) -> Self {
+        Self::with_capabilities(scenario.app(), scenario.reference_capabilities())
+    }
+
+    pub fn with_capabilities(app: App, capabilities: Capabilities) -> Self {
         let core = UiCore::new(app);
         core.set_measurer(HeuristicMeasurer);
-        core.set_capabilities(headless_capabilities());
+        core.set_capabilities(capabilities);
+        let mirror = Mirror {
+            window_insets: capabilities.window_insets,
+            ..Mirror::default()
+        };
         let mut target = RecordingTarget {
             core,
-            mirror: Mirror::default(),
+            mirror,
             log: String::new(),
             coverage: Coverage::default(),
             scales: HashMap::new(),
             armed: Armed::default(),
+            page_titles: HashMap::new(),
         };
         let batch = target.core.init();
         target.log.push_str("> init\n");
@@ -1139,6 +1324,216 @@ impl RecordingTarget {
         &self.log
     }
 
+    /// The WS-1 Phase D inputs, with the headless reference's rules.
+    fn chrome_input(&mut self, input: &Input) -> Result<(), String> {
+        match input {
+            Input::ClickToolbarItem { window, title, .. } => {
+                self.open_window(*window)?;
+                let (item, kind, enabled) = self.toolbar_item(*window, title)?;
+                // A disabled item is greyed out: clicking does nothing.
+                if enabled {
+                    if kind != ToolbarItemKind::Button {
+                        return Err(format!("toolbar item {title:?} is not a button"));
+                    }
+                    self.event(Event::ToolbarAction {
+                        window: *window,
+                        item,
+                    });
+                }
+            }
+            Input::TypeInToolbarSearch {
+                window,
+                title,
+                text,
+                ..
+            } => {
+                self.open_window(*window)?;
+                let item = self
+                    .mirror
+                    .toolbars
+                    .get(window)
+                    .and_then(|t| {
+                        t.items
+                            .iter()
+                            .find(|i| crate::headless::is_search(i, title))
+                    })
+                    .filter(|i| i.enabled)
+                    .map(|i| i.id)
+                    .ok_or_else(|| {
+                        format!(
+                            "no enabled native toolbar search field {title:?} in window {}",
+                            window.0
+                        )
+                    })?;
+                self.event(Event::ToolbarSearchChanged {
+                    window: *window,
+                    item,
+                    text: text.clone(),
+                });
+            }
+            Input::ClickStatusItem { title, button, .. } => {
+                let (id, has_menu) = self
+                    .mirror
+                    .status_items
+                    .iter()
+                    .find(|(_, item)| item.title == *title)
+                    .map(|(id, item)| (*id, item.menu.is_some()))
+                    .ok_or_else(|| format!("no status item {title:?}"))?;
+                // An item with a menu opens it instead of reporting a click.
+                if !has_menu {
+                    self.event(Event::StatusItemClicked {
+                        id,
+                        button: *button,
+                    });
+                }
+            }
+            Input::DragSplitDivider {
+                id,
+                divider,
+                position,
+            } => self.drag_divider(*id, *divider, *position)?,
+            Input::SimulateReopen => {
+                let has_visible_windows = self.mirror.windows.values().any(|w| w.open);
+                self.event(Event::Reopen {
+                    has_visible_windows,
+                });
+            }
+            Input::SimulateQuitRequest => self.event(Event::QuitRequested),
+            Input::WebNavigate { id, url } => {
+                self.web_view(*id)?;
+                self.mirror.next_navigation += 1;
+                let navigation = self.mirror.next_navigation;
+                self.event(Event::NavigationRequested(
+                    NavigationRequest::new(*id, navigation, url.as_str())
+                        .kind(NavigationKind::LinkActivated)
+                        .new_window(false),
+                ));
+                if self.mirror.widgets.contains_key(id) {
+                    let allow = *self
+                        .mirror
+                        .navigation_decisions
+                        .get(&navigation)
+                        .ok_or_else(|| {
+                            format!("the core did not decide navigation {navigation}")
+                        })?;
+                    if allow {
+                        self.event(Event::WebViewNavigated {
+                            id: *id,
+                            url: url.clone(),
+                        });
+                    }
+                }
+            }
+            Input::WebSetPageTitle { id, title } => {
+                self.web_view(*id)?;
+                // The reference reports a title only when it changes.
+                if self.page_titles.get(id).map_or("", String::as_str) != title {
+                    self.page_titles.insert(*id, title.clone());
+                    self.event(Event::WebViewTitleChanged {
+                        id: *id,
+                        title: title.clone(),
+                    });
+                }
+            }
+            Input::WebPostFromPage { id, message } => {
+                self.web_view(*id)?;
+                self.event(Event::WebViewMessage {
+                    id: *id,
+                    message: message.clone(),
+                });
+            }
+            Input::InterceptOpenUrl => {}
+            other => return Err(format!("the recorder does not model {}", other.describe())),
+        }
+        Ok(())
+    }
+
+    fn web_view(&self, id: WidgetId) -> Result<(), String> {
+        let w = self
+            .mirror
+            .widgets
+            .get(&id)
+            .ok_or_else(|| format!("no widget {id}"))?;
+        match w.kind {
+            WidgetKind::WebView => Ok(()),
+            kind => Err(format!("{id} is a {kind:?}, not a web view")),
+        }
+    }
+
+    /// The native toolbar item titled `title` on `window`: its id, kind
+    /// and whether it is enabled.
+    fn toolbar_item(
+        &self,
+        window: WindowId,
+        title: &str,
+    ) -> Result<(ToolbarItemId, ToolbarItemKind, bool), String> {
+        self.mirror
+            .toolbars
+            .get(&window)
+            .and_then(|t| t.items.iter().find(|i| i.title == title))
+            .map(|i| (i.id, i.kind.clone(), i.enabled))
+            .ok_or_else(|| format!("no native toolbar item {title:?} in window {}", window.0))
+    }
+
+    /// `HeadlessUi::drag_divider`'s rules.
+    fn drag_divider(&mut self, id: WidgetId, divider: usize, position: f32) -> Result<(), String> {
+        let w = self
+            .mirror
+            .widgets
+            .get(&id)
+            .ok_or_else(|| format!("no widget {id}"))?;
+        if w.kind != WidgetKind::SplitView {
+            return Err(format!("{id} is a {:?}, not a split view", w.kind));
+        }
+        let mut panes = w.split_panes.clone();
+        if divider + 1 >= panes.len() {
+            return Err(format!("{id} has no divider {divider}"));
+        }
+        let total = w.frame.map_or(0.0, |f| f.width);
+        let offsets = split_pane_offsets_in(&panes, total);
+        let shown = split_shown_sizes(&panes, total);
+        let start = offsets[divider];
+        let wanted = (position - start).max(0.0);
+        let pane = &mut panes[divider];
+        if pane.collapsible && wanted < pane.min / 2.0 {
+            pane.collapsed = true;
+        } else {
+            pane.collapsed = false;
+            let last = panes.len() - 1;
+            let after: f32 = panes[divider + 1..]
+                .iter()
+                .enumerate()
+                .map(|(k, p)| {
+                    if p.collapsed {
+                        0.0
+                    } else if divider + 1 + k == last {
+                        p.min + SPLIT_DIVIDER_THICKNESS
+                    } else {
+                        shown[divider + 1 + k] + SPLIT_DIVIDER_THICKNESS
+                    }
+                })
+                .sum();
+            let pane = &mut panes[divider];
+            let room = (total - start - after).max(pane.min);
+            pane.size = wanted.clamp(pane.min, pane.max.min(room)).round();
+        }
+        if self.mirror.widgets[&id].split_panes == panes {
+            return Ok(());
+        }
+        let change = SplitChange::new(
+            id,
+            panes.iter().map(|p| p.size).collect(),
+            panes.iter().map(|p| p.collapsed).collect(),
+        );
+        self.mirror
+            .widgets
+            .get_mut(&id)
+            .expect("live widget")
+            .split_panes = panes;
+        self.event(Event::SplitChanged(change));
+        Ok(())
+    }
+
     /// The `Prop`, `Event` and `Mutation` variants seen so far.
     pub fn coverage(&self) -> &Coverage {
         &self.coverage
@@ -1204,6 +1599,9 @@ impl RecordingTarget {
         }
         for (window, appearance) in reports {
             self.event(Event::WindowAppearanceChanged { window, appearance });
+        }
+        for (window, insets) in std::mem::take(&mut self.mirror.inset_reports) {
+            self.event(Event::WindowInsetsChanged { window, insets });
         }
     }
 
@@ -1291,8 +1689,7 @@ impl RecordingTarget {
         loop {
             match self.mirror.widgets.get(&id)?.parent {
                 NativeParent::Window(window) => return Some(window),
-                NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) => id = p,
-                _ => return None,
+                parent => id = crate::tree::container_of(parent)?,
             }
         }
     }
@@ -1637,8 +2034,29 @@ impl ScenarioTarget for RecordingTarget {
                 }
             }
             Input::Wake => self.event(Event::Wake),
+            other => self.chrome_input(other)?,
         }
         self.answer_pending()
+    }
+
+    fn clipboard(&self) -> Result<Option<String>, String> {
+        Ok(self.mirror.clipboard.clone())
+    }
+
+    fn window_point(&self, id: WidgetId) -> Result<(WindowId, f32, f32), String> {
+        let window = self
+            .window_of(id)
+            .ok_or_else(|| format!("{id} is in no window"))?;
+        let frame = self.mirror.absolute_frame(id);
+        Ok((
+            window,
+            frame.x + frame.width / 2.0,
+            frame.y + frame.height / 2.0,
+        ))
+    }
+
+    fn opened_urls(&self) -> Result<Vec<String>, String> {
+        Ok(self.mirror.opened_urls.clone())
     }
 
     fn read_field(&self, id: WidgetId, field: Field) -> Result<Option<String>, String> {

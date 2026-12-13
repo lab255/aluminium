@@ -12,7 +12,7 @@ how to extend it. The plan behind it is section 3.5 of
 | 0+. Headless, extended | Golden mutation streams per example, layout snapshots, scenarios, the reconciler oracle | `crates/aluminium-testkit` | **this document** |
 | 1. Native conformance | The same scenarios against each real backend through its `BackendTestDriver`, compared with headless after every step | `aluminium-testkit` (`conformance`, `native`, `tests/conformance.rs`) | runs on all three OSes; per-platform expected failures in `tests/conformance/expected-fail/` |
 | 2. Accessibility snapshots | Platform accessibility tree compared with the headless tree | `aluminium-testkit` (`a11y`) | format, comparison and scenarios exist; each backend's driver dump arrives with its Phase B |
-| 2+. Polish assertions | Spacing on the scale, margins, form columns, leading edges, clipped text, hit targets, pixel grid, button order, contrast, under each platform preset | `aluminium-testkit` (`polish`, `tests/polish.rs`) | headless, blocking |
+| 2+. Polish assertions | Spacing on the scale, margins, form columns, leading edges, clipped text, hit targets, pixel grid, button order, contrast, under each platform preset | `aluminium-testkit` (`polish`, `tests/polish.rs`, `tests/polish_native.rs`) | blocking: headless under every preset, and on layouts read back natively on all three OSes |
 | 3. Visual snapshots | Layout, then pixels, against baselines per runner image | `aluminium-testkit` (`visual`, `tests/visual.rs`), `tests/visual/baselines/` | report-only in wave 3 (D6); native captures on all three OSes |
 | — Benchmarks | Reconcile and layout of a 1,000-row list | `aluminium-testkit/benches/list.rs` | blocking above +50% against the base branch |
 
@@ -74,9 +74,18 @@ A `Scenario` is an app constructor and a list of steps. Steps act on widgets
 `hover`, `focus`), on windows (`resize`, `request_close`), on time (`wait`),
 send other input (`key`, `key_with`, `compose`, `commit_composition`,
 `cancel_composition`, `scale`, `system_appearance`,
-`cancel_next_file_dialog`, `choose_in_next_file_dialog`), and assert
-(`expect`, `expect_text`, `expect_shown`, `expect_absent`, `expect_focused`,
-`expect_hidden`, `expect_field`, `snapshot`, `a11y`). `expect_field` reads
+`cancel_next_file_dialog`, `choose_in_next_file_dialog`), drive the WS-1
+Phase D chrome (`click_toolbar_item`, `type_in_toolbar_search` (the search
+field found by its placeholder), `click_status_item`, `drag_split_divider`,
+`simulate_reopen`, `simulate_quit_request`, `web_navigate`,
+`web_set_page_title`, `web_post_from_page`, `intercept_open_url`), and
+assert (`expect`, `expect_text`, `expect_shown`, `expect_absent`,
+`expect_focused`, `expect_hidden`, `expect_field`, `expect_clipboard`,
+`expect_opened_urls`, `snapshot`, `a11y`). A scenario that needs a backend
+capability the headless reference does not declare (icons, surface roles)
+says so with `with_capabilities(|c| ...)`; the headless and recording
+targets then declare it (`HeadlessTarget::for_scenario`), and natively the
+shadow declares what the backend's core reports. `expect_field` reads
 back a property the tree does not carry (`Field`: tooltip, selectable,
 line limit, truncation, control size, button style, indeterminate). A file
 panel's response is armed *before* the action that opens it, because some
@@ -127,7 +136,7 @@ so the trees differ if focus does, and snapshots mark the focused widget
 
 ### Examples, golden files and layout snapshots
 
-`build.rs` compiles each `examples/*-rs/src/main.rs` into the kit. It
+`build.rs` compiles each `examples/*-rs/src/main.rs` and `examples/showcase-*/src/main.rs` into the kit (an example with `pub fn app() -> App` and no `fn main` gets a generated `main` that runs it). It
 redirects the example's `aluminium::` imports to a shim whose `run()`
 captures the `App`, so `Example::app()` returns exactly the app the
 example's own `main` builds. Examples are discovered from the directory, so
@@ -360,11 +369,11 @@ crash or a hang fails only that scenario, as a process failure that no
 list entry matches. A scenario still running after 90 seconds is killed
 and fails as hung.
 
-**Variant coverage.** `tests/coverage.rs` enumerates every `Prop` and
-`Event` variant from the source of `aluminium-core/src/protocol.rs` (the
+**Variant coverage.** `tests/coverage.rs` enumerates every `Prop`,
+`Event` and `Mutation` variant from the source of `aluminium-core/src/protocol.rs` (the
 enums are `#[non_exhaustive]`, so no match outside the core can), runs the
 scenarios on `RecordingTarget`, which records every prop sent and every
-event delivered, and fails on a variant no scenario produces unless
+event delivered, and every mutation the core sent, and fails on a variant no scenario produces unless
 `tests/conformance/uncovered.txt` exempts it with a reason. A new variant
 without a scenario fails `every_prop_and_event_variant_has_a_scenario`;
 `a_new_variant_without_a_scenario_fails` keeps that check under test.
@@ -406,6 +415,14 @@ left out. Each line is the role (the `AccessibilityRole::name` vocabulary;
 quotes, then `id=`, `value=`, `checked`, `selected=`, `placeholder=`,
 `help=`, `disabled`, `focusable`, `focused`. Strings use Rust `{:?}`
 escaping.
+
+Themed controls (a `Surface` given a control's role) follow the same rules
+natively as headless: the line carries the control's role and the
+control's state (`checked`, `value=`, `selected=`), no `focusable` (it is
+focusable as that control is), and the inert unnamed group surfaces a
+themed control is drawn with are left out, their children listed in their
+place. The `themed-accessibility` conformance scenario holds every
+backend's dump to that.
 
 `A11yTree::parse` reads a dump and `A11yTree::diff` compares two
 structurally: attribute order and number formatting do not matter, sibling
@@ -457,6 +474,16 @@ listed as expected failures).
 | `fn button_style(&self, id: WidgetId) -> Option<ButtonStyle>` | `Field::ButtonStyle` |
 | `fn indeterminate(&self, id: WidgetId) -> Option<bool>` | `Field::Indeterminate` |
 | `fn opacity(&self, id: WidgetId) -> Option<f64>` | `Field::Opacity`: the opacity the platform presents a surface at, two decimals (GTK's driver has it; on AppKit the test kit reads the `NSView`'s `alphaValue`) |
+
+The WS-1 Phase D chrome inputs go to the core trait's methods directly
+(`click_toolbar_item`, `click_status_item`, `drag_divider`,
+`simulate_reopen`, `simulate_quit_request`; the toolbar and status item ids
+come from the shadow), and the clipboard is read back with `clipboard_text`.
+The trait has no method yet for a web page's events, toolbar search or
+open-URL interception (a request to WS-1); a step that needs one fails as
+`missing-hook` natively, as does a split-view or web-view step while the
+backend composes that widget from fallbacks (no backend declares the
+capability yet).
 
 The #12 inputs are WS-1D's unified `BackendTestDriver` methods
 (`choose_menu_item(window, path)`, `respond_to_next_context_menu`,
@@ -532,12 +559,33 @@ the same way, so their local copies of these assertions can go.
 | `hit_targets` | Interactive frames reach the preset's minimum hit target |
 | `pixel_grid` | Frames land on device pixels at 100%, 125%, 150% and 200% |
 | `button_order` | A dialog's buttons follow the idiom's order, with a default and a cancel, and no destructive default |
-| `contrast` | Label text against what is behind it reaches WCAG AA (4.5:1, or 3:1 for large text); `theme_contrast_with` checks a theme's token pairs, with "increase contrast" on or off |
+| `contrast` | Label text against what is behind it reaches WCAG AA (4.5:1, or 3:1 for large text and non-text); `theme_contrast` checks a theme's token pairs through the core's `Theme::contrast_issues`, with "increase contrast" on or off |
+| `baselines_align` | A `form.label` and the `form.control` beside it share a first baseline within one device pixel (the backend's readback where it reports one, else the control's metrics); stacked labels and text-less controls are not compared |
+| `metric_matches_platform` | The backend's reported layout table is the platform's (unless it is the core's defaults), and each `metric.<space>:g` / `metric.control_height` probe produces the reference value |
+| `command_reachability` | Every declared command (`MountOptions::commands`) is reachable on the idiom through the menu bar, a toolbar or a context menu; a declared shortcut must also be bound (a shortcut alone is invisible) |
 
 `tests/polish.rs` runs reference scenes under every preset. Each must pass
 except for the findings in its `KNOWN` list, each matched exactly once
 with a reason and an owner. Each seeded `Fault` must fail its assertion
 under every preset and add nothing else.
+
+**Natively.** `tests/polish_native.rs` (its own harness, one child process
+per case) mounts the same scenes on the backend's test driver and builds
+the `Layout` from what it reads back (`polish::native::mount_on`): frames,
+visibility, scale and the native tree from the driver (first baselines and
+alignment rects where a backend reports them), props and tags from a
+headless shadow. Every assertion then runs unchanged, under the host's
+preset. A clean scene must find exactly what the headless readback finds
+(its `KNOWN` list, each entry with a reason and an owner), and each seeded
+fault must fail its assertion: among them a form label moved 2pt
+(`form_columns_align`) and an off-scale gap (`spacing_on_scale`). Without
+`ALUMINIUM_POLISH=native` the same cases run in process through the
+`HeadlessDriver` under all three presets, so `cargo test --workspace`
+checks the readback path anywhere.
+
+```sh
+ALUMINIUM_POLISH=native cargo test -p aluminium-testkit --test polish_native   # needs a display
+```
 
 ### Visual snapshots
 
@@ -581,8 +629,7 @@ is made deterministic (§9.2):
   one colour is `BLANK CAPTURE` and fails; `bless` refuses to write one.
 
 `tests/visual.rs` (its own harness, one child process per scene) captures
-the gallery and theme examples in light and dark and the polish settings
-scene. It compares each with `tests/visual/baselines/<image>/`:
+every example's scenes (below) and the polish settings scene. It compares each with `tests/visual/baselines/<image>/`:
 
 1. **Layout first.** A layout that differs fails, with a line diff, and
    pixels are not compared.
@@ -624,7 +671,67 @@ ALUMINIUM_VISUAL=native cargo test -p aluminium-testkit --test visual -- --tune
 ```
 
 On macOS the native run must be one unsandboxed command (AppKit needs
-the window server). Changing a baseline needs coordinator approval: list
+the window server).
+
+**Scenes.** Every Rust example compiled into the test kit (`examples/*-rs`, `examples/showcase-*`)
+is captured in its initial window, light and dark, as `<example>.light` and
+`<example>.dark` (`<example>` without `-rs`, so `showcase-notes` stays as it is); a new example needs no change
+anywhere. Named states are added in one file per example,
+`tests/visual/scenes/<example>.scenes`, read when the harness runs (no CI
+or harness change). Each `scene <name>` block (lower-case letters, digits,
+`-`) drives a fresh copy of the example and is captured as
+`<example>.<name>.light` and `.dark`. Steps, one per line: `click L`,
+`toggle L`, `type L "text"`, `submit L`, `set L 42`, `select L 2`,
+`spin L up|down`, `focus L`, `hover L`, `press X Y` (the primary button held down at a window point, for a pressed state), `key Name` (`Enter`, `Tab`,
+`Space`, `Escape`, `Backspace`, `Delete`, arrows, `Home`, `End`, `PageUp`,
+`PageDown`, `F1`…`F24`, or one character, after modifiers joined by
+`+`: `key primary+shift+f`, where `primary` is ⌘ on macOS and Ctrl
+elsewhere), `menu "View" "Toggle Sidebar"` (a menu bar item by its path),
+`toolbar-search "text"` (the toolbar's search field; `toolbar-search
+"Placeholder" "text"` picks one), `context-menu L "Item" …` (L's context
+menu, or its row's, and the item by its path; no path dismisses it),
+`click-row L` (a pointer press and release at L's centre: a list row by
+its title), `alert N` / `alert dismiss` (the answer to the next alert,
+given before the step that opens it), `resize W H`, `wait MS`,
+`expect-shown "text"`, `expect-absent L`. A locator `L` is `"text"`,
+`placeholder "text"`, `id name` (a `.test_id()`), `label "name"` (the
+accessible name, `.a11y_label()`), `role default` /
+`role cancel` / `role destructive` (a dialog's button by its role) or
+`Kind#n` (`Button#3`).
+A malformed file, or one naming no example, fails the run; an expectation
+that fails makes the scene `NOT CAPTURED`. The syntax is in
+`visual::scenes`.
+
+**Adding a scene for an example** is a one-file change: create or edit
+`tests/visual/scenes/<example>.scenes`,
+
+```text
+scene empty-search
+  type placeholder "Search" "zzz"
+  expect-shown "No results"
+```
+
+then write its headless layouts with
+`ALUMINIUM_BLESS=1 cargo test -p aluminium-testkit --test visual -- <example>.`
+and list the new baseline files for approval.
+
+**Capture path.** Pixels come from the backend's `BackendTestDriver::capture`
+when it has one, and otherwise from the test kit's in-process rendering
+(AppKit `cacheDisplayInRect:`, GTK widget paintable, Win32 `PrintWindow`),
+with the caret hidden either way. The report shows which path produced the
+capture's and the baseline's pixels (also stored in each PNG). GTK layouts
+start with `platform font <family> <size>`, the face fontconfig resolved,
+so a missing font shows as a layout difference (CI installs Cantarell).
+
+**Review.** Under each scene the report has the `DESIGN_SYSTEM.md` §9.3
+rubric: a 0/1/2 score for each of the ten criteria, a running total with
+the pass rule (16 of 20, no zero), and rows for location, criterion and
+concrete fix. `review.md` beside `index.html` is the same checklist as a
+stub for the reviewing agent to fill in and post.
+
+A stale output directory without the ownership marker (as a restored CI
+cache leaves it) is replaced if it holds only harness output; any other
+directory is refused. Changing a baseline needs coordinator approval: list
 each file with a one-line reason.
 
 **Tolerance calibration** (`--tune`, run natively by CI on every OS). The
@@ -681,11 +788,13 @@ A step sees only what is already on screen; a worker's result arrives
 later through a `UiHandle` post. `until::run_until(&mut ui, predicate,
 timeout)` drains posted work (`HeadlessUi::flush`) and advances the timers
 by the wall time that really passed, until the predicate holds.
-`until::run_until_idle(&mut ui, timeout)` does the same until the widget
-tree has been unchanged for 100 ms. `HeadlessUi` does not yet say whether
-posts or timers are pending, so idle is judged by quiet time. A worker
-that pauses longer than that between posts looks idle, so wait for its
-result with `run_until`.
+`until::run_until_idle(&mut ui, timeout)` does the same until nothing has
+happened for 100 ms: no posted work was drained (`UiCore::has_posted_work`,
+so a post that changes nothing visible still counts) and the widget tree
+did not change. `HeadlessUi` does not yet say whether timers are pending
+(a request to WS-1), so a quiet period is still needed. A worker that
+pauses longer than that between posts looks idle, so wait for its result
+with `run_until`.
 
 ## CI (`.github/workflows/ci.yml`)
 
@@ -696,8 +805,8 @@ numbers without a commit. `ALUMINIUM_RUNNER_IMAGE` is the matrix image.
 
 | Job | Runs on | Blocking | What it does |
 |---|---|---|---|
-| `check (os)` | macOS, Ubuntu, Windows | yes | fmt, clippy (`-D warnings`), rustdoc (`-D warnings`), build, `cargo test --workspace` (test kit included; the conformance scenarios on the headless loopback driver), headless smoke of every Rust and TypeScript example; the headless visual report (layouts against `headless-<os>`) uploaded as `visual-headless-<image>` on every run; on Linux also clippy and tests for aluminium-core with `--features wire` (the binary encoding and its tag table), the self-tests of the smoke runner, of the rustdoc exception script and of `ci-ok.sh` and `native-decision.sh` (`.github/scripts/test-ci-ok.sh`); on macOS also check, clippy and rustdoc for the iOS backend |
-| `native (os)` | macOS, Windows (the runner's desktop session), Ubuntu (Xvfb, D-Bus session with AT-SPI) | yes | on the binaries `check` built: every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS` and required to stay up that long (less 32 ms of timer slack, since a Windows timer can fire a tick early); then every conformance scenario and example scenario on the native backend against `tests/conformance/expected-fail/<platform>.txt` (`ALUMINIUM_CONFORMANCE=native`); then the visual snapshots on the native backend (report-only) and the tolerance calibration (`--tune`, blocking), both uploaded as `visual-<image>`. Skipped on a draft pull request unless it has the `native` label or changes a backend crate, the test kit, `tests/conformance/`, `tests/visual/` or `.github/` (`.github/scripts/native-decision.sh`, on the pull request's state read from the API when `check` runs; after labelling a draft, re-run its CI) |
+| `check (os)` | macOS, Ubuntu, Windows | yes | fmt, clippy (`-D warnings`), rustdoc (`-D warnings`), build, `cargo test --workspace` (test kit included, so a new test there, such as WS-11's `no_literals` source lint, runs on every OS with no CI change; the conformance scenarios on the headless loopback driver; the polish readback through the `HeadlessDriver`), headless smoke of every Rust and TypeScript example; the headless visual report (layouts against `headless-<os>`) uploaded as `visual-headless-<image>` on every run; on Linux also clippy and tests for aluminium-core with `--features wire` (the binary encoding and its tag table), the self-tests of the smoke runner, of the rustdoc exception script and of `ci-ok.sh` and `native-decision.sh` (`.github/scripts/test-ci-ok.sh`); on macOS also check, clippy and rustdoc for the iOS backend |
+| `native (os)` | macOS, Windows (the runner's desktop session), Ubuntu (Xvfb, D-Bus session with AT-SPI) | yes | on the binaries `check` built: every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS` and required to stay up that long (less 32 ms of timer slack, since a Windows timer can fire a tick early); then every conformance scenario and example scenario on the native backend against `tests/conformance/expected-fail/<platform>.txt` (`ALUMINIUM_CONFORMANCE=native`); then the polish checks on layouts read back from the native backend (`ALUMINIUM_POLISH=native`, blocking); then the visual snapshots on the native backend (report-only; Linux with Cantarell installed) and the tolerance calibration (`--tune`, blocking), both uploaded as `visual-<image>` with the §9.3 `review.md`. Skipped on a draft pull request unless it has the `native` label or changes a backend crate, the test kit, the core's components, controls or theme, an example, `tests/conformance/`, `tests/visual/` or `.github/` (`.github/scripts/native-decision.sh`, on the pull request's state read from the API when `check` runs; after labelling a draft, re-run its CI) |
 | `bench` | Ubuntu | yes | the criterion benchmarks, head against the base branch's on the same runner (`.github/scripts/bench-check.sh`: fails when a benchmark is more than 50% slower with 95% confidence on each of three attempts; passes with a notice when the base has none); then a self-test: the same check on a seeded 2× slowdown (`ALUMINIUM_BENCH_SLOWDOWN=2`) against head must fail |
 | `msrv` | Ubuntu | yes | `cargo check` at the `rust-version` in `Cargo.toml`, for the workspace and for the Win32 and AppKit backends on their targets |
 | `cargo deny` | Ubuntu | yes | advisories, licenses, bans and sources per `deny.toml`; known advisories are ignored there one by one, each with a reason and an owner |

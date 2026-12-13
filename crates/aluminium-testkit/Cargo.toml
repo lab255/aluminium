@@ -58,6 +58,13 @@ harness = false
 name = "visual"
 harness = false
 
+# The polish assertions on a layout read back from the native backend (or,
+# without ALUMINIUM_POLISH=native, through the headless driver). Its own
+# harness for the same reason as conformance.
+[[test]]
+name = "polish_native"
+harness = false
+
 [dev-dependencies]
 # Benchmarks only. No rayon or plotters: the CI comparison reads
 # criterion's JSON estimates, not its charts.

@@ -38,27 +38,51 @@
 //! | `form.label:g`, `form.control:g`, `form.row:g` | [`form_columns_align`] |
 //! | `vstack.item:g` | [`leading_edges_align`] |
 //! | `dialog.button:g` | [`button_order`] |
+//! | `form.label:g` beside `form.control:g` | [`baselines_align`] |
+//! | `metric.<metric>:g` | [`metric_matches_platform`] |
+//!
+//! Tags also come from `.polish_tag(...)` (core-only metadata the content
+//! components set, read through `UiCore::polish_tag`), parsed the same
+//! way, so a scene built from the real `Form` is checked like a hand-built
+//! one.
 //!
 //! [`no_clipped_text`], [`hit_targets`], [`pixel_grid`] and
 //! [`contrast_in_layout`] check every widget, tagged or not.
-//! [`theme_contrast`] checks the built-in themes' token pairs.
+//! [`theme_contrast`] checks the built-in themes' token pairs, through the
+//! core's `Theme::contrast_issues`. [`command_reachability`] checks the
+//! commands a mount declares ([`MountOptions::commands`]) against the menu
+//! bar, toolbars and context menus the core sent.
 //!
-//! `baselines_align` and `metric_matches_platform` need readbacks from the
-//! backends' Phase D, and `command_reachability` needs WS-10 Phase B's
-//! commands; they arrive with WS-7 Phase D.
+//! # Native layouts
+//!
+//! [`native::mount_on`] builds the same [`Layout`] from a backend's test
+//! driver: the props and tags of a headless shadow of the same app, the
+//! frames, visibility, scale (and, where a backend reports them, first
+//! baselines and alignment rects) read back from the native widgets. The
+//! assertions then run on the native layout unchanged
+//! (`tests/polish_native.rs`).
 
 mod contrast;
 mod model;
+pub mod native;
+pub use native::mount_native;
 pub mod scenes;
 
 pub use contrast::{
-    contrast_ratio, relative_luminance, theme_contrast, theme_contrast_with, ContrastPair,
+    contrast_ratio, relative_luminance, theme_contrast, theme_contrast_exceptions,
+    theme_contrast_with, CONTRAST_PAIRS,
 };
-pub use model::{mount, mount_with, Layout, MountOptions, Node, PresetMetrics, WindowLayout};
+pub use model::{
+    mount, mount_with, Controls, Layout, MountOptions, Node, PresetMetrics, WindowLayout,
+};
 
-use aluminium_core::theme::{ButtonOrder, Idiom, LabelAlignment, LayoutMetrics, Space, Theme};
+use aluminium_core::protocol::ToolbarItemKind;
+use aluminium_core::theme::{
+    ButtonOrder, Idiom, LabelAlignment, LayoutMetrics, Platform, Space, Theme,
+};
 use aluminium_core::{
-    ButtonRole, NativeParent, Rect, TextAlign, TextStyle, WidgetId, WidgetKind, WindowId,
+    ButtonRole, MenuRole, NativeMenuItem, NativeParent, Rect, Shortcut, TextAlign, TextStyle,
+    WidgetId, WidgetKind, WindowId,
 };
 use aluminium_core::{HeuristicMeasurer, TextMeasurer};
 use std::fmt;
@@ -189,20 +213,24 @@ impl Tag {
     }
 }
 
-/// Every assertion of this phase that runs on one layout, in order:
-/// spacing, margin, form columns, leading edges, clipped text, hit
-/// targets, button order and contrast. [`pixel_grid`] and the 200% text
-/// check need their own mounts (see [`check_scene`]).
+/// Every assertion that runs on one layout, in order: spacing, margin,
+/// form columns, baselines, leading edges, clipped text, hit targets,
+/// button order, contrast, platform metrics and command reachability.
+/// [`pixel_grid`] and the 200% text check need their own mounts (see
+/// [`check_scene`]).
 pub fn check_layout(layout: &Layout) -> Vec<Violation> {
     let mut all = Vec::new();
     all.extend(spacing_on_scale(layout));
     all.extend(window_margin(layout));
     all.extend(form_columns_align(layout));
+    all.extend(baselines_align(layout));
     all.extend(leading_edges_align(layout));
     all.extend(no_clipped_text(layout));
     all.extend(hit_targets(layout));
     all.extend(button_order(layout));
     all.extend(contrast_in_layout(layout));
+    all.extend(metric_matches_platform(layout));
+    all.extend(command_reachability(layout));
     all
 }
 
@@ -214,7 +242,15 @@ pub fn check_scene(
     size: (f32, f32),
     content: impl Fn() -> aluminium_core::View + Clone + 'static,
 ) -> Vec<Violation> {
-    let base = MountOptions::new(preset, size);
+    check_scene_with(MountOptions::new(preset, size), content)
+}
+
+/// [`check_scene`] with mount options (a menu bar, a toolbar, declared
+/// commands, another theme or control metrics).
+pub fn check_scene_with(
+    base: MountOptions,
+    content: impl Fn() -> aluminium_core::View + Clone + 'static,
+) -> Vec<Violation> {
     let layout = mount_with(base.clone(), content.clone());
     let mut all = check_layout(&layout);
     for scale in PIXEL_GRID_SCALES {
@@ -261,10 +297,53 @@ fn on_scale(gap: f32, values: &[f32]) -> bool {
 /// ([`Layout::follows_the_window`]) is flexible space (a `Spacer`, a
 /// justified stack, a growing sibling), which the layout primitives
 /// produce on purpose, so it is not checked; a fixed gap of any size is.
+/// Nor is a gap with an untagged sibling inside it (a heading between two
+/// tagged frames): the tagged frames are not adjacent, and the untagged
+/// one is not asserted on.
+///
+/// A tagged widget directly inside a tagged container (a surface or scroll
+/// view) is inset on the scale from the container's leading or trailing
+/// edge, measured for its row: from the first sibling beside it to the
+/// last (the gaps between them are checked above). A side counts as
+/// fitting when that inset is on the scale (or 0), or when the row's edge
+/// lines up with a sibling's edge whose row fits (a grid column, a stack
+/// cell). A widget centred under a wider sibling that fits, or centred in
+/// a container that grows with the window (both insets follow it), is
+/// placed by alignment (an empty state's lines) and is not checked.
 pub fn spacing_on_scale(layout: &Layout) -> Vec<Violation> {
     let values = on_scale_values(&layout.theme);
     let vertical = |r: &Rect| (r.y, r.y + r.height);
     let horizontal = |r: &Rect| (r.x, r.x + r.width);
+    let siblings = |node: &Node| -> Vec<&Node> {
+        layout
+            .nodes
+            .iter()
+            .filter(|n| n.visible && n.parent == node.parent && n.index != node.index)
+            .collect()
+    };
+    // An untagged sibling of the group lies wholly inside the gap between
+    // `end` and `start` along `span` (and, for a gap within a row,
+    // overlaps the row across it).
+    let interrupted = |group: &[&Node],
+                       end: f32,
+                       start: f32,
+                       span: &dyn Fn(&Rect) -> (f32, f32),
+                       across: Option<(f32, f32)>| {
+        let Some(first) = group.first() else {
+            return false;
+        };
+        siblings(first).into_iter().chain([*first]).any(|n| {
+            let (s, e) = span(&n.frame);
+            n.tags.is_empty()
+                && e - s > EPSILON
+                && s >= end - EPSILON
+                && e <= start + EPSILON
+                && across.is_none_or(|(a, b)| {
+                    let (y0, y1) = vertical(&n.frame);
+                    y0 < b - EPSILON && a < y1 - EPSILON
+                })
+        })
+    };
     let mut out = Vec::new();
     for group in layout.sibling_groups(|n| !n.tags.is_empty()) {
         let rows = bands(&group, vertical);
@@ -272,6 +351,7 @@ pub fn spacing_on_scale(layout: &Layout) -> Vec<Violation> {
             let gap = pair[1].start - pair[0].end;
             if gap > EPSILON
                 && !on_scale(gap, &values)
+                && !interrupted(&group, pair[0].end, pair[1].start, &vertical, None)
                 && !layout.follows_the_window(&pair[0].nodes, &pair[1].nodes, vertical)
             {
                 out.push(violation(
@@ -291,6 +371,13 @@ pub fn spacing_on_scale(layout: &Layout) -> Vec<Violation> {
                 let gap = pair[1].start - pair[0].end;
                 if gap > EPSILON
                     && !on_scale(gap, &values)
+                    && !interrupted(
+                        &group,
+                        pair[0].end,
+                        pair[1].start,
+                        &horizontal,
+                        Some((row.start, row.end)),
+                    )
                     && !layout.follows_the_window(&pair[0].nodes, &pair[1].nodes, horizontal)
                 {
                     out.push(violation(
@@ -307,7 +394,29 @@ pub fn spacing_on_scale(layout: &Layout) -> Vec<Violation> {
         }
     }
     // A tagged widget inside a tagged container (a surface or scroll
-    // view): its leading or its trailing inset is on the scale.
+    // view): its row's leading or trailing inset is on the scale (see
+    // above). Strictly on the scale: a wide inset is no flexible space
+    // here, since only one of the two sides has to fit.
+    let fits =
+        |inset: f32| inset.abs() < EPSILON || values.iter().any(|v| (inset - v).abs() < EPSILON);
+    let insets = |node: &Node, container: &Node| {
+        (
+            node.frame.x - container.frame.x,
+            container.frame.x + container.frame.width - (node.frame.x + node.frame.width),
+        )
+    };
+    // Each side's inset in every resized layout, or `None` once a frame is
+    // gone from one.
+    let resized_insets = |node: &Node, container: &Node| -> Vec<Option<(f32, f32)>> {
+        layout
+            .resized
+            .iter()
+            .map(|frames| {
+                let (n, c) = (frames.get(&node.id)?, frames.get(&container.id)?);
+                Some((n.x - c.x, c.x + c.width - (n.x + n.width)))
+            })
+            .collect()
+    };
     for node in layout
         .nodes
         .iter()
@@ -320,19 +429,65 @@ pub fn spacing_on_scale(layout: &Layout) -> Vec<Violation> {
         let Some(container) = container.filter(|c| !c.tags.is_empty()) else {
             continue;
         };
-        let leading = node.frame.x - container.frame.x;
-        let trailing =
-            container.frame.x + container.frame.width - (node.frame.x + node.frame.width);
-        // Strictly on the scale: a wide inset is no flexible space here,
-        // since only one of the two sides has to fit.
-        let fits = |inset: f32| {
-            inset.abs() < EPSILON || values.iter().any(|v| (inset - v).abs() < EPSILON)
+        let (leading, trailing) = insets(node, container);
+        let solid = |n: &Node| n.frame.width > EPSILON && n.frame.height > EPSILON;
+        // The insets of `of`'s row in the container: from the leading edge
+        // of the first sibling beside it to the trailing edge of the last
+        // (siblings whose vertical spans overlap its own; not a backdrop
+        // behind it).
+        let row_insets = |of: &Node| -> (f32, f32) {
+            let (b0, b1) = vertical(&of.frame);
+            let (mut x0, mut x1) = (of.frame.x, of.frame.x + of.frame.width);
+            for n in siblings(of).into_iter().filter(|n| solid(n)) {
+                let (a0, a1) = vertical(&n.frame);
+                if a0 < b1 - EPSILON && b0 < a1 - EPSILON && !contains(&n.frame, &of.frame) {
+                    x0 = x0.min(n.frame.x);
+                    x1 = x1.max(n.frame.x + n.frame.width);
+                }
+            }
+            (
+                x0 - container.frame.x,
+                container.frame.x + container.frame.width - x1,
+            )
         };
-        if !fits(leading) && !fits(trailing) {
+        let (row_leading, row_trailing) = row_insets(node);
+        let others: Vec<&Node> = siblings(node)
+            .into_iter()
+            .filter(|n| solid(n) && !contains(&n.frame, &node.frame))
+            .collect();
+        // The row's edge lines up with another sibling's edge whose own row
+        // inset fits: a column of a grid, a cell of a stack.
+        let leading_lined_up = others.iter().any(|n| {
+            (n.frame.x - container.frame.x - row_leading).abs() < EPSILON && fits(row_insets(n).0)
+        });
+        let trailing_lined_up = others.iter().any(|n| {
+            (container.frame.x + container.frame.width - (n.frame.x + n.frame.width) - row_trailing)
+                .abs()
+                < EPSILON
+                && fits(row_insets(n).1)
+        });
+        let moved = |side: fn((f32, f32)) -> f32| {
+            resized_insets(node, container)
+                .iter()
+                .any(|r| r.is_none_or(|r| (side(r) - side((leading, trailing))).abs() > 0.01))
+        };
+        let centred = (leading - trailing).abs() < 1.0
+            && others.iter().any(|n| {
+                let (l, t) = row_insets(n);
+                n.frame.width > node.frame.width + EPSILON && (fits(l) || fits(t))
+            });
+        // Both sides follow the window: centred in a growing container.
+        // (One side alone does whenever the widget is aligned to the other,
+        // so it says nothing about the inset that is meant to fit.)
+        let flexible = moved(|(l, _)| l) && moved(|(_, t)| t);
+        let leading_fits = fits(row_leading) || leading_lined_up;
+        let trailing_fits = fits(row_trailing) || trailing_lined_up;
+        if !leading_fits && !trailing_fits && !centred && !flexible {
             out.push(violation(
                 "spacing_on_scale",
                 format!(
-                    "{} is inset {leading} / {trailing} in {}: neither is on the scale {values:?}",
+                    "{} is inset {row_leading} / {row_trailing} (its row's) in {}: neither is \
+                     on the scale {values:?}",
                     layout.describe(node),
                     layout.describe(container)
                 ),
@@ -492,19 +647,24 @@ fn union(frames: impl Iterator<Item = Rect>) -> Option<Rect> {
 ///   coincide (the trailing edge of their text under
 ///   [`LabelAlignment::Trailing`], the leading edge otherwise) and the
 ///   controls' leading alignment edges coincide.
+///
+/// Separate forms that share a group (every `Form` tags its parts with
+/// the empty group) are told apart as [`forms`] does, and compared only
+/// within themselves.
 pub fn form_columns_align(layout: &Layout) -> Vec<Violation> {
     let mut out = Vec::new();
-    for form in layout.groups_of("form.") {
-        let tagged = |name: &str| layout.tagged(name, &form);
+    for (form, members) in forms(layout) {
+        let tagged = |name: &str| members_tagged(&members, name);
         let (labels, controls) = (tagged("form.label"), tagged("form.control"));
         let mut rows = tagged("form.row");
         if rows.is_empty() {
             // The content components' grouped style: rows sit directly on
             // a painted `form.group` surface (it is there, unpainted, in
-            // the other styles too).
+            // the other styles too: with no background, or a transparent
+            // one).
             rows = tagged("form.group")
                 .into_iter()
-                .filter(|g| g.background.is_some())
+                .filter(|g| g.background.is_some_and(|bg| layout.rgba(bg).a > 0))
                 .collect();
         }
         if !rows.is_empty() {
@@ -596,6 +756,93 @@ pub fn form_columns_align(layout: &Layout) -> Vec<Violation> {
     out
 }
 
+/// The forms on a layout: for each group of `form.*` tags, its tagged
+/// nodes, split into separate forms where they can be told apart. Every
+/// `Form` tags its parts with the empty group, so one page's forms share
+/// it. A form's sections (`form.group` surfaces, with their
+/// `form.section.*` headers and footers) are siblings in one grid, so the
+/// sections of one native parent belong to one form until a sibling with
+/// no `form.*` tag of the group comes between them (a heading, another
+/// component). Each of the group's tagged nodes then belongs to the form
+/// whose span holds its centre; nodes outside every form's span (forms
+/// tagged by hand, with no `form.group`) make one form of their own. The
+/// name is the group, with `#2`, `#3`… after the first form.
+pub fn forms(layout: &Layout) -> Vec<(String, Vec<&Node>)> {
+    let vertical = |r: &Rect| (r.y, r.y + r.height);
+    let mut out = Vec::new();
+    for group in layout.groups_of("form.") {
+        let in_group = |n: &Node| {
+            n.tags
+                .iter()
+                .any(|t| t.name.starts_with("form.") && t.group == group)
+        };
+        let section = |n: &Node| {
+            n.tags.iter().any(|t| {
+                t.group == group
+                    && matches!(
+                        t.name.as_str(),
+                        "form.group" | "form.section.header" | "form.section.footer"
+                    )
+            })
+        };
+        // Each form's span: its window and its bounds.
+        let mut spans: Vec<(WindowId, Rect)> = Vec::new();
+        for siblings in layout.sibling_groups(|_| true) {
+            if !siblings.iter().any(|n| section(n)) {
+                continue;
+            }
+            let mut current: Option<(WindowId, Rect)> = None;
+            for band in bands(&siblings, vertical) {
+                let nodes: Vec<&Node> = band.nodes.iter().map(|i| layout.node(*i)).collect();
+                if !nodes.iter().any(|n| in_group(n)) {
+                    spans.extend(current.take());
+                    continue;
+                }
+                for n in nodes.into_iter().filter(|n| section(n)) {
+                    current = Some(match current {
+                        Some((w, r)) => (w, union([r, n.frame].into_iter()).unwrap_or(r)),
+                        None => (n.window, n.frame),
+                    });
+                }
+            }
+            spans.extend(current);
+        }
+        let mut split: Vec<Vec<&Node>> = vec![Vec::new(); spans.len() + 1];
+        for node in layout.nodes.iter().filter(|n| n.visible && in_group(n)) {
+            let (cx, cy) = (
+                node.frame.x + node.frame.width / 2.0,
+                node.frame.y + node.frame.height / 2.0,
+            );
+            let at = spans.iter().position(|(w, r)| {
+                *w == node.window
+                    && cx >= r.x - EPSILON
+                    && cx <= r.x + r.width + EPSILON
+                    && cy >= r.y - EPSILON
+                    && cy <= r.y + r.height + EPSILON
+            });
+            split[at.unwrap_or(spans.len())].push(node);
+        }
+        for (n, form) in split.into_iter().filter(|f| !f.is_empty()).enumerate() {
+            let name = if n == 0 {
+                group.clone()
+            } else {
+                format!("{group}#{}", n + 1)
+            };
+            out.push((name, form));
+        }
+    }
+    out
+}
+
+/// The members carrying a tag named `name` (of any group).
+fn members_tagged<'a>(members: &[&'a Node], name: &str) -> Vec<&'a Node> {
+    members
+        .iter()
+        .copied()
+        .filter(|n| n.tags.iter().any(|t| t.name == name))
+        .collect()
+}
+
 fn contains(outer: &Rect, inner: &Rect) -> bool {
     inner.x >= outer.x - EPSILON
         && inner.y >= outer.y - EPSILON
@@ -651,8 +898,10 @@ pub fn leading_edges_align(layout: &Layout) -> Vec<Violation> {
 
 /// **`no_clipped_text`**: no widget's measured text exceeds the room its
 /// frame leaves for text (the frame less the kind's chrome). Wrapping text
-/// is measured at that width and must fit its height; other text must fit
-/// both. Text the app asked to truncate is exempt.
+/// is measured at that width and must fit its height, and since it breaks
+/// between words, never inside one, each word must fit the width on its
+/// own (however tall the frame); other text must fit both. Text the app
+/// asked to truncate is exempt.
 pub fn no_clipped_text(layout: &Layout) -> Vec<Violation> {
     let mut out = Vec::new();
     for node in layout.nodes.iter().filter(|n| n.visible && n.has_text()) {
@@ -660,6 +909,24 @@ pub fn no_clipped_text(layout: &Layout) -> Vec<Violation> {
             continue;
         }
         let room = node.text_room();
+        if node.wrap {
+            let widest = node
+                .text
+                .split_whitespace()
+                .map(|word| (word, measure(word, &node.font, None).width))
+                .max_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((word, width)) = widest.filter(|(_, w)| *w > room.0 + EPSILON) {
+                out.push(violation(
+                    "no_clipped_text",
+                    format!(
+                        "{}: the word {word:?} needs {width} but the wrapped frame leaves {}",
+                        layout.describe(node),
+                        room.0
+                    ),
+                ));
+                continue;
+            }
+        }
         let measured = node.measure(if node.wrap { Some(room.0) } else { None });
         let over_w = !node.wrap && measured.width > room.0 + EPSILON;
         let over_h = measured.height > room.1 + EPSILON;
@@ -709,11 +976,13 @@ pub fn hit_targets(layout: &Layout) -> Vec<Violation> {
 // ---------------------------------------------------------------------------
 // pixel_grid
 
-/// **`pixel_grid`**: every frame edge is on a device pixel at the window's
-/// scale. Mount at each of [`PIXEL_GRID_SCALES`] to cover them.
+/// **`pixel_grid`**: every visible frame edge is on a device pixel at the
+/// window's scale. Mount at each of [`PIXEL_GRID_SCALES`] to cover them. A
+/// hidden widget (or one in a hidden container) draws nothing, and the core
+/// leaves its last frame unsnapped, so it is not checked.
 pub fn pixel_grid(layout: &Layout) -> Vec<Violation> {
     let mut out = Vec::new();
-    for node in &layout.nodes {
+    for node in layout.nodes.iter().filter(|n| n.visible) {
         let scale = layout.window(node.window).map_or(1.0, |w| w.scale);
         let f = node.frame;
         let edges = [
@@ -846,6 +1115,373 @@ pub fn contrast_in_layout(layout: &Layout) -> Vec<Violation> {
                     layout.appearance
                 ),
             ));
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// baselines_align
+
+/// **`baselines_align`**: in each form, a label and the control beside it
+/// (a `form.control` of the same group whose vertical span overlaps the
+/// label's and which starts at or after the label's end) share a first
+/// baseline within one device pixel at the window's scale. Baselines are
+/// [`Node::first_baseline`]: a native readback where the backend reports
+/// one, else what the control draws by its metrics. A stacked label (above
+/// its control) and a control that draws no text (a switch, a slider) have
+/// nothing to share, so are not compared. Separate forms are told apart
+/// as [`forms`] does.
+pub fn baselines_align(layout: &Layout) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for (form, members) in forms(layout) {
+        let controls = members_tagged(&members, "form.control");
+        for label in members_tagged(&members, "form.label") {
+            let Some(label_baseline) = label.first_baseline() else {
+                continue;
+            };
+            let overlaps = |c: &&&Node| {
+                c.frame.y < label.frame.y + label.frame.height - EPSILON
+                    && label.frame.y < c.frame.y + c.frame.height - EPSILON
+                    && c.frame.x >= label.frame.x + label.frame.width - EPSILON
+            };
+            let Some(control) = controls
+                .iter()
+                .filter(overlaps)
+                .min_by(|a, b| a.frame.x.total_cmp(&b.frame.x))
+            else {
+                continue;
+            };
+            let Some(control_baseline) = control.first_baseline() else {
+                continue;
+            };
+            let scale = layout.window(label.window).map_or(1.0, |w| w.scale);
+            let pixel = 1.0 / scale;
+            let apart = (label_baseline - control_baseline).abs();
+            if apart > pixel + EPSILON {
+                out.push(violation(
+                    "baselines_align",
+                    format!(
+                        "form {form:?}: {} has its first baseline at {label_baseline}, {apart} \
+                         from {} at {control_baseline} (more than one device pixel, {pixel})",
+                        layout.describe(label),
+                        layout.describe(control)
+                    ),
+                ));
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// metric_matches_platform
+
+/// What a platform's own containers and controls produce, which
+/// [`metric_matches_platform`] holds a layout to.
+///
+/// Headless it is what the platform's preset declares
+/// ([`PlatformReference::of`]): its [`LayoutMetrics`] table
+/// (`DESIGN_SYSTEM.md` §6.1) and its theme's regular control height. A
+/// native harness that can measure the platform's own containers
+/// (`NSStackView`'s default spacing, a `GtkBox`'s, a native text field's
+/// fitting height) builds one from those readbacks instead and passes it
+/// with [`MountOptions::reference`]; no backend reports them yet (their
+/// Phase D).
+#[derive(Clone, PartialEq, Debug)]
+pub struct PlatformReference {
+    /// Where the values come from, for messages.
+    pub source: String,
+    pub layout: LayoutMetrics,
+    /// The height of a regular push button or text field.
+    pub control_height: f32,
+}
+
+impl PlatformReference {
+    /// The values `preset` declares: [`Preset::layout_metrics`] and its
+    /// theme's `control_height_regular`.
+    pub fn of(preset: Preset) -> Self {
+        Self {
+            source: format!("the {preset} preset's declared values"),
+            layout: preset.layout_metrics(),
+            control_height: preset.theme().metrics.control_height_regular,
+        }
+    }
+
+    /// The reference value of a metric probe (`metric.<name>`): a
+    /// [`Space`] by its `LayoutMetrics` field name (`control`, `related`,
+    /// `group`, `section_header`, `button`, `window_margin`,
+    /// `row_inset_horizontal`, `row_inset_vertical`), or `control_height`.
+    pub fn value(&self, name: &str) -> Option<f32> {
+        let l = &self.layout;
+        Some(match name {
+            "window_margin" => l.window_margin,
+            "control" => l.control,
+            "related" => l.related,
+            "group" => l.group,
+            "section_header" => l.section_header,
+            "button" => l.button,
+            "row_inset_horizontal" => l.row_inset_horizontal,
+            "row_inset_vertical" => l.row_inset_vertical,
+            "control_height" => self.control_height,
+            _ => return None,
+        })
+    }
+}
+
+/// The `LayoutMetrics` fields [`metric_matches_platform`] compares, by
+/// name.
+const LAYOUT_FIELDS: [&str; 8] = [
+    "window_margin",
+    "control",
+    "related",
+    "group",
+    "section_header",
+    "button",
+    "row_inset_horizontal",
+    "row_inset_vertical",
+];
+
+/// **`metric_matches_platform`**: the layout metrics in use are the
+/// platform's.
+///
+/// * **Reported.** The backend's reported table
+///   (`PlatformMetrics::layout_metrics` of the metrics laid out with)
+///   equals the [`PlatformReference`]'s, field by field, unless the
+///   metrics are the core's defaults ([`Controls::CoreDefault`]: a test
+///   driver in heuristic mode reports macOS's table whatever the host,
+///   which says nothing about the platform).
+/// * **Produced.** Each metric probe produces the reference value: the
+///   gaps between consecutive `metric.<space>:g` siblings (along the axis
+///   they are stacked on) equal that space, and each `metric.control_height`
+///   frame is the reference control height. A probe is a container left at
+///   its defaults (a `VStack`'s gap is `Space::Control`), so this measures
+///   what the container produces, in the layout as laid out (natively:
+///   read back).
+pub fn metric_matches_platform(layout: &Layout) -> Vec<Violation> {
+    let mut out = Vec::new();
+    let reference = &layout.reference;
+    if layout.metrics.controls == Controls::Preset {
+        let reported = aluminium_core::metrics::PlatformMetrics::layout_metrics(&layout.metrics);
+        let reported = PlatformReference {
+            source: String::new(),
+            layout: reported,
+            control_height: reference.control_height,
+        };
+        for name in LAYOUT_FIELDS {
+            let (have, want) = (reported.value(name), reference.value(name));
+            if let (Some(have), Some(want)) = (have, want) {
+                if (have - want).abs() > EPSILON {
+                    out.push(violation(
+                        "metric_matches_platform",
+                        format!(
+                            "the backend reports {name} = {have}, but {} is {want}",
+                            reference.source
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    let mut probes: Vec<(String, String)> = layout
+        .nodes
+        .iter()
+        .flat_map(|n| n.tags.iter())
+        .filter(|t| t.component() == "metric")
+        .map(|t| (t.name.clone(), t.group.clone()))
+        .collect();
+    probes.sort();
+    probes.dedup();
+    for (name, group) in probes {
+        let metric = name.trim_start_matches("metric.");
+        let Some(want) = reference.value(metric) else {
+            out.push(violation(
+                "metric_matches_platform",
+                format!("{name}:{group}: no such metric"),
+            ));
+            continue;
+        };
+        let nodes = layout.tagged(&name, &group);
+        if metric == "control_height" {
+            for node in nodes {
+                if (node.frame.height - want).abs() > EPSILON {
+                    out.push(violation(
+                        "metric_matches_platform",
+                        format!(
+                            "{} is {} tall, but {} gives a control {want} tall",
+                            layout.describe(node),
+                            node.frame.height,
+                            reference.source
+                        ),
+                    ));
+                }
+            }
+            continue;
+        }
+        for pair in nodes.windows(2) {
+            let (a, b) = (&pair[0].frame, &pair[1].frame);
+            let vertical = b.y >= a.y + a.height - EPSILON;
+            let gap = if vertical {
+                b.y - (a.y + a.height)
+            } else {
+                b.x - (a.x + a.width)
+            };
+            if (gap - want).abs() > EPSILON {
+                out.push(violation(
+                    "metric_matches_platform",
+                    format!(
+                        "the {} gap between {} and {} is {gap}, but {} gives {metric} = {want}",
+                        if vertical { "vertical" } else { "horizontal" },
+                        layout.describe(pair[0]),
+                        layout.describe(pair[1]),
+                        reference.source
+                    ),
+                ));
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// command_reachability
+
+/// A command the app declares: what [`command_reachability`] needs to find
+/// on screen. Until a command type exists in the core (WS-10 Phase B), an
+/// app or scene lists its commands with [`MountOptions::commands`] and the
+/// check matches them, by title or standard role, against the menu items
+/// and toolbar items the core sent.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Command {
+    /// The title a menu or toolbar item shows for it.
+    pub title: String,
+    /// The standard role that performs it, which matches a role item
+    /// whatever its (localized) title.
+    pub role: Option<MenuRole>,
+    /// Its keyboard shortcut, which must then be bound.
+    pub shortcut: Option<Shortcut>,
+}
+
+impl Command {
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            role: None,
+            shortcut: None,
+        }
+    }
+
+    /// The command a standard role performs (Copy, Close Window, ...).
+    pub fn role(role: MenuRole) -> Self {
+        Self {
+            title: role.title().to_string(),
+            role: Some(role),
+            shortcut: role.shortcut(),
+        }
+    }
+
+    pub fn shortcut(mut self, shortcut: Shortcut) -> Self {
+        self.shortcut = Some(shortcut);
+        self
+    }
+
+    fn matches_item(&self, item: &NativeMenuItem) -> bool {
+        match (self.role, item.role) {
+            (Some(want), Some(have)) => want == have,
+            _ => item.title == self.title,
+        }
+    }
+}
+
+/// **`command_reachability`**: every declared command
+/// ([`Layout::commands`]) is reachable on the layout's idiom through a
+/// toolbar, a menu or a context menu.
+///
+/// * The menu bar the core sent counts on every idiom: the global menu bar
+///   on macOS, the window's menu or command bar on Windows, the primary
+///   menu on GNOME ([`MenuPlacement`](aluminium_core::theme::MenuPlacement)).
+///   An item whose role exists only on macOS
+///   ([`MenuRole::is_macos_only`]) counts only under the macOS idiom:
+///   other backends leave it out.
+/// * A toolbar button (or search field) titled like the command counts on
+///   every idiom: a backend without native toolbars gets it composed.
+/// * A context menu item counts on every idiom.
+/// * A keyboard shortcut alone does not: it is invisible. A command that
+///   declares one must also have it bound, by a menu item showing it or a
+///   control's key equivalent.
+///
+/// Built over the protocol's menus and toolbars until WS-10 Phase B's
+/// command type lands; then commands come from the app and this check
+/// reads them instead of [`MountOptions::commands`].
+pub fn command_reachability(layout: &Layout) -> Vec<Violation> {
+    let idiom = layout.theme.idiom.platform;
+    let mut out = Vec::new();
+    let shown_here = |item: &NativeMenuItem| {
+        idiom == Platform::MacOS || !item.role.is_some_and(MenuRole::is_macos_only)
+    };
+    let menu_items: Vec<&NativeMenuItem> = layout
+        .menu_bar
+        .iter()
+        .flat_map(|m| m.items())
+        .filter(|i| shown_here(i))
+        .collect();
+    let context_items: Vec<&NativeMenuItem> = layout
+        .context_menus
+        .iter()
+        .flat_map(|(_, m)| m.items())
+        .collect();
+    for command in &layout.commands {
+        let in_menu = menu_items.iter().any(|i| command.matches_item(i));
+        let in_context = context_items.iter().any(|i| command.matches_item(i));
+        let in_toolbar = layout.toolbars.iter().any(|(_, t)| {
+            t.items.iter().any(|i| {
+                matches!(
+                    i.kind,
+                    ToolbarItemKind::Button | ToolbarItemKind::Search { .. }
+                ) && i.title == command.title
+            })
+        });
+        if !(in_menu || in_context || in_toolbar) {
+            let hidden_role = layout
+                .menu_bar
+                .iter()
+                .flat_map(|m| m.items())
+                .any(|i| command.matches_item(i));
+            out.push(violation(
+                "command_reachability",
+                format!(
+                    "the command {:?} is in no menu, toolbar or context menu on the {} idiom{}",
+                    command.title,
+                    layout.preset,
+                    if hidden_role {
+                        " (its only item has a macOS-only role, which this platform leaves out)"
+                    } else if command.shortcut.is_some() {
+                        " (only its shortcut reaches it)"
+                    } else {
+                        ""
+                    }
+                ),
+            ));
+        }
+        if let Some(shortcut) = command.shortcut {
+            let bound = menu_items
+                .iter()
+                .chain(&context_items)
+                .any(|i| command.matches_item(i) && i.shortcut == Some(shortcut))
+                || layout
+                    .nodes
+                    .iter()
+                    .any(|n| n.visible && n.key_equivalent == Some(shortcut));
+            if !bound {
+                out.push(violation(
+                    "command_reachability",
+                    format!(
+                        "the command {:?} declares the shortcut {shortcut:?}, but no menu item \
+                         for it shows it and no control binds it",
+                        command.title
+                    ),
+                ));
+            }
         }
     }
     out

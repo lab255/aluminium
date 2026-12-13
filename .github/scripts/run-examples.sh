@@ -17,7 +17,7 @@
 # part, so however the runner is scheduled, it cannot pass an early exit or
 # fail a full one.
 #
-# Examples are discovered from examples/*-rs, so new ones are covered
+# Examples are discovered from examples/*-rs and examples/showcase-*, so new ones are covered
 # automatically. Run from the repository root (examples load assets relative
 # to the working directory). Each run is killed after $SMOKE_TIMEOUT seconds
 # (default 60) so a hung event loop fails fast instead of eating the job's
@@ -50,7 +50,8 @@ suffix=""
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) suffix=".exe" ;; esac
 
 failures=()
-for dir in examples/*-rs; do
+for dir in examples/*-rs examples/showcase-*; do
+  [[ -d $dir ]] || continue
   name=$(basename "$dir")
   exe="$bin_dir/$name$suffix"
   if [[ ! -x "$exe" ]]; then

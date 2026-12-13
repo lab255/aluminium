@@ -9,7 +9,7 @@
 //!   adds violations of that assertion.
 
 use aluminium_core::theme::ColorToken;
-use aluminium_core::{Appearance, Theme, View, WidgetKind};
+use aluminium_core::{Appearance, Space, Theme, View, WidgetKind};
 use aluminium_testkit::polish::{
     self, mount, scenes, scenes::Fault, theme_contrast_with, Preset, PresetMetrics, Violation,
 };
@@ -22,24 +22,41 @@ fn scene(name: &str) -> Box<dyn Fn(Fault) -> Box<dyn Fn() -> View>> {
         "grouped" => Box::new(|f| Box::new(scenes::grouped(f))),
         "content_stacked" => Box::new(|f| Box::new(scenes::content_stacked(f))),
         "content_grouped" => Box::new(|f| Box::new(scenes::content_grouped(f))),
+        "content_columns" => Box::new(|f| Box::new(scenes::content_columns(f))),
+        "metrics" => Box::new(|f| Box::new(scenes::metrics(f))),
+        "commands" => Box::new(|f| Box::new(scenes::commands(f))),
         other => panic!("no scene {other}"),
     }
 }
 
-const SCENES: [&str; 6] = [
+const SCENES: [&str; 9] = [
     "settings",
     "confirm",
     "stack",
     "grouped",
     "content_stacked",
     "content_grouped",
+    "content_columns",
+    "metrics",
+    "commands",
 ];
+
+/// How a scene is mounted: the commands scene brings its menu bar, toolbar
+/// and declared commands.
+fn options(preset: Preset, name: &str, fault: Fault) -> polish::MountOptions {
+    let options = polish::MountOptions::new(preset, scenes::SIZE);
+    if name == "commands" {
+        scenes::commands_options(fault, options)
+    } else {
+        options
+    }
+}
 
 /// Run every assertion on a scene.
 fn check(preset: Preset, name: &str, fault: Fault) -> Vec<Violation> {
     let build = scene(name);
     let content = std::rc::Rc::new(build(fault));
-    polish::check_scene(preset, scenes::SIZE, move || content())
+    polish::check_scene_with(options(preset, name, fault), move || content())
 }
 
 /// Findings the reference scenes produce today: `(preset, scene,
@@ -124,7 +141,7 @@ fn the_reference_scenes_pass_every_assertion_under_every_preset() {
 
 /// Each fault, the scene it is seeded in, and the assertion that must
 /// catch it.
-const FAULTS: [(Fault, &str, &str); 13] = [
+const FAULTS: [(Fault, &str, &str); 21] = [
     (Fault::OffScaleGap(7), "settings", "spacing_on_scale"),
     (Fault::OffScaleGap(10), "settings", "spacing_on_scale"),
     (Fault::LiteralMargin, "settings", "window_margin"),
@@ -144,6 +161,30 @@ const FAULTS: [(Fault, &str, &str); 13] = [
         "form_columns_align",
     ),
     (Fault::OffScaleInset, "content_grouped", "spacing_on_scale"),
+    // The rest of WS-10A's local checks
+    // (`aluminium-core/src/components/content/tests/polish.rs`), one fault
+    // per test there.
+    (
+        Fault::StackedLabelOffset,
+        "content_stacked",
+        "form_columns_align",
+    ),
+    (Fault::SqueezedLabel, "settings", "no_clipped_text"),
+    (Fault::OffScaleHorizontalGap, "settings", "spacing_on_scale"),
+    (Fault::WordWiderThanWrap, "settings", "no_clipped_text"),
+    (Fault::ShiftedColumnLabel, "settings", "form_columns_align"),
+    // WS-7 Phase D's assertions.
+    (Fault::MisalignedBaseline, "settings", "baselines_align"),
+    (
+        Fault::OffPlatformMetric,
+        "metrics",
+        "metric_matches_platform",
+    ),
+    (
+        Fault::UnreachableCommand,
+        "commands",
+        "command_reachability",
+    ),
 ];
 
 #[test]
@@ -293,39 +334,38 @@ fn button_order_follows_each_idiom() {
 /// `contrast` over the token pairs of every built-in theme, under each
 /// platform's real preset (WS-9C's `Theme::macos`, `Theme::fluent`,
 /// `Theme::adwaita`), in light and dark and with "increase contrast" on
-/// and off. The Aluminium theme passes everywhere. The presets' findings
-/// are listed exactly: system colours resolve to the core's static
-/// stand-ins (macOS's values) headless, which the backends replace with
-/// the real ones natively, and Adwaita's dimmed secondary text is its own
-/// palette's. Owner: WS-9C.
+/// and off, through the core's `Theme::contrast_report` (no parallel
+/// table). Every preset and the Aluminium theme pass: the presets'
+/// below-minimum pairs are exactly the documented native exceptions, each
+/// waived (and listed here, so a new one or a fixed one shows), and each
+/// still names its exception and reason. Owner of the exceptions: WS-9C.
 #[test]
 fn theme_contrast_of_the_built_in_themes() {
-    use ColorToken::{Accent, ControlBackground, OnAccent, SecondaryLabel, WindowBackground};
-    type Finding = (&'static str, Appearance, bool, ColorToken, ColorToken);
+    use ColorToken::{
+        Accent, ControlBackground, GroupBackground, Link, OnAccent, SecondaryLabel,
+        WindowBackground,
+    };
+    type Waived = (Preset, Appearance, bool, ColorToken, ColorToken);
     const L: Appearance = Appearance::Light;
     const D: Appearance = Appearance::Dark;
-    let known: &[Finding] = &[
-        ("macOS", L, false, SecondaryLabel, WindowBackground),
-        ("macOS", L, false, SecondaryLabel, ControlBackground),
-        ("macOS", L, false, OnAccent, Accent),
-        ("macOS", L, true, SecondaryLabel, WindowBackground),
-        ("macOS", L, true, SecondaryLabel, ControlBackground),
-        ("macOS", L, true, OnAccent, Accent),
-        ("macOS", D, false, OnAccent, Accent),
-        ("macOS", D, true, OnAccent, Accent),
-        ("Fluent", L, false, SecondaryLabel, WindowBackground),
-        ("Fluent", L, false, SecondaryLabel, ControlBackground),
-        ("Fluent", L, false, OnAccent, Accent),
-        ("Fluent", L, true, SecondaryLabel, WindowBackground),
-        ("Fluent", L, true, SecondaryLabel, ControlBackground),
-        ("Fluent", L, true, OnAccent, Accent),
-        ("Fluent", D, false, OnAccent, Accent),
-        ("Adwaita", L, false, SecondaryLabel, WindowBackground),
-        ("Adwaita", L, false, SecondaryLabel, ControlBackground),
-        ("Adwaita", L, false, OnAccent, Accent),
-        ("Adwaita", L, true, OnAccent, Accent),
-        ("Adwaita", D, false, OnAccent, Accent),
-        ("Adwaita", D, true, OnAccent, Accent),
+    const MAC: Preset = Preset::MacOS;
+    const GNOME: Preset = Preset::Gnome;
+    let waived: &[Waived] = &[
+        (MAC, L, false, SecondaryLabel, WindowBackground),
+        (MAC, L, false, SecondaryLabel, ControlBackground),
+        (MAC, L, false, SecondaryLabel, GroupBackground),
+        (MAC, L, false, Link, WindowBackground),
+        (MAC, L, false, OnAccent, Accent),
+        (MAC, L, true, OnAccent, Accent),
+        (MAC, D, false, OnAccent, Accent),
+        (MAC, D, true, OnAccent, Accent),
+        (GNOME, L, false, SecondaryLabel, WindowBackground),
+        (GNOME, L, false, SecondaryLabel, ControlBackground),
+        (GNOME, L, false, SecondaryLabel, GroupBackground),
+        (GNOME, L, false, OnAccent, Accent),
+        (GNOME, L, true, OnAccent, Accent),
+        (GNOME, D, false, OnAccent, Accent),
+        (GNOME, D, true, OnAccent, Accent),
     ];
     for preset in Preset::ALL {
         let metrics = PresetMetrics::new(preset);
@@ -336,26 +376,73 @@ fn theme_contrast_of_the_built_in_themes() {
                     theme_contrast_with(&Theme::aluminium(), &metrics, appearance, high);
                 assert_eq!(aluminium, [], "{preset} {appearance:?} high={high}");
                 let v = theme_contrast_with(&theme, &metrics, appearance, high);
-                let expected: Vec<_> = known
+                assert_eq!(v, [], "{preset} {appearance:?} high={high}");
+                let exceptions =
+                    polish::theme_contrast_exceptions(&theme, &metrics, appearance, high);
+                let mut have: Vec<(ColorToken, ColorToken)> = exceptions
                     .iter()
-                    .filter(|k| k.0 == theme.name && k.1 == appearance && k.2 == high)
+                    .map(|i| {
+                        let e = i
+                            .native_exception
+                            .expect("a waived pair names its exception");
+                        assert!(!e.reason.is_empty(), "{e:?}");
+                        assert!(i.ratio < i.minimum, "{i}");
+                        (i.foreground, i.background)
+                    })
                     .collect();
-                assert_eq!(
-                    v.len(),
-                    expected.len(),
-                    "{preset} {appearance:?} high={high}: {v:#?}"
-                );
-                for (_, _, _, text, background) in expected {
-                    assert!(
-                        v.iter().any(|v| v.message.contains(&format!("{text:?} "))
-                            && v.message.contains(&format!("on {background:?} "))),
-                        "{preset} {appearance:?} high={high}: {text:?} on {background:?} \
-                         not reported: {v:#?}"
-                    );
-                }
+                let mut want: Vec<(ColorToken, ColorToken)> = waived
+                    .iter()
+                    .filter(|w| w.0 == preset && w.1 == appearance && w.2 == high)
+                    .map(|w| (w.3, w.4))
+                    .collect();
+                have.sort_by_key(|p| format!("{p:?}"));
+                want.sort_by_key(|p| format!("{p:?}"));
+                assert_eq!(have, want, "{preset} {appearance:?} high={high}");
             }
         }
     }
+}
+
+/// The coordinator's ruling, through `contrast_issues`: a native exception
+/// holds only for the platform's own preset with its colours unchanged.
+/// macOS's preset checked as if on Linux, or with its window background
+/// edited, fails where the untouched preset on macOS passes; and a pair the
+/// old six-pair table never checked (a focus ring, non-text at 3:1) is
+/// caught.
+#[test]
+fn theme_contrast_waives_only_a_platforms_own_unchanged_preset() {
+    let mac = PresetMetrics::new(Preset::MacOS);
+    let linux = PresetMetrics::new(Preset::Gnome);
+    let light = Appearance::Light;
+    assert_eq!(theme_contrast_with(&Theme::macos(), &mac, light, false), []);
+    let elsewhere = theme_contrast_with(&Theme::macos(), &linux, light, false);
+    assert!(
+        elsewhere
+            .iter()
+            .any(|v| v.message.contains("SecondaryLabel on WindowBackground")),
+        "{elsewhere:#?}"
+    );
+    let edited = Theme::macos().with_color(
+        ColorToken::WindowBackground,
+        aluminium_core::Rgba::rgb(0, 0, 0),
+    );
+    let v = theme_contrast_with(&edited, &mac, light, false);
+    assert!(
+        v.iter()
+            .any(|v| v.message.contains("SecondaryLabel on GroupBackground")),
+        "{v:#?}"
+    );
+    let ring = Theme::aluminium().with_color(
+        ColorToken::FocusRing,
+        aluminium_core::Rgba::rgb(250, 250, 250),
+    );
+    let v = theme_contrast_with(&ring, &mac, light, false);
+    assert!(
+        v.iter()
+            .any(|v| v.assertion == "contrast"
+                && v.message.contains("FocusRing on WindowBackground")),
+        "{v:#?}"
+    );
 }
 
 /// The presets are WS-9C's real themes on every host, not the host's
@@ -480,5 +567,385 @@ fn a_scrolling_page_taller_than_the_window_keeps_its_margin() {
             page.into()
         });
         assert_eq!(polish::window_margin(&layout), [], "{preset}");
+    }
+}
+
+/// WS-10A's `a_misaligned_column_label_fails_form_columns_align` on the
+/// real `Form` (`FormStyle::Columns`), whose tags come from `.polish_tag`:
+/// the tags are read, the clean form passes, and one label moved 2pt off
+/// the label column (its field left where it is) fails.
+#[test]
+fn a_real_column_forms_label_moved_off_the_column_fails() {
+    for preset in Preset::ALL {
+        let mut layout = mount(preset, scenes::SIZE, scenes::content_columns(Fault::None));
+        let labels = layout.tagged("form.label", "").len();
+        assert_eq!(labels, 3, "{preset}: the polish tags are read");
+        assert_eq!(polish::form_columns_align(&layout), [], "{preset}");
+        let name = layout
+            .nodes
+            .iter_mut()
+            .find(|n| n.visible && n.text == "Name")
+            .expect("the Name label");
+        name.frame.x -= 2.0;
+        let v = polish::form_columns_align(&layout);
+        assert!(
+            v.iter().any(|v| v.message.contains("\"Name\"")),
+            "{preset}: {v:#?}"
+        );
+    }
+}
+
+/// WS-10A's `a_word_wider_than_its_wrapped_frame_fails_no_clipped_text`,
+/// exactly: a wrapped label whose frame is made 2pt wide and very tall
+/// still clips its words.
+#[test]
+fn a_word_wider_than_a_tall_wrapped_frame_is_clipped() {
+    for preset in Preset::ALL {
+        let mut layout = mount(preset, scenes::SIZE, scenes::settings(Fault::None));
+        let help = layout
+            .nodes
+            .iter_mut()
+            .find(|n| n.wrap && n.text.starts_with("Your address"))
+            .expect("the help text");
+        help.frame.width = 2.0;
+        help.frame.height = 10_000.0;
+        let v = polish::no_clipped_text(&layout);
+        assert!(
+            v.iter().any(|v| v.message.contains("the word")),
+            "{preset}: {v:#?}"
+        );
+    }
+}
+
+/// `baselines_align` holds within one device pixel and no closer: the
+/// clean settings form shares baselines, a label moved by a whole device
+/// pixel passes, one moved by a pixel and a half fails, at 1x and 2x.
+#[test]
+fn baselines_align_allows_one_device_pixel() {
+    for preset in Preset::ALL {
+        for scale in [1.0, 2.0] {
+            let options = polish::MountOptions::new(preset, scenes::SIZE).scale(scale);
+            let layout = polish::mount_with(options, scenes::settings(Fault::None));
+            assert_eq!(polish::baselines_align(&layout), [], "{preset} {scale}x");
+            let shifted = |by: f32| {
+                let mut l = layout.clone();
+                let label = l
+                    .nodes
+                    .iter_mut()
+                    .find(|n| n.text == "Email address")
+                    .expect("a label");
+                label.frame.y += by / scale;
+                polish::baselines_align(&l)
+            };
+            assert_eq!(shifted(1.0), [], "{preset} {scale}x: one pixel");
+            assert_eq!(
+                shifted(1.5).len(),
+                1,
+                "{preset} {scale}x: a pixel and a half"
+            );
+        }
+    }
+}
+
+/// A native readback wins over the metrics: a baseline the backend
+/// reports 3pt lower fails, though the frames are unchanged.
+#[test]
+fn baselines_align_reads_a_native_baseline() {
+    let mut layout = mount(Preset::MacOS, scenes::SIZE, scenes::settings(Fault::None));
+    let field = layout
+        .nodes
+        .iter_mut()
+        .find(|n| n.kind == WidgetKind::TextInput)
+        .expect("a field");
+    field.native_first_baseline = Some(field.first_baseline().unwrap() + 3.0);
+    assert_eq!(polish::baselines_align(&layout).len(), 1);
+}
+
+/// `command_reachability` follows the idiom: a command whose only entry is
+/// a macOS-only role item (Hide) is reachable under the macOS idiom and
+/// unreachable under Windows' and GNOME's, whose backends leave the item
+/// out; a declared shortcut nothing binds fails everywhere.
+#[test]
+fn command_reachability_follows_the_idiom() {
+    use aluminium_core::{Menu, MenuBar, MenuItem, MenuRole, Shortcut};
+    use polish::Command;
+    for preset in Preset::ALL {
+        let options = polish::MountOptions::new(preset, scenes::SIZE)
+            .menu_bar(|| MenuBar::new().menu(Menu::new("App").item(MenuItem::role(MenuRole::Hide))))
+            .commands([Command {
+                shortcut: None,
+                ..Command::role(MenuRole::Hide)
+            }]);
+        let layout = polish::mount_with(options, scenes::stack(Fault::None));
+        let v = polish::command_reachability(&layout);
+        if preset == Preset::MacOS {
+            assert_eq!(v, [], "{preset}");
+        } else {
+            assert!(
+                v.len() == 1 && v[0].message.contains("macOS-only role"),
+                "{preset}: {v:#?}"
+            );
+        }
+        let options = polish::MountOptions::new(preset, scenes::SIZE)
+            .toolbar(|| {
+                aluminium_core::Toolbar::new().item(aluminium_core::ToolbarItem::button("Share"))
+            })
+            .commands([Command::new("Share").shortcut(Shortcut::primary('j'))]);
+        let layout = polish::mount_with(options, scenes::stack(Fault::None));
+        let v = polish::command_reachability(&layout);
+        assert!(
+            v.len() == 1 && v[0].message.contains("no control binds it"),
+            "{preset}: {v:#?}"
+        );
+    }
+}
+
+/// `metric_matches_platform` compares the backend's reported table with the
+/// platform's: metrics that report another platform's table fail, field by
+/// field.
+#[test]
+fn metric_matches_platform_compares_the_reported_table() {
+    let options = polish::MountOptions::new(Preset::Windows, scenes::SIZE)
+        .reference(polish::PlatformReference::of(Preset::MacOS));
+    let layout = polish::mount_with(options, scenes::stack(Fault::None));
+    let v = polish::metric_matches_platform(&layout);
+    // Windows' window margin is 24, macOS's 20.
+    assert!(
+        v.iter()
+            .any(|v| v.message.contains("window_margin = 24") && v.message.contains("20")),
+        "{v:#?}"
+    );
+}
+
+/// `polish::mount_native` reads a layout back from a driver the caller
+/// started, as `mount_on` does from one it launches: the same readback
+/// finds the 2pt label misalignment on either path.
+#[test]
+fn mount_native_reads_back_a_driver_the_caller_started() {
+    use aluminium_testkit::polish::{native, scenes, Controls};
+    use aluminium_testkit::HeadlessDriver;
+    for fault in [Fault::None, Fault::MisalignedLabel] {
+        let options =
+            polish::MountOptions::new(Preset::MacOS, scenes::SIZE).controls(Controls::CoreDefault);
+        let content = scenes::settings(fault);
+        let mut driver = HeadlessDriver::new(options.app(content.clone()));
+        let started = polish::mount_native(&mut driver, options.clone(), content.clone()).unwrap();
+        let launched =
+            native::mount_on(options, content, |app| Ok(HeadlessDriver::new(app))).unwrap();
+        let names = |layout: &polish::Layout| {
+            let mut v: Vec<String> = polish::check_layout(layout)
+                .iter()
+                .map(|v| format!("{v}"))
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(names(&started), names(&launched), "{fault:?}");
+        let misaligned = polish::check_layout(&started)
+            .iter()
+            .any(|v| v.assertion == "form_columns_align");
+        assert_eq!(misaligned, fault == Fault::MisalignedLabel, "{fault:?}");
+    }
+}
+
+/// A split view's panes are native containers: the polish model mounts the
+/// widgets inside them, in window coordinates (the second pane starts
+/// after the first pane and the divider), not the split view alone.
+#[test]
+fn split_view_panes_are_descended_into() {
+    use aluminium_core::prelude::*;
+    use aluminium_core::protocol::SPLIT_DIVIDER_THICKNESS;
+    let layout = polish::mount(Preset::MacOS, (800.0, 400.0), || {
+        SplitView::new()
+            .pane(Pane::new(Text::new("sidebar").test_id("sidebar")).size(200.0))
+            .pane(Pane::new(Text::new("detail").test_id("detail")))
+            .into()
+    });
+    let find = |text: &str| {
+        layout
+            .nodes
+            .iter()
+            .find(|n| n.text == text)
+            .unwrap_or_else(|| panic!("no {text:?} node in {:#?}", layout.nodes.len()))
+    };
+    let split = layout
+        .nodes
+        .iter()
+        .find(|n| n.kind == WidgetKind::SplitView)
+        .expect("the split view");
+    let sidebar = find("sidebar");
+    let detail = find("detail");
+    assert!(sidebar.visible && detail.visible);
+    assert!(
+        (sidebar.frame.x - split.frame.x).abs() < 0.01,
+        "{:?}",
+        sidebar.frame
+    );
+    let pane_1 = split.frame.x + 200.0 + SPLIT_DIVIDER_THICKNESS;
+    assert!(
+        detail.frame.x >= pane_1 - 0.01,
+        "detail at {:?}, pane 1 starts at {pane_1}",
+        detail.frame
+    );
+}
+
+/// An untagged sibling between two tagged frames (a page's heading
+/// between two sections) breaks their adjacency: the gap across it is not
+/// a gap between them. Two tagged frames with nothing between them and an
+/// off-scale gap still fail, untagged siblings elsewhere or not.
+#[test]
+fn an_untagged_heading_between_tagged_frames_is_not_a_gap() {
+    use aluminium_core::{Column, Text};
+    for preset in Preset::ALL {
+        let across = mount(preset, (480.0, 360.0), || {
+            Column::new()
+                .gap(Space::Group)
+                .child(Text::new("One").test_id("page.content"))
+                .child(Text::new("Heading").font_size(23.0))
+                .child(Text::new("Two").test_id("page.content"))
+                .into()
+        });
+        assert_eq!(polish::spacing_on_scale(&across), [], "{preset}");
+        let adjacent = mount(preset, (480.0, 360.0), || {
+            Column::new()
+                .child(Text::new("Heading").font_size(23.0))
+                .child(
+                    Column::new()
+                        .gap(7.0)
+                        .child(Text::new("One").test_id("page.content"))
+                        .child(Text::new("Two").test_id("page.content")),
+                )
+                .into()
+        });
+        let v = polish::spacing_on_scale(&adjacent);
+        assert!(
+            v.iter().any(|v| v.message.contains("vertical gap of 7")),
+            "{preset}: {v:#?}"
+        );
+    }
+}
+
+/// A tagged container's inset is measured for each row of its content,
+/// not for each widget: a widget after a sibling in a row, or a row's
+/// trailing button, passes when the row is inset on the scale; a centred
+/// line under a wider one passes. The row inset off the scale still fails,
+/// for one widget and for a row of them.
+#[test]
+fn a_containers_inset_is_measured_for_the_row() {
+    use aluminium_core::{Align, Button, Column, HStack, Insets, Surface, Text};
+    let group = |padding: Insets, content: View| -> View {
+        Surface::new()
+            .padding(padding)
+            .test_id("group")
+            .child(content)
+            .into()
+    };
+    let on_scale = || Insets::all(Space::Related);
+    for preset in Preset::ALL {
+        let clean = mount(preset, (480.0, 360.0), move || {
+            Column::new()
+                .align(Align::Start)
+                .gap(Space::Group)
+                // Buttons in a row, the row hugging the leading edge.
+                .child(group(
+                    on_scale(),
+                    HStack::new()
+                        .spacing(Space::Control)
+                        .child(Button::new("First").test_id("group.item"))
+                        .child(Button::new("Second").test_id("group.item"))
+                        .into(),
+                ))
+                // A banner's message and its trailing button.
+                .child(group(
+                    on_scale(),
+                    HStack::new()
+                        .spacing(Space::Control)
+                        .child(Text::new("Something changed.").test_id("banner.message"))
+                        .child(Button::new("Undo").test_id("banner.action"))
+                        .into(),
+                ))
+                // An empty state: a narrow line centred under a wide one.
+                .child(group(
+                    on_scale(),
+                    Column::new()
+                        .align(Align::Center)
+                        .child(Text::new("Nothing selected at the moment").test_id("empty.title"))
+                        .child(Text::new("Pick one").test_id("empty.message"))
+                        .into(),
+                ))
+                .into()
+        });
+        let v: Vec<_> = polish::spacing_on_scale(&clean)
+            .into_iter()
+            .filter(|v| v.message.contains(" is inset "))
+            .collect();
+        assert_eq!(v, [], "{preset}");
+        for content in [
+            || -> View { Text::new("Alone").test_id("group.item").into() },
+            || -> View {
+                HStack::new()
+                    .spacing(Space::Control)
+                    .child(Button::new("First").test_id("group.item"))
+                    .child(Button::new("Second").test_id("group.item"))
+                    .into()
+            },
+        ] {
+            let off = mount(preset, (480.0, 360.0), move || {
+                Column::new()
+                    .align(Align::Start)
+                    .child(group(Insets::all(7.0), content()))
+                    .into()
+            });
+            let v = polish::spacing_on_scale(&off);
+            assert!(
+                v.iter().any(|v| v.message.contains("is inset 7 / 7")),
+                "{preset}: {v:#?}"
+            );
+        }
+    }
+}
+
+/// Two real `Form`s on one page (both tagged with the empty group, as
+/// every `Form` is) are separate forms: their label columns differ and
+/// neither assertion compares them. A label moved off the column within
+/// the second form still fails.
+#[test]
+fn separate_forms_on_one_page_are_not_compared() {
+    use aluminium_core::components::{Field, Form, Page};
+    use aluminium_core::theme::FormStyle;
+    use aluminium_core::{Text, TextInput};
+    let page = || -> View {
+        let first = Form::new()
+            .style(FormStyle::Columns)
+            .field(Field::new("Name", TextInput::new))
+            .field(Field::new("Email", TextInput::new));
+        let second = Form::new()
+            .style(FormStyle::Columns)
+            .field(Field::new("Shipping address", TextInput::new))
+            .field(Field::new("Delivery instructions", TextInput::new));
+        Page::new()
+            .child(first)
+            .child(Text::new("Delivery").font_size(17.0))
+            .child(second)
+            .into()
+    };
+    for preset in Preset::ALL {
+        let mut layout = mount(preset, (560.0, 400.0), page);
+        let forms = polish::forms(&layout);
+        assert_eq!(forms.len(), 2, "{preset}: {forms:#?}");
+        assert_eq!(polish::form_columns_align(&layout), [], "{preset}");
+        assert_eq!(polish::baselines_align(&layout), [], "{preset}");
+        let label = layout
+            .nodes
+            .iter_mut()
+            .find(|n| n.visible && n.text == "Shipping address")
+            .expect("the label");
+        label.frame.x -= 2.0;
+        let v = polish::form_columns_align(&layout);
+        assert!(
+            v.iter()
+                .any(|v| v.message.contains("\"Shipping address\"") && v.message.contains("#2")),
+            "{preset}: {v:#?}"
+        );
     }
 }

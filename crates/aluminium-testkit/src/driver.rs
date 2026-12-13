@@ -116,6 +116,17 @@ pub trait TestDriverExt: BackendTestDriver {
         1.0
     }
 
+    /// The insets `window`'s title bar (and toolbar) cover on the
+    /// platform, read from the native window: what the backend reports
+    /// with `WindowInsetsChanged`. [`DriverTarget`] gives its shadow the
+    /// same insets after every step, so content padded by them is laid
+    /// out alike (a platform's title bar is not the headless reference's
+    /// fixed one). `None` (the default): the shadow keeps its own.
+    fn window_insets(&self, window: WindowId) -> Option<aluminium_core::WindowInsets> {
+        let _ = window;
+        None
+    }
+
     /// Read `field` of `id` back from the native widget: `Ok(None)` when it
     /// does not apply to the widget's kind. The default refuses as a
     /// missing readback.
@@ -143,6 +154,21 @@ pub trait TestDriverExt: BackendTestDriver {
     fn native_tree(&self, windows: &[WindowId]) -> Option<Vec<(WidgetId, Option<NativeParent>)>> {
         let _ = windows;
         None
+    }
+
+    /// The capabilities the backend declared to its core. [`DriverTarget`]
+    /// gives its shadow the same ones, so both cores take the same paths:
+    /// the tier `ControlStyle::Auto` resolves to, the composed fallbacks for
+    /// chrome the backend lacks, which props are sent at all. The default,
+    /// `None`: the shadow keeps the headless capabilities.
+    fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
+        None
+    }
+
+    /// The URLs the app opened since the driver began intercepting them
+    /// ([`Input::InterceptOpenUrl`]). The default refuses as a missing hook.
+    fn opened_urls(&self) -> Result<Vec<String>, String> {
+        Err(aluminium_core::inspect::missing_hook("opened_urls"))
     }
 
     /// Render `window`'s content area in process, for a visual snapshot
@@ -229,8 +255,16 @@ pub(crate) fn problem_subject(problem: &str) -> Option<String> {
 impl<D: TestDriverExt> DriverTarget<D> {
     /// `driver` must be running an app built by the same constructor as
     /// `shadow_app` (normally `scenario.app()` twice).
+    ///
+    /// The shadow declares the backend's capabilities when the driver
+    /// reports them ([`TestDriverExt::capabilities`]), so it resolves the
+    /// same control tier and composes the same fallbacks as the backend's
+    /// core does.
     pub fn new(driver: D, shadow_app: App) -> Self {
-        let shadow = HeadlessTarget::new(shadow_app);
+        let shadow = match driver.capabilities() {
+            Some(capabilities) => HeadlessTarget::with_capabilities(shadow_app, capabilities),
+            None => HeadlessTarget::new(shadow_app),
+        };
         let live = shadow.ui.widgets.keys().copied().collect();
         let mut target = DriverTarget {
             driver,
@@ -242,7 +276,34 @@ impl<D: TestDriverExt> DriverTarget<D> {
             scaled: BTreeSet::new(),
         };
         target.sync_scales();
+        target.sync_insets();
         target
+    }
+
+    /// `input` with the ids the shadow gave the toolbar or status item it
+    /// names, which the driver needs (`None` when the shadow has no native
+    /// item of that title: the backend lacks the capability, and the
+    /// driver refuses).
+    fn with_reference_ids(&self, input: &Input) -> Input {
+        let mut input = input.clone();
+        match &mut input {
+            Input::ClickToolbarItem {
+                window,
+                title,
+                item,
+            } => *item = self.shadow.toolbar_item(*window, title).ok(),
+            Input::TypeInToolbarSearch {
+                window,
+                title,
+                item,
+                ..
+            } => *item = self.shadow.toolbar_search(*window, title).ok(),
+            Input::ClickStatusItem { title, item, .. } => {
+                *item = self.shadow.status_item(title).ok();
+            }
+            _ => {}
+        }
+        input
     }
 
     /// Lay each window the shadow has not seen before out at the scale the
@@ -263,6 +324,21 @@ impl<D: TestDriverExt> DriverTarget<D> {
         }
     }
 
+    /// Give the shadow the insets the platform's windows report, where
+    /// the driver reads them (`TestDriverExt::window_insets`). The shadow
+    /// ignores them unless the backend declares `window_insets`, as the
+    /// core does.
+    fn sync_insets(&mut self) {
+        let windows: Vec<WindowId> = self.shadow.ui.windows.keys().copied().collect();
+        for window in windows {
+            if let Some(insets) = self.driver.window_insets(window) {
+                if insets.is_valid() {
+                    self.shadow.ui.set_window_insets(window, insets);
+                }
+            }
+        }
+    }
+
     /// Ids retired so far: every widget the app has destroyed.
     pub fn retired(&self) -> &BTreeSet<WidgetId> {
         &self.retired
@@ -271,6 +347,7 @@ impl<D: TestDriverExt> DriverTarget<D> {
     /// Move ids the shadow no longer has to the retired set.
     fn retire(&mut self) {
         self.sync_scales();
+        self.sync_insets();
         let now: BTreeSet<WidgetId> = self.shadow.ui.widgets.keys().copied().collect();
         self.retired.extend(self.live.difference(&now));
         self.retired.retain(|id| !now.contains(id));
@@ -522,11 +599,45 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
     /// after the step still holds both at the state before it, and a
     /// difference there is not the missing hook's doing.
     fn input(&mut self, input: &Input) -> Result<(), String> {
+        let input = &self.with_reference_ids(input);
         self.driver.input(input).map_err(refused)?;
         self.shadow.input(input)?;
         self.driver.pump(self.settle);
         self.retire();
         Ok(())
+    }
+
+    /// The driver's clipboard, if it equals the shadow's.
+    /// Placed by the shadow: frames match the backend's after every step
+    /// (they are compared), so the point is where the platform shows it.
+    fn window_point(&self, id: WidgetId) -> Result<(WindowId, f32, f32), String> {
+        self.shadow.window_point(id)
+    }
+
+    fn clipboard(&self) -> Result<Option<String>, String> {
+        let want = self.shadow.clipboard()?;
+        // WS-1D's `BackendTestDriver::clipboard_text`.
+        let have = BackendTestDriver::clipboard_text(&self.driver)?;
+        if have == want {
+            Ok(have)
+        } else {
+            Err(format!(
+                "the clipboard holds {have:?} natively, {want:?} in the reference"
+            ))
+        }
+    }
+
+    /// The URLs the driver intercepted, if they equal the shadow's.
+    fn opened_urls(&self) -> Result<Vec<String>, String> {
+        let want = self.shadow.opened_urls()?;
+        let have = self.driver.opened_urls()?;
+        if have == want {
+            Ok(have)
+        } else {
+            Err(format!(
+                "opened URLs are {have:?} natively, {want:?} in the reference"
+            ))
+        }
     }
 
     /// The driver's value, if it equals the shadow's.
@@ -602,6 +713,15 @@ impl HeadlessDriver {
         }
     }
 
+    /// The loopback driver for `scenario`, declaring its
+    /// [`reference_capabilities`](crate::Scenario::reference_capabilities)
+    /// as a backend declares its own.
+    pub fn for_scenario(scenario: &crate::Scenario) -> Self {
+        HeadlessDriver {
+            target: HeadlessTarget::for_scenario(scenario),
+        }
+    }
+
     /// A loopback driver whose windows are laid out at `scale`, as a
     /// backend on a high-density display reports.
     pub fn with_scale(app: App, scale: f32) -> Self {
@@ -632,6 +752,10 @@ impl BackendTestDriver for HeadlessDriver {
         if let Err(message) = self.target.perform(id, &action) {
             panic!("HeadlessDriver: {message}");
         }
+    }
+
+    fn clipboard_text(&self) -> Result<Option<String>, String> {
+        self.target.clipboard()
     }
 }
 
@@ -670,6 +794,14 @@ impl TestDriverExt for HeadlessDriver {
 
     fn accessibility_dump(&self) -> Result<String, String> {
         Ok(self.target.ui.a11y_tree())
+    }
+
+    fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
+        Some(self.target.ui.capabilities())
+    }
+
+    fn opened_urls(&self) -> Result<Vec<String>, String> {
+        self.target.opened_urls()
     }
 
     fn window_scale(&self, window: WindowId) -> f32 {

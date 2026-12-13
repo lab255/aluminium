@@ -156,6 +156,30 @@ impl BackendTestDriver for NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
+    /// The content view's bounds less `contentLayoutRect` (what AppKit
+    /// says content can use unobscured), in whole half-points: the insets
+    /// the backend reports for a full-size-content window.
+    fn window_insets(&self, window: WindowId) -> Option<aluminium_core::WindowInsets> {
+        let native = self.driver.window(window)?;
+        let content = native.contentView()?;
+        let bounds = content.frame();
+        let layout = native.contentLayoutRect();
+        let top = bounds.size.height - (layout.origin.y + layout.size.height);
+        let leading = layout.origin.x - bounds.origin.x;
+        let trailing = bounds.size.width - (layout.origin.x + layout.size.width);
+        let clean = |v: f64| (v.max(0.0) * 2.0).round() as f32 / 2.0;
+        Some(aluminium_core::WindowInsets::new(
+            clean(top),
+            clean(leading),
+            clean(trailing),
+        ))
+    }
+
+    /// What the backend declared to its core, for the shadow.
+    fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
+        Some(self.driver.core().capabilities())
+    }
+
     /// Resize with `setContentSize:` (AppKit then sends `windowDidResize:`
     /// to the backend's delegate) and close with `performClose:`, the
     /// close button's action (the delegate's `windowShouldClose:` asks the
@@ -255,9 +279,10 @@ impl TestDriverExt for NativeDriver {
         Some(out)
     }
 
-    /// Render the window's content view in process with
-    /// `cacheDisplayInRect:toBitmapImageRep:`, at the window's backing
-    /// scale. The capture changes no state: focus stays where it is (no
+    /// The backend driver's capture, or, while it has none, the content
+    /// view rendered in process with `cacheDisplayInRect:toBitmapImageRep:`
+    /// at the window's backing scale (`visual::capture::driver_first`).
+    /// The capture changes no state: focus stays where it is (no
     /// first-responder change, no blur), and a focused text view's caret,
     /// which blinks, is drawn transparent for the capture only.
     fn capture(&mut self, window: WindowId) -> Result<crate::visual::Image, String> {
@@ -288,23 +313,35 @@ impl TestDriverExt for NativeDriver {
             pocket.setHidden(true);
         }
         view.displayIfNeeded();
-        let bounds = view.bounds();
-        let cached = cache_display(&view, bounds);
-        // If the content view's cache drew nothing, render the window's
-        // frame view (which holds the content view and the title bar's
-        // views) and crop it to the content.
-        let image = match cached {
-            Ok(image) if !image.is_blank() => Ok(image),
-            // SAFETY: `superview` is a weak property; the content view is
-            // in the window for the whole capture.
-            first => match unsafe { view.superview() } {
-                Some(frame) => {
-                    let rect = view.convertRect_toView(bounds, Some(&frame));
-                    cache_display(&frame, rect).or(first)
+        // The backend's own capture first; the test kit's rendering only
+        // when it has none (`visual::capture`). Both inside the caret and
+        // pocket hiding above.
+        let scale = native.backingScaleFactor() as f32;
+        let image = crate::visual::capture::driver_first(
+            &self.driver,
+            window,
+            scale,
+            "cacheDisplayInRect",
+            || {
+                let bounds = view.bounds();
+                let cached = cache_display(&view, bounds);
+                // If the content view's cache drew nothing, render the
+                // window's frame view (which holds the content view and
+                // the title bar's views) and crop it to the content.
+                match cached {
+                    Ok(image) if !image.is_blank() => Ok(image),
+                    // SAFETY: `superview` is a weak property; the content
+                    // view is in the window for the whole capture.
+                    first => match unsafe { view.superview() } {
+                        Some(frame) => {
+                            let rect = view.convertRect_toView(bounds, Some(&frame));
+                            cache_display(&frame, rect).or(first)
+                        }
+                        None => first,
+                    },
                 }
-                None => first,
             },
-        };
+        );
         for pocket in &pockets {
             pocket.setHidden(false);
         }
@@ -472,6 +509,7 @@ fn image_of(
         height: h as u32,
         scale: if points > 0.0 { w as f32 / points } else { 1.0 },
         pixels,
+        source: None,
     })
 }
 
