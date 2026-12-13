@@ -19,10 +19,12 @@ default = ["libadwaita"]
 libadwaita = ["dep:libadwaita"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# `v4_10` (GTK >= 4.10, released 2023): `GtkFileDialog` for native file
-# panels. It implies `v4_8`, for `GtkPicture`'s content-fit API (the only
-# way to express `ImageFit::Cover`) and `GtkCheckButton::set_child`.
-gtk4 = { workspace = true, features = ["v4_10"] }
+# `v4_14` (GTK >= 4.14, released 2024, which libadwaita 1.5 needs anyway):
+# `gtk_accessible_announce` for `Mutation::Announce`. It implies `v4_10`,
+# for `GtkFileDialog` (native file panels), and `v4_8`, for `GtkPicture`'s
+# content-fit API (the only way to express `ImageFit::Cover`) and
+# `GtkCheckButton::set_child`.
+gtk4 = { workspace = true, features = ["v4_14"] }
 # libadwaita 1.5+ (D1): AdwApplication, AdwStyleManager, the header bar
 # and toolbar view, AdwAlertDialog, and the Adwaita stylesheet. Behind the
 # default `libadwaita` feature; without it the backend uses plain GTK

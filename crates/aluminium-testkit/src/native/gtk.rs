@@ -408,7 +408,7 @@ impl TestDriverExt for NativeDriver {
             .ok_or_else(|| format!("no window {}", window.0))?;
         let display = gtk4::prelude::WidgetExt::display(&native);
         let caret = gtk4::CssProvider::new();
-        caret.load_from_data("* { caret-color: transparent; }");
+        caret.load_from_string("* { caret-color: transparent; }");
         gtk4::style_context_add_provider_for_display(
             &display,
             &caret,

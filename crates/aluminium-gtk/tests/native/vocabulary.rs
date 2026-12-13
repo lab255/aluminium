@@ -7,9 +7,13 @@ use crate::harness::Case;
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
+use aluminium_core::theme::ControlStyle;
+use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
 use aluminium_core::{Event, HeuristicMeasurer, WidgetId, WidgetKind, WindowId};
 use aluminium_gtk::GtkTestDriver;
 use gtk4::prelude::*;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 const SETTLE: Duration = Duration::from_millis(400);
@@ -63,6 +67,22 @@ pub const CASES: &[Case] = &[
     (
         "a_focused_button_takes_space_and_return",
         a_focused_button_takes_space_and_return,
+    ),
+    (
+        "a_modal_overlay_owns_return_escape_and_key_equivalents",
+        a_modal_overlay_owns_return_escape_and_key_equivalents,
+    ),
+    (
+        "a_focused_control_behind_a_modal_overlay_gets_no_key",
+        a_focused_control_behind_a_modal_overlay_gets_no_key,
+    ),
+    (
+        "return_in_a_field_inside_a_modal_overlay_fires_its_default_only",
+        return_in_a_field_inside_a_modal_overlay_fires_its_default_only,
+    ),
+    (
+        "a_submit_that_opens_a_modal_overlay_owns_its_return",
+        a_submit_that_opens_a_modal_overlay_owns_its_return,
     ),
     (
         "key_equivalents_click_their_buttons",
@@ -515,6 +535,224 @@ fn a_focused_button_takes_space_and_return() {
     driver.clear_events();
     press(&mut driver, Key::Enter, Modifiers::NONE);
     assert_eq!(clicks(&driver), [ok]);
+}
+
+type Hits = Rc<RefCell<Vec<&'static str>>>;
+
+/// The window's own native default and cancel buttons and a key
+/// equivalent, and a button that opens a modal overlay whose default is a
+/// themed button (a role surface, `Capabilities::surface_button_roles`)
+/// and whose cancel is native.
+fn window_with_dialog(hits: &Hits) -> App {
+    let h = hits.clone();
+    App::new().window(
+        Window::new("Dialog", move || {
+            let h = h.clone();
+            let (h1, h2, h3) = (h.clone(), h.clone(), h.clone());
+            Column::new()
+                .padding(12.0)
+                .gap(6.0)
+                .child(
+                    Button::new("Window OK")
+                        .role(ButtonRole::Default)
+                        .on_click(move || h1.borrow_mut().push("window ok")),
+                )
+                .child(
+                    Button::new("Window Cancel")
+                        .role(ButtonRole::Cancel)
+                        .on_click(move || h2.borrow_mut().push("window cancel")),
+                )
+                .child(
+                    Button::new("Find")
+                        .shortcut(Shortcut::primary('f'))
+                        .on_click(move || h3.borrow_mut().push("find")),
+                )
+                .child(Button::new("Open dialog").on_click(move || {
+                    h.borrow_mut().push("open");
+                    open_dialog(&h);
+                }))
+                .into()
+        })
+        .size(360.0, 320.0),
+    )
+}
+
+fn open_dialog(hits: &Hits) {
+    let h = hits.clone();
+    let handle: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+    let slot = handle.clone();
+    *handle.borrow_mut() = Some(show_modal_overlay(OverlayPlacement::Center, move || {
+        let (h1, h2) = (h.clone(), h.clone());
+        let (s1, s2) = (slot.clone(), slot.clone());
+        Column::new()
+            .gap(6.0)
+            .child(
+                Button::new("Dialog OK")
+                    .role(ButtonRole::Default)
+                    .control_style(ControlStyle::Themed)
+                    .on_click(move || {
+                        h1.borrow_mut().push("dialog ok");
+                        if let Some(d) = s1.borrow().as_ref() {
+                            d.close();
+                        }
+                    }),
+            )
+            .child(
+                Button::new("Dialog Cancel")
+                    .role(ButtonRole::Cancel)
+                    .on_click(move || {
+                        h2.borrow_mut().push("dialog cancel");
+                        if let Some(d) = s2.borrow().as_ref() {
+                            d.close();
+                        }
+                    }),
+            )
+            .into()
+    }));
+}
+
+/// `Capabilities::modal_surfaces` and `surface_button_roles`, with real
+/// keys: while the overlay is up, Return presses its themed default (a
+/// surface, not the window's native default button), Escape its cancel,
+/// and the window's key equivalent is inert; once it closes, the window's
+/// buttons have the keys again.
+fn a_modal_overlay_owns_return_escape_and_key_equivalents() {
+    let hits = Hits::default();
+    let mut driver = boot(window_with_dialog(&hits));
+    let open = find_text(&driver, "Open dialog");
+    driver.perform(open, NativeAction::Click);
+    driver.pump(SETTLE);
+    press(&mut driver, Key::Enter, Modifiers::NONE);
+    press(&mut driver, Key::Enter, Modifiers::NONE);
+    driver.perform(open, NativeAction::Click);
+    driver.pump(SETTLE);
+    press(&mut driver, Key::Character('f'), Modifiers::PRIMARY);
+    press(&mut driver, Key::Escape, Modifiers::NONE);
+    press(&mut driver, Key::Escape, Modifiers::NONE);
+    press(&mut driver, Key::Character('f'), Modifiers::PRIMARY);
+    assert_eq!(
+        *hits.borrow(),
+        [
+            "open",
+            "dialog ok",
+            "window ok",
+            "open",
+            "dialog cancel",
+            "window cancel",
+            "find"
+        ]
+    );
+}
+
+/// A focused button behind the overlay takes neither Return (GNOME gives
+/// Return to the focused control) nor Space: Return goes to the dialog's
+/// default instead of opening a second dialog.
+fn a_focused_control_behind_a_modal_overlay_gets_no_key() {
+    let hits = Hits::default();
+    let mut driver = boot(window_with_dialog(&hits));
+    let open = find_text(&driver, "Open dialog");
+    driver.perform(open, NativeAction::Focus);
+    driver.pump(SETTLE);
+    press(&mut driver, Key::Enter, Modifiers::NONE);
+    assert_eq!(*hits.borrow(), ["open"], "Return on the focused button");
+    assert_eq!(
+        driver.focused(),
+        Some(open),
+        "focus stays behind the dialog"
+    );
+    press(&mut driver, Key::Space, Modifiers::NONE);
+    press(&mut driver, Key::Enter, Modifiers::NONE);
+    assert_eq!(
+        *hits.borrow(),
+        ["open", "dialog ok"],
+        "nothing behind the dialog took a key"
+    );
+}
+
+/// A focused field inside a modal overlay sends Return (after
+/// `Submitted`) to the dialog's own native default button, not the
+/// window's, which sits earlier in document order.
+fn return_in_a_field_inside_a_modal_overlay_fires_its_default_only() {
+    let hits = Hits::default();
+    let h = hits.clone();
+    let app = App::new().window(
+        Window::new("Field", move || {
+            let (h, hw) = (h.clone(), h.clone());
+            Column::new()
+                .padding(12.0)
+                .gap(6.0)
+                .child(
+                    Button::new("Window OK")
+                        .role(ButtonRole::Default)
+                        .on_click(move || hw.borrow_mut().push("window ok")),
+                )
+                .child(Button::new("Rename").on_click(move || {
+                    let h = h.clone();
+                    let _ = show_modal_overlay(OverlayPlacement::Center, move || {
+                        let (hs, hd) = (h.clone(), h.clone());
+                        Column::new()
+                            .gap(6.0)
+                            .child(
+                                TextInput::new()
+                                    .placeholder("new name")
+                                    .on_submit(move || hs.borrow_mut().push("submitted")),
+                            )
+                            .child(
+                                Button::new("Dialog OK")
+                                    .role(ButtonRole::Default)
+                                    .on_click(move || hd.borrow_mut().push("dialog ok")),
+                            )
+                            .into()
+                    });
+                }))
+                .into()
+        })
+        .size(360.0, 320.0),
+    );
+    let mut driver = boot(app);
+    driver.perform(find_text(&driver, "Rename"), NativeAction::Click);
+    driver.pump(SETTLE);
+    let field = placeholder_input(&driver, "new name");
+    driver.perform(field, NativeAction::Focus);
+    driver.pump(SETTLE);
+    assert_eq!(driver.focused(), Some(field));
+    press(&mut driver, Key::Enter, Modifiers::NONE);
+    assert_eq!(*hits.borrow(), ["submitted", "dialog ok"]);
+}
+
+/// One key, one owner: Return in a field whose submit handler opens a
+/// confirmation overlay submits, and neither the overlay's default nor
+/// the window's fires on the same press.
+fn a_submit_that_opens_a_modal_overlay_owns_its_return() {
+    let hits = Hits::default();
+    let h = hits.clone();
+    let app = App::new().window(
+        Window::new("Submit", move || {
+            let (h, hw) = (h.clone(), h.clone());
+            Column::new()
+                .padding(12.0)
+                .gap(6.0)
+                .child(TextInput::new().placeholder("name").on_submit(move || {
+                    h.borrow_mut().push("submitted");
+                    open_dialog(&h);
+                }))
+                .child(
+                    Button::new("Window OK")
+                        .role(ButtonRole::Default)
+                        .on_click(move || hw.borrow_mut().push("window ok")),
+                )
+                .into()
+        })
+        .size(360.0, 320.0),
+    );
+    let mut driver = boot(app);
+    let input = placeholder_input(&driver, "name");
+    driver.perform(input, NativeAction::Focus);
+    driver.pump(SETTLE);
+    press(&mut driver, Key::Enter, Modifiers::NONE);
+    assert_eq!(*hits.borrow(), ["submitted"]);
+    press(&mut driver, Key::Enter, Modifiers::NONE);
+    assert_eq!(*hits.borrow(), ["submitted", "dialog ok"]);
 }
 
 fn key_equivalents_click_their_buttons() {

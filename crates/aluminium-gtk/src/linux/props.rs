@@ -180,14 +180,18 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                 entry.state.key_equivalent = Some(shortcut);
             }
         }
-        Prop::ButtonRole(role) => {
-            if matches!(entry.native, Native::Button { .. }) {
+        Prop::ButtonRole(role) => match entry.native {
+            Native::Button { .. } => {
                 entry.state.button_role = role;
                 update_button_classes(entry);
                 // Which button is the window's default may have changed.
                 super::keys::refresh_default_later(shared, &entry.native.root());
             }
-        }
+            // `Capabilities::surface_button_roles`: plain Return or Escape
+            // clicks it (see `keys`).
+            Native::Surface { .. } => entry.state.button_role = role,
+            _ => {}
+        },
         Prop::ButtonStyle(style) => {
             if matches!(entry.native, Native::Button { .. }) {
                 entry.state.button_style = style;
@@ -475,6 +479,15 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
         // Sibling order already draws a backdrop below the later siblings
         // over it (GTK draws children in order).
         Prop::Backdrop(_) => {}
+        // `Capabilities::modal_surfaces`: keyboard dispatch stays inside
+        // the topmost visible one (see `keys`).
+        Prop::Modal(modal) => {
+            if matches!(entry.native, Native::Surface { .. }) {
+                entry.state.modal = modal;
+                // The window's default button may now be behind it.
+                super::keys::refresh_default_later(shared, &entry.native.root());
+            }
+        }
         Prop::SurfaceRole(role) => {
             // Declared with libadwaita only, whose stylesheet paints them.
             if let Native::Surface { canvas, .. } = &entry.native {

@@ -267,7 +267,10 @@ pub(crate) struct WidgetState {
     /// Surfaces: has a click handler.
     clickable: bool,
     key_equivalent: Option<Shortcut>,
+    /// Buttons and clickable surfaces.
     button_role: ButtonRole,
+    /// Surfaces: an in-window modal (`Prop::Modal`).
+    modal: bool,
     button_style: ButtonStyle,
     control_size: ControlSize,
     /// Asks for a context menu (`Prop::ContextMenu`).
@@ -356,7 +359,29 @@ fn capabilities() -> Capabilities {
     // uses the same attributes (see `font`).
     caps.font_weights = true;
     caps.line_height = true;
+    // WS-1D2: see `keys` (modal surfaces, surface button roles) and
+    // `announce`.
+    caps.modal_surfaces = true;
+    caps.surface_button_roles = true;
+    caps.announcements = true;
     caps
+}
+
+/// `Mutation::Announce`: GTK's `gtk_accessible_announce` (4.14) on the
+/// window it concerns, else the active window, else any: AT-SPI's
+/// `Announcement` event, read out politely. Nothing happens without a
+/// window or a screen reader.
+fn announce(shared: &Shared, window: Option<WindowId>, message: &str) {
+    let state = shared.state.borrow();
+    let target = window
+        .and_then(|id| state.windows.get(&id))
+        .or_else(|| state.windows.values().find(|w| w.window.is_active()))
+        .or_else(|| state.windows.values().next())
+        .map(|w| w.window.clone());
+    drop(state);
+    if let Some(target) = target {
+        target.announce(message, gtk4::AccessibleAnnouncementPriority::Medium);
+    }
 }
 
 /// Deferred work, see [`Shared::after_batch`].
@@ -746,6 +771,7 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
         Mutation::Reorder { id, before } => native::reorder(shared, id, before),
         Mutation::Focus { id } => after.focus.push(id),
         Mutation::ScrollToVisible { id } => after.scroll.push(id),
+        Mutation::Announce { window, message } => announce(shared, window, &message),
         Mutation::SetProp { id, prop } => {
             // Taken out of the map while it is changed: a prop may need
             // `shared.state` (a radio rebuild wires fresh rows).

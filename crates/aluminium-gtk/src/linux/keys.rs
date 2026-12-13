@@ -192,7 +192,14 @@ pub(super) fn on_key(
     if key == Key::F(10) && modifiers == Modifiers::SHIFT && request_context_menu(shared, window) {
         return true;
     }
-    let focused = focused_in(shared, window);
+    // `Capabilities::modal_surfaces`: while a modal surface is shown, the
+    // widgets behind it are inert. A focused control outside it gets no key
+    // (the key goes on to the modal's roles), and key equivalents and
+    // button roles stay inside it.
+    let modal = topmost_modal(shared, window);
+    let all_focused = focused_in(shared, window);
+    let focused =
+        all_focused.filter(|(id, _)| modal.as_ref().is_none_or(|m| inside(shared, *id, m)));
     // Plain Return goes to a focused push button or clickable surface
     // first where the platform gives it to the focused control.
     let return_to_focused =
@@ -237,6 +244,11 @@ pub(super) fn on_key(
                 if let Some(activate) = entry_widget {
                     activate();
                 }
+                // One key, one owner: a submit handler that showed or
+                // closed a modal took the key with it.
+                if topmost_modal(shared, window) != modal {
+                    return true;
+                }
             }
             WidgetKind::NumberInput if key == Key::Enter && plain => {
                 // Commit the typed value (`ValueChanged`), then continue:
@@ -264,7 +276,9 @@ pub(super) fn on_key(
                 dispatch(shared, Event::KeyDown { id, key, modifiers });
                 // A key the surface's handler consumed goes no further: not
                 // a click, key equivalent or button role.
-                if shared.core.key_consumed() {
+                // Nor does one whose handler showed or closed a modal: it
+                // must not then click this surface behind a new dialog.
+                if shared.core.key_consumed() || topmost_modal(shared, window) != modal {
                     return true;
                 }
                 // The reply may have hidden, disabled or destroyed the
@@ -300,7 +314,7 @@ pub(super) fn on_key(
     // `clicked` at once, which reports `Clicked`. (`activate` would
     // animate a press and emit it from a timeout, after the key event has
     // been handled.)
-    if let Some(button) = equivalent_target(shared, window, key, modifiers) {
+    if let Some(button) = equivalent_target(shared, window, modal.as_ref(), key, modifiers) {
         button.emit_clicked();
         return true;
     }
@@ -308,11 +322,44 @@ pub(super) fn on_key(
     if super::menu::shortcut(shared, window, key, modifiers) {
         return true;
     }
-    if let Some(button) = role_target(shared, window, key, modifiers) {
-        button.emit_clicked();
-        return true;
+    match role_target(shared, window, modal.as_ref(), key, modifiers) {
+        Some(RoleTarget::Button(button)) => {
+            button.emit_clicked();
+            return true;
+        }
+        Some(RoleTarget::Surface(id)) => {
+            dispatch(shared, Event::Clicked { id });
+            return true;
+        }
+        None => {}
+    }
+    // A control behind a modal surface gets no key from GTK either (it
+    // would click a focused button with Space or type into an entry);
+    // Tab still moves focus, which the protocol does not trap.
+    if modal.is_some() && all_focused.is_some() && focused.is_none() {
+        return key != Key::Tab;
     }
     key == Key::Enter && plain
+}
+
+/// `Capabilities::modal_surfaces`: the native root of the topmost (last in
+/// document order) visible `Prop::Modal` surface of `window`.
+fn topmost_modal(shared: &Shared, window: WindowId) -> Option<gtk4::Widget> {
+    let order = focus::document_order(shared, window, true);
+    let state = shared.state.borrow();
+    order.iter().rev().find_map(|id| {
+        let entry = state.widgets.get(id)?;
+        entry.state.modal.then(|| entry.native.root())
+    })
+}
+
+/// Whether widget `id` is `modal` or inside it.
+fn inside(shared: &Shared, id: WidgetId, modal: &gtk4::Widget) -> bool {
+    let state = shared.state.borrow();
+    state.widgets.get(&id).is_some_and(|entry| {
+        let root = entry.native.root();
+        &root == modal || root.is_ancestor(modal)
+    })
 }
 
 /// The Menu key or Shift-F10: ask for the context menu of the focused
@@ -389,9 +436,24 @@ fn still_focused(shared: &Shared, id: WidgetId) -> bool {
     has_focus && focus::can_take_focus(entry)
 }
 
-/// The visible, enabled buttons of `window`, in document order.
-fn buttons(shared: &Shared, window: WindowId) -> Vec<(super::WidgetState, gtk4::Button)> {
-    let order = focus::document_order(shared, window, true);
+/// The visible widgets of `window` in document order, only those inside
+/// `modal` when there is one.
+fn in_order(shared: &Shared, window: WindowId, modal: Option<&gtk4::Widget>) -> Vec<WidgetId> {
+    let mut order = focus::document_order(shared, window, true);
+    if let Some(modal) = modal {
+        order.retain(|id| inside(shared, *id, modal));
+    }
+    order
+}
+
+/// The visible, enabled buttons of `window` (inside `modal` when there is
+/// one), in document order.
+fn buttons(
+    shared: &Shared,
+    window: WindowId,
+    modal: Option<&gtk4::Widget>,
+) -> Vec<(super::WidgetState, gtk4::Button)> {
+    let order = in_order(shared, window, modal);
     let state = shared.state.borrow();
     order
         .iter()
@@ -422,32 +484,59 @@ fn focused_button(shared: &Shared, id: WidgetId) -> Option<gtk4::Button> {
 fn equivalent_target(
     shared: &Shared,
     window: WindowId,
+    modal: Option<&gtk4::Widget>,
     key: Key,
     modifiers: Modifiers,
 ) -> Option<gtk4::Button> {
     let shortcut = Shortcut::new(key, modifiers);
-    buttons(shared, window)
+    buttons(shared, window, modal)
         .into_iter()
         .find(|(state, _)| state.key_equivalent == Some(shortcut))
         .map(|(_, button)| button)
 }
 
+/// What a button role clicks.
+enum RoleTarget {
+    Button(gtk4::Button),
+    /// A clickable surface (`Capabilities::surface_button_roles`).
+    Surface(WidgetId),
+}
+
 /// Step 4: plain Return's `Default` button, plain Escape's `Cancel` one.
+/// Role surfaces (a popover's scrim, a themed default or cancel button)
+/// come first, the topmost (last in document order) first; then native
+/// buttons in document order.
 fn role_target(
     shared: &Shared,
     window: WindowId,
+    modal: Option<&gtk4::Widget>,
     key: Key,
     modifiers: Modifiers,
-) -> Option<gtk4::Button> {
+) -> Option<RoleTarget> {
     let role = match (key, modifiers.is_empty()) {
         (Key::Enter, true) => ButtonRole::Default,
         (Key::Escape, true) => ButtonRole::Cancel,
         _ => return None,
     };
-    buttons(shared, window)
+    let surface = {
+        let order = in_order(shared, window, modal);
+        let state = shared.state.borrow();
+        order.into_iter().rev().find(|id| {
+            state.widgets.get(id).is_some_and(|entry| {
+                matches!(entry.native, Native::Surface { .. })
+                    && entry.state.clickable
+                    && entry.state.button_role == role
+                    && entry.native.root().is_sensitive()
+            })
+        })
+    };
+    if let Some(id) = surface {
+        return Some(RoleTarget::Surface(id));
+    }
+    buttons(shared, window, modal)
         .into_iter()
         .find(|(state, _)| state.button_role == role)
-        .map(|(_, button)| button)
+        .map(|(_, button)| RoleTarget::Button(button))
 }
 
 /// Mark the window holding `widget` for a default-button refresh at the end
@@ -470,7 +559,9 @@ pub(super) fn refresh_defaults(shared: &Shared) {
         .map(|(id, w)| (*id, w.window.clone()))
         .collect();
     for (id, window) in windows {
-        let order = focus::document_order(shared, id, true);
+        // Behind a modal surface the window's default button is inert.
+        let modal = topmost_modal(shared, id);
+        let order = in_order(shared, id, modal.as_ref());
         let default = {
             let state = shared.state.borrow();
             order.iter().find_map(|id| {

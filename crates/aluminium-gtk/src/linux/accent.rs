@@ -70,7 +70,7 @@ impl AccentCss {
             Some(accent) => sheet(accent, dark),
             None if !super::adw::enabled() => {
                 // The theme's own fill, read with nothing of ours over it.
-                self.provider.load_from_data("");
+                self.provider.load_from_string("");
                 super::palette::lookup_color("accent_bg_color")
                     .or_else(|| super::palette::lookup_color("theme_selected_bg_color"))
                     .map(|fill| text_sheet(fill, dark))
@@ -78,7 +78,7 @@ impl AccentCss {
             }
             None => String::new(),
         };
-        self.provider.load_from_data(&sheet);
+        self.provider.load_from_string(&sheet);
     }
 }
 

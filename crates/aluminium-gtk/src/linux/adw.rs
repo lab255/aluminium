@@ -80,7 +80,7 @@ border-radius: 12px; box-shadow: 0 1px 5px 1px alpha(black, 0.09), 0 2px 14px 3p
 fn install_role_css() {
     if let Some(display) = gtk4::gdk::Display::default() {
         let provider = gtk4::CssProvider::new();
-        provider.load_from_data(ROLE_CSS);
+        provider.load_from_string(ROLE_CSS);
         gtk4::style_context_add_provider_for_display(
             &display,
             &provider,

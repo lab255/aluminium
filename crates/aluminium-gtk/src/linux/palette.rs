@@ -31,7 +31,7 @@ use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
 
 /// Every system colour, in table order.
-const COLORS: [SystemColor; 10] = [
+const COLORS: [SystemColor; 12] = [
     SystemColor::Label,
     SystemColor::SecondaryLabel,
     SystemColor::TertiaryLabel,
@@ -42,6 +42,8 @@ const COLORS: [SystemColor; 10] = [
     SystemColor::ControlBackground,
     SystemColor::Separator,
     SystemColor::SelectedContentBackground,
+    SystemColor::TextOnAccent,
+    SystemColor::SelectedContentText,
 ];
 
 /// The theme's colours for one appearance, in [`COLORS`] order.
@@ -163,6 +165,10 @@ fn read_table(dark: bool) -> Table {
             SystemColor::Separator => lookup(&["borders"]),
             SystemColor::SelectedContentBackground => {
                 lookup(&["theme_selected_bg_color", "accent_bg_color"])
+            }
+            SystemColor::TextOnAccent => lookup(&["accent_fg_color", "theme_selected_fg_color"]),
+            SystemColor::SelectedContentText => {
+                lookup(&["theme_selected_fg_color", "accent_fg_color"])
             }
             _ => None,
         };

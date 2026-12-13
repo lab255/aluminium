@@ -46,6 +46,7 @@ pub(crate) fn gtk_role(role: AccessibilityRole) -> gtk4::AccessibleRole {
         AccessibilityRole::Separator => G::Separator,
         AccessibilityRole::List => G::List,
         AccessibilityRole::ListItem => G::ListItem,
+        AccessibilityRole::Status => G::Status,
         other => {
             aluminium_core::unhandled!("gtk", "AccessibilityRole", &other);
             G::Group
@@ -765,22 +766,23 @@ pub(crate) mod atspi {
                 path: "/org/a11y/atspi/registry".into(),
             };
             const REGISTRY: &str = "org.a11y.atspi.Registry";
-            const EVENT: &str = "object:children-changed";
-            let empty: Vec<String> = Vec::new();
-            bus.call(
-                &registry,
-                REGISTRY,
-                "RegisterEvent",
-                Some(&(EVENT, empty, "").to_variant()),
-            )
-            .or_else(|_| {
+            for event in ["object:children-changed", "object:announcement"] {
+                let empty: Vec<String> = Vec::new();
                 bus.call(
                     &registry,
                     REGISTRY,
                     "RegisterEvent",
-                    Some(&(EVENT,).to_variant()),
+                    Some(&(event, empty, "").to_variant()),
                 )
-            })?;
+                .or_else(|_| {
+                    bus.call(
+                        &registry,
+                        REGISTRY,
+                        "RegisterEvent",
+                        Some(&(event,).to_variant()),
+                    )
+                })?;
+            }
             let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
             let sink = events.clone();
             let subscription = bus.conn.subscribe_to_signal(
@@ -818,6 +820,17 @@ pub(crate) mod atspi {
                             let child = args.child_value(3);
                             let child = child.as_variant().unwrap_or(child);
                             path_of(&child).map(|path| (detail, path))
+                        }
+                        // `(detail, politeness, 0, <message>, properties)`:
+                        // recorded as `("announcement", message)`.
+                        ("org.a11y.atspi.Event.Object", "Announcement")
+                            if args.n_children() >= 4 =>
+                        {
+                            let message = args.child_value(3);
+                            let message = message.as_variant().unwrap_or(message);
+                            message
+                                .str()
+                                .map(|m| ("announcement".to_owned(), m.to_owned()))
                         }
                         _ => None,
                     };

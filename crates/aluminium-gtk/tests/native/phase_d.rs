@@ -62,6 +62,10 @@ pub const CASES: &[Case] = &[
         accent_is_the_fill_and_link_the_text_variant_in_both_appearances,
     ),
     (
+        "text_on_accent_and_selected_text_are_the_themes_foregrounds",
+        text_on_accent_and_selected_text_are_the_themes_foregrounds,
+    ),
+    (
         "an_accent_change_repaints_system_colours",
         an_accent_change_repaints_system_colours,
     ),
@@ -628,6 +632,60 @@ fn accent_is_the_fill_and_link_the_text_variant_in_both_appearances() {
         assert_ne!(dark_text, dark_fill, "dark accent text is not the fill");
         assert_ne!(dark_text, light_text, "the text follows the appearance");
     }
+}
+
+/// `SystemColor::TextOnAccent` is the theme's text on an accent fill
+/// (`accent_fg_color`) and `SelectedContentText` its text on a selection
+/// (`theme_selected_fg_color`), each falling back to the other's name, in
+/// both appearances.
+fn text_on_accent_and_selected_text_are_the_themes_foregrounds() {
+    let app = || {
+        App::new().window(
+            Window::new("Foregrounds", || {
+                Row::new()
+                    .padding(12.0)
+                    .gap(8.0)
+                    .child(
+                        Surface::new()
+                            .width(40.0)
+                            .height(40.0)
+                            .background(SystemColor::TextOnAccent)
+                            .test_id("on-accent"),
+                    )
+                    .child(
+                        Surface::new()
+                            .width(40.0)
+                            .height(40.0)
+                            .background(SystemColor::SelectedContentText)
+                            .test_id("selected"),
+                    )
+                    .into()
+            })
+            .size(200.0, 100.0),
+        )
+    };
+    let mut driver = boot(app());
+    let on_accent = by_test_id(app(), "on-accent");
+    let selected = by_test_id(app(), "selected");
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        driver.simulate_system_appearance(Some(appearance));
+        driver.pump(SETTLE);
+        let fg = theme_color("accent_fg_color").or_else(|| theme_color("theme_selected_fg_color"));
+        let sel = theme_color("theme_selected_fg_color").or_else(|| theme_color("accent_fg_color"));
+        assert!(fg.is_some() && sel.is_some(), "the theme names them");
+        assert_eq!(
+            paints(&driver, on_accent),
+            fg,
+            "TextOnAccent in {appearance:?}"
+        );
+        assert_eq!(
+            paints(&driver, selected),
+            sel,
+            "SelectedContentText in {appearance:?}"
+        );
+    }
+    driver.simulate_system_appearance(None);
+    driver.pump(SETTLE);
 }
 
 /// The desktop's accent changing (the portal's `accent-color`, simulated)
