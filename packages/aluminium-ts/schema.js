@@ -20,6 +20,7 @@ export const schema = {
           "doc": "The button's title.",
           "name": "label",
           "names": [],
+          "stream": false,
           "type": "Text"
         },
         {
@@ -33,6 +34,7 @@ export const schema = {
             "Cancel",
             "Destructive"
           ],
+          "stream": false,
           "type": "Enum"
         },
         {
@@ -47,6 +49,7 @@ export const schema = {
             "Plain",
             "Link"
           ],
+          "stream": false,
           "type": "Enum"
         },
         {
@@ -55,6 +58,7 @@ export const schema = {
           "doc": "Whether the control accepts input.",
           "name": "enabled",
           "names": [],
+          "stream": false,
           "type": "Bool"
         },
         {
@@ -68,6 +72,7 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "stream": false,
           "type": "Enum"
         },
         {
@@ -76,6 +81,7 @@ export const schema = {
           "doc": "The accessible name, when the visible label is not enough.",
           "name": "a11yLabel",
           "names": [],
+          "stream": false,
           "type": "OptText"
         },
         {
@@ -88,6 +94,7 @@ export const schema = {
             "Native",
             "Themed"
           ],
+          "stream": false,
           "type": "Enum"
         }
       ],
@@ -109,6 +116,7 @@ export const schema = {
           "doc": "The text; the control writes the user's edits back.",
           "name": "text",
           "names": [],
+          "stream": false,
           "type": "Text"
         },
         {
@@ -117,6 +125,7 @@ export const schema = {
           "doc": "Shown while the text is empty.",
           "name": "placeholder",
           "names": [],
+          "stream": false,
           "type": "Text"
         },
         {
@@ -125,6 +134,7 @@ export const schema = {
           "doc": "Whether the control accepts input.",
           "name": "enabled",
           "names": [],
+          "stream": false,
           "type": "Bool"
         },
         {
@@ -138,6 +148,7 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "stream": false,
           "type": "Enum"
         },
         {
@@ -146,6 +157,7 @@ export const schema = {
           "doc": "The accessible name, when the visible label is not enough.",
           "name": "a11yLabel",
           "names": [],
+          "stream": false,
           "type": "OptText"
         },
         {
@@ -158,6 +170,7 @@ export const schema = {
             "Native",
             "Themed"
           ],
+          "stream": false,
           "type": "Enum"
         }
       ],
@@ -179,6 +192,7 @@ export const schema = {
           "doc": "The text; the control writes the user's edits back.",
           "name": "text",
           "names": [],
+          "stream": false,
           "type": "Text"
         },
         {
@@ -187,6 +201,7 @@ export const schema = {
           "doc": "Shown while the text is empty.",
           "name": "placeholder",
           "names": [],
+          "stream": false,
           "type": "Text"
         },
         {
@@ -195,6 +210,7 @@ export const schema = {
           "doc": "Whether the control accepts input.",
           "name": "enabled",
           "names": [],
+          "stream": false,
           "type": "Bool"
         },
         {
@@ -208,6 +224,7 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "stream": false,
           "type": "Enum"
         },
         {
@@ -216,6 +233,7 @@ export const schema = {
           "doc": "The accessible name, when the visible label is not enough.",
           "name": "a11yLabel",
           "names": [],
+          "stream": false,
           "type": "OptText"
         },
         {
@@ -228,6 +246,7 @@ export const schema = {
             "Native",
             "Themed"
           ],
+          "stream": false,
           "type": "Enum"
         }
       ],
@@ -249,6 +268,7 @@ export const schema = {
           "doc": "The query; the field writes the user's edits back.",
           "name": "text",
           "names": [],
+          "stream": false,
           "type": "Text"
         },
         {
@@ -257,6 +277,7 @@ export const schema = {
           "doc": "Shown while the query is empty.",
           "name": "placeholder",
           "names": [],
+          "stream": false,
           "type": "Text"
         },
         {
@@ -265,6 +286,7 @@ export const schema = {
           "doc": "Whether the control accepts input.",
           "name": "enabled",
           "names": [],
+          "stream": false,
           "type": "Bool"
         },
         {
@@ -273,6 +295,7 @@ export const schema = {
           "doc": "The accessible name, when the visible label is not enough.",
           "name": "a11yLabel",
           "names": [],
+          "stream": false,
           "type": "OptText"
         }
       ],
@@ -293,6 +316,7 @@ export const schema = {
           "doc": "The checkbox's label.",
           "name": "label",
           "names": [],
+          "stream": false,
           "type": "Text"
         },
         {
@@ -301,6 +325,7 @@ export const schema = {
           "doc": "Whether it is checked; the user's clicks write it back.",
           "name": "checked",
           "names": [],
+          "stream": false,
           "type": "Bool"
         },
         {
@@ -309,6 +334,7 @@ export const schema = {
           "doc": "Whether the control accepts input.",
           "name": "enabled",
           "names": [],
+          "stream": false,
           "type": "Bool"
         },
         {
@@ -322,6 +348,7 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "stream": false,
           "type": "Enum"
         },
         {
@@ -330,6 +357,7 @@ export const schema = {
           "doc": "The accessible name, when the visible label is not enough.",
           "name": "a11yLabel",
           "names": [],
+          "stream": false,
           "type": "OptText"
         },
         {
@@ -342,6 +370,7 @@ export const schema = {
             "Native",
             "Themed"
           ],
+          "stream": false,
           "type": "Enum"
         }
       ],
@@ -362,6 +391,7 @@ export const schema = {
           "doc": "Whether it is on; the user's clicks write it back.",
           "name": "on",
           "names": [],
+          "stream": false,
           "type": "Bool"
         },
         {
@@ -370,6 +400,7 @@ export const schema = {
           "doc": "Whether the control accepts input.",
           "name": "enabled",
           "names": [],
+          "stream": false,
           "type": "Bool"
         },
         {
@@ -383,6 +414,7 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "stream": false,
           "type": "Enum"
         },
         {
@@ -391,6 +423,7 @@ export const schema = {
           "doc": "The accessible name, when the visible label is not enough.",
           "name": "a11yLabel",
           "names": [],
+          "stream": false,
           "type": "OptText"
         },
         {
@@ -403,6 +436,7 @@ export const schema = {
             "Native",
             "Themed"
           ],
+          "stream": false,
           "type": "Enum"
         }
       ],
@@ -423,6 +457,7 @@ export const schema = {
           "doc": "The choices' titles.",
           "name": "items",
           "names": [],
+          "stream": false,
           "type": "TextList"
         },
         {
@@ -431,6 +466,7 @@ export const schema = {
           "doc": "The chosen item's index; the user's choice writes it back.",
           "name": "selected",
           "names": [],
+          "stream": false,
           "type": "Int"
         },
         {
@@ -439,6 +475,7 @@ export const schema = {
           "doc": "Whether the control accepts input.",
           "name": "enabled",
           "names": [],
+          "stream": false,
           "type": "Bool"
         },
         {
@@ -452,6 +489,7 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "stream": false,
           "type": "Enum"
         },
         {
@@ -460,6 +498,7 @@ export const schema = {
           "doc": "The accessible name, when the visible label is not enough.",
           "name": "a11yLabel",
           "names": [],
+          "stream": false,
           "type": "OptText"
         },
         {
@@ -472,6 +511,7 @@ export const schema = {
             "Native",
             "Themed"
           ],
+          "stream": false,
           "type": "Enum"
         }
       ],
@@ -492,6 +532,7 @@ export const schema = {
           "doc": "The choices' titles.",
           "name": "items",
           "names": [],
+          "stream": false,
           "type": "TextList"
         },
         {
@@ -500,6 +541,7 @@ export const schema = {
           "doc": "The chosen item's index; the user's choice writes it back.",
           "name": "selected",
           "names": [],
+          "stream": false,
           "type": "Int"
         },
         {
@@ -508,6 +550,7 @@ export const schema = {
           "doc": "Whether the control accepts input.",
           "name": "enabled",
           "names": [],
+          "stream": false,
           "type": "Bool"
         },
         {
@@ -521,6 +564,7 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "stream": false,
           "type": "Enum"
         },
         {
@@ -529,6 +573,7 @@ export const schema = {
           "doc": "The accessible name, when the visible label is not enough.",
           "name": "a11yLabel",
           "names": [],
+          "stream": false,
           "type": "OptText"
         },
         {
@@ -541,6 +586,7 @@ export const schema = {
             "Native",
             "Themed"
           ],
+          "stream": false,
           "type": "Enum"
         }
       ],
@@ -561,6 +607,7 @@ export const schema = {
           "doc": "The segments' titles.",
           "name": "items",
           "names": [],
+          "stream": false,
           "type": "TextList"
         },
         {
@@ -569,6 +616,7 @@ export const schema = {
           "doc": "The chosen segment's index; the user's choice writes it back.",
           "name": "selected",
           "names": [],
+          "stream": false,
           "type": "Int"
         },
         {
@@ -577,6 +625,7 @@ export const schema = {
           "doc": "Whether the control accepts input.",
           "name": "enabled",
           "names": [],
+          "stream": false,
           "type": "Bool"
         },
         {
@@ -590,6 +639,7 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "stream": false,
           "type": "Enum"
         },
         {
@@ -598,6 +648,7 @@ export const schema = {
           "doc": "The accessible name, when the visible label is not enough.",
           "name": "a11yLabel",
           "names": [],
+          "stream": false,
           "type": "OptText"
         }
       ],
@@ -618,6 +669,7 @@ export const schema = {
           "doc": "The smallest value.",
           "name": "min",
           "names": [],
+          "stream": false,
           "type": "Number"
         },
         {
@@ -626,6 +678,7 @@ export const schema = {
           "doc": "The largest value.",
           "name": "max",
           "names": [],
+          "stream": false,
           "type": "Number"
         },
         {
@@ -634,6 +687,7 @@ export const schema = {
           "doc": "The value; the user's drags write it back.",
           "name": "value",
           "names": [],
+          "stream": false,
           "type": "Number"
         },
         {
@@ -642,6 +696,7 @@ export const schema = {
           "doc": "Whether the control accepts input.",
           "name": "enabled",
           "names": [],
+          "stream": false,
           "type": "Bool"
         },
         {
@@ -655,6 +710,7 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "stream": false,
           "type": "Enum"
         },
         {
@@ -663,6 +719,7 @@ export const schema = {
           "doc": "The accessible name, when the visible label is not enough.",
           "name": "a11yLabel",
           "names": [],
+          "stream": false,
           "type": "OptText"
         },
         {
@@ -675,6 +732,7 @@ export const schema = {
             "Native",
             "Themed"
           ],
+          "stream": false,
           "type": "Enum"
         }
       ],
@@ -695,6 +753,7 @@ export const schema = {
           "doc": "The smallest value.",
           "name": "min",
           "names": [],
+          "stream": false,
           "type": "Number"
         },
         {
@@ -703,6 +762,7 @@ export const schema = {
           "doc": "The largest value.",
           "name": "max",
           "names": [],
+          "stream": false,
           "type": "Number"
         },
         {
@@ -711,6 +771,7 @@ export const schema = {
           "doc": "The stepper's increment.",
           "name": "step",
           "names": [],
+          "stream": false,
           "type": "Number"
         },
         {
@@ -719,6 +780,7 @@ export const schema = {
           "doc": "The value; the user's edits write it back.",
           "name": "value",
           "names": [],
+          "stream": false,
           "type": "Number"
         },
         {
@@ -727,6 +789,7 @@ export const schema = {
           "doc": "Whether the control accepts input.",
           "name": "enabled",
           "names": [],
+          "stream": false,
           "type": "Bool"
         },
         {
@@ -740,6 +803,7 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "stream": false,
           "type": "Enum"
         },
         {
@@ -748,6 +812,7 @@ export const schema = {
           "doc": "The accessible name, when the visible label is not enough.",
           "name": "a11yLabel",
           "names": [],
+          "stream": false,
           "type": "OptText"
         },
         {
@@ -760,6 +825,7 @@ export const schema = {
             "Native",
             "Themed"
           ],
+          "stream": false,
           "type": "Enum"
         }
       ],
@@ -778,6 +844,7 @@ export const schema = {
           "doc": "The smallest value.",
           "name": "min",
           "names": [],
+          "stream": false,
           "type": "Number"
         },
         {
@@ -786,6 +853,7 @@ export const schema = {
           "doc": "The largest value.",
           "name": "max",
           "names": [],
+          "stream": false,
           "type": "Number"
         },
         {
@@ -794,6 +862,7 @@ export const schema = {
           "doc": "The progress, between min and max.",
           "name": "value",
           "names": [],
+          "stream": false,
           "type": "Number"
         },
         {
@@ -802,6 +871,7 @@ export const schema = {
           "doc": "Show activity without a known amount.",
           "name": "indeterminate",
           "names": [],
+          "stream": false,
           "type": "Bool"
         },
         {
@@ -814,6 +884,7 @@ export const schema = {
             "Native",
             "Themed"
           ],
+          "stream": false,
           "type": "Enum"
         }
       ],
@@ -836,6 +907,7 @@ export const schema = {
             "Native",
             "Themed"
           ],
+          "stream": false,
           "type": "Enum"
         }
       ],
@@ -854,6 +926,7 @@ export const schema = {
           "doc": "The gap between children (the theme's default when unset).",
           "name": "spacing",
           "names": [],
+          "stream": false,
           "type": "Length"
         },
         {
@@ -869,6 +942,7 @@ export const schema = {
             "Stretch",
             "Baseline"
           ],
+          "stream": false,
           "type": "Enum"
         },
         {
@@ -884,6 +958,7 @@ export const schema = {
             "SpaceAround",
             "SpaceEvenly"
           ],
+          "stream": false,
           "type": "Enum"
         },
         {
@@ -892,6 +967,7 @@ export const schema = {
           "doc": "Fill the space the parent leaves.",
           "name": "grow",
           "names": [],
+          "stream": false,
           "type": "Bool"
         },
         {
@@ -905,6 +981,7 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "stream": false,
           "type": "Enum"
         }
       ],
@@ -928,6 +1005,7 @@ export const schema = {
           "doc": "The gap between children (the theme's default when unset).",
           "name": "spacing",
           "names": [],
+          "stream": false,
           "type": "Length"
         },
         {
@@ -943,6 +1021,7 @@ export const schema = {
             "Stretch",
             "Baseline"
           ],
+          "stream": false,
           "type": "Enum"
         },
         {
@@ -958,6 +1037,7 @@ export const schema = {
             "SpaceAround",
             "SpaceEvenly"
           ],
+          "stream": false,
           "type": "Enum"
         },
         {
@@ -966,6 +1046,7 @@ export const schema = {
           "doc": "Fill the space the parent leaves.",
           "name": "grow",
           "names": [],
+          "stream": false,
           "type": "Bool"
         },
         {
@@ -979,6 +1060,7 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "stream": false,
           "type": "Enum"
         }
       ],
@@ -1002,6 +1084,7 @@ export const schema = {
           "doc": "The columns: each `fit`, `fill`, `fill:<weight>` or a width in points.",
           "name": "columns",
           "names": [],
+          "stream": false,
           "type": "TextList"
         },
         {
@@ -1010,6 +1093,7 @@ export const schema = {
           "doc": "The gap between rows and columns.",
           "name": "spacing",
           "names": [],
+          "stream": false,
           "type": "Length"
         },
         {
@@ -1018,6 +1102,7 @@ export const schema = {
           "doc": "The gap between rows.",
           "name": "rowSpacing",
           "names": [],
+          "stream": false,
           "type": "Length"
         },
         {
@@ -1026,6 +1111,7 @@ export const schema = {
           "doc": "The gap between columns.",
           "name": "columnSpacing",
           "names": [],
+          "stream": false,
           "type": "Length"
         },
         {
@@ -1041,6 +1127,7 @@ export const schema = {
             "Stretch",
             "Baseline"
           ],
+          "stream": false,
           "type": "Enum"
         },
         {
@@ -1054,6 +1141,7 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "stream": false,
           "type": "Enum"
         }
       ],
@@ -1077,6 +1165,7 @@ export const schema = {
           "doc": "The margin (the theme's default when unset).",
           "name": "insets",
           "names": [],
+          "stream": false,
           "type": "Length"
         }
       ],
@@ -1100,6 +1189,7 @@ export const schema = {
           "doc": "The page margin (the idiom's when unset).",
           "name": "margin",
           "names": [],
+          "stream": false,
           "type": "Length"
         },
         {
@@ -1108,6 +1198,7 @@ export const schema = {
           "doc": "The gap between children (the idiom's when unset).",
           "name": "spacing",
           "names": [],
+          "stream": false,
           "type": "Length"
         },
         {
@@ -1119,6 +1210,7 @@ export const schema = {
             "Automatic",
             "Never"
           ],
+          "stream": false,
           "type": "Enum"
         },
         {
@@ -1132,6 +1224,7 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "stream": false,
           "type": "Enum"
         }
       ],
@@ -1160,6 +1253,7 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "stream": false,
           "type": "Enum"
         }
       ],
@@ -1188,6 +1282,7 @@ export const schema = {
             "Columns",
             "Stacked"
           ],
+          "stream": false,
           "type": "Enum"
         },
         {
@@ -1199,6 +1294,7 @@ export const schema = {
             "Page",
             "Dialog"
           ],
+          "stream": false,
           "type": "Enum"
         }
       ],
@@ -1222,6 +1318,7 @@ export const schema = {
           "doc": "The section's title.",
           "name": "title",
           "names": [],
+          "stream": false,
           "type": "OptText"
         },
         {
@@ -1230,6 +1327,7 @@ export const schema = {
           "doc": "Text under the section.",
           "name": "footer",
           "names": [],
+          "stream": false,
           "type": "OptText"
         }
       ],
@@ -1253,6 +1351,7 @@ export const schema = {
           "doc": "The label, and the control's accessible name.",
           "name": "label",
           "names": [],
+          "stream": false,
           "type": "Text"
         },
         {
@@ -1261,6 +1360,7 @@ export const schema = {
           "doc": "Help text, and the control's accessible description.",
           "name": "help",
           "names": [],
+          "stream": false,
           "type": "OptText"
         },
         {
@@ -1269,6 +1369,7 @@ export const schema = {
           "doc": "An error, shown in the danger colour while set.",
           "name": "error",
           "names": [],
+          "stream": false,
           "type": "OptText"
         },
         {
@@ -1277,6 +1378,7 @@ export const schema = {
           "doc": "Mark the label with an asterisk.",
           "name": "required",
           "names": [],
+          "stream": false,
           "type": "Bool"
         }
       ],
@@ -1300,6 +1402,7 @@ export const schema = {
           "doc": "The label.",
           "name": "label",
           "names": [],
+          "stream": false,
           "type": "Text"
         }
       ],
@@ -1323,6 +1426,7 @@ export const schema = {
           "doc": "The group's title.",
           "name": "title",
           "names": [],
+          "stream": false,
           "type": "OptText"
         },
         {
@@ -1331,6 +1435,7 @@ export const schema = {
           "doc": "The padding inside the box (the theme's when unset).",
           "name": "padding",
           "names": [],
+          "stream": false,
           "type": "Length"
         },
         {
@@ -1339,6 +1444,7 @@ export const schema = {
           "doc": "The gap between children (the theme's when unset).",
           "name": "spacing",
           "names": [],
+          "stream": false,
           "type": "Length"
         }
       ],
@@ -1370,6 +1476,7 @@ export const schema = {
             "subtitle",
             "icon"
           ],
+          "stream": false,
           "type": "Records"
         },
         {
@@ -1378,11 +1485,12 @@ export const schema = {
           "doc": "The list's accessible name.",
           "name": "label",
           "names": [],
+          "stream": false,
           "type": "OptText"
         },
         {
           "bound": false,
-          "default": "Single",
+          "default": "None",
           "doc": "How many rows can be selected.",
           "name": "selection",
           "names": [
@@ -1390,6 +1498,7 @@ export const schema = {
             "Single",
             "Multiple"
           ],
+          "stream": false,
           "type": "Enum"
         },
         {
@@ -1398,10 +1507,29 @@ export const schema = {
           "doc": "The selected rows' keys; the user's selection writes it back.",
           "name": "selected",
           "names": [],
+          "stream": false,
+          "type": "TextList"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The row key of each `accessory` slot child, in order.",
+          "name": "accessoryKeys",
+          "names": [],
+          "stream": false,
           "type": "TextList"
         }
       ],
-      "slots": [],
+      "slots": [
+        {
+          "doc": "Shown instead of the rows while there are none.",
+          "name": "empty"
+        },
+        {
+          "doc": "Trailing views for data rows, matched to rows by `accessoryKeys`.",
+          "name": "accessory"
+        }
+      ],
       "tag": 2368288673
     },
     {
@@ -1418,6 +1546,7 @@ export const schema = {
           "doc": "The headline.",
           "name": "title",
           "names": [],
+          "stream": false,
           "type": "Text"
         },
         {
@@ -1426,6 +1555,7 @@ export const schema = {
           "doc": "Explanatory text.",
           "name": "message",
           "names": [],
+          "stream": false,
           "type": "OptText"
         },
         {
@@ -1434,6 +1564,7 @@ export const schema = {
           "doc": "A symbol name.",
           "name": "icon",
           "names": [],
+          "stream": false,
           "type": "OptText"
         },
         {
@@ -1442,6 +1573,7 @@ export const schema = {
           "doc": "The action button's title (no button when unset).",
           "name": "action",
           "names": [],
+          "stream": false,
           "type": "OptText"
         }
       ],
@@ -1468,6 +1600,7 @@ export const schema = {
             "Warning",
             "Error"
           ],
+          "stream": false,
           "type": "Enum"
         },
         {
@@ -1476,6 +1609,7 @@ export const schema = {
           "doc": "The headline.",
           "name": "title",
           "names": [],
+          "stream": false,
           "type": "Text"
         },
         {
@@ -1484,6 +1618,7 @@ export const schema = {
           "doc": "Explanatory text.",
           "name": "message",
           "names": [],
+          "stream": false,
           "type": "OptText"
         },
         {
@@ -1492,6 +1627,7 @@ export const schema = {
           "doc": "A symbol name (the severity's when unset).",
           "name": "icon",
           "names": [],
+          "stream": false,
           "type": "OptText"
         },
         {
@@ -1500,6 +1636,7 @@ export const schema = {
           "doc": "The action button's title (no button when unset).",
           "name": "action",
           "names": [],
+          "stream": false,
           "type": "OptText"
         },
         {
@@ -1508,6 +1645,7 @@ export const schema = {
           "doc": "Show a close button.",
           "name": "dismissible",
           "names": [],
+          "stream": false,
           "type": "Bool"
         },
         {
@@ -1516,6 +1654,7 @@ export const schema = {
           "doc": "The close button's accessible name.",
           "name": "dismissTitle",
           "names": [],
+          "stream": false,
           "type": "OptText"
         }
       ],
@@ -1534,6 +1673,7 @@ export const schema = {
           "doc": "The progress, between min and max.",
           "name": "value",
           "names": [],
+          "stream": false,
           "type": "Number"
         },
         {
@@ -1542,6 +1682,7 @@ export const schema = {
           "doc": "The smallest value.",
           "name": "min",
           "names": [],
+          "stream": false,
           "type": "Number"
         },
         {
@@ -1550,6 +1691,7 @@ export const schema = {
           "doc": "The largest value.",
           "name": "max",
           "names": [],
+          "stream": false,
           "type": "Number"
         },
         {
@@ -1558,6 +1700,7 @@ export const schema = {
           "doc": "Show activity without a known amount.",
           "name": "indeterminate",
           "names": [],
+          "stream": false,
           "type": "Bool"
         },
         {
@@ -1566,6 +1709,7 @@ export const schema = {
           "doc": "The label above the bar.",
           "name": "label",
           "names": [],
+          "stream": false,
           "type": "OptText"
         },
         {
@@ -1574,6 +1718,7 @@ export const schema = {
           "doc": "Text describing the value (a percentage when unset).",
           "name": "valueLabel",
           "names": [],
+          "stream": false,
           "type": "OptText"
         }
       ],
@@ -1594,6 +1739,7 @@ export const schema = {
           "doc": "Collapse the first collapsible pane when narrower than this (0 for never).",
           "name": "collapseBelow",
           "names": [],
+          "stream": false,
           "type": "Number"
         },
         {
@@ -1602,6 +1748,7 @@ export const schema = {
           "doc": "A name to save the pane sizes under.",
           "name": "autosave",
           "names": [],
+          "stream": false,
           "type": "OptText"
         }
       ],
@@ -1625,6 +1772,7 @@ export const schema = {
           "doc": "The initial width (ignored for the last pane).",
           "name": "size",
           "names": [],
+          "stream": false,
           "type": "Number"
         },
         {
@@ -1633,6 +1781,7 @@ export const schema = {
           "doc": "The narrowest the user may drag it.",
           "name": "min",
           "names": [],
+          "stream": false,
           "type": "Number"
         },
         {
@@ -1641,6 +1790,7 @@ export const schema = {
           "doc": "The widest the user may drag it (0 for no limit).",
           "name": "max",
           "names": [],
+          "stream": false,
           "type": "Number"
         },
         {
@@ -1649,6 +1799,7 @@ export const schema = {
           "doc": "Let the user collapse it.",
           "name": "collapsible",
           "names": [],
+          "stream": false,
           "type": "Bool"
         },
         {
@@ -1657,6 +1808,7 @@ export const schema = {
           "doc": "Start collapsed (implies collapsible).",
           "name": "collapsed",
           "names": [],
+          "stream": false,
           "type": "Bool"
         }
       ],
@@ -1670,7 +1822,7 @@ export const schema = {
     },
     {
       "builder": "view::WebView",
-      "doc": "A web page. Reports `Navigated`, `TitleChanged` and `Message` (from the page's script). Setting `postMessage` sends the text to the page.",
+      "doc": "A web page. Reports `Navigated`, `TitleChanged` and `Message` (from the page's script). Each write to `postMessage` sends its text to the page (dropped while the page is not shown, as `WebViewHandle::post_message`).",
       "events": [
         "Navigated",
         "TitleChanged",
@@ -1684,14 +1836,16 @@ export const schema = {
           "doc": "The page's address.",
           "name": "url",
           "names": [],
+          "stream": false,
           "type": "Text"
         },
         {
-          "bound": true,
+          "bound": false,
           "default": "",
-          "doc": "Set to send a message to the page; it reads back as empty once sent.",
+          "doc": "Each write sends its text to the page, in order.",
           "name": "postMessage",
           "names": [],
+          "stream": true,
           "type": "Text"
         }
       ],
@@ -1700,16 +1854,17 @@ export const schema = {
     },
     {
       "builder": "view::LogView",
-      "doc": "A scrolling, append-only log. Setting `append` adds the text at the end. A change to `maxLines` or `followTail` starts a new, empty log.",
+      "doc": "A scrolling, append-only log. Each write to `append` adds its text at the end, including writes made before the log is shown.",
       "events": [],
       "name": "LogView",
       "props": [
         {
-          "bound": true,
+          "bound": false,
           "default": "",
-          "doc": "Set to append text (lines end with a newline); it reads back as empty once appended.",
+          "doc": "Each write appends its text, in order (lines end with a newline).",
           "name": "append",
           "names": [],
+          "stream": true,
           "type": "Text"
         },
         {
@@ -1718,6 +1873,7 @@ export const schema = {
           "doc": "Drop the oldest lines past this many (0 for no limit).",
           "name": "maxLines",
           "names": [],
+          "stream": false,
           "type": "Number"
         },
         {
@@ -1726,6 +1882,7 @@ export const schema = {
           "doc": "Keep the newest line in view.",
           "name": "followTail",
           "names": [],
+          "stream": false,
           "type": "Bool"
         }
       ],
@@ -1744,6 +1901,7 @@ export const schema = {
           "doc": "The icon's kebab-case name (`chevron-left`).",
           "name": "icon",
           "names": [],
+          "stream": false,
           "type": "Text"
         },
         {
@@ -1752,6 +1910,7 @@ export const schema = {
           "doc": "The size in points (the body text size when 0).",
           "name": "size",
           "names": [],
+          "stream": false,
           "type": "Number"
         },
         {
@@ -1760,6 +1919,7 @@ export const schema = {
           "doc": "The tint (the label colour when unset).",
           "name": "color",
           "names": [],
+          "stream": false,
           "type": "Color"
         },
         {
@@ -1768,6 +1928,7 @@ export const schema = {
           "doc": "The accessible name (decorative when unset).",
           "name": "a11yLabel",
           "names": [],
+          "stream": false,
           "type": "OptText"
         }
       ],
@@ -1793,6 +1954,7 @@ export const schema = {
             "Banner",
             "Popover"
           ],
+          "stream": false,
           "type": "Enum"
         }
       ],
