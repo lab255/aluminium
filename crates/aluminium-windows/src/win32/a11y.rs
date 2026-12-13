@@ -28,6 +28,15 @@
 //!   localized control type "toggle switch", as Windows' own toggle
 //!   switches report (English only: there is no system string to borrow).
 //!
+//! * States: `AccessibilitySelected` → `STATE_SYSTEM_SELECTED` (UIA
+//!   SelectionItem), `AccessibilityRequired` → UIA `IsRequiredForForm`.
+//!   A themed control is a surface carrying its control's role and state
+//!   (`Enabled`, `Checked`, `Value` with `Range`, `Items` with
+//!   `Selected`): disabled → `STATE_SYSTEM_UNAVAILABLE` (UIA IsEnabled
+//!   false), checked → `STATE_SYSTEM_CHECKED` (the Toggle pattern of a
+//!   check button), and the value or selected item → the accessible value
+//!   (the Value and LegacyIAccessible patterns).
+//!
 //! Annotation needs COM; the backend initializes it (apartment-threaded)
 //! on first use, as it does for WIC.
 
@@ -37,7 +46,7 @@ use aluminium_core::protocol::{
     AccessibilityRole, NativeParent, Prop, WidgetId, WidgetKind, WindowId,
 };
 
-use super::state::{A11yData, Shared, State};
+use super::state::{A11yData, Shared, State, ThemedState};
 use super::util::session_com;
 
 use windows::core::{GUID, PCWSTR};
@@ -47,7 +56,8 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     AutomationId_Property_GUID, CLSID_AccPropServices, IAccPropServices,
     IsContentElement_Property_GUID, IsControlElement_Property_GUID,
-    LocalizedControlType_Property_GUID, PROPID_ACC_HELP, PROPID_ACC_NAME, PROPID_ACC_ROLE,
+    IsRequiredForForm_Property_GUID, LocalizedControlType_Property_GUID, PROPID_ACC_HELP,
+    PROPID_ACC_NAME, PROPID_ACC_ROLE, PROPID_ACC_STATE, PROPID_ACC_VALUE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{CHILDID_SELF, OBJID_CLIENT};
 
@@ -91,6 +101,95 @@ fn services(shared: &Shared) -> Option<IAccPropServices> {
     let services = created.ok()?;
     *shared.acc_props.borrow_mut() = Some(services.clone());
     Some(services)
+}
+
+/// Whether `prop` is a state this module annotates: `AccessibilitySelected`
+/// and `AccessibilityRequired` on any widget, and on a surface the themed
+/// control state (`Enabled`, `Checked`, `Value`, `Range`, `Items`,
+/// `Selected`), which a native widget shows itself.
+pub(super) fn is_state_prop(kind: WidgetKind, prop: &Prop) -> bool {
+    match prop {
+        Prop::AccessibilitySelected(_) | Prop::AccessibilityRequired(_) => true,
+        Prop::Enabled(_)
+        | Prop::Checked(_)
+        | Prop::Value(_)
+        | Prop::Range { .. }
+        | Prop::Items(_)
+        | Prop::Selected(_) => kind == WidgetKind::Surface,
+        _ => false,
+    }
+}
+
+/// Apply a state prop ([`is_state_prop`]) to widget `id`.
+pub(super) fn apply_state(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
+    {
+        let mut st = shared.state.borrow_mut();
+        let Some(w) = st.widgets.get_mut(&id.0) else {
+            return;
+        };
+        let a = &mut w.a11y;
+        match prop {
+            Prop::AccessibilitySelected(on) => a.selected = on,
+            Prop::AccessibilityRequired(on) => a.required = on,
+            Prop::Enabled(on) => a.themed.enabled = on,
+            Prop::Checked(on) => a.themed.checked = on,
+            Prop::Value(v) => a.themed.value = Some(v),
+            Prop::Range { min, max } => a.themed.range = Some((min, max)),
+            Prop::Items(items) => a.themed.items = items,
+            Prop::Selected(index) => a.themed.selected = index,
+            _ => return,
+        }
+    }
+    refresh(shared, id);
+}
+
+/// The MSAA state bits (`STATE_SYSTEM_*`) widget annotations carry: a
+/// themed control's disabled and checked state, and `selected`.
+fn annotated_state(kind: WidgetKind, a: &A11yData, role: Option<AccessibilityRole>) -> u32 {
+    const UNAVAILABLE: u32 = 0x1;
+    const SELECTED: u32 = 0x2;
+    const FOCUSABLE: u32 = 0x10_0000;
+    const CHECKED: u32 = 0x10;
+    const SELECTABLE: u32 = 0x20_0000;
+    let mut state = 0;
+    if kind == WidgetKind::Surface {
+        if !a.themed.enabled {
+            state |= UNAVAILABLE;
+        } else if role.is_some_and(|r| r.is_interactive()) {
+            state |= FOCUSABLE;
+        }
+        if a.themed.checked
+            && matches!(
+                role,
+                Some(AccessibilityRole::Checkbox | AccessibilityRole::Switch)
+            )
+        {
+            state |= CHECKED;
+        }
+    }
+    if a.selected {
+        state |= SELECTED | SELECTABLE;
+    }
+    state
+}
+
+/// The accessible value a themed control's surface reports: its number
+/// for a slider, progress indicator or spin button, its selected item's
+/// text for a pop-up button or radio group.
+fn annotated_value(a: &A11yData, role: Option<AccessibilityRole>) -> Option<String> {
+    match role? {
+        AccessibilityRole::Slider
+        | AccessibilityRole::ProgressIndicator
+        | AccessibilityRole::SpinButton => a.themed.value.map(|v| v.to_string()),
+        AccessibilityRole::PopUpButton | AccessibilityRole::RadioGroup => Some(
+            a.themed
+                .items
+                .get(a.themed.selected)
+                .cloned()
+                .unwrap_or_default(),
+        ),
+        _ => None,
+    }
 }
 
 /// Apply one accessibility prop to widget `id`.
@@ -273,6 +372,38 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
         }
     }
     set_internal_children_hidden(shared, hwnd, hidden);
+    // States: a themed control's (on its surface) and `selected`, as MSAA
+    // state bits the proxy maps to IsEnabled, the Toggle pattern and
+    // SelectionItem; its value as the accessible value (the Value and
+    // LegacyIAccessible patterns); `required` as UIA's IsRequiredForForm.
+    let themed = kind == WidgetKind::Surface && a.themed != ThemedState::default();
+    let state = annotated_state(kind, &a, role);
+    if state != 0 || themed {
+        set(
+            &services,
+            hwnd,
+            PROPID_ACC_STATE,
+            VARIANT::from(state as i32),
+        );
+    } else {
+        clear(&services, hwnd, PROPID_ACC_STATE);
+    }
+    set_str(
+        &services,
+        hwnd,
+        PROPID_ACC_VALUE,
+        annotated_value(&a, role).as_deref(),
+    );
+    if a.required {
+        set(
+            &services,
+            hwnd,
+            IsRequiredForForm_Property_GUID,
+            VARIANT::from(true),
+        );
+    } else {
+        clear(&services, hwnd, IsRequiredForForm_Property_GUID);
+    }
     // UIA has no heading control type: a heading is a Text element whose
     // localized control type says so (as a Switch is a check box), with a
     // HeadingLevel from its provider (`uia_provider.rs`).
@@ -398,6 +529,9 @@ pub(super) fn forget(shared: &Rc<Shared>, hwnd: HWND) {
                 IsControlElement_Property_GUID,
                 IsContentElement_Property_GUID,
                 LocalizedControlType_Property_GUID,
+                PROPID_ACC_STATE,
+                PROPID_ACC_VALUE,
+                IsRequiredForForm_Property_GUID,
             ],
         );
     }

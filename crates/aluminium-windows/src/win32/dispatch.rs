@@ -297,10 +297,15 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
             Mutation::CloseContextMenu { id, opening, .. } => {
                 menus::close_context_menu(shared, id, opening)
             }
+            Mutation::ScrollToVisible { id } => shared.state.borrow_mut().reveal.push(id),
             other => aluminium_core::unhandled!("win32", "Mutation", &other),
         }
     }
     flush_frames(shared);
+    let reveal = std::mem::take(&mut shared.state.borrow_mut().reveal);
+    for id in reveal {
+        super::frames::scroll_to_visible(shared, id);
+    }
     transactions::end_batch(shared);
     // A window created by this batch is shown (and activated) afterwards,
     // which would undo a focus set now: `show_created_windows` applies it.

@@ -81,6 +81,8 @@ mod tests_lifecycle;
 mod tests_menus;
 #[cfg(test)]
 mod tests_primitives;
+#[cfg(test)]
+mod tests_states;
 mod text;
 mod tooltip;
 mod transactions;
@@ -297,6 +299,7 @@ impl Session {
                 skipped: SkippedWidgets::default(),
                 pending_frames: Vec::new(),
                 backdrops: HashMap::new(),
+                reveal: Vec::new(),
                 // SAFETY: plain GDI object creation; owned by the state.
                 dark_face_brush: unsafe { CreateSolidBrush(colorref(appearance::DARK_FACE)) },
                 dark_control_brush: unsafe { CreateSolidBrush(colorref(appearance::DARK_CONTROL)) },

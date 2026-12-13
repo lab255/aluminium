@@ -945,3 +945,35 @@ mod tests {
         assert_eq!(w.press(100, (0, 0), 0, limits), 2);
     }
 }
+
+/// The scroll offset (pixels) that brings the span `top..bottom` of a
+/// scroll view's content into its `viewport` from `offset`, moving the
+/// least distance: unchanged when it is already in view; a span taller
+/// than the viewport shows its top.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn reveal_offset(offset: i32, viewport: i32, top: i32, bottom: i32) -> i32 {
+    if top < offset || bottom - top > viewport {
+        top
+    } else if bottom > offset + viewport {
+        bottom - viewport
+    } else {
+        offset
+    }
+}
+
+#[cfg(test)]
+mod reveal_tests {
+    use super::reveal_offset;
+
+    #[test]
+    fn reveal_moves_the_least_distance() {
+        // In view: unchanged.
+        assert_eq!(reveal_offset(100, 200, 150, 250), 100);
+        // Below: its bottom meets the viewport's.
+        assert_eq!(reveal_offset(0, 200, 300, 340), 140);
+        // Above: its top meets the viewport's.
+        assert_eq!(reveal_offset(300, 200, 120, 160), 120);
+        // Taller than the viewport: its top.
+        assert_eq!(reveal_offset(0, 100, 50, 400), 50);
+    }
+}

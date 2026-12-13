@@ -220,6 +220,37 @@ pub(super) struct A11yData {
     pub(super) identifier: String,
     pub(super) hidden: bool,
     pub(super) role: Option<AccessibilityRole>,
+    /// `AccessibilitySelected` (any kind).
+    pub(super) selected: bool,
+    /// `AccessibilityRequired` (any kind).
+    pub(super) required: bool,
+    /// A themed control's state, carried by its outer surface's
+    /// `Enabled`, `Checked`, `Value`, `Range`, `Items` and `Selected`.
+    pub(super) themed: ThemedState,
+}
+
+/// A themed control's state as a surface carries it (`a11y.rs`).
+#[derive(Clone, PartialEq, Debug)]
+pub(super) struct ThemedState {
+    pub(super) enabled: bool,
+    pub(super) checked: bool,
+    pub(super) value: Option<f64>,
+    pub(super) range: Option<(f64, f64)>,
+    pub(super) items: Vec<String>,
+    pub(super) selected: usize,
+}
+
+impl Default for ThemedState {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            checked: false,
+            value: None,
+            range: None,
+            items: Vec::new(),
+            selected: 0,
+        }
+    }
 }
 
 /// Fonts keyed by (size in points as `f32` bits, bold, dpi), each with its
@@ -257,6 +288,9 @@ pub(super) struct State {
     /// than at every widget (`order::place`). Kept in step with
     /// `WidgetData::backdrop` by `set_backdrop` and `destroy_widget`.
     pub(super) backdrops: HashMap<NativeParent, BTreeSet<u64>>,
+    /// `ScrollToVisible` requests of the batch being applied, revealed
+    /// once its frames are flushed (`frames::scroll_to_visible`).
+    pub(super) reveal: Vec<WidgetId>,
     /// Owned brushes of the dark window and control colours
     /// (`appearance.rs`).
     pub(super) dark_face_brush: HBRUSH,

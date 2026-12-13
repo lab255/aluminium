@@ -1,0 +1,139 @@
+//! Native tests for accessibility states (themed controls' surfaces,
+//! `AccessibilitySelected`, `AccessibilityRequired`) and `ScrollToVisible`.
+
+use aluminium_core::headless::HeadlessUi;
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::WidgetKind;
+
+use super::tests::{native, nth, screen_rect, serial, start, window, SETTLE};
+
+/// Themed controls in every state the UI Automation tree must expose:
+/// checked, value with range, selected item, disabled.
+fn themed_controls() -> App {
+    window(|| {
+        ThemeScope::control_style(
+            ControlStyle::Themed,
+            Column::new()
+                .padding(8.0)
+                .gap(4.0)
+                .child(Checkbox::new("Agree").checked(|| true))
+                .child(Checkbox::new("Opt out"))
+                .child(Switch::new().checked(|| true).a11y_label("Wi-Fi"))
+                .child(Slider::new(0.0, 10.0).value(|| 2.5).a11y_label("Volume"))
+                .child(ProgressBar::new().value(|| 0.4).a11y_label("Copying"))
+                .child(
+                    Select::new(["Small", "Medium", "Large"])
+                        .selected(|| 1)
+                        .a11y_label("Size"),
+                )
+                .child(Button::new("Disabled").enabled(|| false)),
+        )
+        .into()
+    })
+}
+
+#[test]
+fn themed_controls_expose_their_state_to_ui_automation_as_headless_does() {
+    let _serial = serial();
+    let headless = HeadlessUi::new(native(themed_controls())).a11y_tree();
+    let driver = start(themed_controls());
+    let tree = driver.a11y_tree().expect("UI Automation dump");
+    println!("{tree}\n--- headless ---\n{headless}");
+    for expected in [
+        " checked",
+        "value=2.5",
+        "value=0.4",
+        "selected=\"Medium\"",
+        " disabled",
+    ] {
+        assert!(
+            headless.contains(expected),
+            "the reference lacks {expected}"
+        );
+        assert!(
+            tree.contains(expected),
+            "UI Automation lacks {expected}:\n{tree}"
+        );
+    }
+    assert_eq!(tree, headless, "the themed controls' UIA tree differs");
+}
+
+#[test]
+fn selected_and_required_reach_ui_automation() {
+    let _serial = serial();
+    let app = || {
+        window(|| {
+            Column::new()
+                .child(
+                    Surface::new()
+                        .width(60.0)
+                        .height(20.0)
+                        .a11y_label("Row")
+                        .a11y_selected(true),
+                )
+                .child(TextInput::new().a11y_label("Email").a11y_required(true))
+                .child(Surface::new().width(60.0).height(20.0).a11y_label("Other"))
+                .into()
+        })
+    };
+    let driver = start(app());
+    let tree = driver.a11y_tree().expect("UI Automation dump");
+    println!("{tree}");
+    let line = |name: &str| {
+        tree.lines()
+            .find(|l| l.contains(&format!("{name:?}")))
+            .unwrap_or_else(|| panic!("no {name}:\n{tree}"))
+            .to_string()
+    };
+    assert!(line("Row").ends_with(" selected") || line("Row").contains(" selected "));
+    assert!(line("Email").contains(" required"));
+    assert!(!line("Other").contains("selected"));
+    assert_eq!(tree, HeadlessUi::new(native(app())).a11y_tree());
+}
+
+#[test]
+fn scroll_to_visible_scrolls_the_least_distance_after_the_batch() {
+    let _serial = serial();
+    let handle = FocusHandle::new();
+    let target = handle.clone();
+    let driver_app = window(move || {
+        let handle = target.clone();
+        let mut rows = Column::new();
+        for i in 0..30 {
+            let row = Button::new(format!("Row {i}")).height(28.0);
+            rows = rows.child(if i == 24 {
+                row.focus_handle(&handle)
+            } else {
+                row
+            });
+        }
+        let reveal = handle.clone();
+        Column::new()
+            .child(Button::new("Reveal").on_click(move || reveal.scroll_to_visible()))
+            .child(Scroll::new(rows).height(200.0))
+            .into()
+    });
+    let mut driver = start(driver_app);
+    let scroll = nth(&driver, WidgetKind::Scroll, 0);
+    let row = (0..40)
+        .map(|n| nth(&driver, WidgetKind::Button, n))
+        .find(|id| driver.snapshot(*id).and_then(|s| s.text).as_deref() == Some("Row 24"))
+        .expect("row 24");
+    let view = screen_rect(driver.hwnd(scroll).unwrap());
+    let before = screen_rect(driver.hwnd(row).unwrap());
+    assert!(before.top >= view.bottom, "row 24 starts out of view");
+    driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
+    driver.pump(SETTLE);
+    let after = screen_rect(driver.hwnd(row).unwrap());
+    // In view, and by the least distance: its bottom meets the viewport's.
+    assert!(
+        after.top >= view.top && after.bottom <= view.bottom,
+        "{after:?} in {view:?}"
+    );
+    assert!(
+        (after.bottom - view.bottom).abs() <= 1,
+        "scrolled further than needed: {after:?} in {view:?}"
+    );
+    let _ = handle;
+}
