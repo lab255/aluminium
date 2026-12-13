@@ -80,6 +80,7 @@ mod props;
 mod scroll;
 mod shape;
 mod sheets;
+mod split;
 mod test_im;
 mod waker;
 mod xtest;
@@ -87,6 +88,7 @@ mod xtest;
 pub use check::{AllocationMismatch, CHECK_FRAMES_ENV};
 pub use driver::GtkTestDriver;
 pub use driver_c::{Capture, ShapeColors, SurfacePaint};
+pub use driver_d::SplitFrames;
 
 use aluminium_core::protocol::{
     AccessibilityRole, Appearance, ButtonRole, ButtonStyle, Capabilities, ControlSize,
@@ -343,6 +345,7 @@ fn capabilities() -> Capabilities {
     // Without libadwaita the core composes toolbars (D1).
     caps.toolbars = adw::enabled();
     caps.icons = true;
+    caps.split_views = true;
     caps
 }
 

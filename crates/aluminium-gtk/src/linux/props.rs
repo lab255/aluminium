@@ -463,6 +463,14 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
         // Sibling order already draws a backdrop below the later siblings
         // over it (GTK draws children in order).
         Prop::Backdrop(_) => {}
+        Prop::SplitPanes(panes) => {
+            if let Native::Split(split) = &entry.native {
+                split.set_panes(shared, id, panes);
+            }
+        }
+        // GNOME has no per-window divider persistence; the app keeps the
+        // positions it is told through `SplitChanged`.
+        Prop::SplitAutosave(_) => {}
         other => aluminium_core::unhandled!("gtk", "Prop", &other),
     }
 }

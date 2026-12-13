@@ -111,7 +111,8 @@ mod linux;
 
 #[cfg(target_os = "linux")]
 pub use linux::{
-    AllocationMismatch, Capture, GtkTestDriver, ShapeColors, SurfacePaint, CHECK_FRAMES_ENV,
+    AllocationMismatch, Capture, GtkTestDriver, ShapeColors, SplitFrames, SurfacePaint,
+    CHECK_FRAMES_ENV,
 };
 
 /// The Linux (GTK 4) backend.

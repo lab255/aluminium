@@ -8,13 +8,19 @@
 
 use super::chrome::ItemWidget;
 use super::driver::{deliver, move_pointer_to_point, real_pointer};
+use super::native::Native;
 use super::{xtest, GtkTestDriver};
 use aluminium_core::inspect::{BackendTestDriver, DriverResult, PointerPress, WindowCapture};
+use aluminium_core::protocol::Rect;
 use aluminium_core::protocol::{
     Environment, Icon, Modifiers, NativeToolbarItem, PointerButton, ToolbarItemId, WidgetId,
     WindowId, WindowStyle,
 };
 use gtk4::prelude::*;
+
+/// A split view's shown pane frames (`None`: collapsed) and divider hit
+/// areas (`None`: not shown), from [`GtkTestDriver::split_frames`].
+pub type SplitFrames = (Vec<Option<Rect>>, Vec<Option<Rect>>);
 
 /// X keysyms of the modifier keys, in the order they are pressed.
 const MODIFIER_KEYS: [(Modifiers, u32); 4] = [
@@ -163,6 +169,87 @@ impl GtkTestDriver {
     }
 
     // ---- chrome -----------------------------------------------------------
+
+    /// The split view `id`, its window, and its origin in that window's
+    /// content.
+    fn split_in_window(&self, id: WidgetId) -> DriverResult<(WindowId, (f32, f32))> {
+        let state = self.shared.state.borrow();
+        let entry = state
+            .widgets
+            .get(&id)
+            .ok_or_else(|| format!("no widget {id}"))?;
+        let Native::Split(split) = &entry.native else {
+            return Err(format!("{id} is not a split view"));
+        };
+        let canvas: gtk4::Widget = split.canvas.clone().upcast();
+        for (window, w) in &state.windows {
+            if let Some(p) = canvas.compute_point(&w.root, &gtk4::graphene::Point::zero()) {
+                return Ok((*window, (p.x(), p.y())));
+            }
+        }
+        Err(format!("{id} is not in a window"))
+    }
+
+    /// Drag divider `divider` of split view `id` with the real pointer,
+    /// from its centre to `position` points from the split view's leading
+    /// edge, in steps, as the user would.
+    pub(super) fn drag_divider(
+        &mut self,
+        id: WidgetId,
+        divider: usize,
+        position: f32,
+    ) -> DriverResult {
+        let frame = {
+            let state = self.shared.state.borrow();
+            match state.widgets.get(&id).map(|e| &e.native) {
+                Some(Native::Split(split)) => split.divider_frame(divider),
+                _ => return Err(format!("{id} is not a split view")),
+            }
+        }
+        .ok_or_else(|| format!("{id} shows no divider {divider}"))?;
+        let (window, (ox, oy)) = self.split_in_window(id)?;
+        let from = frame.x + frame.width / 2.0;
+        let y = oy + frame.y + frame.height / 2.0;
+        let press = PointerPress::new(PointerButton::Primary);
+        self.move_with(window, ox + from, y, Modifiers::NONE)?;
+        self.pump(std::time::Duration::from_millis(30));
+        self.button_in_window(window, ox + from, y, press, true)?;
+        self.pump(std::time::Duration::from_millis(30));
+        const STEPS: usize = 6;
+        // The line is at the hit area's centre less half its thickness.
+        let to = position + aluminium_core::protocol::SPLIT_DIVIDER_THICKNESS / 2.0;
+        for step in 1..=STEPS {
+            let x = from + (to - from) * step as f32 / STEPS as f32;
+            self.move_with(window, ox + x, y, Modifiers::NONE)?;
+            self.pump(std::time::Duration::from_millis(20));
+        }
+        self.button_in_window(window, ox + to, y, press, false)?;
+        self.pump(std::time::Duration::from_millis(50));
+        Ok(())
+    }
+
+    /// The frames split view `id` shows its panes at (`None` for a
+    /// collapsed pane), in its own coordinates, and its dividers' hit
+    /// areas.
+    pub fn split_frames(&self, id: WidgetId) -> Option<SplitFrames> {
+        let state = self.shared.state.borrow();
+        let Native::Split(split) = &state.widgets.get(&id)?.native else {
+            return None;
+        };
+        let count = split.panes().len();
+        let panes = (0..count)
+            .map(|i| {
+                let pane = split.pane(i)?;
+                pane.is_visible()
+                    .then(|| split.canvas.frame_of(&pane))
+                    .flatten()
+            })
+            .collect();
+        let dividers = (0..count.saturating_sub(1))
+            .map(|i| split.divider_frame(i))
+            .collect();
+        Some((panes, dividers))
+    }
 
     /// Resize `window` so its content (the root canvas) is `width` x
     /// `height`, as dragging its edge would, and wait for the allocation.

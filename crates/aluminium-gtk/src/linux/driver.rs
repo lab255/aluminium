@@ -866,6 +866,15 @@ impl BackendTestDriver for GtkTestDriver {
         self.resize_content(window, width, height)
     }
 
+    fn drag_split_divider(
+        &mut self,
+        id: WidgetId,
+        divider: usize,
+        position: f32,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.drag_divider(id, divider, position)
+    }
+
     fn click_toolbar_item(
         &mut self,
         window: WindowId,

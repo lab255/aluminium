@@ -100,6 +100,8 @@ pub(crate) enum Native {
         shape: super::shape::Shape,
         paint: super::shape::ShapePaint,
     },
+    /// A split view: pane containers and draggable dividers (see `split`).
+    Split(super::split::Split),
     /// Stand-in for a widget kind this backend does not implement.
     Placeholder(Canvas),
 }
@@ -125,6 +127,7 @@ impl Native {
             Native::Separator(w) => w.clone().upcast(),
             Native::Surface { canvas, .. } => canvas.clone().upcast(),
             Native::Shape { shape, .. } => shape.clone().upcast(),
+            Native::Split(split) => split.canvas.clone().upcast(),
             Native::Placeholder(canvas) => canvas.clone().upcast(),
         }
     }
@@ -138,6 +141,9 @@ impl Native {
             }
             (Native::Surface { canvas, .. }, NativeParent::SurfaceContent(_)) => {
                 Some(canvas.clone())
+            }
+            (Native::Split(split), NativeParent::SplitPane { pane, .. }) => {
+                split.pane(pane as usize)
             }
             _ => None,
         }
@@ -163,7 +169,9 @@ pub(super) fn create(
         let state = shared.state.borrow();
         let found = match parent {
             NativeParent::Window(window) => state.windows.get(&window).map(|w| w.root.clone()),
-            NativeParent::ScrollContent(owner) | NativeParent::SurfaceContent(owner) => state
+            NativeParent::ScrollContent(owner)
+            | NativeParent::SurfaceContent(owner)
+            | NativeParent::SplitPane { split: owner, .. } => state
                 .widgets
                 .get(&owner)
                 .and_then(|entry| entry.native.child_canvas(parent)),
@@ -492,6 +500,7 @@ fn build(
                 motion: None,
             }
         }
+        WidgetKind::SplitView => Native::Split(super::split::Split::new()),
         WidgetKind::Shape => Native::Shape {
             shape: super::shape::Shape::new(),
             paint: super::shape::ShapePaint::default(),
@@ -529,6 +538,7 @@ fn connect_editable(shared: &Rc<Shared>, id: WidgetId, editable: &impl IsA<gtk4:
 /// already been moved by its canvas.
 pub(super) fn frame_changed(shared: &Shared, entry: &WidgetEntry, frame: Rect) {
     match &entry.native {
+        Native::Split(split) => split.resized(frame.width, frame.height),
         // Contract: a divider's orientation is inferred from its frame.
         Native::Separator(separator) => {
             separator.set_orientation(if frame.width >= frame.height {

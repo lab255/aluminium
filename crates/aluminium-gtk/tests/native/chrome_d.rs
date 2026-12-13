@@ -8,10 +8,11 @@ use crate::harness::Case;
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
+use aluminium_core::protocol::Rect;
 use aluminium_core::protocol::{
     Icon, ToolbarItemId, ToolbarItemKind, ToolbarPlacement, WindowInsets, WindowStyle,
 };
-use aluminium_core::view::{SafeArea, Toolbar, ToolbarItem};
+use aluminium_core::view::{Pane, SafeArea, SplitView, Toolbar, ToolbarItem};
 use aluminium_core::{Event, HeuristicMeasurer, WidgetId, WindowId};
 use aluminium_gtk::GtkTestDriver;
 use gtk4::prelude::*;
@@ -43,6 +44,10 @@ pub const CASES: &[Case] = &[
     (
         "every_icon_is_in_the_symbolic_icon_theme",
         every_icon_is_in_the_symbolic_icon_theme,
+    ),
+    (
+        "split_view_dividers_drag_clamp_and_collapse_as_headless_does",
+        split_view_dividers_drag_clamp_and_collapse_as_headless_does,
     ),
 ];
 
@@ -396,4 +401,94 @@ fn every_icon_is_in_the_symbolic_icon_theme() {
         .filter(|(_, name)| !theme.has_icon(name))
         .collect();
     assert!(missing.is_empty(), "not in the icon theme: {missing:?}");
+}
+
+fn split_app(log: &Log) -> App {
+    let log = log.clone();
+    App::new().window(
+        Window::new("Split", move || {
+            let log = log.clone();
+            SplitView::new()
+                .pane(
+                    Pane::new(Text::new("Sidebar").test_id("side"))
+                        .size(200.0)
+                        .limits(120.0, 320.0)
+                        .collapsible(),
+                )
+                .pane(Pane::new(Text::new("Content")).limits(200.0, f32::INFINITY))
+                .on_change(move |change| {
+                    log.borrow_mut()
+                        .push(format!("{:?} {:?}", change.sizes, change.collapsed))
+                })
+                .test_id("split")
+                .into()
+        })
+        .size(600.0, 300.0),
+    )
+}
+
+/// Native dividers on the core's sizes: panes where the core lays them
+/// out, a real drag reports `SplitChanged` clamped to the pane's limits,
+/// a drag below half the minimum collapses the pane (hidden with its
+/// widgets), each report as the headless reference makes it, and a window
+/// too narrow shrinks the panes for display without a report.
+fn split_view_dividers_drag_clamp_and_collapse_as_headless_does() {
+    let log: Log = Rc::default();
+    let reference: Log = Rc::default();
+    let mut driver = boot(split_app(&log));
+    let mut headless = HeadlessUi::new(split_app(&reference));
+    assert!(driver.capabilities().split_views);
+    let split = by_test_id(split_app(&Rc::default()), "split");
+    let side = by_test_id(split_app(&Rc::default()), "side");
+    let (panes, dividers) = driver.split_frames(split).expect("a native split view");
+    assert_eq!(
+        panes,
+        vec![
+            Some(Rect::new(0.0, 0.0, 200.0, 300.0)),
+            Some(Rect::new(201.0, 0.0, 399.0, 300.0)),
+        ]
+    );
+    let hit = dividers[0].expect("a divider");
+    assert_eq!(hit.x + hit.width / 2.0, 200.5, "centred on the line");
+    // A real drag reports as it goes; where it ends is the headless
+    // reference's answer for the same position.
+    let mut ends = Vec::new();
+    for position in [260.0, 500.0, 70.0, 40.0] {
+        driver.drag_split_divider(split, 0, position).unwrap();
+        driver.pump(SETTLE);
+        headless.drag_divider(split, 0, position).unwrap();
+        let native = log.borrow().last().cloned();
+        let expected = reference.borrow().last().cloned();
+        assert_eq!(native, expected, "dragged to {position}");
+        ends.extend(native);
+    }
+    assert_eq!(
+        ends,
+        [
+            "[260.0, 240.0] [false, false]",
+            "[320.0, 240.0] [false, false]",
+            "[120.0, 240.0] [false, false]",
+            "[120.0, 240.0] [true, false]",
+        ]
+    );
+    let (panes, _) = driver.split_frames(split).unwrap();
+    assert_eq!(panes[0], None, "collapsed");
+    assert_eq!(panes[1], Some(Rect::new(0.0, 0.0, 600.0, 300.0)));
+    let side_widget = driver.native_widget(side).unwrap();
+    assert!(!side_widget.is_mapped(), "its widgets are hidden with it");
+    // Out again, then the window shrinks below the panes' sizes: shown
+    // shrunk, nothing reported.
+    driver.drag_split_divider(split, 0, 300.0).unwrap();
+    driver.pump(SETTLE);
+    assert!(side_widget.is_mapped());
+    log.borrow_mut().clear();
+    BackendTestDriver::resize_window(&mut driver, MAIN, 400.0, 300.0).unwrap();
+    driver.pump(SETTLE);
+    let (panes, _) = driver.split_frames(split).unwrap();
+    let shown = panes[0].unwrap().width;
+    assert!(
+        (120.0..300.0).contains(&shown),
+        "shrunk for display: {shown}"
+    );
+    assert!(log.borrow().is_empty(), "not reported: {:?}", log.borrow());
 }
