@@ -7,6 +7,14 @@
 #
 # Panes are chosen with their View menu commands (View ▸ Accounts, ⌘3),
 # not by the sidebar rows' text: a native sidebar row is not a button.
+#
+# Native expected failures (the visual harness has no expected-failure
+# list yet, so they are recorded here and in docs/EXAMPLES.md):
+# - advanced-reset-alert: step `alert hold`, missing-hook hold_next_alert on
+#   the AppKit and GTK drivers (owner WS-7);
+# - search: step `toolbar-search`, missing-hook type_in_toolbar_search on
+#   the AppKit and GTK drivers (owners WS-4 and WS-6).
+# Both pass headless. Windows is captured by CI once #42 is on main.
 
 scene general
   expect-shown "Language"

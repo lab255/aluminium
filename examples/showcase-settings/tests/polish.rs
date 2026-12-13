@@ -107,6 +107,11 @@ const KNOWN: &[(&str, &str, &str, &str)] = &[
     ),
 ];
 
+/// Known findings that #42 (WS-7D) removes: until it is on main they may
+/// or may not occur, so they are not reported as stale. Delete them, and
+/// this list, in the merge of main after #42.
+const GONE_WITH_42: &[&str] = &["\"Selected account\"", "\"Sign In\""];
+
 fn known(preset: Preset, message: &str) -> Option<usize> {
     KNOWN.iter().position(|(p, assertion, text, _)| {
         (*p == "*" || *p == preset.name())
@@ -166,7 +171,7 @@ fn every_pane_passes_polish_under_every_preset() {
     let stale: Vec<_> = KNOWN
         .iter()
         .zip(matched)
-        .filter(|(_, m)| !m)
+        .filter(|(k, m)| !m && !GONE_WITH_42.contains(&k.2))
         .map(|(k, _)| k)
         .collect();
     assert!(
@@ -353,7 +358,17 @@ fn outside_the_window(
 fn every_control_of_the_assembled_window_fits_at_minimum_and_default_sizes() {
     let mut failures = Vec::new();
     for preset in Preset::ALL {
-        for size in [MIN, SIZE] {
+        // The minimum, the platforms' 600-point compact width, either side
+        // of the width where this app's sidebar expands, and the default.
+        let expand = settings::SIDEBAR_EXPANDS_AT;
+        for size in [
+            MIN,
+            (600.0, MIN.1),
+            (601.0, MIN.1),
+            (expand - 1.0, MIN.1),
+            (expand, MIN.1),
+            SIZE,
+        ] {
             for pane in Pane::ALL {
                 for (kind, text, left, right) in outside_the_window(preset, size, pane) {
                     failures.push(format!(

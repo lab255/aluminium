@@ -25,8 +25,8 @@
 //! alerts are presented.
 //!
 //! The sample data is fixed, and nothing depends on the clock, the network
-//! or the user's files (the export's progress timer is frozen by the test
-//! harness).
+//! or the user's files (a capture scene holds the export's progress
+//! still).
 //!
 //! Run natively:            cargo run -p showcase-settings
 //! Validate without a GUI:  ALUMINIUM_HEADLESS=1 cargo run -p showcase-settings
@@ -417,25 +417,55 @@ impl Default for Prefs {
 // ---------------------------------------------------------------------------
 // Validation
 
-/// The Server URL row's error, if any.
+/// The Server URL row's error, if any: an `https://` URL with a host (a
+/// name, or an IPv6 address in brackets) and, if it has one, a port from 1
+/// to 65535.
 pub fn url_error(url: &str) -> Option<String> {
     let rest = url.trim().strip_prefix("https://").unwrap_or("");
     // The authority: up to the path, query or fragment, after any user.
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let host_port = authority.rsplit('@').next().unwrap_or("");
-    let host = match host_port.rsplit_once(':') {
-        Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => host,
-        _ => host_port,
+    let (host, port) = if let Some(bracketed) = host_port.strip_prefix('[') {
+        // `[v6]` or `[v6]:port`.
+        // After `]` comes nothing or `:port`; anything else (or no `]`)
+        // leaves no valid host.
+        match bracketed.split_once(']') {
+            Some((v6, "")) => (Host::V6(v6), None),
+            Some((v6, after)) => match after.strip_prefix(':') {
+                Some(port) => (Host::V6(v6), Some(port)),
+                None => (Host::V6(""), None),
+            },
+            None => (Host::V6(""), None),
+        }
+    } else {
+        match host_port.rsplit_once(':') {
+            Some((host, port)) => (Host::Name(host), Some(port)),
+            None => (Host::Name(host_port), None),
+        }
     };
-    let valid_host = !host.is_empty()
-        && host.split('.').all(|label| {
-            !label.is_empty()
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-        });
-    (!valid_host || rest.contains(char::is_whitespace))
+    let valid_host = match host {
+        Host::V6(v6) => v6.parse::<std::net::Ipv6Addr>().is_ok(),
+        Host::Name(name) => {
+            !name.is_empty()
+                && name.split('.').all(|label| {
+                    !label.is_empty()
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                        && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                })
+        }
+    };
+    let valid_port = port.is_none_or(|port| {
+        port.chars().all(|c| c.is_ascii_digit()) && matches!(port.parse::<u32>(), Ok(1..=65535))
+    });
+    (!valid_host || !valid_port || rest.contains(char::is_whitespace))
         .then(|| "Enter a URL that starts with https://".to_string())
+}
+
+/// A URL's host, as written.
+enum Host<'a> {
+    Name(&'a str),
+    V6(&'a str),
 }
 
 /// The Port row's error, if any.
@@ -1056,8 +1086,17 @@ pub fn ui(p: Prefs) -> View {
         });
         on_cleanup(move || once.cancel());
     }
-    NavigationSplit::new(move || sidebar(p), move || content(p)).into()
+    NavigationSplit::new(move || sidebar(p), move || content(p))
+        .collapse_below(SIDEBAR_EXPANDS_AT)
+        .into()
 }
+
+/// The window width from which the sidebar shows beside the pane; below
+/// it the sidebar collapses behind a button. Wider than the platforms'
+/// 600-point compact width: beside the sidebar, the panes' widest rows
+/// (Windows' cards, with their larger insets) need a 660-point window, and
+/// this leaves a margin.
+pub const SIDEBAR_EXPANDS_AT: f32 = 680.0;
 
 /// The app: one window of `size`, the commands and the app's name.
 pub fn app_sized(p: Prefs, (w, h): (f32, f32)) -> App {
@@ -1097,7 +1136,7 @@ pub fn scene(p: Prefs, name: &str) -> Option<(f32, f32)> {
     // The export shows the same progress in every capture.
     p.export_ticks.set(false);
     match name {
-        "" | "general" => {}
+        "general" => {}
         "appearance" => go(Pane::Appearance),
         "accounts" => go(Pane::Accounts),
         "accounts.banner-dismissed" => {
@@ -1121,18 +1160,27 @@ pub fn scene(p: Prefs, name: &str) -> Option<(f32, f32)> {
     Some(DEFAULT_SIZE)
 }
 
-fn main() -> Result<(), aluminium::AluError> {
-    let p = Prefs::new();
-    // Capture aid for native screenshots of a scene before the visual
-    // harness drives this crate (`SETTINGS_SCENE=accounts`, and
-    // `SETTINGS_APPEARANCE=dark` through the app's own Theme setting).
-    let scene_name = std::env::var("SETTINGS_SCENE").unwrap_or_default();
-    let size = scene(p, &scene_name).unwrap_or(DEFAULT_SIZE);
-    if std::env::var("SETTINGS_APPEARANCE").as_deref() == Ok("dark") {
+/// The app `main` runs, configured by the environment variables `var`
+/// reads. An ordinary launch sets none of them. Two are capture aids for
+/// native screenshots of a scene before the visual harness drives this
+/// crate: `SETTINGS_SCENE=accounts` puts the app in a capture scene (see
+/// [`scene`]; only then is the export held still), and
+/// `SETTINGS_APPEARANCE=dark` goes through the app's own Theme setting.
+pub fn app_from_env(p: Prefs, var: impl Fn(&str) -> Option<String>) -> App {
+    let scene_name = var("SETTINGS_SCENE").filter(|s| !s.is_empty());
+    let size = match &scene_name {
+        Some(name) => scene(p, name).unwrap_or(DEFAULT_SIZE),
+        None => DEFAULT_SIZE,
+    };
+    if var("SETTINGS_APPEARANCE").as_deref() == Some("dark") {
         p.theme.set(2);
     }
-    if scene_name == "advanced.reset-alert" {
+    if scene_name.as_deref() == Some("advanced.reset-alert") {
         p.startup_reset_alert.set(true);
     }
-    app_sized(p, size).run()
+    app_sized(p, size)
+}
+
+fn main() -> Result<(), aluminium::AluError> {
+    app_from_env(Prefs::new(), |name| std::env::var(name).ok()).run()
 }

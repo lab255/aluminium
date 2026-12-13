@@ -256,6 +256,16 @@ fn validation_messages_match_the_spec() {
         "https://#top",
         "https://:443",
         "https://a..b",
+        // A port outside 1–65535, or not a number.
+        "https://host:99999",
+        "https://host:0",
+        "https://host:",
+        "https://host:http",
+        // Brackets that hold no IPv6 address, or junk after them.
+        "https://[::1",
+        "https://[not-v6]",
+        "https://[::1]x",
+        "https://[::1]:99999",
     ] {
         assert!(settings::url_error(no_host).is_some(), "{no_host:?}");
     }
@@ -264,6 +274,9 @@ fn validation_messages_match_the_spec() {
         "https://sync.example.com:8443/path?q=1",
         "https://user@host",
         "https://localhost",
+        "https://host:65535",
+        "https://[::1]:8443/sync",
+        "https://[2001:db8::1]/",
     ] {
         assert_eq!(settings::url_error(ok), None, "{ok:?}");
     }
@@ -363,17 +376,29 @@ fn the_theme_setting_sets_the_window_appearance() {
     let (mut ui, p) = launch();
     go(&mut ui, p, Pane::Appearance);
     assert_eq!(ui.windows[&WINDOW].appearance, WindowAppearance::System);
-    let theme = ui.find_by_text("Dark").map(|_| ());
-    assert!(theme.is_some(), "the Theme control offers Dark");
-    p.theme.set(2);
+    // Through the Theme control's segments, as the user picks them.
+    for (segment, theme, appearance) in [
+        ("Dark", 2, WindowAppearance::Dark),
+        ("Light", 1, WindowAppearance::Light),
+        ("System", 0, WindowAppearance::System),
+    ] {
+        let label = ui
+            .find_by_text(segment)
+            .expect("the Theme control's segment");
+        tap(&mut ui, label);
+        assert_eq!(p.theme.get_untracked(), theme, "{segment}");
+        assert_eq!(ui.windows[&WINDOW].appearance, appearance, "{segment}");
+    }
+}
+
+/// Press and release the primary button at the middle of `id`.
+fn tap(ui: &mut HeadlessUi, id: WidgetId) {
+    let f = ui.absolute_frame(id);
+    let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+    let window = ui.window_of(id);
+    ui.pointer_down(window, x, y, aluminium::PointerButton::Primary);
+    ui.pointer_up(window, x, y, aluminium::PointerButton::Primary);
     ui.flush();
-    assert_eq!(ui.windows[&WINDOW].appearance, WindowAppearance::Dark);
-    p.theme.set(1);
-    ui.flush();
-    assert_eq!(ui.windows[&WINDOW].appearance, WindowAppearance::Light);
-    p.theme.set(0);
-    ui.flush();
-    assert_eq!(ui.windows[&WINDOW].appearance, WindowAppearance::System);
 }
 
 /// The fill of the preview's prominent button: its own background, or the
@@ -407,8 +432,13 @@ fn the_preview_follows_the_accent_colour() {
     // named colours must each fill the preview differently.
     let mut fills = Vec::new();
     for i in 1..settings::ACCENTS.len() {
-        p.accent.set(i);
-        ui.flush();
+        // Click the swatch, as the user does.
+        let name = settings::ACCENTS[i].0.to_lowercase();
+        let swatch = ui
+            .find_by_test_id(&format!("appearance.accent.{name}"))
+            .expect("the swatch");
+        tap(&mut ui, swatch);
+        assert_eq!(p.accent.get_untracked(), i);
         let fill = preview_button_fill(&ui).expect("filled");
         assert!(
             !fills.contains(&fill),
@@ -517,16 +547,37 @@ fn every_capture_scene_matches_its_accessibility_snapshot() {
 }
 
 #[test]
-fn a_capture_scene_holds_the_export_progress_still() {
-    // Outside a scene the export advances on its timer.
-    let (mut ui, p) = launch();
+fn an_ordinary_launch_runs_the_export_and_a_capture_scene_holds_it_still() {
+    // `main`'s own entry path with no environment: the export advances,
+    // and a second export after a cancel advances too.
+    let p = Prefs::new();
+    let mut ui = HeadlessUi::new(settings::app_from_env(p, |_| None));
+    ui.flush();
+    assert_eq!(p.export.get(), Some(0.55));
     ui.advance_timers(2_000);
     ui.flush();
-    assert_ne!(p.export.get(), Some(0.55), "the export advances");
-    // In a capture scene it shows the same progress however long it runs.
+    let now = p.export.get().expect("still running");
+    assert!(
+        now > 0.6,
+        "the export advances on an ordinary launch: {now}"
+    );
+    p.pane.set(Some(Pane::Advanced));
+    ui.flush();
+    ui.click("Cancel Export");
+    ui.flush();
+    assert_eq!(p.export.get(), None);
+    ui.click("Export Diagnostics");
+    ui.flush();
+    assert_eq!(p.export.get(), Some(0.0));
+    ui.advance_timers(2_000);
+    ui.flush();
+    let now = p.export.get().expect("still running");
+    assert!(now > 0.1, "a new export advances too: {now}");
+
+    // `SETTINGS_SCENE` set: the same progress however long it runs.
     let p = Prefs::new();
-    let size = settings::scene(p, "advanced.errors").unwrap();
-    let mut ui = HeadlessUi::new(settings::app_sized(p, size));
+    let env = |name: &str| (name == "SETTINGS_SCENE").then(|| "advanced.errors".to_string());
+    let mut ui = HeadlessUi::new(settings::app_from_env(p, env));
     ui.flush();
     ui.advance_timers(10_000);
     ui.flush();

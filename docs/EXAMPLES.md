@@ -329,8 +329,10 @@ Text::dynamic(move || {
 direct comparison against System Settings, Windows Settings and GNOME
 Settings: five panes (General, Appearance, Accounts, Notifications,
 Advanced) in a sidebar, a search field that filters the pane list, and the
-window titled with the current pane. Default 820 × 600, minimum 420 × 480,
-where the sidebar collapses behind a button.
+window titled with the current pane. Default 820 × 600, minimum 420 × 480.
+Below 680 points wide the sidebar collapses behind a button (wider than
+the platforms' 600-point compact width, so the Windows cards fit beside
+it).
 
 * **Every field type**: toggle, select, segmented, radio group, slider,
   text, secure text, number, a button row, read-only values
@@ -362,8 +364,12 @@ Headless tests in `examples/showcase-settings/tests/`: `behaviour.rs`
 names and descriptions, validation, search, the window title, every
 interactive widget labelled) and `polish.rs` (every pane under the three
 presets through `polish::check_scene`, and the row metrics above). Capture
-scenes are in `tests/visual/scenes/showcase-settings.scenes`; macOS captures are in
-`docs/design/screens/wave4/settings/`.
+scenes are in `tests/visual/scenes/showcase-settings.scenes`. Manual macOS
+and Linux captures are in `docs/design/screens/wave4/settings/`; Windows is
+captured by CI. Natively, two scenes are expected to fail until their
+driver hooks exist: `advanced-reset-alert` needs `hold_next_alert` (owner
+WS-7) and `search` needs `type_in_toolbar_search` (WS-4, WS-6) on AppKit
+and GTK. Both pass headless.
 
 `DESIGN_SYSTEM.md` §5.2 rows it covers: App and Window, NavigationSplit and
 Sidebar, Toolbar (search), Form, Section and Field (every field type), List
