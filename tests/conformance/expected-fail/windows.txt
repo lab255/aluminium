@@ -21,8 +21,7 @@ scale: step 0 mismatch window1.size — the Windows runner's 1024x768 screen cap
 # (aluminium_testkit::native::hooks); only an input the backend has no
 # method for still fails, until the backend adopts the unified names in
 # wave 4.
-context-menu: step 1 missing-hook secondary_click — Win32TestDriver has no secondary click on a widget (WS-1D's secondary_click; owner WS-5, wave 4)
-visual-props: step 0 missing-readback opacity — Win32TestDriver cannot read a surface's presented opacity back (owner WS-5, wave 4)
+visual-props: step 3 mismatch #1.opacity — the conformance runner's executable declares no Windows 8 manifest, so Win32 has no layered child windows and a surface's opacity stays 1 (Capabilities report surface_opacity false there; an app built from the templates has the manifest)
 
 # The WS-1 Phase D scenarios (WS-7 Phase D). No backend declares the Phase D
 # capabilities or implements the Phase D BackendTestDriver methods yet.
@@ -35,5 +34,4 @@ quit-request: step 0 missing-hook simulate_quit_request — Win32TestDriver has 
 clipboard: step 1 missing-hook clipboard_text — Win32 does not declare `clipboard_write` and Win32TestDriver cannot read the clipboard back (WS-1D's `clipboard_text`; owner WS-5, wave 4)
 open-url: step 0 missing-hook intercept_open_url — Win32TestDriver cannot intercept `OpenUrl`, so the scenario stops before anything could launch a browser (the core trait has no interception method: WS-1 request; owner WS-5, wave 4)
 accessibility-states: step 0 a11y-mismatch 91e7b2cbb6abfb71 — UI Automation as Win32 exposes it reports neither SelectionItem.IsSelected nor IsRequiredForForm from AccessibilitySelected / AccessibilityRequired: `button "Row" #0: flags are [], expected [selected]` and `text-field "Name" #1: flags are [], expected [required]` (owner WS-5, wave 4)
-context-menu-closed: step 1 missing-hook secondary_click — Win32TestDriver has no secondary click on a widget, as in `context-menu` (WS-1D's secondary_click; owner WS-5, wave 4)
 themed-accessibility: step 0 a11y-mismatch b7e72e65b90305c6 — a themed control's Surface reports its control role but not the control's state: `checkbox "Remember me" #1: flags are [], expected [checked]` and `slider "Volume" #2: value is absent, expected 0.25` (Toggle and RangeValue patterns from the Surface's props; owner WS-5, wave 4)
