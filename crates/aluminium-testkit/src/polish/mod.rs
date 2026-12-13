@@ -1518,17 +1518,25 @@ pub fn command_reachability(layout: &Layout) -> Vec<Violation> {
                 .iter()
                 .chain(&context_items)
                 .any(|i| command.matches_item(i) && i.shortcut == Some(shortcut))
-                || layout
+                || layout.nodes.iter().any(|n| {
+                    n.visible && n.key_equivalent == Some(shortcut) && n.text == command.title
+                });
+            if !bound {
+                // Another control holding the shortcut does not bind it to
+                // this command: name it, since that is the likelier slip.
+                let holder = layout
                     .nodes
                     .iter()
-                    .any(|n| n.visible && n.key_equivalent == Some(shortcut));
-            if !bound {
+                    .find(|n| n.visible && n.key_equivalent == Some(shortcut));
                 out.push(violation(
                     "command_reachability",
                     format!(
                         "the command {:?} declares the shortcut {shortcut:?}, but no menu item \
-                         for it shows it and no control binds it",
-                        command.title
+                         for it shows it and no control binds it{}",
+                        command.title,
+                        holder
+                            .map(|n| format!(" ({} holds it)", layout.describe(n)))
+                            .unwrap_or_default()
                     ),
                 ));
             }

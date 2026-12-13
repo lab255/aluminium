@@ -715,6 +715,45 @@ fn metric_matches_platform_compares_the_reported_table() {
     );
 }
 
+/// A control's key equivalent binds the command whose title it shows, not
+/// any command declaring that shortcut: a toolbar Share declaring ⌘J is
+/// unbound when a Delete button holds the only ⌘J, and bound by a Share
+/// button holding it.
+#[test]
+fn a_shortcut_binds_only_its_own_command() {
+    use aluminium_core::{Button, Shortcut, VStack};
+    use polish::Command;
+    let j = Shortcut::primary('j');
+    for (holder, bound) in [("Delete", false), ("Share", true)] {
+        let options = polish::MountOptions::new(Preset::MacOS, scenes::SIZE)
+            .toolbar(|| {
+                aluminium_core::Toolbar::new().item(aluminium_core::ToolbarItem::button("Share"))
+            })
+            .commands([Command::new("Share").shortcut(j)]);
+        let layout = polish::mount_with(options, move || {
+            VStack::new().child(Button::new(holder).shortcut(j)).into()
+        });
+        assert!(
+            layout
+                .nodes
+                .iter()
+                .any(|n| n.text == holder && n.key_equivalent == Some(j)),
+            "the button holds ⌘J"
+        );
+        let v = polish::command_reachability(&layout);
+        if bound {
+            assert_eq!(v, [], "{holder}");
+        } else {
+            assert!(
+                v.len() == 1
+                    && v[0].message.contains("no control binds it")
+                    && v[0].message.contains("holds it"),
+                "{holder}: {v:#?}"
+            );
+        }
+    }
+}
+
 /// Without a `PlatformMetrics` getter (a native driver in heuristic mode
 /// lays out with the core's defaults), the reported-table comparison is
 /// not run, and that is reported as a pending criterion, not passed
