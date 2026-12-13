@@ -36,8 +36,20 @@ const ALUMINIUM = new URL('../index.js', import.meta.url).href;
 /** How long a stopping worker gets to run its cleanups. */
 const STOP_MS = 2000;
 
-function startWorker(native, entry, handle, state) {
-  const entryUrl = entry instanceof URL ? entry.href : pathToFileURL(resolve(entry)).href;
+/**
+ * The file URL of an app's entry module: a path (relative to the working
+ * directory), or anything with a string `href` (a URL). Throws for
+ * anything else, before any native resource is allocated.
+ */
+export function entryUrl(entry) {
+  if (typeof entry === 'string') return pathToFileURL(resolve(entry)).href;
+  if (entry !== null && typeof entry === 'object' && typeof entry.href === 'string') {
+    return new URL(entry.href).href;
+  }
+  throw new TypeError(`aluminium: an app's entry is a path or a URL, not ${typeof entry === 'object' ? JSON.stringify(entry) : String(entry)}`);
+}
+
+function startWorker(native, entryUrl, handle, state) {
   const worker = new Worker(new URL(WORKER), {
     workerData: { entry: entryUrl, aluminium: ALUMINIUM, adapter: native.workerAdapter, handle, state },
   });
@@ -121,9 +133,17 @@ async function stopWorker(channel) {
  * running parts, or throws with the reason the app cannot start.
  */
 async function prepare(native, entry) {
+  const url = entryUrl(entry);
   const state = new Int32Array(new SharedArrayBuffer(8));
   const { app, handle } = native.createApp();
-  const channel = startWorker(native, entry, handle, state);
+  let channel;
+  try {
+    channel = startWorker(native, url, handle, state);
+  } catch (e) {
+    native.free(app);
+    native.closeHandle(handle);
+    throw e;
+  }
   const ready = await channel.next();
   if (ready.type !== 'ready') {
     native.free(app);
@@ -193,14 +213,27 @@ export async function runEntry(native, entry, { headless = false } = {}) {
  */
 export async function openEntry(native, entry) {
   const { app, handle, channel, state } = await prepare(native, entry);
-  const driver = native.drive(app);
+  let driver;
+  try {
+    driver = native.drive(app);
+  } catch (e) {
+    // Driving consumes the app even when it fails.
+    await stopWorker(channel);
+    native.closeHandle(handle);
+    throw e;
+  }
   let closed = false;
+  let closing = null;
   const open = () => {
     if (closed) throw new Error('aluminium: this session is closed');
   };
   const command = (c) => {
     open();
-    return JSON.parse(driver.command(JSON.stringify(c)));
+    // Serializing runs the caller's code (toJSON, getters), which may close
+    // the session: check again right before the native call.
+    const json = JSON.stringify(c);
+    open();
+    return JSON.parse(driver.command(json));
   };
   const session = {
     /** Errors the app reported so far. */
@@ -243,16 +276,22 @@ export async function openEntry(native, entry) {
       await session.settle();
       return c && c.cmd === 'quit' ? command({ cmd: 'quit?' }) : result;
     },
-    /** End the session: the app stops and its worker exits. */
-    async close() {
-      if (closed) return;
+    /**
+     * End the session: the app stops and its worker exits. Every call
+     * resolves once that has finished.
+     */
+    close() {
+      if (closing) return closing;
       closed = true;
-      try {
-        driver.free();
-      } finally {
-        await stopWorker(channel);
-        native.closeHandle(handle);
-      }
+      closing = (async () => {
+        try {
+          driver.free();
+        } finally {
+          await stopWorker(channel);
+          native.closeHandle(handle);
+        }
+      })();
+      return closing;
     },
   };
   await session.settle();
