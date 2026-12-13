@@ -39,6 +39,12 @@ pub(crate) fn next_widget_after(nodes: &SlotMap<LKey, Node>, key: LKey) -> Optio
     let mut current = key;
     loop {
         let parent = nodes[current].parent?;
+        // Each child of a split view is a pane of its own: no siblings.
+        if nodes[parent].widget.is_some()
+            && nodes[parent].kind == crate::view::ElementKind::SplitView
+        {
+            return None;
+        }
         let siblings = &nodes[parent].children;
         // Fresh nodes are appended, so search from the end.
         let index = siblings

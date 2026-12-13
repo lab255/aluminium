@@ -149,6 +149,20 @@ pub(crate) fn inherit(view: View, size: ControlSize) -> View {
             sv.build = Box::new(move || inherit(build(), size));
             ViewNode::Scoped(sv)
         }
+        // A client node a composite adopts: the core sizes its controls
+        // when placing it, unless the client sized them (or an inner scope
+        // did).
+        ViewNode::Adopt(mut adopt) => {
+            use crate::view::AdoptDefault;
+            let sized = adopt
+                .defaults
+                .iter()
+                .any(|d| matches!(d, AdoptDefault::ControlSize(_)));
+            if !sized {
+                adopt.defaults.push(AdoptDefault::ControlSize(size));
+            }
+            ViewNode::Adopt(adopt)
+        }
         ViewNode::Keyed(kv) => ViewNode::Keyed(KeyedView {
             driver: Rc::new(RefCell::new(Inheriting {
                 inner: kv.driver,
