@@ -1,0 +1,2087 @@
+//! Composite host tests: ops-only clients against the Rust builders.
+
+use super::*;
+use crate::components::content::{Field, Form, Section};
+use crate::components::layout::VStack;
+use crate::headless::{headless_capabilities, HeadlessUi};
+use crate::prelude::*;
+use crate::protocol::{ButtonRole, Mutation, NativeParent, WidgetKind, WindowId};
+use crate::runtime::tree::{
+    AppEvent, EventMask, NodeEventKind, NodeId, NodeKind, Op, OpError, WindowOptions,
+};
+use crate::theme::DesignKit;
+use crate::UiCore;
+
+// ---------------------------------------------------------------------------
+// Helpers
+
+fn create(id: u64, name: &str) -> Op {
+    Op::CreateNode {
+        id: NodeId(id),
+        kind: lookup(name)
+            .unwrap_or_else(|| panic!("no kind {name}"))
+            .kind
+            .node_kind(),
+    }
+}
+
+fn prop(id: u64, name: &str, value: Value) -> Op {
+    Op::SetCompositeProp {
+        id: NodeId(id),
+        name: name.into(),
+        value,
+    }
+}
+
+fn text(t: &str) -> Value {
+    Value::Text(t.into())
+}
+
+fn slot(parent: u64, slot: &str, child: u64) -> Op {
+    Op::InsertSlotChild {
+        parent: NodeId(parent),
+        slot: slot.into(),
+        child: NodeId(child),
+        before: None,
+    }
+}
+
+fn open(root: u64) -> Op {
+    Op::OpenWindow {
+        window: WindowId(1),
+        options: WindowOptions::new("Settings").size(480.0, 360.0),
+        root: NodeId(root),
+    }
+}
+
+fn kit() -> DesignKit {
+    DesignKit::fluent().name("Acceptance").control_height(30.0)
+}
+
+/// An ops-only client's headless driver.
+fn client(ops: &[Op]) -> HeadlessUi {
+    let mut ui = HeadlessUi::from_core(UiCore::new(App::new()), headless_capabilities());
+    ui.flush();
+    ui.core().apply_ops(ops).unwrap();
+    ui.flush();
+    // Window reports (appearance) are not what these tests are about;
+    // node events at mount are, and stay.
+    let events = ui.core().take_app_events();
+    let node_events: Vec<AppEvent> = events
+        .into_iter()
+        .filter(|e| matches!(e, AppEvent::Node { .. }))
+        .collect();
+    assert!(
+        node_events.is_empty(),
+        "nothing reports at mount: {node_events:?}"
+    );
+    ui
+}
+
+/// Press the button titled `title`: the native button, or a themed
+/// button's surface.
+fn press(ui: &mut HeadlessUi, title: &str) {
+    let id = ui.find_by_text(title).expect("the button");
+    let target = match (ui.widget(id).kind, ui.widget(id).parent) {
+        (WidgetKind::Label, NativeParent::SurfaceContent(surface)) => surface,
+        _ => id,
+    };
+    ui.click_id(target);
+}
+
+/// The native tree under every window, without widget ids: what a user
+/// (and the platform) sees.
+fn dump(ui: &HeadlessUi) -> String {
+    fn walk(ui: &HeadlessUi, parent: NativeParent, depth: usize, out: &mut String) {
+        for id in ui.native_children(parent) {
+            let w = ui.widget(id);
+            out.push_str(&format!(
+                "{:indent$}{:?} {:?} text={:?} placeholder={:?} checked={} value={} \
+                 enabled={} items={:?} selected={} bg={:?} border={:?}/{} radius={} \
+                 color={:?} font={:?}/{} hidden={} a11y={:?}/{:?}\n",
+                "",
+                w.kind,
+                w.frame,
+                w.text,
+                w.placeholder,
+                w.checked,
+                w.value,
+                w.enabled,
+                w.items,
+                w.selected,
+                w.background,
+                w.border_color,
+                w.border_width,
+                w.corner_radius,
+                w.text_color,
+                w.font_size,
+                w.bold,
+                w.hidden,
+                w.a11y_label,
+                w.a11y_help,
+                indent = depth * 2,
+            ));
+            for nested in [
+                NativeParent::ScrollContent(id),
+                NativeParent::SurfaceContent(id),
+            ] {
+                walk(ui, nested, depth + 1, out);
+            }
+        }
+    }
+    let mut windows: Vec<WindowId> = ui.windows.keys().copied().collect();
+    windows.sort();
+    let mut out = String::new();
+    for window in windows {
+        out.push_str(&format!("window {:?}\n", ui.windows[&window].title));
+        walk(ui, NativeParent::Window(window), 1, &mut out);
+    }
+    out
+}
+
+/// The acceptance form, as ops: a VStack holding a Form (one section, two
+/// fields) and a default Button, under a DesignKit app theme.
+fn form_ops() -> Vec<Op> {
+    vec![
+        Op::SetTheme {
+            target: ThemeTarget::App,
+            theme: ThemeSpec::Kit(Box::new(kit())),
+        },
+        create(1, "VStack"),
+        create(2, "Form"),
+        create(3, "Section"),
+        prop(3, "title", text("Account")),
+        create(4, "Field"),
+        prop(4, "label", text("Name")),
+        prop(4, "help", text("Shown to others.")),
+        create(5, "TextInput"),
+        prop(5, "placeholder", text("Jane Doe")),
+        create(6, "Field"),
+        prop(6, "label", text("Notifications")),
+        create(7, "Switch"),
+        create(8, "Button"),
+        prop(8, "label", text("Save")),
+        prop(8, "role", text("Default")),
+        slot(4, "control", 5),
+        slot(6, "control", 7),
+        slot(3, "rows", 4),
+        slot(3, "rows", 6),
+        slot(2, "sections", 3),
+        slot(1, "children", 2),
+        slot(1, "children", 8),
+        Op::Listen {
+            id: NodeId(8),
+            events: EventMask::INVOKED,
+        },
+        open(1),
+    ]
+}
+
+/// The same form in Rust. Its kit is built for the headless backend's
+/// platform, as a `SetTheme` kit is (inside the core, for the backend's
+/// platform); built before the core, it would take the host's instead.
+fn form_app() -> App {
+    use crate::metrics::PlatformMetrics;
+    let platform = crate::metrics::DefaultMetrics.platform();
+    App::new().theme(kit().build_for(platform)).window(
+        Window::new("Settings", || {
+            VStack::new()
+                .child(
+                    Form::new().section(
+                        Section::new("Account")
+                            .field(
+                                Field::new("Name", || TextInput::new().placeholder("Jane Doe"))
+                                    .help("Shown to others."),
+                            )
+                            .field(Field::new("Notifications", Switch::new)),
+                    ),
+                )
+                .child(Button::new("Save").role(ButtonRole::Default))
+                .into()
+        })
+        .size(480.0, 360.0),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Acceptance
+
+#[test]
+fn an_ops_client_builds_the_same_native_tree_as_the_rust_builders() {
+    let mut ui = client(&form_ops());
+    let mut rust = HeadlessUi::new(form_app());
+    rust.flush();
+    let ops_tree = dump(&ui);
+    assert!(ops_tree.contains("Notifications"), "{ops_tree}");
+    assert_eq!(ops_tree, dump(&rust));
+    // The kit draws the button (the comparison alone would pass if both
+    // sides fell back to the platform's).
+    let save = ui.find_by_text("Save").expect("the button's title");
+    assert_eq!(ui.widget(save).kind, WidgetKind::Label, "drawn by the kit");
+    assert!(
+        matches!(ui.widget(save).parent, NativeParent::SurfaceContent(_)),
+        "on the kit's surface"
+    );
+
+    // The button reports Invoked for the composite.
+    press(&mut ui, "Save");
+    assert_eq!(
+        ui.core().take_app_events(),
+        [AppEvent::Node {
+            id: NodeId(8),
+            seq: 0,
+            kind: NodeEventKind::Invoked,
+        }]
+    );
+}
+
+/// The mutations an op batch causes, applied to `ui` as well.
+fn apply_and_take(ui: &mut HeadlessUi, ops: &[Op]) -> Vec<Mutation> {
+    ui.core().apply_ops(ops).unwrap();
+    let batch = ui.core().flush();
+    ui.apply_mutations(batch.clone());
+    batch
+}
+
+fn only_patches(batch: &[Mutation], what: &str) {
+    assert!(!batch.is_empty(), "{what} must change something");
+    for m in batch {
+        assert!(
+            matches!(m, Mutation::SetProp { .. } | Mutation::SetFrame { .. }),
+            "{what} may only patch: {m:?}"
+        );
+    }
+}
+
+/// Kit to kit on a mounted subtree only patches, and so does clearing it:
+/// back to the app's kit, exactly as before.
+#[test]
+fn set_theme_on_a_node_re_themes_its_subtree_with_set_prop_and_set_frame_only() {
+    let mut ui = client(&form_ops());
+    let before = dump(&ui);
+
+    let batch = apply_and_take(
+        &mut ui,
+        &[Op::SetTheme {
+            target: ThemeTarget::Node(NodeId(2)),
+            theme: ThemeSpec::Kit(Box::new(DesignKit::aluminium().control_height(40.0))),
+        }],
+    );
+    only_patches(&batch, "re-theming");
+    assert!(batch.iter().any(|m| matches!(m, Mutation::SetFrame { .. })));
+    assert_ne!(dump(&ui), before);
+
+    let batch = apply_and_take(
+        &mut ui,
+        &[Op::SetTheme {
+            target: ThemeTarget::Node(NodeId(2)),
+            theme: ThemeSpec::Inherit,
+        }],
+    );
+    only_patches(&batch, "un-theming");
+    assert_eq!(dump(&ui), before, "back to the app's kit");
+}
+
+/// System theme to a kit is a tier swap, approved as for builders
+/// (WS-2C): the platform's button gives way to the kit's drawn one, so
+/// widgets are destroyed and created. Not a patch, by design; back to the
+/// system theme swaps again and restores the native button.
+#[test]
+fn set_theme_from_the_system_theme_to_a_kit_swaps_tiers() {
+    let mut ui = client(&[
+        create(1, "VStack"),
+        create(2, "Button"),
+        prop(2, "label", text("Save")),
+        slot(1, "children", 2),
+        open(1),
+    ]);
+    let before = dump(&ui);
+    assert_eq!(
+        ui.widget(ui.find_by_text("Save").unwrap()).kind,
+        WidgetKind::Button
+    );
+
+    let batch = apply_and_take(
+        &mut ui,
+        &[Op::SetTheme {
+            target: ThemeTarget::Node(NodeId(1)),
+            theme: ThemeSpec::Kit(Box::new(DesignKit::aluminium())),
+        }],
+    );
+    assert!(
+        batch.iter().any(|m| matches!(m, Mutation::Destroy { .. })),
+        "the native button goes: {batch:?}"
+    );
+    assert!(batch.iter().any(|m| matches!(
+        m,
+        Mutation::Create {
+            kind: WidgetKind::Surface,
+            ..
+        }
+    )));
+    let label = ui.find_by_text("Save").unwrap();
+    assert_eq!(ui.widget(label).kind, WidgetKind::Label, "drawn by the kit");
+
+    apply_and_take(
+        &mut ui,
+        &[Op::SetTheme {
+            target: ThemeTarget::Node(NodeId(1)),
+            theme: ThemeSpec::Inherit,
+        }],
+    );
+    assert_eq!(dump(&ui), before, "the native button is back");
+}
+
+// ---------------------------------------------------------------------------
+// Props, slots and events
+
+#[test]
+fn a_bound_prop_drives_the_control_and_the_users_change_comes_back() {
+    let mut ui = client(&[
+        create(1, "Switch"),
+        prop(1, "on", Value::Bool(true)),
+        Op::Listen {
+            id: NodeId(1),
+            events: EventMask::TOGGLED,
+        },
+        open(1),
+    ]);
+    let switch = ui.only(WidgetKind::Switch);
+    assert!(ui.widget(switch).checked);
+    ui.core()
+        .apply_ops(&[prop(1, "on", Value::Bool(false))])
+        .unwrap();
+    ui.flush();
+    assert_eq!(ui.only(WidgetKind::Switch), switch, "updated in place");
+    assert!(!ui.widget(switch).checked);
+    let echoed = ui.core().take_app_events();
+    assert!(
+        echoed.is_empty(),
+        "the client's own change is not reported: {echoed:?}"
+    );
+
+    ui.flip(switch);
+    assert_eq!(
+        ui.core().take_app_events(),
+        [AppEvent::Node {
+            id: NodeId(1),
+            seq: 0,
+            kind: NodeEventKind::Toggled(true),
+        }]
+    );
+    // An unbound prop re-renders; the user's value survives it.
+    ui.core()
+        .apply_ops(&[prop(1, "enabled", Value::Bool(false))])
+        .unwrap();
+    ui.flush();
+    let switch = ui.only(WidgetKind::Switch);
+    assert!(ui.widget(switch).checked);
+    assert!(!ui.widget(switch).enabled);
+}
+
+#[test]
+fn a_slotted_primitive_keeps_its_widget_when_its_owner_re_renders() {
+    use crate::Prop;
+    let mut ui = client(&[
+        create(1, "Group"),
+        prop(1, "title", text("Status")),
+        Op::CreateNode {
+            id: NodeId(2),
+            kind: NodeKind::Label,
+        },
+        Op::SetProp {
+            id: NodeId(2),
+            prop: Prop::Text("Ready".into()),
+        },
+        slot(1, "children", 2),
+        open(1),
+    ]);
+    let label = ui.find_by_text("Ready").expect("the slotted label");
+    ui.core()
+        .apply_ops(&[prop(1, "title", text("State"))])
+        .unwrap();
+    ui.flush();
+    assert!(ui.has_text("State"));
+    assert_eq!(ui.find_by_text("Ready"), Some(label), "same widget");
+
+    // The client still owns the node: its ops reach the widget.
+    ui.core()
+        .apply_ops(&[Op::SetProp {
+            id: NodeId(2),
+            prop: Prop::Text("Done".into()),
+        }])
+        .unwrap();
+    ui.flush();
+    assert_eq!(ui.find_by_text("Done"), Some(label));
+
+    // Removing it from the slot removes it from the group.
+    ui.core()
+        .apply_ops(&[Op::RemoveNode { id: NodeId(2) }])
+        .unwrap();
+    ui.flush();
+    assert!(!ui.has_text("Done"));
+    assert!(ui.has_text("State"));
+}
+
+/// Click the list row titled `title`.
+fn click_row(ui: &mut HeadlessUi, title: &str) {
+    use crate::protocol::{Modifiers, PointerButton};
+    let tag = crate::components::content::tags::LIST_ROW;
+    let id = *ui
+        .widgets
+        .iter()
+        .find(|(id, w)| {
+            ui.core().polish_tag(**id) == Some(tag) && w.a11y_label.as_deref() == Some(title)
+        })
+        .unwrap_or_else(|| panic!("no row {title:?}"))
+        .0;
+    let f = ui.absolute_frame(id);
+    let window = ui.window_of(id);
+    let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+    let hit = ui.pointer_down_with(
+        window,
+        x,
+        y,
+        PointerButton::Primary,
+        Modifiers::default(),
+        1,
+    );
+    assert_eq!(hit, Some(id), "the row takes the press");
+    ui.pointer_up(window, x, y, PointerButton::Primary);
+}
+
+/// A list reports the user's selections only: not the client's own
+/// `selected`, and not its normalisation at mount. Without a `selection`
+/// mode it selects nothing, as `List::from_items` does.
+#[test]
+fn a_list_reports_the_users_selection_not_the_clients() {
+    let listen = Op::Listen {
+        id: NodeId(1),
+        events: EventMask::SELECTION,
+    };
+    let selected = |keys: &[&str]| AppEvent::Node {
+        id: NodeId(1),
+        seq: 0,
+        kind: NodeEventKind::Selected(keys.iter().map(|k| k.to_string()).collect()),
+    };
+    // `client` asserts nothing was reported at mount.
+    let mut ui = client(&[
+        create(1, "List"),
+        prop(1, "items", rows()),
+        prop(1, "selection", text("Single")),
+        prop(1, "selected", Value::List(vec![text("b")])),
+        listen.clone(),
+        open(1),
+    ]);
+    ui.core()
+        .apply_ops(&[prop(1, "selected", Value::List(vec![]))])
+        .unwrap();
+    ui.flush();
+    assert_eq!(ui.core().take_app_events(), [], "the client's own change");
+    click_row(&mut ui, "Alpha");
+    assert_eq!(ui.core().take_app_events(), [selected(&["a"])]);
+
+    // Unset `selected`, single selection: still nothing at mount.
+    let mut ui = client(&[
+        create(1, "List"),
+        prop(1, "items", rows()),
+        prop(1, "selection", text("Single")),
+        listen.clone(),
+        open(1),
+    ]);
+    click_row(&mut ui, "Beta");
+    assert_eq!(ui.core().take_app_events(), [selected(&["b"])]);
+
+    // The default: no selection.
+    let mut ui = client(&[create(1, "List"), prop(1, "items", rows()), listen, open(1)]);
+    click_row(&mut ui, "Alpha");
+    assert_eq!(ui.core().take_app_events(), []);
+}
+
+// ---------------------------------------------------------------------------
+// Errors
+
+#[test]
+fn bad_composite_ops_are_rejected_with_their_reason() {
+    let core = UiCore::new(App::new());
+    core.init();
+    core.apply_ops(&[create(1, "Button"), create(2, "Field")])
+        .unwrap();
+    let cases = [
+        (
+            Op::CreateNode {
+                id: NodeId(9),
+                kind: NodeKind::Composite(CompositeKind::named("NoSuchKind")),
+            },
+            OpError::UnknownComposite(CompositeKind::named("NoSuchKind")),
+        ),
+        (
+            prop(1, "nope", Value::Null),
+            OpError::UnknownProp {
+                id: NodeId(1),
+                name: "nope".into(),
+            },
+        ),
+        (
+            prop(1, "label", Value::Bool(true)),
+            OpError::BadPropValue {
+                id: NodeId(1),
+                name: "label".into(),
+            },
+        ),
+        (
+            prop(1, "role", text("Sideways")),
+            OpError::BadPropValue {
+                id: NodeId(1),
+                name: "role".into(),
+            },
+        ),
+        (
+            slot(2, "nope", 1),
+            OpError::UnknownSlot {
+                id: NodeId(2),
+                slot: "nope".into(),
+            },
+        ),
+        (
+            slot(2, "control", 2),
+            OpError::CannotInsert {
+                parent: NodeId(2),
+                child: NodeId(2),
+            },
+        ),
+    ];
+    for (op, want) in cases {
+        assert_eq!(
+            core.apply_ops(std::slice::from_ref(&op)),
+            Err(want),
+            "{op:?}"
+        );
+    }
+    core.apply_ops(&[Op::CreateNode {
+        id: NodeId(3),
+        kind: NodeKind::Column,
+    }])
+    .unwrap();
+    assert_eq!(
+        core.apply_ops(&[prop(3, "label", text("x"))]),
+        Err(OpError::NotAComposite(NodeId(3)))
+    );
+    // A token that does not exist is a bad value, not a silent default.
+    assert_eq!(
+        core.apply_ops(&[prop(
+            1,
+            "label",
+            Value::Color(ColorSpec::Token("NoSuchToken".into()))
+        )]),
+        Err(OpError::BadPropValue {
+            id: NodeId(1),
+            name: "label".into(),
+        })
+    );
+}
+
+#[test]
+fn a_standalone_ui_needs_the_runtime_for_composites() {
+    let mut ui = crate::runtime::tree::Ui::new();
+    assert!(matches!(
+        ui.apply(&[create(1, "Button")]),
+        Err(OpError::NeedsRuntime(_))
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// Registry
+
+#[test]
+fn every_kind_has_a_unique_name_and_tag_and_valid_defaults() {
+    let mut names = std::collections::HashSet::new();
+    let mut tags = std::collections::HashSet::new();
+    for spec in registry() {
+        assert!(names.insert(spec.name), "{} registered twice", spec.name);
+        assert!(
+            tags.insert(spec.kind),
+            "{} collides with another tag",
+            spec.name
+        );
+        assert_eq!(spec.kind, CompositeKind::named(spec.name));
+        assert!(!spec.doc.is_empty(), "{} has no doc", spec.name);
+        let mut props = std::collections::HashSet::new();
+        for p in spec.props {
+            assert!(
+                props.insert(p.name),
+                "{}.{} declared twice",
+                spec.name,
+                p.name
+            );
+            assert!(
+                p.ty.accepts(&p.default.value()),
+                "{}.{}'s default has the wrong type",
+                spec.name,
+                p.name
+            );
+        }
+        for event in spec.events {
+            assert!(
+                KNOWN_EVENTS.contains(event),
+                "{} reports unknown event {event}",
+                spec.name
+            );
+        }
+    }
+}
+
+const KNOWN_EVENTS: &[&str] = &[
+    "Clicked",
+    "TextChanged",
+    "Submitted",
+    "Toggled",
+    "ValueChanged",
+    "SelectionChanged",
+    "Invoked",
+    "Selected",
+    "Activated",
+    "Dismissed",
+    "SplitChanged",
+    "Navigated",
+    "TitleChanged",
+    "Message",
+];
+
+/// Builders that are tree-ops primitives already (a `NodeKind` of their
+/// own) or that ops express differently, with the reason.
+const NOT_COMPOSITES: &[(&str, &str)] = &[
+    ("Column", "NodeKind::Column"),
+    ("Row", "NodeKind::Row"),
+    ("Spacer", "NodeKind::Spacer"),
+    ("Scroll", "NodeKind::Scroll"),
+    ("Image", "NodeKind::Image"),
+    ("TextArea", "NodeKind::TextArea"),
+    ("Shape", "NodeKind::Shape"),
+    ("Text", "NodeKind::Label"),
+    ("str", "NodeKind::Label"),
+    ("String", "NodeKind::Label"),
+    ("Dyn", "a Rust closure; an ops client re-sends ops instead"),
+    ("ThemeScope", "Op::SetTheme on a node"),
+];
+
+/// Every public builder that converts into a `View` has a registered
+/// composite kind (or is listed in `NOT_COMPOSITES`).
+#[test]
+fn every_public_component_has_a_composite_kind() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut builders = std::collections::BTreeSet::new();
+    let mut stack = vec![root.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                if !path.ends_with("tree") {
+                    stack.push(path);
+                }
+                continue;
+            }
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).unwrap();
+            let mut lines = source.lines().map(str::trim).peekable();
+            while let Some(line) = lines.next() {
+                if let Some(rest) = line.strip_prefix("impl") {
+                    if let Some((_, after)) = rest.split_once("From<") {
+                        // `for View`, `for crate::view::View`, ...
+                        let target = after.split_once("> for ").and_then(|(ty, tail)| {
+                            let (path, rest) =
+                                tail.split_once(|c: char| c.is_whitespace() || c == '{')?;
+                            let rest = if tail[path.len()..].starts_with('{') {
+                                "{"
+                            } else {
+                                rest
+                            };
+                            (path.rsplit("::").next() == Some("View")).then_some((ty, rest))
+                        });
+                        if let Some((ty, tail)) = target {
+                            if tail.trim_start().starts_with('{') && !ty.contains('$') {
+                                let ty = ty.trim_start_matches('&').trim_start_matches("'static ");
+                                let ty = ty.split('<').next().unwrap();
+                                builders.insert(ty.to_string());
+                            }
+                        }
+                    }
+                }
+                for mac in ["control_view!(", "into_view!("] {
+                    if let Some(rest) = line.strip_prefix(mac) {
+                        let ty = rest.split([',', ')']).next().unwrap().trim();
+                        if !ty.starts_with('$') {
+                            builders.insert(ty.to_string());
+                        }
+                    }
+                }
+                if line == "stack!(" {
+                    // The first line that is not a doc comment names it.
+                    for inner in lines.by_ref() {
+                        if !inner.starts_with("///") {
+                            builders.insert(inner.trim_end_matches(',').to_string());
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        builders.contains("Form") && builders.contains("Button") && builders.contains("VStack")
+    );
+    let registered: std::collections::HashSet<&str> = registry()
+        .iter()
+        .map(|s| s.builder.rsplit("::").next().unwrap())
+        .collect();
+    let missing: Vec<&String> = builders
+        .iter()
+        .filter(|b| !registered.contains(b.as_str()) && !NOT_COMPOSITES.iter().any(|(n, _)| n == b))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "public builders with no composite kind (register one in components::COMPOSITES): {missing:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Robustness
+
+/// xorshift64: deterministic, so a failure names its seed.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+        &items[self.below(items.len() as u64) as usize]
+    }
+}
+
+/// A value for `ty`, sometimes of the wrong type.
+fn random_value(rng: &mut Rng, ty: PropType) -> Value {
+    if rng.below(10) == 0 {
+        return Value::Int(rng.next() as i64);
+    }
+    match ty {
+        PropType::Bool => Value::Bool(rng.below(2) == 0),
+        PropType::Int => Value::Int(rng.below(5) as i64 - 1),
+        PropType::Number => Value::Number(rng.below(200) as f64 - 50.0),
+        PropType::Text | PropType::OptText => {
+            if rng.below(4) == 0 {
+                Value::Null
+            } else {
+                const WORDS: [&str; 5] = ["", "Alpha", "fill", "120", "add"];
+                text(WORDS[rng.below(WORDS.len() as u64) as usize])
+            }
+        }
+        PropType::Enum(names) => text(names[rng.below(names.len() as u64) as usize]),
+        PropType::Color => Value::Color(match rng.below(3) {
+            0 => ColorSpec::Token("Accent".into()),
+            1 => ColorSpec::System(crate::protocol::SystemColor::Label),
+            _ => ColorSpec::Rgba(crate::protocol::Rgba::rgb(1, 2, 3)),
+        }),
+        PropType::Length => Value::Length(match rng.below(3) {
+            0 => LengthSpec::Space("Related".into(), 1.0),
+            1 => LengthSpec::Metric("RowInset".into(), 0.5),
+            _ => LengthSpec::Points(8.0),
+        }),
+        PropType::TextList => Value::List(vec![text("a"), text("b")]),
+        PropType::Records(_) => Value::List(vec![Value::Record(vec![
+            ("key".into(), text("k")),
+            ("title".into(), text("Row")),
+        ])]),
+    }
+}
+
+/// Random batches of composite ops over a few ids never panic the core
+/// (every error is a reported `OpError`), and the native tree stays
+/// consistent.
+#[test]
+fn random_composite_batches_never_panic() {
+    let registry = registry();
+    for seed in 1..=300u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        // The headless backend checks every mutation it applies (live
+        // widget ids, parents, no duplicates).
+        let mut ui = client(&[]);
+        let mut kinds: std::collections::HashMap<u64, &CompositeSpec> = Default::default();
+        for _ in 0..100 {
+            let id = 1 + rng.below(12);
+            let other = 1 + rng.below(12);
+            let op = match rng.below(10) {
+                0 | 1 => {
+                    let spec = *rng.pick(registry);
+                    kinds.insert(id, spec);
+                    Op::CreateNode {
+                        id: NodeId(id),
+                        kind: spec.kind.node_kind(),
+                    }
+                }
+                2 => Op::CreateNode {
+                    id: NodeId(id),
+                    kind: *rng.pick(&[NodeKind::Label, NodeKind::Column, NodeKind::Button]),
+                },
+                3 | 4 => match kinds.get(&id).filter(|s| !s.props.is_empty()) {
+                    Some(spec) => {
+                        let p = rng.pick(spec.props);
+                        prop(id, p.name, random_value(&mut rng, p.ty))
+                    }
+                    None => prop(id, "label", text("x")),
+                },
+                5 | 6 => match kinds.get(&id).filter(|s| !s.slots.is_empty()) {
+                    Some(spec) => slot(id, rng.pick(spec.slots).name, other),
+                    None => slot(id, "children", other),
+                },
+                7 => Op::RemoveNode { id: NodeId(id) },
+                8 => Op::SetTheme {
+                    target: *rng.pick(&[
+                        ThemeTarget::App,
+                        ThemeTarget::Node(NodeId(id)),
+                        ThemeTarget::Window(WindowId(1)),
+                    ]),
+                    theme: rng
+                        .pick(&[
+                            ThemeSpec::Inherit,
+                            ThemeSpec::Preset(ThemePreset::Fluent),
+                            ThemeSpec::Kit(Box::new(kit())),
+                        ])
+                        .clone(),
+                },
+                _ => match rng.below(3) {
+                    0 => Op::CloseWindow {
+                        window: WindowId(1),
+                    },
+                    1 => Op::InsertChild {
+                        parent: NodeId(id),
+                        child: NodeId(other),
+                        before: None,
+                    },
+                    _ => open(id),
+                },
+            };
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = ui.core().apply_ops(std::slice::from_ref(&op));
+                ui.flush();
+            }));
+            assert!(result.is_ok(), "seed {seed}: {op:?} panicked");
+            if let Op::RemoveNode { id } = op {
+                kinds.remove(&id.0);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Review fixes (PR #49)
+
+fn label(id: u64, text: &str) -> Vec<Op> {
+    use crate::Prop;
+    vec![
+        Op::CreateNode {
+            id: NodeId(id),
+            kind: NodeKind::Label,
+        },
+        Op::SetProp {
+            id: NodeId(id),
+            prop: Prop::Text(text.into()),
+        },
+    ]
+}
+
+/// Moving a slotted node within its slot keeps every node alive (a
+/// re-render's tail removal must rescue directly slotted children too).
+#[test]
+fn reordering_a_slot_keeps_its_children() {
+    let mut ops = vec![create(1, "VStack")];
+    ops.extend(label(2, "A"));
+    ops.extend(label(3, "B"));
+    ops.extend([slot(1, "children", 2), slot(1, "children", 3), open(1)]);
+    let mut ui = client(&ops);
+    ui.core()
+        .apply_ops(&[Op::InsertSlotChild {
+            parent: NodeId(1),
+            slot: "children".into(),
+            child: NodeId(3),
+            before: Some(NodeId(2)),
+        }])
+        .unwrap();
+    ui.flush();
+    let window = *ui.windows.keys().next().unwrap();
+    let order: Vec<String> = ui
+        .native_children(NativeParent::Window(window))
+        .into_iter()
+        .map(|w| ui.widget(w).text.clone())
+        .collect();
+    assert_eq!(order, ["B", "A"]);
+    // Both nodes are still the client's.
+    use crate::Prop;
+    ui.core()
+        .apply_ops(&[Op::SetProp {
+            id: NodeId(2),
+            prop: Prop::Text("A2".into()),
+        }])
+        .unwrap();
+    ui.flush();
+    assert!(ui.has_text("A2"));
+}
+
+/// A C host may prepare its first ops before declaring capabilities and
+/// calling `init`: composites expand with the backend's capabilities, not
+/// the defaults (a WebView mounts natively, not as its fallback label).
+#[test]
+fn composites_prepared_before_the_capabilities_use_them() {
+    let core = UiCore::new(App::new());
+    core.apply_ops(&[
+        create(1, "WebView"),
+        prop(1, "url", text("https://example.com/")),
+        open(1),
+    ])
+    .unwrap();
+    core.set_capabilities(headless_capabilities());
+    let batch = core.init();
+    let kinds: Vec<WidgetKind> = batch
+        .iter()
+        .filter_map(|m| match m {
+            Mutation::Create { kind, .. } => Some(*kind),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kinds, [WidgetKind::WebView], "{batch:?}");
+}
+
+/// Capabilities declared again after composites expanded re-render them.
+#[test]
+fn new_capabilities_re_render_expanded_composites() {
+    let core = UiCore::new(App::new());
+    core.set_capabilities(crate::protocol::Capabilities::default());
+    core.init();
+    core.apply_ops(&[create(1, "WebView"), open(1)]).unwrap();
+    let first = core.flush();
+    assert!(!first.iter().any(|m| matches!(
+        m,
+        Mutation::Create {
+            kind: WidgetKind::WebView,
+            ..
+        }
+    )));
+    core.set_capabilities(headless_capabilities());
+    let batch = core.flush();
+    assert!(
+        batch.iter().any(|m| matches!(
+            m,
+            Mutation::Create {
+                kind: WidgetKind::WebView,
+                ..
+            }
+        )),
+        "{batch:?}"
+    );
+}
+
+fn set_text(id: u64, text: &str, seq: u64) -> Op {
+    Op::SetText {
+        id: NodeId(id),
+        text: text.into(),
+        seq,
+    }
+}
+
+/// A text composite's events come from its editor: the composition state
+/// and edit count are the native editor's, and `SetText` on the
+/// composite's id answers them as on a primitive, stale answers dropped.
+#[test]
+fn a_text_composite_reports_its_editors_composition_and_edit_count() {
+    for name in ["TextInput", "SecureInput", "SearchField"] {
+        let mut ui = client(&[
+            create(1, name),
+            Op::Listen {
+                id: NodeId(1),
+                events: EventMask::TEXT,
+            },
+            open(1),
+        ]);
+        let kind = if name == "SecureInput" {
+            WidgetKind::SecureInput
+        } else {
+            WidgetKind::TextInput
+        };
+        let input = ui.only(kind);
+        let changed = |seq, text: &str, composing| AppEvent::Node {
+            id: NodeId(1),
+            seq,
+            kind: NodeEventKind::TextChanged {
+                text: text.into(),
+                composing,
+            },
+        };
+
+        ui.compose_text(input, "ni");
+        assert_eq!(
+            ui.core().take_app_events(),
+            [changed(1, "ni", true)],
+            "{name}: composing"
+        );
+        ui.commit_text(input, "你");
+        assert_eq!(
+            ui.core().take_app_events(),
+            [changed(2, "你", false)],
+            "{name}: committed"
+        );
+
+        // A current answer reaches the editor.
+        ui.core().apply_ops(&[set_text(1, "你好", 2)]).unwrap();
+        ui.flush();
+        assert_eq!(ui.widget(input).text, "你好", "{name}: current answer");
+
+        // The user typed again: an answer to the older edit is stale.
+        ui.type_text(input, "abc");
+        assert_eq!(ui.core().take_app_events(), [changed(3, "abc", false)]);
+        ui.core().apply_ops(&[set_text(1, "stale", 2)]).unwrap();
+        ui.flush();
+        assert_eq!(ui.widget(input).text, "abc", "{name}: stale answer dropped");
+        ui.core().apply_ops(&[set_text(1, "fresh", 3)]).unwrap();
+        ui.flush();
+        assert_eq!(ui.widget(input).text, "fresh", "{name}: current again");
+    }
+
+    // A composite with no text refuses it.
+    let ui = client(&[create(1, "Switch"), open(1)]);
+    assert_eq!(
+        ui.core().apply_ops(&[set_text(1, "x", 0)]),
+        Err(OpError::UnknownProp {
+            id: NodeId(1),
+            name: "text".into()
+        })
+    );
+}
+
+/// A composite rendered inside its owner (a text input in a field in a
+/// form) has no expansion of its own: `Focus` on its id still reaches
+/// its control.
+#[test]
+fn focus_reaches_a_composite_rendered_inside_its_owner() {
+    let mut ui = client(&form_ops());
+    let input = ui.only(WidgetKind::TextInput);
+    assert_ne!(ui.focused(), Some(input));
+    ui.core().apply_ops(&[Op::Focus { id: NodeId(5) }]).unwrap();
+    ui.flush();
+    assert_eq!(ui.focused(), Some(input));
+
+    // Before the control is mounted, the request waits for it.
+    let mut ui = client(&[create(1, "TextInput"), Op::Focus { id: NodeId(1) }, open(1)]);
+    ui.flush();
+    assert_eq!(ui.focused(), Some(ui.only(WidgetKind::TextInput)));
+}
+
+/// `Focus` on a composite its owner reads as data (a field in a form)
+/// reaches the first focusable control in its slots.
+#[test]
+fn focus_on_a_field_reaches_its_control() {
+    let mut ui = client(&form_ops());
+    let input = ui.only(WidgetKind::TextInput);
+    assert_ne!(ui.focused(), Some(input));
+    ui.core().apply_ops(&[Op::Focus { id: NodeId(4) }]).unwrap();
+    ui.flush();
+    assert_eq!(ui.focused(), Some(input));
+}
+
+/// `SetTheme` on a section a form reads as data reaches its fields'
+/// controls; clearing it restores the form's look exactly.
+#[test]
+fn set_theme_reaches_a_section_read_as_data_by_its_form() {
+    let mut ui = client(&form_ops());
+    let before = dump(&ui);
+    let save = ui.widget(ui.find_by_text("Save").unwrap()).frame;
+    ui.core()
+        .apply_ops(&[Op::SetTheme {
+            target: ThemeTarget::Node(NodeId(3)),
+            theme: ThemeSpec::Kit(Box::new(kit().control_height(64.0).name("Tall"))),
+        }])
+        .unwrap();
+    ui.flush();
+    assert_ne!(dump(&ui), before, "the section's controls must change");
+    // Its field's control looks as it does with the theme on the field.
+    let mut by_field = client(&form_ops());
+    by_field
+        .core()
+        .apply_ops(&[Op::SetTheme {
+            target: ThemeTarget::Node(NodeId(4)),
+            theme: ThemeSpec::Kit(Box::new(kit().control_height(64.0).name("Tall"))),
+        }])
+        .unwrap();
+    by_field.flush();
+    let input = |ui: &HeadlessUi| {
+        let w = ui.widget(ui.only(WidgetKind::TextInput));
+        (w.frame.width, w.frame.height, w.font_size, w.corner_radius)
+    };
+    assert_eq!(input(&ui), input(&by_field));
+
+    ui.core()
+        .apply_ops(&[Op::SetTheme {
+            target: ThemeTarget::Node(NodeId(3)),
+            theme: ThemeSpec::Inherit,
+        }])
+        .unwrap();
+    ui.flush();
+    assert_eq!(dump(&ui), before);
+    assert_eq!(ui.widget(ui.find_by_text("Save").unwrap()).frame, save);
+}
+
+/// `SetTheme` on a pane a split view reads as data reaches its content:
+/// the system theme on a pane in a kit split view gives native controls.
+#[test]
+fn set_theme_reaches_a_pane_read_as_data_by_its_split_view() {
+    let mut ui = client(&[
+        Op::SetTheme {
+            target: ThemeTarget::App,
+            theme: ThemeSpec::Kit(Box::new(kit())),
+        },
+        create(1, "SplitView"),
+        create(2, "Pane"),
+        create(3, "Button"),
+        prop(3, "label", text("Save")),
+        slot(2, "content", 3),
+        slot(1, "panes", 2),
+        open(1),
+    ]);
+    let kind = |ui: &HeadlessUi| ui.widget(ui.find_by_text("Save").unwrap()).kind;
+    assert_ne!(
+        kind(&ui),
+        WidgetKind::Button,
+        "the kit draws its own button"
+    );
+    ui.core()
+        .apply_ops(&[Op::SetTheme {
+            target: ThemeTarget::Node(NodeId(2)),
+            theme: ThemeSpec::System,
+        }])
+        .unwrap();
+    ui.flush();
+    assert_eq!(kind(&ui), WidgetKind::Button);
+}
+
+/// A field a form reads as data never expands on its own: `SetTheme` on
+/// it still re-themes its control (the row's label follows the form), and
+/// clearing it restores the form's look exactly.
+#[test]
+fn set_theme_reaches_a_field_read_as_data_by_its_form() {
+    let mut ui = client(&form_ops());
+    let before = dump(&ui);
+    let input = ui.only(WidgetKind::TextInput);
+    let other = ui.find_by_text("Notifications").expect("the other field");
+    let other_frame = ui.widget(other).frame;
+    assert_eq!(ui.widget(input).a11y_label.as_deref(), Some("Name"));
+
+    ui.core()
+        .apply_ops(&[Op::SetTheme {
+            target: ThemeTarget::Node(NodeId(4)),
+            theme: ThemeSpec::Kit(Box::new(kit().control_height(44.0).name("Tall"))),
+        }])
+        .unwrap();
+    ui.flush();
+    let themed = dump(&ui);
+    assert_ne!(themed, before, "the field's control must change");
+    let input = ui.only(WidgetKind::TextInput);
+    assert_eq!(
+        ui.widget(input).a11y_label.as_deref(),
+        Some("Name"),
+        "still labelled by its field"
+    );
+    let other = ui.find_by_text("Notifications").expect("the other field");
+    assert_eq!(
+        ui.widget(other).frame,
+        other_frame,
+        "the other field keeps the form's theme"
+    );
+
+    ui.core()
+        .apply_ops(&[Op::SetTheme {
+            target: ThemeTarget::Node(NodeId(4)),
+            theme: ThemeSpec::Inherit,
+        }])
+        .unwrap();
+    ui.flush();
+    assert_eq!(dump(&ui), before);
+}
+
+// ---------------------------------------------------------------------------
+// Token styles
+
+fn column(id: u64) -> Op {
+    Op::CreateNode {
+        id: NodeId(id),
+        kind: NodeKind::Column,
+    }
+}
+
+fn insert(parent: u64, child: u64) -> Op {
+    Op::InsertChild {
+        parent: NodeId(parent),
+        child: NodeId(child),
+        before: None,
+    }
+}
+
+fn gap_style(gap: crate::theme::Length) -> Op {
+    let mut style = crate::style::Style::default();
+    style.set_gap(gap);
+    Op::SetStyle {
+        id: NodeId(1),
+        style,
+    }
+}
+
+/// Node 1, a column of the labels "first" and "second".
+fn two_labels() -> Vec<Op> {
+    let mut ops = vec![column(1)];
+    ops.extend(label(2, "first"));
+    ops.extend(label(3, "second"));
+    ops.extend([insert(1, 2), insert(1, 3)]);
+    ops
+}
+
+/// The gap between the labels "first" and "second".
+fn label_gap(ui: &HeadlessUi) -> f32 {
+    let first = ui.widget(ui.find_by_text("first").unwrap()).frame;
+    let second = ui.widget(ui.find_by_text("second").unwrap()).frame;
+    second.y - (first.y + first.height)
+}
+
+/// A style in points replaces a token style for good: a later theme
+/// change must not bring the token back.
+#[test]
+fn a_points_style_replaces_a_token_style_for_good() {
+    let mut ops = two_labels();
+    ops.extend([gap_style(Space::Group.into()), open(1)]);
+    let mut ui = client(&ops);
+    ui.core()
+        .apply_ops(&[gap_style(crate::theme::Length::Points(52.0))])
+        .unwrap();
+    ui.flush();
+    assert_eq!(label_gap(&ui), 52.0);
+
+    ui.core()
+        .apply_ops(&[Op::SetTheme {
+            target: ThemeTarget::App,
+            theme: ThemeSpec::Kit(Box::new(kit())),
+        }])
+        .unwrap();
+    ui.flush();
+    assert_eq!(label_gap(&ui), 52.0, "the old token effect must be gone");
+}
+
+/// A token style resolves against the theme of where the node is placed,
+/// whether it was set before or after the node was attached there.
+#[test]
+fn a_token_style_resolves_where_its_node_is_attached() {
+    let themed_parent = |style_first: bool| {
+        let mut ops = vec![
+            column(10),
+            Op::SetTheme {
+                target: ThemeTarget::Node(NodeId(10)),
+                theme: ThemeSpec::Kit(Box::new(DesignKit::aluminium())),
+            },
+        ];
+        ops.extend(two_labels());
+        let style = gap_style(Space::Group.into());
+        if style_first {
+            ops.extend([style, insert(10, 1), open(10)]);
+        } else {
+            ops.extend([insert(10, 1), open(10), style]);
+        }
+        label_gap(&client(&ops))
+    };
+    let mut ops = two_labels();
+    ops.extend([gap_style(Space::Group.into()), open(1)]);
+    let unthemed = label_gap(&client(&ops));
+    let after = themed_parent(false);
+    assert_ne!(after, unthemed, "the kit's group spacing differs");
+    assert_eq!(themed_parent(true), after);
+}
+
+/// The system metrics, with `group` spacing.
+struct Spaced(f32);
+
+impl crate::metrics::PlatformMetrics for Spaced {
+    fn control_metrics(
+        &self,
+        kind: WidgetKind,
+        size: crate::protocol::ControlSize,
+    ) -> crate::metrics::ControlMetrics {
+        crate::metrics::DefaultMetrics.control_metrics(kind, size)
+    }
+    fn body_font(&self) -> crate::protocol::TextStyle {
+        crate::metrics::DefaultMetrics.body_font()
+    }
+    fn system_color(
+        &self,
+        color: crate::protocol::SystemColor,
+        appearance: crate::protocol::Appearance,
+    ) -> crate::protocol::Rgba {
+        crate::metrics::DefaultMetrics.system_color(color, appearance)
+    }
+    fn platform(&self) -> crate::theme::Platform {
+        crate::theme::Platform::current()
+    }
+    fn layout_metrics(&self) -> crate::theme::LayoutMetrics {
+        let mut layout = crate::theme::LayoutMetrics::for_platform(self.platform());
+        layout.group = self.0;
+        layout
+    }
+}
+
+/// New metrics re-theme what an ops client built under the system theme,
+/// as they do a builder window: a token gap and a `VStack` follow.
+#[test]
+fn new_metrics_re_theme_an_ops_window() {
+    let mut ops = vec![create(1, "VStack")];
+    ops.extend(label(2, "first"));
+    ops.extend(label(3, "second"));
+    ops.extend([slot(1, "children", 2), slot(1, "children", 3)]);
+    let group = Value::Length(LengthSpec::Space("Group".into(), 1.0));
+    ops.extend([prop(1, "spacing", group), open(1)]);
+    let mut ui = HeadlessUi::from_core(UiCore::new(App::new()), headless_capabilities());
+    ui.core().set_metrics(Spaced(10.0));
+    ui.flush();
+    ui.core().apply_ops(&ops).unwrap();
+    ui.flush();
+    assert_eq!(label_gap(&ui), 10.0);
+
+    ui.core().set_metrics(Spaced(30.0));
+    ui.flush();
+    assert_eq!(label_gap(&ui), 30.0);
+}
+
+/// An explicit `ThemeSpec::System` follows new metrics too, under a kit
+/// app theme that does not.
+#[test]
+fn new_metrics_re_theme_an_explicit_system_theme() {
+    let mut ops = vec![
+        Op::SetTheme {
+            target: ThemeTarget::App,
+            theme: ThemeSpec::Kit(Box::new(kit())),
+        },
+        create(1, "VStack"),
+    ];
+    ops.extend(label(2, "first"));
+    ops.extend(label(3, "second"));
+    ops.extend([slot(1, "children", 2), slot(1, "children", 3)]);
+    let group = Value::Length(LengthSpec::Space("Group".into(), 1.0));
+    ops.extend([
+        prop(1, "spacing", group),
+        Op::SetTheme {
+            target: ThemeTarget::Node(NodeId(1)),
+            theme: ThemeSpec::System,
+        },
+        open(1),
+    ]);
+    let mut ui = HeadlessUi::from_core(UiCore::new(App::new()), headless_capabilities());
+    ui.core().set_metrics(Spaced(10.0));
+    ui.flush();
+    ui.core().apply_ops(&ops).unwrap();
+    ui.flush();
+    assert_eq!(label_gap(&ui), 10.0);
+
+    ui.core().set_metrics(Spaced(30.0));
+    ui.flush();
+    assert_eq!(label_gap(&ui), 30.0);
+}
+
+// ---------------------------------------------------------------------------
+// Lifetimes
+
+/// Setting and clearing op themes, and opening and closing client
+/// windows, leave no signals, effects or scopes behind.
+#[test]
+fn theme_cycles_and_window_cycles_do_not_accumulate_reactive_state() {
+    use crate::reactive::live_counts;
+    let mut ui = client(&form_ops());
+    let kit_on = |target| Op::SetTheme {
+        target,
+        theme: ThemeSpec::Kit(Box::new(DesignKit::aluminium())),
+    };
+    let kit_off = |target| Op::SetTheme {
+        target,
+        theme: ThemeSpec::Inherit,
+    };
+    let cycle = |ui: &mut HeadlessUi, i: u64| {
+        let window = WindowId(100 + i as u32);
+        let root = 1000 + i;
+        ui.core()
+            .apply_ops(&[
+                kit_on(ThemeTarget::Node(NodeId(2))),
+                kit_on(ThemeTarget::Window(WindowId(1))),
+                create(root, "VStack"),
+                Op::OpenWindow {
+                    window,
+                    options: WindowOptions::new("Extra").size(200.0, 100.0),
+                    root: NodeId(root),
+                },
+                kit_on(ThemeTarget::Window(window)),
+            ])
+            .unwrap();
+        ui.flush();
+        ui.core()
+            .apply_ops(&[
+                kit_off(ThemeTarget::Node(NodeId(2))),
+                kit_off(ThemeTarget::Window(WindowId(1))),
+                Op::CloseWindow { window },
+            ])
+            .unwrap();
+        ui.flush();
+    };
+    cycle(&mut ui, 0);
+    let warm = live_counts();
+    for i in 1..=100 {
+        cycle(&mut ui, i);
+    }
+    assert_eq!(live_counts(), warm, "(signals, effects, scopes)");
+}
+
+// ---------------------------------------------------------------------------
+// Defaults
+
+fn row(key: &str, title: &str) -> Value {
+    Value::Record(vec![
+        ("key".into(), text(key)),
+        ("title".into(), text(title)),
+    ])
+}
+
+fn rows() -> Value {
+    Value::List(vec![row("a", "Alpha"), row("b", "Beta")])
+}
+
+fn rust_rows() -> Vec<crate::components::content::ListItem<String>> {
+    use crate::components::content::{ListItem, ListRowProps};
+    vec![
+        ListItem::new("a".to_string(), ListRowProps::new("Alpha")),
+        ListItem::new("b".to_string(), ListRowProps::new("Beta")),
+    ]
+}
+
+/// A kind with only its required props set builds what its Rust builder
+/// builds with its defaults, and its slots fill the builder's slots: the
+/// registry's defaults and slots cannot drift from the builders'.
+#[test]
+fn every_kind_with_default_props_matches_its_rust_builders_defaults() {
+    use crate::components::content::{Banner, EmptyState, Group, List, ProgressView, Severity};
+    type Rust = fn() -> View;
+    let cases: Vec<(&str, Vec<Op>, Rust)> = vec![
+        (
+            "Button",
+            vec![create(1, "Button"), prop(1, "label", text("OK"))],
+            || Button::new("OK").into(),
+        ),
+        ("TextInput", vec![create(1, "TextInput")], || {
+            TextInput::new().into()
+        }),
+        (
+            "Checkbox",
+            vec![create(1, "Checkbox"), prop(1, "label", text("Agree"))],
+            || Checkbox::new("Agree").into(),
+        ),
+        ("Slider", vec![create(1, "Slider")], || {
+            Slider::new(0.0, 1.0).into()
+        }),
+        ("ProgressView", vec![create(1, "ProgressView")], || {
+            ProgressView::new(0.0).into()
+        }),
+        (
+            "Banner",
+            vec![create(1, "Banner"), prop(1, "title", text("Saved"))],
+            || Banner::new(Severity::Info, "Saved").into(),
+        ),
+        (
+            "EmptyState",
+            vec![create(1, "EmptyState"), prop(1, "title", text("Nothing"))],
+            || EmptyState::new("Nothing").into(),
+        ),
+        (
+            "Group",
+            [
+                vec![create(1, "Group"), prop(1, "title", text("Box"))],
+                label(2, "inside"),
+                vec![slot(1, "children", 2)],
+            ]
+            .concat(),
+            || Group::new("Box").children(vec![Text::new("inside")]).into(),
+        ),
+        (
+            "StatusBar",
+            vec![
+                create(1, "StatusBar"),
+                prop(1, "text", text("12 items")),
+                prop(1, "trailingText", text("Synced")),
+            ],
+            || {
+                crate::components::shell::StatusBar::new()
+                    .text("12 items")
+                    .trailing_text("Synced")
+                    .into()
+            },
+        ),
+        (
+            "Sidebar",
+            vec![
+                create(1, "Sidebar"),
+                prop(1, "items", rows()),
+                prop(1, "selected", text("a")),
+            ],
+            || {
+                use crate::components::shell::{Sidebar, SidebarItem, SidebarSection};
+                Sidebar::new(signal(Some("a".to_string())))
+                    .section(
+                        SidebarSection::untitled()
+                            .item(SidebarItem::new("a".to_string(), "Alpha"))
+                            .item(SidebarItem::new("b".to_string(), "Beta")),
+                    )
+                    .into()
+            },
+        ),
+        (
+            "Tabs",
+            vec![
+                create(1, "Tabs"),
+                prop(1, "tabs", rows()),
+                prop(1, "selected", text("b")),
+                create(2, "Button"),
+                prop(2, "label", text("One")),
+                create(3, "Button"),
+                prop(3, "label", text("Two")),
+                slot(1, "content", 2),
+                slot(1, "content", 3),
+            ],
+            || {
+                use crate::components::shell::{Tab, Tabs};
+                Tabs::new(signal("b".to_string()))
+                    .tab(Tab::new("a".to_string(), "Alpha", || Button::new("One")))
+                    .tab(Tab::new("b".to_string(), "Beta", || Button::new("Two")))
+                    .into()
+            },
+        ),
+        (
+            "NavigationSplit",
+            vec![
+                create(1, "NavigationSplit"),
+                create(2, "Button"),
+                prop(2, "label", text("Side")),
+                create(3, "Button"),
+                prop(3, "label", text("Main")),
+                slot(1, "sidebar", 2),
+                slot(1, "content", 3),
+            ],
+            || {
+                crate::components::shell::NavigationSplit::new(
+                    || Button::new("Side"),
+                    || Button::new("Main"),
+                )
+                .into()
+            },
+        ),
+        (
+            "Grid with no columns",
+            [
+                vec![create(1, "Grid")],
+                vec![create(2, "Button"), prop(2, "label", text("Name"))],
+                vec![create(3, "Button"), prop(3, "label", text("Value"))],
+                vec![slot(1, "children", 2), slot(1, "children", 3)],
+            ]
+            .concat(),
+            || {
+                crate::components::layout::Grid::new()
+                    .row([Button::new("Name"), Button::new("Value")])
+                    .into()
+            },
+        ),
+        (
+            "List",
+            vec![create(1, "List"), prop(1, "items", rows())],
+            || List::from_items(rust_rows()).into(),
+        ),
+        (
+            "List with an empty slot",
+            vec![
+                create(1, "List"),
+                create(2, "EmptyState"),
+                prop(2, "title", text("No rows")),
+                slot(1, "empty", 2),
+            ],
+            || {
+                List::<String>::from_items(Vec::new())
+                    .empty(|| EmptyState::new("No rows"))
+                    .into()
+            },
+        ),
+        (
+            "List with accessories",
+            [
+                vec![
+                    create(1, "List"),
+                    prop(1, "items", rows()),
+                    prop(1, "accessoryKeys", Value::List(vec![text("b")])),
+                ],
+                label(2, "new"),
+                vec![slot(1, "accessory", 2)],
+            ]
+            .concat(),
+            || {
+                List::from_items(rust_rows())
+                    .accessory(|key: &String| (key == "b").then(|| Text::new("new").into()))
+                    .into()
+            },
+        ),
+    ];
+    for (name, mut ops, rust) in cases {
+        // In a stack, as a window's root fills the window.
+        ops.extend([create(100, "VStack"), slot(100, "children", 1), open(100)]);
+        let ui = client(&ops);
+        let mut builder = HeadlessUi::new(App::new().window(
+            Window::new("Settings", move || VStack::new().child(rust()).into()).size(480.0, 360.0),
+        ));
+        builder.flush();
+        assert_eq!(dump(&ui), dump(&builder), "{name}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Adopted primitives
+
+fn primitive(id: u64, kind: NodeKind) -> Op {
+    Op::CreateNode {
+        id: NodeId(id),
+        kind,
+    }
+}
+
+/// A field labels a primitive control the client put in it, as it labels
+/// a control it builds; the client's own label wins, and keeps winning
+/// across the field's re-renders.
+#[test]
+fn a_field_labels_a_primitive_control_unless_the_client_did() {
+    use crate::Prop;
+    let mut ui = client(&[
+        create(1, "Field"),
+        prop(1, "label", text("Password")),
+        prop(1, "help", text("At least 8 characters.")),
+        primitive(2, NodeKind::SecureInput),
+        slot(1, "control", 2),
+        open(1),
+    ]);
+    let input = ui.only(WidgetKind::SecureInput);
+    assert_eq!(ui.widget(input).a11y_label.as_deref(), Some("Password"));
+    assert_eq!(
+        ui.widget(input).a11y_help.as_deref(),
+        Some("At least 8 characters.")
+    );
+
+    // The field's label changes: the default follows.
+    ui.core()
+        .apply_ops(&[prop(1, "label", text("Passphrase"))])
+        .unwrap();
+    ui.flush();
+    let input = ui.only(WidgetKind::SecureInput);
+    assert_eq!(ui.widget(input).a11y_label.as_deref(), Some("Passphrase"));
+
+    // The client labels it: that sticks through re-renders.
+    ui.core()
+        .apply_ops(&[
+            Op::SetProp {
+                id: NodeId(2),
+                prop: Prop::AccessibilityLabel("Secret".into()),
+            },
+            prop(1, "label", text("Key")),
+        ])
+        .unwrap();
+    ui.flush();
+    let input = ui.only(WidgetKind::SecureInput);
+    assert_eq!(ui.widget(input).a11y_label.as_deref(), Some("Secret"));
+}
+
+/// A control size scope sizes a primitive control the client put in it,
+/// unless the client sized it.
+#[test]
+fn a_control_size_scope_sizes_primitive_controls_unless_the_client_did() {
+    use crate::protocol::ControlSize;
+    use crate::Prop;
+    let ui = client(&[
+        create(1, "ControlSizeScope"),
+        prop(1, "controlSize", text("Small")),
+        create(2, "VStack"),
+        primitive(3, NodeKind::Button),
+        Op::SetProp {
+            id: NodeId(3),
+            prop: Prop::Text("Inherits".into()),
+        },
+        primitive(4, NodeKind::Button),
+        Op::SetProp {
+            id: NodeId(4),
+            prop: Prop::Text("Own".into()),
+        },
+        Op::SetProp {
+            id: NodeId(4),
+            prop: Prop::ControlSize(ControlSize::Large),
+        },
+        slot(2, "children", 3),
+        slot(2, "children", 4),
+        slot(1, "content", 2),
+        open(1),
+    ]);
+    let size = |title| ui.widget(ui.find_by_text(title).unwrap()).control_size;
+    assert_eq!(size("Inherits"), ControlSize::Small);
+    assert_eq!(size("Own"), ControlSize::Large);
+}
+
+// ---------------------------------------------------------------------------
+// Streams
+
+/// Every write to a log's `append` is appended, in order: those made
+/// before the log is shown, and several in one batch. A re-render keeps
+/// the log's widget and lines.
+#[test]
+fn a_log_appends_every_write_and_keeps_its_lines_across_re_renders() {
+    let mut ui = client(&[
+        create(1, "LogView"),
+        prop(1, "append", text("first\n")),
+        prop(1, "append", text("second\n")),
+        open(1),
+    ]);
+    let log = ui.only(WidgetKind::LogView);
+    assert_eq!(ui.widget(log).text, "first\nsecond\n");
+
+    ui.core()
+        .apply_ops(&[
+            prop(1, "append", text("third\n")),
+            prop(1, "append", text("fourth\n")),
+        ])
+        .unwrap();
+    ui.flush();
+    assert_eq!(ui.widget(log).text, "first\nsecond\nthird\nfourth\n");
+
+    ui.core()
+        .apply_ops(&[prop(1, "followTail", Value::Bool(false))])
+        .unwrap();
+    ui.flush();
+    assert_eq!(ui.only(WidgetKind::LogView), log, "the same widget");
+    assert_eq!(ui.widget(log).text, "first\nsecond\nthird\nfourth\n");
+}
+
+/// Every write to a web view's `postMessage` is sent, in order, even
+/// several in one batch.
+#[test]
+fn a_web_view_sends_every_message_written() {
+    let mut ui = client(&[
+        create(1, "WebView"),
+        prop(1, "url", text("https://example.com")),
+        open(1),
+    ]);
+    ui.core()
+        .apply_ops(&[
+            prop(1, "postMessage", text("one")),
+            prop(1, "postMessage", text("two")),
+        ])
+        .unwrap();
+    ui.flush();
+    let web = ui.only(WidgetKind::WebView);
+    assert_eq!(ui.widget(web).chrome.posted_messages, ["one", "two"]);
+}
+
+// ---------------------------------------------------------------------------
+// Round two
+
+/// Inserting a slot child before itself leaves it where it is, as a
+/// primitive `InsertChild` does; so does inserting it where it already is.
+#[test]
+fn inserting_a_slot_child_before_itself_changes_nothing() {
+    let ops = [
+        vec![create(1, "VStack")],
+        label(2, "A"),
+        label(3, "B"),
+        vec![slot(1, "children", 2), slot(1, "children", 3), open(1)],
+    ]
+    .concat();
+    let mut ui = client(&ops);
+    let before = dump(&ui);
+    for op in [
+        Op::InsertSlotChild {
+            parent: NodeId(1),
+            slot: "children".into(),
+            child: NodeId(2),
+            before: Some(NodeId(2)),
+        },
+        Op::InsertSlotChild {
+            parent: NodeId(1),
+            slot: "children".into(),
+            child: NodeId(2),
+            before: Some(NodeId(3)),
+        },
+    ] {
+        ui.core().apply_ops(&[op]).unwrap();
+        let batch = ui.core().flush();
+        assert_eq!(batch, [], "nothing changes");
+        ui.apply_mutations(batch);
+        assert_eq!(dump(&ui), before);
+    }
+}
+
+/// Reordering a slot moves its adopted nodes: a focused editor keeps its
+/// widget, its text and keyboard focus.
+#[test]
+fn reordering_a_slot_keeps_a_focused_editors_widget_and_focus() {
+    use crate::Prop;
+    let mut ui = client(&[
+        create(1, "VStack"),
+        primitive(2, NodeKind::TextInput),
+        primitive(3, NodeKind::Button),
+        Op::SetProp {
+            id: NodeId(3),
+            prop: Prop::Text("Go".into()),
+        },
+        slot(1, "children", 2),
+        slot(1, "children", 3),
+        open(1),
+    ]);
+    let input = ui.only(WidgetKind::TextInput);
+    ui.focus(input);
+    ui.type_text(input, "draft");
+    assert_eq!(ui.focused(), Some(input));
+
+    ui.core()
+        .apply_ops(&[Op::InsertSlotChild {
+            parent: NodeId(1),
+            slot: "children".into(),
+            child: NodeId(3),
+            before: Some(NodeId(2)),
+        }])
+        .unwrap();
+    ui.flush();
+    assert_eq!(ui.only(WidgetKind::TextInput), input, "the same widget");
+    assert_eq!(ui.focused(), Some(input), "still focused");
+    assert_eq!(ui.widget(input).text, "draft");
+    let go = ui.find_by_text("Go").unwrap();
+    assert!(
+        ui.widget(go).frame.y < ui.widget(input).frame.y,
+        "moved above"
+    );
+}
+
+/// A text composite's edit count is the binding's, not the native
+/// editor's: a tier change that replaces the editor continues it, so a
+/// late answer to an old edit stays stale.
+#[test]
+fn a_text_composites_edit_count_survives_a_tier_change() {
+    let mut ui = client(&[
+        create(1, "TextInput"),
+        Op::Listen {
+            id: NodeId(1),
+            events: EventMask::TEXT,
+        },
+        open(1),
+    ]);
+    let input = ui.only(WidgetKind::TextInput);
+    for text in ["o", "on", "one"] {
+        ui.type_text(input, text);
+    }
+    let seqs = |events: Vec<AppEvent>| -> Vec<u64> {
+        events
+            .into_iter()
+            .filter_map(|e| match e {
+                AppEvent::Node { seq, .. } => Some(seq),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(seqs(ui.core().take_app_events()), [1, 2, 3]);
+
+    // System to a kit: the editor is replaced (an approved tier swap).
+    ui.core()
+        .apply_ops(&[Op::SetTheme {
+            target: ThemeTarget::Node(NodeId(1)),
+            theme: ThemeSpec::Kit(Box::new(DesignKit::aluminium())),
+        }])
+        .unwrap();
+    ui.flush();
+    let editor = ui.only(WidgetKind::TextInput);
+    assert_ne!(editor, input, "a new editor");
+    ui.core().take_app_events();
+    ui.type_text(editor, "four");
+    assert_eq!(seqs(ui.core().take_app_events()), [4]);
+
+    // The answer to edit 1 arrives late: stale.
+    ui.core().apply_ops(&[set_text(1, "stale", 1)]).unwrap();
+    ui.flush();
+    assert_eq!(ui.widget(editor).text, "four");
+    ui.core().apply_ops(&[set_text(1, "fresh", 4)]).unwrap();
+    ui.flush();
+    assert_eq!(ui.widget(editor).text, "fresh");
+}
+
+/// A field's adopted defaults follow its props both ways: clearing `help`
+/// clears the control's description, and `required` turned off clears
+/// its required mark.
+#[test]
+fn a_fields_adopted_defaults_clear_when_its_props_do() {
+    let mut ui = client(&[
+        create(1, "Field"),
+        prop(1, "label", text("Name")),
+        prop(1, "help", text("Shown to others.")),
+        prop(1, "required", Value::Bool(true)),
+        primitive(2, NodeKind::TextInput),
+        slot(1, "control", 2),
+        open(1),
+    ]);
+    let help = |ui: &HeadlessUi| {
+        let w = ui.widget(ui.only(WidgetKind::TextInput));
+        w.a11y_help.clone().filter(|h| !h.is_empty())
+    };
+    let required = |ui: &HeadlessUi| {
+        ui.widget(ui.only(WidgetKind::TextInput))
+            .chrome
+            .a11y_required
+    };
+    assert_eq!(help(&ui).as_deref(), Some("Shown to others."));
+    assert!(required(&ui));
+
+    ui.core()
+        .apply_ops(&[prop(1, "help", Value::Null)])
+        .unwrap();
+    ui.flush();
+    assert_eq!(help(&ui), None, "a cleared help clears the description");
+    assert!(required(&ui));
+
+    ui.core()
+        .apply_ops(&[prop(1, "required", Value::Bool(false))])
+        .unwrap();
+    ui.flush();
+    assert!(!required(&ui), "required off clears the mark");
+    let input = ui.only(WidgetKind::TextInput);
+    assert_eq!(ui.widget(input).a11y_label.as_deref(), Some("Name"));
+}
+
+/// A control the client inserts later into a primitive a field adopted
+/// gets the field's label, description and required mark.
+#[test]
+fn a_control_inserted_later_into_a_fields_primitive_gets_its_defaults() {
+    let mut ui = client(&[
+        create(1, "Field"),
+        prop(1, "label", text("Name")),
+        prop(1, "help", text("Shown to others.")),
+        prop(1, "required", Value::Bool(true)),
+        column(2),
+        slot(1, "control", 2),
+        open(1),
+    ]);
+    ui.core()
+        .apply_ops(&[primitive(3, NodeKind::TextInput), insert(2, 3)])
+        .unwrap();
+    ui.flush();
+    let input = ui.widget(ui.only(WidgetKind::TextInput));
+    assert_eq!(input.a11y_label.as_deref(), Some("Name"));
+    assert_eq!(input.a11y_help.as_deref(), Some("Shown to others."));
+    assert!(input.chrome.a11y_required);
+}
+
+/// A control the client inserts later under a control size scope takes
+/// its size.
+#[test]
+fn a_control_inserted_later_under_a_control_size_scope_takes_its_size() {
+    use crate::protocol::ControlSize;
+    use crate::Prop;
+    let mut ui = client(&[
+        create(1, "ControlSizeScope"),
+        prop(1, "controlSize", text("Small")),
+        column(2),
+        slot(1, "content", 2),
+        open(1),
+    ]);
+    ui.core()
+        .apply_ops(&[
+            primitive(3, NodeKind::Button),
+            Op::SetProp {
+                id: NodeId(3),
+                prop: Prop::Text("Late".into()),
+            },
+            insert(2, 3),
+        ])
+        .unwrap();
+    ui.flush();
+    let late = ui.find_by_text("Late").unwrap();
+    assert_eq!(ui.widget(late).control_size, ControlSize::Small);
+}
+
+// ---------------------------------------------------------------------------
+// App shell kinds
+
+fn selected_event(id: u64, keys: &[&str]) -> AppEvent {
+    AppEvent::Node {
+        id: NodeId(id),
+        seq: 0,
+        kind: NodeEventKind::Selected(keys.iter().map(|k| k.to_string()).collect()),
+    }
+}
+
+/// A sidebar shows its destinations and reports the user's choice, not
+/// the client's.
+#[test]
+fn a_sidebar_reports_the_users_choice_not_the_clients() {
+    let mut ui = client(&[
+        create(1, "Sidebar"),
+        prop(1, "items", rows()),
+        prop(1, "selected", text("a")),
+        Op::Listen {
+            id: NodeId(1),
+            events: EventMask::SELECTION,
+        },
+        open(1),
+    ]);
+    click_row(&mut ui, "Beta");
+    assert_eq!(ui.core().take_app_events(), [selected_event(1, &["b"])]);
+    ui.core()
+        .apply_ops(&[prop(1, "selected", text("a"))])
+        .unwrap();
+    ui.flush();
+    assert_eq!(ui.core().take_app_events(), [], "the client's own change");
+}
+
+/// Tabs show the selected tab's content, keep the others, and report the
+/// user's switch.
+#[test]
+fn tabs_show_the_selected_content_and_report_the_users_switch() {
+    let mut ui = client(&[
+        create(1, "Tabs"),
+        prop(1, "tabs", rows()),
+        prop(1, "selected", text("b")),
+        create(2, "Button"),
+        prop(2, "label", text("One")),
+        create(3, "Button"),
+        prop(3, "label", text("Two")),
+        slot(1, "content", 2),
+        slot(1, "content", 3),
+        Op::Listen {
+            id: NodeId(1),
+            events: EventMask::SELECTION,
+        },
+        open(1),
+    ]);
+    let shown = |ui: &HeadlessUi, title: &str| {
+        let w = ui.widget(ui.find_by_text(title).unwrap());
+        !w.hidden && w.frame.width > 0.0
+    };
+    assert!(shown(&ui, "Two") && !shown(&ui, "One"));
+    let one = ui.find_by_text("One").unwrap();
+    press(&mut ui, "Alpha");
+    ui.flush();
+    assert_eq!(ui.core().take_app_events(), [selected_event(1, &["a"])]);
+    assert!(shown(&ui, "One") && !shown(&ui, "Two"));
+    assert_eq!(ui.find_by_text("One"), Some(one), "kept, not rebuilt");
+}

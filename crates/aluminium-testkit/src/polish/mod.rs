@@ -38,27 +38,51 @@
 //! | `form.label:g`, `form.control:g`, `form.row:g` | [`form_columns_align`] |
 //! | `vstack.item:g` | [`leading_edges_align`] |
 //! | `dialog.button:g` | [`button_order`] |
+//! | `form.label:g` beside `form.control:g` | [`baselines_align`] |
+//! | `metric.<metric>:g` | [`metric_matches_platform`] |
+//!
+//! Tags also come from `.polish_tag(...)` (core-only metadata the content
+//! components set, read through `UiCore::polish_tag`), parsed the same
+//! way, so a scene built from the real `Form` is checked like a hand-built
+//! one.
 //!
 //! [`no_clipped_text`], [`hit_targets`], [`pixel_grid`] and
 //! [`contrast_in_layout`] check every widget, tagged or not.
-//! [`theme_contrast`] checks the built-in themes' token pairs.
+//! [`theme_contrast`] checks the built-in themes' token pairs, through the
+//! core's `Theme::contrast_issues`. [`command_reachability`] checks the
+//! commands a mount declares ([`MountOptions::commands`]) against the menu
+//! bar, toolbars and context menus the core sent.
 //!
-//! `baselines_align` and `metric_matches_platform` need readbacks from the
-//! backends' Phase D, and `command_reachability` needs WS-10 Phase B's
-//! commands; they arrive with WS-7 Phase D.
+//! # Native layouts
+//!
+//! [`native::mount_on`] builds the same [`Layout`] from a backend's test
+//! driver: the props and tags of a headless shadow of the same app, the
+//! frames, visibility, scale (and, where a backend reports them, first
+//! baselines and alignment rects) read back from the native widgets. The
+//! assertions then run on the native layout unchanged
+//! (`tests/polish_native.rs`).
 
 mod contrast;
 mod model;
+pub mod native;
+pub use native::mount_native;
 pub mod scenes;
 
 pub use contrast::{
-    contrast_ratio, relative_luminance, theme_contrast, theme_contrast_with, ContrastPair,
+    contrast_ratio, relative_luminance, theme_contrast, theme_contrast_exceptions,
+    theme_contrast_with, CONTRAST_PAIRS,
 };
-pub use model::{mount, mount_with, Layout, MountOptions, Node, PresetMetrics, WindowLayout};
+pub use model::{
+    mount, mount_with, Controls, Layout, MountOptions, Node, PresetMetrics, WindowLayout,
+};
 
-use aluminium_core::theme::{ButtonOrder, Idiom, LabelAlignment, LayoutMetrics, Space, Theme};
+use aluminium_core::protocol::ToolbarItemKind;
+use aluminium_core::theme::{
+    ButtonOrder, Idiom, LabelAlignment, LayoutMetrics, Platform, Space, Theme,
+};
 use aluminium_core::{
-    ButtonRole, NativeParent, Rect, TextAlign, TextStyle, WidgetId, WidgetKind, WindowId,
+    ButtonRole, MenuRole, NativeMenuItem, NativeParent, Rect, Shortcut, TextAlign, TextStyle,
+    WidgetId, WidgetKind, WindowId,
 };
 use aluminium_core::{HeuristicMeasurer, TextMeasurer};
 use std::fmt;
@@ -189,20 +213,24 @@ impl Tag {
     }
 }
 
-/// Every assertion of this phase that runs on one layout, in order:
-/// spacing, margin, form columns, leading edges, clipped text, hit
-/// targets, button order and contrast. [`pixel_grid`] and the 200% text
-/// check need their own mounts (see [`check_scene`]).
+/// Every assertion that runs on one layout, in order: spacing, margin,
+/// form columns, baselines, leading edges, clipped text, hit targets,
+/// button order, contrast, platform metrics and command reachability.
+/// [`pixel_grid`] and the 200% text check need their own mounts (see
+/// [`check_scene`]).
 pub fn check_layout(layout: &Layout) -> Vec<Violation> {
     let mut all = Vec::new();
     all.extend(spacing_on_scale(layout));
     all.extend(window_margin(layout));
     all.extend(form_columns_align(layout));
+    all.extend(baselines_align(layout));
     all.extend(leading_edges_align(layout));
     all.extend(no_clipped_text(layout));
     all.extend(hit_targets(layout));
     all.extend(button_order(layout));
     all.extend(contrast_in_layout(layout));
+    all.extend(metric_matches_platform(layout));
+    all.extend(command_reachability(layout));
     all
 }
 
@@ -214,7 +242,15 @@ pub fn check_scene(
     size: (f32, f32),
     content: impl Fn() -> aluminium_core::View + Clone + 'static,
 ) -> Vec<Violation> {
-    let base = MountOptions::new(preset, size);
+    check_scene_with(MountOptions::new(preset, size), content)
+}
+
+/// [`check_scene`] with mount options (a menu bar, a toolbar, declared
+/// commands, another theme or control metrics).
+pub fn check_scene_with(
+    base: MountOptions,
+    content: impl Fn() -> aluminium_core::View + Clone + 'static,
+) -> Vec<Violation> {
     let layout = mount_with(base.clone(), content.clone());
     let mut all = check_layout(&layout);
     for scale in PIXEL_GRID_SCALES {
@@ -501,10 +537,11 @@ pub fn form_columns_align(layout: &Layout) -> Vec<Violation> {
         if rows.is_empty() {
             // The content components' grouped style: rows sit directly on
             // a painted `form.group` surface (it is there, unpainted, in
-            // the other styles too).
+            // the other styles too: with no background, or a transparent
+            // one).
             rows = tagged("form.group")
                 .into_iter()
-                .filter(|g| g.background.is_some())
+                .filter(|g| g.background.is_some_and(|bg| layout.rgba(bg).a > 0))
                 .collect();
         }
         if !rows.is_empty() {
@@ -651,8 +688,10 @@ pub fn leading_edges_align(layout: &Layout) -> Vec<Violation> {
 
 /// **`no_clipped_text`**: no widget's measured text exceeds the room its
 /// frame leaves for text (the frame less the kind's chrome). Wrapping text
-/// is measured at that width and must fit its height; other text must fit
-/// both. Text the app asked to truncate is exempt.
+/// is measured at that width and must fit its height, and since it breaks
+/// between words, never inside one, each word must fit the width on its
+/// own (however tall the frame); other text must fit both. Text the app
+/// asked to truncate is exempt.
 pub fn no_clipped_text(layout: &Layout) -> Vec<Violation> {
     let mut out = Vec::new();
     for node in layout.nodes.iter().filter(|n| n.visible && n.has_text()) {
@@ -660,6 +699,24 @@ pub fn no_clipped_text(layout: &Layout) -> Vec<Violation> {
             continue;
         }
         let room = node.text_room();
+        if node.wrap {
+            let widest = node
+                .text
+                .split_whitespace()
+                .map(|word| (word, measure(word, &node.font, None).width))
+                .max_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((word, width)) = widest.filter(|(_, w)| *w > room.0 + EPSILON) {
+                out.push(violation(
+                    "no_clipped_text",
+                    format!(
+                        "{}: the word {word:?} needs {width} but the wrapped frame leaves {}",
+                        layout.describe(node),
+                        room.0
+                    ),
+                ));
+                continue;
+            }
+        }
         let measured = node.measure(if node.wrap { Some(room.0) } else { None });
         let over_w = !node.wrap && measured.width > room.0 + EPSILON;
         let over_h = measured.height > room.1 + EPSILON;
@@ -709,11 +766,13 @@ pub fn hit_targets(layout: &Layout) -> Vec<Violation> {
 // ---------------------------------------------------------------------------
 // pixel_grid
 
-/// **`pixel_grid`**: every frame edge is on a device pixel at the window's
-/// scale. Mount at each of [`PIXEL_GRID_SCALES`] to cover them.
+/// **`pixel_grid`**: every visible frame edge is on a device pixel at the
+/// window's scale. Mount at each of [`PIXEL_GRID_SCALES`] to cover them. A
+/// hidden widget (or one in a hidden container) draws nothing, and the core
+/// leaves its last frame unsnapped, so it is not checked.
 pub fn pixel_grid(layout: &Layout) -> Vec<Violation> {
     let mut out = Vec::new();
-    for node in &layout.nodes {
+    for node in layout.nodes.iter().filter(|n| n.visible) {
         let scale = layout.window(node.window).map_or(1.0, |w| w.scale);
         let f = node.frame;
         let edges = [
@@ -846,6 +905,372 @@ pub fn contrast_in_layout(layout: &Layout) -> Vec<Violation> {
                     layout.appearance
                 ),
             ));
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// baselines_align
+
+/// **`baselines_align`**: in each form, a label and the control beside it
+/// (a `form.control` of the same group whose vertical span overlaps the
+/// label's and which starts at or after the label's end) share a first
+/// baseline within one device pixel at the window's scale. Baselines are
+/// [`Node::first_baseline`]: a native readback where the backend reports
+/// one, else what the control draws by its metrics. A stacked label (above
+/// its control) and a control that draws no text (a switch, a slider) have
+/// nothing to share, so are not compared.
+pub fn baselines_align(layout: &Layout) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for form in layout.groups_of("form.") {
+        let controls = layout.tagged("form.control", &form);
+        for label in layout.tagged("form.label", &form) {
+            let Some(label_baseline) = label.first_baseline() else {
+                continue;
+            };
+            let overlaps = |c: &&&Node| {
+                c.frame.y < label.frame.y + label.frame.height - EPSILON
+                    && label.frame.y < c.frame.y + c.frame.height - EPSILON
+                    && c.frame.x >= label.frame.x + label.frame.width - EPSILON
+            };
+            let Some(control) = controls
+                .iter()
+                .filter(overlaps)
+                .min_by(|a, b| a.frame.x.total_cmp(&b.frame.x))
+            else {
+                continue;
+            };
+            let Some(control_baseline) = control.first_baseline() else {
+                continue;
+            };
+            let scale = layout.window(label.window).map_or(1.0, |w| w.scale);
+            let pixel = 1.0 / scale;
+            let apart = (label_baseline - control_baseline).abs();
+            if apart > pixel + EPSILON {
+                out.push(violation(
+                    "baselines_align",
+                    format!(
+                        "form {form:?}: {} has its first baseline at {label_baseline}, {apart} \
+                         from {} at {control_baseline} (more than one device pixel, {pixel})",
+                        layout.describe(label),
+                        layout.describe(control)
+                    ),
+                ));
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// metric_matches_platform
+
+/// What a platform's own containers and controls produce, which
+/// [`metric_matches_platform`] holds a layout to.
+///
+/// Headless it is what the platform's preset declares
+/// ([`PlatformReference::of`]): its [`LayoutMetrics`] table
+/// (`DESIGN_SYSTEM.md` §6.1) and its theme's regular control height. A
+/// native harness that can measure the platform's own containers
+/// (`NSStackView`'s default spacing, a `GtkBox`'s, a native text field's
+/// fitting height) builds one from those readbacks instead and passes it
+/// with [`MountOptions::reference`]; no backend reports them yet (their
+/// Phase D).
+#[derive(Clone, PartialEq, Debug)]
+pub struct PlatformReference {
+    /// Where the values come from, for messages.
+    pub source: String,
+    pub layout: LayoutMetrics,
+    /// The height of a regular push button or text field.
+    pub control_height: f32,
+}
+
+impl PlatformReference {
+    /// The values `preset` declares: [`Preset::layout_metrics`] and its
+    /// theme's `control_height_regular`.
+    pub fn of(preset: Preset) -> Self {
+        Self {
+            source: format!("the {preset} preset's declared values"),
+            layout: preset.layout_metrics(),
+            control_height: preset.theme().metrics.control_height_regular,
+        }
+    }
+
+    /// The reference value of a metric probe (`metric.<name>`): a
+    /// [`Space`] by its `LayoutMetrics` field name (`control`, `related`,
+    /// `group`, `section_header`, `button`, `window_margin`,
+    /// `row_inset_horizontal`, `row_inset_vertical`), or `control_height`.
+    pub fn value(&self, name: &str) -> Option<f32> {
+        let l = &self.layout;
+        Some(match name {
+            "window_margin" => l.window_margin,
+            "control" => l.control,
+            "related" => l.related,
+            "group" => l.group,
+            "section_header" => l.section_header,
+            "button" => l.button,
+            "row_inset_horizontal" => l.row_inset_horizontal,
+            "row_inset_vertical" => l.row_inset_vertical,
+            "control_height" => self.control_height,
+            _ => return None,
+        })
+    }
+}
+
+/// The `LayoutMetrics` fields [`metric_matches_platform`] compares, by
+/// name.
+const LAYOUT_FIELDS: [&str; 8] = [
+    "window_margin",
+    "control",
+    "related",
+    "group",
+    "section_header",
+    "button",
+    "row_inset_horizontal",
+    "row_inset_vertical",
+];
+
+/// **`metric_matches_platform`**: the layout metrics in use are the
+/// platform's.
+///
+/// * **Reported.** The backend's reported table
+///   (`PlatformMetrics::layout_metrics` of the metrics laid out with)
+///   equals the [`PlatformReference`]'s, field by field, unless the
+///   metrics are the core's defaults ([`Controls::CoreDefault`]: a test
+///   driver in heuristic mode reports macOS's table whatever the host,
+///   which says nothing about the platform).
+/// * **Produced.** Each metric probe produces the reference value: the
+///   gaps between consecutive `metric.<space>:g` siblings (along the axis
+///   they are stacked on) equal that space, and each `metric.control_height`
+///   frame is the reference control height. A probe is a container left at
+///   its defaults (a `VStack`'s gap is `Space::Control`), so this measures
+///   what the container produces, in the layout as laid out (natively:
+///   read back).
+pub fn metric_matches_platform(layout: &Layout) -> Vec<Violation> {
+    let mut out = Vec::new();
+    let reference = &layout.reference;
+    if layout.metrics.controls == Controls::Preset {
+        let reported = aluminium_core::metrics::PlatformMetrics::layout_metrics(&layout.metrics);
+        let reported = PlatformReference {
+            source: String::new(),
+            layout: reported,
+            control_height: reference.control_height,
+        };
+        for name in LAYOUT_FIELDS {
+            let (have, want) = (reported.value(name), reference.value(name));
+            if let (Some(have), Some(want)) = (have, want) {
+                if (have - want).abs() > EPSILON {
+                    out.push(violation(
+                        "metric_matches_platform",
+                        format!(
+                            "the backend reports {name} = {have}, but {} is {want}",
+                            reference.source
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    let mut probes: Vec<(String, String)> = layout
+        .nodes
+        .iter()
+        .flat_map(|n| n.tags.iter())
+        .filter(|t| t.component() == "metric")
+        .map(|t| (t.name.clone(), t.group.clone()))
+        .collect();
+    probes.sort();
+    probes.dedup();
+    for (name, group) in probes {
+        let metric = name.trim_start_matches("metric.");
+        let Some(want) = reference.value(metric) else {
+            out.push(violation(
+                "metric_matches_platform",
+                format!("{name}:{group}: no such metric"),
+            ));
+            continue;
+        };
+        let nodes = layout.tagged(&name, &group);
+        if metric == "control_height" {
+            for node in nodes {
+                if (node.frame.height - want).abs() > EPSILON {
+                    out.push(violation(
+                        "metric_matches_platform",
+                        format!(
+                            "{} is {} tall, but {} gives a control {want} tall",
+                            layout.describe(node),
+                            node.frame.height,
+                            reference.source
+                        ),
+                    ));
+                }
+            }
+            continue;
+        }
+        for pair in nodes.windows(2) {
+            let (a, b) = (&pair[0].frame, &pair[1].frame);
+            let vertical = b.y >= a.y + a.height - EPSILON;
+            let gap = if vertical {
+                b.y - (a.y + a.height)
+            } else {
+                b.x - (a.x + a.width)
+            };
+            if (gap - want).abs() > EPSILON {
+                out.push(violation(
+                    "metric_matches_platform",
+                    format!(
+                        "the {} gap between {} and {} is {gap}, but {} gives {metric} = {want}",
+                        if vertical { "vertical" } else { "horizontal" },
+                        layout.describe(pair[0]),
+                        layout.describe(pair[1]),
+                        reference.source
+                    ),
+                ));
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// command_reachability
+
+/// A command the app declares: what [`command_reachability`] needs to find
+/// on screen. Until a command type exists in the core (WS-10 Phase B), an
+/// app or scene lists its commands with [`MountOptions::commands`] and the
+/// check matches them, by title or standard role, against the menu items
+/// and toolbar items the core sent.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Command {
+    /// The title a menu or toolbar item shows for it.
+    pub title: String,
+    /// The standard role that performs it, which matches a role item
+    /// whatever its (localized) title.
+    pub role: Option<MenuRole>,
+    /// Its keyboard shortcut, which must then be bound.
+    pub shortcut: Option<Shortcut>,
+}
+
+impl Command {
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            role: None,
+            shortcut: None,
+        }
+    }
+
+    /// The command a standard role performs (Copy, Close Window, ...).
+    pub fn role(role: MenuRole) -> Self {
+        Self {
+            title: role.title().to_string(),
+            role: Some(role),
+            shortcut: role.shortcut(),
+        }
+    }
+
+    pub fn shortcut(mut self, shortcut: Shortcut) -> Self {
+        self.shortcut = Some(shortcut);
+        self
+    }
+
+    fn matches_item(&self, item: &NativeMenuItem) -> bool {
+        match (self.role, item.role) {
+            (Some(want), Some(have)) => want == have,
+            _ => item.title == self.title,
+        }
+    }
+}
+
+/// **`command_reachability`**: every declared command
+/// ([`Layout::commands`]) is reachable on the layout's idiom through a
+/// toolbar, a menu or a context menu.
+///
+/// * The menu bar the core sent counts on every idiom: the global menu bar
+///   on macOS, the window's menu or command bar on Windows, the primary
+///   menu on GNOME ([`MenuPlacement`](aluminium_core::theme::MenuPlacement)).
+///   An item whose role exists only on macOS
+///   ([`MenuRole::is_macos_only`]) counts only under the macOS idiom:
+///   other backends leave it out.
+/// * A toolbar button (or search field) titled like the command counts on
+///   every idiom: a backend without native toolbars gets it composed.
+/// * A context menu item counts on every idiom.
+/// * A keyboard shortcut alone does not: it is invisible. A command that
+///   declares one must also have it bound, by a menu item showing it or a
+///   control's key equivalent.
+///
+/// Built over the protocol's menus and toolbars until WS-10 Phase B's
+/// command type lands; then commands come from the app and this check
+/// reads them instead of [`MountOptions::commands`].
+pub fn command_reachability(layout: &Layout) -> Vec<Violation> {
+    let idiom = layout.theme.idiom.platform;
+    let mut out = Vec::new();
+    let shown_here = |item: &NativeMenuItem| {
+        idiom == Platform::MacOS || !item.role.is_some_and(MenuRole::is_macos_only)
+    };
+    let menu_items: Vec<&NativeMenuItem> = layout
+        .menu_bar
+        .iter()
+        .flat_map(|m| m.items())
+        .filter(|i| shown_here(i))
+        .collect();
+    let context_items: Vec<&NativeMenuItem> = layout
+        .context_menus
+        .iter()
+        .flat_map(|(_, m)| m.items())
+        .collect();
+    for command in &layout.commands {
+        let in_menu = menu_items.iter().any(|i| command.matches_item(i));
+        let in_context = context_items.iter().any(|i| command.matches_item(i));
+        let in_toolbar = layout.toolbars.iter().any(|(_, t)| {
+            t.items.iter().any(|i| {
+                matches!(
+                    i.kind,
+                    ToolbarItemKind::Button | ToolbarItemKind::Search { .. }
+                ) && i.title == command.title
+            })
+        });
+        if !(in_menu || in_context || in_toolbar) {
+            let hidden_role = layout
+                .menu_bar
+                .iter()
+                .flat_map(|m| m.items())
+                .any(|i| command.matches_item(i));
+            out.push(violation(
+                "command_reachability",
+                format!(
+                    "the command {:?} is in no menu, toolbar or context menu on the {} idiom{}",
+                    command.title,
+                    layout.preset,
+                    if hidden_role {
+                        " (its only item has a macOS-only role, which this platform leaves out)"
+                    } else if command.shortcut.is_some() {
+                        " (only its shortcut reaches it)"
+                    } else {
+                        ""
+                    }
+                ),
+            ));
+        }
+        if let Some(shortcut) = command.shortcut {
+            let bound = menu_items
+                .iter()
+                .chain(&context_items)
+                .any(|i| command.matches_item(i) && i.shortcut == Some(shortcut))
+                || layout
+                    .nodes
+                    .iter()
+                    .any(|n| n.visible && n.key_equivalent == Some(shortcut));
+            if !bound {
+                out.push(violation(
+                    "command_reachability",
+                    format!(
+                        "the command {:?} declares the shortcut {shortcut:?}, but no menu item \
+                         for it shows it and no control binds it",
+                        command.title
+                    ),
+                ));
+            }
         }
     }
     out

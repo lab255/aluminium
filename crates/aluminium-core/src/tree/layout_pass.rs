@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 /// `layout::measure` plus the label text policies the runtime tracks
 /// (`LineLimit`, `Truncation`).
-fn measure_with_policy(
+pub(crate) fn measure_with_policy(
     known: taffy::Size<Option<f32>>,
     available: taffy::Size<taffy::AvailableSpace>,
     ctx: Option<&MeasureCtx>,
@@ -32,13 +32,17 @@ fn measure_with_policy(
         size.height = size.height.min(policy.line_limit as f32 * line + insets);
     }
     // A truncating single-line label can shrink to nothing: the backend
-    // cuts it with an ellipsis instead of overflowing.
-    if policy.truncation != Truncation::None
-        && !ctx.wrap
-        && known.width.is_none()
-        && available.width == taffy::AvailableSpace::MinContent
-    {
-        size.width = layout::chrome(ctx, metrics).width;
+    // cuts it with an ellipsis instead of overflowing. So its min-content
+    // width is its chrome, and given a definite width it takes no more
+    // (a grid item's automatic minimum is measured that way, at its
+    // track's width).
+    if policy.truncation != Truncation::None && !ctx.wrap && known.width.is_none() {
+        let chrome = layout::chrome(ctx, metrics).width;
+        match available.width {
+            taffy::AvailableSpace::MinContent => size.width = chrome,
+            taffy::AvailableSpace::Definite(w) => size.width = size.width.min(w.max(chrome)),
+            taffy::AvailableSpace::MaxContent => {}
+        }
     }
     size
 }
@@ -97,7 +101,15 @@ impl Tree {
             relax_scroll_ancestors(nodes, taffy, root);
             // WS-9 Phase D: margins that need no layout first, so the
             // semantic rounds below only run when a baseline moves.
-            layout::apply_static_semantics(nodes, taffy, root, measurer.as_ref(), metrics.as_ref());
+            let mut semantics = layout::SemanticState::new(text_policies);
+            layout::apply_static_semantics(
+                nodes,
+                taffy,
+                root,
+                measurer.as_ref(),
+                metrics.as_ref(),
+                &mut semantics,
+            );
 
             let compute = |taffy: &mut taffy::TaffyTree<MeasureCtx>| {
                 taffy
@@ -127,8 +139,14 @@ impl Tree {
             // rounds; see `layout::SEMANTIC_ROUNDS`).
             let mut settled = false;
             for _ in 0..layout::SEMANTIC_ROUNDS {
-                if !layout::apply_semantics(nodes, taffy, root, measurer.as_ref(), metrics.as_ref())
-                {
+                if !layout::apply_semantics(
+                    nodes,
+                    taffy,
+                    root,
+                    measurer.as_ref(),
+                    metrics.as_ref(),
+                    &mut semantics,
+                ) {
                     settled = true;
                     break;
                 }
@@ -141,7 +159,8 @@ impl Tree {
                         taffy,
                         root,
                         measurer.as_ref(),
-                        metrics.as_ref()
+                        metrics.as_ref(),
+                        &mut semantics,
                     ),
                 "layout semantics did not settle in {} rounds",
                 layout::SEMANTIC_ROUNDS

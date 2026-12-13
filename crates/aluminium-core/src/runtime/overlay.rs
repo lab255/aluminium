@@ -67,15 +67,28 @@ pub(super) fn forget_window(
 #[derive(Clone)]
 pub(crate) struct OverlayMount {
     core: Weak<RefCell<CoreInner>>,
-    open: Signal<bool>,
+    /// `None` for a mount that was never shown, which owns no signal.
+    open: Option<Signal<bool>>,
 }
 
 impl OverlayMount {
+    /// A mount that was never shown: closed from the start. It allocates
+    /// nothing in the reactive runtime.
+    pub(crate) fn closed() -> Self {
+        Self {
+            core: Weak::new(),
+            open: None,
+        }
+    }
+
     /// Unmount the overlay's content. Returns whether it was open.
     pub(crate) fn close(&self) -> bool {
-        let was_open = self.open.try_get().unwrap_or(false);
+        let Some(open) = self.open else {
+            return false;
+        };
+        let was_open = open.try_get().unwrap_or(false);
         if was_open {
-            let _ = self.open.try_set(false);
+            let _ = open.try_set(false);
             if let Some(core) = self.core.upgrade() {
                 super::context::release_parked(&core);
             }
@@ -84,7 +97,7 @@ impl OverlayMount {
     }
 
     pub(crate) fn is_open(&self) -> bool {
-        self.open.try_get().unwrap_or(false)
+        self.open.and_then(|open| open.try_get()).unwrap_or(false)
     }
 }
 
@@ -133,7 +146,7 @@ pub(crate) fn mount_overlay(style: Style, content: Rc<dyn Fn() -> View>) -> Opti
         });
     Some(OverlayMount {
         core: Rc::downgrade(&rc),
-        open,
+        open: Some(open),
     })
 }
 

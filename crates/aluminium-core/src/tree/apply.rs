@@ -17,9 +17,25 @@ impl Tree {
         self.key(id)
     }
 
-    /// Apply one op from an ops client.
+    /// Apply one op from an ops client. Composites and themes need the
+    /// runtime, which handles those ops itself
+    /// (`composite::host::apply_op`); here they fail with
+    /// [`OpError::NeedsRuntime`].
     pub(crate) fn apply_client_op(&mut self, op: Op) -> Result<(), OpError> {
         match op {
+            Op::CreateNode {
+                id,
+                kind: super::NodeKind::Composite(_),
+            } => return Err(OpError::NeedsRuntime(id)),
+            Op::SetCompositeProp { id, .. } => return Err(OpError::NeedsRuntime(id)),
+            Op::InsertSlotChild { parent, .. } => return Err(OpError::NeedsRuntime(parent)),
+            Op::SetTheme { target, .. } => {
+                let id = match target {
+                    super::composite::ThemeTarget::Node(id) => id,
+                    _ => NodeId(0),
+                };
+                return Err(OpError::NeedsRuntime(id));
+            }
             Op::CreateNode { id, kind } => {
                 if id.0 >= NodeId::RESERVED {
                     return Err(OpError::ReservedId(id));
@@ -68,7 +84,11 @@ impl Tree {
                 }
                 let key = self.owned(root)?;
                 let node = &self.nodes[key];
-                if node.parent.is_some() || node.window.is_some() || node.is_root {
+                if node.parent.is_some()
+                    || node.window.is_some()
+                    || node.is_root
+                    || node.slot_owner.is_some()
+                {
                     return Err(OpError::RootNotDetached(root));
                 }
                 self.open_window(window, &options, key, true);
@@ -133,7 +153,10 @@ impl Tree {
         let parent_key = self.owned(parent)?;
         let child_key = self.owned(child)?;
         let cannot = OpError::CannotInsert { parent, child };
-        if self.nodes[child_key].is_root || child_key == parent_key {
+        if self.nodes[child_key].is_root
+            || child_key == parent_key
+            || self.nodes[child_key].slot_owner.is_some()
+        {
             return Err(cannot);
         }
         let position = |tree: &Tree, of: NodeId| -> Result<usize, OpError> {
@@ -163,19 +186,32 @@ impl Tree {
             }
             Some(_) => Err(cannot),
             None => {
-                // `child` must not be `parent` or one of its ancestors.
-                let mut cursor = self.nodes[parent_key].parent;
-                while let Some(k) = cursor {
-                    if k == child_key {
-                        return Err(cannot);
-                    }
-                    cursor = self.nodes[k].parent;
+                // `child` must not be `parent` or one of its ancestors
+                // (slot owners included).
+                if self.is_within(parent_key, child_key) {
+                    return Err(cannot);
                 }
                 let at = before.map(|b| position(self, b)).transpose()?;
                 self.insert(parent_key, child_key, at);
                 Ok(())
             }
         }
+    }
+
+    /// Whether `key` is `ancestor` or below it, following parents and the
+    /// composites whose slots hold nodes.
+    pub(crate) fn is_within(&self, key: LKey, ancestor: LKey) -> bool {
+        let mut cursor = Some(key);
+        while let Some(k) = cursor {
+            if k == ancestor {
+                return true;
+            }
+            let node = &self.nodes[k];
+            cursor = node
+                .parent
+                .or_else(|| node.slot_owner.and_then(|o| self.ids.get(&o).copied()));
+        }
+        false
     }
 
     fn listen(&mut self, id: NodeId, events: EventMask) -> Result<(), OpError> {

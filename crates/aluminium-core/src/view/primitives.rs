@@ -252,7 +252,8 @@ impl Surface {
     /// `corner_radii` call wins. Animatable.
     pub fn corner_radii(mut self, radii: CornerRadii) -> Self {
         let el = self.el_mut();
-        el.props.retain(|p| !matches!(p, Prop::CornerRadius(_)));
+        // A token `corner_radius` is a reactive setter: clear it too.
+        el.clear_prop(Prop::CornerRadius(0.0));
         el.push_static_prop(Prop::CornerRadii(radii));
         self
     }
