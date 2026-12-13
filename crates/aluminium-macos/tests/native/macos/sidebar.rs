@@ -69,6 +69,10 @@ pub const TESTS: &[(&str, fn())] = &[
         "sidebar::a_fixed_pane_after_the_sidebar_keeps_its_exact_size",
         a_fixed_pane_after_the_sidebar_keeps_its_exact_size,
     ),
+    (
+        "sidebar::the_driver_says_when_a_hosted_divider_does_not_move",
+        the_driver_says_when_a_hosted_divider_does_not_move,
+    ),
 ];
 
 thread_local! {
@@ -269,12 +273,10 @@ fn the_hosted_sidebar_reports_drags_and_the_toggle_and_follows_the_core() {
     let split = only(&driver, WidgetKind::SplitView);
     take_changes();
 
-    // A drag on AppKit's divider, as AppKit's own tracking moves it (a
-    // synthetic drag cannot drive that loop: it reads the real mouse
-    // buttons): the core hears it and lays the panes out to match.
-    controller
-        .splitView()
-        .setPosition_ofDividerAtIndex(300.0, 0);
+    // A drag on AppKit's divider, through the driver (as AppKit's own
+    // tracking moves it): the core hears it and lays the panes out to
+    // match.
+    driver.drag_split_divider(split, 0, 300.0).unwrap();
     driver.pump(SETTLE);
     let last = take_changes().pop().expect("the drag is reported");
     assert_eq!(last.sizes[0], 300.0);
@@ -647,9 +649,8 @@ fn a_window_resize_is_neither_reported_nor_saved() {
         let mut driver = driver(autosaved_app());
         driver.pump(SETTLE);
         let controller = controller(&driver);
-        controller
-            .splitView()
-            .setPosition_ofDividerAtIndex(300.0, 0);
+        let split = only(&driver, WidgetKind::SplitView);
+        driver.drag_split_divider(split, 0, 300.0).unwrap();
         driver.pump(SETTLE);
         let last = take_changes().pop().expect("the drag is reported");
         assert_eq!(last.sizes[0], 300.0);
@@ -712,4 +713,44 @@ fn a_fixed_pane_after_the_sidebar_keeps_its_exact_size() {
         vec![(0.0, 200.0), (201.0, 400.0), (602.0, 298.0)],
         "each pane at its size, a 1 pt divider after each but the last"
     );
+    // The sidebar's divider moves, the fixed pane after it.
+    driver.drag_split_divider(split, 0, 250.0).unwrap();
+    driver.pump(SETTLE);
+    let after: Vec<f64> = driver
+        .split_panes(split)
+        .iter()
+        .map(|p| in_window(p).origin.x)
+        .collect();
+    assert_eq!(after, vec![0.0, 251.0, 652.0]);
+}
+
+/// `drag_split_divider` on a hosted divider that cannot move (a fixed
+/// sidebar) is an error, not a silent success.
+fn the_driver_says_when_a_hosted_divider_does_not_move() {
+    take_changes();
+    let app = App::new().window(
+        Window::new("Mailboxes", || {
+            SplitView::new()
+                .pane(
+                    Pane::new(Text::new("sidebar"))
+                        .size(220.0)
+                        .limits(220.0, 220.0)
+                        .sidebar(),
+                )
+                .pane(Pane::new(Text::new("content")))
+                .on_change(|c| CHANGES.with(|l| l.borrow_mut().push(c)))
+                .into()
+        })
+        .style(WindowStyle::Unified)
+        .size(800.0, 500.0),
+    );
+    let mut driver = driver(app);
+    driver.pump(SETTLE);
+    let controller = controller(&driver);
+    let split = only(&driver, WidgetKind::SplitView);
+    let moved = driver.drag_split_divider(split, 0, 300.0);
+    driver.pump(SETTLE);
+    assert!(moved.is_err(), "a divider that cannot move: {moved:?}");
+    assert_eq!(slot(&controller, 0).size.width, 220.0);
+    assert!(take_changes().is_empty());
 }

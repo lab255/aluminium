@@ -220,6 +220,11 @@ impl AluSplitView {
         self.setNeedsDisplay(true);
     }
 
+    /// The window whose sidebar layout hosts the panes, if one does.
+    pub(super) fn hosted_in(&self) -> Option<WindowId> {
+        self.ivars().hosted.get()
+    }
+
     /// Place the panes again (back from being hosted).
     pub(super) fn relayout(&self) {
         self.layout_panes();

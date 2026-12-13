@@ -2145,6 +2145,13 @@ impl MacosTestDriver {
     /// its leading edge: a press on the divider, a drag and a release,
     /// delivered through `-[NSApplication sendEvent:]` (the drag and the
     /// release are queued for the divider's tracking loop).
+    ///
+    /// Panes hosted in a window's sidebar layout have AppKit's divider,
+    /// whose tracking reads the real mouse buttons, so no synthetic drag
+    /// moves it: the divider is moved as that tracking moves it
+    /// (`setPosition:ofDividerAtIndex:`), clamped to the panes' limits.
+    /// An error when it does not move from where it was and is not at
+    /// `position`.
     pub fn drag_split_divider(
         &mut self,
         id: WidgetId,
@@ -2163,6 +2170,9 @@ impl MacosTestDriver {
         let at = split
             .divider_x(divider)
             .ok_or_else(|| format!("{id} shows no divider {divider}"))?;
+        if let Some(hosted) = split.hosted_in() {
+            return self.drag_hosted_divider(hosted, divider, f64::from(position));
+        }
         let height = split.bounds().size.height / 2.0;
         let point = |x: f32| {
             split.convertPoint_toView(objc2_foundation::NSPoint::new(f64::from(x), height), None)
@@ -2191,6 +2201,39 @@ impl MacosTestDriver {
         app.postEvent_atStart(&up, false);
         app.sendEvent(&down);
         Ok(())
+    }
+
+    /// `drag_split_divider` on panes hosted in `window`'s sidebar layout:
+    /// the divider after pane `divider` moved to `position` (the end of
+    /// the pane's slot, as the end of its container).
+    fn drag_hosted_divider(
+        &mut self,
+        window: WindowId,
+        divider: usize,
+        position: f64,
+    ) -> Result<(), String> {
+        let controller = self
+            .sidebar_controller(window)
+            .ok_or("the hosted split view has no controller")?;
+        let split = controller.splitView();
+        let end = |split: &objc2_app_kit::NSSplitView| {
+            let views = split.arrangedSubviews();
+            (divider < views.count()).then(|| {
+                let frame = views.objectAtIndex(divider).frame();
+                frame.origin.x + frame.size.width
+            })
+        };
+        let at = end(&split).ok_or_else(|| format!("no divider {divider}"))?;
+        split.setPosition_ofDividerAtIndex(position, divider as isize);
+        split.layoutSubtreeIfNeeded();
+        let now = end(&split).ok_or_else(|| format!("no divider {divider}"))?;
+        if (now - position).abs() < 0.5 || (now - at).abs() >= 0.5 {
+            Ok(())
+        } else {
+            Err(format!(
+                "divider {divider} stayed at {at} (asked for {position})"
+            ))
+        }
     }
 
     /// The x of divider `divider` of split view `id`, in its coordinates.
