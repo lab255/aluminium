@@ -553,6 +553,12 @@ impl Shared {
             entry.sidebar = Some(hosted);
         }
         split.set_hosted(Some(id));
+        // The plain split view hides a collapsed pane's container (and
+        // may have, laying out as the window changed above); hosted, the
+        // item collapses instead, and the container shows when it expands.
+        for container in &containers {
+            container.setHidden(false);
+        }
     }
 
     fn unhost_sidebar(

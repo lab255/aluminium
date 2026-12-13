@@ -57,6 +57,10 @@ pub const TESTS: &[(&str, fn())] = &[
         "sidebar::an_inspector_pane_is_an_inspector_item",
         an_inspector_pane_is_an_inspector_item,
     ),
+    (
+        "sidebar::a_sidebar_that_starts_collapsed_shows_its_pane_when_it_expands",
+        a_sidebar_that_starts_collapsed_shows_its_pane_when_it_expands,
+    ),
 ];
 
 thread_local! {
@@ -561,4 +565,44 @@ fn a_split_views_accessibility_tree_is_the_headless_one_hosted_or_not() {
             "roles {roles}\n--- native ---\n{actual}\n--- headless ---\n{expected}"
         );
     }
+}
+
+/// A sidebar collapsed from the start (a narrow window, `collapse_below`)
+/// shows its widgets once it expands: hosting does not carry over the
+/// plain split view's hiding of a collapsed pane.
+fn a_sidebar_that_starts_collapsed_shows_its_pane_when_it_expands() {
+    take_changes();
+    let app = App::new().window(
+        Window::new("Mailboxes", || sidebar_split(true).into())
+            .style(WindowStyle::Unified)
+            .size(500.0, 500.0),
+    );
+    let mut driver = driver(app);
+    let window = WindowId(1);
+    make_key(&mut driver, window);
+    driver.pump(SETTLE);
+    let controller = controller(&driver);
+    let items = items(&controller);
+    assert!(items[0].isCollapsed(), "collapsed below 600 pt");
+
+    driver.resize_window(window, 800.0, 500.0).unwrap();
+    settle_until(&mut driver, || {
+        !items[0].isCollapsed() && slot(&controller, 0).size.width == 220.0
+    });
+    assert!(!items[0].isCollapsed(), "expanded at 800 pt");
+    let split = only(&driver, WidgetKind::SplitView);
+    let container = driver.split_panes(split)[0].clone();
+    assert!(
+        container.isDescendantOf(&item_view(&items[0])),
+        "the sidebar's widgets are hosted in its item"
+    );
+    let frame = in_window(&container);
+    assert_eq!(frame.size.width, 220.0, "{frame:?}");
+    assert!(frame.size.height > 0.0, "{frame:?}");
+    assert!(
+        !container.isHiddenOrHasHiddenAncestor(),
+        "the sidebar's widgets are not hidden"
+    );
+    let inbox = driver.view(by_test_id(&driver, "inbox")).unwrap();
+    assert!(!inbox.isHiddenOrHasHiddenAncestor());
 }
