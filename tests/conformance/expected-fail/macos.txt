@@ -12,3 +12,7 @@
 # Alerts: the contract (Escape answers with the Cancel-role button), which
 # the reference does not follow yet.
 alert: step 4 mismatch #2.text — this backend follows the contract: dismissing presses Escape (MacosTestDriver::respond_to_next_alert(None)), which answers with the alert's Cancel-role button, so the app gets Some(1); the headless reference still reports None (closed without a button). Reference to follow the contract (wave 4, WS-1D2)
+
+# The WS-1 Phase D scenarios (WS-7 Phase D), on WS-4E's AppKit kinds.
+window-insets: step 0 mismatch #1.frame,#1.text — AppKit reports a full-size-content window's safe area as top 32, leading 0 (the label at [0,32 420x19], "top 32"); the headless reference uses HEADLESS_TITLEBAR_INSETS, top 28 and leading 78 past the traffic lights ([78,28 342x19], "top 28"). Either the backend reports the traffic lights' leading inset and the title bar's height, or the shadow takes the backend's insets (owner WS-4E with WS-7, wave 4)
+toolbar: step 0 mismatch window1.size — with a toolbar AppKit's content size is 520x332, the reference keeps 520x300: the backend grows the window's content by the toolbar's 32pt instead of keeping the requested content size (owner WS-4E, wave 4)

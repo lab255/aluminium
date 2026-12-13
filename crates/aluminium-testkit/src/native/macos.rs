@@ -79,8 +79,77 @@ impl DriverHooks for MacosTestDriver {
             // Another window takes key for a moment: AppKit cancels the
             // capture on resigning key (WS-4D).
             Input::PointerCancel { window } => self.take_pointer(*window),
-            other => refuse_unified(other),
+            // The page's own events, raised in the page through WebKit:
+            // a navigation goes through the backend's navigation delegate
+            // (and the core's decision), a title through WebKit's title
+            // observation, a message through the bridge's
+            // `window.aluminium.postMessage`.
+            Input::WebNavigate { id, url } => {
+                self.run_in_page(*id, &format!("location.href = {}", js_string(url)))?;
+                let target = url.clone();
+                let id = *id;
+                self.pump_until(WEB_SETTLE, |d| {
+                    d.web_view_url(id).as_deref() == Some(&target)
+                });
+                Ok(())
+            }
+            Input::WebSetPageTitle { id, title } => {
+                self.run_in_page(*id, &format!("document.title = {}", js_string(title)))?;
+                self.pump(WEB_SETTLE);
+                Ok(())
+            }
+            Input::WebPostFromPage { id, message } => {
+                self.run_in_page(
+                    *id,
+                    &format!("window.aluminium.postMessage({})", js_string(message)),
+                )?;
+                self.pump(WEB_SETTLE);
+                Ok(())
+            }
+            // AppKit's test driver records every OpenUrl and never opens
+            // it (`MacosTestDriver::opened_urls`), so interception is on
+            // from the start.
+            Input::InterceptOpenUrl => Ok(()),
+            other => {
+                super::hooks::forward_phase_d(self, other).unwrap_or_else(|| refuse_unified(other))
+            }
         }
+    }
+}
+
+/// How long a page event may take to reach the core.
+const WEB_SETTLE: Duration = Duration::from_millis(2000);
+
+/// `text` as a JavaScript string literal (JSON's escaping is valid
+/// JavaScript).
+fn js_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+trait RunInPage {
+    fn run_in_page(&mut self, id: WidgetId, script: &str) -> Result<(), String>;
+}
+
+impl RunInPage for MacosTestDriver {
+    /// Run `script` in web view `id`'s page, returning once WebKit has.
+    fn run_in_page(&mut self, id: WidgetId, script: &str) -> Result<(), String> {
+        self.evaluate_js(id, &format!("({script}, \"\")"), WEB_SETTLE)
+            .map(drop)
     }
 }
 
@@ -143,15 +212,35 @@ impl BackendTestDriver for NativeDriver {
     fn pump(&mut self, max: Duration) {
         self.driver.pump(max);
     }
+    /// The driver's snapshot; a log view's text, which the snapshot
+    /// leaves out, from its text storage (`MacosTestDriver::log_text`).
     fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
-        self.driver.snapshot(id)
+        let mut snapshot = self.driver.snapshot(id)?;
+        if snapshot.kind == WidgetKind::LogView && snapshot.text.is_none() {
+            snapshot.text = self.driver.log_text(id);
+        }
+        Some(snapshot)
     }
     fn perform(&mut self, id: WidgetId, action: NativeAction) {
         self.driver.perform(id, action);
     }
+    fn clipboard_text(&self) -> aluminium_core::inspect::DriverResult<Option<String>> {
+        BackendTestDriver::clipboard_text(&self.driver)
+    }
 }
 
 impl TestDriverExt for NativeDriver {
+    /// The URLs `OpenUrl` asked to open, as the driver recorded them
+    /// (never opened).
+    fn opened_urls(&self) -> Result<Vec<String>, String> {
+        Ok(self.driver.opened_urls())
+    }
+
+    /// What the backend declared to its core, for the shadow.
+    fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
+        Some(self.driver.core().capabilities())
+    }
+
     /// Resize with `setContentSize:` (AppKit then sends `windowDidResize:`
     /// to the backend's delegate) and close with `performClose:`, the
     /// close button's action (the delegate's `windowShouldClose:` asks the
@@ -251,9 +340,10 @@ impl TestDriverExt for NativeDriver {
         Some(out)
     }
 
-    /// Render the window's content view in process with
-    /// `cacheDisplayInRect:toBitmapImageRep:`, at the window's backing
-    /// scale. The capture changes no state: focus stays where it is (no
+    /// The backend driver's capture, or, while it has none, the content
+    /// view rendered in process with `cacheDisplayInRect:toBitmapImageRep:`
+    /// at the window's backing scale (`visual::capture::driver_first`).
+    /// The capture changes no state: focus stays where it is (no
     /// first-responder change, no blur), and a focused text view's caret,
     /// which blinks, is drawn transparent for the capture only.
     fn capture(&mut self, window: WindowId) -> Result<crate::visual::Image, String> {
@@ -284,23 +374,35 @@ impl TestDriverExt for NativeDriver {
             pocket.setHidden(true);
         }
         view.displayIfNeeded();
-        let bounds = view.bounds();
-        let cached = cache_display(&view, bounds);
-        // If the content view's cache drew nothing, render the window's
-        // frame view (which holds the content view and the title bar's
-        // views) and crop it to the content.
-        let image = match cached {
-            Ok(image) if !image.is_blank() => Ok(image),
-            // SAFETY: `superview` is a weak property; the content view is
-            // in the window for the whole capture.
-            first => match unsafe { view.superview() } {
-                Some(frame) => {
-                    let rect = view.convertRect_toView(bounds, Some(&frame));
-                    cache_display(&frame, rect).or(first)
+        // The backend's own capture first; the test kit's rendering only
+        // when it has none (`visual::capture`). Both inside the caret and
+        // pocket hiding above.
+        let scale = native.backingScaleFactor() as f32;
+        let image = crate::visual::capture::driver_first(
+            &self.driver,
+            window,
+            scale,
+            "cacheDisplayInRect",
+            || {
+                let bounds = view.bounds();
+                let cached = cache_display(&view, bounds);
+                // If the content view's cache drew nothing, render the
+                // window's frame view (which holds the content view and
+                // the title bar's views) and crop it to the content.
+                match cached {
+                    Ok(image) if !image.is_blank() => Ok(image),
+                    // SAFETY: `superview` is a weak property; the content
+                    // view is in the window for the whole capture.
+                    first => match unsafe { view.superview() } {
+                        Some(frame) => {
+                            let rect = view.convertRect_toView(bounds, Some(&frame));
+                            cache_display(&frame, rect).or(first)
+                        }
+                        None => first,
+                    },
                 }
-                None => first,
             },
-        };
+        );
         for pocket in &pockets {
             pocket.setHidden(false);
         }
@@ -468,6 +570,7 @@ fn image_of(
         height: h as u32,
         scale: if points > 0.0 { w as f32 / points } else { 1.0 },
         pixels,
+        source: None,
     })
 }
 

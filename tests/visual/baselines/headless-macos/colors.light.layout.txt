@@ -1,0 +1,22 @@
+window 1 "Color Mixer" 460x440
+  Scroll #1 [0,0 460x440]
+    Label #2 "R" [20,24 16x19]
+    Slider #3 [44,20 354x24] value=58
+    Label #4 "58" [406,24 34x19]
+    Label #5 "G" [20,56 16x19]
+    Slider #6 [44,52 354x24] value=123
+    Label #7 "123" [406,56 34x19]
+    Label #8 "B" [20,88 16x19]
+    Slider #9 [44,84 354x24] value=213
+    Label #10 "213" [406,88 34x19]
+    Surface #11 [20,128 420x72]
+    Label #12 "#3A7BD5" [193,206 74x24]
+    Label #13 "rgb(58, 123, 213)" [164,236 133x19]
+    Button #14 "Coral" [36,366 62x27]
+    Button #15 "Mint" [110,366 55x27]
+    Button #16 "Sky" [177,366 47x27]
+    Button #17 "Sun" [236,366 47x27]
+    Button #18 "Plum" [295,366 55x27]
+    Button #19 "Slate" [362,366 62x27]
+    Checkbox #20 "Web safe" [20,401 83x19] unchecked
+    Label #21 "snaps the mix to multiples of 51" [111,401 246x19]
