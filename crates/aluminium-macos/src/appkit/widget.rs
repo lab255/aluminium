@@ -99,9 +99,12 @@ pub(super) enum NativeWidget {
 pub(super) struct WidgetEntry {
     pub(super) kind: WidgetKind,
     pub(super) widget: NativeWidget,
-    /// Current font parameters, so `FontSize` and `Bold` compose.
+    /// Current font parameters, so `FontSize`, `Bold` and `FontWeight`
+    /// compose (the later of `Bold` and `FontWeight` wins).
     pub(super) font_size: f32,
-    pub(super) bold: bool,
+    pub(super) weight: aluminium_core::FontWeight,
+    /// A label's `LineHeight` multiple (`text::apply_line_height`).
+    pub(super) line_height: Option<f32>,
     pub(super) family: aluminium_core::FontFamily,
     /// A programmatic `Text` that arrived while an input method was
     /// composing in this text input, secure input or text area. Writing it
@@ -269,7 +272,8 @@ impl Shared {
             kind,
             widget,
             font_size: DEFAULT_FONT_SIZE,
-            bold: false,
+            weight: aluminium_core::FontWeight::REGULAR,
+            line_height: None,
             family: aluminium_core::FontFamily::System,
             deferred_text: None,
             has_a11y_help: false,
@@ -608,8 +612,24 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         }
         Prop::Bold(bold) => {
             if matches!(entry.kind, WidgetKind::Label) {
-                entry.bold = bold;
+                entry.weight = if bold {
+                    aluminium_core::FontWeight::BOLD
+                } else {
+                    aluminium_core::FontWeight::REGULAR
+                };
                 update_font(entry);
+            }
+        }
+        Prop::FontWeight(weight) => {
+            if matches!(entry.kind, WidgetKind::Label) {
+                entry.weight = weight;
+                update_font(entry);
+            }
+        }
+        Prop::LineHeight(multiple) => {
+            if matches!(entry.kind, WidgetKind::Label) {
+                let was = std::mem::replace(&mut entry.line_height, multiple);
+                text::set_line_height(entry, was);
             }
         }
         Prop::FontFamily(family) => {
@@ -794,7 +814,7 @@ pub(super) fn update_font(entry: &WidgetEntry) {
     if let NativeWidget::TextArea { text, .. } = &entry.widget {
         text.setFont(Some(&system_font(
             entry.font_size,
-            entry.bold,
+            entry.weight,
             entry.family,
         )));
         return;
@@ -803,7 +823,7 @@ pub(super) fn update_font(entry: &WidgetEntry) {
     // group's rows change size with it, so they are re-placed too.
     match &entry.widget {
         NativeWidget::RadioGroup { buttons, .. } => {
-            let font = system_font(entry.font_size, entry.bold, entry.family);
+            let font = system_font(entry.font_size, entry.weight, entry.family);
             for button in buttons {
                 button.setFont(Some(&font));
             }
@@ -818,7 +838,7 @@ pub(super) fn update_font(entry: &WidgetEntry) {
         } => {
             field.setFont(Some(&system_font(
                 entry.font_size,
-                entry.bold,
+                entry.weight,
                 entry.family,
             )));
             // The field's natural bezel height tracks the font; re-center
@@ -832,8 +852,9 @@ pub(super) fn update_font(entry: &WidgetEntry) {
     if let Some(control) = entry.control() {
         control.setFont(Some(&system_font(
             entry.font_size,
-            entry.bold,
+            entry.weight,
             entry.family,
         )));
     }
+    text::apply_line_height(entry);
 }

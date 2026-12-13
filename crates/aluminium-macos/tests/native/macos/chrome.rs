@@ -87,6 +87,14 @@ pub const TESTS: &[(&str, fn())] = &[
         selected_and_required_reach_appkit_accessibility,
     ),
     (
+        "chrome::a_numeric_weight_is_rendered_and_measured_at_that_weight",
+        a_numeric_weight_is_rendered_and_measured_at_that_weight,
+    ),
+    (
+        "chrome::line_height_is_rendered_and_measured_alike",
+        line_height_is_rendered_and_measured_alike,
+    ),
+    (
         "chrome::the_middle_button_is_reported",
         the_middle_button_is_reported,
     ),
@@ -762,4 +770,102 @@ fn selected_and_required_reach_appkit_accessibility() {
         "{tree}"
     );
     assert!(!tree.contains("\"Plain\" selected"), "{tree}");
+}
+
+// ---- text weight and line height ---------------------------------------------
+
+fn font_weight_of(font: &objc2_app_kit::NSFont) -> f64 {
+    use objc2_app_kit::{NSFontDescriptor, NSFontWeightTrait};
+    let traits = font
+        .fontDescriptor()
+        .objectForKey(unsafe { objc2_app_kit::NSFontTraitsAttribute });
+    let traits = traits
+        .and_then(|t| t.downcast::<NSDictionary>().ok())
+        .expect("font traits");
+    let _ = NSFontDescriptor::class();
+    let weight = traits
+        .objectForKey(unsafe { NSFontWeightTrait })
+        .and_then(|w| w.downcast::<objc2_foundation::NSNumber>().ok())
+        .expect("a weight trait");
+    weight.doubleValue()
+}
+
+/// A label at weight 600 is drawn in the semibold system font, and the core
+/// lays it out at the width AppKit needs for that font.
+fn a_numeric_weight_is_rendered_and_measured_at_that_weight() {
+    let app = App::new().window(
+        Window::new("Weights", || {
+            Column::new()
+                .padding(20.0)
+                .align(Align::Start)
+                .child(
+                    Text::new("Weighted words")
+                        .weight(aluminium_core::FontWeight::SEMIBOLD)
+                        .test_id("semi"),
+                )
+                .child(Text::new("Weighted words").test_id("regular"))
+                .child(
+                    Text::new("Weighted words")
+                        .weight(aluminium_core::FontWeight::SEMIBOLD)
+                        .bold()
+                        .test_id("bold"),
+                )
+                .into()
+        })
+        .size(400.0, 200.0),
+    );
+    let driver = driver(app);
+    let field = |id: &str| {
+        driver
+            .view(by_test_id(&driver, id))
+            .unwrap()
+            .downcast::<objc2_app_kit::NSTextField>()
+            .unwrap()
+    };
+    let (semi, regular, bold) = (field("semi"), field("regular"), field("bold"));
+    let semibold = unsafe { objc2_app_kit::NSFontWeightSemibold };
+    let w = |f: &objc2_app_kit::NSTextField| font_weight_of(&f.font().unwrap());
+    assert!((w(&semi) - semibold).abs() < 0.01, "semibold: {}", w(&semi));
+    assert!(w(&regular).abs() < 0.01, "regular: {}", w(&regular));
+    assert!(w(&bold) > semibold, "the later Bold wins: {}", w(&bold));
+    // Laid out at the width AppKit needs: the fitting width of the
+    // semibold field, wider than the regular one.
+    let fit = semi.fittingSize().width;
+    let frame = semi.frame().size.width;
+    assert!(
+        (frame - fit).abs() <= 1.0,
+        "semibold frame {frame}, AppKit fits {fit}"
+    );
+    assert!(frame > regular.frame().size.width);
+}
+
+/// A label with `LineHeight(2.0)` draws its lines twice as tall, and the
+/// core gives it the height AppKit needs for that.
+fn line_height_is_rendered_and_measured_alike() {
+    let app = App::new().window(
+        Window::new("Lines", || {
+            Column::new()
+                .padding(20.0)
+                .align(Align::Start)
+                .child(Text::new("one").test_id("plain"))
+                .child(Text::new("two").line_height(2.0).test_id("tall"))
+                .into()
+        })
+        .size(300.0, 200.0),
+    );
+    let driver = driver(app);
+    let plain = driver.view(by_test_id(&driver, "plain")).unwrap();
+    let tall = driver
+        .view(by_test_id(&driver, "tall"))
+        .unwrap()
+        .downcast::<objc2_app_kit::NSTextField>()
+        .unwrap();
+    let (plain_h, tall_h) = (plain.frame().size.height, tall.frame().size.height);
+    assert!(tall_h > plain_h * 1.8, "{tall_h} vs {plain_h}");
+    let fit = tall.fittingSize().height;
+    assert!(
+        (tall_h - fit).abs() <= 1.0,
+        "frame {tall_h}, AppKit fits {fit}"
+    );
+    assert_eq!(tall.stringValue().to_string(), "two");
 }

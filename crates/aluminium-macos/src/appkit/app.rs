@@ -196,6 +196,8 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.toolbars = true;
     capabilities.split_views = true;
     capabilities.icons = true;
+    capabilities.font_weights = true;
+    capabilities.line_height = true;
     capabilities
 }
 

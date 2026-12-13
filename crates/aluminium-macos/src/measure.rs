@@ -5,13 +5,16 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use aluminium_core::protocol::{FontFamily, Size, TextMeasurer, TextStyle};
+use aluminium_core::protocol::{FontFamily, FontWeight, Size, TextMeasurer, TextStyle};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::AnyThread;
 use objc2_app_kit::{
-    NSAttributedStringAppKitAdditions, NSFont, NSFontAttributeName, NSFontWeightBold,
-    NSFontWeightRegular, NSStringDrawingOptions, NSStringNSExtendedStringDrawing,
+    NSAttributedStringAppKitAdditions, NSFont, NSFontAttributeName, NSFontWeightBlack,
+    NSFontWeightBold, NSFontWeightHeavy, NSFontWeightLight, NSFontWeightMedium,
+    NSFontWeightRegular, NSFontWeightSemibold, NSFontWeightThin, NSFontWeightUltraLight,
+    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSStringDrawingOptions,
+    NSStringNSExtendedStringDrawing,
 };
 use objc2_foundation::{NSAttributedString, NSDictionary, NSNotFound, NSRange, NSSize, NSString};
 
@@ -29,16 +32,39 @@ pub(crate) fn supports_family(family: FontFamily) -> bool {
     )
 }
 
-/// The system UI font at `size`, bold or regular. Shared by the measurer and
-/// the widget controller so measured and rendered text use identical fonts.
-pub(crate) fn system_font(size: f32, bold: bool, family: FontFamily) -> Retained<NSFont> {
+/// AppKit's font weight for a numeric weight: the nearest of its nine
+/// (100 ultra-light to 900 black, 400 regular, 700 bold).
+pub(crate) fn ns_font_weight(weight: FontWeight) -> f64 {
+    let step = ((f32::from(weight.0) / 100.0).round() as i32).clamp(1, 9);
     // SAFETY: The `NSFontWeight*` statics are plain CGFloat constants
     // exported by AppKit; reading them has no side effects.
-    let weight = if bold {
-        unsafe { NSFontWeightBold }
-    } else {
-        unsafe { NSFontWeightRegular }
-    };
+    unsafe {
+        match step {
+            1 => NSFontWeightUltraLight,
+            2 => NSFontWeightThin,
+            3 => NSFontWeightLight,
+            4 => NSFontWeightRegular,
+            5 => NSFontWeightMedium,
+            6 => NSFontWeightSemibold,
+            7 => NSFontWeightBold,
+            8 => NSFontWeightHeavy,
+            _ => NSFontWeightBlack,
+        }
+    }
+}
+
+/// A paragraph style whose lines are `multiple` times the font's natural
+/// line height, as a label with `LineHeight` draws and is measured.
+pub(crate) fn line_height_style(multiple: f32) -> Retained<NSMutableParagraphStyle> {
+    let style = NSMutableParagraphStyle::new();
+    style.setLineHeightMultiple(f64::from(multiple));
+    style
+}
+
+/// The system UI font at `size` and `weight`. Shared by the measurer and
+/// the widget controller so measured and rendered text use identical fonts.
+pub(crate) fn system_font(size: f32, weight: FontWeight, family: FontFamily) -> Retained<NSFont> {
+    let weight = ns_font_weight(weight);
     match family {
         FontFamily::System => NSFont::systemFontOfSize_weight(f64::from(size), weight),
         FontFamily::Mono => NSFont::monospacedSystemFontOfSize_weight(f64::from(size), weight),
@@ -52,8 +78,9 @@ pub(crate) fn system_font(size: f32, bold: bool, family: FontFamily) -> Retained
     }
 }
 
-/// Font-identity key: (size bits, bold, family).
-type FontKey = (u32, bool, FontFamily);
+/// Font-identity key: (size bits, weight, family, line-height multiple
+/// bits, 0 for the natural height).
+type FontKey = (u32, u16, FontFamily, u32);
 
 /// What the measurer knows about one string in one font.
 struct TextEntry {
@@ -267,7 +294,7 @@ impl MacTextMeasurer {
             .fonts
             .borrow_mut()
             .entry(font_key(style))
-            .or_insert_with(|| system_font(style.size, style.is_bold(), style.family))
+            .or_insert_with(|| system_font(style.size, style.weight, style.family))
             .clone()
     }
 
@@ -277,7 +304,18 @@ impl MacTextMeasurer {
         // AppKit; reading the static has no side effects.
         let key: &NSString = unsafe { NSFontAttributeName };
         let font_obj: &AnyObject = &font;
-        NSDictionary::from_slices(&[key], &[font_obj])
+        match style.line_height {
+            Some(multiple) => {
+                let paragraph = line_height_style(multiple);
+                // SAFETY: as above, AppKit's attribute-name constant.
+                let paragraph_key: &NSString = unsafe { NSParagraphStyleAttributeName };
+                NSDictionary::from_slices(
+                    &[key, paragraph_key],
+                    &[font_obj, &*paragraph as &AnyObject],
+                )
+            }
+            None => NSDictionary::from_slices(&[key], &[font_obj]),
+        }
     }
 
     /// Run `f` on the entry for `text`, measuring its natural size first if
@@ -484,7 +522,12 @@ fn paragraphs(text: &str) -> Vec<&str> {
 }
 
 fn font_key(style: &TextStyle) -> FontKey {
-    (style.size.to_bits(), style.is_bold(), style.family)
+    (
+        style.size.to_bits(),
+        style.weight.0,
+        style.family,
+        style.line_height.map_or(0, f32::to_bits),
+    )
 }
 
 /// The runs of `text` that AppKit's word wrapping keeps on one line, found
