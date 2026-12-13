@@ -1,11 +1,11 @@
 //! `Form`, `Section`, `Field`, `LabeledContent` and `Group`.
 
 use super::polish::{form_columns_align, no_clipped_text, spacing_on_scale, FormLayout};
-use super::{frame_of, gnome, macos, run, tagged, visible_text, windows, IDIOMS};
+use super::{frame_of, gnome, group_surfaces, macos, run, tagged, visible_text, windows, IDIOMS};
 use crate::components::content::{tags, Field, Form, Group, LabeledContent, Section};
 use crate::components::Page;
 use crate::headless::HeadlessUi;
-use crate::protocol::{ControlSize, WidgetKind};
+use crate::protocol::WidgetKind;
 use crate::reactive::{signal, Signal};
 use crate::theme::{FormContext, FormStyle, Theme};
 use crate::view::{Select, Text, TextInput, View};
@@ -95,8 +95,14 @@ fn automatic_follows_the_idiom_for_pages_and_dialogs() {
     for (theme, context, expect) in cases {
         let what = format!("{:?} {context:?}", theme.idiom.platform);
         let ui = reference_ui(theme, context, Settings::new());
-        let groups = tagged(&ui, tags::FORM_GROUP);
-        assert_eq!(groups.len(), 2, "{what}");
+        // Windows settings cards: one per row (four), else one per section.
+        let cards = what == "Windows Page";
+        let groups = if cards {
+            tagged(&ui, tags::FORM_CARD)
+        } else {
+            tagged(&ui, tags::FORM_GROUP)
+        };
+        assert_eq!(groups.len(), if cards { 4 } else { 2 }, "{what}");
         let group = &ui.widgets[&groups[0]];
         // Only a grouped section paints its surface.
         assert_eq!(group.corner_radius > 0.0, expect == Grouped, "{what}");
@@ -117,11 +123,23 @@ fn grouped_rows_use_the_row_insets_and_row_height() {
     for (name, theme) in IDIOMS {
         let theme = theme();
         let layout = theme.layout;
+        let min_height = match theme.idiom.platform {
+            // docs/design/WAVE4B.md: System Settings, SettingsCard, AdwActionRow.
+            crate::theme::Platform::MacOS => 36.0,
+            crate::theme::Platform::Windows => 68.0,
+            _ => 50.0,
+        };
+        let cards = theme.idiom.platform == crate::theme::Platform::Windows;
         let ui = reference_ui(theme, FormContext::Page, Settings::new());
-        let group = ui.absolute_frame(tagged(&ui, tags::FORM_GROUP)[0]);
+        let group = ui.absolute_frame(group_surfaces(&ui)[0]);
         let label = frame_of(&ui, "Name");
         assert_eq!(label.x - group.x, layout.row_inset_horizontal, "{name}");
-        assert_eq!(label.y - group.y, layout.row_inset_vertical, "{name}");
+        if cards {
+            // A card taller than its content centres it.
+            assert!(label.y - group.y >= layout.row_inset_vertical, "{name}");
+        } else {
+            assert_eq!(label.y - group.y, layout.row_inset_vertical, "{name}");
+        }
         let select = ui.absolute_frame(ui.only(WidgetKind::Select));
         assert_eq!(
             group.x + group.width - (select.x + select.width),
@@ -136,6 +154,39 @@ fn grouped_rows_use_the_row_insets_and_row_height() {
             .filter(|(_, w)| w.kind == WidgetKind::Divider)
             .count();
         assert_eq!(divider, 2, "{name}: one between each pair of rows");
+        if cards {
+            // Separate cards, each at least the row height, `row_gap` (4)
+            // apart within a section, with no divider showing.
+            let visible_dividers = ui
+                .widgets
+                .iter()
+                .filter(|(id, w)| w.kind == WidgetKind::Divider && !ui.is_hidden(**id))
+                .count();
+            assert_eq!(visible_dividers, 0, "{name}");
+            let frames: Vec<_> = tagged(&ui, tags::FORM_CARD)
+                .into_iter()
+                .map(|id| ui.absolute_frame(id))
+                .collect();
+            assert_eq!(frames.len(), 4, "{name}: a card per row");
+            for f in &frames {
+                assert!(f.height >= min_height - 0.01, "{name}: row height");
+            }
+            assert_eq!(
+                frames[1].y - (frames[0].y + frames[0].height),
+                4.0,
+                "{name}: gap"
+            );
+            let size = frame_of(&ui, "Text size");
+            let card = frames
+                .iter()
+                .find(|f| f.y <= size.y && size.y < f.y + f.height)
+                .expect("on a card");
+            assert!(
+                size.y >= card.y + layout.row_inset_vertical - 0.01,
+                "{name}"
+            );
+            continue;
+        }
         // The last row runs from the divider above it to the group's end.
         let divider = ui
             .widgets
@@ -152,7 +203,7 @@ fn grouped_rows_use_the_row_insets_and_row_height() {
             "{name}: the top inset"
         );
         assert!(
-            row_bottom - row_top >= layout.row_height(ControlSize::Regular) - 0.01,
+            row_bottom - row_top >= min_height - 0.01,
             "{name}: row height"
         );
     }
@@ -382,7 +433,7 @@ fn a_theme_change_that_keeps_the_presenter_moves_frames_only() {
     after.sort();
     assert_eq!(before, after, "no widget created or destroyed");
     let label = frame_of(&ui, "Name");
-    let group = ui.absolute_frame(tagged(&ui, tags::FORM_GROUP)[0]);
+    let group = ui.absolute_frame(group_surfaces(&ui)[0]);
     assert_eq!(label.x - group.x, windows().layout.row_inset_horizontal);
 }
 
@@ -897,7 +948,7 @@ fn a_sections_background_is_a_backdrop_before_its_rows() {
             )
             .into()
     });
-    let group = tagged(&ui, tags::FORM_GROUP)[0];
+    let group = group_surfaces(&ui)[0];
     let w = &ui.widgets[&group];
     assert!(w.chrome.backdrop, "a backdrop");
     assert!(w.a11y_hidden, "hidden from assistive technology");
@@ -960,4 +1011,49 @@ fn a_grouped_section_uses_the_platforms_group_surface_where_the_backend_paints_i
     assert!(ui.widgets[&tagged(&ui, tags::FORM_GROUP)[0]]
         .background
         .is_some());
+}
+
+/// A checkbox row sits in the control column, its title its own: aligned
+/// with the controls above it in a label column, at the label's edge when
+/// stacked, leading in a grouped row.
+#[test]
+fn a_checkbox_row_aligns_to_the_control_column() {
+    for (name, theme) in IDIOMS {
+        for style in [FormStyle::Columns, FormStyle::Stacked, FormStyle::Grouped] {
+            let on = signal(false);
+            let ui = run(theme(), 560.0, 400.0, move || {
+                Form::new()
+                    .style(style)
+                    .field(Field::new("Name", TextInput::new))
+                    .field(Field::checkbox("Remember me", on))
+                    .into()
+            });
+            let what = format!("{name} {style:?}");
+            assert_eq!(
+                tagged(&ui, tags::FORM_LABEL).len(),
+                1,
+                "{what}: no label drawn"
+            );
+            let input = ui.absolute_frame(ui.only(WidgetKind::TextInput));
+            let checkbox_id = ui.only(WidgetKind::Checkbox);
+            let checkbox = ui.absolute_frame(checkbox_id);
+            assert_eq!(ui.widgets[&checkbox_id].text, "Remember me", "{what}");
+            assert_eq!(
+                ui.widgets[&checkbox_id]
+                    .a11y_label
+                    .as_deref()
+                    .unwrap_or("Remember me"),
+                "Remember me",
+                "{what}"
+            );
+            match style {
+                FormStyle::Columns => assert_eq!(checkbox.x, input.x, "{what}"),
+                _ => {
+                    let label = frame_of(&ui, "Name");
+                    assert_eq!(checkbox.x, label.x, "{what}: at the leading edge");
+                }
+            }
+            assert!(checkbox.y >= input.y + input.height, "{what}: below");
+        }
+    }
 }

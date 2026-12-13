@@ -562,8 +562,18 @@ struct State<K: 'static> {
     /// Each drawn row's handle, so a keyboard move can scroll its row into
     /// view.
     rows: RefCell<HashMap<K, FocusHandle>>,
+    /// Each drawn row's title, for type-to-select.
+    titles: RefCell<HashMap<K, String>>,
+    /// What has been typed to select a row, until a pause clears it.
+    typeahead: Rc<RefCell<String>>,
+    typeahead_timer: RefCell<Option<crate::timer::IntervalHandle>>,
     on_activate: Option<Rc<dyn Fn(Vec<K>)>>,
 }
+
+/// How long a pause in typing ends a type-to-select search, in
+/// milliseconds: AppKit's and the Win32 list view's typeahead both reset
+/// after about a second.
+pub const TYPEAHEAD_TIMEOUT_MS: u64 = 1000;
 
 impl<K: Eq + Hash + Clone + 'static> State<K> {
     fn mode(&self) -> SelectionMode {
@@ -745,18 +755,32 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
                 }
                 multiple
             }
-            Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End
+            Key::Character(c)
+                if count > 0
+                    && mode != SelectionMode::None
+                    && !c.is_control()
+                    // A space starts nothing (it may be the platform's
+                    // Quick Look or activation key); it continues a search.
+                    && (c != ' ' || !self.typeahead.borrow().is_empty())
+                    && (modifiers.is_empty() || modifiers == Modifiers::SHIFT) =>
+            {
+                self.type_to_select(c)
+            }
+            Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End | Key::PageUp | Key::PageDown
                 if count > 0 && mode != SelectionMode::None =>
             {
                 let selected = self.targets();
                 let origin = self.keyboard_origin(&selected);
                 let last = count - 1;
+                let page = self.page_rows();
                 let next = match (key, origin) {
                     (Key::Home, _) => 0,
                     (Key::End, _) => last,
                     (Key::ArrowDown, Some(i)) => (i + 1).min(last),
                     (Key::ArrowUp, Some(i)) => i.saturating_sub(1),
-                    (Key::ArrowDown, None) => 0,
+                    (Key::PageDown, Some(i)) => (i + page).min(last),
+                    (Key::PageUp, Some(i)) => i.saturating_sub(page),
+                    (Key::ArrowDown | Key::PageDown, None) => 0,
                     _ => last,
                 };
                 let next_key = untrack(|| self.keys.with(|k| k[next].clone()));
@@ -785,6 +809,96 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
             }
             _ => false,
         }
+    }
+
+    /// How many rows Page Up and Page Down move: the rows the list shows
+    /// at once (at least one).
+    fn page_rows(&self) -> usize {
+        let frame = |handle: &FocusHandle| {
+            handle.widget().and_then(|id| {
+                crate::runtime::with_current_host(|host, _, _| host.widget_frame(id)).flatten()
+            })
+        };
+        let Some(list) = frame(&self.focus) else {
+            return 1;
+        };
+        // The pitch between the first two rows (a row and the gap after
+        // it), else one row's height.
+        let pitch = untrack(|| {
+            self.keys
+                .with(|k| k.iter().take(2).cloned().collect::<Vec<K>>()) // the first two rows
+        })
+        .iter()
+        .filter_map(|k| self.rows.borrow().get(k).and_then(&frame))
+        .collect::<Vec<_>>();
+        let pitch = match pitch.as_slice() {
+            [a, b, ..] => b.y - a.y,
+            [a] => a.height,
+            [] => 0.0,
+        };
+        if pitch <= 0.0 {
+            return 1;
+        }
+        // Whole rows only; the cast is in range (a frame's height over a
+        // positive pitch, floored and at least one).
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let rows = (list.height / pitch).floor().max(1.0) as usize;
+        rows
+    }
+
+    /// Type-to-select: select the first row from the current one whose
+    /// title starts with what has been typed since the last pause
+    /// (ignoring case). Repeating one letter steps through the rows that
+    /// start with it.
+    fn type_to_select(&self, c: char) -> bool {
+        let query = {
+            let mut typed = self.typeahead.borrow_mut();
+            typed.extend(c.to_lowercase());
+            typed.clone()
+        };
+        // A pause ends the search.
+        if let Some(timer) = self.typeahead_timer.borrow_mut().take() {
+            timer.cancel();
+        }
+        let typed = Rc::downgrade(&self.typeahead);
+        let timer = crate::timer::try_interval(TYPEAHEAD_TIMEOUT_MS, move || {
+            if let Some(typed) = typed.upgrade() {
+                typed.borrow_mut().clear();
+            }
+        })
+        .ok();
+        *self.typeahead_timer.borrow_mut() = timer;
+
+        let keys = untrack(|| self.keys.get());
+        let titles = self.titles.borrow();
+        let origin = self.keyboard_origin(&self.targets());
+        let mut chars = query.chars();
+        let first = chars.next();
+        let repeated = first.is_some_and(|f| chars.all(|c| c == f)) && query.chars().count() > 1;
+        // A growing prefix may still match the current row; a repeated
+        // letter moves past it.
+        let (search, start) = if repeated {
+            (
+                first.map(String::from).unwrap_or_default(),
+                origin.map_or(0, |i| i + 1),
+            )
+        } else {
+            (query.clone(), origin.unwrap_or(0))
+        };
+        let matches = |i: &usize| {
+            titles
+                .get(&keys[*i])
+                .is_some_and(|t| t.to_lowercase().starts_with(&search))
+        };
+        let found = (start..keys.len()).chain(0..start).find(matches);
+        drop(titles);
+        let Some(i) = found else {
+            return true;
+        };
+        let key = keys[i].clone();
+        self.select_only(&key);
+        self.reveal(&key);
+        true
     }
 
     /// Scroll the row `key` into view, as the keyboard moves to it.
@@ -874,6 +988,7 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
     /// the list. Keys that were never in the list (a selection restored
     /// before its items load) are kept.
     fn prune(&self, gone: &HashSet<K>) {
+        self.titles.borrow_mut().retain(|k, _| !gone.contains(k));
         let kept: Vec<K> = untrack(|| match self.selection {
             Selection::Multiple(sig) => sig.get(),
             Selection::Single(sig) => sig.get().into_iter().collect(),
@@ -1007,6 +1122,9 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
         memory_expired: Cell::new(false),
         focus: FocusHandle::default(),
         rows: RefCell::new(HashMap::new()),
+        titles: RefCell::new(HashMap::new()),
+        typeahead: Rc::default(),
+        typeahead_timer: RefCell::new(None),
         on_activate,
     });
 
@@ -1053,13 +1171,15 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
             move || items(),
             move |item| key(item),
             move |_, item| {
-                row_view(
+                let key = key_of(item);
+                let row = row_view(
                     &state,
-                    key_of(item),
+                    key.clone(),
                     row(item),
                     (look, metrics),
                     context_menu.clone(),
-                )
+                );
+                gap_before(row, gap, keys, key)
             },
         )
     };
@@ -1067,10 +1187,7 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
     let is_empty = move || keys.with(Vec::is_empty);
     let has_empty = empty.is_some();
     // Inset so a selected row's rounded fill clears the list's edge.
-    let mut column = Column::new().padding(Space::Xxs).child(rows);
-    if let Some(gap) = gap {
-        column = column.gap(gap);
-    }
+    let column = Column::new().padding(Space::Xxs).child(rows);
     let body: View = match sizing {
         // As tall as its rows: no scroll view of its own.
         ListSizing::FitContent => column.hidden(move || has_empty && is_empty()).into(),
@@ -1269,6 +1386,35 @@ fn row_prop<B: ElementBuilder>(
     builder
 }
 
+/// A row with the list's gap above it, except the first row. The rows sit
+/// in a keyed host of their own, which a gap on the list's column does not
+/// reach.
+fn gap_before<K: Eq + Hash + Clone + 'static>(
+    row: View,
+    gap: Option<Length>,
+    keys: Memo<Vec<K>>,
+    key: K,
+) -> View {
+    let Some(gap) = gap else {
+        return row;
+    };
+    let zero = Length::Points(0.0);
+    let first = memo(move || keys.with(|k| k.first() == Some(&key)));
+    Column::new()
+        .child(
+            Column::new()
+                .padding(crate::theme::Insets {
+                    left: zero,
+                    top: gap,
+                    right: zero,
+                    bottom: zero,
+                })
+                .hidden(move || first.get()),
+        )
+        .child(row)
+        .into()
+}
+
 fn row_view<K: Eq + Hash + Clone + 'static>(
     state: &Rc<State<K>>,
     key: K,
@@ -1277,6 +1423,10 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
     context_menu: Option<Rc<dyn Fn(Vec<K>) -> Menu>>,
 ) -> View {
     let ListRow { props, accessory } = row;
+    state
+        .titles
+        .borrow_mut()
+        .insert(key.clone(), props.title.clone());
     // Only the layout is read tracked: a theme change that moves rows
     // rebuilds them, one that only repaints them reaches the reactive
     // props below and keeps every widget (an accessory's editor and its
