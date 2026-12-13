@@ -491,7 +491,9 @@ fn a_modal_alert_blocks_a_window_opened_while_it_is_up() {
                     })
                     .into()
             })
-            .size(400.0, 260.0),
+            // Roomy: libadwaita 1.9 allocates a heading-only alert in a
+            // 400 x 260 window 9 px below its own minimum, and warns.
+            .size(640.0, 480.0),
         ),
     );
     driver.perform(find_text(&driver, "Ask"), NativeAction::Click);

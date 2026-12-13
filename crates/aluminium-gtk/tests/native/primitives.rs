@@ -813,6 +813,28 @@ fn an_alert_shows_its_buttons_and_reports_the_choice_once() {
         assert_eq!(class_of("Delete"), (true, false), "Destructive");
         assert_eq!(class_of("Keep"), (false, true), "Default is suggested");
         assert_eq!(class_of("Cancel"), (false, false));
+        // The response appearances themselves, as libadwaita reads them
+        // (responses in screen order: Cancel, Delete, Keep).
+        #[cfg(feature = "libadwaita")]
+        {
+            use libadwaita::prelude::*;
+            use libadwaita::ResponseAppearance;
+            let alert = dialog
+                .clone()
+                .downcast::<libadwaita::AlertDialog>()
+                .expect("an AdwAlertDialog");
+            let appearances: Vec<_> = (0..3)
+                .map(|i| alert.response_appearance(&format!("b{i}")))
+                .collect();
+            assert_eq!(
+                appearances,
+                [
+                    ResponseAppearance::Default,
+                    ResponseAppearance::Destructive,
+                    ResponseAppearance::Suggested
+                ]
+            );
+        }
     } else {
         let dialog = driver.alert_window(id).expect("GTK's dialog");
         assert!(dialog.is_visible());
