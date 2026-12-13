@@ -36,13 +36,14 @@
 //! `NOTES_APPEARANCE=dark` forces dark mode. Only `main` reads them.
 
 use aluminium::components::shell::{
-    use_toasts, Alert, AlertAction, Command, CommandButton, CommandGroup, CommandMenu, Commands,
-    Dialog, NavigationSplit, Settings, SettingsPane, Sidebar, SidebarItem, SidebarSection,
-    StatusBar, Toast, Toasts, Toolbar as ShellToolbar, ToolbarItem as ShellItem,
+    invoke_command, use_toasts, Alert, AlertAction, Command, CommandButton, CommandGroup,
+    CommandMenu, Commands, Dialog, NavigationSplit, Settings, SettingsPane, Sidebar, SidebarItem,
+    SidebarSection, StatusBar, Toast, Toasts, Toolbar as ShellToolbar, ToolbarItem as ShellItem,
 };
 use aluminium::prelude::*;
+use aluminium::reactive::{create_scope, dispose_scope, Scope};
 use aluminium::theme::Platform;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 // ---------------------------------------------------------------------------
@@ -338,10 +339,15 @@ pub struct Notes {
     pub default_folder: Signal<usize>,
     pub sort_by: Signal<usize>,
     pub confirm_delete: Signal<bool>,
-    /// The delete alert's "Don't ask again" checkbox.
-    pub dont_ask: Signal<bool>,
     pub text_size: Signal<f64>,
-    pub spell_check: Signal<bool>,
+    /// Whether copying to the clipboard has worked: Share turns itself off
+    /// after the system refuses a copy.
+    pub clipboard_works: Signal<bool>,
+    /// How many dialogs (alerts included) are open, each with its own
+    /// reactive scope for its draft state: the count goes down when a
+    /// dialog's scope is disposed, so a test can see that none outlives its
+    /// dialog.
+    pub dialogs_open: Rc<Cell<usize>>,
     next_id: Signal<u64>,
     next_folder: Signal<FolderId>,
     next_seq: Signal<u64>,
@@ -361,7 +367,7 @@ impl Notes {
     pub fn new() -> Self {
         let notes = seed_notes();
         let next_id = notes.len() as u64 + 1;
-        let state = Notes {
+        Notes {
             folders: signal(seed_folders()),
             notes: signal(notes),
             place: signal(Some(Place::Folder(1))),
@@ -374,27 +380,28 @@ impl Notes {
             default_folder: signal(0),
             sort_by: signal(0),
             confirm_delete: signal(true),
-            dont_ask: signal(false),
             text_size: signal(TEXT_SIZE_DEFAULT),
-            spell_check: signal(true),
+            clipboard_works: signal(true),
+            dialogs_open: Rc::default(),
             next_id: signal(next_id),
             next_folder: signal(4),
             next_seq: signal(1),
             toasts: Rc::default(),
             search_field: FocusHandle::new(),
-        };
-        // "Don't ask again" turns the confirmation off; the setting turns
-        // it back on.
-        let (dont_ask, confirm) = (state.dont_ask, state.confirm_delete);
-        effect(move || {
-            if dont_ask.get() {
-                untrack(|| {
-                    confirm.set(false);
-                    dont_ask.set(false);
-                });
-            }
+        }
+    }
+
+    /// Run `f` in a reactive scope of its own, for a dialog's draft state
+    /// (a text field's contents, a checkbox), and return the handle that
+    /// disposes it when the dialog closes.
+    fn dialog_scope<R>(&self, f: impl FnOnce() -> R) -> (DialogScope, R) {
+        let open = self.dialogs_open.clone();
+        let (scope, value) = create_scope(move || {
+            open.set(open.get() + 1);
+            on_cleanup(move || open.set(open.get() - 1));
+            f()
         });
-        state
+        (DialogScope(Rc::new(Cell::new(Some(scope)))), value)
     }
 
     /// The folders a note can be in (all but the Trash), in order.
@@ -566,34 +573,50 @@ impl Notes {
     /// Move the selected note to the Trash (or, in the Trash, delete it for
     /// good), select its neighbour, and offer Undo.
     pub fn delete_selected(&self) {
-        let Some(note) = self.selected.get_untracked().and_then(|id| self.note(id)) else {
+        if let Some(note) = self.selected.get_untracked().and_then(|id| self.note(id)) {
+            self.delete_note(note.id, note.folder);
+        }
+    }
+
+    /// Delete the note `id`, provided it is still in `folder` (where it was
+    /// when the user asked): from a folder it goes to the Trash, with Undo;
+    /// from the Trash it is deleted for good. If it was selected, its
+    /// neighbour is.
+    pub fn delete_note(&self, id: u64, folder: FolderId) {
+        let Some(note) = self.note(id).filter(|n| n.folder == folder) else {
             return;
         };
-        let next = self.neighbour(note.id);
+        let was_selected = self.selected.get_untracked() == Some(id);
+        let next = self.neighbour(id);
         let permanent = note.folder == TRASH;
         batch(|| {
             if permanent {
-                self.notes.update(|ns| ns.retain(|n| n.id != note.id));
+                self.notes.update(|ns| ns.retain(|n| n.id != id));
             } else {
                 self.notes.update(|ns| {
-                    if let Some(n) = ns.iter_mut().find(|n| n.id == note.id) {
+                    if let Some(n) = ns.iter_mut().find(|n| n.id == id) {
                         n.was_in = Some(n.folder);
                         n.folder = TRASH;
                     }
                 });
             }
-            self.selected.set(next);
+            if was_selected {
+                self.selected.set(next);
+            }
         });
-        let message = if permanent {
-            "Note deleted"
+        if permanent {
+            // The alert said this cannot be undone, so nothing offers to.
+            self.toast(Toast::new("Note deleted"));
         } else {
-            "Note moved to Trash"
-        };
-        let me = self.clone();
-        self.toast(Toast::new(message).action("Undo", move || me.restore(note.clone())));
+            let me = self.clone();
+            self.toast(
+                Toast::new("Note moved to Trash").action("Undo", move || me.restore(note.clone())),
+            );
+        }
     }
 
-    /// Undo a delete: put `note` back where it was and select it.
+    /// Undo a move to the Trash: put `note` back in its folder and select
+    /// it, showing that folder if the list does not show the note.
     pub fn restore(&self, note: Note) {
         batch(|| {
             self.notes
@@ -604,6 +627,13 @@ impl Notes {
                     }
                     None => ns.push(note.clone()),
                 });
+            let shown = |s: &Self| untrack(|| s.visible()).iter().any(|n| n.id == note.id);
+            if !shown(self) && !self.search.get_untracked().is_empty() {
+                self.search.set(String::new());
+            }
+            if !shown(self) {
+                self.place.set(Some(Place::Folder(note.folder)));
+            }
             self.selected.set(Some(note.id));
         });
     }
@@ -614,11 +644,14 @@ impl Notes {
             return;
         };
         if !self.confirm_delete.get_untracked() {
-            self.delete_selected();
+            self.delete_note(note.id, note.folder);
             return;
         }
         let permanent = note.folder == TRASH;
         let me = self.clone();
+        // The checkbox is the alert's own state: it changes the setting only
+        // when the user confirms the delete.
+        let (scope, dont_ask) = self.dialog_scope(|| signal(false));
         // TODO(WS-10B2): `Command::confirm(Alert)` fixes the alert when the
         // commands are declared; this one names the note and differs in the
         // Trash, so Delete builds it per invocation (`confirm_with`).
@@ -631,11 +664,16 @@ impl Notes {
             .style(AlertStyle::Warning)
             .action(AlertAction::destructive("Delete"))
             .action(AlertAction::cancel())
-            .suppression("Don’t ask again", self.dont_ask)
+            .suppression("Don’t ask again", dont_ask)
             .on_choose(move |chosen| {
+                // The note named in the alert, whatever is selected now.
                 if chosen == Some(0) {
-                    me.delete_selected();
+                    if dont_ask.get_untracked() {
+                        me.confirm_delete.set(false);
+                    }
+                    me.delete_note(note.id, note.folder);
                 }
+                scope.close();
             })
             .show();
     }
@@ -653,7 +691,7 @@ impl Notes {
             return;
         }
         let names: Vec<String> = targets.iter().map(|f| f.name.clone()).collect();
-        let choice = signal(0usize);
+        let (scope, choice) = self.dialog_scope(|| signal(0usize));
         let me = self.clone();
         Dialog::new("Move to Folder", move || {
             Field::new("Folder", {
@@ -674,6 +712,7 @@ impl Notes {
                     me.move_note(note.id, f.id);
                 }
             }
+            scope.close();
         })
         .show();
     }
@@ -697,7 +736,7 @@ impl Notes {
 
     /// New Folder: a dialog asking for its name.
     pub fn ask_new_folder(&self) {
-        let name = signal(String::new());
+        let (scope, name) = self.dialog_scope(|| signal(String::new()));
         let me = self.clone();
         Dialog::new("New Folder", move || {
             TextInput::new()
@@ -714,6 +753,7 @@ impl Notes {
             if chosen == Some(0) {
                 me.add_folder(&name.get_untracked());
             }
+            scope.close();
         })
         .show();
     }
@@ -724,15 +764,16 @@ impl Notes {
         let Some(note) = self.selected.get_untracked().and_then(|id| self.note(id)) else {
             return;
         };
-        // TODO(WS-1): disable Share with a tooltip when the backend lacks
-        // `clipboard_write`; apps cannot read the capabilities yet, so the
-        // toast says what happened instead.
-        let message = if set_clipboard_text(note.plain_text()) {
-            "Copied to Clipboard"
+        // TODO(WS-1): disable Share from the start when the backend lacks
+        // `clipboard_write` (`use_capabilities`); apps cannot read the
+        // capabilities yet, so the first refused copy says so and turns
+        // Share off.
+        if set_clipboard_text(note.plain_text()) {
+            self.toast(Toast::new("Copied to Clipboard"));
         } else {
-            "This system can’t copy to the clipboard"
-        };
-        self.toast(Toast::new(message));
+            self.clipboard_works.set(false);
+            self.toast(Toast::new("This system can’t copy to the clipboard"));
+        }
     }
 
     /// Find: reveal the search bar above the list and focus it.
@@ -744,6 +785,15 @@ impl Notes {
         }
         self.detail_shown.set(false);
         self.search_field.focus();
+    }
+
+    /// Select the note `id` and, at compact width, show it in place of the
+    /// list.
+    pub fn open_note(&self, id: u64) {
+        batch(|| {
+            self.selected.set(Some(id));
+            self.detail_shown.set(true);
+        });
     }
 
     fn toast(&self, toast: Toast) {
@@ -797,7 +847,7 @@ pub fn commands(state: &Notes) -> Commands {
     let share = Command::new(SHARE, "Share")
         .icon(Icon::Share)
         .help("Copy the note’s text to the clipboard")
-        .enabled_with(move || e.has_selection())
+        .enabled_with(move || e.clipboard_works.get() && e.has_selection())
         .on_invoke(move || s.share());
     let s = state.clone();
     let find = Command::new(FIND, "Find")
@@ -862,26 +912,22 @@ pub fn settings(state: &Notes) -> Settings {
         move || {
             let size = s.text_size;
             Form::new()
-                .section(
-                    Section::untitled()
-                        .field(Field::new("Text size", move || {
-                            HStack::new()
-                                .spacing(Space::Control)
-                                .child(
-                                    Slider::new(TEXT_SIZE_MIN, TEXT_SIZE_MAX)
-                                        .bind(size)
-                                        .a11y_label("Text size")
-                                        .test_id("settings.text-size")
-                                        .grow(),
-                                )
-                                .child(
-                                    Text::dynamic(move || format!("{:.0} pt", size.get()))
-                                        .text_style(TextRole::Body)
-                                        .color(ColorToken::SecondaryLabel),
-                                )
-                        }))
-                        .field(Field::toggle("Check spelling", s.spell_check)),
-                )
+                .section(Section::untitled().field(Field::new("Text size", move || {
+                    HStack::new()
+                        .spacing(Space::Control)
+                        .child(
+                            Slider::new(TEXT_SIZE_MIN, TEXT_SIZE_MAX)
+                                .bind(size)
+                                .a11y_label("Text size")
+                                .test_id("settings.text-size")
+                                .grow(),
+                        )
+                        .child(
+                            Text::dynamic(move || format!("{:.0} pt", size.get()))
+                                .text_style(TextRole::Body)
+                                .color(ColorToken::SecondaryLabel),
+                        )
+                })))
                 .into_view()
         }
     };
@@ -896,6 +942,19 @@ trait IntoViewExt: Sized + Into<View> {
     }
 }
 impl<T: Into<View>> IntoViewExt for T {}
+
+/// The reactive scope of an open dialog's draft state (see
+/// [`Notes::dialog_scope`]); closing the dialog disposes it, once.
+#[derive(Clone)]
+struct DialogScope(Rc<Cell<Option<Scope>>>);
+
+impl DialogScope {
+    fn close(&self) {
+        if let Some(scope) = self.0.take() {
+            dispose_scope(scope);
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // The window
@@ -946,7 +1005,7 @@ fn toolbar(state: &Notes) -> aluminium::Toolbar {
         .into()
 }
 
-fn window(state: Notes, scene: Option<String>) -> View {
+pub fn window(state: Notes, scene: Option<String>) -> View {
     *state.toasts.borrow_mut() = Some(use_toasts());
 
     // The window title names the destination: "Notes — Work".
@@ -971,18 +1030,6 @@ fn window(state: Notes, scene: Option<String>) -> View {
                         s.selected.set(None);
                     }
                 });
-            }
-        });
-    }
-
-    // At compact width, choosing a note shows the editor.
-    {
-        let (selected, shown) = (state.selected, state.detail_shown);
-        let previous = std::cell::Cell::new(selected.get_untracked());
-        effect(move || {
-            let now = selected.get();
-            if previous.replace(now) != now && now.is_some() {
-                untrack(|| shown.set(true));
             }
         });
     }
@@ -1106,29 +1153,47 @@ fn content(state: &Notes) -> View {
         if compact.get() {
             if s.detail_shown.get() && s.selected.get().is_some() {
                 let back = s.detail_shown;
-                Column::new()
-                    .grow()
-                    .child(
-                        Row::new().padding(Space::Xs).child(
-                            Button::new("Back")
-                                .button_style(ButtonStyle::Plain)
-                                .test_id("nav.back")
-                                .on_click(move || back.set(false)),
-                        ),
-                    )
-                    .child(editor(&s))
-                    .into()
+                // Back leads the editor's page, inside its margins.
+                editor(
+                    &s,
+                    Some(move || {
+                        Button::new("Back")
+                            .button_style(ButtonStyle::Plain)
+                            .test_id("nav.back")
+                            .on_click(move || back.set(false))
+                            .into()
+                    }),
+                )
             } else {
-                note_list(&s)
+                // A click on a row opens its note, the selected one too (it
+                // stays selected after Back): the list picks into a signal
+                // of its own, empty each time the list is shown, rather
+                // than navigating when the app's selection changes. Without
+                // a context menu here, a secondary click does not pick (and
+                // so open) a row; the note's commands stay in the toolbar
+                // and the menus.
+                // TODO(WS-10B2): a List activation on a single click, for
+                // push navigation, in place of the pick signal.
+                let pick = signal(None::<u64>);
+                let open = s.clone();
+                effect(move || {
+                    if let Some(id) = pick.get() {
+                        untrack(|| open.open_note(id));
+                    }
+                });
+                note_list(&s, pick, false)
             }
         } else {
             SplitView::new()
                 .pane(
-                    Pane::new(note_list(&s))
+                    Pane::new(note_list(&s, s.selected, true))
                         .size(list_width.ideal)
                         .limits(list_width.min, list_width.max),
                 )
-                .pane(Pane::new(editor(&s)).limits(list_width.min, f32::INFINITY))
+                .pane(
+                    Pane::new(editor(&s, None::<fn() -> View>))
+                        .limits(list_width.min, f32::INFINITY),
+                )
                 .into()
         }
     })
@@ -1136,10 +1201,12 @@ fn content(state: &Notes) -> View {
     .into()
 }
 
-fn note_list(state: &Notes) -> View {
+/// The note list, selecting into `selection`: the app's selection beside
+/// the editor, or the compact list's pick (see [`content`]), with the
+/// note context menu if `menu`.
+fn note_list(state: &Notes, selection: Signal<Option<u64>>, menu: bool) -> View {
     let s = state.clone();
     let visible = memo(move || s.visible());
-    let s = state.clone();
     let header = {
         let s = state.clone();
         Text::dynamic(move || {
@@ -1150,14 +1217,17 @@ fn note_list(state: &Notes) -> View {
             }
         })
         .text_style(TextRole::Headline)
+        // Large text wraps in the narrow pane rather than clipping.
+        .wrap()
+        // The pane's title, as a group's: so the polish assertions measure
+        // the gaps around it rather than across it.
+        .polish_tag("group.title")
     };
-    let mut head = HStack::new()
-        .spacing(Space::Control)
-        .align(Align::Center)
-        .child(header);
+    // Without a status bar (GNOME) the count goes under the title.
+    let mut head = VStack::new().spacing(Space::Xs).child(header);
     if !shows_status_bar() {
         let v = visible;
-        head = head.child(Spacer::new()).child(
+        head = head.child(
             Text::dynamic(move || count_label(v.get().len()))
                 .text_style(TextRole::Footnote)
                 .color(ColorToken::SecondaryLabel)
@@ -1210,7 +1280,7 @@ fn note_list(state: &Notes) -> View {
     // TODO(WS-10B2): `ListStyle::Pane` (#57), so the list runs edge to edge
     // beside the editor; the default boxed style draws its own border next
     // to the split divider.
-    let list = List::new(
+    let mut list = List::new(
         move || visible.get(),
         |n: &Note| n.id,
         |n: &Note| {
@@ -1222,14 +1292,29 @@ fn note_list(state: &Notes) -> View {
         },
     )
     .label("Notes")
-    .selection(s.selected)
-    .context_menu(|_| note_menu())
+    .selection(selection)
+    .on_activate({
+        let s = state.clone();
+        move |ids| {
+            if let Some(id) = ids.first() {
+                s.open_note(*id);
+            }
+        }
+    })
     .empty(empty);
+    if menu {
+        list = list.context_menu(|_| note_menu());
+    }
     Column::new()
         .grow()
         .child(
             Column::new()
-                .padding((Space::RowInsetHorizontal, Space::Control))
+                // A small top inset: at compact width the split's Show
+                // Sidebar row above brings its own.
+                .padding(Insets {
+                    top: Space::Xs.into(),
+                    ..Insets::from((Space::RowInsetHorizontal, Space::Control))
+                })
                 .child(
                     VStack::new()
                         .spacing(Space::Control)
@@ -1252,16 +1337,19 @@ fn empty_state(s: &Notes) -> View {
             .message("Check the spelling or try another search.")
             .into_view()
     } else {
-        let n = s.clone();
         EmptyState::new("No Notes")
             .icon("folder")
             .message("Notes in this folder appear here.")
-            .action("New Note", move || n.new_note())
+            .action("New Note", move || {
+                invoke_command(NEW_NOTE);
+            })
             .into_view()
     }
 }
 
-fn editor(state: &Notes) -> View {
+/// The editor of the selected note; `leading` (Back at compact width) leads
+/// its page.
+fn editor(state: &Notes, leading: Option<impl Fn() -> View + 'static>) -> View {
     let s = state.clone();
     Dyn::new(move || {
         let Some(id) = s.selected.get() else {
@@ -1276,64 +1364,75 @@ fn editor(state: &Notes) -> View {
         let title_size = use_theme().type_style(TextRole::Title2).size;
         // The editor is a full-width page: a readable column would leave
         // the pane's sides empty. It does not scroll; its text area does.
-        Page::new()
+        let mut page = Page::new()
             .width(aluminium::components::PageWidth::Full)
             .scroll(aluminium::components::PageScroll::Never)
-            .spacing(Space::Related)
-            .child(
-                Text::dynamic(move || {
-                    date.note(id)
-                        .map(|n| {
-                            date.notes.with(|_| ());
-                            n.edited.long_label()
-                        })
-                        .unwrap_or_default()
+            .spacing(Space::Related);
+        if let Some(leading) = &leading {
+            // Back sits just under the split's Show Sidebar row, which
+            // brings its own padding: the page's top margin would double it.
+            page = page
+                .margin(Insets {
+                    top: Space::Xs.into(),
+                    ..Insets::PAGE
                 })
-                .text_style(TextRole::Footnote)
-                .color(ColorToken::SecondaryLabel)
-                .align_text(TextAlign::Center)
-                .test_id("editor.date"),
-            )
-            .child(
-                TextInput::new()
-                    .text(move || title.note(id).map(|n| n.title).unwrap_or_default())
-                    .on_input(move |t| et.edit(id, |n| n.title = t))
-                    .placeholder("Title")
-                    .a11y_label("Title")
-                    .test_id("editor.title")
-                    // TODO(WS-2): a borderless text style, for a title on
-                    // the content background rather than in a field box.
-                    // Fill the pane: a text control has a default width.
-                    .width_percent(100.0)
-                    // The title takes the Title 2 role's size; text inputs
-                    // have no text-role setter.
-                    .font_size(title_size),
-            )
-            .child(
-                TextArea::new()
-                    .text(move || body.note(id).map(|n| n.body).unwrap_or_default())
-                    .on_input(move |t| eb.edit(id, |n| n.body = t))
-                    .a11y_label("Note")
-                    .test_id("editor.body")
-                    // TODO(WS-2): borderless, as the title.
-                    // Fill the pane, as the title does.
-                    .width_percent(100.0)
-                    // The user's text size setting, not a theme value.
-                    .font_size(text_size)
-                    .grow(),
-            )
-            .into()
+                .child(leading());
+        }
+        page.child(
+            Text::dynamic(move || {
+                date.note(id)
+                    .map(|n| {
+                        date.notes.with(|_| ());
+                        n.edited.long_label()
+                    })
+                    .unwrap_or_default()
+            })
+            .text_style(TextRole::Footnote)
+            .color(ColorToken::SecondaryLabel)
+            .align_text(TextAlign::Center)
+            .test_id("editor.date"),
+        )
+        .child(
+            TextInput::new()
+                .text(move || title.note(id).map(|n| n.title).unwrap_or_default())
+                .on_input(move |t| et.edit(id, |n| n.title = t))
+                .placeholder("Title")
+                .a11y_label("Title")
+                .test_id("editor.title")
+                // TODO(WS-2): a borderless text style, for a title on
+                // the content background rather than in a field box.
+                // Fill the pane: a text control has a default width.
+                .width_percent(100.0)
+                // The title takes the Title 2 role's size; text inputs
+                // have no text-role setter.
+                .font_size(title_size),
+        )
+        .child(
+            TextArea::new()
+                .text(move || body.note(id).map(|n| n.body).unwrap_or_default())
+                .on_input(move |t| eb.edit(id, |n| n.body = t))
+                .a11y_label("Note")
+                .test_id("editor.body")
+                // TODO(WS-2): borderless, as the title.
+                // Fill the pane, as the title does.
+                .width_percent(100.0)
+                // The user's text size setting, not a theme value.
+                .font_size(text_size)
+                .grow(),
+        )
+        .into()
     })
     .grow()
     .into()
 }
 
-fn no_selection(state: &Notes) -> View {
-    let s = state.clone();
+fn no_selection(_state: &Notes) -> View {
     EmptyState::new("No Note Selected")
         .icon("square.and.pencil")
         .message("Select a note, or create a new one.")
-        .action("New Note", move || s.new_note())
+        .action("New Note", || {
+            invoke_command(NEW_NOTE);
+        })
         .into()
 }
 

@@ -47,12 +47,67 @@ fn notes_app() -> (Notes, App) {
     (state, app)
 }
 
-/// The titles of the rows the note list shows, in order.
-fn list_titles(state: &Notes) -> Vec<String> {
-    aluminium::untrack(|| state.visible())
+/// The titles the note list's rows show, top to bottom, read from the
+/// rendered rows (a note row has a subtitle; a sidebar row has none): each
+/// row's topmost label.
+fn list_titles(ui: &HeadlessUi) -> Vec<String> {
+    let mut rows: Vec<(f32, WidgetId)> = ui
+        .widgets
         .iter()
-        .map(|n| n.display_title())
+        .filter(|(id, w)| {
+            ui.core().polish_tag(**id) == Some("list.row")
+                && w.a11y_help.is_some()
+                && !ui.is_hidden(**id)
+        })
+        .map(|(id, _)| (ui.absolute_frame(*id).y, *id))
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    rows.iter()
+        .map(|(_, row)| {
+            let r = ui.absolute_frame(*row);
+            let inside = |f: aluminium::Rect| {
+                f.x >= r.x - 0.5
+                    && f.y >= r.y - 0.5
+                    && f.x + f.width <= r.x + r.width + 0.5
+                    && f.y + f.height <= r.y + r.height + 0.5
+            };
+            let mut labels: Vec<(f32, String)> = ui
+                .widgets
+                .iter()
+                .filter(|(id, w)| w.kind == WidgetKind::Label && !ui.is_hidden(**id))
+                .map(|(id, w)| (ui.absolute_frame(*id), w.text.clone()))
+                .filter(|(f, _)| inside(*f))
+                .map(|(f, t)| (f.y, t))
+                .collect();
+            labels.sort_by(|a, b| a.0.total_cmp(&b.0));
+            labels
+                .into_iter()
+                .next()
+                .map(|(_, t)| t)
+                .unwrap_or_default()
+        })
         .collect()
+}
+
+/// Mount the app with `capabilities` in place of the headless backend's.
+fn mount_with_capabilities(
+    app: App,
+    preset: Preset,
+    capabilities: aluminium::Capabilities,
+) -> HeadlessUi {
+    let core = UiCore::new(app.theme(preset.theme()));
+    core.set_metrics(PresetMetrics::new(preset));
+    let mut ui = HeadlessUi::from_core(core, capabilities);
+    let batch = ui.core().init();
+    ui.apply_mutations(batch);
+    ui
+}
+
+fn folder_of(state: &Notes, title: &str) -> Option<notes::FolderId> {
+    aluminium::untrack(|| state.notes.get())
+        .into_iter()
+        .find(|n| n.display_title() == title)
+        .map(|n| n.folder)
 }
 
 fn selected_title(state: &Notes) -> Option<String> {
@@ -169,7 +224,7 @@ fn create_search_delete_confirm_and_undo_under_every_idiom() {
         let mut ui = mount(app, preset);
         let at = |step: &str| format!("{preset}: {step}");
         assert_eq!(
-            list_titles(&state),
+            list_titles(&ui),
             [
                 "Design review",
                 "Release notes",
@@ -185,12 +240,12 @@ fn create_search_delete_confirm_and_undo_under_every_idiom() {
         // Create: the New Note shortcut (⌘N / Ctrl+N).
         press(&mut ui, Key::Character('n'), Modifiers::PRIMARY);
         assert_eq!(
-            list_titles(&state).first().map(String::as_str),
+            list_titles(&ui).first().map(String::as_str),
             Some("New Note"),
             "{}",
             at("after New Note")
         );
-        assert_eq!(list_titles(&state).len(), 6, "{}", at("after New Note"));
+        assert_eq!(list_titles(&ui).len(), 6, "{}", at("after New Note"));
         assert_eq!(
             selected_title(&state).as_deref(),
             Some("New Note"),
@@ -202,7 +257,7 @@ fn create_search_delete_confirm_and_undo_under_every_idiom() {
         let title = by_id(&ui, "editor.title");
         ui.type_text(title, "Zebra crossing");
         assert_eq!(
-            list_titles(&state).first().map(String::as_str),
+            list_titles(&ui).first().map(String::as_str),
             Some("Zebra crossing"),
             "{}",
             at("after typing the title")
@@ -218,7 +273,7 @@ fn create_search_delete_confirm_and_undo_under_every_idiom() {
         // Search for it.
         toolbar_search(&mut ui, "zebra");
         assert_eq!(
-            list_titles(&state),
+            list_titles(&ui),
             ["Zebra crossing"],
             "{}",
             at("search results")
@@ -234,12 +289,12 @@ fn create_search_delete_confirm_and_undo_under_every_idiom() {
         toolbar_click(&mut ui, "Delete");
         assert!(alert_shown(&ui), "{}", at("Delete asks"));
         assert!(visible(&ui, "Delete “Zebra crossing”?"), "{}", at("titled"));
-        assert_eq!(list_titles(&state).len(), 1, "{}", at("not deleted yet"));
+        assert_eq!(list_titles(&ui).len(), 1, "{}", at("not deleted yet"));
 
         // Confirm.
         click_button(&mut ui, "Delete");
         assert!(!alert_shown(&ui), "{}", at("alert closed"));
-        assert!(list_titles(&state).is_empty(), "{}", at("after delete"));
+        assert!(list_titles(&ui).is_empty(), "{}", at("after delete"));
         assert_eq!(selected_title(&state), None, "{}", at("nothing left"));
         assert!(
             visible(&ui, "No Results for “zebra”"),
@@ -255,12 +310,7 @@ fn create_search_delete_confirm_and_undo_under_every_idiom() {
 
         // Undo.
         click_button(&mut ui, "Undo");
-        assert_eq!(
-            list_titles(&state),
-            ["Zebra crossing"],
-            "{}",
-            at("after Undo")
-        );
+        assert_eq!(list_titles(&ui), ["Zebra crossing"], "{}", at("after Undo"));
         assert_eq!(
             selected_title(&state).as_deref(),
             Some("Zebra crossing"),
@@ -271,9 +321,9 @@ fn create_search_delete_confirm_and_undo_under_every_idiom() {
 
         // Clearing the search shows the folder again, with the note.
         toolbar_search(&mut ui, "");
-        assert_eq!(list_titles(&state).len(), 6, "{}", at("search cleared"));
+        assert_eq!(list_titles(&ui).len(), 6, "{}", at("search cleared"));
         assert_eq!(
-            list_titles(&state).first().map(String::as_str),
+            list_titles(&ui).first().map(String::as_str),
             Some("Zebra crossing")
         );
     }
@@ -290,7 +340,7 @@ fn delete_is_never_the_default_and_escape_cancels() {
         // Return chooses the default action, and there is none.
         press(&mut ui, Key::Enter, Modifiers::NONE);
         assert_eq!(
-            list_titles(&state).len(),
+            list_titles(&ui).len(),
             5,
             "{preset}: Return must not delete"
         );
@@ -301,7 +351,7 @@ fn delete_is_never_the_default_and_escape_cancels() {
         }
         press(&mut ui, Key::Escape, Modifiers::NONE);
         assert!(!alert_shown(&ui), "{preset}: Escape closes the alert");
-        assert_eq!(list_titles(&state).len(), 5, "{preset}: Escape cancels");
+        assert_eq!(list_titles(&ui).len(), 5, "{preset}: Escape cancels");
         assert_eq!(
             selected_title(&state).as_deref(),
             Some("Design review"),
@@ -335,7 +385,7 @@ fn dont_ask_again_skips_the_alert_and_still_offers_undo() {
         toolbar_click(&mut ui, "Delete");
         ui.toggle("Don’t ask again");
         click_button(&mut ui, "Delete");
-        assert_eq!(list_titles(&state).len(), 4, "{preset}: first delete");
+        assert_eq!(list_titles(&ui).len(), 4, "{preset}: first delete");
         // Let the first toast go.
         ui.advance_timers(aluminium::components::shell::DEFAULT_TOAST_TIMEOUT_MS);
         assert!(
@@ -351,7 +401,7 @@ fn dont_ask_again_skips_the_alert_and_still_offers_undo() {
         // The second delete does not ask.
         press(&mut ui, Key::Delete, Modifiers::NONE);
         assert!(!alert_shown(&ui), "{preset}: no alert once suppressed");
-        assert_eq!(list_titles(&state).len(), 3, "{preset}: second delete");
+        assert_eq!(list_titles(&ui).len(), 3, "{preset}: second delete");
         assert!(visible(&ui, "Note moved to Trash"), "{preset}: toast");
 
         // And it can still be undone.
@@ -375,13 +425,31 @@ fn the_delete_key_in_a_text_field_edits_the_text() {
     // The focused control has first claim on a key (BACKEND_CONTRACT.md,
     // "Keyboard dispatch"): Delete in the editor must not delete the note.
     for preset in Preset::ALL {
-        let (state, app) = notes_app();
+        let (_state, app) = notes_app();
         let mut ui = mount(app, preset);
         let body = by_id(&ui, "editor.body");
+        let text = ui.widgets[&body].text.clone();
         ui.focus(body);
         press(&mut ui, Key::Delete, Modifiers::NONE);
+        // The field takes the key as an editing key (the headless fake does
+        // not model the edit itself): the app neither deletes the note nor
+        // rewrites the text, and focus stays in the field.
         assert!(!alert_shown(&ui), "{preset}: no alert from the editor");
-        assert_eq!(list_titles(&state).len(), 5, "{preset}: nothing deleted");
+        assert_eq!(list_titles(&ui).len(), 5, "{preset}: nothing deleted");
+        assert_eq!(
+            ui.widgets[&body].text, text,
+            "{preset}: the text is the field's"
+        );
+        assert_eq!(
+            ui.focused(),
+            Some(body),
+            "{preset}: focus stays in the field"
+        );
+
+        // From the list, the same key is the Delete command.
+        click_row(&mut ui, "Design review");
+        press(&mut ui, Key::Delete, Modifiers::NONE);
+        assert!(alert_shown(&ui), "{preset}: Delete from the list asks");
     }
 }
 
@@ -435,13 +503,13 @@ fn choosing_a_folder_shows_its_notes_and_counts() {
     let (state, app) = notes_app();
     let mut ui = mount(app, Preset::MacOS);
     click_row(&mut ui, "Recipes");
-    assert_eq!(list_titles(&state), ["Sourdough", "Weeknight dal"]);
+    assert_eq!(list_titles(&ui), ["Sourdough", "Weeknight dal"]);
     assert_eq!(selected_title(&state), None, "the selection is not here");
     assert!(visible(&ui, "No Note Selected"));
     click_row(&mut ui, "All Notes");
-    assert_eq!(list_titles(&state).len(), 11);
+    assert_eq!(list_titles(&ui).len(), 11);
     click_row(&mut ui, "Trash");
-    assert!(list_titles(&state).is_empty());
+    assert!(list_titles(&ui).is_empty());
     assert!(visible(&ui, "No Notes"));
     // The empty state's action creates a note, in the default folder.
     click_button(&mut ui, "New Note");
@@ -456,10 +524,11 @@ fn choosing_a_folder_shows_its_notes_and_counts() {
 #[test]
 fn sort_setting_reorders_the_list() {
     let (state, app) = notes_app();
-    let _ui = mount(app, Preset::MacOS);
+    let mut ui = mount(app, Preset::MacOS);
     state.sort_by.set(2);
+    ui.flush();
     assert_eq!(
-        list_titles(&state),
+        list_titles(&ui),
         [
             "Design review",
             "Hiring loop",
@@ -469,22 +538,23 @@ fn sort_setting_reorders_the_list() {
         ]
     );
     state.sort_by.set(0);
-    assert_eq!(list_titles(&state)[0], "Design review");
+    ui.flush();
+    assert_eq!(list_titles(&ui)[0], "Design review");
 }
 
 #[test]
 fn find_reveals_and_focuses_the_search_bar() {
-    let (state, app) = notes_app();
+    let (_state, app) = notes_app();
     let mut ui = mount(app, Preset::MacOS);
     assert!(ui.find_by_test_id("list.search").is_none());
     press(&mut ui, Key::Character('f'), Modifiers::PRIMARY);
     let field = by_id(&ui, "list.search");
     assert_eq!(ui.focused(), Some(field), "Find focuses the search field");
     ui.type_text(field, "sour");
-    assert_eq!(list_titles(&state), ["Sourdough"]);
+    assert_eq!(list_titles(&ui), ["Sourdough"]);
     click_button(&mut ui, "Done");
     assert!(ui.find_by_test_id("list.search").is_none());
-    assert_eq!(list_titles(&state).len(), 5);
+    assert_eq!(list_titles(&ui).len(), 5);
 }
 
 #[test]
@@ -720,4 +790,211 @@ fn a_snapshot_checked_out_with_crlf_still_matches() {
     assert!(same_snapshot(&tree.replace('\n', "\r\n"), tree));
     assert!(same_snapshot(tree, tree));
     assert!(!same_snapshot("window \"Notes\"\r\n", tree));
+}
+
+// ---------------------------------------------------------------------------
+// Review round 1 (Astra): each test fails without its fix.
+
+#[test]
+fn the_alert_deletes_the_note_it_names_even_if_the_selection_changes() {
+    for preset in Preset::ALL {
+        let (state, app) = notes_app();
+        let mut ui = mount(app, preset);
+        toolbar_click(&mut ui, "Delete");
+        assert!(visible(&ui, "Delete “Design review”?"), "{preset}");
+        // A new note is selected while the alert is open.
+        toolbar_click(&mut ui, "New Note");
+        assert_eq!(selected_title(&state).as_deref(), Some("New Note"));
+        click_button(&mut ui, "Delete");
+        assert_eq!(
+            folder_of(&state, "Design review"),
+            Some(notes::TRASH),
+            "{preset}: the note the alert named goes"
+        );
+        assert_eq!(
+            folder_of(&state, "New Note"),
+            Some(1),
+            "{preset}: the new note stays"
+        );
+    }
+}
+
+#[test]
+fn dont_ask_again_counts_only_when_delete_is_confirmed() {
+    for preset in Preset::ALL {
+        let (state, app) = notes_app();
+        let mut ui = mount(app, preset);
+        let confirm = || aluminium::untrack(|| state.confirm_delete.get());
+        // Checked, then Escape.
+        toolbar_click(&mut ui, "Delete");
+        ui.toggle("Don’t ask again");
+        press(&mut ui, Key::Escape, Modifiers::NONE);
+        assert!(!alert_shown(&ui), "{preset}: Escape closes");
+        assert!(confirm(), "{preset}: Escape keeps asking");
+        toolbar_click(&mut ui, "Delete");
+        assert!(alert_shown(&ui), "{preset}: it asks again after Escape");
+        // Checked, then Cancel.
+        ui.toggle("Don’t ask again");
+        click_button(&mut ui, "Cancel");
+        assert!(confirm(), "{preset}: Cancel keeps asking");
+        toolbar_click(&mut ui, "Delete");
+        assert!(alert_shown(&ui), "{preset}: it asks again after Cancel");
+        assert_eq!(list_titles(&ui).len(), 5, "{preset}: nothing deleted");
+        // Checked, then Delete.
+        ui.toggle("Don’t ask again");
+        click_button(&mut ui, "Delete");
+        assert!(!confirm(), "{preset}: a confirmed delete stops the asking");
+    }
+}
+
+#[test]
+fn at_compact_width_a_click_opens_the_note_even_when_it_is_selected() {
+    for preset in Preset::ALL {
+        let (state, app) = notes_app();
+        let mut ui = mount(app, preset);
+        ui.resize(WINDOW, notes::MIN_SIZE.0, notes::MIN_SIZE.1);
+        let editor_shows = |ui: &HeadlessUi, title: &str| {
+            ui.find_by_test_id("editor.title")
+                .filter(|id| !ui.is_hidden(*id))
+                .map(|id| ui.widgets[&id].text.clone())
+                .as_deref()
+                == Some(title)
+        };
+        // The selected note, before anything else.
+        assert_eq!(selected_title(&state).as_deref(), Some("Design review"));
+        click_row(&mut ui, "Design review");
+        assert!(
+            editor_shows(&ui, "Design review"),
+            "{preset}: the selected note opens"
+        );
+        ui.click_id(by_id(&ui, "nav.back"));
+        click_row(&mut ui, "Design review");
+        assert!(
+            editor_shows(&ui, "Design review"),
+            "{preset}: and again after Back"
+        );
+        ui.click_id(by_id(&ui, "nav.back"));
+        click_row(&mut ui, "Release notes");
+        assert!(editor_shows(&ui, "Release notes"), "{preset}: another note");
+        ui.click_id(by_id(&ui, "nav.back"));
+        click_row(&mut ui, "Release notes");
+        assert!(
+            editor_shows(&ui, "Release notes"),
+            "{preset}: it again after Back"
+        );
+    }
+}
+
+#[test]
+fn undo_shows_the_restored_note_after_changing_folder() {
+    for preset in Preset::ALL {
+        let (state, app) = notes_app();
+        let mut ui = mount(app, preset);
+        toolbar_click(&mut ui, "Delete");
+        click_button(&mut ui, "Delete");
+        click_row(&mut ui, "Recipes");
+        click_button(&mut ui, "Undo");
+        assert_eq!(selected_title(&state).as_deref(), Some("Design review"));
+        assert!(
+            list_titles(&ui).contains(&"Design review".to_string()),
+            "{preset}: the list shows the selected note: {:?}",
+            list_titles(&ui)
+        );
+        assert_eq!(
+            aluminium::untrack(|| state.place.get()),
+            Some(notes::Place::Folder(1)),
+            "{preset}: its folder"
+        );
+    }
+}
+
+#[test]
+fn deleting_from_the_trash_cannot_be_undone_and_offers_no_undo() {
+    let (state, app) = notes_app();
+    let mut ui = mount(app, Preset::MacOS);
+    toolbar_click(&mut ui, "Delete");
+    click_button(&mut ui, "Delete");
+    ui.advance_timers(aluminium::components::shell::DEFAULT_TOAST_TIMEOUT_MS);
+    click_row(&mut ui, "Trash");
+    click_row(&mut ui, "Design review");
+    toolbar_click(&mut ui, "Delete");
+    assert!(visible(&ui, "You can’t undo this action."));
+    click_button(&mut ui, "Delete");
+    assert_eq!(folder_of(&state, "Design review"), None, "deleted for good");
+    assert!(visible(&ui, "Note deleted"));
+    assert!(!visible(&ui, "Undo"), "nothing offers to undo it");
+}
+
+#[test]
+fn every_dialog_disposes_its_draft_state_when_it_closes() {
+    let (state, app) = notes_app();
+    let mut ui = mount(app, Preset::MacOS);
+    let open = || state.dialogs_open.get();
+    // New Folder, cancelled with a name typed.
+    press(
+        &mut ui,
+        Key::Character('n'),
+        Modifiers::PRIMARY | Modifiers::SHIFT,
+    );
+    assert_eq!(open(), 1, "New Folder has its scope");
+    ui.type_text(by_id(&ui, "folder.name"), "Draft");
+    click_button(&mut ui, "Cancel");
+    assert_eq!(open(), 0, "Cancel disposes it");
+    // Move to Folder, dismissed with Escape.
+    ui.choose_menu_item(&["Note", "Move to Folder…"])
+        .expect("Move");
+    assert_eq!(open(), 1);
+    press(&mut ui, Key::Escape, Modifiers::NONE);
+    assert_eq!(open(), 0, "Escape disposes it");
+    // The delete alert, cancelled and confirmed.
+    toolbar_click(&mut ui, "Delete");
+    assert_eq!(open(), 1);
+    press(&mut ui, Key::Escape, Modifiers::NONE);
+    assert_eq!(open(), 0);
+    toolbar_click(&mut ui, "Delete");
+    click_button(&mut ui, "Delete");
+    assert_eq!(open(), 0, "a confirmed alert disposes it");
+}
+
+#[test]
+fn share_turns_itself_off_where_the_system_cannot_copy() {
+    let mut capabilities = headless_capabilities();
+    capabilities.clipboard_write = false;
+    let (_state, app) = notes_app();
+    let mut ui = mount_with_capabilities(app, Preset::Windows, capabilities);
+    toolbar_click(&mut ui, "Share");
+    assert!(visible(&ui, "This system can’t copy to the clipboard"));
+    let share = ui.windows[&WINDOW]
+        .toolbar
+        .as_ref()
+        .expect("a toolbar")
+        .items
+        .iter()
+        .find(|i| i.title == "Share")
+        .expect("Share");
+    assert!(!share.enabled, "Share no longer offers what it cannot do");
+}
+
+#[test]
+fn every_editor_setting_changes_the_editor() {
+    // The Editor pane holds only controls the editor reads.
+    let state = Notes::new();
+    let pane = notes::settings(&state).panes.swap_remove(1);
+    let ui = mount(
+        App::new().window(aluminium::Window::new("Editor", move || (pane.content)())),
+        Preset::MacOS,
+    );
+    let toggles = ui
+        .widgets
+        .values()
+        .filter(|w| matches!(w.kind, WidgetKind::Switch | WidgetKind::Checkbox))
+        .count();
+    assert_eq!(toggles, 0, "no setting the editor ignores");
+    // And the one there is, the text size, sizes the note's text.
+    let (state, app) = notes_app();
+    let mut ui = mount(app, Preset::MacOS);
+    state.text_size.set(20.0);
+    ui.flush();
+    let body = by_id(&ui, "editor.body");
+    assert_eq!(ui.widgets[&body].font_size, Some(20.0));
 }

@@ -5,7 +5,7 @@ window "Notes — Work"
     text "5 notes" id="list.count"
     list "Notes" focusable
       scroll-area
-        list-item "Design review" help="Yesterday · Agenda for Thursday" selected
+        list-item "Design review" help="Yesterday · Agenda for Thursday"
         list-item "Release notes" help="Mon · Draft of the 0.4 notes: shell components, platform defaults, the gallery."
         list-item "Offsite ideas" help="3 Dec · A boat. No laptops. Someone else cooks."
         list-item "Hiring loop" help="26 Nov · Two design engineers, one Windows specialist."
