@@ -1689,3 +1689,53 @@ fn a_reused_focused_editor_keeps_its_tier_after_a_rebuild_around_it() {
         "Ada 火"
     );
 }
+
+/// Sorbet capture (#53): on a light accent, whose text-on-accent colour is
+/// near-black for contrast, an on switch's knob and a selected radio
+/// button's dot still draw white (the knob with its own border), as the
+/// platforms draw them.
+#[test]
+fn a_switch_knob_and_radio_dot_stay_white_on_a_light_accent() {
+    use crate::protocol::Appearance;
+    use crate::protocol::{Rgba, WidgetKind};
+    use crate::theme::kit::DesignKit;
+    use crate::theme::{ColorToken, ThemeScope};
+    use crate::view::{RadioGroup, Switch};
+    let white = Rgba::rgb(255, 255, 255);
+    let kit = DesignKit::aluminium()
+        .accent(Rgba::rgb(255, 176, 64))
+        .build();
+    let on_accent = kit.resolve(ColorToken::OnAccent, Appearance::Light);
+    assert_ne!(
+        on_accent,
+        crate::protocol::ColorValue::Rgba(white),
+        "the precondition: text on this accent is dark"
+    );
+    let ui = ui(move || {
+        ThemeScope::new(
+            signal(kit.clone()),
+            Column::new()
+                .child(Switch::new().checked(|| true).a11y_label("On"))
+                .child(RadioGroup::new(["X", "Y"]).selected(|| 0).a11y_label("R")),
+        )
+        .into()
+    });
+    let dots: Vec<_> = ui
+        .widgets
+        .values()
+        .filter(|w| w.kind == WidgetKind::Shape && w.fill.is_some() && !w.hidden)
+        .map(|w| w.fill)
+        .collect();
+    assert_eq!(dots, vec![Some(white)], "one visible dot, white");
+    let knobs: Vec<_> = ui
+        .widgets
+        .values()
+        .filter(|w| w.kind == WidgetKind::Surface && w.background == Some(white))
+        .collect();
+    assert!(
+        knobs
+            .iter()
+            .any(|w| w.border_width > 0.0 && w.border_color.is_some()),
+        "a white knob with its own border"
+    );
+}

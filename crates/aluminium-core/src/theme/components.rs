@@ -485,6 +485,13 @@ mod standard {
         }
     }
 
+    /// A switch's thumb and a radio button's dot on the accent fill: white
+    /// in both appearances, as AppKit and WinUI draw them, whatever the
+    /// accent. The text-on-accent colour is picked for contrast with text
+    /// and turns near-black on a light accent (a kit's orange), which a
+    /// knob must not.
+    const KNOB: crate::protocol::Rgba = crate::protocol::Rgba::rgb(255, 255, 255);
+
     #[inline(never)]
     pub(super) fn switch_thumb() -> ComponentStyle {
         ComponentStyle {
@@ -494,6 +501,11 @@ mod standard {
                 .radius(M::ControlHeightSmall.times(INDICATOR / 2.0))
                 .size(indicator(), indicator())
                 .elevation(RAISED),
+            // On: a white knob with its own stroke, so it stands out on a
+            // light accent too.
+            selected: StateStyle::default()
+                .background(KNOB)
+                .border(T::Border, BORDER),
             disabled: StateStyle::default().background(T::FillDisabled),
             ..ComponentStyle::default()
         }
@@ -504,6 +516,7 @@ mod standard {
         ComponentStyle {
             rest: toggle()
                 .rest
+                .foreground(KNOB)
                 .radius(M::ControlHeightSmall.times(INDICATOR / 2.0)),
             ..toggle()
         }
