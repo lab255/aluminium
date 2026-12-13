@@ -155,8 +155,9 @@ fn read_back<D: TestDriverExt>(driver: &mut D, layout: &mut Layout) -> Result<()
 /// Each widget's frame in window coordinates as the driver reads it back,
 /// whether it or a native ancestor is hidden, and the window-relative
 /// origin of its native parent's space (where its frame, baseline and
-/// alignment rect are measured from). With `expected`, only the widgets
-/// in it (the shadow's tree at this size) must be there.
+/// alignment rect are measured from). With `expected` (the shadow's tree
+/// at this size), exactly the widgets in it must be there: those of the
+/// initial layout it still has, and those the app adds at this size.
 #[allow(clippy::type_complexity)]
 fn frames<D: TestDriverExt>(
     driver: &D,
@@ -168,6 +169,17 @@ fn frames<D: TestDriverExt>(
     let shadow_parent: HashMap<WidgetId, NativeParent> =
         layout.nodes.iter().map(|n| (n.id, n.parent)).collect();
     let mut parent = shadow_parent.clone();
+    // Widgets the shadow has at this size that the initial layout does not
+    // (a responsive layout adding them when wider, say).
+    let mut added: Vec<WidgetId> = expected
+        .map(|e| {
+            e.iter()
+                .copied()
+                .filter(|id| !shadow_parent.contains_key(id))
+                .collect()
+        })
+        .unwrap_or_default();
+    added.sort();
     if let Some(tree) = driver.native_tree(windows) {
         let listed: std::collections::HashSet<WidgetId> = tree.iter().map(|(id, _)| *id).collect();
         for node in &layout.nodes {
@@ -177,6 +189,11 @@ fn frames<D: TestDriverExt>(
                     node.kind, node.id
                 ));
             }
+        }
+        if let Some(id) = added.iter().find(|id| !listed.contains(id)) {
+            return Err(format!(
+                "{id}, which the layout adds at this size, is not in the native tree"
+            ));
         }
         for (id, native) in tree {
             if let Some(native) = native {
@@ -194,6 +211,12 @@ fn frames<D: TestDriverExt>(
             .snapshot(node.id)
             .ok_or_else(|| format!("{:?} {} has no native widget", node.kind, node.id))?;
         local.insert(node.id, (snapshot.frame, snapshot.hidden));
+    }
+    for &id in &added {
+        let snapshot = driver.snapshot(id).ok_or_else(|| {
+            format!("{id}, which the layout adds at this size, has no native widget")
+        })?;
+        local.insert(id, (snapshot.frame, snapshot.hidden));
     }
     let mut out = HashMap::new();
     for id in local.keys() {

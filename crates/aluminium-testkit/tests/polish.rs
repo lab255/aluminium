@@ -1296,3 +1296,46 @@ fn side_by_side_forms_are_not_compared() {
         );
     }
 }
+
+/// A widget the app adds only above a width (420 pt here) is required
+/// natively at the resize sizes that reach it, not only those in the
+/// initial layout: a backend that never shows it fails native polish.
+#[test]
+fn a_widget_shown_only_when_wider_is_required_natively() {
+    use aluminium_core::prelude::*;
+    use aluminium_core::use_window_size;
+    use aluminium_testkit::polish::Controls;
+    let content = || -> View {
+        let size = use_window_size();
+        Column::new()
+            .child(Text::new("always"))
+            .child(Dyn::new(move || {
+                if size.get().width > 420.0 {
+                    Text::new("wide only").into()
+                } else {
+                    Column::new().into()
+                }
+            }))
+            .into()
+    };
+    let options =
+        polish::MountOptions::new(Preset::MacOS, (400.0, 300.0)).controls(Controls::CoreDefault);
+    let shadow = polish::mount_with(options.clone(), content);
+    let wide = *shadow
+        .resized
+        .iter()
+        .flat_map(|frames| frames.keys())
+        .find(|id| shadow.by_id(**id).is_none())
+        .expect("the shadow adds a widget at a wider size");
+    // A backend that shows it passes.
+    let mut showing = aluminium_testkit::HeadlessDriver::new(options.app(content));
+    polish::mount_native(&mut showing, options.clone(), content).expect("shown at that size");
+    // One that leaves it out does not.
+    let mut dropping = Dropping {
+        inner: aluminium_testkit::HeadlessDriver::new(options.app(content)),
+        dropped: Some(wide),
+    };
+    let error = polish::mount_native(&mut dropping, options, content)
+        .expect_err("the backend never shows the wide-only label");
+    assert!(error.contains(&wide.to_string()), "{error}");
+}
