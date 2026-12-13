@@ -323,7 +323,9 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
             if !badges.is_empty() {
                 list = list.accessory(move |key| {
                     let badge = badges.iter().find(|(k, _)| k == key)?.1.clone();
-                    Some(badge_view(badge))
+                    let key = key.clone();
+                    let selected = move || selection.with(|s| s.as_ref() == Some(&key));
+                    Some(badge_view(badge, selected))
                 });
             }
             column = column.child(list);
@@ -374,7 +376,10 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
 /// list shows a count as plain secondary text (a filled pill there means
 /// unread or attention); GNOME's sidebars and Windows' navigation views show
 /// it as a pill (an InfoBadge on Windows), on the theme's badge style.
-fn badge_view(badge: Bound<String>) -> View {
+/// A plain count on the `selected` row takes the row's label colour, since
+/// secondary text on the selection fill is too faint to read (3.95:1 in
+/// macOS dark).
+fn badge_view(badge: Bound<String>, selected: impl Fn() -> bool + 'static) -> View {
     let text = badge.clone();
     let hidden = move || badge.get().is_empty();
     let theme = use_theme();
@@ -389,6 +394,7 @@ fn badge_view(badge: Bound<String>) -> View {
                         theme.with(|t| match badge_is_pill(t.idiom.platform) {
                             true => (t.components.badge.rest.foreground)
                                 .unwrap_or(ColorToken::OnAccent.into()),
+                            false if selected() => ColorToken::Label.into(),
                             false => ColorToken::SecondaryLabel.into(),
                         })
                     }),
@@ -777,6 +783,7 @@ fn build_split(split: NavigationSplit) -> View {
     }
     let in_toolbar = move || window_shell.as_ref().is_some_and(|w| w.shell_toolbar.get());
     let sidebar_title = props.sidebar_title.clone();
+    let target = theme.with(|t| t.layout.min_hit_target);
     let reveal = show(
         move || compact.get() && !in_toolbar() && !stacked_detail(),
         move || {
@@ -789,6 +796,11 @@ fn build_split(split: NavigationSplit) -> View {
                         .a11y_label(sidebar_title.clone())
                         .tooltip(sidebar_title.clone())
                         .padding(Space::Xxs)
+                        // At least the idiom's minimum hit target.
+                        .min_width(target)
+                        .min_height(target)
+                        .align(crate::style::Align::Center)
+                        .justify(crate::style::Justify::Center)
                         .on_click(move || show_sidebar())
                         .child(crate::view::icons::icon(Icon::Sidebar)),
                     tags::SIDEBAR_SHOW,

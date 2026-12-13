@@ -805,10 +805,16 @@ fn fallback_subtle_item(item: ToolbarItem, content: View, tooltip: String) -> Vi
         crate::reactive::signal(false),
         crate::reactive::signal(false),
     );
+    // At least the idiom's minimum hit target, its content centred.
+    let target = crate::theme::use_theme().with(|t| t.layout.min_hit_target);
     let mut surface = crate::view::Surface::new()
         .a11y_role(crate::protocol::AccessibilityRole::Button)
         .a11y_label(item.title)
         .padding(crate::theme::Space::Xxs)
+        .min_width(target)
+        .min_height(target)
+        .align(crate::style::Align::Center)
+        .justify(crate::style::Justify::Center)
         .on_hover(move |inside| hovered.set(inside))
         .on_pointer(move |event| match event.phase {
             crate::protocol::PointerPhase::Down => pressed.set(true),

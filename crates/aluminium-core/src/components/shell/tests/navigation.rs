@@ -908,3 +908,64 @@ fn a_scroll_view_in_a_scroll_views_content_keeps_its_height() {
         );
     }
 }
+
+/// The controls that show a collapsed sidebar are at least the idiom's
+/// minimum hit target (32 on Windows, 34 on GNOME), whether composed into
+/// the toolbar or above the content: the 20-point symbol alone failed the
+/// notes app's polish on Windows and GNOME.
+#[test]
+fn the_sidebar_controls_meet_the_idioms_hit_target() {
+    for (name, platform) in PLATFORMS {
+        let target = super::theme(platform).layout.min_hit_target;
+        let check = |ui: &HeadlessUi, what: &str| {
+            let found: Vec<_> = ui
+                .widgets
+                .iter()
+                .filter(|(id, w)| {
+                    !ui.is_hidden(**id) && w.a11y_label.as_deref() == Some("Show Sidebar")
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            assert_eq!(found.len(), 1, "{name} {what}");
+            let f = ui.absolute_frame(found[0]);
+            assert!(
+                f.width >= target && f.height >= target,
+                "{name} {what}: {}x{} below {target}",
+                f.width,
+                f.height
+            );
+        };
+        let mut ui = mount(mail(signal(None), false), platform, Caps::Full);
+        ui.resize(W, 500.0, 500.0);
+        check(&ui, "above the content");
+        let mut ui = mount(
+            mail_with_toolbar(signal(Some("inbox"))),
+            platform,
+            Caps::NoToolbars,
+        );
+        ui.resize(W, 500.0, 500.0);
+        check(&ui, "in the composed toolbar");
+    }
+}
+
+/// A macOS sidebar's plain count on the selected row takes the row's label
+/// colour: secondary text on the selection fill read at 3.95:1 in dark
+/// mode (the notes app's polish). Off the selection it is secondary again.
+#[test]
+fn a_plain_count_on_the_selected_row_reads_in_the_label_colour() {
+    let current = signal(Some("inbox"));
+    let mut ui = mount(mail(current, false), Platform::MacOS, Caps::Full);
+    let colour = |ui: &HeadlessUi, text: &str| {
+        let id = ui
+            .widgets
+            .iter()
+            .find(|(id, w)| w.text == text && !ui.is_hidden(**id))
+            .map(|(id, _)| *id)
+            .unwrap_or_else(|| panic!("no {text}"));
+        ui.widgets[&id].text_color
+    };
+    assert_eq!(colour(&ui, "3"), colour(&ui, "Inbox"), "selected");
+    current.set(Some("sent"));
+    ui.flush();
+    assert_ne!(colour(&ui, "3"), colour(&ui, "Inbox"), "not selected");
+}
