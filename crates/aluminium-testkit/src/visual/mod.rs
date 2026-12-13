@@ -194,12 +194,14 @@ pub fn check_image_name(image: &str) -> Result<(), String> {
 const OWNED: &str = ".aluminium-visual-output";
 
 /// Empty `dir` for a run's output and mark it as the harness's. A
-/// directory that exists without the marker (one the harness did not
-/// create) is left alone and is an error, so a wrong path never loses
-/// files.
+/// directory that exists without the marker is deleted only if it holds
+/// nothing but what the harness writes ([`looks_like_output`]: an earlier
+/// run's output, such as one a CI cache restored without the marker);
+/// any other directory is left alone and is an error, so a wrong path
+/// never loses files.
 pub fn reset_output_dir(dir: &Path) -> Result<(), String> {
     if dir.exists() {
-        if !dir.join(OWNED).is_file() {
+        if !dir.join(OWNED).is_file() && !looks_like_output(dir) {
             return Err(format!(
                 "{} exists and is not a visual-report directory; not deleting it",
                 dir.display()
@@ -209,6 +211,47 @@ pub fn reset_output_dir(dir: &Path) -> Result<(), String> {
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     std::fs::write(dir.join(OWNED), "").map_err(|e| format!("{}: {e}", dir.display()))
+}
+
+/// Whether `dir` holds only what the visual harness writes into its
+/// output directories: scene captures (`*.png`, `*.layout.txt`,
+/// `*.no-image.txt`, `*.source.txt`), report files (`index.html`,
+/// `review.md`, `review.json`), the [`OWNED`] marker, and subdirectories
+/// (the probe's and the calibration runs', at most two levels down) that
+/// hold only the same. A symlink, or any other file, makes it not the
+/// harness's.
+pub fn looks_like_output(dir: &Path) -> bool {
+    fn walk(dir: &Path, depth: usize) -> bool {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else { return false };
+            let Ok(kind) = entry.file_type() else {
+                return false;
+            };
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                return false;
+            };
+            let ok = if kind.is_dir() {
+                depth < 2 && walk(&entry.path(), depth + 1)
+            } else if kind.is_file() {
+                name == OWNED
+                    || matches!(name, "index.html" | "review.md" | "review.json")
+                    || [".png", ".layout.txt", ".no-image.txt", ".source.txt"]
+                        .iter()
+                        .any(|ext| name.len() > ext.len() && name.ends_with(ext))
+            } else {
+                false
+            };
+            if !ok {
+                return false;
+            }
+        }
+        true
+    }
+    dir.is_dir() && walk(dir, 0)
 }
 
 /// `tests/visual/baselines/<runner image>` in the repository.
@@ -610,6 +653,50 @@ mod tests {
         std::fs::write(own.join("old.png"), "x").unwrap();
         reset_output_dir(&own).unwrap();
         assert!(!own.join("old.png").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// CI on PR #35: a pull request restores main's cache, whose
+    /// `target/visual/<image>` held an earlier run's captures without the
+    /// marker, and the harness refused to start. Such a directory holds
+    /// only what the harness writes, so it is recognised and replaced; a
+    /// directory with anything else in it still is not.
+    #[test]
+    fn a_markerless_output_dir_from_a_restored_cache_is_replaced() {
+        let root = std::env::temp_dir().join(format!("alu-visual-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let stale = root.join("headless-linux");
+        std::fs::create_dir_all(stale.join("probe")).unwrap();
+        std::fs::create_dir_all(stale.join("run0")).unwrap();
+        for file in [
+            "gallery.light.layout.txt",
+            "gallery.light.no-image.txt",
+            "theme.dark.png",
+            "probe/probe.reduced-motion.layout.txt",
+            "run0/tune.settings.png",
+        ] {
+            std::fs::write(stale.join(file), "x").unwrap();
+        }
+        assert!(!stale.join(OWNED).exists());
+        reset_output_dir(&stale).unwrap();
+        assert!(stale.join(OWNED).is_file());
+        assert!(!stale.join("theme.dark.png").exists());
+        assert!(!stale.join("probe").exists());
+        // A stray file anywhere, even nested, keeps it someone else's.
+        for stray in ["notes.txt", "probe/keep.rs", "Cargo.toml"] {
+            let dir = root.join("mixed");
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("probe")).unwrap();
+            std::fs::write(dir.join("gallery.light.png"), "x").unwrap();
+            std::fs::write(dir.join(stray), "x").unwrap();
+            assert!(reset_output_dir(&dir).is_err(), "{stray} deleted");
+            assert!(dir.join(stray).is_file());
+        }
+        // Too deep to be the harness's.
+        let deep = root.join("deep");
+        std::fs::create_dir_all(deep.join("a/b/c")).unwrap();
+        std::fs::write(deep.join("a/b/c/x.png"), "x").unwrap();
+        assert!(reset_output_dir(&deep).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
