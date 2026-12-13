@@ -105,7 +105,8 @@ fn an_alert_is_ordered_per_idiom_and_return_and_escape_follow_roles() {
         ui.respond_to_next_alert(AlertResponse::Key(Key::Escape))
             .unwrap();
         ui.click("Ask");
-        assert_eq!(chosen.get(), vec![None, Some(0), Some(1)], "{name}");
+        // Closed without a button counts as the cancel action.
+        assert_eq!(chosen.get(), vec![Some(1), Some(0), Some(1)], "{name}");
     }
 }
 
@@ -119,20 +120,28 @@ fn return_never_chooses_a_destructive_action() {
         });
         ui.click("Ask");
         let (_, alert) = ui.only_alert();
-        assert!(
-            alert.buttons.iter().all(|b| b.role != ButtonRole::Default),
-            "{name}: {:?}",
-            alert.buttons
-        );
+        // With no default action, Cancel answers Return: a platform that
+        // makes the first button the default when none is named (Win32's
+        // TaskDialog) cannot make it Delete.
+        for b in &alert.buttons {
+            let want = match b.title.as_str() {
+                "Cancel" => ButtonRole::Default,
+                _ => ButtonRole::Destructive,
+            };
+            assert_eq!(b.role, want, "{name}: {b:?}");
+        }
         let id = ui.only_alert().0;
         ui.complete_alert(id, None);
         ui.respond_to_next_alert(AlertResponse::Key(Key::Enter))
             .unwrap();
         ui.click("Ask");
+        ui.respond_to_next_alert(AlertResponse::Key(Key::Escape))
+            .unwrap();
+        ui.click("Ask");
         assert_eq!(
             chosen.get(),
-            vec![None, None],
-            "{name}: Return chose nothing"
+            vec![Some(1), Some(1), Some(1)],
+            "{name}: closing, Return and Escape all cancel"
         );
     }
 }
@@ -240,13 +249,77 @@ fn an_alert_with_suppression_is_a_dialog_that_records_the_checkbox() {
             _ => &["Cancel", "Delete"],
         };
         assert_eq!(buttons, want, "{name}");
-        // Return never chooses the destructive action.
+        // Return never chooses the destructive action: it cancels.
         ui.press_key(W, Key::Enter, Modifiers::NONE);
-        assert!(chosen.get().is_empty(), "{name}");
+        assert_eq!(chosen.get(), vec![Some(1)], "{name}: Return cancels");
+        assert!(!suppressed.get(), "{name}");
+        ui.click("Delete");
         ui.toggle("Don't ask again");
         assert!(!suppressed.get(), "{name}: written when it closes");
         ui.press_key(W, Key::Escape, Modifiers::NONE);
-        assert_eq!(chosen.get(), vec![Some(1)], "{name}: cancelled");
+        assert_eq!(chosen.get(), vec![Some(1), Some(1)], "{name}: cancelled");
         assert!(suppressed.get(), "{name}");
+    }
+}
+
+/// The suppression checkbox's state lives as long as its dialog: closing
+/// the alert disposes it, so showing an alert again and again holds no
+/// more state than showing it once.
+#[test]
+fn the_suppression_checkbox_state_goes_with_its_dialog() {
+    let suppressed = signal(false);
+    let app = App::new().window(Window::new("t", move || {
+        Column::new()
+            .child(Button::new("Delete").on_click(move || {
+                Alert::new("Delete the note?")
+                    .action(AlertAction::destructive("Delete"))
+                    .action(AlertAction::cancel())
+                    .suppression("Don't ask again", suppressed)
+                    .show();
+            }))
+            .into()
+    }));
+    let mut ui = mount(app, Platform::MacOS, Caps::Full);
+    ui.click("Delete");
+    let checkbox = crate::components::shell::dialog::LAST_SUPPRESSION
+        .with(|l| l.get())
+        .expect("the checkbox's signal");
+    assert_eq!(checkbox.try_get(), Some(false), "alive while shown");
+    ui.toggle("Don't ask again");
+    ui.press_key(W, Key::Escape, Modifiers::NONE);
+    assert!(suppressed.get(), "written when it closes");
+    assert_eq!(checkbox.try_get(), None, "disposed with the dialog");
+}
+
+#[test]
+fn return_under_a_dialog_chooses_the_dialogs_default_not_the_documents() {
+    for in_field in [false, true] {
+        let log = signal(Vec::<&'static str>::new());
+        let app = App::new().window(Window::new("t", move || {
+            Column::new()
+                .child(
+                    Button::new("Document default")
+                        .role(ButtonRole::Default)
+                        .on_click(move || log.update(|l| l.push("document"))),
+                )
+                .child(Button::new("Open").on_click(move || {
+                    Dialog::new("Rename", || TextInput::new().test_id("name"))
+                        .action(AlertAction::default("Rename"))
+                        .action(AlertAction::cancel())
+                        .on_action(move |i| {
+                            log.update(|l| l.push(if i == Some(0) { "rename" } else { "other" }))
+                        })
+                        .show();
+                }))
+                .into()
+        }));
+        let mut ui = mount(app, Platform::Windows, Caps::Full);
+        ui.click("Open");
+        if in_field {
+            let field = ui.find_by_test_id("name").unwrap();
+            ui.focus(field);
+        }
+        ui.press_key(W, Key::Enter, Modifiers::NONE);
+        assert_eq!(log.get(), vec!["rename"], "focus in a field: {in_field}");
     }
 }

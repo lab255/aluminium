@@ -393,9 +393,14 @@ pub(crate) fn invoke(command: &Command) -> bool {
                 on_choose: None,
                 suppressed,
             };
+            let recheck = command.clone();
             alert.show_then(move |role| {
                 if role.is_some_and(|r| r.confirms()) {
-                    run();
+                    // The command may have been disabled while the user
+                    // was answering.
+                    if crate::reactive::untrack(|| recheck.is_enabled()) {
+                        crate::reactive::batch(|| run());
+                    }
                 } else if let Some(s) = suppressed {
                     // Only a confirmed choice stops the asking.
                     s.set(false);
@@ -801,6 +806,10 @@ impl CommandButton for Button {
             }
         });
         crate::components::content::slot_tag(button.el_mut(), super::tags::COMMAND_BUTTON);
-        button
+        // Reachability matches the button by command id; a focus handle
+        // the app binds later replaces this one.
+        let handle = crate::runtime::FocusHandle::new();
+        super::reachability::register_surface(&command.props.id, &handle);
+        button.focus_handle(&handle)
     }
 }

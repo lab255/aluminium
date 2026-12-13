@@ -37,6 +37,8 @@ pub use form::{
     Field, FieldProps, Form, FormProps, FormRow, LabeledContent, Section, SectionProps,
 };
 pub use group::{Group, GroupProps};
+#[cfg(test)]
+pub(crate) use list::sidebar_row_height;
 pub use list::{
     Accessory, List, ListItem, ListProps, ListRow, ListRowProps, ListSizing, ListStyle, RowIcon,
     Selection, SelectionMode, FALLBACK_ICON, ROW_ICON_SCALE, TYPEAHEAD_TIMEOUT_MS,

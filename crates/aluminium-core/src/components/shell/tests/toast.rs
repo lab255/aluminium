@@ -96,3 +96,27 @@ fn a_toasts_action_runs_and_dismisses_it() {
     ui.advance_timers(DEFAULT_TOAST_TIMEOUT_MS);
     assert_eq!(undone.get(), 1);
 }
+
+#[test]
+fn a_toast_shown_from_a_replaced_subtree_still_times_out() {
+    use crate::view::{Dyn, Text};
+    let first = signal(true);
+    let app = App::new().window(Window::new("Mail", move || {
+        let toasts = use_toasts();
+        Dyn::new(move || {
+            if first.get() {
+                toasts.show(Toast::new("Saved").timeout(100));
+                Text::new("editing").into()
+            } else {
+                Text::new("elsewhere").into()
+            }
+        })
+        .into()
+    }));
+    let mut ui = mount(app, crate::theme::Platform::MacOS, Caps::Full);
+    assert!(ui.has_text("Saved"));
+    first.set(false);
+    ui.flush();
+    ui.advance_timers(200);
+    assert!(tagged(&ui, tags::TOAST).is_empty(), "dismissed on time");
+}
