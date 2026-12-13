@@ -574,31 +574,49 @@ pub(crate) fn toolbar_search(handle: &HostHandle, item: ToolbarItemId, text: Str
 pub(crate) fn fallback_toolbar(builder: Rc<dyn Fn() -> Toolbar>) -> View {
     Dyn::new(move || {
         let toolbar = builder();
-        let (mut leading, mut centre, mut trailing, mut search) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        // The main commands lead the Windows command bar and trail
+        // elsewhere (`ToolbarPlacement::Primary`).
+        let primary_leads =
+            crate::theme::use_theme().with(|t| t.idiom.platform == crate::theme::Platform::Windows);
+        let (mut leading, mut main, mut centre, mut trailing, mut search) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for item in toolbar.items {
             let placement = item.placement;
             let view = fallback_item(item);
             match placement {
                 ToolbarPlacement::Navigation => leading.push(view),
+                ToolbarPlacement::Primary if primary_leads => main.push(view),
                 ToolbarPlacement::Principal => centre.push(view),
                 ToolbarPlacement::Search => search.push(view),
                 _ => trailing.push(view),
             }
         }
-        let mut row = Row::new().gap(8.0).padding(8.0);
-        for view in leading {
-            row = row.child(view);
+        // Two equal halves either side of the centre, so it sits in the
+        // middle of the window whenever it fits.
+        let half = |row: Row| {
+            let mut row = row.gap(8.0).grow().min_width(0.0);
+            row.el_mut().style.flex_basis = crate::style::Dim::Px(0.0);
+            row
+        };
+        let mut start = half(Row::new());
+        for view in leading.into_iter().chain(main) {
+            start = start.child(view);
         }
-        row = row.child(Spacer::new());
+        let mut middle = Row::new().gap(8.0);
         for view in centre {
-            row = row.child(view);
+            middle = middle.child(view);
         }
-        row = row.child(Spacer::new());
+        let mut end = half(Row::new()).justify(crate::style::Justify::End);
         for view in trailing.into_iter().chain(search) {
-            row = row.child(view);
+            end = end.child(view);
         }
-        row.into()
+        Row::new()
+            .gap(8.0)
+            .padding(8.0)
+            .child(start)
+            .child(middle)
+            .child(end)
+            .into()
     })
     .into()
 }

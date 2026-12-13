@@ -8,7 +8,7 @@ use super::navigation::{NavigationSplit, Sidebar, SidebarItem, SidebarSection, T
 use crate::components::content::{build_slot, slot, Slot};
 use crate::components::layout::Page;
 use crate::protocol::{Icon, ToolbarPlacement};
-use crate::reactive::{signal, Signal};
+use crate::reactive::{signal, Scope, Signal};
 use crate::runtime::WindowHandle;
 use crate::theme::{Platform, SettingsPresentation};
 use crate::view::{Column, Dyn, View};
@@ -111,16 +111,22 @@ pub fn open_settings() -> bool {
 }
 
 /// Where the settings are on screen.
+/// A window's settings page: its shown signal, its host count, and the
+/// scope the signal lives in.
+type PageState = (Signal<bool>, usize, Scope);
+
 #[derive(Default)]
 pub(crate) struct SettingsState {
     /// Per window: whether its settings page is shown, and how many
     /// NavigationSplits there host it.
-    pages: RefCell<std::collections::HashMap<crate::protocol::WindowId, (Signal<bool>, usize)>>,
+    /// The signal lives in a scope of its own, disposed with the entry.
+    pages: RefCell<std::collections::HashMap<crate::protocol::WindowId, PageState>>,
     window: RefCell<Option<WindowHandle>>,
     dialog: RefCell<Option<DialogHandle>>,
-    /// The settings `open` built for the page it is about to show, so the
-    /// page does not build them again.
-    for_page: RefCell<Option<Rc<Settings>>>,
+    /// The settings `open` built for the page it is about to show, and the
+    /// scope they were built in, so the page does not build them again and
+    /// owns what the builder created.
+    for_page: RefCell<Option<(Rc<Settings>, Scope)>>,
 }
 
 impl SettingsState {
@@ -133,11 +139,23 @@ impl SettingsState {
             Some(id) => {
                 pages
                     .entry(id)
-                    .or_insert_with(|| (crate::reactive::without_scope(|| signal(false)), 0))
+                    .or_insert_with(|| {
+                        let (scope, page) = crate::reactive::without_scope(|| {
+                            crate::reactive::create_scope(|| signal(false))
+                        });
+                        (page, 0, scope)
+                    })
                     .0
             }
-            None => crate::reactive::without_scope(|| signal(false)),
+            // Outside a window: owned by the caller's scope.
+            None => signal(false),
         }
+    }
+
+    /// The page signal of `window`, if it has one.
+    #[cfg(test)]
+    pub(crate) fn page_signal(&self, window: crate::protocol::WindowId) -> Option<Signal<bool>> {
+        self.pages.borrow().get(&window).map(|(page, _, _)| *page)
     }
 
     /// A NavigationSplit in the current window hosts the settings page.
@@ -159,7 +177,10 @@ impl SettingsState {
         if let Some(entry) = pages.get_mut(&id) {
             entry.1 = entry.1.saturating_sub(1);
             if entry.1 == 0 {
-                pages.remove(&id);
+                if let Some((_, _, scope)) = pages.remove(&id) {
+                    drop(pages);
+                    crate::reactive::dispose_scope(scope);
+                }
             }
         }
     }
@@ -171,8 +192,8 @@ impl SettingsState {
         self.pages
             .borrow()
             .get(&id)
-            .filter(|(_, hosts)| *hosts > 0)
-            .map(|(page, _)| *page)
+            .filter(|(_, hosts, _)| *hosts > 0)
+            .map(|(page, _, _)| *page)
     }
 
     /// Whether the settings window is open.
@@ -192,37 +213,52 @@ pub(crate) fn open(shell: &Rc<ShellShared>) {
         return;
     };
     let idiom = current_idiom();
-    if shell.settings.window_open() {
-        // Already open (or the app's scene): not a second presentation.
+    // Already presented: left as it is, with what the user has done in it
+    // (an edit in progress, the pane shown), and nothing built again.
+    // TODO(wave 5): bring the window forward (no mutation for it yet).
+    let page_shown = shell
+        .settings
+        .hosted_page()
+        .is_some_and(|p| p.get_untracked());
+    if shell.settings.window_open() || shell.settings.dialog_open() || page_shown {
         return;
     }
-    // Built once per presentation: the window, its panes, the page and
-    // the dialog all read this one.
-    let settings = Rc::new(crate::reactive::untrack(|| build()));
+    // Built once per presentation, in a scope of its own that the
+    // presentation owns and disposes when it goes: what the builder
+    // creates lives as long as the settings, not as long as whatever
+    // asked for them. The window, its panes, the page and the dialog all
+    // read this one.
+    let (scope, settings) = crate::reactive::without_scope(|| {
+        crate::reactive::create_scope(|| Rc::new(crate::reactive::untrack(|| build())))
+    });
     let presentation = settings.presentation.unwrap_or(idiom.settings_presentation);
     match presentation {
         // The page of the window the command came from, where it has one.
         SettingsPresentation::Page if shell.settings.hosted_page().is_some() => {
             if let Some(page) = shell.settings.hosted_page() {
-                *shell.settings.for_page.borrow_mut() = Some(settings);
+                *shell.settings.for_page.borrow_mut() = Some((settings, scope));
                 page.set(true);
             }
         }
         SettingsPresentation::Dialog => {
-            if shell.settings.dialog_open() {
-                return;
-            }
             let title = super::command::settings_title(&idiom)
                 .trim_end_matches('…')
                 .to_string();
-            let handle = Dialog::new(title, move || panes_view(&settings))
-                .action(AlertAction::new("Close", ActionRole::Cancel))
-                .show();
+            let handle = Dialog::new(title, move || {
+                crate::reactive::on_cleanup(move || crate::reactive::dispose_scope(scope));
+                panes_view(&settings)
+            })
+            .action(AlertAction::new("Close", ActionRole::Cancel))
+            .show();
             *shell.settings.dialog.borrow_mut() = Some(handle);
         }
         _ => {
-            let handle =
-                crate::runtime::open_window(settings_window(settings, idiom.platform, None));
+            let handle = crate::runtime::open_window(settings_window(
+                settings,
+                idiom.platform,
+                None,
+                Some(scope),
+            ));
             *shell.settings.window.borrow_mut() = Some(handle);
         }
     }
@@ -237,10 +273,13 @@ pub(crate) struct InSettings;
 /// `scene`: the settings are the app's scene, a window it opens at launch,
 /// which registers itself with the shell so the Settings command shows it
 /// rather than a second one.
+/// `owned`: the scope the settings were built in, disposed with the
+/// window.
 pub(crate) fn settings_window(
     settings: Rc<Settings>,
     platform: Platform,
     scene: Option<std::rc::Weak<ShellShared>>,
+    owned: Option<Scope>,
 ) -> Window {
     let titles: Vec<(String, Option<Icon>)> = settings
         .panes
@@ -261,6 +300,9 @@ pub(crate) fn settings_window(
     let mut window =
         Window::new(first, move || {
             let settings = content_settings.clone();
+            if let Some(scope) = owned {
+                crate::reactive::on_cleanup(move || crate::reactive::dispose_scope(scope));
+            }
             crate::reactive::provide_context(InSettings);
             if let Some(shell) = scene.as_ref().and_then(std::rc::Weak::upgrade) {
                 *shell.settings.window.borrow_mut() = crate::runtime::WindowHandle::current();
@@ -364,7 +406,14 @@ pub(crate) fn page_view(shell: &Rc<ShellShared>) -> View {
     let Some(build) = shell.build_settings.borrow().clone() else {
         return Column::new().into();
     };
+    // Built by `open` in a scope the page now owns, or here, in the page's.
     let built = shell.settings.for_page.borrow_mut().take();
-    let settings = built.unwrap_or_else(|| Rc::new(crate::reactive::untrack(|| build())));
+    let settings = match built {
+        Some((settings, scope)) => {
+            crate::reactive::on_cleanup(move || crate::reactive::dispose_scope(scope));
+            settings
+        }
+        None => Rc::new(crate::reactive::untrack(|| build())),
+    };
     Page::new().child(panes_view(&settings)).into()
 }
