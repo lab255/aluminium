@@ -1,4 +1,5 @@
-// The TypeScript examples' sessions, written once for every worker-model
+// The TypeScript examples' sessions (the seven small apps and the
+// gallery), written once for every worker-model
 // host: each opens an example on the headless backend, plays what a user
 // would do and checks what they would see. They mirror the QuickJS suite
 // (crates/aluminium-js/tests/examples.rs) step for step, so the examples
@@ -190,6 +191,30 @@ export const SESSIONS = {
       ['milk', 'bread'],
     );
     assert.ok(v.has('2 left · 0 done'));
+  },
+
+  async 'gallery.ts'(ui) {
+    let v = ui.view();
+    for (const kind of [
+      'Label', 'Button', 'TextInput', 'SecureInput', 'TextArea', 'Checkbox', 'Slider', 'ProgressBar',
+      'Select', 'Switch', 'RadioGroup', 'NumberInput', 'Divider', 'Image', 'Surface', 'Scroll',
+    ]) {
+      assert.ok(v.all(kind).length > 0, `the gallery shows a ${kind}`);
+    }
+    assert.ok(v.has('760 × 560 pt · Medium'), v.texts());
+    await ui.click('Click me');
+    assert.ok(ui.view().has('1 clicks'));
+    const next = ui.view().find('Continue');
+    assert.equal(next.enabled, false);
+    await ui.toggle('I have read the fine print');
+    assert.equal(ui.view().byId(next.id).enabled, true);
+    await ui.act({ cmd: 'select', id: ui.view().all('Select')[0].id, index: 2 });
+    assert.ok(ui.view().has('Picked: Cherry'));
+    // Below 600 pt the sections stack; the state survives the rebuild.
+    await ui.resize(1, 400, 560);
+    v = ui.view();
+    assert.ok(v.has('400 × 560 pt · Compact'), v.texts());
+    assert.ok(v.has('1 clicks') && v.has('Picked: Cherry'));
   },
 };
 

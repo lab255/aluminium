@@ -1,4 +1,4 @@
-//! The seven TypeScript examples in `examples/`, loaded as `alu run` loads
+//! The TypeScript examples in `examples/`, loaded as `alu run` loads
 //! them and driven through the headless backend: each test plays a short
 //! session and checks what the user would see. CI also starts each one
 //! with `alu run --headless`; this goes past the first frame.
@@ -205,5 +205,45 @@ fn todo() {
         .collect();
     assert_eq!(titles, ["milk", "bread"]);
     assert!(ui.has_text("2 left · 0 done"));
+    no_errors(&errors);
+}
+
+#[test]
+fn gallery() {
+    let (mut ui, errors) = example("gallery.ts");
+    for kind in [
+        WidgetKind::Label,
+        WidgetKind::Button,
+        WidgetKind::TextInput,
+        WidgetKind::SecureInput,
+        WidgetKind::TextArea,
+        WidgetKind::Checkbox,
+        WidgetKind::Slider,
+        WidgetKind::ProgressBar,
+        WidgetKind::Select,
+        WidgetKind::Switch,
+        WidgetKind::RadioGroup,
+        WidgetKind::NumberInput,
+        WidgetKind::Divider,
+        WidgetKind::Image,
+        WidgetKind::Surface,
+        WidgetKind::Scroll,
+    ] {
+        assert!(!all(&ui, kind).is_empty(), "the gallery shows a {kind:?}");
+    }
+    assert!(ui.has_text("760 × 560 pt · Medium"), "{:?}", ui.texts());
+    ui.click("Click me");
+    assert!(ui.has_text("1 clicks"));
+    let next = ui.find_by_text("Continue").expect("Continue");
+    assert!(!ui.widget(next).enabled);
+    ui.toggle("I have read the fine print");
+    assert!(ui.widget(next).enabled);
+    let fruit = all(&ui, WidgetKind::Select)[0].0;
+    ui.select(fruit, 2);
+    assert!(ui.has_text("Picked: Cherry"));
+    // Below 600 pt the sections stack; the state survives the rebuild.
+    ui.resize(WindowId(1), 400.0, 560.0);
+    assert!(ui.has_text("400 × 560 pt · Compact"), "{:?}", ui.texts());
+    assert!(ui.has_text("1 clicks") && ui.has_text("Picked: Cherry"));
     no_errors(&errors);
 }
