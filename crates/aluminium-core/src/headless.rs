@@ -366,6 +366,8 @@ pub struct FakeWindow {
     /// How many `SetToolbarSearchText` the window has had, so tests can
     /// tell an echo of the user's own typing.
     pub toolbar_search_writes: usize,
+    /// How many `SetWindowBackground`s the window received.
+    pub background_updates: usize,
 }
 
 /// Test driver: owns a [`UiCore`] plus the fake native tree.
@@ -457,9 +459,13 @@ pub fn headless_capabilities() -> Capabilities {
         open_url: true,
         quit_requests: true,
         surface_button_roles: true,
+        surface_key_equivalents: true,
+        surface_accessibility_state: true,
         announcements: true,
         modal_surfaces: true,
         toolbar_search_control: true,
+        // WS-9 Phase D: recorded on the `FakeWindow`.
+        window_background_updates: true,
         ..Capabilities::default()
     }
 }
@@ -670,6 +676,7 @@ impl HeadlessUi {
                             toolbar_search_text: HashMap::new(),
                             focused_toolbar_item: None,
                             toolbar_search_writes: 0,
+                            background_updates: 0,
                         },
                     );
                     appearance_reports.push((window, effective_appearance));
@@ -966,6 +973,26 @@ impl HeadlessUi {
                 }
                 Mutation::Quit => {
                     self.quit = true;
+                }
+                Mutation::SetWindowBackground { window, background } => {
+                    assert!(
+                        self.core.capabilities().window_background_updates,
+                        "SetWindowBackground sent without window_background_updates"
+                    );
+                    let fake = self
+                        .windows
+                        .get_mut(&window)
+                        .unwrap_or_else(|| panic!("SetWindowBackground for unknown {window:?}"));
+                    assert!(fake.open, "SetWindowBackground for closed {window:?}");
+                    // Recorded as `CreateWindow`'s is: a `Solid` colour as its
+                    // effective `Rgba`.
+                    fake.background = match background {
+                        WindowBackground::Solid(color) => {
+                            WindowBackground::Solid(color.placeholder_rgba().into())
+                        }
+                        other => other,
+                    };
+                    fake.background_updates += 1;
                 }
                 Mutation::SetWindowAppearance { window, appearance } => {
                     let effective = match appearance {
@@ -1722,8 +1749,9 @@ impl HeadlessUi {
     ///      keys continue;
     ///    * sliders, selects and radio groups consume arrows, Home, End,
     ///      Page Up/Down and Space.
-    /// 3. **Key equivalents.** A visible, enabled button whose
-    ///    `KeyEquivalent` matches is clicked.
+    /// 3. **Key equivalents.** A visible, enabled button, or clickable
+    ///    surface (`surface_key_equivalents`), whose `KeyEquivalent`
+    ///    matches is clicked, the first in document order.
     /// 4. **Button roles.** Plain Return clicks the default button and
     ///    plain Escape the cancel button, if visible and enabled: first a
     ///    clickable surface with that role (`surface_button_roles`), the
@@ -1886,6 +1914,17 @@ impl HeadlessUi {
                     && !self.is_hidden(*id)
             })
             .collect();
+        let equivalents: Vec<WidgetId> = in_order
+            .iter()
+            .copied()
+            .filter(|id| {
+                let w = &self.widgets[id];
+                w.enabled
+                    && !self.is_hidden(*id)
+                    && (w.kind == WidgetKind::Button
+                        || (w.kind == WidgetKind::Surface && w.clickable))
+            })
+            .collect();
         let buttons: Vec<WidgetId> = in_order
             .into_iter()
             .filter(|id| {
@@ -1894,7 +1933,9 @@ impl HeadlessUi {
             })
             .collect();
         let shortcut = Shortcut::new(key, modifiers);
-        let by_equivalent = buttons
+        // Buttons and clickable surfaces (themed buttons,
+        // `surface_key_equivalents`), in document order.
+        let by_equivalent = equivalents
             .iter()
             .copied()
             .find(|id| self.widgets[id].key_equivalent == Some(shortcut));

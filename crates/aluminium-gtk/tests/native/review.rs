@@ -30,6 +30,10 @@ pub const CASES: &[Case] = &[
         an_a11y_hidden_widget_can_be_revealed_and_hidden_again,
     ),
     (
+        "an_announcement_is_read_out_and_status_is_gtks_status_role",
+        an_announcement_is_read_out_and_status_is_gtks_status_role,
+    ),
+    (
         "the_a11y_tree_reads_while_a_fast_timer_runs",
         the_a11y_tree_reads_while_a_fast_timer_runs,
     ),
@@ -269,6 +273,51 @@ fn an_a11y_hidden_widget_can_be_revealed_and_hidden_again() {
     driver.perform(toggle, NativeAction::Click);
     driver.pump(SETTLE);
     assert_eq!(changes(&driver), ["add", "remove", "add"]);
+}
+
+/// `Capabilities::announcements`: `announce` reaches assistive technology
+/// as an AT-SPI announcement with its message (`gtk_accessible_announce`),
+/// and `AccessibilityRole::Status` is GTK's status role.
+fn an_announcement_is_read_out_and_status_is_gtks_status_role() {
+    let mut driver = boot(App::new().window(Window::new("Announce", || {
+        Column::new()
+            .padding(12.0)
+            .gap(6.0)
+            .child(Button::new("Save").on_click(|| {
+                assert!(announce("Saved 3 files"), "announcements are supported");
+            }))
+            .child(
+                Surface::new()
+                    .a11y_role(AccessibilityRole::Status)
+                    .a11y_label("Ready")
+                    .test_id("status")
+                    .child(Text::new("Ready")),
+            )
+            .into()
+    })));
+    let status = driver
+        .widgets()
+        .into_iter()
+        .find(|(_, kind)| *kind == WidgetKind::Surface)
+        .expect("the status surface")
+        .0;
+    assert_eq!(
+        driver.native_widget(status).unwrap().accessible_role(),
+        gtk4::AccessibleRole::Status
+    );
+    if !harness::accessibility_bus_available() {
+        return;
+    }
+    driver.a11y_record_tree_changes().expect("AT-SPI events");
+    driver.perform(find_text(&driver, "Save"), NativeAction::Click);
+    driver.pump(SETTLE);
+    let changes = driver.a11y_tree_changes();
+    assert!(
+        changes
+            .iter()
+            .any(|(detail, message)| detail == "announcement" && message == "Saved 3 files"),
+        "{changes:?}"
+    );
 }
 
 /// Reading the tree runs the main loop (GTK answers AT-SPI from it), so a

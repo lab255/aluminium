@@ -158,6 +158,10 @@ debug; ignore in release).
   content size, and min content size. Show it only after the whole initial
   batch is applied (so the first paint is fully laid out).
 * `SetWindowTitle`.
+* `SetWindowBackground { window, background }` — replace the background
+  `CreateWindow` gave the window, as if it had been created with this one
+  (see [Window backgrounds](#window-backgrounds)). Only sent to a backend
+  that claims `window_background_updates`.
 * `ShowFileDialog { id, window, kind, options }` — after the current batch is
   fully applied, present one native open/save panel for `window`, then deliver
   exactly one `FileDialogCompleted { id, path }` or `FileDialogFinished`
@@ -223,7 +227,7 @@ debug; ignore in release).
 | `AccessibilityLabel`, `AccessibilityHelp`, `AccessibilityHidden`, `AccessibilityIdentifier` | every kind | See [Accessibility](#accessibility). |
 | `AccessibilityRole` | Surface, Image                  | See [Accessibility](#accessibility). |
 | `Focusable`     | Surface                             | See [Focus and keyboard](#focus-and-keyboard). |
-| `KeyEquivalent`, `ButtonRole` | Button (`ButtonRole` also on a clickable Surface, with `surface_button_roles`) | See [Focus and keyboard](#focus-and-keyboard). |
+| `KeyEquivalent`, `ButtonRole` | Button (`ButtonRole` also on a clickable Surface, with `surface_button_roles`; `KeyEquivalent` with `surface_key_equivalents`) | See [Focus and keyboard](#focus-and-keyboard). |
 | `ButtonStyle`   | Button                              | `Bordered` (default), `Prominent` (accent-filled primary action), `Plain` (borderless), `Link` (hyperlink-styled). AppKit bezel style and tint; GTK CSS classes (`suggested-action`, `flat`, `link`); themed component variant on Win32. |
 | `ControlSize`   | Button, TextInput, SecureInput, Checkbox, Slider, Select, Switch, RadioGroup, NumberInput | `Small`, `Regular` (default), `Large`. AppKit `NSControlSize`; GTK CSS classes; may be a no-op on Win32. Intrinsic sizes per control size come from the platform metrics (WS-2), not from the backend resizing frames. |
 | `LineLimit`     | Label                               | At most this many lines (`0`: no limit). The core measures at most that many lines; draw at most that many, truncating the last according to `Truncation`. |
@@ -559,7 +563,11 @@ consumes it ends dispatch. "Plain" means no modifiers.
      Up/Down and Space for their own adjustment.
 3. **Key equivalents.** The first visible, enabled button in document order
    whose `KeyEquivalent` matches the key and modifiers exactly emits
-   `Clicked`.
+   `Clicked`. With `surface_key_equivalents`, a visible, enabled, clickable
+   Surface may carry a `KeyEquivalent` too, and counts in the same document
+   order (themed buttons carry their shortcut so). Without the capability
+   the core sends none on a surface, and under `ControlStyle::Auto` keeps a
+   button with a shortcut native.
    Then **menu shortcuts**: the first enabled menu bar item whose shortcut
    matches is chosen (see
    [Menu shortcuts in keyboard dispatch](#menu-shortcuts-in-keyboard-dispatch)).
@@ -1841,15 +1849,53 @@ nothing; the headless reference records each message in
 | `reopen` | `Event::Reopen`. |
 | `quit_requests` | `Event::QuitRequested`. |
 | `clipboard_write`, `open_url` | `SetClipboardText`, `OpenUrl`. |
-| `surface_button_roles` | `ButtonRole` on a clickable Surface (keyboard dispatch step 4). |
+| `surface_button_roles` | `ButtonRole` on a clickable Surface (keyboard dispatch step 4). Without it, a default or cancel button stays native, even under an explicit `Themed`. |
+| `surface_key_equivalents` | `KeyEquivalent` on a clickable Surface (keyboard dispatch step 3). Without it, a button with a shortcut stays native. |
+| `surface_accessibility_state` | A Surface with a control's role reports that control's state from `Checked`/`Indeterminate`, `Value`/`Range`, `Items`/`Selected` and `Enabled`, as its native twin. Without it, `Auto` keeps the checkbox, switch, radio group, slider, progress bar and select native. |
 | `announcements` | Reads `Mutation::Announce` out ([Announcements](#announcements)). |
 | `modal_surfaces` | `Prop::Modal`: key equivalents and button roles stay inside the topmost modal surface (keyboard dispatch). |
 
 The headless reference claims all of these except `surface_roles` and
 `icons`. It validates both, but does not claim them, because it draws
-nothing. The wire format is `PROTOCOL_VERSION` 3: version 2 added
-`style` and `subtitle` to `CreateWindow` and `WindowOptions`, and
+nothing. The wire format is `PROTOCOL_VERSION` 7: version 2 added
+`style` and `subtitle` to `CreateWindow` and `WindowOptions`,
 version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
 colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
-`Mutation::Announce`. A message with any other version is refused with
+`Mutation::Announce`, version 4 (WS-3 Phase B) added composites below
+the tree-ops seam, version 5 (WS-2 Phase C) added the
+`surface_key_equivalents` and `surface_accessibility_state`
+capabilities, version 6 (WS-4D2) added `SplitPane.role` and its
+`PaneRole` (content, sidebar or inspector), and version 7 (WS-9 Phase D)
+added `Mutation::SetWindowBackground` (see [Window backgrounds](#window-backgrounds)),
+the grid's collapse and behind cells, and `MetricToken::RadiusGroup`.
+A message with any other version is refused with
 a version error.
+
+## Window backgrounds
+
+A theme can paint its own windows (WS-9 Phase D): built-in kits set
+`Theme::window_background` to their `WindowBackground` token, platform
+presets leave it `None`. When a window was created with
+`WindowBackground::Default`, the core follows the theme with
+`SetWindowBackground`: `Solid(colour)` resolved in the window's effective
+appearance, sent again when the theme or the window's appearance changes the
+colour, and `Default` when the theme goes back to one that leaves the window
+to the platform. It is ordered after the window's `CreateWindow` in the same
+batch. A window the app gave an explicit background keeps it; nothing is
+sent for it.
+
+The backend applies the background as it would `CreateWindow`'s:
+`Default` restores the platform's own window background, `Solid` fills the
+content area behind every widget, `Glass` uses the platform material. The
+change must not resize the window, move its content or change its
+appearance.
+
+| Capability | Covers |
+|------------|--------|
+| `window_background_updates` | `Mutation::SetWindowBackground`. |
+
+The headless reference claims it and records the result in
+`FakeWindow::background` (counted in `FakeWindow::background_updates`).
+Native backends leave it off until they implement it (WS-4D, WS-5D, WS-6D);
+without it, a kit's window keeps the platform background and only the
+widgets take the theme's colours. Wire: `PROTOCOL_VERSION` 7.

@@ -957,7 +957,7 @@ fn the_shortcuts_sent_follow_the_backend_platform_not_the_host() {
 #[test]
 fn substituted_layout_metrics_keep_the_backends_keyboard() {
     use crate::runtime::with_host_platform;
-    let sent = |host: Platform, keyboard: Option<Platform>| {
+    let sent = |host: Platform, keyboard: Option<Platform>, themed: bool| {
         with_host_platform(host, || {
             // Built on the host before any core exists.
             let save = std::cell::RefCell::new(Some(
@@ -971,7 +971,12 @@ fn substituted_layout_metrics_keep_the_backends_keyboard() {
                         .take()
                         .map_or_else(|| Text::new("again").into(), Into::into)
                 }))
-                .theme(super::theme(Platform::MacOS));
+                .theme(if themed {
+                    // Names the themed tier: the button is a surface.
+                    crate::theme::Theme::aluminium()
+                } else {
+                    super::theme(Platform::MacOS)
+                });
             let core = crate::runtime::UiCore::new(app);
             core.set_metrics(super::On(Platform::MacOS));
             if let Some(keyboard) = keyboard {
@@ -988,14 +993,19 @@ fn substituted_layout_metrics_keep_the_backends_keyboard() {
         (Platform::MacOS, Some(Platform::Windows), Platform::Windows),
         (Platform::MacOS, Some(Platform::Linux), Platform::Linux),
     ] {
-        let batch = sent(host, set);
-        let case = format!("{host:?} host, keyboard {set:?}");
-        let save = format!("KeyEquivalent({:?})", Shortcut::primary_for('s', keyboard));
-        assert!(batch.contains(&save), "{case}: the button's {save}");
-        let redo = format!("{:?}", MenuRole::Redo.shortcut_for(keyboard).unwrap());
-        assert!(batch.contains(&redo), "{case}: Redo is {redo}");
-        let meta = format!("modifiers: {:?}", Modifiers::META);
-        assert!(!batch.contains(&meta), "{case}: no ⌘ shortcut");
+        for themed in [false, true] {
+            let batch = sent(host, set, themed);
+            let case = format!("{host:?} host, keyboard {set:?}, themed {themed}");
+            if themed {
+                assert!(batch.contains("kind: Surface"), "{case}: a themed button");
+            }
+            let save = format!("KeyEquivalent({:?})", Shortcut::primary_for('s', keyboard));
+            assert!(batch.contains(&save), "{case}: the button's {save}");
+            let redo = format!("{:?}", MenuRole::Redo.shortcut_for(keyboard).unwrap());
+            assert!(batch.contains(&redo), "{case}: Redo is {redo}");
+            let meta = format!("modifiers: {:?}", Modifiers::META);
+            assert!(!batch.contains(&meta), "{case}: no ⌘ shortcut");
+        }
     }
 }
 

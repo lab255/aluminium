@@ -479,6 +479,11 @@ export type OpError =
   } }
   | { NeedsRuntime: NodeId };
 
+export type PaneRole =
+  | 'Content'
+  | 'Sidebar'
+  | 'Inspector';
+
 export type PathCommand =
   | { MoveTo: {
     x: number;
@@ -627,6 +632,7 @@ export interface SplitPane {
   max: number;
   collapsible: boolean;
   collapsed: boolean;
+  role: PaneRole;
 }
 
 export interface StatusColors {
@@ -767,6 +773,7 @@ export interface WireCell {
   span: number;
   row_span: number;
   justify: WireAlign | null;
+  behind: boolean;
 }
 
 export interface WireColumn {
@@ -794,6 +801,7 @@ export interface WireEdges {
 export interface WireGrid {
   columns: WireColumn[];
   row_gap: number;
+  stack: boolean;
 }
 
 export type WireJustify =

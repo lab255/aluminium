@@ -159,11 +159,9 @@ fn index_mutation(value: &Mutation) -> u8 {
         Mutation::OpenUrl { .. } => 30,
         Mutation::ScrollToVisible { .. } => 31,
         Mutation::Announce { .. } => 32,
-        // TODO(WS-10B2, at merge): provisional, not allocated. #45 merges
-        // first and takes 33 (`SetWindowBackground`); these move after it
-        // to the next free tags, with the next free `PROTOCOL_VERSION`.
-        Mutation::SetToolbarSearchText { .. } => 33,
-        Mutation::FocusToolbarItem { .. } => 34,
+        Mutation::SetWindowBackground { .. } => 33,
+        Mutation::SetToolbarSearchText { .. } => 34,
+        Mutation::FocusToolbarItem { .. } => 35,
     }
 }
 
@@ -617,6 +615,14 @@ fn index_window_style(value: &WindowStyle) -> u8 {
     }
 }
 
+fn index_pane_role(value: &PaneRole) -> u8 {
+    match value {
+        PaneRole::Content => 0,
+        PaneRole::Sidebar => 1,
+        PaneRole::Inspector => 2,
+    }
+}
+
 fn index_toolbar_placement(value: &ToolbarPlacement) -> u8 {
     match value {
         ToolbarPlacement::Navigation => 0,
@@ -1055,6 +1061,10 @@ fn every_variant_encodes_as_its_declaration_index() {
             window: None,
             message: String::new(),
         },
+        Mutation::SetWindowBackground {
+            window: WindowId(1),
+            background: WindowBackground::Default,
+        },
         Mutation::SetToolbarSearchText {
             window: WindowId(1),
             item: ToolbarItemId(1),
@@ -1065,7 +1075,7 @@ fn every_variant_encodes_as_its_declaration_index() {
             item: ToolbarItemId(1),
         },
     ];
-    assert_eq!(samples.len(), 35, "one sample per variant of Mutation");
+    assert_eq!(samples.len(), 36, "one sample per variant of Mutation");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_mutation(value) as usize,
@@ -1927,6 +1937,20 @@ fn every_variant_encodes_as_its_declaration_index() {
             tag(value),
             index_window_style(value),
             "WindowStyle tag of {value:?}"
+        );
+    }
+    let samples: Vec<PaneRole> = vec![PaneRole::Content, PaneRole::Sidebar, PaneRole::Inspector];
+    assert_eq!(samples.len(), 3, "one sample per variant of PaneRole");
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_pane_role(value) as usize,
+            i,
+            "PaneRole samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_pane_role(value),
+            "PaneRole tag of {value:?}"
         );
     }
     let samples: Vec<ToolbarPlacement> = vec![

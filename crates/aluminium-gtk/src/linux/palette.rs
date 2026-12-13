@@ -12,6 +12,12 @@
 //! placeholder's, 0.5; the insensitive colour or 0.3). A colour the theme
 //! names under none of them keeps the core's placeholder.
 //!
+//! The accent has two colours, pinned: [`SystemColor::Accent`] is the
+//! accent as a fill (`accent_bg_color`), [`SystemColor::Link`] the accent
+//! as text on the window (`accent_color`, lighter in dark so it stays
+//! legible). The desktop's accent, when the backend defines it over the
+//! theme's (see `accent`), is laid over both and keys the cache.
+//!
 //! Widgets paint system colours for the appearance they render (see
 //! [`refresh`]); when it flips, or the theme changes, the backend re-reads
 //! that variant and re-applies every prop that holds one, so they follow
@@ -25,7 +31,7 @@ use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
 
 /// Every system colour, in table order.
-const COLORS: [SystemColor; 10] = [
+const COLORS: [SystemColor; 12] = [
     SystemColor::Label,
     SystemColor::SecondaryLabel,
     SystemColor::TertiaryLabel,
@@ -36,6 +42,8 @@ const COLORS: [SystemColor; 10] = [
     SystemColor::ControlBackground,
     SystemColor::Separator,
     SystemColor::SelectedContentBackground,
+    SystemColor::TextOnAccent,
+    SystemColor::SelectedContentText,
 ];
 
 /// The theme's colours for one appearance, in [`COLORS`] order.
@@ -55,8 +63,10 @@ thread_local! {
     static DARK: Cell<bool> = const { Cell::new(false) };
     /// The style context reads go through.
     static PROBE: RefCell<Option<gtk4::Label>> = const { RefCell::new(None) };
-    /// The theme and variant the painted table was last read for.
-    static READ_FOR: RefCell<Option<(String, bool)>> = const { RefCell::new(None) };
+    /// The theme, variant and accent the painted table was last read for.
+    static READ_FOR: RefCell<Option<(String, bool, Option<Rgba>)>> = const { RefCell::new(None) };
+    /// The accent the backend defines over the theme's (see `accent`).
+    static ACCENT: Cell<Option<Rgba>> = const { Cell::new(None) };
     /// How many tables were read (each resolves every named colour).
     static READS: Cell<usize> = const { Cell::new(0) };
 }
@@ -68,10 +78,16 @@ pub(crate) fn reads() -> usize {
 
 /// The theme GTK has loaded now.
 fn theme_name() -> String {
-    gtk4::Settings::default()
+    let name = gtk4::Settings::default()
         .and_then(|s| s.gtk_theme_name())
         .map(|n| n.to_string())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // libadwaita switches to its high-contrast sheet under the same name.
+    if super::adw::high_contrast() {
+        name + "+high-contrast"
+    } else {
+        name
+    }
 }
 
 impl Palette {
@@ -86,14 +102,26 @@ impl Palette {
 
     /// Read both variants of the current theme. GTK must be initialized.
     pub(crate) fn read() -> Self {
+        if let Some(was_dark) = super::adw::is_dark() {
+            // libadwaita: flip through the style manager, which reloads
+            // its sheet at once (it warns about the GTK setting).
+            super::adw::render(Some(Appearance::Light));
+            let light = read_table(false);
+            super::adw::render(Some(Appearance::Dark));
+            let dark = read_table(true);
+            let _ = was_dark;
+            super::adw::render(None);
+            PROBE.with(|p| p.borrow_mut().take());
+            return Palette { light, dark };
+        }
         let Some(settings) = gtk4::Settings::default() else {
             return Self::placeholders();
         };
         let was = settings.is_gtk_application_prefer_dark_theme();
         settings.set_gtk_application_prefer_dark_theme(false);
-        let light = read_table();
+        let light = read_table(false);
         settings.set_gtk_application_prefer_dark_theme(true);
-        let dark = read_table();
+        let dark = read_table(true);
         settings.set_gtk_application_prefer_dark_theme(was);
         PROBE.with(|p| p.borrow_mut().take());
         Palette { light, dark }
@@ -116,8 +144,10 @@ impl Palette {
     }
 }
 
-/// The current theme's table, by named-colour lookups.
-fn read_table() -> Table {
+/// The current theme's table, by named-colour lookups, for the `dark` or
+/// light variant. An accent the backend defines (see [`set_accent`]) is
+/// laid over what the theme reports.
+fn read_table(dark: bool) -> Table {
     READS.with(|r| r.set(r.get() + 1));
     let lookup = |names: &[&str]| names.iter().find_map(|name| lookup_color(name));
     let label = lookup(&["window_fg_color", "theme_fg_color"]);
@@ -136,14 +166,36 @@ fn read_table() -> Table {
             SystemColor::SelectedContentBackground => {
                 lookup(&["theme_selected_bg_color", "accent_bg_color"])
             }
+            SystemColor::TextOnAccent => lookup(&["accent_fg_color", "theme_selected_fg_color"]),
+            SystemColor::SelectedContentText => {
+                lookup(&["theme_selected_fg_color", "accent_fg_color"])
+            }
             _ => None,
+        };
+        let accent = ACCENT.with(Cell::get);
+        let found = match (color, accent) {
+            (SystemColor::Accent | SystemColor::SelectedContentBackground, Some(a)) => Some(a),
+            (SystemColor::Link, Some(a)) => Some(super::accent::standalone(a, dark)),
+            // The text variant of the theme's fill (see `accent`).
+            (SystemColor::Link, None) if !super::adw::enabled() => {
+                lookup(&["accent_bg_color", "theme_selected_bg_color"])
+                    .map(|fill| super::accent::standalone(fill, dark))
+                    .or(found)
+            }
+            _ => found,
         };
         found.unwrap_or_else(|| color.placeholder_rgba())
     })
 }
 
+/// Define `accent` over the theme's (`None`: the theme's own). The next
+/// [`refresh`] re-reads the table when it changed.
+pub(crate) fn set_accent(accent: Option<Rgba>) {
+    ACCENT.with(|a| a.set(accent));
+}
+
 /// A named colour of the theme as it is loaded now.
-fn lookup_color(name: &str) -> Option<Rgba> {
+pub(crate) fn lookup_color(name: &str) -> Option<Rgba> {
     PROBE.with(|probe| {
         let mut probe = probe.borrow_mut();
         let label = probe.get_or_insert_with(gtk4::Label::default);
@@ -174,6 +226,12 @@ fn rgba(color: gtk4::gdk::RGBA) -> Rgba {
     )
 }
 
+/// Forget which table is painted, so the next [`refresh`] re-reads it
+/// (libadwaita changed its sheet: accent or contrast).
+pub(crate) fn invalidate() {
+    READ_FOR.with(|r| r.borrow_mut().take());
+}
+
 /// Make `palette` the one widgets paint with.
 pub(crate) fn install(palette: Palette) {
     PALETTE.with(|p| p.set(Some(palette)));
@@ -189,12 +247,12 @@ pub(crate) fn install(palette: Palette) {
 /// ordinary batch costs nothing. Whether what widgets paint changed.
 pub(crate) fn refresh(dark: bool) -> bool {
     let flipped = DARK.with(|d| d.replace(dark)) != dark;
-    let key = (theme_name(), dark);
+    let key = (theme_name(), dark, ACCENT.with(Cell::get));
     if READ_FOR.with(|r| r.borrow().as_ref() == Some(&key)) {
         return flipped;
     }
     READ_FOR.with(|r| *r.borrow_mut() = Some(key));
-    let table = read_table();
+    let table = read_table(dark);
     PROBE.with(|p| p.borrow_mut().take());
     let reread = PALETTE.with(|p| {
         let mut palette = p.get().unwrap_or_else(Palette::placeholders);

@@ -117,12 +117,13 @@ jobs:
           .github/scripts/native-decision.sh >> "$GITHUB_OUTPUT"
 
       # at-spi2-core and dbus: the GTK suites check the AT-SPI tree, on a
-      # session bus from dbus-run-session.
+      # session bus from dbus-run-session. libadwaita: aluminium-gtk's
+      # default `libadwaita` feature (D1, WS-6 Phase D).
       - name: Install GTK 4 (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev xvfb at-spi2-core dbus
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev xvfb at-spi2-core dbus
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -190,6 +191,14 @@ jobs:
           else
             cargo test --workspace --locked
           fi
+
+      # The plain GTK configuration (D1): aluminium-gtk built without its
+      # default libadwaita feature, native suite included.
+      - name: Test aluminium-gtk without libadwaita (Linux)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        env:
+          ALUMINIUM_GTK_REQUIRE_DISPLAY: "1"
+        run: dbus-run-session -- cargo test -p aluminium-gtk --no-default-features --locked
 
       - name: Test aluminium-core --features wire (Linux)
         if: ${{ !cancelled() && runner.os == 'Linux' }}
@@ -383,6 +392,17 @@ jobs:
           name: conformance-${{ runner.os }}
           path: conformance-bin
 
+      # The macos-26 runner's screen is small, and with the Dock showing it
+      # caps a 640 pt window with a toolbar at about 594 pt, sizes no
+      # desktop Mac gives. Hide the Dock before the native runs.
+      - name: Auto-hide the Dock (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          defaults write com.apple.dock autohide -bool true
+          defaults write com.apple.dock autohide-delay -float 1000
+          killall Dock || true
+          sleep 2
+
       # Cantarell is GNOME's interface font; without it fontconfig falls
       # back to DejaVu Sans and the captures stop looking like GNOME. The
       # GTK layouts name the face fontconfig resolved in their header, so
@@ -391,7 +411,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-1 xvfb at-spi2-core dbus fonts-cantarell
+          sudo apt-get install -y --no-install-recommends libgtk-4-1 libadwaita-1-0 xvfb at-spi2-core dbus fonts-cantarell
 
       - name: Run every example natively until its smoke timer quits it
         shell: bash
@@ -449,6 +469,18 @@ jobs:
           else
             conformance-bin/conformance
           fi
+
+      # The same binary as plain GTK (D1): ALUMINIUM_GTK_ADWAITA=0 turns
+      # the libadwaita path off at run time.
+      - name: Run the conformance scenarios natively without libadwaita (Linux)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        env:
+          ALUMINIUM_CONFORMANCE: native
+          ALUMINIUM_GTK_ADWAITA: "0"
+          GSK_RENDERER: cairo
+        run: |
+          dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
+            conformance-bin/conformance
 
       # The polish assertions (DESIGN_SYSTEM.md §9.1) on layouts read back
       # from the native backend under the host's preset: each clean scene
@@ -547,7 +579,7 @@ jobs:
       - name: Install GTK 4 (the workspace links it on Linux)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -555,19 +587,18 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # The base is built in its own target directory (bench-base.sh says
+      # why); only the Criterion baselines are shared. Its self-test runs
+      # first, against a fake cargo, in a second.
+      - name: Base benchmark script self-test
+        shell: bash
+        run: .github/scripts/test-bench-base.sh
+
       - name: Benchmark the base
         shell: bash
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          if [[ -z "$BASE" || "$BASE" =~ ^0+$ ]] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            echo "::notice::no base commit to compare with"; exit 0
-          fi
-          git worktree add --detach ../base "$BASE"
-          if [[ ! -f ../base/crates/aluminium-testkit/benches/list.rs ]]; then
-            echo "::notice::the base has no benchmarks yet; nothing to compare"; exit 0
-          fi
-          (cd ../base && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" $BENCH --save-baseline base)
+        run: .github/scripts/bench-base.sh "$BASE" ../base
 
       - name: Benchmark head against the base (fails above +50%)
         shell: bash

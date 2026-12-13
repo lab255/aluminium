@@ -3,8 +3,8 @@
 use super::{aligning_visible_edges, edit_style, ControlSizeScope};
 use crate::protocol::ControlSize;
 use crate::style::{Align, Dim, Edges, HeightToken, WidthToken};
-use crate::theme::{Insets, Length, Space};
-use crate::view::{Column, ElementKind, ScopedView, Scroll, View, ViewNode};
+use crate::theme::{Insets, Length, Space, TextRole};
+use crate::view::{Column, ElementKind, ScopedView, Scroll, Text, View, ViewNode};
 
 /// When a [`Page`] scrolls.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -24,12 +24,36 @@ pub enum PageScroll {
     Never,
 }
 
+/// How wide a [`Page`]'s content grows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
+pub enum PageWidth {
+    /// A readable column: the content grows to the theme's
+    /// [`content_max_width`](crate::theme::LayoutMetrics::content_max_width)
+    /// and is centred beyond it. Right for a form, a preferences page or
+    /// running text.
+    #[default]
+    Readable,
+    /// The page's whole width, with no clamp. Right for a page that holds a
+    /// split view, an editor, a canvas or a multi-column layout (a widget
+    /// gallery), which a readable column would squeeze into the middle of
+    /// a wide window.
+    Full,
+}
+
 /// The props of a [`Page`].
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 #[non_exhaustive]
 pub struct PageProps {
-    /// The margin between the page's content and its edges.
+    /// The page's title, shown above its content as a
+    /// [`TextRole::Title1`] heading; `None` for no heading.
+    pub title: Option<String>,
+    /// The margin between the page's content and its edges. The default is
+    /// [`Insets::PAGE`]: [`Space::WindowMargin`] at the sides and
+    /// [`Space::WindowMarginBlock`] above and below.
     pub margin: Insets,
+    /// How wide the content grows.
+    pub width: PageWidth,
     /// The gap between the page's children.
     pub spacing: Length,
     /// When the page scrolls.
@@ -37,15 +61,20 @@ pub struct PageProps {
     /// The control size the page's controls inherit (see
     /// [`ControlSizeScope`]); `None` leaves them as they are.
     pub control_size: Option<ControlSize>,
+    /// A stable identifier for UI tests (see [`Page::test_id`]).
+    pub test_id: Option<String>,
 }
 
 impl Default for PageProps {
     fn default() -> Self {
         Self {
-            margin: Insets::all(Space::WindowMargin),
+            title: None,
+            margin: Insets::PAGE,
+            width: PageWidth::Readable,
             spacing: Length::Space(Space::Control, 1.0),
             scroll: PageScroll::Automatic,
             control_size: None,
+            test_id: None,
         }
     }
 }
@@ -54,11 +83,17 @@ impl Default for PageProps {
 ///
 /// - fills the space it is given, and is exactly that tall, so a growing
 ///   child (a list) gets the room left over;
-/// - keeps its content [`Space::WindowMargin`] from its edges, stacking its
-///   children [`Space::Control`] apart;
-/// - clamps its content to the theme's
+/// - keeps its content [`Space::WindowMargin`] from its leading and
+///   trailing edges and [`Space::WindowMarginBlock`] from its top and
+///   bottom (20 and 20 on macOS, 24 and 24 on Windows, 12 and 24 on
+///   GNOME), stacking its children [`Space::Control`] apart;
+/// - with [`PageWidth::Readable`] (the default), clamps its content to the
+///   theme's
 ///   [`content_max_width`](crate::theme::LayoutMetrics::content_max_width)
-///   (none on macOS, 1000 on Windows, 600 on GNOME), centred;
+///   (none on macOS, 1000 on Windows, 600 on GNOME), centred. A page that
+///   holds a split view, an editor or a multi-column layout uses
+///   [`PageWidth::Full`];
+/// - shows an optional [`title`](Page::title) above its content;
 /// - scrolls when its content is taller than it, a growing list inside it
 ///   filling the room the rest leaves (see [`PageScroll`]);
 /// - pads by the window's insets (zero until the window reports them; WS-1
@@ -92,8 +127,30 @@ impl Page {
         }
     }
 
+    /// The page's title, shown above its content as a
+    /// [`TextRole::Title1`] heading.
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.props.title = Some(title.into());
+        self
+    }
+
+    /// A stable identifier for UI tests: the page's scroll view gets `id`
+    /// (a page with [`PageScroll::Never`] has no native view of its own),
+    /// and its [`title`](Page::title) heading `"{id}.title"`.
+    pub fn test_id(mut self, id: impl Into<String>) -> Self {
+        self.props.test_id = Some(id.into());
+        self
+    }
+
+    /// How wide the content grows (see [`PageWidth`]).
+    pub fn width(mut self, width: PageWidth) -> Self {
+        self.props.width = width;
+        self
+    }
+
     /// The margin: a [`Space`], an [`Insets`], points, or a
-    /// `(horizontal, vertical)` pair.
+    /// `(horizontal, vertical)` pair. Replaces the default
+    /// [`Insets::PAGE`].
     pub fn margin(mut self, margin: impl Into<Insets>) -> Self {
         self.props.margin = margin.into();
         self
@@ -179,17 +236,27 @@ fn window_insets() -> Edges {
 impl From<Page> for View {
     fn from(page: Page) -> View {
         let PageProps {
+            title,
             margin,
+            width,
             spacing,
             scroll,
             control_size,
+            test_id,
         } = page.props;
         let scrolls = scroll == PageScroll::Automatic;
-        let content: Vec<View> = if scrolls {
+        let mut content: Vec<View> = if scrolls {
             page.content.into_iter().map(list_fills_the_rest).collect()
         } else {
             page.content
         };
+        if let Some(title) = title {
+            let mut heading = Text::new(title).text_style(TextRole::Title1);
+            if let Some(id) = &test_id {
+                heading = heading.test_id(format!("{id}.title"));
+            }
+            content.insert(0, heading.into());
+        }
         // The readable column: as wide as the page up to the theme's
         // maximum, and as tall as the page, so a growing child gets the
         // room left over. A zero floor rather than flexbox's content-sized
@@ -200,9 +267,13 @@ impl From<Page> for View {
             .min_height(0.0)
             .width_percent(100.0)
             .children(content);
-        let content = edit_style(aligning_visible_edges(content.into()), |s| {
-            s.set_max_width_token(WidthToken::ContentMax)
-        });
+        let content = aligning_visible_edges(content.into());
+        let content = match width {
+            PageWidth::Readable => {
+                edit_style(content, |s| s.set_max_width_token(WidthToken::ContentMax))
+            }
+            PageWidth::Full => content,
+        };
         // The margin, around the column, which is centred when clamped.
         let body = Column::new()
             .padding(margin)
@@ -214,11 +285,12 @@ impl From<Page> for View {
             // the page when it is shorter (its `Spacer`s and growing
             // children act on the whole page).
             let body = edit_style(body.into(), |s| s.min_height = Dim::Percent(100.0));
-            Scroll::new(body)
-                .grow()
-                .min_height(0.0)
-                .margin(insets)
-                .into()
+            let scroll = Scroll::new(body);
+            let scroll = match test_id {
+                Some(id) => scroll.test_id(id),
+                None => scroll,
+            };
+            scroll.grow().min_height(0.0).margin(insets).into()
         } else {
             body.grow().min_height(0.0).margin(insets).into()
         };

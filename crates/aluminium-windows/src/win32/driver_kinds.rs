@@ -216,6 +216,14 @@ impl Win32TestDriver {
         super::web_view::position_notices(self.shared(), id)
     }
 
+    /// The messages web view `id`'s page received (`PostWebMessage`), in
+    /// order, as its page API took them, before `onmessage` (one queued
+    /// while a page loads counts once that page has it). `None` for a
+    /// widget that is not a web view.
+    pub fn page_messages(&self, id: WidgetId) -> Option<Vec<String>> {
+        super::web_view::page_messages(self.shared(), id)
+    }
+
     /// Whether the session's WebView2 environment failed to start.
     pub fn web_view_unavailable(&self) -> bool {
         super::web_view::unavailable(self.shared())

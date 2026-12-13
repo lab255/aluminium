@@ -85,14 +85,24 @@ pub(crate) use store::{TextOutcome, Tree};
 /// token lengths and the layout primitives' semantics (alignment rects,
 /// grid tracks and cells).
 ///
-/// TODO(WS-10B2, at merge): not allocated yet. After #45 (which takes
-/// the next version and mutation tag 33) this branch takes the next free
-/// version and tags: `Mutation` gained `SetToolbarSearchText` and
-/// `FocusToolbarItem` (provisionally 33 and 34, renumbered then),
-/// `Capabilities` gained `toolbar_search_control` (its encoding changes,
-/// so a v4 peer cannot decode it: the bump is required). Then regenerate
-/// the schema and bindings.
-pub const PROTOCOL_VERSION: u32 = 4;
+/// Version 5 (WS-2 Phase C): the capabilities `surface_key_equivalents`
+/// (`KeyEquivalent` on a clickable `Surface`, for themed buttons) and
+/// `surface_accessibility_state` (a themed control's state reported from
+/// its surface) are new.
+///
+/// Version 6 (WS-4D2): `SplitPane` gained `role`, a new `PaneRole`
+/// (content, sidebar or inspector).
+///
+/// Version 7 (WS-9 Phase D):
+/// `Mutation::SetWindowBackground` and
+/// `Capabilities::window_background_updates`; a style's grid carries its
+/// collapse (`GridCollapse::Stack`) and a grid cell whether it lies
+/// behind the others; `MetricToken::RadiusGroup` is a token name.
+///
+/// Version 8 (WS-10B2): `Mutation::SetToolbarSearchText` and
+/// `Mutation::FocusToolbarItem` (two-way toolbar search) and
+/// `Capabilities::toolbar_search_control` are new.
+pub const PROTOCOL_VERSION: u32 = 8;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust

@@ -713,3 +713,273 @@ pub(super) fn stroke_px(
         )
     })
 }
+
+/// The two strokes of Fluent's focus visual for `palette`: outer, inner.
+fn focus_colors(palette: Palette) -> (D2D1_COLOR_F, D2D1_COLOR_F) {
+    use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, COLOR_WINDOWTEXT};
+    let (black, white) = (Rgba::rgb(0, 0, 0), Rgba::rgb(255, 255, 255));
+    match palette {
+        // FocusStrokeColorOuter / Inner (Windows 11 light and dark).
+        Palette::Light => (color(black, 0.894), color(white, 0.702)),
+        Palette::Dark => (color(white, 1.0), color(black, 0.702)),
+        Palette::HighContrast => (
+            color(super::appearance::sys_color(COLOR_WINDOWTEXT), 1.0),
+            color(super::appearance::sys_color(COLOR_WINDOW), 1.0),
+        ),
+    }
+}
+
+/// Fluent's focus visual over what `hdc` shows in `rect`: a 2-point outer
+/// stroke and a 1-point inner stroke of the opposite tone, inside the
+/// edge and following `radii`. Replaces GDI's dotted focus rectangle.
+pub(super) fn paint_focus_visual(
+    shared: &Shared,
+    hdc: HDC,
+    rect: &RECT,
+    palette: Palette,
+    radii: CornerRadii,
+    dpi: u32,
+) -> bool {
+    let (outer_color, inner_color) = focus_colors(palette);
+    with_target(shared, hdc, rect, |factory, target| {
+        let s = dpi as f32 / 96.0;
+        let (w, h) = (
+            (rect.right - rect.left) as f32,
+            (rect.bottom - rect.top) as f32,
+        );
+        let outer = (2.0 * s).round().max(2.0);
+        let inner = s.round().max(1.0);
+        let r = fit_radii(radii_px(radii, dpi), w, h);
+        let ring = |inset: f32| {
+            let rect = D2D_RECT_F {
+                left: inset,
+                top: inset,
+                right: w - inset,
+                bottom: h - inset,
+            };
+            let radii = fit_radii(
+                r.map(|r| (r - inset).max(0.0)),
+                w - 2.0 * inset,
+                h - 2.0 * inset,
+            );
+            rounded_path(factory, rect, radii)
+        };
+        // SAFETY: drawing between BeginDraw and EndDraw on this thread.
+        unsafe {
+            let brush = target.CreateSolidColorBrush(&outer_color, None)?;
+            target.DrawGeometry(&ring(outer / 2.0)?, &brush, outer, None);
+            let brush = target.CreateSolidColorBrush(&inner_color, None)?;
+            target.DrawGeometry(&ring(outer + inner / 2.0)?, &brush, inner, None);
+        }
+        Ok(())
+    })
+}
+
+/// A Fluent toggle switch's track size, in points.
+pub(super) const TOGGLE_TRACK: (f32, f32) = (40.0, 20.0);
+
+/// Room for the focus visual around the track, in points per side.
+pub(super) const TOGGLE_MARGIN: f32 = 3.0;
+
+/// What a toggle switch shows.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ToggleLook {
+    pub(super) behind: Rgba,
+    pub(super) on: bool,
+    pub(super) enabled: bool,
+    pub(super) hot: bool,
+    pub(super) pressed: bool,
+    pub(super) focused: bool,
+    pub(super) palette: Palette,
+    pub(super) accent: Rgba,
+    pub(super) dpi: u32,
+}
+
+/// The colours of a toggle: track fill, track stroke, thumb. `None`: not
+/// drawn.
+pub(super) fn toggle_colors(
+    look: &ToggleLook,
+) -> (Option<D2D1_COLOR_F>, Option<D2D1_COLOR_F>, D2D1_COLOR_F) {
+    use windows::Win32::Graphics::Gdi::{
+        COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT,
+    };
+    let sys = |i| color(super::appearance::sys_color(i), 1.0);
+    let (black, white) = (Rgba::rgb(0, 0, 0), Rgba::rgb(255, 255, 255));
+    let dark = look.palette == Palette::Dark;
+    // The Windows 11 ToggleSwitch resources, light and dark.
+    let ink = if dark { white } else { black };
+    match (look.palette, look.on, look.enabled) {
+        (Palette::HighContrast, true, true) => (
+            Some(sys(if look.hot {
+                COLOR_WINDOWTEXT
+            } else {
+                COLOR_HIGHLIGHT
+            })),
+            None,
+            sys(COLOR_HIGHLIGHTTEXT),
+        ),
+        (Palette::HighContrast, false, true) => (
+            None,
+            Some(sys(if look.hot {
+                COLOR_HIGHLIGHT
+            } else {
+                COLOR_WINDOWTEXT
+            })),
+            sys(if look.hot {
+                COLOR_HIGHLIGHT
+            } else {
+                COLOR_WINDOWTEXT
+            }),
+        ),
+        (Palette::HighContrast, true, false) => {
+            (Some(sys(COLOR_GRAYTEXT)), None, sys(COLOR_WINDOW))
+        }
+        (Palette::HighContrast, false, false) => {
+            (None, Some(sys(COLOR_GRAYTEXT)), sys(COLOR_GRAYTEXT))
+        }
+        (_, true, true) => {
+            // AccentFillColorDefault: the accent in light, a lighter
+            // shade in dark; hover and pressed fade it.
+            let fill = if dark {
+                super::widgets::composite(Rgba::new(255, 255, 255, 102), look.accent)
+            } else {
+                look.accent
+            };
+            let opacity = if look.pressed {
+                0.8
+            } else if look.hot {
+                0.9
+            } else {
+                1.0
+            };
+            let thumb = if dark { black } else { white };
+            (Some(color(fill, opacity)), None, color(thumb, 1.0))
+        }
+        (_, false, true) => {
+            // ControlAltFillColorSecondary/Tertiary/Quarternary,
+            // ControlStrongStrokeColorDefault, TextFillColorSecondary.
+            let fill = match (dark, look.hot, look.pressed) {
+                (false, _, true) => 0.094,
+                (false, true, _) => 0.059,
+                (false, ..) => 0.024,
+                (true, _, true) => 0.071,
+                (true, true, _) => 0.043,
+                (true, ..) => 0.1,
+            };
+            let fill = if dark {
+                color(white, fill)
+            } else {
+                color(black, fill)
+            };
+            let (stroke, thumb) = if dark { (0.545, 0.773) } else { (0.612, 0.62) };
+            (Some(fill), Some(color(ink, stroke)), color(ink, thumb))
+        }
+        (_, true, false) => {
+            // AccentFillColorDisabled, TextOnAccentFillColorDisabled.
+            let fill = if dark { 0.157 } else { 0.216 };
+            let thumb = if dark {
+                color(white, 0.53)
+            } else {
+                color(white, 1.0)
+            };
+            (Some(color(ink, fill)), None, thumb)
+        }
+        (_, false, false) => {
+            // ControlStrongStrokeColorDisabled for stroke and thumb.
+            let a = if dark { 0.157 } else { 0.216 };
+            (None, Some(color(ink, a)), color(ink, a))
+        }
+    }
+}
+
+/// Paint a Fluent toggle switch in `rect`: `behind` everywhere, the track
+/// centred with [`TOGGLE_MARGIN`] around it, the thumb at its end (12
+/// points across, 14 hovered, a 17 by 14 pill pressed), and the focus
+/// visual around the track when `focused`.
+pub(super) fn paint_toggle(shared: &Shared, hdc: HDC, rect: &RECT, look: &ToggleLook) -> bool {
+    let (fill, stroke, thumb) = toggle_colors(look);
+    let focus = look.focused.then(|| focus_colors(look.palette));
+    with_target(shared, hdc, rect, |factory, target| {
+        let s = look.dpi as f32 / 96.0;
+        let (w, h) = (
+            (rect.right - rect.left) as f32,
+            (rect.bottom - rect.top) as f32,
+        );
+        let (tw, th) = (TOGGLE_TRACK.0 * s, TOGGLE_TRACK.1 * s);
+        let left = ((w - tw) / 2.0).round();
+        let top = ((h - th) / 2.0).round();
+        let track = D2D_RECT_F {
+            left,
+            top,
+            right: left + tw,
+            bottom: top + th,
+        };
+        let pill = |r: D2D_RECT_F| {
+            let radius = (r.bottom - r.top) / 2.0;
+            rounded_path(factory, r, [radius; 4])
+        };
+        // SAFETY: drawing between BeginDraw and EndDraw on this thread.
+        unsafe {
+            target.Clear(Some(&color(look.behind, 1.0)));
+            if let Some(fill) = fill {
+                let brush = target.CreateSolidColorBrush(&fill, None)?;
+                target.FillGeometry(&pill(track)?, &brush, None);
+            }
+            if let Some(stroke) = stroke {
+                let width = s.round().max(1.0);
+                let half = width / 2.0;
+                let inset = D2D_RECT_F {
+                    left: track.left + half,
+                    top: track.top + half,
+                    right: track.right - half,
+                    bottom: track.bottom - half,
+                };
+                let brush = target.CreateSolidColorBrush(&stroke, None)?;
+                target.DrawGeometry(&pill(inset)?, &brush, width, None);
+            }
+            // The thumb: centred 10 points from the track's end it sits at.
+            let (thumb_w, thumb_h) = if look.pressed && look.enabled {
+                (17.0 * s, 14.0 * s)
+            } else if look.hot && look.enabled {
+                (14.0 * s, 14.0 * s)
+            } else {
+                (12.0 * s, 12.0 * s)
+            };
+            let centre_y = top + th / 2.0;
+            let inset = 3.0 * s;
+            let (x0, x1) = if look.on {
+                let right = track.right - inset - (14.0 * s - thumb_h) / 2.0;
+                (right - thumb_w, right)
+            } else {
+                let left = track.left + inset + (14.0 * s - thumb_h) / 2.0;
+                (left, left + thumb_w)
+            };
+            let knob = D2D_RECT_F {
+                left: x0,
+                top: centre_y - thumb_h / 2.0,
+                right: x1,
+                bottom: centre_y + thumb_h / 2.0,
+            };
+            let brush = target.CreateSolidColorBrush(&thumb, None)?;
+            target.FillGeometry(&pill(knob)?, &brush, None);
+            if let Some((outer_color, inner_color)) = focus {
+                let outer = (2.0 * s).round().max(2.0);
+                let inner = s.round().max(1.0);
+                let m = TOGGLE_MARGIN * s;
+                let ring = |inset: f32| {
+                    pill(D2D_RECT_F {
+                        left: track.left - m + inset,
+                        top: track.top - m + inset,
+                        right: track.right + m - inset,
+                        bottom: track.bottom + m - inset,
+                    })
+                };
+                let brush = target.CreateSolidColorBrush(&outer_color, None)?;
+                target.DrawGeometry(&ring(outer / 2.0)?, &brush, outer, None);
+                let brush = target.CreateSolidColorBrush(&inner_color, None)?;
+                target.DrawGeometry(&ring(outer + inner / 2.0)?, &brush, inner, None);
+            }
+        }
+        Ok(())
+    })
+}

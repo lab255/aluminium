@@ -13,7 +13,7 @@ use aluminium_core::inspect::{
 };
 use aluminium_core::protocol::{
     Appearance, ButtonStyle, ControlSize, CursorKind, Event, Key, Modifiers, Mutation,
-    PointerButton, Rect, TextMeasurer, ToolbarItemId, Truncation, WidgetId, WindowId,
+    PointerButton, Rect, TextMeasurer, ToolbarItemId, Truncation, WidgetId, WindowId, WindowInsets,
 };
 use aluminium_core::{AluError, App, UiCore};
 
@@ -23,7 +23,7 @@ use objc2::{msg_send, MainThreadMarker, Message};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSControl,
     NSControlSize, NSControlStateValueOn, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
-    NSLineBreakMode, NSResponder, NSTextView, NSView, NSWindow,
+    NSLineBreakMode, NSResponder, NSSearchToolbarItem, NSTextView, NSView, NSWindow,
 };
 use objc2_foundation::{
     NSDate, NSDefaultRunLoopMode, NSObjectProtocol, NSRange, NSRunLoop, NSRunLoopCommonModes,
@@ -448,6 +448,28 @@ impl MacosTestDriver {
             .ok_or_else(|| format!("{kind:?} {id} has no field editor"))
     }
 
+    /// Select `len` UTF-16 units of the input `id`'s text from `start`, as
+    /// the user does with the mouse or Shift-arrows (focusing it first if
+    /// it has no field editor).
+    pub fn select_text(&mut self, id: WidgetId, start: usize, len: usize) -> Result<(), String> {
+        let editor = self.text_editor(id)?;
+        // SAFETY: `setSelectedRange:` is an NSText setter; the range is
+        // clamped by AppKit.
+        unsafe {
+            let _: () = msg_send![&*editor, setSelectedRange: NSRange::new(start, len)];
+        }
+        Ok(())
+    }
+
+    /// The input `id`'s selection as `(start, length)` in UTF-16 units,
+    /// read from its field editor (focusing it first if it has none).
+    pub fn text_selection(&mut self, id: WidgetId) -> Result<(usize, usize), String> {
+        let editor = self.text_editor(id)?;
+        // SAFETY: `selectedRange` is an NSText getter.
+        let range: NSRange = unsafe { msg_send![&*editor, selectedRange] };
+        Ok((range.location, range.length))
+    }
+
     /// Simulate an input method updating its marked text so that the
     /// input `id` reads `text` (the whole text, as
     /// `HeadlessUi::compose_text` takes it), with `setMarkedText:
@@ -767,7 +789,12 @@ impl MacosTestDriver {
         let native = self
             .window(window)
             .ok_or_else(|| format!("no window {}", window.0))?;
-        let root = native.contentView().ok_or("no content view")?;
+        // The core's coordinates are the root's (under a hosted sidebar
+        // layout, the content view is not the root).
+        let root: Retained<NSView> = match self.shared.state.borrow().windows.get(&window) {
+            Some(entry) => entry.root.clone().into_super(),
+            None => native.contentView().ok_or("no content view")?,
+        };
         let point = root.convertPoint_toView(super::context_menu::view_point(&root, x, y), None);
         let mut flags = NSEventModifierFlags::empty();
         for (modifier, flag) in [
@@ -1412,7 +1439,7 @@ impl BackendTestDriver for MacosTestDriver {
             return Some(closed);
         };
         let native = &entry.window;
-        let content = native.contentRectForFrameRect(native.frame()).size;
+        let content = super::window::content_size(native);
         let mut snapshot = WindowSnapshot::new(
             native.title().to_string(),
             content.width as f32,
@@ -1422,9 +1449,7 @@ impl BackendTestDriver for MacosTestDriver {
         snapshot.scale = native.backingScaleFactor() as f32;
         // What the title bar covers, read from AppKit; zero for a window
         // whose content starts below it.
-        if entry.style == aluminium_core::WindowStyle::FullSizeContent {
-            snapshot.insets = super::window::content_insets(native);
-        }
+        snapshot.insets = self.window_insets(window).unwrap_or(WindowInsets::ZERO);
         Some(snapshot)
     }
 
@@ -1434,10 +1459,10 @@ impl BackendTestDriver for MacosTestDriver {
         let native = self
             .window(window)
             .ok_or_else(|| format!("no window {}", window.0))?;
-        native.setContentSize(objc2_foundation::NSSize::new(
-            f64::from(width),
-            f64::from(height),
-        ));
+        super::window::set_content_size(
+            &native,
+            objc2_foundation::NSSize::new(f64::from(width), f64::from(height)),
+        );
         Ok(())
     }
 
@@ -2041,6 +2066,86 @@ impl MacosTestDriver {
         Ok(())
     }
 
+    /// Type `text` into the native search field of the toolbar's search
+    /// item (an `NSSearchToolbarItem`), as a user does: the field takes
+    /// focus and `text` replaces what it holds, after which AppKit sends
+    /// the field's action, reported as `ToolbarSearchChanged`. A disabled
+    /// item ignores it, as for a user. Errors when the item is not a
+    /// search item or its field is not on screen (in the overflow menu).
+    pub fn type_in_toolbar_search(
+        &mut self,
+        window: WindowId,
+        item: ToolbarItemId,
+        text: &str,
+    ) -> Result<(), String> {
+        let native = self
+            .toolbar_item(window, item)
+            .ok_or_else(|| format!("window {} has no toolbar item {}", window.0, item.0))?;
+        let search = native
+            .downcast::<NSSearchToolbarItem>()
+            .map_err(|_| format!("toolbar item {} is not a search field", item.0))?;
+        if !search.isEnabled() {
+            return Ok(());
+        }
+        let field = search.searchField();
+        let shown = |field: &objc2_app_kit::NSSearchField| {
+            field.window().is_some() && !field.isHiddenOrHasHiddenAncestor()
+        };
+        if !shown(&field) {
+            // A narrow toolbar (macOS 26) shows the item as its search
+            // button: the user clicks it and the field expands. AppKit's
+            // own action for that click.
+            search.beginSearchInteraction();
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while !shown(&field) && std::time::Instant::now() < until {
+                self.pump(std::time::Duration::from_millis(50));
+            }
+        }
+        if !shown(&field) {
+            return Err(format!(
+                "the search field of toolbar item {} is not on screen",
+                item.0
+            ));
+        }
+        if !self.type_into(&field, text) {
+            return Err(format!(
+                "the search field of toolbar item {} did not take focus",
+                item.0
+            ));
+        }
+        Ok(())
+    }
+
+    /// The messages web view `id`'s page received from the app
+    /// (`PostWebMessage`), in order, as the page's bridge logged them: a
+    /// message counts once it reached a loaded page's `window.aluminium`
+    /// (one queued while the page loads, once it has loaded). `None` for a
+    /// widget that is not a web view.
+    pub fn page_messages(&self, id: WidgetId) -> Option<Vec<String>> {
+        match &self.shared.state.borrow().widgets.get(&id)?.widget {
+            NativeWidget::WebView(web) => Some(web.received.clone()),
+            _ => None,
+        }
+    }
+
+    /// The insets `window`'s title bar and toolbar cover, read from AppKit
+    /// now (the content view less `contentLayoutRect`, 32pt at the top on
+    /// macOS 27): what the backend reports with `WindowInsetsChanged`.
+    /// Zero for a window whose content starts below its title bar (any
+    /// style but `FullSizeContent`), as the backend reports none for it.
+    /// `None` for a window that is not open.
+    pub fn window_insets(&self, window: WindowId) -> Option<WindowInsets> {
+        let state = self.shared.state.borrow();
+        let entry = state.windows.get(&window)?;
+        Some(
+            if entry.style == aluminium_core::WindowStyle::FullSizeContent {
+                super::window::content_insets(&entry.window)
+            } else {
+                WindowInsets::ZERO
+            },
+        )
+    }
+
     /// A left click at `point` (window coordinates, y-up) in `window`.
     fn click_at_window_point(
         &mut self,
@@ -2075,6 +2180,13 @@ impl MacosTestDriver {
     /// its leading edge: a press on the divider, a drag and a release,
     /// delivered through `-[NSApplication sendEvent:]` (the drag and the
     /// release are queued for the divider's tracking loop).
+    ///
+    /// Panes hosted in a window's sidebar layout have AppKit's divider,
+    /// whose tracking reads the real mouse buttons, so no synthetic drag
+    /// moves it: the divider is moved as that tracking moves it
+    /// (`setPosition:ofDividerAtIndex:`), clamped to the panes' limits.
+    /// An error when it does not move from where it was and is not at
+    /// `position`.
     pub fn drag_split_divider(
         &mut self,
         id: WidgetId,
@@ -2093,6 +2205,9 @@ impl MacosTestDriver {
         let at = split
             .divider_x(divider)
             .ok_or_else(|| format!("{id} shows no divider {divider}"))?;
+        if let Some(hosted) = split.hosted_in() {
+            return self.drag_hosted_divider(hosted, divider, f64::from(position));
+        }
         let height = split.bounds().size.height / 2.0;
         let point = |x: f32| {
             split.convertPoint_toView(objc2_foundation::NSPoint::new(f64::from(x), height), None)
@@ -2123,6 +2238,39 @@ impl MacosTestDriver {
         Ok(())
     }
 
+    /// `drag_split_divider` on panes hosted in `window`'s sidebar layout:
+    /// the divider after pane `divider` moved to `position` (the end of
+    /// the pane's slot, as the end of its container).
+    fn drag_hosted_divider(
+        &mut self,
+        window: WindowId,
+        divider: usize,
+        position: f64,
+    ) -> Result<(), String> {
+        let controller = self
+            .sidebar_controller(window)
+            .ok_or("the hosted split view has no controller")?;
+        let split = controller.splitView();
+        let end = |split: &objc2_app_kit::NSSplitView| {
+            let views = split.arrangedSubviews();
+            (divider < views.count()).then(|| {
+                let frame = views.objectAtIndex(divider).frame();
+                frame.origin.x + frame.size.width
+            })
+        };
+        let at = end(&split).ok_or_else(|| format!("no divider {divider}"))?;
+        split.setPosition_ofDividerAtIndex(position, divider as isize);
+        split.layoutSubtreeIfNeeded();
+        let now = end(&split).ok_or_else(|| format!("no divider {divider}"))?;
+        if (now - position).abs() < 0.5 || (now - at).abs() >= 0.5 {
+            Ok(())
+        } else {
+            Err(format!(
+                "divider {divider} stayed at {at} (asked for {position})"
+            ))
+        }
+    }
+
     /// The x of divider `divider` of split view `id`, in its coordinates.
     pub fn split_divider_x(&self, id: WidgetId, divider: usize) -> Option<f32> {
         let st = self.shared.state.borrow();
@@ -2130,6 +2278,41 @@ impl MacosTestDriver {
             Some(NativeWidget::SplitView(split)) => split.divider_x(divider),
             _ => None,
         }
+    }
+
+    /// The `NSSplitViewController` hosting `window`'s root split view
+    /// with the native sidebar layout, if it does (`sidebar.rs`).
+    pub fn sidebar_controller(
+        &self,
+        window: WindowId,
+    ) -> Option<Retained<objc2_app_kit::NSSplitViewController>> {
+        self.shared
+            .sidebar_host_of(window)
+            .map(|host| host.controller.clone())
+    }
+
+    /// The notification observer of `window`'s hosted sidebar layout,
+    /// which follows the split view's resizes, if the window hosts one.
+    pub fn sidebar_observer(
+        &self,
+        window: WindowId,
+    ) -> Option<Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>>
+    {
+        let st = self.shared.state.borrow();
+        st.windows
+            .get(&window)?
+            .sidebar
+            .as_ref()
+            .map(|h| h.observer())
+    }
+
+    /// The root view of `window`: where the core's frames are relative
+    /// to (the content view, except under a hosted sidebar layout).
+    pub fn root_view(&self, window: WindowId) -> Option<Retained<NSView>> {
+        let st = self.shared.state.borrow();
+        st.windows
+            .get(&window)
+            .map(|entry| entry.root.clone().into_super())
     }
 
     /// The pane containers of split view `id`.

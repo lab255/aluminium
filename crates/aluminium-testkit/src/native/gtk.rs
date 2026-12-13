@@ -24,12 +24,14 @@ impl DriverHooks for GtkTestDriver {
                 let path: Vec<&str> = path.iter().map(String::as_str).collect();
                 self.choose_menu_item(*window, &path)
             }
-            // `PointerCancel` and `SimulateEnvironment`: GTK's driver has
-            // no way to take the pointer away or to report another
-            // environment.
-            other => {
-                super::hooks::forward_phase_d(self, other).unwrap_or_else(|| refuse_unified(other))
+            // WS-6D: the unified `BackendTestDriver` methods.
+            Input::PointerCancel { window } => BackendTestDriver::pointer_cancel(self, *window),
+            Input::SimulateEnvironment(environment) => {
+                BackendTestDriver::simulate_environment(self, Some(*environment))
             }
+            other => super::hooks::by_name!(self, other)
+                .or_else(|| super::hooks::forward_phase_d(self, other))
+                .unwrap_or_else(|| refuse_unified(other)),
         }
     }
 }
@@ -167,6 +169,12 @@ impl NativeDriver {
                     AlertResponse::Key(_) => {
                         return Some(Err(aluminium_core::inspect::missing_hook(
                             "respond_to_next_alert_with_key",
+                        )))
+                    }
+                    // The driver answers every alert; it cannot leave one up.
+                    AlertResponse::Hold => {
+                        return Some(Err(aluminium_core::inspect::missing_hook(
+                            "hold_next_alert",
                         )))
                     }
                 });
@@ -338,6 +346,87 @@ impl NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
+    /// The table the backend's core lays out with (`UiCore::metrics`).
+    fn installed_layout_metrics(
+        &self,
+    ) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
+        let metrics = self.driver.core().metrics();
+        Some((metrics.platform(), metrics.layout_metrics()))
+    }
+
+    /// GTK maps the widget's allocation origin (`compute_point`, which
+    /// counts each viewport's scroll offset and where a paned placed its
+    /// children) into the coordinate space of the top-level frames: that of
+    /// the parent of the outermost widget above it, the space the driver's
+    /// frames are read in. The size is the driver's frame's.
+    fn window_frame(&self, id: WidgetId) -> Option<Result<aluminium_core::Rect, String>> {
+        let widget = self.driver.native_widget(id)?;
+        let size = self.driver.snapshot(id)?.frame;
+        let natives: Vec<gtk4::Widget> = self
+            .driver
+            .widgets()
+            .into_iter()
+            .filter_map(|(w, _)| self.driver.native_widget(w))
+            .collect();
+        let mut outermost = widget.clone();
+        let mut up = widget.parent();
+        while let Some(ancestor) = up {
+            if natives.contains(&ancestor) {
+                outermost = ancestor.clone();
+            }
+            up = ancestor.parent();
+        }
+        let Some(base) = outermost.parent() else {
+            return Some(Err(format!("{id}'s widget is not in a window")));
+        };
+        // A widget's own coordinates start inside its CSS margin, border
+        // and padding; step back out to its allocation's origin, as the
+        // driver's frames do. (`GtkStyleContext` is deprecated, but it is
+        // the only way to read the computed boxes.)
+        #[allow(deprecated)]
+        let (dx, dy) = {
+            let style = widget.style_context();
+            let (m, b, p) = (style.margin(), style.border(), style.padding());
+            (
+                f32::from(m.left() + b.left() + p.left()),
+                f32::from(m.top() + b.top() + p.top()),
+            )
+        };
+        let Some(origin) = widget.compute_point(&base, &gtk4::graphene::Point::new(-dx, -dy))
+        else {
+            return Some(Err(format!("GTK cannot map {id} into its window")));
+        };
+        Some(Ok(aluminium_core::Rect::new(
+            origin.x(),
+            origin.y(),
+            size.width,
+            size.height,
+        )))
+    }
+
+    /// The insets GTK reported to its core (a full-size window's header
+    /// bar band), from the driver's `reported_window_insets` by name.
+    fn window_insets(&self, window: WindowId) -> Option<aluminium_core::WindowInsets> {
+        #[allow(unused_imports)]
+        use super::hooks::DriverHooks as _;
+        self.driver.reported_window_insets(window)
+    }
+
+    /// The messages the page received, from the driver's
+    /// `page_messages(&self, WidgetId) -> Option<Vec<String>>` by name: not
+    /// read back until the backend's bridge logs them.
+    fn web_messages(&self, id: WidgetId) -> Option<Vec<String>> {
+        #[allow(unused_imports)]
+        use super::hooks::DriverHooks as _;
+        self.driver.page_messages(id)
+    }
+
+    /// The URLs `OpenUrl` asked to open, from the driver's `opened_urls`
+    /// by name (a missing hook until it has one).
+    fn opened_urls(&self) -> Result<Vec<String>, String> {
+        super::hooks::opened_urls_by_name!(self.driver)
+    }
+
     /// What the backend declared to its core, for the shadow.
     fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
         Some(self.driver.core().capabilities())
@@ -387,26 +476,20 @@ impl TestDriverExt for NativeDriver {
     /// answer to reach the core as `WindowResized`; close through
     /// `close-request`, as the window manager does.
     fn perform_window(&mut self, window: WindowId, action: &WindowAction) {
-        let Some(native) = self.driver.window(window) else {
+        if self.driver.window(window).is_none() {
             return;
-        };
+        }
         match action {
             WindowAction::Resize { width, height } => {
                 self.driver.clear_events();
-                // The default size includes whatever sits above the canvas
-                // (a menu bar since WS-6C), so add it: the content area is
-                // what the core lays out and what the scenario asked for.
-                let (extra_w, extra_h) = match native.child() {
-                    Some(child) => {
-                        let (cw, ch) = Self::content_size(&native);
-                        (child.width() as f32 - cw, child.height() as f32 - ch)
-                    }
-                    None => (0.0, 0.0),
-                };
-                native.set_default_size(
-                    (*width + extra_w.max(0.0)).round() as i32,
-                    (*height + extra_h.max(0.0)).round() as i32,
-                );
+                // The driver resizes by the content's difference: the
+                // default size also counts the header bar, the menu bar
+                // and the client-side frame (WS-6D).
+                if BackendTestDriver::resize_window(&mut self.driver, window, *width, *height)
+                    .is_err()
+                {
+                    return;
+                }
                 let want = (*width, *height);
                 let deadline = Instant::now() + RESIZE_TIMEOUT;
                 while Instant::now() < deadline {
@@ -459,7 +542,7 @@ impl TestDriverExt for NativeDriver {
             .ok_or_else(|| format!("no window {}", window.0))?;
         let display = gtk4::prelude::WidgetExt::display(&native);
         let caret = gtk4::CssProvider::new();
-        caret.load_from_data("* { caret-color: transparent; }");
+        caret.load_from_string("* { caret-color: transparent; }");
         gtk4::style_context_add_provider_for_display(
             &display,
             &caret,

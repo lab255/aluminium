@@ -158,6 +158,11 @@ pub struct MountOptions {
     /// [`metric_matches_platform`](super::metric_matches_platform); `None`
     /// for the values the preset declares ([`PlatformReference::of`]).
     pub reference: Option<PlatformReference>,
+    /// The capabilities the core is told the backend has; `None` for the
+    /// headless reference's (every one). A native mount
+    /// ([`mount_native`](super::mount_native)) gives the driver's, so the
+    /// shadow composes what the backend composes, with the same ids.
+    pub capabilities: Option<aluminium_core::Capabilities>,
 }
 
 impl std::fmt::Debug for MountOptions {
@@ -174,6 +179,7 @@ impl std::fmt::Debug for MountOptions {
             .field("toolbar", &self.toolbar.is_some())
             .field("commands", &self.commands)
             .field("reference", &self.reference)
+            .field("capabilities", &self.capabilities)
             .finish()
     }
 }
@@ -192,7 +198,15 @@ impl MountOptions {
             toolbar: None,
             commands: Vec::new(),
             reference: None,
+            capabilities: None,
         }
+    }
+
+    /// Mount with the core told the backend has `capabilities`
+    /// ([`MountOptions::capabilities`]).
+    pub fn capabilities(mut self, capabilities: aluminium_core::Capabilities) -> Self {
+        self.capabilities = Some(capabilities);
+        self
     }
 
     pub fn controls(mut self, controls: Controls) -> Self {
@@ -291,32 +305,29 @@ pub fn mount(preset: Preset, size: (f32, f32), content: impl Fn() -> View + 'sta
 
 /// Mount `content` as `options` say.
 pub fn mount_with(options: MountOptions, content: impl Fn() -> View + 'static) -> Layout {
+    let app = options.app(content);
+    mount_app(options, app)
+}
+
+/// [`mount_with`] for an app already built from `options`
+/// ([`MountOptions::app`]) and then adjusted: a native mount's shadow runs
+/// the app as the driver does ([`TestDriverExt::shadow_app`], a pinned
+/// control tier).
+///
+/// [`TestDriverExt::shadow_app`]: crate::TestDriverExt::shadow_app
+pub fn mount_app(options: MountOptions, app: App) -> Layout {
     let theme = options.resolved_theme();
     let metrics = options.metrics();
     let (width, height) = options.size;
-    let app = options.app(content);
     let core = UiCore::new(app);
     core.set_measurer(HeuristicMeasurer);
     // A headless reference: macOS' keyboard whatever the preset's metrics
     // (`command_reachability` relies on it).
     core.set_keyboard_platform(Platform::MacOS);
     core.set_metrics(metrics);
-    core.set_capabilities(headless_capabilities());
+    core.set_capabilities(options.capabilities.unwrap_or_else(headless_capabilities));
     let mut model = Model::default();
     model.apply(core.init());
-    // A backend reports a window's effective appearance once it exists,
-    // which is what the core resolves the window's colours with (until
-    // then, light). Without it a dark mount pairs light fills and text
-    // colours with the dark defaults.
-    if options.appearance == Appearance::Dark {
-        let windows: Vec<WindowId> = model.windows.keys().copied().collect();
-        for window in windows {
-            model.apply(core.handle_event(Event::WindowAppearanceChanged {
-                window,
-                appearance: Appearance::Dark,
-            }));
-        }
-    }
     // Tags components set with `.polish_tag` (core-only metadata, never in
     // the mutation stream).
     let ids: Vec<WidgetId> = model.order.clone();
@@ -342,6 +353,19 @@ pub fn mount_with(options: MountOptions, content: impl Fn() -> View + 'static) -
         model.apply(core.handle_event(Event::ContextMenuRequested { id, x: 0.0, y: 0.0 }));
         if let Some(opening) = model.opening.take() {
             model.apply(core.handle_event(Event::ContextMenuClosed { id, opening }));
+        }
+    }
+    // A backend reports a window's effective appearance once it exists,
+    // which is what the core resolves the window's colours with (until
+    // then, light). Without it a dark mount pairs light fills and text
+    // colours with the dark defaults.
+    if options.appearance == Appearance::Dark {
+        let windows: Vec<WindowId> = model.windows.keys().copied().collect();
+        for window in windows {
+            model.apply(core.handle_event(Event::WindowAppearanceChanged {
+                window,
+                appearance: Appearance::Dark,
+            }));
         }
     }
     if options.scale != 1.0 {
@@ -618,6 +642,7 @@ impl Model {
             nodes,
             index_of,
             resized: Vec::new(),
+            installed: None,
             menu_bar: self.menu_bar.clone(),
             toolbars: self.toolbars.clone().into_iter().collect(),
             context_menus: self.context_menus.clone(),
@@ -887,6 +912,11 @@ pub struct Layout {
     pub menu_bar: Vec<NativeMenu>,
     /// Each window's toolbar as the core sent it (`SetToolbar`).
     pub toolbars: Vec<(WindowId, NativeToolbar)>,
+    /// The metrics table the driver's core lays out with, as the driver
+    /// reports it (`UiCore::metrics`: the backend's production table once
+    /// the backend installs it): its platform and layout metrics. `None`
+    /// for a shadow-only layout or a driver that does not report it.
+    pub installed: Option<(Platform, LayoutMetrics)>,
     /// Every widget's context menu, as shown when requested
     /// (`ShowContextMenu`).
     pub context_menus: Vec<(WidgetId, NativeMenu)>,

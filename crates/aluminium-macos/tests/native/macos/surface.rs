@@ -77,6 +77,18 @@ pub const TESTS: &[(&str, fn())] = &[
         "surface::a_plain_surface_is_not_a_button",
         a_plain_surface_is_not_a_button,
     ),
+    (
+        "surface::a_themed_button_answers_its_key_equivalent",
+        a_themed_button_answers_its_key_equivalent,
+    ),
+    (
+        "surface::selected_and_required_reach_a_themed_controls_accessibility",
+        selected_and_required_reach_a_themed_controls_accessibility,
+    ),
+    (
+        "surface::an_editor_draws_no_native_frame_only_inside_field_chrome",
+        an_editor_draws_no_native_frame_only_inside_field_chrome,
+    ),
 ];
 
 fn plain() -> App {
@@ -867,4 +879,196 @@ fn a_presentational_surface_is_skipped_for_its_content() {
         ]);
         assert!(!view.isAccessibilityElement(), "presentational again");
     }
+}
+
+// ---- WS-2C follow-up: themed buttons, state and chrome -------------------------
+
+/// A clickable surface with a `KeyEquivalent` (a themed button,
+/// `surface_key_equivalents`) is clicked by its exact shortcut, from a
+/// focused text field too, in document order with native buttons; a
+/// disabled one is passed over.
+fn a_themed_button_answers_its_key_equivalent() {
+    let app = App::new().window(Window::new("Themed", || {
+        let saves = signal(0);
+        let natives = signal(0);
+        Column::new()
+            .child(TextInput::new().test_id("field"))
+            .child(
+                Surface::new()
+                    .on_click(move || saves.set(saves.get() + 1))
+                    .child(Text::new("Save")),
+            )
+            .child(
+                Button::new("Native save")
+                    .shortcut(Shortcut::primary('s'))
+                    .on_click(move || natives.set(natives.get() + 1)),
+            )
+            .child(Text::dynamic(move || {
+                format!("Saves: {} Natives: {}", saves.get(), natives.get())
+            }))
+            .into()
+    }));
+    let mut driver = driver(app);
+    let window = make_key(&mut driver, WindowId(1));
+    let surface = only(&driver, WidgetKind::Surface);
+    driver.apply(vec![Mutation::SetProp {
+        id: surface,
+        prop: Prop::KeyEquivalent(Shortcut::primary('s')),
+    }]);
+    let field = driver
+        .view(only(&driver, WidgetKind::TextInput))
+        .expect("field view");
+    assert!(window.makeFirstResponder(Some(&field)));
+    driver.pump(SETTLE);
+
+    // The surface comes first in document order: it takes Command-S.
+    driver
+        .key_press(WindowId(1), Key::Character('s'), Modifiers::META)
+        .unwrap();
+    driver.pump(SETTLE);
+    find_text(&driver, "Saves: 1 Natives: 0");
+    // Not an exact match: nothing.
+    driver
+        .key_press(
+            WindowId(1),
+            Key::Character('s'),
+            Modifiers::META | Modifiers::SHIFT,
+        )
+        .unwrap();
+    driver.pump(SETTLE);
+    find_text(&driver, "Saves: 1 Natives: 0");
+    // Disabled, the themed button is passed over for the native one.
+    driver.apply(vec![Mutation::SetProp {
+        id: surface,
+        prop: Prop::Enabled(false),
+    }]);
+    driver
+        .key_press(WindowId(1), Key::Character('s'), Modifiers::META)
+        .unwrap();
+    driver.pump(SETTLE);
+    find_text(&driver, "Saves: 1 Natives: 1");
+}
+
+/// `AccessibilitySelected` and `AccessibilityRequired` on a themed
+/// control are reported by the surface's own accessibility element.
+fn selected_and_required_reach_a_themed_controls_accessibility() {
+    let mut driver = driver(App::new().window(Window::new("Themed", || {
+        Surface::new()
+            .a11y_role(AccessibilityRole::Checkbox)
+            .a11y_label("Agree")
+            .focusable(true)
+            .width(80.0)
+            .height(20.0)
+            .into()
+    })));
+    let id = only(&driver, WidgetKind::Surface);
+    let view = driver.view(id).expect("surface view");
+    assert!(!view.isAccessibilitySelected());
+    assert!(!view.isAccessibilityRequired());
+    driver.apply(vec![
+        Mutation::SetProp {
+            id,
+            prop: Prop::AccessibilitySelected(true),
+        },
+        Mutation::SetProp {
+            id,
+            prop: Prop::AccessibilityRequired(true),
+        },
+        Mutation::SetProp {
+            id,
+            prop: Prop::Checked(true),
+        },
+    ]);
+    assert!(view.isAccessibilitySelected());
+    assert!(view.isAccessibilityRequired());
+    assert_eq!(ax_number(&view, objc2::sel!(accessibilityValue)), Some(1.0));
+    driver.apply(vec![Mutation::SetProp {
+        id,
+        prop: Prop::AccessibilitySelected(false),
+    }]);
+    assert!(!view.isAccessibilitySelected());
+}
+
+/// An editor inside field chrome, a Group-role surface that paints a
+/// fill or border (how `controls::field` builds it), draws no bezel or
+/// background of its own; a text area there loses its scroll view's
+/// border likewise. An editor in a plain surface (a panel, a card, a
+/// popover) or outside any keeps its native frame, until the surface
+/// becomes field chrome, and gets it back when the surface stops being so.
+fn an_editor_draws_no_native_frame_only_inside_field_chrome() {
+    let mut driver = driver(App::new().window(Window::new("Chrome", || {
+        Column::new()
+            .child(
+                Surface::new()
+                    .a11y_role(AccessibilityRole::Group)
+                    .background(SystemColor::ControlBackground)
+                    .border_color(SystemColor::Separator)
+                    .border_width(1.0)
+                    .child(TextInput::new().test_id("chrome"))
+                    .child(TextArea::new().test_id("area")),
+            )
+            .child(
+                Surface::new()
+                    .test_id("panel")
+                    .child(TextInput::new().test_id("panel-field")),
+            )
+            .child(TextInput::new().test_id("outside"))
+            .into()
+    })));
+    let by_id = |driver: &MacosTestDriver, test_id: &str| {
+        driver
+            .widget_ids()
+            .into_iter()
+            .find(|&id| {
+                driver
+                    .view(id)
+                    .and_then(|v| v.accessibilityIdentifier())
+                    .is_some_and(|i| i.to_string() == test_id)
+            })
+            .unwrap_or_else(|| panic!("no {test_id}"))
+    };
+    let field = |driver: &MacosTestDriver, test_id: &str| {
+        driver
+            .view(by_id(driver, test_id))
+            .unwrap()
+            .downcast::<objc2_app_kit::NSTextField>()
+            .expect("a text field")
+    };
+    let framed = |f: &objc2_app_kit::NSTextField| f.isBezeled() && f.drawsBackground();
+    let chrome = field(&driver, "chrome");
+    assert!(!chrome.isBezeled() && !chrome.isBordered() && !chrome.drawsBackground());
+    let area = driver
+        .view(only(&driver, WidgetKind::TextArea))
+        .unwrap()
+        .downcast::<objc2_app_kit::NSScrollView>()
+        .expect("a text area's scroll view");
+    assert_eq!(area.borderType(), objc2_app_kit::NSBorderType::NoBorder);
+    assert!(!area.drawsBackground());
+    assert!(
+        framed(&field(&driver, "panel-field")),
+        "a plain panel keeps it"
+    );
+    assert!(framed(&field(&driver, "outside")));
+
+    // The panel becomes field chrome, and stops being so.
+    let panel = by_id(&driver, "panel");
+    driver.apply(vec![
+        Mutation::SetProp {
+            id: panel,
+            prop: Prop::AccessibilityRole(AccessibilityRole::Group),
+        },
+        Mutation::SetProp {
+            id: panel,
+            prop: Prop::Background(SystemColor::ControlBackground.into()),
+        },
+    ]);
+    assert!(!framed(&field(&driver, "panel-field")), "now field chrome");
+    driver.apply(vec![Mutation::SetProp {
+        id: panel,
+        prop: Prop::AccessibilityRole(AccessibilityRole::Button),
+    }]);
+    assert!(
+        framed(&field(&driver, "panel-field")),
+        "not field chrome again"
+    );
 }

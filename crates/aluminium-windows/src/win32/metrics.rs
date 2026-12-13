@@ -57,7 +57,8 @@ pub(crate) struct Win32Metrics {
     pub(crate) button: Size,
     /// Check box or radio row: glyph, gap and focus margin.
     pub(crate) check: Size,
-    /// Text-less check box: the glyph Win32 draws for a Switch.
+    /// A Switch: the Fluent toggle's track with room for its focus visual
+    /// (`switch.rs`).
     pub(crate) switch: Size,
     /// Drop-down list: borders, arrow button and item padding.
     pub(crate) select: Size,
@@ -95,10 +96,7 @@ impl Win32Metrics {
             body,
             button: d(WidgetKind::Button).chrome,
             check: d(WidgetKind::Checkbox).chrome,
-            switch: Size::new(
-                d(WidgetKind::Switch).default_width.unwrap_or(0.0),
-                d(WidgetKind::Switch).default_height.unwrap_or(0.0),
-            ),
+            switch: fluent_switch(),
             select: d(WidgetKind::Select).chrome,
             edit_height: edit.default_height.unwrap_or(24.0),
             line_per_point: edit.height_per_font_point,
@@ -327,11 +325,7 @@ impl Sampler {
             (Some(one), None) | (None, Some(one)) => self.chrome(one, text),
             (None, None) => defaults.check,
         };
-        let switch = self
-            .ideal(BS_AUTOCHECKBOX as u32, PCWSTR::null())
-            .map_or(defaults.switch, |s| {
-                Size::new(to_pt(s.cx, self.dpi), to_pt(s.cy, self.dpi))
-            });
+        let switch = fluent_switch();
         let select = self.select_chrome(text).unwrap_or(defaults.select);
         // A bordered single-line edit is its text line plus the 3D edge
         // above and below plus a pixel of padding each side, as a dialog
@@ -400,4 +394,13 @@ impl Drop for Sampler {
             let _ = DestroyWindow(self.parent);
         }
     }
+}
+
+/// A Fluent toggle switch's size: its track and the focus visual's room.
+fn fluent_switch() -> Size {
+    use super::draw::{TOGGLE_MARGIN, TOGGLE_TRACK};
+    Size::new(
+        TOGGLE_TRACK.0 + 2.0 * TOGGLE_MARGIN,
+        TOGGLE_TRACK.1 + 2.0 * TOGGLE_MARGIN,
+    )
 }

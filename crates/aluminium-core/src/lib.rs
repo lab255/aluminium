@@ -275,8 +275,8 @@ pub mod prelude {
 /// the prelude.
 mod chrome_exports {
     pub use crate::protocol::{
-        ActivationPolicy, FontWeight, Icon, NavigationKind, NavigationRequest, SplitChange,
-        SplitPane, SurfaceRole, ToolbarPlacement, WindowInsets, WindowStyle,
+        ActivationPolicy, FontWeight, Icon, NavigationKind, NavigationRequest, PaneRole,
+        SplitChange, SplitPane, SurfaceRole, ToolbarPlacement, WindowInsets, WindowStyle,
     };
     pub use crate::runtime::{request_quit, return_key};
     pub use crate::theme::ReturnKey;

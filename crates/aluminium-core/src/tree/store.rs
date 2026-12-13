@@ -181,6 +181,9 @@ pub(crate) struct Tree {
     /// `LineLimit` and `Truncation` of labels, keyed by taffy node, which
     /// the measure pass applies on top of `layout::measure`.
     pub text_policies: HashMap<taffy::NodeId, TextPolicy>,
+    /// What the layout pass knew of each node at the last layout (WS-9
+    /// Phase D), so the next one visits only what changed.
+    pub layout_memo: slotmap::SecondaryMap<LKey, crate::layout::NodeMemo>,
     /// Focus requests to append after the batch's layout.
     pub pending_focus: Vec<WidgetId>,
     /// The widget with keyboard focus, as last reported by the backend.
@@ -436,6 +439,7 @@ impl Tree {
             scroll_content: HashMap::new(),
             hidden_applied: HashMap::new(),
             text_policies: HashMap::new(),
+            layout_memo: slotmap::SecondaryMap::new(),
             pending_focus: Vec::new(),
             focused: None,
             attached_composites: Vec::new(),
@@ -950,6 +954,13 @@ impl Tree {
                 Some(p) => *p = prop.clone(),
                 None => applied.push(prop.clone()),
             }
+            // `CornerRadius` and `CornerRadii` replace each other: only the
+            // one in effect stays, so the layout pass re-sends only it.
+            match prop {
+                Prop::CornerRadius(_) => applied.retain(|p| !matches!(p, Prop::CornerRadii(_))),
+                Prop::CornerRadii(_) => applied.retain(|p| !matches!(p, Prop::CornerRadius(_))),
+                _ => {}
+            }
         }
 
         // Keep the measurement context in sync for size-affecting props. A
@@ -1027,6 +1038,10 @@ impl Tree {
             merge(&mut self.nodes[key].create_props, prop, reselect);
             return;
         };
+        // A surface is sent at most half its laid-out shorter side as a
+        // corner radius (the requested one stays in `applied_props`; the
+        // layout pass re-sends it when the frame changes).
+        let prop = clamp_radius(prop, self.frames.get(&id));
         // Merge into a pending Create for the same widget if one is in
         // flight (initial mount): backends then see a single
         // fully-specified Create.
@@ -1109,6 +1124,9 @@ impl Tree {
         self.apply_taffy_style(key, new_style, keep_relaxed);
         if semantics_changed {
             self.layout_dirty = true;
+            // The semantic passes walk only what taffy marks dirty.
+            let taffy_node = self.nodes[key].taffy;
+            self.taffy.mark_dirty(taffy_node).expect("taffy mark_dirty");
         }
         self.refresh_transparent_parent(key);
     }
@@ -1516,7 +1534,11 @@ fn fill_host(child: &mut taffy::Style) {
         width: taffy::Dimension::percent(1.0),
         height: taffy::Dimension::percent(1.0),
     };
-    child.min_size = defaults.min_size;
+    // The child keeps its minimum (the host has the same one): its
+    // percentage size resolves against a host whose height is auto, which
+    // CSS treats as no height at all, so without it a child with a minimum
+    // height (a themed control's control height) would shrink to its
+    // content inside a host that honours the minimum.
     child.max_size = defaults.max_size;
     child.aspect_ratio = None;
     child.margin = defaults.margin;
@@ -1527,4 +1549,25 @@ fn fill_host(child: &mut taffy::Style) {
     child.flex_shrink = 1.0;
     child.grid_row = defaults.grid_row;
     child.grid_column = defaults.grid_column;
+}
+
+/// `prop` with any corner radius it sets clamped to half the shorter side
+/// of `frame` (a radius past that has no shape: a backend that clips to it
+/// draws nothing). Other props, and any prop before the first frame, are
+/// returned as they are.
+pub(crate) fn clamp_radius(prop: Prop, frame: Option<&crate::protocol::Rect>) -> Prop {
+    let Some(frame) = frame else {
+        return prop;
+    };
+    let half = (frame.width.min(frame.height) / 2.0).max(0.0);
+    match prop {
+        Prop::CornerRadius(r) if r > half => Prop::CornerRadius(half),
+        Prop::CornerRadii(r) => Prop::CornerRadii(crate::protocol::CornerRadii::new(
+            r.top_left.min(half),
+            r.top_right.min(half),
+            r.bottom_right.min(half),
+            r.bottom_left.min(half),
+        )),
+        prop => prop,
+    }
 }

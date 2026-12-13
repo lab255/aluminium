@@ -143,6 +143,7 @@ fn toggle(props: ToggleProps, events: ToggleEvents, common: Common, switch: bool
             Rc::new(|t: &Theme| t.components.checkbox)
         },
         flags: flags.clone(),
+        cap: None,
     };
     let pick: fn(&Theme) -> ComponentStyle = if switch {
         |t| t.components.switch
@@ -165,6 +166,7 @@ fn toggle(props: ToggleProps, events: ToggleEvents, common: Common, switch: bool
             theme: theme.clone(),
             pick: Rc::new(thumb_style),
             flags,
+            cap: None,
         };
         let mut knob = Surface::new();
         super::shell::part(knob.el_mut(), thumb_style);
@@ -477,6 +479,7 @@ fn radio_row(
             t.components.radio
         }),
         flags,
+        cap: None,
     };
     let mut dot_surface = Surface::new()
         .align(Align::Center)
