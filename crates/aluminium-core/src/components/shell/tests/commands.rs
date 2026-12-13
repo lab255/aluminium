@@ -623,3 +623,100 @@ fn a_composed_toolbar_keeps_command_state_and_placement() {
     let centre = mode.x + mode.width / 2.0;
     assert!((centre - 450.0).abs() <= 1.0, "centred: {centre}");
 }
+
+/// `app` mounted on a backend with `caps` but no menu bar.
+fn mount_menu_less(app: App, platform: Platform, caps: Caps) -> crate::headless::HeadlessUi {
+    let core = crate::runtime::UiCore::new(app.theme(super::theme(platform)));
+    core.set_metrics(super::On(platform));
+    let mut c = caps.capabilities();
+    c.menu_bar = false;
+    let mut ui = crate::headless::HeadlessUi::from_core(core, c);
+    let batch = ui.core().init();
+    ui.apply_mutations(batch);
+    assert!(ui.menu_bar.is_none());
+    ui
+}
+
+/// [`contacts`] without its toolbar: nothing but the menu bar would show
+/// most of its commands.
+fn contacts_without_a_toolbar(log: Signal<Vec<&'static str>>) -> App {
+    let mut app = contacts(log, signal(true));
+    app.windows[0].toolbar = None;
+    app
+}
+
+/// Review of #46, round 2: with no menu bar and no shell toolbar, the
+/// window still gets the primary menu, which holds every command.
+#[test]
+fn without_a_menu_bar_or_a_toolbar_the_primary_menu_still_reaches_every_command() {
+    for (name, platform) in PLATFORMS {
+        for caps in CAPS {
+            let mut ui =
+                mount_menu_less(contacts_without_a_toolbar(signal(vec![])), platform, caps);
+            let missing = command_reachability(&mut ui, W, &declared(platform));
+            assert!(
+                missing.is_empty(),
+                "{name} {caps:?}: unreachable {missing:?}"
+            );
+        }
+    }
+}
+
+/// With a menu bar, a window without a toolbar gets none.
+#[test]
+fn with_a_menu_bar_a_window_without_a_toolbar_gets_none() {
+    for (name, platform) in PLATFORMS {
+        let ui = mount(
+            contacts_without_a_toolbar(signal(vec![])),
+            platform,
+            Caps::Full,
+        );
+        assert!(
+            ui.windows[&W].toolbar.is_none(),
+            "{name}: no toolbar of the shell's"
+        );
+    }
+}
+
+/// Review of #46, round 2: with no menu bar, the commands' shortcuts
+/// still work, Ctrl+, (⌘,) opening Settings among them, with or without
+/// a toolbar; the keys that carry them are not in the accessibility tree.
+#[test]
+fn without_a_menu_bar_command_shortcuts_still_work() {
+    for (name, platform) in PLATFORMS {
+        for toolbar in [true, false] {
+            let log = signal(vec![]);
+            let app = if toolbar {
+                contacts(log, signal(true))
+            } else {
+                contacts_without_a_toolbar(log)
+            };
+            let mut ui = mount_menu_less(app, platform, Caps::Full);
+            ui.press_key(W, Key::Character('n'), Modifiers::PRIMARY);
+            assert_eq!(log.get(), vec!["new"], "{name} toolbar {toolbar}");
+            ui.press_key(W, Key::Character(','), Modifiers::PRIMARY);
+            ui.flush();
+            assert!(
+                ui.widgets
+                    .iter()
+                    .any(|(id, w)| w.text == "general" && !ui.is_hidden(*id)),
+                "{name} toolbar {toolbar}: Settings opened"
+            );
+            let keys: Vec<_> = ui
+                .widgets
+                .values()
+                .filter(|w| w.key_equivalent.is_some())
+                .collect();
+            assert!(!keys.is_empty(), "{name}");
+            for k in keys {
+                assert!(k.a11y_hidden, "{name}: {:?} is not read", k.text);
+                assert_eq!(
+                    (k.frame.width, k.frame.height),
+                    (0.0, 0.0),
+                    "{name}: {:?} takes no space",
+                    k.text
+                );
+            }
+        }
+    }
+}

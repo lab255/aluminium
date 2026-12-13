@@ -54,7 +54,7 @@ pub use status::{StatusBar, StatusBarProps};
 pub use toast::{use_toasts, Toast, ToastProps, Toasts, DEFAULT_TOAST_TIMEOUT_MS};
 pub use toolbar::{Toolbar, ToolbarItem, ToolbarItemProps, ToolbarItemRole};
 
-pub(crate) use app::{provide_window_shell, AppShell};
+pub(crate) use app::{menu_less_window, provide_window_shell, AppShell};
 
 /// The polish tags the shell components put on the widgets they create
 /// (see [`content::tags`](crate::components::content::tags)).

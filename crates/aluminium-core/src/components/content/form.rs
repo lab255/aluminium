@@ -612,13 +612,16 @@ fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bo
         // stretches across the form so it wraps inside the trailing inset.
         let grouped = p.grouped;
         // The label at its own width (it wraps at the column's).
-        let text = from_zero(Column::new()).grow().align(Align::Start).child(tagged(
-            Text::new(footer.clone())
-                .text_style(TextRole::Footnote)
-                .color(ColorToken::SecondaryLabel)
-                .wrap(),
-            tags::FORM_SECTION_FOOTER,
-        ));
+        let text = from_zero(Column::new())
+            .grow()
+            .align(Align::Start)
+            .child(tagged(
+                Text::new(footer.clone())
+                    .text_style(TextRole::Footnote)
+                    .color(ColorToken::SecondaryLabel)
+                    .wrap(),
+                tags::FORM_SECTION_FOOTER,
+            ));
         grid = grid.row([GridItem::new(
             Row::new()
                 .margin(edge(zero, Space::SectionHeader.into(), zero, zero))

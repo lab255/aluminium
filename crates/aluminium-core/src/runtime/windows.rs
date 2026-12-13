@@ -484,9 +484,9 @@ fn build_window_in(rc: &Rc<RefCell<CoreInner>>, spec: &Window, root_scope: bool)
         let _context =
             BuildContextGuard::enter(rc, window, Some(size_signal), Some(appearance_signal));
         let app = rc.borrow().app.upgrade();
-        if let Some(app) = app {
-            crate::theme::provide_app_theme(&app);
-            crate::components::shell::provide_window_shell(&app);
+        if let Some(app) = &app {
+            crate::theme::provide_app_theme(app);
+            crate::components::shell::provide_window_shell(app);
         }
         // WS-1 Phase D: the overlay layer exists before the builder runs, so
         // the builder can show overlays; it goes when the window does.
@@ -499,7 +499,21 @@ fn build_window_in(rc: &Rc<RefCell<CoreInner>>, spec: &Window, root_scope: bool)
         }
         // The app's root view fills the window (DESIGN_SYSTEM.md §6.3).
         let mut view = crate::layout::fill_window(builder());
-        if let Some(toolbar) = spec.toolbar.clone() {
+        // WS-10B2: a shell app on a backend without a menu bar gets its
+        // commands and shortcuts some other way.
+        let (toolbar, keys) = match &app {
+            Some(app) => {
+                let menu_bar = rc.borrow().capabilities.menu_bar;
+                crate::components::shell::menu_less_window(app, menu_bar, spec.toolbar.clone())
+            }
+            None => (spec.toolbar.clone(), None),
+        };
+        if let Some(keys) = keys {
+            view = crate::layout::fill_window(
+                crate::view::Column::new().child(view).child(keys).into(),
+            );
+        }
+        if let Some(toolbar) = toolbar {
             // WS-1 Phase D: a native toolbar, or one composed from widgets
             // above the content when the backend has none.
             if rc.borrow().capabilities.toolbars {

@@ -214,7 +214,9 @@ A command is declared once, with an id, a title, an icon, a shortcut, a role, wh
 
 **Menu bar by idiom.** The behavioural idiom follows the platform the app runs on. On macOS: an app menu titled with `App::name` (About, Settings… ⌘,, the app's own App commands, Quit), File (with Close Window), Edit, View, the app's own menus, Window (Minimize, Zoom, Bring All to Front) and Help. On Windows: File ends with Settings and Exit, Help has About. On GNOME: File ends with Preferences and Quit, and the App and Help groups are also in the toolbar's primary menu. `Commands::standard()` adds the standard Edit, Window and Quit items. Settings gets its command (⌘, / Ctrl+,) when the app declares settings and no Settings-role command.
 
-**Reachability.** `command_reachability(ui, window, &declared_commands())` lists the declared commands no surface shows (menu bar, native or composed toolbar, buttons, primary menu). The shell tests assert it is empty for every idiom and for three capability sets (everything; no toolbars; no toolbars nor split views).
+**Reachability.** `command_reachability(ui, window, &declared_commands())` lists the declared commands no surface shows (menu bar, native or composed toolbar, buttons, primary menu). The shell tests assert it is empty for every idiom and for four capability sets (everything; no toolbars; no toolbars nor split views; no modal surfaces), and on a backend without a menu bar.
+
+**Without a menu bar.** Every native backend has one, but a backend that does not (a future mobile or web backend) would lose what the menu bar carries, so a shell app's windows make up for it: a window without a toolbar gets one holding just the primary menu (which then holds every command), and each command's shortcut (Ctrl+, / ⌘, for Settings among them) is the key equivalent of a button that takes no space, takes no focus and is hidden from assistive technology.
 
 ## Toolbar
 

@@ -303,3 +303,73 @@ impl App {
         self.menu_bar = Some(Rc::new(move || command::menu_bar(&shell, &shell.idiom())));
     }
 }
+
+/// A window's toolbar builder, as [`Window::toolbar`](crate::Window::toolbar)
+/// keeps it.
+pub(crate) type ToolbarBuilder = Rc<dyn Fn() -> crate::view::Toolbar>;
+
+/// What a shell app's window needs on a backend without a menu bar, where
+/// the commands and shortcuts the menu bar carries would be lost (review
+/// of #46, round 2): a toolbar for the primary menu when the window has
+/// none (the primary menu then holds every command), and each command's
+/// shortcut as a key equivalent (see [`shortcut_keys`]). Called by the
+/// runtime as it builds each window, in the window's scope. Returns the
+/// toolbar to install and a view to add after the content.
+pub(crate) fn menu_less_window(
+    app: &App,
+    menu_bar: bool,
+    toolbar: Option<ToolbarBuilder>,
+) -> (Option<ToolbarBuilder>, Option<crate::view::View>) {
+    let commands = match &app.shell.0 {
+        Some(shell) if !menu_bar => shell.commands(),
+        _ => None,
+    };
+    let Some(commands) = commands else {
+        return (toolbar, None);
+    };
+    let toolbar = toolbar.or_else(|| {
+        let empty: ToolbarBuilder = Rc::new(|| super::Toolbar::new().into());
+        Some(empty)
+    });
+    let shell = app.shell.0.clone();
+    (toolbar, shell.map(|s| shortcut_keys(&s, &commands)))
+}
+
+/// Each command's shortcut as the key equivalent of a button that takes
+/// no space, is hidden from assistive technology and takes no focus: what
+/// the menu bar's key equivalents do where there is none. A button is
+/// the one thing every backend clicks by shortcut while its window is
+/// active (`Prop::KeyEquivalent`); it is not a surface showing the
+/// command, so reachability does not count it.
+fn shortcut_keys(shell: &Rc<ShellShared>, commands: &CommandSet) -> crate::view::View {
+    use crate::protocol::Prop;
+    use crate::style::Dim;
+    use crate::view::{Button, Column, ElementBuilder};
+    let none = Dim::Px(0.0);
+    let mut keys = Column::new();
+    keys.el_mut().style.max_width = none;
+    keys.el_mut().style.max_height = none;
+    for command in commands.commands.iter() {
+        let Some(shortcut) = command.props.shortcut else {
+            continue;
+        };
+        let enabled = command.clone();
+        let weak = Rc::downgrade(shell);
+        let id = command.props.id.clone();
+        let mut key = Button::new(command.props.title.clone())
+            .shortcut(shortcut)
+            .a11y_hidden(true)
+            .enabled(move || enabled.is_enabled())
+            .on_click(move || {
+                if let Some(command) = weak.upgrade().and_then(|s| s.command(&id)) {
+                    command::invoke(&command);
+                }
+            });
+        let el = key.el_mut();
+        el.style.max_width = none;
+        el.style.max_height = none;
+        el.push_static_prop(Prop::Focusable(false));
+        keys = keys.child(key);
+    }
+    keys.into()
+}
