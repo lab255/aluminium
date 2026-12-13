@@ -10,7 +10,6 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Gdi::{GetObjectW, HFONT, HGDIOBJ, LOGFONTW};
 use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_GETFONT};
 
-use super::label_paint::line_step;
 use super::tests::{nth, serial, start, window};
 use super::text::{text_metrics, ui_font_face};
 use crate::logic::to_px;
@@ -60,6 +59,13 @@ fn a_line_height_spaces_the_painted_lines_and_the_frame_holds_them() {
             .child(Text::new(text).wrap().line_height(1.5).width(120.0))
             .child(Text::new("One line").line_height(2.0))
             .child(Text::new(text).wrap().width(120.0))
+            // Hard breaks stay; nothing is ellipsized without `End`.
+            .child(Text::new("One\nTwo").line_height(1.5))
+            .child(
+                Text::new("A long unwrapped line")
+                    .line_height(1.5)
+                    .width(40.0),
+            )
             .into()
     }));
     let natural_hwnd = driver.hwnd(nth(&driver, WidgetKind::Label, 2)).unwrap();
@@ -81,7 +87,13 @@ fn a_line_height_spaces_the_painted_lines_and_the_frame_holds_them() {
     assert!(lines.len() >= 3, "wraps at 120pt: {lines:?}");
     assert_eq!(lines.join(" "), text, "every word is drawn once");
     let frame = driver.snapshot(spaced).unwrap().frame;
-    let step = line_step(tm_height, 1.5);
+    // Expected spacing worked out here, not with the production helper.
+    let step = (tm_height as f32 * 1.5).round() as i32;
+    let tops = driver.rendered_line_tops(spaced).unwrap();
+    assert!(
+        tops.windows(2).all(|t| t[1] - t[0] == step),
+        "line tops {tops:?} are {step}px apart ({tm_height}px font line)"
+    );
     assert!(
         (to_px(frame.height, dpi) - step * lines.len() as i32).abs() <= 1,
         "frame {frame:?} holds {} lines of {step}px at {dpi} DPI",
@@ -94,7 +106,26 @@ fn a_line_height_spaces_the_painted_lines_and_the_frame_holds_them() {
         Some(vec!["One line".to_string()])
     );
     let frame = driver.snapshot(single).unwrap().frame;
-    assert!((to_px(frame.height, dpi) - line_step(tm_height, 2.0)).abs() <= 1);
+    assert!((to_px(frame.height, dpi) - tm_height * 2).abs() <= 1);
+
+    // Review finding 3: a line height never changes the text shown.
+    let hard = nth(&driver, WidgetKind::Label, 3);
+    assert_eq!(
+        driver.rendered_lines(hard),
+        Some(vec!["One".to_string(), "Two".to_string()]),
+        "hard line breaks stay, without an ellipsis"
+    );
+    let frame = driver.snapshot(hard).unwrap().frame;
+    assert!(
+        (to_px(frame.height, dpi) - 2 * step).abs() <= 1,
+        "frame {frame:?}"
+    );
+    let narrow = nth(&driver, WidgetKind::Label, 4);
+    assert_eq!(
+        driver.rendered_lines(narrow),
+        Some(vec!["A long unwrapped line".to_string()]),
+        "Truncation::None draws no ellipsis"
+    );
 
     // The natural line height stays with the STATIC.
     let natural = nth(&driver, WidgetKind::Label, 2);

@@ -1512,6 +1512,12 @@ impl Win32TestDriver {
         self.rendered(id).map(|r| r.lines)
     }
 
+    /// Each painted line's top, in the label's client pixels, for a label
+    /// that paints itself ([`Win32TestDriver::rendered_lines`]).
+    pub fn rendered_line_tops(&self, id: WidgetId) -> Option<Vec<i32>> {
+        self.rendered(id).map(|r| r.tops)
+    }
+
     fn rendered(&self, id: WidgetId) -> Option<super::label_paint::RenderedLabel> {
         if self.kind(id)? != WidgetKind::Label {
             return None;
