@@ -110,15 +110,48 @@ const WEB_PAGE_WAIT: Duration = Duration::from_secs(10);
 /// The Win32 driver, with window actions through the top-level `HWND`.
 pub struct NativeDriver {
     pub driver: Win32TestDriver,
+    /// Whether the app runs with `Auto` pinned to `Native` ([`launch`]),
+    /// which the shadow then gets too; [`launch_production`] keeps `Auto`.
+    pinned: bool,
 }
 
-/// Start `app` on Win32 with the headless text measurer.
+/// Start `app` on Win32 with the headless text measurer, with the native
+/// control tier pinned.
+///
+/// A target over this driver is compared against a headless reference,
+/// which resolves `ControlStyle::Auto` with the headless backend's
+/// capabilities (native). Win32 resolves `Auto` to the themed tier
+/// (`controls::AUTO_RESOLVES_THEMED`), so the conformance scenarios pin
+/// `Auto` to `Native` to keep testing the native widgets against the
+/// reference, as the Win32 unit tests do. The pin wraps the app's own
+/// theme (`App::map_theme`), so an app that sets a theme keeps it, and a
+/// theme that names a style (a design kit's `Themed`) is drawn in it on
+/// both sides. [`launch_production`] (visual captures) keeps `Auto`, so
+/// the Windows gallery capture shows the themed tier a user gets.
 pub fn launch(app: App) -> Result<NativeDriver, String> {
+    let app = pin_native(app);
     let mut driver =
         Win32TestDriver::with_measurer(app, HeuristicMeasurer).map_err(|e| e.to_string())?;
     super::start_light!(driver);
     driver.pump(super::STARTUP);
-    Ok(NativeDriver { driver })
+    Ok(NativeDriver {
+        driver,
+        pinned: true,
+    })
+}
+
+/// `app` with `ControlStyle::Auto` pinned to `Native` over its own theme
+/// (see [`launch`]). The shadow reference gets the same pin
+/// ([`TestDriverExt::shadow_app`]): it declares Win32's capabilities, so
+/// without it `Auto` would resolve themed there and native here.
+fn pin_native(app: App) -> App {
+    app.map_theme(|t| {
+        if t.control_style == aluminium_core::ControlStyle::Auto {
+            t.with_control_style(aluminium_core::ControlStyle::Native)
+        } else {
+            t
+        }
+    })
 }
 
 /// [`launch`] with production metrics: DirectWrite/GDI text measurement
@@ -129,7 +162,10 @@ pub fn launch_production(app: App) -> Result<NativeDriver, String> {
     let mut driver = Win32TestDriver::new(app).map_err(|e| e.to_string())?;
     super::start_light!(driver);
     driver.pump(super::STARTUP);
-    Ok(NativeDriver { driver })
+    Ok(NativeDriver {
+        driver,
+        pinned: false,
+    })
 }
 
 /// Make a visual capture deterministic (DESIGN_SYSTEM.md §9.2): hold the
@@ -220,6 +256,18 @@ impl TestDriverExt for NativeDriver {
     /// What the backend declared to its core, for the shadow.
     fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
         Some(self.driver.core().capabilities())
+    }
+
+    /// The shadow runs the app as the driver does: with the pin [`launch`]
+    /// gave it, and unpinned under [`launch_production`] (whose shadow
+    /// still stands in for the widget tree, so a click on a themed
+    /// button's label finds the button).
+    fn shadow_app(&self, app: App) -> App {
+        if self.pinned {
+            pin_native(app)
+        } else {
+            app
+        }
     }
 
     /// Every widget the backend holds. `Win32TestDriver` gives no widget's

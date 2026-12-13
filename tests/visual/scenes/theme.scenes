@@ -3,8 +3,10 @@
 
 # Theme::system(), the platform-default design system. The picker is a
 # themed pop-up under Aluminium, so it is driven with the keyboard; it
-# keeps focus for the capture.
+# keeps focus for the capture. Picking System changes the picker's own
+# tier (WS-2C): it becomes the platform's pop-up button, whose snapshot
+# carries the selected index rather than shown text, so no
+# `expect-shown "System"` follows.
 scene system
   focus id theme-picker
   key Home
-  expect-shown "System"

@@ -922,13 +922,18 @@ fn corner_radius_and_corner_radii_replace_each_other() {
     let ui = app(|| {
         Column::new()
             .child(
+                // Sized: a radius is sent clamped to half the laid-out box.
                 Surface::new()
+                    .width(40.0)
+                    .height(40.0)
                     .test_id("a")
                     .corner_radii(CornerRadii::new(1.0, 2.0, 3.0, 4.0))
                     .corner_radius(8.0),
             )
             .child(
                 Surface::new()
+                    .width(40.0)
+                    .height(40.0)
                     .test_id("b")
                     .corner_radius(8.0)
                     .corner_radii(CornerRadii::new(1.0, 2.0, 3.0, 4.0)),
