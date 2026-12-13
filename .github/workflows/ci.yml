@@ -383,6 +383,17 @@ jobs:
           name: conformance-${{ runner.os }}
           path: conformance-bin
 
+      # The macos-26 runner's screen is small, and with the Dock showing it
+      # caps a 640 pt window with a toolbar at about 594 pt, sizes no
+      # desktop Mac gives. Hide the Dock before the native runs.
+      - name: Auto-hide the Dock (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          defaults write com.apple.dock autohide -bool true
+          defaults write com.apple.dock autohide-delay -float 1000
+          killall Dock || true
+          sleep 2
+
       # Cantarell is GNOME's interface font; without it fontconfig falls
       # back to DejaVu Sans and the captures stop looking like GNOME. The
       # GTK layouts name the face fontconfig resolved in their header, so
@@ -555,19 +566,18 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # The base is built in its own target directory (bench-base.sh says
+      # why); only the Criterion baselines are shared. Its self-test runs
+      # first, against a fake cargo, in a second.
+      - name: Base benchmark script self-test
+        shell: bash
+        run: .github/scripts/test-bench-base.sh
+
       - name: Benchmark the base
         shell: bash
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          if [[ -z "$BASE" || "$BASE" =~ ^0+$ ]] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            echo "::notice::no base commit to compare with"; exit 0
-          fi
-          git worktree add --detach ../base "$BASE"
-          if [[ ! -f ../base/crates/aluminium-testkit/benches/list.rs ]]; then
-            echo "::notice::the base has no benchmarks yet; nothing to compare"; exit 0
-          fi
-          (cd ../base && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" $BENCH --save-baseline base)
+        run: .github/scripts/bench-base.sh "$BASE" ../base
 
       - name: Benchmark head against the base (fails above +50%)
         shell: bash

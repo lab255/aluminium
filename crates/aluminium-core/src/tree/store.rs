@@ -52,6 +52,11 @@ pub(crate) struct Node {
     pub listen: EventMask,
     /// Text edits so far (see `AppEvent::Node::seq`).
     pub text_seq: u64,
+    /// An editable node whose text a build or the ops client set (at
+    /// creation or since), as opposed to text only the user typed. A
+    /// reused node keeps typed text; text a build set and no longer sets
+    /// remounts it (see the reconciler's `patch_element`).
+    pub text_from_build: bool,
     /// The node is a window's root.
     pub is_root: bool,
     /// `Focusable` as the ops client set it; `None` lets its listeners
@@ -573,6 +578,7 @@ impl Tree {
             create_props: Vec::new(),
             listen: EventMask::NONE,
             text_seq: 0,
+            text_from_build: is_editable(kind) && props.iter().any(|p| matches!(p, Prop::Text(_))),
             is_root: false,
             explicit_focusable: None,
             layout_transparent: false,
@@ -903,6 +909,9 @@ impl Tree {
         }
         let widget = self.nodes[key].widget;
         let editable_text = is_editable(kind) && matches!(prop, Prop::Text(_));
+        if editable_text {
+            self.nodes[key].text_from_build = true;
+        }
 
         // Controlled-input echo suppression: don't push a text value the
         // native widget already has (it would reset the caret).
@@ -940,6 +949,13 @@ impl Tree {
                 Some(p) if *p == prop => return,
                 Some(p) => *p = prop.clone(),
                 None => applied.push(prop.clone()),
+            }
+            // `CornerRadius` and `CornerRadii` replace each other: only the
+            // one in effect stays, so the layout pass re-sends only it.
+            match prop {
+                Prop::CornerRadius(_) => applied.retain(|p| !matches!(p, Prop::CornerRadii(_))),
+                Prop::CornerRadii(_) => applied.retain(|p| !matches!(p, Prop::CornerRadius(_))),
+                _ => {}
             }
         }
 
@@ -1018,6 +1034,10 @@ impl Tree {
             merge(&mut self.nodes[key].create_props, prop, reselect);
             return;
         };
+        // A surface is sent at most half its laid-out shorter side as a
+        // corner radius (the requested one stays in `applied_props`; the
+        // layout pass re-sends it when the frame changes).
+        let prop = clamp_radius(prop, self.frames.get(&id));
         // Merge into a pending Create for the same widget if one is in
         // flight (initial mount): backends then see a single
         // fully-specified Create.
@@ -1507,7 +1527,11 @@ fn fill_host(child: &mut taffy::Style) {
         width: taffy::Dimension::percent(1.0),
         height: taffy::Dimension::percent(1.0),
     };
-    child.min_size = defaults.min_size;
+    // The child keeps its minimum (the host has the same one): its
+    // percentage size resolves against a host whose height is auto, which
+    // CSS treats as no height at all, so without it a child with a minimum
+    // height (a themed control's control height) would shrink to its
+    // content inside a host that honours the minimum.
     child.max_size = defaults.max_size;
     child.aspect_ratio = None;
     child.margin = defaults.margin;
@@ -1518,4 +1542,25 @@ fn fill_host(child: &mut taffy::Style) {
     child.flex_shrink = 1.0;
     child.grid_row = defaults.grid_row;
     child.grid_column = defaults.grid_column;
+}
+
+/// `prop` with any corner radius it sets clamped to half the shorter side
+/// of `frame` (a radius past that has no shape: a backend that clips to it
+/// draws nothing). Other props, and any prop before the first frame, are
+/// returned as they are.
+pub(crate) fn clamp_radius(prop: Prop, frame: Option<&crate::protocol::Rect>) -> Prop {
+    let Some(frame) = frame else {
+        return prop;
+    };
+    let half = (frame.width.min(frame.height) / 2.0).max(0.0);
+    match prop {
+        Prop::CornerRadius(r) if r > half => Prop::CornerRadius(half),
+        Prop::CornerRadii(r) => Prop::CornerRadii(crate::protocol::CornerRadii::new(
+            r.top_left.min(half),
+            r.top_right.min(half),
+            r.bottom_right.min(half),
+            r.bottom_left.min(half),
+        )),
+        prop => prop,
+    }
 }

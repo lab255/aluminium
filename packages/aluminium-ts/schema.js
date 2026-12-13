@@ -2352,7 +2352,7 @@ export const schema = {
     "Backdrop",
     "Modal"
   ],
-  "protocolVersion": 4,
+  "protocolVersion": 6,
   "registry": {
     "AccessibilityRole": {
       "ENUM": {

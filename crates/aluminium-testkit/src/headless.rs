@@ -23,6 +23,15 @@ pub(crate) struct FileAnswer {
     pub every: bool,
 }
 
+/// An armed answer for the next context menu.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum ContextAnswer {
+    /// Choose the item at this path, or dismiss with `None`.
+    Choose(Option<Vec<String>>),
+    /// Leave it up, unanswered ([`Input::HoldNextContextMenu`]).
+    Hold,
+}
+
 /// What the dialogs, menus and alerts on screen get answered with, in
 /// the order the answers were armed. A native test driver answers them the
 /// same way: each takes the next armed answer of its kind, and one that
@@ -31,8 +40,15 @@ pub(crate) struct FileAnswer {
 #[derive(Default, Debug)]
 pub(crate) struct Armed {
     pub files: VecDeque<FileAnswer>,
-    pub context_menus: VecDeque<Option<Vec<String>>>,
+    /// `Some(path)` chooses, `None` dismisses, `Hold` leaves it up.
+    pub context_menus: VecDeque<ContextAnswer>,
+    /// The context menu on screen was held ([`Input::HoldNextContextMenu`]):
+    /// it waits for the next armed answer rather than being dismissed.
+    pub held_context_menu: bool,
     pub alerts: VecDeque<AlertResponse>,
+    /// Alerts an answer left up (Return with no default button). Each
+    /// waits for the next armed answer rather than being dismissed.
+    pub held_alerts: std::collections::BTreeSet<u64>,
 }
 
 impl Armed {
@@ -47,11 +63,58 @@ impl Armed {
                 paths: paths.clone(),
                 every: true,
             }),
-            Input::RespondToNextContextMenu(path) => self.context_menus.push_back(path.clone()),
+            Input::RespondToNextContextMenu(path) => self
+                .context_menus
+                .push_back(ContextAnswer::Choose(path.clone())),
+            Input::HoldNextContextMenu => self.context_menus.push_back(ContextAnswer::Hold),
             Input::RespondToNextAlert(response) => self.alerts.push_back(*response),
             _ => return false,
         }
         true
+    }
+
+    /// The answer for the context menu on screen: `Some(Some(path))` to
+    /// choose, `Some(None)` to dismiss, `None` to leave it up (held, with
+    /// nothing armed since).
+    pub fn answer_context_menu(&mut self) -> Option<Option<Vec<String>>> {
+        if self.held_context_menu && self.context_menus.is_empty() {
+            return None;
+        }
+        match self.context_menus.pop_front() {
+            Some(ContextAnswer::Hold) => {
+                self.held_context_menu = true;
+                None
+            }
+            Some(ContextAnswer::Choose(path)) => {
+                self.held_context_menu = false;
+                Some(path)
+            }
+            None => {
+                self.held_context_menu = false;
+                Some(None)
+            }
+        }
+    }
+
+    /// Answer alert `id` (buttons with these roles), the front alert of
+    /// its window, with the next armed answer ([`alert_outcome`]):
+    /// `Some(button)` to complete it, `None` to leave it up. An alert
+    /// already left up takes only an armed answer.
+    pub fn answer_alert(
+        &mut self,
+        id: u64,
+        roles: &[ButtonRole],
+    ) -> Result<Option<Option<usize>>, String> {
+        if self.held_alerts.contains(&id) && self.alerts.is_empty() {
+            return Ok(None);
+        }
+        let outcome = alert_outcome(id, self.alerts.pop_front(), roles)?;
+        if outcome.is_some() {
+            self.held_alerts.remove(&id);
+        } else {
+            self.held_alerts.insert(id);
+        }
+        Ok(outcome)
     }
 
     /// The next file panel's answer (cancel if none is armed).
@@ -63,23 +126,31 @@ impl Armed {
     }
 }
 
-/// The alert button an answer chooses, checked against the alert's
-/// buttons (their roles, in order). Dismissing an alert is pressing
-/// Escape in it: its Cancel-role button, if it has one, on every backend.
-pub(crate) fn alert_button(
+/// What an answer does to an alert, given the roles of its buttons, as
+/// the core's headless reference answers ([`HeadlessUi::press_alert_key`]):
+/// `Some(button)` completes it with that button (`None`: no button);
+/// `None` leaves it up. An index is checked against the button count.
+/// Return chooses the `Default`-role button and, with none, leaves the
+/// alert up; Escape (and `Dismiss`, which is pressing Escape) chooses the
+/// `Cancel`-role button, or closes the alert without a button; any other
+/// key leaves it up.
+pub(crate) fn alert_outcome(
     id: u64,
     response: Option<AlertResponse>,
     roles: &[ButtonRole],
-) -> Result<Option<usize>, String> {
-    let buttons = roles.len();
+) -> Result<Option<Option<usize>>, String> {
+    let with_role = |role| roles.iter().position(|r| *r == role);
     match response {
-        Some(AlertResponse::Button(index)) if index < buttons => Ok(Some(index)),
+        Some(AlertResponse::Button(index)) if index < roles.len() => Ok(Some(Some(index))),
         Some(AlertResponse::Button(index)) => Err(format!(
-            "alert {id} has {buttons} buttons, so button {index} cannot be chosen"
+            "alert {id} has {} buttons, so button {index} cannot be chosen",
+            roles.len()
         )),
-        Some(AlertResponse::Dismiss) | None => {
-            Ok(roles.iter().position(|r| *r == ButtonRole::Cancel))
+        Some(AlertResponse::Key(Key::Enter)) => Ok(with_role(ButtonRole::Default).map(Some)),
+        Some(AlertResponse::Key(Key::Escape) | AlertResponse::Dismiss) | None => {
+            Ok(Some(with_role(ButtonRole::Cancel)))
         }
+        Some(AlertResponse::Key(_) | AlertResponse::Hold) => Ok(None),
     }
 }
 
@@ -138,19 +209,24 @@ impl HeadlessTarget {
                     self.ui.complete_file_dialog(id, path);
                 }
             } else if self.ui.context_menu.is_some() {
-                match self.armed.context_menus.pop_front().flatten() {
-                    Some(path) => {
+                match self.armed.answer_context_menu() {
+                    Some(Some(path)) => {
                         let path: Vec<&str> = path.iter().map(String::as_str).collect();
                         self.ui.choose_context_menu_item(&path)?;
                     }
-                    None => self.ui.dismiss_context_menu(),
+                    Some(None) => self.ui.dismiss_context_menu(),
+                    // Held: it stays up for the next armed answer.
+                    None => return Ok(()),
                 }
             } else if let Some(id) = self.ui.alerts.keys().min().copied() {
                 // The lowest id is the front alert of its window.
                 let roles: Vec<ButtonRole> =
                     self.ui.alerts[&id].buttons.iter().map(|b| b.role).collect();
-                let button = alert_button(id, self.armed.alerts.pop_front(), &roles)?;
-                self.ui.complete_alert(id, button);
+                match self.armed.answer_alert(id, &roles)? {
+                    Some(button) => self.ui.complete_alert(id, button),
+                    // Left up: it waits for the next armed answer.
+                    None => return Ok(()),
+                }
             } else {
                 return Ok(());
             }
@@ -233,13 +309,16 @@ impl HeadlessTarget {
 }
 
 /// Whether `item` is a toolbar search field with this placeholder.
+/// Whether `item` is the search field `placeholder` names (`""`: any
+/// search field, the first in the toolbar).
 pub(crate) fn is_search(
     item: &aluminium_core::protocol::NativeToolbarItem,
     placeholder: &str,
 ) -> bool {
     matches!(
         &item.kind,
-        aluminium_core::protocol::ToolbarItemKind::Search { placeholder: p } if p == placeholder
+        aluminium_core::protocol::ToolbarItemKind::Search { placeholder: p }
+            if placeholder.is_empty() || p == placeholder
     )
 }
 
@@ -297,6 +376,9 @@ pub fn tree_of(ui: &HeadlessUi) -> Tree {
                 placeholder: w.placeholder.clone(),
                 test_id: w.a11y_identifier.clone(),
                 clickable: w.clickable,
+                context_menu: w.context_menu,
+                button_role: w.button_role,
+                a11y_label: w.a11y_label.clone(),
                 state: snapshot_in(ui, *id),
             })
             .collect(),
@@ -432,6 +514,7 @@ impl ScenarioTarget for HeadlessTarget {
             Input::RespondToNextFileDialog(_)
             | Input::RespondToNextFilePanel(_)
             | Input::RespondToNextContextMenu(_)
+            | Input::HoldNextContextMenu
             | Input::RespondToNextAlert(_) => {
                 self.armed.arm(input);
             }
@@ -550,6 +633,78 @@ impl ScenarioTarget for HeadlessTarget {
         Ok(self.ui.chrome.clipboard.clone())
     }
 
+    /// Where the widget shows in its window: scroll views taken as
+    /// scrolled to the last widget scrolled into view inside them
+    /// (`tree::revealed_frame`; the core keeps no scroll offset).
+    fn window_frame(&self, id: WidgetId) -> Result<(WindowId, aluminium_core::Rect), String> {
+        if !self.ui.widgets.contains_key(&id) {
+            return Err(format!("{id} is not mounted"));
+        }
+        let frame = crate::tree::revealed_frame(
+            id,
+            |w| self.ui.widgets.get(&w).map(|w| w.parent),
+            |w| self.ui.absolute_frame(w),
+            &self.ui.chrome.scrolled_into_view,
+        );
+        Ok((self.ui.window_of(id), frame))
+    }
+
+    fn scrolled_into_view(&self, id: WidgetId) -> Result<bool, String> {
+        self.widget(id)?;
+        Ok(self.ui.chrome.scrolled_into_view.contains(&id))
+    }
+
+    fn web_messages(&self, id: WidgetId) -> Result<Vec<String>, String> {
+        Ok(self.widget(id)?.chrome.posted_messages.clone())
+    }
+
+    fn context_menu_items(&self, window: WindowId) -> Result<Option<Vec<String>>, String> {
+        Ok(self
+            .ui
+            .context_menu
+            .as_ref()
+            .filter(|shown| self.ui.window_of(shown.widget) == window)
+            .map(|shown| {
+                shown
+                    .menu
+                    .entries
+                    .iter()
+                    .filter_map(|entry| match entry {
+                        aluminium_core::protocol::NativeMenuEntry::Item(item) => {
+                            Some(item.title.clone())
+                        }
+                        aluminium_core::protocol::NativeMenuEntry::Submenu(menu) => {
+                            Some(format!("{} ▸", menu.title))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            }))
+    }
+
+    fn alert_titles(&self, window: WindowId) -> Result<Vec<String>, String> {
+        let mut ids: Vec<u64> = self
+            .ui
+            .alerts
+            .iter()
+            .filter(|(_, a)| a.window == window)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        Ok(ids
+            .iter()
+            .map(|id| self.ui.alerts[id].title.clone())
+            .collect())
+    }
+
+    fn window_insets(&self, window: WindowId) -> Result<aluminium_core::WindowInsets, String> {
+        self.ui
+            .windows
+            .get(&window)
+            .map(|w| w.insets)
+            .ok_or_else(|| format!("{window:?} is not open"))
+    }
+
     fn opened_urls(&self) -> Result<Vec<String>, String> {
         Ok(self.ui.chrome.opened_urls.clone())
     }
@@ -650,5 +805,73 @@ pub(crate) fn tab_direction(key: Key, modifiers: Modifiers) -> Option<bool> {
         Key::Tab if modifiers.is_empty() => Some(true),
         Key::Tab if modifiers == Modifiers::SHIFT => Some(false),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod alert_tests {
+    use super::*;
+    use aluminium_core::{show_alert, AlertButton, AlertOptions, Button, Window};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// An app whose one button shows an alert with buttons of these roles,
+    /// and the answers its callback got.
+    fn alert_app(roles: &'static [ButtonRole]) -> (HeadlessUi, Rc<RefCell<Vec<Option<usize>>>>) {
+        let answers: Rc<RefCell<Vec<Option<usize>>>> = Rc::default();
+        let a = answers.clone();
+        let app = App::new().window(Window::new("Alerts", move || {
+            let a = a.clone();
+            Button::new("Ask")
+                .on_click(move || {
+                    let mut options = AlertOptions::new("Sure?");
+                    for (i, role) in roles.iter().enumerate() {
+                        options = options.button(AlertButton::new(format!("B{i}")).role(*role));
+                    }
+                    let a = a.clone();
+                    show_alert(options, move |b| a.borrow_mut().push(b));
+                })
+                .into()
+        }));
+        (HeadlessUi::new(app), answers)
+    }
+
+    /// The testkit answers an alert as the core's reference does: for each
+    /// set of roles and key, the same alert state and callback result.
+    #[test]
+    fn alert_answers_agree_with_the_core() {
+        use ButtonRole::*;
+        let role_sets: [&'static [ButtonRole]; 4] = [
+            &[Destructive, Cancel],
+            &[Default, Cancel],
+            &[Destructive, Normal],
+            &[Default],
+        ];
+        for roles in role_sets {
+            for key in [Key::Enter, Key::Escape, Key::Tab] {
+                let (mut core, core_answers) = alert_app(roles);
+                core.click("Ask");
+                let id = *core.alerts.keys().next().expect("an alert");
+                core.press_alert_key(id, key);
+
+                let (mut kit, kit_answers) = alert_app(roles);
+                kit.click("Ask");
+                let id = *kit.alerts.keys().next().expect("an alert");
+                let mut armed = Armed::default();
+                armed.alerts.push_back(AlertResponse::Key(key));
+                if let Some(button) = armed.answer_alert(id, roles).unwrap() {
+                    kit.complete_alert(id, button);
+                }
+                assert_eq!(
+                    (kit.alerts.len(), kit_answers.borrow().clone()),
+                    (core.alerts.len(), core_answers.borrow().clone()),
+                    "{roles:?} {key:?}"
+                );
+                // Left up, it is not dismissed until an answer is armed.
+                if !kit.alerts.is_empty() {
+                    assert_eq!(armed.answer_alert(id, roles).unwrap(), None);
+                }
+            }
+        }
     }
 }

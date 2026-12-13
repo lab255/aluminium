@@ -116,6 +116,68 @@ pub trait TestDriverExt: BackendTestDriver {
         1.0
     }
 
+    /// The insets `window`'s title bar (and toolbar) cover on the
+    /// platform, read from the native window: what the backend reports
+    /// with `WindowInsetsChanged`. [`DriverTarget`] gives its shadow the
+    /// same insets after every step, so content padded by them is laid
+    /// out alike (a platform's title bar is not the headless reference's
+    /// fixed one). `None` (the default): the shadow keeps its own.
+    fn window_insets(&self, window: WindowId) -> Option<aluminium_core::WindowInsets> {
+        let _ = window;
+        None
+    }
+
+    /// Where `id` shows in its window's content coordinates (those of the
+    /// top-level frames, where a pointer press lands), converted by the
+    /// platform from the widget's native geometry: scroll offsets and
+    /// split panes counted as the platform places them. `None` (the
+    /// default): [`DriverTarget`] adds up the native frames of the widget
+    /// and its ancestors instead.
+    fn window_frame(&self, id: WidgetId) -> Option<Result<aluminium_core::Rect, String>> {
+        let _ = id;
+        None
+    }
+
+    /// The metrics table the driver's core lays out with
+    /// (`UiCore::metrics`): its platform and layout metrics. A backend in
+    /// production mode installs its own table there; a test driver in
+    /// heuristic mode may keep the core's defaults, which report another
+    /// platform. `None` (the default): the driver does not say.
+    fn installed_layout_metrics(
+        &self,
+    ) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
+        None
+    }
+
+    /// The titles of the alerts `window` shows, front first, read from
+    /// the platform. `None` (the default): the driver cannot tell.
+    fn alert_titles(&self, window: WindowId) -> Option<Vec<String>> {
+        let _ = window;
+        None
+    }
+
+    /// The items of the context menu `window` shows (`Some(None)`: none
+    /// is open), read from the platform. `None` (the default): the driver
+    /// cannot tell.
+    fn context_menu_items(&self, window: WindowId) -> Option<Option<Vec<String>>> {
+        let _ = window;
+        None
+    }
+
+    /// Whether the platform shows `id` within its scroll view (scrolled
+    /// into view). `None` (the default): the driver cannot tell.
+    fn scrolled_into_view(&self, id: WidgetId) -> Option<bool> {
+        let _ = id;
+        None
+    }
+
+    /// The messages web view `id`'s page received from the app, read from
+    /// the page. `None` (the default): the driver cannot read them.
+    fn web_messages(&self, id: WidgetId) -> Option<Vec<String>> {
+        let _ = id;
+        None
+    }
+
     /// Read `field` of `id` back from the native widget: `Ok(None)` when it
     /// does not apply to the widget's kind. The default refuses as a
     /// missing readback.
@@ -152,6 +214,14 @@ pub trait TestDriverExt: BackendTestDriver {
     /// `None`: the shadow keeps the headless capabilities.
     fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
         None
+    }
+
+    /// The app the shadow runs, from the one the scenario builds: the
+    /// same adjustments the driver made to the app it launched (a pinned
+    /// control tier), so both resolve the same tier with the same
+    /// capabilities. The default: unchanged.
+    fn shadow_app(&self, app: App) -> App {
+        app
     }
 
     /// The URLs the app opened since the driver began intercepting them
@@ -250,6 +320,7 @@ impl<D: TestDriverExt> DriverTarget<D> {
     /// same control tier and composes the same fallbacks as the backend's
     /// core does.
     pub fn new(driver: D, shadow_app: App) -> Self {
+        let shadow_app = driver.shadow_app(shadow_app);
         let shadow = match driver.capabilities() {
             Some(capabilities) => HeadlessTarget::with_capabilities(shadow_app, capabilities),
             None => HeadlessTarget::new(shadow_app),
@@ -265,6 +336,7 @@ impl<D: TestDriverExt> DriverTarget<D> {
             scaled: BTreeSet::new(),
         };
         target.sync_scales();
+        target.sync_insets();
         target
     }
 
@@ -312,6 +384,21 @@ impl<D: TestDriverExt> DriverTarget<D> {
         }
     }
 
+    /// Give the shadow the insets the platform's windows report, where
+    /// the driver reads them (`TestDriverExt::window_insets`). The shadow
+    /// ignores them unless the backend declares `window_insets`, as the
+    /// core does.
+    fn sync_insets(&mut self) {
+        let windows: Vec<WindowId> = self.shadow.ui.windows.keys().copied().collect();
+        for window in windows {
+            if let Some(insets) = self.driver.window_insets(window) {
+                if insets.is_valid() {
+                    self.shadow.ui.set_window_insets(window, insets);
+                }
+            }
+        }
+    }
+
     /// Ids retired so far: every widget the app has destroyed.
     pub fn retired(&self) -> &BTreeSet<WidgetId> {
         &self.retired
@@ -320,6 +407,7 @@ impl<D: TestDriverExt> DriverTarget<D> {
     /// Move ids the shadow no longer has to the retired set.
     fn retire(&mut self) {
         self.sync_scales();
+        self.sync_insets();
         let now: BTreeSet<WidgetId> = self.shadow.ui.widgets.keys().copied().collect();
         self.retired.extend(self.live.difference(&now));
         self.retired.retain(|id| !now.contains(id));
@@ -580,6 +668,90 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
     }
 
     /// The driver's clipboard, if it equals the shadow's.
+    /// Placed by the shadow: frames match the backend's after every step
+    /// (they are compared), so the point is where the platform shows it.
+    /// Placed natively: converted by the platform
+    /// ([`TestDriverExt::window_frame`]), which counts scroll offsets.
+    /// Without that, the widget's frame as the driver reads it back, plus
+    /// each native ancestor's (the frames a production capture may let
+    /// differ from the shadow's). A split pane starts where the split
+    /// view's dividers put it, from the panes the backend was given and the
+    /// split view's native width.
+    fn window_frame(&self, id: WidgetId) -> Result<(WindowId, aluminium_core::Rect), String> {
+        let tree = self.driver_tree();
+        if let Some(placed) = self.driver.window_frame(id) {
+            let mut parent = tree.node(id).map(|n| n.parent);
+            while let Some(up) = parent {
+                match up {
+                    NativeParent::Window(window) => return Ok((window, placed?)),
+                    other => {
+                        parent = crate::tree::container_of(other)
+                            .and_then(|c| tree.node(c))
+                            .map(|n| n.parent);
+                    }
+                }
+            }
+            return Err(format!("{id} has no window in the native tree"));
+        }
+        let native = |id: WidgetId| -> Result<(aluminium_core::Rect, NativeParent), String> {
+            let node = tree
+                .node(id)
+                .ok_or_else(|| format!("{id} is not in the native tree"))?;
+            let state = node
+                .state
+                .as_ref()
+                .ok_or_else(|| format!("{id} has no native widget"))?;
+            Ok((state.frame, node.parent))
+        };
+        let (mut frame, mut parent) = native(id)?;
+        loop {
+            let container = match parent {
+                NativeParent::Window(window) => return Ok((window, frame)),
+                other => {
+                    crate::tree::container_of(other).ok_or_else(|| format!("{id} has no window"))?
+                }
+            };
+            let (outer, up) = native(container)?;
+            if let NativeParent::SplitPane { split, pane } = parent {
+                let panes = self
+                    .shadow
+                    .ui
+                    .widgets
+                    .get(&split)
+                    .map(|w| w.chrome.split_panes.clone())
+                    .unwrap_or_default();
+                let offsets = aluminium_core::protocol::split_pane_offsets_in(&panes, outer.width);
+                frame.x += offsets.get(pane as usize).copied().unwrap_or(0.0);
+            }
+            frame.x += outer.x;
+            frame.y += outer.y;
+            parent = up;
+        }
+    }
+
+    /// The alerts the platform shows ([`TestDriverExt::alert_titles`]).
+    fn alert_titles(&self, window: WindowId) -> Result<Vec<String>, String> {
+        self.driver
+            .alert_titles(window)
+            .ok_or_else(|| crate::native::hooks::missing_readback_named("alert_titles"))
+    }
+
+    /// The context menu the platform shows
+    /// ([`TestDriverExt::context_menu_items`]).
+    fn context_menu_items(&self, window: WindowId) -> Result<Option<Vec<String>>, String> {
+        self.driver
+            .context_menu_items(window)
+            .ok_or_else(|| crate::native::hooks::missing_readback_named("context_menu_items"))
+    }
+
+    /// The insets the platform reports, read back through the driver
+    /// ([`TestDriverExt::window_insets`]).
+    fn window_insets(&self, window: WindowId) -> Result<aluminium_core::WindowInsets, String> {
+        self.driver
+            .window_insets(window)
+            .ok_or_else(|| crate::native::hooks::missing_readback_named("window_insets"))
+    }
+
     fn clipboard(&self) -> Result<Option<String>, String> {
         let want = self.shadow.clipboard()?;
         // WS-1D's `BackendTestDriver::clipboard_text`.
@@ -591,6 +763,20 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
                 "the clipboard holds {have:?} natively, {want:?} in the reference"
             ))
         }
+    }
+
+    /// Read back natively ([`TestDriverExt::scrolled_into_view`]).
+    fn scrolled_into_view(&self, id: WidgetId) -> Result<bool, String> {
+        self.driver
+            .scrolled_into_view(id)
+            .ok_or_else(|| crate::native::hooks::missing_readback_named("scrolled_into_view"))
+    }
+
+    /// Read from the page natively ([`TestDriverExt::web_messages`]).
+    fn web_messages(&self, id: WidgetId) -> Result<Vec<String>, String> {
+        self.driver
+            .web_messages(id)
+            .ok_or_else(|| crate::native::hooks::missing_readback_named("web_messages"))
     }
 
     /// The URLs the driver intercepted, if they equal the shadow's.
@@ -679,6 +865,14 @@ impl HeadlessDriver {
         }
     }
 
+    /// The loopback driver declaring `capabilities`, as a backend that
+    /// lacks some declares its own.
+    pub fn with_capabilities(app: App, capabilities: aluminium_core::Capabilities) -> Self {
+        HeadlessDriver {
+            target: HeadlessTarget::with_capabilities(app, capabilities),
+        }
+    }
+
     /// The loopback driver for `scenario`, declaring its
     /// [`reference_capabilities`](crate::Scenario::reference_capabilities)
     /// as a backend declares its own.
@@ -697,6 +891,19 @@ impl HeadlessDriver {
             driver.target.ui.set_scale(window, scale);
         }
         driver
+    }
+
+    /// A loopback driver whose windows report a title bar `top` points
+    /// tall, as a platform's does (AppKit 32, GTK 45 or 46), when it
+    /// declares `window_insets`.
+    pub fn with_title_bar(mut self, top: f32) -> Self {
+        let windows: Vec<WindowId> = self.target.ui.windows.keys().copied().collect();
+        for window in windows {
+            let mut insets = self.target.ui.windows[&window].insets;
+            insets.top = top;
+            self.target.ui.set_window_insets(window, insets);
+        }
+        self
     }
 
     pub fn ui(&self) -> &HeadlessUi {
@@ -764,6 +971,37 @@ impl TestDriverExt for HeadlessDriver {
 
     fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
         Some(self.target.ui.capabilities())
+    }
+
+    fn window_insets(&self, window: WindowId) -> Option<aluminium_core::WindowInsets> {
+        self.target.window_insets(window).ok()
+    }
+
+    fn alert_titles(&self, window: WindowId) -> Option<Vec<String>> {
+        self.target.alert_titles(window).ok()
+    }
+
+    fn installed_layout_metrics(
+        &self,
+    ) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
+        let metrics = self.target.ui.core().metrics();
+        Some((metrics.platform(), metrics.layout_metrics()))
+    }
+
+    fn window_frame(&self, id: WidgetId) -> Option<Result<aluminium_core::Rect, String>> {
+        Some(self.target.window_frame(id).map(|(_, frame)| frame))
+    }
+
+    fn context_menu_items(&self, window: WindowId) -> Option<Option<Vec<String>>> {
+        self.target.context_menu_items(window).ok()
+    }
+
+    fn scrolled_into_view(&self, id: WidgetId) -> Option<bool> {
+        self.target.scrolled_into_view(id).ok()
+    }
+
+    fn web_messages(&self, id: WidgetId) -> Option<Vec<String>> {
+        self.target.web_messages(id).ok()
     }
 
     fn opened_urls(&self) -> Result<Vec<String>, String> {

@@ -1170,7 +1170,9 @@ mod tests {
     }
 
     /// The core's min-content probe of a very long paragraph, which would
-    /// lay out thousands of lines, takes bounded time.
+    /// lay out thousands of lines, takes bounded time. The bound catches a
+    /// pathological layout (tens of seconds), not a slow shared CI runner
+    /// (3.5 s seen with 2 s).
     #[test]
     fn a_very_long_paragraph_measures_at_min_content_in_bounded_time() {
         let measurer = MacTextMeasurer::new();
@@ -1180,6 +1182,6 @@ mod tests {
         let size = measurer.measure(&text, &style, Some(1.0));
         let elapsed = started.elapsed();
         assert!(size.height > 100_000.0, "{size:?}");
-        assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
+        assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
     }
 }

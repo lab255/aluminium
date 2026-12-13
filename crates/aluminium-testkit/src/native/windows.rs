@@ -32,11 +32,21 @@ impl DriverHooks for Win32TestDriver {
                 Ok(())
             }
             Input::RespondToNextAlert(response) => {
-                self.respond_to_next_alert(match response {
-                    AlertResponse::Button(index) => Some(*index),
-                    AlertResponse::Dismiss => None,
-                });
-                Ok(())
+                // Win32TestDriver answers Return and Escape typed into the
+                // task dialog (WS-5D).
+                use aluminium_core::inspect::AlertResponse as Core;
+                if *response == AlertResponse::Hold {
+                    // The driver answers every alert; it cannot leave one up.
+                    return Err(aluminium_core::inspect::missing_hook("hold_next_alert"));
+                }
+                BackendTestDriver::respond_to_next_alert(
+                    self,
+                    match response {
+                        AlertResponse::Button(index) => Core::Button(*index),
+                        AlertResponse::Key(key) => Core::Key(*key),
+                        AlertResponse::Dismiss | AlertResponse::Hold => Core::Dismiss,
+                    },
+                )
             }
             Input::PointerDown {
                 window,
@@ -72,25 +82,76 @@ impl DriverHooks for Win32TestDriver {
             Input::SecondaryClick { id, x, y } => {
                 BackendTestDriver::secondary_click(self, *id, *x, *y)
             }
-            other => {
-                super::hooks::forward_phase_d(self, other).unwrap_or_else(|| refuse_unified(other))
+            // The page events run script in the page, and WebView2 builds
+            // the page asynchronously after the widget is created: wait for
+            // it to load (as the backend's own web view tests do) before
+            // handing the event to the driver, which refuses a web view with
+            // no page yet.
+            Input::WebNavigate { id, .. }
+            | Input::WebSetPageTitle { id, .. }
+            | Input::WebPostFromPage { id, .. } => {
+                let id = *id;
+                if !self.web_view_unavailable() {
+                    self.pump_until(WEB_PAGE_WAIT, |driver| driver.web_view_idle(id));
+                }
+                super::hooks::by_name!(self, input).unwrap_or_else(|| refuse_unified(input))
             }
+            other => super::hooks::by_name!(self, other)
+                .or_else(|| super::hooks::forward_phase_d(self, other))
+                .unwrap_or_else(|| refuse_unified(other)),
         }
     }
 }
 
+/// How long a page event waits for WebView2 to load the web view's first
+/// page.
+const WEB_PAGE_WAIT: Duration = Duration::from_secs(10);
+
 /// The Win32 driver, with window actions through the top-level `HWND`.
 pub struct NativeDriver {
     pub driver: Win32TestDriver,
+    /// Whether the app runs with `Auto` pinned to `Native` ([`launch`]),
+    /// which the shadow then gets too; [`launch_production`] keeps `Auto`.
+    pinned: bool,
 }
 
-/// Start `app` on Win32 with the headless text measurer.
+/// Start `app` on Win32 with the headless text measurer, with the native
+/// control tier pinned.
+///
+/// A target over this driver is compared against a headless reference,
+/// which resolves `ControlStyle::Auto` with the headless backend's
+/// capabilities (native). Win32 resolves `Auto` to the themed tier
+/// (`controls::AUTO_RESOLVES_THEMED`), so the conformance scenarios pin
+/// `Auto` to `Native` to keep testing the native widgets against the
+/// reference, as the Win32 unit tests do. The pin wraps the app's own
+/// theme (`App::map_theme`), so an app that sets a theme keeps it, and a
+/// theme that names a style (a design kit's `Themed`) is drawn in it on
+/// both sides. [`launch_production`] (visual captures) keeps `Auto`, so
+/// the Windows gallery capture shows the themed tier a user gets.
 pub fn launch(app: App) -> Result<NativeDriver, String> {
+    let app = pin_native(app);
     let mut driver =
         Win32TestDriver::with_measurer(app, HeuristicMeasurer).map_err(|e| e.to_string())?;
     super::start_light!(driver);
     driver.pump(super::STARTUP);
-    Ok(NativeDriver { driver })
+    Ok(NativeDriver {
+        driver,
+        pinned: true,
+    })
+}
+
+/// `app` with `ControlStyle::Auto` pinned to `Native` over its own theme
+/// (see [`launch`]). The shadow reference gets the same pin
+/// ([`TestDriverExt::shadow_app`]): it declares Win32's capabilities, so
+/// without it `Auto` would resolve themed there and native here.
+fn pin_native(app: App) -> App {
+    app.map_theme(|t| {
+        if t.control_style == aluminium_core::ControlStyle::Auto {
+            t.with_control_style(aluminium_core::ControlStyle::Native)
+        } else {
+            t
+        }
+    })
 }
 
 /// [`launch`] with production metrics: DirectWrite/GDI text measurement
@@ -101,7 +162,10 @@ pub fn launch_production(app: App) -> Result<NativeDriver, String> {
     let mut driver = Win32TestDriver::new(app).map_err(|e| e.to_string())?;
     super::start_light!(driver);
     driver.pump(super::STARTUP);
-    Ok(NativeDriver { driver })
+    Ok(NativeDriver {
+        driver,
+        pinned: false,
+    })
 }
 
 /// Make a visual capture deterministic (DESIGN_SYSTEM.md §9.2): hold the
@@ -148,9 +212,62 @@ impl BackendTestDriver for NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
+    /// The table the backend's core lays out with (`UiCore::metrics`).
+    fn installed_layout_metrics(
+        &self,
+    ) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
+        let metrics = self.driver.core().metrics();
+        Some((metrics.platform(), metrics.layout_metrics()))
+    }
+
+    /// Win32 maps the widget's rectangle into its window's client area
+    /// (`MapWindowPoints`, the driver's `window_frame`), which counts a
+    /// scroll view's offset and where a split view put its panes.
+    fn window_frame(&self, id: WidgetId) -> Option<Result<aluminium_core::Rect, String>> {
+        Some(
+            self.driver
+                .window_frame(id)
+                .ok_or_else(|| format!("{id} has no native window on Win32")),
+        )
+    }
+
+    /// The messages the page received, from the driver's
+    /// `page_messages(&self, WidgetId) -> Option<Vec<String>>` by name: not
+    /// read back until the backend's bridge logs them.
+    fn web_messages(&self, id: WidgetId) -> Option<Vec<String>> {
+        #[allow(unused_imports)]
+        use super::hooks::DriverHooks as _;
+        self.driver.page_messages(id)
+    }
+
+    /// The insets Win32 reported to its core (its Fluent caption's), from
+    /// the driver's `reported_window_insets(&self, WindowId) ->
+    /// Option<WindowInsets>` by name: none until WS-5 adds it.
+    fn window_insets(&self, window: WindowId) -> Option<aluminium_core::WindowInsets> {
+        self.driver.reported_window_insets(window)
+    }
+
+    /// The URLs `OpenUrl` asked to open, from the driver's `opened_urls`
+    /// by name (a missing hook until it has one).
+    fn opened_urls(&self) -> Result<Vec<String>, String> {
+        super::hooks::opened_urls_by_name!(self.driver)
+    }
+
     /// What the backend declared to its core, for the shadow.
     fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
         Some(self.driver.core().capabilities())
+    }
+
+    /// The shadow runs the app as the driver does: with the pin [`launch`]
+    /// gave it, and unpinned under [`launch_production`] (whose shadow
+    /// still stands in for the widget tree, so a click on a themed
+    /// button's label finds the button).
+    fn shadow_app(&self, app: App) -> App {
+        if self.pinned {
+            pin_native(app)
+        } else {
+            app
+        }
     }
 
     /// Every widget the backend holds. `Win32TestDriver` gives no widget's

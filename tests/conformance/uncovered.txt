@@ -13,5 +13,5 @@ Event::AppearanceChanged: the legacy process-wide event; the headless reference 
 # sends them (requested from WS-1).
 Mutation::SetWindowTitle: the core has no API that retitles an open window, so nothing sends it (WS-1 request; then a scenario from WS-7)
 Mutation::SetWindowSubtitle: the core has no API that changes a subtitle after the window opens, so nothing sends it (WS-1 request; then a scenario from WS-7)
-Mutation::Announce: new in WS-1D2 (for WS-10B toasts); announcement scenario pending, needs a driver readback of announcements and Capabilities::announcements on a backend (WS-7 Phase D)
+
 Prop::Modal: new in WS-1D2 (for WS-10B dialogs); modal-dialog scenario pending (Return in a show_modal_overlay dialog presses its default, not the window's), needs Capabilities::modal_surfaces on a backend (WS-7 Phase D)

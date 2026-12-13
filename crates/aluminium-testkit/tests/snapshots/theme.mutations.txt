@@ -11,11 +11,11 @@ Create { id: WidgetId(7), kind: Scroll, parent: Window(WindowId(1)), props: [], 
 Create { id: WidgetId(8), kind: Label, parent: ScrollContent(WidgetId(7)), props: [Text("Theme engine"), FontSize(24.0), FontWeight(FontWeight(600)), FontFamily(System)], before: None }
 Create { id: WidgetId(9), kind: Label, parent: ScrollContent(WidgetId(7)), props: [Text("Pick a theme or an appearance: token colours update in place, with no widget rebuilt."), Wrap(true), TextColor(Some(Rgba(Rgba { r: 86, g: 87, b: 91, a: 255 })))], before: None }
 Create { id: WidgetId(10), kind: Label, parent: ScrollContent(WidgetId(7)), props: [Text("Theme")], before: None }
-Create { id: WidgetId(11), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [AccessibilityRole(PopUpButton), PointerEvents(PointerMask(1)), AccessibilityIdentifier("theme-picker"), Clickable(true), Focusable(true), Hoverable(true), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 })), BorderWidth(1.0), CornerRadius(8.0), Shadow(None), Enabled(true), Items(["System", "Aluminium", "Aluminium, rose"]), Selected(1)], before: None }
+Create { id: WidgetId(11), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [AccessibilityRole(PopUpButton), PointerEvents(PointerMask(1)), AccessibilityIdentifier("theme-picker"), Clickable(true), Focusable(true), Hoverable(true), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 51 })), BorderWidth(1.0), CornerRadius(8.0), Shadow(None), Enabled(true), Items(["System", "Aluminium", "Aluminium, rose"]), Selected(1)], before: None }
 Create { id: WidgetId(12), kind: Label, parent: SurfaceContent(WidgetId(11)), props: [AccessibilityHidden(true), Text("Aluminium"), FontSize(14.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 27, g: 27, b: 27, a: 255 })))], before: None }
 Create { id: WidgetId(13), kind: Shape, parent: SurfaceContent(WidgetId(11)), props: [Path(ShapePath { view_box: Size { width: 16.0, height: 16.0 }, commands: [MoveTo { x: 4.0, y: 6.0 }, LineTo { x: 8.0, y: 10.0 }, LineTo { x: 12.0, y: 6.0 }], fill_rule: NonZero }), Fill(None), Stroke(Some(Stroke { color: Rgba(Rgba { r: 27, g: 27, b: 27, a: 255 }), width: 2.0, cap: Butt, join: Miter }))], before: None }
 Create { id: WidgetId(14), kind: Label, parent: ScrollContent(WidgetId(7)), props: [Text("Appearance")], before: None }
-Create { id: WidgetId(15), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [AccessibilityRole(PopUpButton), PointerEvents(PointerMask(1)), AccessibilityIdentifier("appearance-picker"), Clickable(true), Focusable(true), Hoverable(true), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 })), BorderWidth(1.0), CornerRadius(8.0), Shadow(None), Enabled(true), Items(["Follow system", "Light", "Dark"]), Selected(0)], before: None }
+Create { id: WidgetId(15), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [AccessibilityRole(PopUpButton), PointerEvents(PointerMask(1)), AccessibilityIdentifier("appearance-picker"), Clickable(true), Focusable(true), Hoverable(true), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })), BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 51 })), BorderWidth(1.0), CornerRadius(8.0), Shadow(None), Enabled(true), Items(["Follow system", "Light", "Dark"]), Selected(0)], before: None }
 Create { id: WidgetId(16), kind: Label, parent: SurfaceContent(WidgetId(15)), props: [AccessibilityHidden(true), Text("Follow system"), FontSize(14.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 27, g: 27, b: 27, a: 255 })))], before: None }
 Create { id: WidgetId(17), kind: Shape, parent: SurfaceContent(WidgetId(15)), props: [Path(ShapePath { view_box: Size { width: 16.0, height: 16.0 }, commands: [MoveTo { x: 4.0, y: 6.0 }, LineTo { x: 8.0, y: 10.0 }, LineTo { x: 12.0, y: 6.0 }], fill_rule: NonZero }), Fill(None), Stroke(Some(Stroke { color: Rgba(Rgba { r: 27, g: 27, b: 27, a: 255 }), width: 2.0, cap: Butt, join: Miter }))], before: None }
 Create { id: WidgetId(18), kind: Surface, parent: ScrollContent(WidgetId(7)), props: [AccessibilityRole(Separator), Enabled(true), Background(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 }))], before: None }
@@ -323,7 +323,7 @@ SetFrame { id: WidgetId(15), frame: Rect { x: 348.0, y: 108.0, width: 154.0, hei
 # step 4: snapshot "rose"
 # step 5: Focus on test id "appearance-picker"
 > FocusChanged { id: WidgetId(11), focused: false }
-SetProp { id: WidgetId(11), prop: BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 36 })) }
+SetProp { id: WidgetId(11), prop: BorderColor(Rgba(Rgba { r: 27, g: 27, b: 27, a: 51 })) }
 > FocusChanged { id: WidgetId(15), focused: true }
 SetProp { id: WidgetId(15), prop: BorderColor(Rgba(Rgba { r: 214, g: 51, b: 108, a: 255 })) }
 # step 6: key Modifiers(0)+End in window 1
@@ -343,7 +343,7 @@ SetProp { id: WidgetId(5), prop: TextColor(Some(Rgba(Rgba { r: 13, g: 13, b: 13,
 SetProp { id: WidgetId(6), prop: TextColor(Some(Rgba(Rgba { r: 64, g: 200, b: 160, a: 255 }))) }
 SetProp { id: WidgetId(9), prop: TextColor(Some(Rgba(Rgba { r: 166, g: 167, b: 172, a: 255 }))) }
 SetProp { id: WidgetId(11), prop: Background(Rgba(Rgba { r: 26, g: 26, b: 27, a: 255 })) }
-SetProp { id: WidgetId(11), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
+SetProp { id: WidgetId(11), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 51 })) }
 SetProp { id: WidgetId(12), prop: TextColor(Some(Rgba(Rgba { r: 248, g: 248, b: 248, a: 255 }))) }
 SetProp { id: WidgetId(13), prop: Stroke(Some(Stroke { color: Rgba(Rgba { r: 248, g: 248, b: 248, a: 255 }), width: 2.0, cap: Butt, join: Miter })) }
 SetProp { id: WidgetId(15), prop: Background(Rgba(Rgba { r: 26, g: 26, b: 27, a: 255 })) }
@@ -536,7 +536,7 @@ SetProp { id: WidgetId(140), prop: Background(Rgba(Rgba { r: 248, g: 248, b: 248
 # step 8: snapshot "rose-dark"
 # step 9: Focus on test id "theme-picker"
 > FocusChanged { id: WidgetId(15), focused: false }
-SetProp { id: WidgetId(15), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
+SetProp { id: WidgetId(15), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 51 })) }
 > FocusChanged { id: WidgetId(11), focused: true }
 SetProp { id: WidgetId(11), prop: BorderColor(Rgba(Rgba { r: 255, g: 120, b: 160, a: 255 })) }
 # step 10: key Modifiers(0)+Home in window 1
@@ -551,20 +551,14 @@ SetProp { id: WidgetId(5), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 255, b: 2
 SetProp { id: WidgetId(8), prop: FontSize(22.0) }
 SetProp { id: WidgetId(8), prop: FontWeight(FontWeight(400)) }
 SetProp { id: WidgetId(9), prop: TextColor(Some(System(SecondaryLabel))) }
-SetProp { id: WidgetId(11), prop: Background(System(ControlBackground)) }
-SetProp { id: WidgetId(11), prop: BorderColor(System(Accent)) }
-SetProp { id: WidgetId(11), prop: CornerRadius(6.0) }
-SetProp { id: WidgetId(11), prop: Selected(0) }
-SetProp { id: WidgetId(12), prop: Text("System") }
-SetProp { id: WidgetId(12), prop: FontSize(13.0) }
-SetProp { id: WidgetId(12), prop: TextColor(Some(System(Label))) }
-SetProp { id: WidgetId(13), prop: Stroke(Some(Stroke { color: System(Label), width: 2.0, cap: Butt, join: Miter })) }
-SetProp { id: WidgetId(15), prop: Background(System(ControlBackground)) }
-SetProp { id: WidgetId(15), prop: BorderColor(System(Separator)) }
-SetProp { id: WidgetId(15), prop: CornerRadius(6.0) }
-SetProp { id: WidgetId(16), prop: FontSize(13.0) }
-SetProp { id: WidgetId(16), prop: TextColor(Some(System(Label))) }
-SetProp { id: WidgetId(17), prop: Stroke(Some(Stroke { color: System(Label), width: 2.0, cap: Butt, join: Miter })) }
+Destroy { id: WidgetId(12) }
+Destroy { id: WidgetId(13) }
+Destroy { id: WidgetId(11) }
+Create { id: WidgetId(151), kind: Select, parent: ScrollContent(WidgetId(7)), props: [Items(["System", "Aluminium", "Aluminium, rose"]), AccessibilityIdentifier("theme-picker"), Selected(0)], before: Some(WidgetId(14)) }
+Destroy { id: WidgetId(16) }
+Destroy { id: WidgetId(17) }
+Destroy { id: WidgetId(15) }
+Create { id: WidgetId(152), kind: Select, parent: ScrollContent(WidgetId(7)), props: [Items(["Follow system", "Light", "Dark"]), AccessibilityIdentifier("appearance-picker"), Selected(2)], before: Some(WidgetId(18)) }
 SetProp { id: WidgetId(18), prop: Background(System(Separator)) }
 SetProp { id: WidgetId(19), prop: FontSize(13.0) }
 SetProp { id: WidgetId(19), prop: FontWeight(FontWeight(700)) }
@@ -833,13 +827,9 @@ SetScrollContentSize { id: WidgetId(7), width: 605.0, height: 1242.0 }
 SetFrame { id: WidgetId(8), frame: Rect { x: 20.0, y: 20.0, width: 526.0, height: 31.0 } }
 SetFrame { id: WidgetId(9), frame: Rect { x: 20.0, y: 59.0, width: 526.0, height: 38.0 } }
 SetFrame { id: WidgetId(10), frame: Rect { x: 20.0, y: 109.0, width: 42.0, height: 19.0 } }
-SetFrame { id: WidgetId(11), frame: Rect { x: 74.0, y: 105.0, width: 93.0, height: 27.0 } }
-SetFrame { id: WidgetId(12), frame: Rect { x: 12.0, y: 4.0, width: 50.0, height: 19.0 } }
-SetFrame { id: WidgetId(13), frame: Rect { x: 68.0, y: 7.0, width: 13.0, height: 13.0 } }
-SetFrame { id: WidgetId(14), frame: Rect { x: 179.0, y: 109.0, width: 80.0, height: 19.0 } }
-SetFrame { id: WidgetId(15), frame: Rect { x: 271.0, y: 105.0, width: 78.0, height: 27.0 } }
-SetFrame { id: WidgetId(16), frame: Rect { x: 12.0, y: 4.0, width: 35.0, height: 19.0 } }
-SetFrame { id: WidgetId(17), frame: Rect { x: 53.0, y: 7.0, width: 13.0, height: 13.0 } }
+SetFrame { id: WidgetId(151), frame: Rect { x: 74.0, y: 105.0, width: 146.0, height: 27.0 } }
+SetFrame { id: WidgetId(14), frame: Rect { x: 232.0, y: 109.0, width: 80.0, height: 19.0 } }
+SetFrame { id: WidgetId(152), frame: Rect { x: 324.0, y: 105.0, width: 131.0, height: 27.0 } }
 SetFrame { id: WidgetId(18), frame: Rect { x: 20.0, y: 148.0, width: 526.0, height: 1.0 } }
 SetFrame { id: WidgetId(19), frame: Rect { x: 20.0, y: 165.0, width: 526.0, height: 19.0 } }
 SetFrame { id: WidgetId(20), frame: Rect { x: 20.0, y: 192.0, width: 100.0, height: 84.0 } }
@@ -971,5 +961,7 @@ SetFrame { id: WidgetId(147), frame: Rect { x: 20.0, y: 1140.0, width: 526.0, he
 SetFrame { id: WidgetId(148), frame: Rect { x: 20.0, y: 1165.0, width: 526.0, height: 17.0 } }
 SetFrame { id: WidgetId(149), frame: Rect { x: 20.0, y: 1188.0, width: 526.0, height: 14.0 } }
 SetFrame { id: WidgetId(150), frame: Rect { x: 20.0, y: 1208.0, width: 526.0, height: 14.0 } }
+Focus { id: WidgetId(151) }
+> FocusChanged { id: WidgetId(151), focused: true }
 # step 11: expect no "#FF78A0"
 # step 12: snapshot "system-dark"

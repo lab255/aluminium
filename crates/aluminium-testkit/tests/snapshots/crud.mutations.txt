@@ -1,112 +1,382 @@
 # Mutation stream of crud-rs: init, then its scenario.
 > init
-CreateWindow { window: WindowId(1), title: "Contacts", width: 560.0, height: 420.0, min_width: 340.0, min_height: 380.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "" }
+CreateWindow { window: WindowId(1), title: "Contacts", width: 640.0, height: 440.0, min_width: 360.0, min_height: 440.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "" }
 Create { id: WidgetId(1), kind: Scroll, parent: Window(WindowId(1)), props: [], before: None }
-Create { id: WidgetId(2), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Filter:")], before: None }
-Create { id: WidgetId(3), kind: TextInput, parent: ScrollContent(WidgetId(1)), props: [Placeholder("Surname prefix"), Text("")], before: None }
-Create { id: WidgetId(4), kind: Scroll, parent: ScrollContent(WidgetId(1)), props: [], before: None }
-Create { id: WidgetId(5), kind: Button, parent: ScrollContent(WidgetId(4)), props: [Text("   Hans, Emil")], before: None }
-Create { id: WidgetId(6), kind: Button, parent: ScrollContent(WidgetId(4)), props: [Text("   Mustermann, Max")], before: None }
-Create { id: WidgetId(7), kind: Button, parent: ScrollContent(WidgetId(4)), props: [Text("   Tisch, Roman")], before: None }
-Create { id: WidgetId(8), kind: Button, parent: ScrollContent(WidgetId(4)), props: [Text("   Mustermann, Erika")], before: None }
-Create { id: WidgetId(9), kind: Button, parent: ScrollContent(WidgetId(4)), props: [Text("   Doe, John")], before: None }
-Create { id: WidgetId(10), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Name")], before: None }
-Create { id: WidgetId(11), kind: TextInput, parent: ScrollContent(WidgetId(1)), props: [Placeholder("Name"), Text("")], before: None }
-Create { id: WidgetId(12), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Surname")], before: None }
-Create { id: WidgetId(13), kind: TextInput, parent: ScrollContent(WidgetId(1)), props: [Placeholder("Surname"), Text("")], before: None }
-Create { id: WidgetId(14), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Create"), Enabled(false)], before: None }
-Create { id: WidgetId(15), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Update"), Enabled(false)], before: None }
-Create { id: WidgetId(16), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Delete"), Enabled(false)], before: None }
-SetFrame { id: WidgetId(1), frame: Rect { x: 0.0, y: 0.0, width: 560.0, height: 420.0 } }
-SetScrollContentSize { id: WidgetId(1), width: 564.0, height: 420.0 }
-SetFrame { id: WidgetId(2), frame: Rect { x: 20.0, y: 24.0, width: 57.0, height: 19.0 } }
-SetFrame { id: WidgetId(3), frame: Rect { x: 85.0, y: 20.0, width: 455.0, height: 24.0 } }
-SetFrame { id: WidgetId(4), frame: Rect { x: 20.0, y: 52.0, width: 520.0, height: 139.0 } }
-SetScrollContentSize { id: WidgetId(4), width: 520.0, height: 139.0 }
-SetFrame { id: WidgetId(5), frame: Rect { x: 0.0, y: 4.0, width: 520.0, height: 27.0 } }
-SetFrame { id: WidgetId(6), frame: Rect { x: 0.0, y: 31.0, width: 520.0, height: 27.0 } }
-SetFrame { id: WidgetId(7), frame: Rect { x: 0.0, y: 58.0, width: 520.0, height: 27.0 } }
-SetFrame { id: WidgetId(8), frame: Rect { x: 0.0, y: 85.0, width: 520.0, height: 27.0 } }
-SetFrame { id: WidgetId(9), frame: Rect { x: 0.0, y: 112.0, width: 520.0, height: 27.0 } }
-SetFrame { id: WidgetId(10), frame: Rect { x: 18.0, y: 211.0, width: 524.0, height: 19.0 } }
-SetFrame { id: WidgetId(11), frame: Rect { x: 20.0, y: 236.0, width: 180.0, height: 24.0 } }
-SetFrame { id: WidgetId(12), frame: Rect { x: 18.0, y: 268.0, width: 524.0, height: 19.0 } }
-SetFrame { id: WidgetId(13), frame: Rect { x: 20.0, y: 293.0, width: 180.0, height: 24.0 } }
-SetFrame { id: WidgetId(14), frame: Rect { x: 20.0, y: 373.0, width: 70.0, height: 27.0 } }
-SetFrame { id: WidgetId(15), frame: Rect { x: 102.0, y: 373.0, width: 70.0, height: 27.0 } }
-SetFrame { id: WidgetId(16), frame: Rect { x: 184.0, y: 373.0, width: 70.0, height: 27.0 } }
+Create { id: WidgetId(2), kind: TextInput, parent: ScrollContent(WidgetId(1)), props: [Placeholder("Filter by surname"), AccessibilityLabel("Filter by surname"), Text("")], before: None }
+Create { id: WidgetId(3), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(List), AccessibilityLabel("Contacts"), Focusable(true), Background(System(ControlBackground)), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(6.0)], before: None }
+Create { id: WidgetId(4), kind: Scroll, parent: SurfaceContent(WidgetId(3)), props: [], before: None }
+Create { id: WidgetId(5), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("John Doe"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: None }
+Create { id: WidgetId(6), kind: Label, parent: SurfaceContent(WidgetId(5)), props: [Text("John Doe"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(7), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Emil Hans"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: None }
+Create { id: WidgetId(8), kind: Label, parent: SurfaceContent(WidgetId(7)), props: [Text("Emil Hans"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(9), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Erika Mustermann"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: None }
+Create { id: WidgetId(10), kind: Label, parent: SurfaceContent(WidgetId(9)), props: [Text("Erika Mustermann"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(11), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Max Mustermann"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: None }
+Create { id: WidgetId(12), kind: Label, parent: SurfaceContent(WidgetId(11)), props: [Text("Max Mustermann"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(13), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Roman Tisch"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: None }
+Create { id: WidgetId(14), kind: Label, parent: SurfaceContent(WidgetId(13)), props: [Text("Roman Tisch"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(15), kind: Label, parent: SurfaceContent(WidgetId(3)), props: [Text("No Results"), Align(Center), FontSize(17.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
+Create { id: WidgetId(16), kind: Label, parent: SurfaceContent(WidgetId(3)), props: [Text("No surname starts with that."), Align(Center), Wrap(true), TextColor(Some(System(SecondaryLabel))), Hidden(true)], before: None }
+Create { id: WidgetId(17), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("No Contact Selected"), Align(Center), FontSize(17.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
+Create { id: WidgetId(18), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Select a contact to edit it."), Align(Center), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(19), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("New Contact")], before: None }
+SetMenuBar { menus: Some([NativeMenu { title: "Contacts", entries: [Item(NativeMenuItem { id: MenuItemId(1), title: "About Contacts", shortcut: <role default>, enabled: true, checked: None, role: Some(About), action: false }), Item(NativeMenuItem { id: MenuItemId(2), title: "Quit Contacts", shortcut: <role default>, enabled: true, checked: None, role: Some(Quit), action: false })], role: None }, NativeMenu { title: "File", entries: [Item(NativeMenuItem { id: MenuItemId(3), title: "New Contact", shortcut: Some(Shortcut { key: Character('n'), modifiers: Modifiers(8) }), enabled: true, checked: None, role: None, action: true }), Separator, Item(NativeMenuItem { id: MenuItemId(4), title: "Close Window", shortcut: <role default>, enabled: true, checked: None, role: Some(CloseWindow), action: false })], role: None }, NativeMenu { title: "Edit", entries: [Item(NativeMenuItem { id: MenuItemId(5), title: "Undo", shortcut: <role default>, enabled: true, checked: None, role: Some(Undo), action: false }), Item(NativeMenuItem { id: MenuItemId(6), title: "Redo", shortcut: <role default>, enabled: true, checked: None, role: Some(Redo), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(7), title: "Cut", shortcut: <role default>, enabled: true, checked: None, role: Some(Cut), action: false }), Item(NativeMenuItem { id: MenuItemId(8), title: "Copy", shortcut: <role default>, enabled: true, checked: None, role: Some(Copy), action: false }), Item(NativeMenuItem { id: MenuItemId(9), title: "Paste", shortcut: <role default>, enabled: true, checked: None, role: Some(Paste), action: false }), Item(NativeMenuItem { id: MenuItemId(10), title: "Delete", shortcut: <role default>, enabled: true, checked: None, role: Some(Delete), action: false }), Item(NativeMenuItem { id: MenuItemId(11), title: "Select All", shortcut: <role default>, enabled: true, checked: None, role: Some(SelectAll), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(12), title: "Delete Contact…", shortcut: None, enabled: false, checked: None, role: None, action: true })], role: None }, NativeMenu { title: "Window", entries: [Item(NativeMenuItem { id: MenuItemId(13), title: "Minimize", shortcut: <role default>, enabled: true, checked: None, role: Some(Minimize), action: false }), Item(NativeMenuItem { id: MenuItemId(14), title: "Zoom", shortcut: <role default>, enabled: true, checked: None, role: Some(Zoom), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(15), title: "Bring All to Front", shortcut: <role default>, enabled: true, checked: None, role: Some(BringAllToFront), action: false })], role: Some(Window) }, NativeMenu { title: "Help", entries: [], role: Some(Help) }]) }
+SetFrame { id: WidgetId(1), frame: Rect { x: 0.0, y: 0.0, width: 640.0, height: 440.0 } }
+SetScrollContentSize { id: WidgetId(1), width: 640.0, height: 440.0 }
+SetFrame { id: WidgetId(2), frame: Rect { x: 20.0, y: 20.0, width: 220.0, height: 24.0 } }
+SetFrame { id: WidgetId(3), frame: Rect { x: 20.0, y: 52.0, width: 220.0, height: 368.0 } }
+SetFrame { id: WidgetId(4), frame: Rect { x: 0.0, y: 0.0, width: 220.0, height: 368.0 } }
+SetScrollContentSize { id: WidgetId(4), width: 220.0, height: 368.0 }
+SetFrame { id: WidgetId(5), frame: Rect { x: 2.0, y: 2.0, width: 216.0, height: 28.0 } }
+SetFrame { id: WidgetId(6), frame: Rect { x: 8.0, y: 5.0, width: 200.0, height: 19.0 } }
+SetFrame { id: WidgetId(7), frame: Rect { x: 2.0, y: 30.0, width: 216.0, height: 28.0 } }
+SetFrame { id: WidgetId(8), frame: Rect { x: 8.0, y: 5.0, width: 200.0, height: 19.0 } }
+SetFrame { id: WidgetId(9), frame: Rect { x: 2.0, y: 58.0, width: 216.0, height: 28.0 } }
+SetFrame { id: WidgetId(10), frame: Rect { x: 8.0, y: 5.0, width: 200.0, height: 19.0 } }
+SetFrame { id: WidgetId(11), frame: Rect { x: 2.0, y: 86.0, width: 216.0, height: 28.0 } }
+SetFrame { id: WidgetId(12), frame: Rect { x: 8.0, y: 5.0, width: 200.0, height: 19.0 } }
+SetFrame { id: WidgetId(13), frame: Rect { x: 2.0, y: 114.0, width: 216.0, height: 28.0 } }
+SetFrame { id: WidgetId(14), frame: Rect { x: 8.0, y: 5.0, width: 200.0, height: 19.0 } }
+SetFrame { id: WidgetId(15), frame: Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(16), frame: Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(17), frame: Rect { x: 344.0, y: 179.0, width: 192.0, height: 24.0 } }
+SetFrame { id: WidgetId(18), frame: Rect { x: 332.0, y: 209.0, width: 216.0, height: 19.0 } }
+SetFrame { id: WidgetId(19), frame: Rect { x: 387.0, y: 234.0, width: 107.0, height: 27.0 } }
 > WindowAppearanceChanged { window: WindowId(1), appearance: Light }
-# step 0: SetText("Muster") on placeholder "Surname prefix"
-> TextChanged { id: WidgetId(3), text: "Muster" }
-SetProp { id: WidgetId(5), prop: Text("   Mustermann, Max") }
-SetProp { id: WidgetId(6), prop: Text("   Mustermann, Erika") }
-Destroy { id: WidgetId(7) }
+# step 0: expect "No Contact Selected" Text("No Contact Selected")
+# step 1: SetText("Muster") on placeholder "Filter by surname"
+> TextChanged { id: WidgetId(2), text: "Muster" }
+Destroy { id: WidgetId(6) }
+Destroy { id: WidgetId(5) }
 Destroy { id: WidgetId(8) }
-Destroy { id: WidgetId(9) }
-SetFrame { id: WidgetId(4), frame: Rect { x: 20.0, y: 52.0, width: 520.0, height: 58.0 } }
-SetScrollContentSize { id: WidgetId(4), width: 520.0, height: 58.0 }
-SetFrame { id: WidgetId(10), frame: Rect { x: 18.0, y: 130.0, width: 524.0, height: 19.0 } }
-SetFrame { id: WidgetId(11), frame: Rect { x: 20.0, y: 155.0, width: 180.0, height: 24.0 } }
-SetFrame { id: WidgetId(12), frame: Rect { x: 18.0, y: 187.0, width: 524.0, height: 19.0 } }
-SetFrame { id: WidgetId(13), frame: Rect { x: 20.0, y: 212.0, width: 180.0, height: 24.0 } }
-# step 1: expect no "   Doe, John"
-# step 2: snapshot "filtered"
-# step 3: SetText("") on placeholder "Surname prefix"
-> TextChanged { id: WidgetId(3), text: "" }
-SetProp { id: WidgetId(5), prop: Text("   Hans, Emil") }
-SetProp { id: WidgetId(6), prop: Text("   Mustermann, Max") }
-Create { id: WidgetId(17), kind: Button, parent: ScrollContent(WidgetId(4)), props: [Text("   Tisch, Roman")], before: None }
-Create { id: WidgetId(18), kind: Button, parent: ScrollContent(WidgetId(4)), props: [Text("   Mustermann, Erika")], before: None }
-Create { id: WidgetId(19), kind: Button, parent: ScrollContent(WidgetId(4)), props: [Text("   Doe, John")], before: None }
-SetFrame { id: WidgetId(4), frame: Rect { x: 20.0, y: 52.0, width: 520.0, height: 139.0 } }
-SetScrollContentSize { id: WidgetId(4), width: 520.0, height: 139.0 }
-SetFrame { id: WidgetId(17), frame: Rect { x: 0.0, y: 58.0, width: 520.0, height: 27.0 } }
-SetFrame { id: WidgetId(18), frame: Rect { x: 0.0, y: 85.0, width: 520.0, height: 27.0 } }
-SetFrame { id: WidgetId(19), frame: Rect { x: 0.0, y: 112.0, width: 520.0, height: 27.0 } }
-SetFrame { id: WidgetId(10), frame: Rect { x: 18.0, y: 211.0, width: 524.0, height: 19.0 } }
-SetFrame { id: WidgetId(11), frame: Rect { x: 20.0, y: 236.0, width: 180.0, height: 24.0 } }
-SetFrame { id: WidgetId(12), frame: Rect { x: 18.0, y: 268.0, width: 524.0, height: 19.0 } }
-SetFrame { id: WidgetId(13), frame: Rect { x: 20.0, y: 293.0, width: 180.0, height: 24.0 } }
-# step 4: SetText("Ada") on placeholder "Name"
-> TextChanged { id: WidgetId(11), text: "Ada" }
-# step 5: SetText("Lovelace") on placeholder "Surname"
-> TextChanged { id: WidgetId(13), text: "Lovelace" }
-SetProp { id: WidgetId(14), prop: Enabled(true) }
-# step 6: expect "Create" Enabled(true)
-# step 7: Click on "Create"
-> Clicked { id: WidgetId(14) }
-Create { id: WidgetId(20), kind: Button, parent: ScrollContent(WidgetId(4)), props: [Text("▸ Lovelace, Ada")], before: None }
-SetProp { id: WidgetId(15), prop: Enabled(true) }
-SetProp { id: WidgetId(16), prop: Enabled(true) }
-SetFrame { id: WidgetId(4), frame: Rect { x: 20.0, y: 52.0, width: 520.0, height: 166.0 } }
-SetScrollContentSize { id: WidgetId(4), width: 520.0, height: 166.0 }
-SetFrame { id: WidgetId(20), frame: Rect { x: 0.0, y: 139.0, width: 520.0, height: 27.0 } }
-SetFrame { id: WidgetId(10), frame: Rect { x: 18.0, y: 238.0, width: 524.0, height: 19.0 } }
-SetFrame { id: WidgetId(11), frame: Rect { x: 20.0, y: 263.0, width: 180.0, height: 24.0 } }
-SetFrame { id: WidgetId(12), frame: Rect { x: 18.0, y: 295.0, width: 524.0, height: 19.0 } }
-SetFrame { id: WidgetId(13), frame: Rect { x: 20.0, y: 320.0, width: 180.0, height: 24.0 } }
-# step 8: snapshot "created"
-# step 9: Click on "   Doe, John"
+Destroy { id: WidgetId(7) }
+Destroy { id: WidgetId(14) }
+Destroy { id: WidgetId(13) }
+SetFrame { id: WidgetId(9), frame: Rect { x: 2.0, y: 2.0, width: 216.0, height: 28.0 } }
+SetFrame { id: WidgetId(11), frame: Rect { x: 2.0, y: 30.0, width: 216.0, height: 28.0 } }
+# step 2: expect no "John Doe"
+# step 3: snapshot "filtered"
+# step 4: SetText("") on placeholder "Filter by surname"
+> TextChanged { id: WidgetId(2), text: "" }
+Create { id: WidgetId(20), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("John Doe"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: Some(WidgetId(9)) }
+Create { id: WidgetId(21), kind: Label, parent: SurfaceContent(WidgetId(20)), props: [Text("John Doe"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(22), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Emil Hans"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: Some(WidgetId(9)) }
+Create { id: WidgetId(23), kind: Label, parent: SurfaceContent(WidgetId(22)), props: [Text("Emil Hans"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(24), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Roman Tisch"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: None }
+Create { id: WidgetId(25), kind: Label, parent: SurfaceContent(WidgetId(24)), props: [Text("Roman Tisch"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+SetFrame { id: WidgetId(20), frame: Rect { x: 2.0, y: 2.0, width: 216.0, height: 28.0 } }
+SetFrame { id: WidgetId(21), frame: Rect { x: 8.0, y: 5.0, width: 200.0, height: 19.0 } }
+SetFrame { id: WidgetId(22), frame: Rect { x: 2.0, y: 30.0, width: 216.0, height: 28.0 } }
+SetFrame { id: WidgetId(23), frame: Rect { x: 8.0, y: 5.0, width: 200.0, height: 19.0 } }
+SetFrame { id: WidgetId(9), frame: Rect { x: 2.0, y: 58.0, width: 216.0, height: 28.0 } }
+SetFrame { id: WidgetId(11), frame: Rect { x: 2.0, y: 86.0, width: 216.0, height: 28.0 } }
+SetFrame { id: WidgetId(24), frame: Rect { x: 2.0, y: 114.0, width: 216.0, height: 28.0 } }
+SetFrame { id: WidgetId(25), frame: Rect { x: 8.0, y: 5.0, width: 200.0, height: 19.0 } }
+# step 5: Click on "New Contact"
 > Clicked { id: WidgetId(19) }
-SetProp { id: WidgetId(11), prop: Text("John") }
-SetProp { id: WidgetId(13), prop: Text("Doe") }
-SetProp { id: WidgetId(19), prop: Text("▸ Doe, John") }
-SetProp { id: WidgetId(20), prop: Text("   Lovelace, Ada") }
-# step 10: expect "Delete" Enabled(true)
-# step 11: Click on "Delete"
-> Clicked { id: WidgetId(16) }
-SetProp { id: WidgetId(19), prop: Text("   Lovelace, Ada") }
+Destroy { id: WidgetId(17) }
+Destroy { id: WidgetId(18) }
+Destroy { id: WidgetId(19) }
+Create { id: WidgetId(26), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Name"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
+Create { id: WidgetId(27), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 10 })), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(10.0)], before: None }
+Create { id: WidgetId(28), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0), Hidden(true)], before: None }
+Create { id: WidgetId(29), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("First name"), Align(End), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
+Create { id: WidgetId(30), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("First name"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
+Create { id: WidgetId(31), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("First name"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
+Create { id: WidgetId(32), kind: TextInput, parent: ScrollContent(WidgetId(1)), props: [Placeholder("Name"), AccessibilityLabel("First name"), Text("")], before: None }
+Create { id: WidgetId(33), kind: Divider, parent: ScrollContent(WidgetId(1)), props: [], before: None }
+Create { id: WidgetId(34), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0), Hidden(true)], before: None }
+Create { id: WidgetId(35), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Surname"), Align(End), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
+Create { id: WidgetId(36), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Surname"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
+Create { id: WidgetId(37), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Surname"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
+Create { id: WidgetId(38), kind: TextInput, parent: ScrollContent(WidgetId(1)), props: [Placeholder("Surname"), AccessibilityLabel("Surname"), Text(""), AccessibilityHelp("Used to sort and filter the list.")], before: None }
+Create { id: WidgetId(39), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(40), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel))), Hidden(true)], before: None }
+Create { id: WidgetId(41), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Delete…"), Enabled(false)], before: None }
+Create { id: WidgetId(42), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("New"), Enabled(false)], before: None }
+Create { id: WidgetId(43), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Save"), Enabled(false)], before: None }
+Create { id: WidgetId(44), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Create"), Enabled(false)], before: None }
+SetFrame { id: WidgetId(26), frame: Rect { x: 260.0, y: 20.0, width: 37.0, height: 19.0 } }
+SetFrame { id: WidgetId(27), frame: Rect { x: 260.0, y: 45.0, width: 360.0, height: 97.0 } }
+SetFrame { id: WidgetId(28), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(29), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(30), frame: Rect { x: 272.0, y: 45.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(31), frame: Rect { x: 272.0, y: 57.0, width: 80.0, height: 19.0 } }
+SetFrame { id: WidgetId(32), frame: Rect { x: 444.0, y: 53.0, width: 164.0, height: 24.0 } }
+SetFrame { id: WidgetId(33), frame: Rect { x: 272.0, y: 85.0, width: 348.0, height: 1.0 } }
+SetFrame { id: WidgetId(34), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(35), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(36), frame: Rect { x: 272.0, y: 86.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(37), frame: Rect { x: 272.0, y: 98.0, width: 57.0, height: 19.0 } }
+SetFrame { id: WidgetId(38), frame: Rect { x: 444.0, y: 94.0, width: 164.0, height: 24.0 } }
+SetFrame { id: WidgetId(39), frame: Rect { x: 272.0, y: 120.0, width: 336.0, height: 14.0 } }
+SetFrame { id: WidgetId(40), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(41), frame: Rect { x: 260.0, y: 393.0, width: 77.0, height: 27.0 } }
+SetFrame { id: WidgetId(42), frame: Rect { x: 424.0, y: 393.0, width: 47.0, height: 27.0 } }
+SetFrame { id: WidgetId(43), frame: Rect { x: 483.0, y: 393.0, width: 55.0, height: 27.0 } }
+SetFrame { id: WidgetId(44), frame: Rect { x: 550.0, y: 393.0, width: 70.0, height: 27.0 } }
+# step 6: SetText("Ada") on placeholder "Name"
+> TextChanged { id: WidgetId(32), text: "Ada" }
+SetProp { id: WidgetId(42), prop: Enabled(true) }
+# step 7: SetText("Lovelace") on placeholder "Surname"
+> TextChanged { id: WidgetId(38), text: "Lovelace" }
+SetProp { id: WidgetId(44), prop: Enabled(true) }
+# step 8: expect "Create" Enabled(true)
+# step 9: Click on "Create"
+> Clicked { id: WidgetId(44) }
+Create { id: WidgetId(45), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Ada Lovelace"), PointerEvents(PointerMask(3)), AccessibilitySelected(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 31 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: Some(WidgetId(9)) }
+Create { id: WidgetId(46), kind: Label, parent: SurfaceContent(WidgetId(45)), props: [Text("Ada Lovelace"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+SetMenuItemState { item: MenuItemId(12), enabled: true, checked: None }
+SetProp { id: WidgetId(41), prop: Enabled(true) }
+SetProp { id: WidgetId(44), prop: Enabled(false) }
+SetFrame { id: WidgetId(45), frame: Rect { x: 2.0, y: 58.0, width: 216.0, height: 28.0 } }
+SetFrame { id: WidgetId(46), frame: Rect { x: 8.0, y: 5.0, width: 200.0, height: 19.0 } }
+SetFrame { id: WidgetId(9), frame: Rect { x: 2.0, y: 86.0, width: 216.0, height: 28.0 } }
+SetFrame { id: WidgetId(11), frame: Rect { x: 2.0, y: 114.0, width: 216.0, height: 28.0 } }
+SetFrame { id: WidgetId(24), frame: Rect { x: 2.0, y: 142.0, width: 216.0, height: 28.0 } }
+# step 10: expect "Create" Enabled(false)
+# step 11: snapshot "created"
+# step 12: Focus on Surface[0]
+> FocusChanged { id: WidgetId(3), focused: true }
+SetProp { id: WidgetId(45), prop: Background(System(SelectedContentBackground)) }
+SetProp { id: WidgetId(46), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 }))) }
+# step 13: key Modifiers(0)+Home in window 1
+> KeyDown { id: WidgetId(3), key: Home, modifiers: Modifiers(0) }
+SetProp { id: WidgetId(32), prop: Text("John") }
+SetProp { id: WidgetId(38), prop: Text("Doe") }
+SetProp { id: WidgetId(20), prop: AccessibilitySelected(true) }
+SetProp { id: WidgetId(20), prop: Background(System(SelectedContentBackground)) }
+SetProp { id: WidgetId(21), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 }))) }
+SetProp { id: WidgetId(45), prop: AccessibilitySelected(false) }
+SetProp { id: WidgetId(45), prop: Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })) }
+SetProp { id: WidgetId(46), prop: TextColor(Some(System(Label))) }
+ScrollToVisible { id: WidgetId(20) }
+# step 14: expect placeholder "Name" Text("John")
+# step 15: SetText("Muster") on placeholder "Filter by surname"
+> TextChanged { id: WidgetId(2), text: "Muster" }
+Destroy { id: WidgetId(21) }
 Destroy { id: WidgetId(20) }
-SetProp { id: WidgetId(11), prop: Text("") }
-SetProp { id: WidgetId(13), prop: Text("") }
-SetProp { id: WidgetId(14), prop: Enabled(false) }
-SetProp { id: WidgetId(15), prop: Enabled(false) }
-SetProp { id: WidgetId(16), prop: Enabled(false) }
-SetFrame { id: WidgetId(4), frame: Rect { x: 20.0, y: 52.0, width: 520.0, height: 139.0 } }
-SetScrollContentSize { id: WidgetId(4), width: 520.0, height: 139.0 }
-SetFrame { id: WidgetId(10), frame: Rect { x: 18.0, y: 211.0, width: 524.0, height: 19.0 } }
-SetFrame { id: WidgetId(11), frame: Rect { x: 20.0, y: 236.0, width: 180.0, height: 24.0 } }
-SetFrame { id: WidgetId(12), frame: Rect { x: 18.0, y: 268.0, width: 524.0, height: 19.0 } }
-SetFrame { id: WidgetId(13), frame: Rect { x: 20.0, y: 293.0, width: 180.0, height: 24.0 } }
-# step 12: expect no "   Doe, John"
-# step 13: snapshot "deleted"
+Destroy { id: WidgetId(23) }
+Destroy { id: WidgetId(22) }
+Destroy { id: WidgetId(46) }
+Destroy { id: WidgetId(45) }
+Destroy { id: WidgetId(25) }
+Destroy { id: WidgetId(24) }
+Destroy { id: WidgetId(26) }
+Destroy { id: WidgetId(27) }
+Destroy { id: WidgetId(28) }
+Destroy { id: WidgetId(29) }
+Destroy { id: WidgetId(30) }
+Destroy { id: WidgetId(31) }
+Destroy { id: WidgetId(32) }
+Destroy { id: WidgetId(33) }
+Destroy { id: WidgetId(34) }
+Destroy { id: WidgetId(35) }
+Destroy { id: WidgetId(36) }
+Destroy { id: WidgetId(37) }
+Destroy { id: WidgetId(38) }
+Destroy { id: WidgetId(39) }
+Destroy { id: WidgetId(40) }
+Destroy { id: WidgetId(41) }
+Destroy { id: WidgetId(42) }
+Destroy { id: WidgetId(43) }
+Destroy { id: WidgetId(44) }
+Create { id: WidgetId(47), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("No Contact Selected"), Align(Center), FontSize(17.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
+Create { id: WidgetId(48), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Select a contact to edit it."), Align(Center), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(49), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("New Contact")], before: None }
+SetMenuItemState { item: MenuItemId(12), enabled: false, checked: None }
+SetFrame { id: WidgetId(9), frame: Rect { x: 2.0, y: 2.0, width: 216.0, height: 28.0 } }
+SetFrame { id: WidgetId(11), frame: Rect { x: 2.0, y: 30.0, width: 216.0, height: 28.0 } }
+SetFrame { id: WidgetId(47), frame: Rect { x: 344.0, y: 179.0, width: 192.0, height: 24.0 } }
+SetFrame { id: WidgetId(48), frame: Rect { x: 332.0, y: 209.0, width: 216.0, height: 19.0 } }
+SetFrame { id: WidgetId(49), frame: Rect { x: 387.0, y: 234.0, width: 107.0, height: 27.0 } }
+# step 16: expect "No Contact Selected" Text("No Contact Selected")
+# step 17: expect no "Create"
+# step 18: SetText("") on placeholder "Filter by surname"
+> TextChanged { id: WidgetId(2), text: "" }
+Create { id: WidgetId(50), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("John Doe"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: Some(WidgetId(9)) }
+Create { id: WidgetId(51), kind: Label, parent: SurfaceContent(WidgetId(50)), props: [Text("John Doe"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(52), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Emil Hans"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: Some(WidgetId(9)) }
+Create { id: WidgetId(53), kind: Label, parent: SurfaceContent(WidgetId(52)), props: [Text("Emil Hans"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(54), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Ada Lovelace"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: Some(WidgetId(9)) }
+Create { id: WidgetId(55), kind: Label, parent: SurfaceContent(WidgetId(54)), props: [Text("Ada Lovelace"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(56), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Roman Tisch"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: None }
+Create { id: WidgetId(57), kind: Label, parent: SurfaceContent(WidgetId(56)), props: [Text("Roman Tisch"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+SetFrame { id: WidgetId(50), frame: Rect { x: 2.0, y: 2.0, width: 216.0, height: 28.0 } }
+SetFrame { id: WidgetId(51), frame: Rect { x: 8.0, y: 5.0, width: 200.0, height: 19.0 } }
+SetFrame { id: WidgetId(52), frame: Rect { x: 2.0, y: 30.0, width: 216.0, height: 28.0 } }
+SetFrame { id: WidgetId(53), frame: Rect { x: 8.0, y: 5.0, width: 200.0, height: 19.0 } }
+SetFrame { id: WidgetId(54), frame: Rect { x: 2.0, y: 58.0, width: 216.0, height: 28.0 } }
+SetFrame { id: WidgetId(55), frame: Rect { x: 8.0, y: 5.0, width: 200.0, height: 19.0 } }
+SetFrame { id: WidgetId(9), frame: Rect { x: 2.0, y: 86.0, width: 216.0, height: 28.0 } }
+SetFrame { id: WidgetId(11), frame: Rect { x: 2.0, y: 114.0, width: 216.0, height: 28.0 } }
+SetFrame { id: WidgetId(56), frame: Rect { x: 2.0, y: 142.0, width: 216.0, height: 28.0 } }
+SetFrame { id: WidgetId(57), frame: Rect { x: 8.0, y: 5.0, width: 200.0, height: 19.0 } }
+# step 19: Focus on Surface[0]
+# step 20: key Modifiers(0)+Home in window 1
+> KeyDown { id: WidgetId(3), key: Home, modifiers: Modifiers(0) }
+Destroy { id: WidgetId(47) }
+Destroy { id: WidgetId(48) }
+Destroy { id: WidgetId(49) }
+Create { id: WidgetId(58), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Name"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
+Create { id: WidgetId(59), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 10 })), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(10.0)], before: None }
+Create { id: WidgetId(60), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0), Hidden(true)], before: None }
+Create { id: WidgetId(61), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("First name"), Align(End), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
+Create { id: WidgetId(62), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("First name"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
+Create { id: WidgetId(63), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("First name"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
+Create { id: WidgetId(64), kind: TextInput, parent: ScrollContent(WidgetId(1)), props: [Placeholder("Name"), AccessibilityLabel("First name"), Text("John")], before: None }
+Create { id: WidgetId(65), kind: Divider, parent: ScrollContent(WidgetId(1)), props: [], before: None }
+Create { id: WidgetId(66), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0), Hidden(true)], before: None }
+Create { id: WidgetId(67), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Surname"), Align(End), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
+Create { id: WidgetId(68), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Surname"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
+Create { id: WidgetId(69), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Surname"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
+Create { id: WidgetId(70), kind: TextInput, parent: ScrollContent(WidgetId(1)), props: [Placeholder("Surname"), AccessibilityLabel("Surname"), Text("Doe"), AccessibilityHelp("Used to sort and filter the list.")], before: None }
+Create { id: WidgetId(71), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(72), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel))), Hidden(true)], before: None }
+Create { id: WidgetId(73), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Delete…"), Enabled(true)], before: None }
+Create { id: WidgetId(74), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("New"), Enabled(true)], before: None }
+Create { id: WidgetId(75), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Save"), Enabled(false)], before: None }
+Create { id: WidgetId(76), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Create"), Enabled(false)], before: None }
+SetMenuItemState { item: MenuItemId(12), enabled: true, checked: None }
+SetProp { id: WidgetId(50), prop: AccessibilitySelected(true) }
+SetProp { id: WidgetId(50), prop: Background(System(SelectedContentBackground)) }
+SetProp { id: WidgetId(51), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 }))) }
+ScrollToVisible { id: WidgetId(50) }
+SetFrame { id: WidgetId(58), frame: Rect { x: 260.0, y: 20.0, width: 37.0, height: 19.0 } }
+SetFrame { id: WidgetId(59), frame: Rect { x: 260.0, y: 45.0, width: 360.0, height: 97.0 } }
+SetFrame { id: WidgetId(60), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(61), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(62), frame: Rect { x: 272.0, y: 45.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(63), frame: Rect { x: 272.0, y: 57.0, width: 80.0, height: 19.0 } }
+SetFrame { id: WidgetId(64), frame: Rect { x: 444.0, y: 53.0, width: 164.0, height: 24.0 } }
+SetFrame { id: WidgetId(65), frame: Rect { x: 272.0, y: 85.0, width: 348.0, height: 1.0 } }
+SetFrame { id: WidgetId(66), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(67), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(68), frame: Rect { x: 272.0, y: 86.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(69), frame: Rect { x: 272.0, y: 98.0, width: 57.0, height: 19.0 } }
+SetFrame { id: WidgetId(70), frame: Rect { x: 444.0, y: 94.0, width: 164.0, height: 24.0 } }
+SetFrame { id: WidgetId(71), frame: Rect { x: 272.0, y: 120.0, width: 336.0, height: 14.0 } }
+SetFrame { id: WidgetId(72), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(73), frame: Rect { x: 260.0, y: 393.0, width: 77.0, height: 27.0 } }
+SetFrame { id: WidgetId(74), frame: Rect { x: 424.0, y: 393.0, width: 47.0, height: 27.0 } }
+SetFrame { id: WidgetId(75), frame: Rect { x: 483.0, y: 393.0, width: 55.0, height: 27.0 } }
+SetFrame { id: WidgetId(76), frame: Rect { x: 550.0, y: 393.0, width: 70.0, height: 27.0 } }
+# step 21: expect placeholder "Name" Text("John")
+# step 22: expect "Delete…" Enabled(true)
+# step 23: answer the next alert Key(Escape)
+# step 24: Click on "Delete…"
+> Clicked { id: WidgetId(73) }
+ShowAlert { id: 1, window: WindowId(1), style: Warning, title: "Delete John Doe?", message: "You can’t undo this action.", buttons: [AlertButton { title: "Delete", role: Destructive }, AlertButton { title: "Cancel", role: Cancel }], presentation: Modal }
+SetMenuItemState { item: MenuItemId(12), enabled: false, checked: None }
+SetProp { id: WidgetId(73), prop: Enabled(false) }
+> AlertCompleted { id: 1, button: Some(1) }
+SetMenuItemState { item: MenuItemId(12), enabled: true, checked: None }
+SetProp { id: WidgetId(73), prop: Enabled(true) }
+# step 25: expect "John Doe" Text("John Doe")
+# step 26: expect "Delete…" Enabled(true)
+# step 27: answer the next alert Button(0)
+# step 28: Click on "Delete…"
+> Clicked { id: WidgetId(73) }
+ShowAlert { id: 2, window: WindowId(1), style: Warning, title: "Delete John Doe?", message: "You can’t undo this action.", buttons: [AlertButton { title: "Delete", role: Destructive }, AlertButton { title: "Cancel", role: Cancel }], presentation: Modal }
+SetMenuItemState { item: MenuItemId(12), enabled: false, checked: None }
+SetProp { id: WidgetId(73), prop: Enabled(false) }
+> AlertCompleted { id: 2, button: Some(0) }
+Destroy { id: WidgetId(51) }
+Destroy { id: WidgetId(50) }
+Destroy { id: WidgetId(58) }
+Destroy { id: WidgetId(59) }
+Destroy { id: WidgetId(60) }
+Destroy { id: WidgetId(61) }
+Destroy { id: WidgetId(62) }
+Destroy { id: WidgetId(63) }
+Destroy { id: WidgetId(64) }
+Destroy { id: WidgetId(65) }
+Destroy { id: WidgetId(66) }
+Destroy { id: WidgetId(67) }
+Destroy { id: WidgetId(68) }
+Destroy { id: WidgetId(69) }
+Destroy { id: WidgetId(70) }
+Destroy { id: WidgetId(71) }
+Destroy { id: WidgetId(72) }
+Destroy { id: WidgetId(73) }
+Destroy { id: WidgetId(74) }
+Destroy { id: WidgetId(75) }
+Destroy { id: WidgetId(76) }
+Create { id: WidgetId(77), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("No Contact Selected"), Align(Center), FontSize(17.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
+Create { id: WidgetId(78), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Select a contact to edit it."), Align(Center), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(79), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("New Contact")], before: None }
+SetFrame { id: WidgetId(52), frame: Rect { x: 2.0, y: 2.0, width: 216.0, height: 28.0 } }
+SetFrame { id: WidgetId(54), frame: Rect { x: 2.0, y: 30.0, width: 216.0, height: 28.0 } }
+SetFrame { id: WidgetId(9), frame: Rect { x: 2.0, y: 58.0, width: 216.0, height: 28.0 } }
+SetFrame { id: WidgetId(11), frame: Rect { x: 2.0, y: 86.0, width: 216.0, height: 28.0 } }
+SetFrame { id: WidgetId(56), frame: Rect { x: 2.0, y: 114.0, width: 216.0, height: 28.0 } }
+SetFrame { id: WidgetId(77), frame: Rect { x: 344.0, y: 179.0, width: 192.0, height: 24.0 } }
+SetFrame { id: WidgetId(78), frame: Rect { x: 332.0, y: 209.0, width: 216.0, height: 19.0 } }
+SetFrame { id: WidgetId(79), frame: Rect { x: 387.0, y: 234.0, width: 107.0, height: 27.0 } }
+# step 29: expect no "John Doe"
+# step 30: expect "No Contact Selected" Text("No Contact Selected")
+# step 31: snapshot "deleted"
+# step 32: Focus on Surface[0]
+# step 33: key Modifiers(0)+Home in window 1
+> KeyDown { id: WidgetId(3), key: Home, modifiers: Modifiers(0) }
+Destroy { id: WidgetId(77) }
+Destroy { id: WidgetId(78) }
+Destroy { id: WidgetId(79) }
+Create { id: WidgetId(80), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Name"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
+Create { id: WidgetId(81), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 10 })), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(10.0)], before: None }
+Create { id: WidgetId(82), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0), Hidden(true)], before: None }
+Create { id: WidgetId(83), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("First name"), Align(End), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
+Create { id: WidgetId(84), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("First name"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
+Create { id: WidgetId(85), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("First name"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
+Create { id: WidgetId(86), kind: TextInput, parent: ScrollContent(WidgetId(1)), props: [Placeholder("Name"), AccessibilityLabel("First name"), Text("Emil")], before: None }
+Create { id: WidgetId(87), kind: Divider, parent: ScrollContent(WidgetId(1)), props: [], before: None }
+Create { id: WidgetId(88), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0), Hidden(true)], before: None }
+Create { id: WidgetId(89), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Surname"), Align(End), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
+Create { id: WidgetId(90), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Surname"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
+Create { id: WidgetId(91), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Surname"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
+Create { id: WidgetId(92), kind: TextInput, parent: ScrollContent(WidgetId(1)), props: [Placeholder("Surname"), AccessibilityLabel("Surname"), Text("Hans"), AccessibilityHelp("Used to sort and filter the list.")], before: None }
+Create { id: WidgetId(93), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(94), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel))), Hidden(true)], before: None }
+Create { id: WidgetId(95), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Delete…"), Enabled(true)], before: None }
+Create { id: WidgetId(96), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("New"), Enabled(true)], before: None }
+Create { id: WidgetId(97), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Save"), Enabled(false)], before: None }
+Create { id: WidgetId(98), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Create"), Enabled(false)], before: None }
+SetMenuItemState { item: MenuItemId(12), enabled: true, checked: None }
+SetProp { id: WidgetId(52), prop: AccessibilitySelected(true) }
+SetProp { id: WidgetId(52), prop: Background(System(SelectedContentBackground)) }
+SetProp { id: WidgetId(53), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 }))) }
+ScrollToVisible { id: WidgetId(52) }
+SetFrame { id: WidgetId(80), frame: Rect { x: 260.0, y: 20.0, width: 37.0, height: 19.0 } }
+SetFrame { id: WidgetId(81), frame: Rect { x: 260.0, y: 45.0, width: 360.0, height: 97.0 } }
+SetFrame { id: WidgetId(82), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(83), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(84), frame: Rect { x: 272.0, y: 45.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(85), frame: Rect { x: 272.0, y: 57.0, width: 80.0, height: 19.0 } }
+SetFrame { id: WidgetId(86), frame: Rect { x: 444.0, y: 53.0, width: 164.0, height: 24.0 } }
+SetFrame { id: WidgetId(87), frame: Rect { x: 272.0, y: 85.0, width: 348.0, height: 1.0 } }
+SetFrame { id: WidgetId(88), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(89), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(90), frame: Rect { x: 272.0, y: 86.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(91), frame: Rect { x: 272.0, y: 98.0, width: 57.0, height: 19.0 } }
+SetFrame { id: WidgetId(92), frame: Rect { x: 444.0, y: 94.0, width: 164.0, height: 24.0 } }
+SetFrame { id: WidgetId(93), frame: Rect { x: 272.0, y: 120.0, width: 336.0, height: 14.0 } }
+SetFrame { id: WidgetId(94), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
+SetFrame { id: WidgetId(95), frame: Rect { x: 260.0, y: 393.0, width: 77.0, height: 27.0 } }
+SetFrame { id: WidgetId(96), frame: Rect { x: 424.0, y: 393.0, width: 47.0, height: 27.0 } }
+SetFrame { id: WidgetId(97), frame: Rect { x: 483.0, y: 393.0, width: 55.0, height: 27.0 } }
+SetFrame { id: WidgetId(98), frame: Rect { x: 550.0, y: 393.0, width: 70.0, height: 27.0 } }
+# step 34: expect placeholder "Name" Text("Emil")
+# step 35: answer the next alert Key(Enter)
+# step 36: Click on "Delete…"
+> Clicked { id: WidgetId(95) }
+ShowAlert { id: 3, window: WindowId(1), style: Warning, title: "Delete Emil Hans?", message: "You can’t undo this action.", buttons: [AlertButton { title: "Delete", role: Destructive }, AlertButton { title: "Cancel", role: Cancel }], presentation: Modal }
+SetMenuItemState { item: MenuItemId(12), enabled: false, checked: None }
+SetProp { id: WidgetId(95), prop: Enabled(false) }
+# step 37: expect "Delete…" Enabled(false)
+# step 38: expect "Emil Hans" Text("Emil Hans")
+# step 39: answer the next alert Key(Escape)
+> AlertCompleted { id: 3, button: Some(1) }
+SetMenuItemState { item: MenuItemId(12), enabled: true, checked: None }
+SetProp { id: WidgetId(95), prop: Enabled(true) }
+# step 40: expect "Delete…" Enabled(true)
+# step 41: expect "Emil Hans" Text("Emil Hans")

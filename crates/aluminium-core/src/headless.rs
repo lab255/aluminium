@@ -447,6 +447,8 @@ pub fn headless_capabilities() -> Capabilities {
         open_url: true,
         quit_requests: true,
         surface_button_roles: true,
+        surface_key_equivalents: true,
+        surface_accessibility_state: true,
         announcements: true,
         modal_surfaces: true,
         ..Capabilities::default()
@@ -1682,8 +1684,9 @@ impl HeadlessUi {
     ///      keys continue;
     ///    * sliders, selects and radio groups consume arrows, Home, End,
     ///      Page Up/Down and Space.
-    /// 3. **Key equivalents.** A visible, enabled button whose
-    ///    `KeyEquivalent` matches is clicked.
+    /// 3. **Key equivalents.** A visible, enabled button, or clickable
+    ///    surface (`surface_key_equivalents`), whose `KeyEquivalent`
+    ///    matches is clicked, the first in document order.
     /// 4. **Button roles.** Plain Return clicks the default button and
     ///    plain Escape the cancel button, if visible and enabled: first a
     ///    clickable surface with that role (`surface_button_roles`), the
@@ -1824,6 +1827,17 @@ impl HeadlessUi {
                     && !self.is_hidden(*id)
             })
             .collect();
+        let equivalents: Vec<WidgetId> = in_order
+            .iter()
+            .copied()
+            .filter(|id| {
+                let w = &self.widgets[id];
+                w.enabled
+                    && !self.is_hidden(*id)
+                    && (w.kind == WidgetKind::Button
+                        || (w.kind == WidgetKind::Surface && w.clickable))
+            })
+            .collect();
         let buttons: Vec<WidgetId> = in_order
             .into_iter()
             .filter(|id| {
@@ -1832,7 +1846,9 @@ impl HeadlessUi {
             })
             .collect();
         let shortcut = Shortcut::new(key, modifiers);
-        let by_equivalent = buttons
+        // Buttons and clickable surfaces (themed buttons,
+        // `surface_key_equivalents`), in document order.
+        let by_equivalent = equivalents
             .iter()
             .copied()
             .find(|id| self.widgets[id].key_equivalent == Some(shortcut));
