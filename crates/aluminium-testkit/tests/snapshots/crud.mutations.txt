@@ -90,14 +90,14 @@ Create { id: WidgetId(35), kind: Label, parent: ScrollContent(WidgetId(1)), prop
 Create { id: WidgetId(36), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Surname"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(37), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Surname"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
 Create { id: WidgetId(38), kind: TextInput, parent: ScrollContent(WidgetId(1)), props: [Placeholder("Surname"), AccessibilityLabel("Surname"), Text(""), AccessibilityHelp("Used to sort and filter the list.")], before: None }
-Create { id: WidgetId(39), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
-Create { id: WidgetId(40), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel))), Hidden(true)], before: None }
+Create { id: WidgetId(39), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(40), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel))), Hidden(true)], before: None }
 Create { id: WidgetId(41), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Delete…"), Enabled(false)], before: None }
 Create { id: WidgetId(42), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("New"), Enabled(false)], before: None }
 Create { id: WidgetId(43), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Save"), Enabled(false)], before: None }
 Create { id: WidgetId(44), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Create"), Enabled(false)], before: None }
 SetFrame { id: WidgetId(26), frame: Rect { x: 260.0, y: 20.0, width: 37.0, height: 19.0 } }
-SetFrame { id: WidgetId(27), frame: Rect { x: 260.0, y: 45.0, width: 360.0, height: 97.0 } }
+SetFrame { id: WidgetId(27), frame: Rect { x: 260.0, y: 45.0, width: 360.0, height: 99.0 } }
 SetFrame { id: WidgetId(28), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(29), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(30), frame: Rect { x: 272.0, y: 45.0, width: 0.0, height: 0.0 } }
@@ -109,12 +109,12 @@ SetFrame { id: WidgetId(35), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height
 SetFrame { id: WidgetId(36), frame: Rect { x: 272.0, y: 86.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(37), frame: Rect { x: 272.0, y: 98.0, width: 57.0, height: 19.0 } }
 SetFrame { id: WidgetId(38), frame: Rect { x: 444.0, y: 94.0, width: 164.0, height: 24.0 } }
-SetFrame { id: WidgetId(39), frame: Rect { x: 272.0, y: 120.0, width: 336.0, height: 14.0 } }
+SetFrame { id: WidgetId(39), frame: Rect { x: 272.0, y: 120.0, width: 336.0, height: 16.0 } }
 SetFrame { id: WidgetId(40), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(41), frame: Rect { x: 260.0, y: 182.0, width: 77.0, height: 27.0 } }
-SetFrame { id: WidgetId(42), frame: Rect { x: 424.0, y: 182.0, width: 47.0, height: 27.0 } }
-SetFrame { id: WidgetId(43), frame: Rect { x: 483.0, y: 182.0, width: 55.0, height: 27.0 } }
-SetFrame { id: WidgetId(44), frame: Rect { x: 550.0, y: 182.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(41), frame: Rect { x: 260.0, y: 184.0, width: 77.0, height: 27.0 } }
+SetFrame { id: WidgetId(42), frame: Rect { x: 424.0, y: 184.0, width: 47.0, height: 27.0 } }
+SetFrame { id: WidgetId(43), frame: Rect { x: 483.0, y: 184.0, width: 55.0, height: 27.0 } }
+SetFrame { id: WidgetId(44), frame: Rect { x: 550.0, y: 184.0, width: 70.0, height: 27.0 } }
 # step 6: SetText("Ada") on placeholder "Name"
 > TextChanged { id: WidgetId(32), text: "Ada" }
 SetProp { id: WidgetId(42), prop: Enabled(true) }
@@ -141,7 +141,6 @@ SetProp { id: WidgetId(45), prop: Background(System(SelectedContentBackground)) 
 SetProp { id: WidgetId(46), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 }))) }
 # step 13: key Modifiers(0)+Home in window 1
 > KeyDown { id: WidgetId(3), key: Home, modifiers: Modifiers(0) }
-ScrollToVisible { id: WidgetId(20) }
 SetProp { id: WidgetId(32), prop: Text("John") }
 SetProp { id: WidgetId(38), prop: Text("Doe") }
 SetProp { id: WidgetId(20), prop: AccessibilitySelected(true) }
@@ -150,6 +149,7 @@ SetProp { id: WidgetId(21), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 255, b: 
 SetProp { id: WidgetId(45), prop: AccessibilitySelected(false) }
 SetProp { id: WidgetId(45), prop: Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })) }
 SetProp { id: WidgetId(46), prop: TextColor(Some(System(Label))) }
+ScrollToVisible { id: WidgetId(20) }
 # step 14: expect placeholder "Name" Text("John")
 # step 15: SetText("Muster") on placeholder "Filter by surname"
 > TextChanged { id: WidgetId(2), text: "Muster" }
@@ -213,7 +213,6 @@ SetFrame { id: WidgetId(57), frame: Rect { x: 8.0, y: 5.0, width: 200.0, height:
 # step 19: Focus on Surface[0]
 # step 20: key Modifiers(0)+Home in window 1
 > KeyDown { id: WidgetId(3), key: Home, modifiers: Modifiers(0) }
-ScrollToVisible { id: WidgetId(50) }
 Destroy { id: WidgetId(47) }
 Destroy { id: WidgetId(48) }
 Destroy { id: WidgetId(49) }
@@ -230,8 +229,8 @@ Create { id: WidgetId(67), kind: Label, parent: ScrollContent(WidgetId(1)), prop
 Create { id: WidgetId(68), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Surname"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(69), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Surname"), Wrap(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
 Create { id: WidgetId(70), kind: TextInput, parent: ScrollContent(WidgetId(1)), props: [Placeholder("Surname"), AccessibilityLabel("Surname"), Text("Doe"), AccessibilityHelp("Used to sort and filter the list.")], before: None }
-Create { id: WidgetId(71), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
-Create { id: WidgetId(72), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(10.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel))), Hidden(true)], before: None }
+Create { id: WidgetId(71), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
+Create { id: WidgetId(72), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Used to sort and filter the list."), Wrap(true), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel))), Hidden(true)], before: None }
 Create { id: WidgetId(73), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Delete…"), Enabled(true)], before: None }
 Create { id: WidgetId(74), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("New"), Enabled(true)], before: None }
 Create { id: WidgetId(75), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Save"), Enabled(false)], before: None }
@@ -239,8 +238,9 @@ Create { id: WidgetId(76), kind: Button, parent: ScrollContent(WidgetId(1)), pro
 SetProp { id: WidgetId(50), prop: AccessibilitySelected(true) }
 SetProp { id: WidgetId(50), prop: Background(System(SelectedContentBackground)) }
 SetProp { id: WidgetId(51), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 }))) }
+ScrollToVisible { id: WidgetId(50) }
 SetFrame { id: WidgetId(58), frame: Rect { x: 260.0, y: 20.0, width: 37.0, height: 19.0 } }
-SetFrame { id: WidgetId(59), frame: Rect { x: 260.0, y: 45.0, width: 360.0, height: 97.0 } }
+SetFrame { id: WidgetId(59), frame: Rect { x: 260.0, y: 45.0, width: 360.0, height: 99.0 } }
 SetFrame { id: WidgetId(60), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(61), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(62), frame: Rect { x: 272.0, y: 45.0, width: 0.0, height: 0.0 } }
@@ -252,12 +252,12 @@ SetFrame { id: WidgetId(67), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height
 SetFrame { id: WidgetId(68), frame: Rect { x: 272.0, y: 86.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(69), frame: Rect { x: 272.0, y: 98.0, width: 57.0, height: 19.0 } }
 SetFrame { id: WidgetId(70), frame: Rect { x: 444.0, y: 94.0, width: 164.0, height: 24.0 } }
-SetFrame { id: WidgetId(71), frame: Rect { x: 272.0, y: 120.0, width: 336.0, height: 14.0 } }
+SetFrame { id: WidgetId(71), frame: Rect { x: 272.0, y: 120.0, width: 336.0, height: 16.0 } }
 SetFrame { id: WidgetId(72), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
-SetFrame { id: WidgetId(73), frame: Rect { x: 260.0, y: 182.0, width: 77.0, height: 27.0 } }
-SetFrame { id: WidgetId(74), frame: Rect { x: 424.0, y: 182.0, width: 47.0, height: 27.0 } }
-SetFrame { id: WidgetId(75), frame: Rect { x: 483.0, y: 182.0, width: 55.0, height: 27.0 } }
-SetFrame { id: WidgetId(76), frame: Rect { x: 550.0, y: 182.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(73), frame: Rect { x: 260.0, y: 184.0, width: 77.0, height: 27.0 } }
+SetFrame { id: WidgetId(74), frame: Rect { x: 424.0, y: 184.0, width: 47.0, height: 27.0 } }
+SetFrame { id: WidgetId(75), frame: Rect { x: 483.0, y: 184.0, width: 55.0, height: 27.0 } }
+SetFrame { id: WidgetId(76), frame: Rect { x: 550.0, y: 184.0, width: 70.0, height: 27.0 } }
 # step 21: expect placeholder "Name" Text("John")
 # step 22: expect "Delete…" Enabled(true)
 # step 23: answer the next alert Key(Enter)

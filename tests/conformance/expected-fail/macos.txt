@@ -15,3 +15,4 @@
 # The WS-1 Phase D scenarios (WS-7 Phase D) on AppKit's native chrome
 # (#40) and Appliance kinds (#48).
 toolbar: step 6 missing-hook type_in_toolbar_search — the native NSToolbar (WS-4D, #40) takes clicks through BackendTestDriver::click_toolbar_item, and the test kit's adapter (native::hooks::toolbar_search!) calls `MacosTestDriver::type_in_toolbar_search(&mut self, WindowId, ToolbarItemId, &str) -> Result<(), String>` by name, but MacosTestDriver has no such method yet (owner WS-4D, wave 4)
+web-view: step 8 missing-readback web_messages — #48 gives AppKit a WKWebView, but the test kit's macOS target has no `web_messages` readback for what the app posted into the page (TestDriverExt::web_messages; WS-7D's outbound-message step meets #48 only on the combined tree; owner WS-4E / WS-7D)
