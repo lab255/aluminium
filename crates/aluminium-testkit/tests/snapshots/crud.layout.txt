@@ -1,57 +1,66 @@
-## minimum 340x380
-window 1 "Contacts" 340x380
-  Scroll #1 [0,0 340x380]
-    Label #2 "Filter:" [20,24 57x19]
-    TextInput #3 "" [85,20 235x24]
-    Scroll #4 [20,52 300x139]
-      Button #5 "   Hans, Emil" [0,4 300x27]
-      Button #6 "   Mustermann, Max" [0,31 300x27]
-      Button #7 "   Tisch, Roman" [0,58 300x27]
-      Button #8 "   Mustermann, Erika" [0,85 300x27]
-      Button #9 "   Doe, John" [0,112 300x27]
-    Label #10 "Name" [18,211 304x19]
-    TextInput #11 "" [20,236 180x24]
-    Label #12 "Surname" [18,268 304x19]
-    TextInput #13 "" [20,293 180x24]
-    Button #14 "Create" [20,333 70x27] disabled
-    Button #15 "Update" [102,333 70x27] disabled
-    Button #16 "Delete" [184,333 70x27] disabled
+## minimum 360x440
+window 1 "Contacts" 360x440
+  Scroll #1 [0,0 360x440]
+    TextInput #20 "" [20,20 320x24]
+    Surface #21 [20,52 320x226]
+      Scroll #22 [0,0 320x226]
+        Surface #23 [2,2 316x28]
+          Label #24 "John Doe" [8,5 300x19]
+        Surface #25 [2,30 316x28]
+          Label #26 "Emil Hans" [8,5 300x19]
+        Surface #27 [2,58 316x28]
+          Label #28 "Erika Mustermann" [8,5 300x19]
+        Surface #29 [2,86 316x28]
+          Label #30 "Max Mustermann" [8,5 300x19]
+        Surface #31 [2,114 316x28]
+          Label #32 "Roman Tisch" [8,5 300x19]
+      Label #33 "No Results" [0,0 0x0] hidden
+      Label #34 "No surname starts with that." [0,0 0x0] hidden
+    Label #35 "No Contact Selected" [84,318 192x24]
+    Label #36 "Select a contact to edit it." [72,348 216x19]
+    Button #37 "New Contact" [127,373 107x27]
 
-## default 560x420
-window 1 "Contacts" 560x420
-  Scroll #1 [0,0 560x420]
-    Label #2 "Filter:" [20,24 57x19]
-    TextInput #3 "" [85,20 455x24]
-    Scroll #4 [20,52 520x139]
-      Button #5 "   Hans, Emil" [0,4 520x27]
-      Button #6 "   Mustermann, Max" [0,31 520x27]
-      Button #7 "   Tisch, Roman" [0,58 520x27]
-      Button #8 "   Mustermann, Erika" [0,85 520x27]
-      Button #9 "   Doe, John" [0,112 520x27]
-    Label #10 "Name" [18,211 524x19]
-    TextInput #11 "" [20,236 180x24]
-    Label #12 "Surname" [18,268 524x19]
-    TextInput #13 "" [20,293 180x24]
-    Button #14 "Create" [20,373 70x27] disabled
-    Button #15 "Update" [102,373 70x27] disabled
-    Button #16 "Delete" [184,373 70x27] disabled
+## default 640x440
+window 1 "Contacts" 640x440
+  Scroll #1 [0,0 640x440]
+    TextInput #2 "" [20,20 220x24]
+    Surface #3 [20,52 220x368]
+      Scroll #4 [0,0 220x368]
+        Surface #5 [2,2 216x28]
+          Label #6 "John Doe" [8,5 200x19]
+        Surface #7 [2,30 216x28]
+          Label #8 "Emil Hans" [8,5 200x19]
+        Surface #9 [2,58 216x28]
+          Label #10 "Erika Mustermann" [8,5 200x19]
+        Surface #11 [2,86 216x28]
+          Label #12 "Max Mustermann" [8,5 200x19]
+        Surface #13 [2,114 216x28]
+          Label #14 "Roman Tisch" [8,5 200x19]
+      Label #15 "No Results" [0,0 0x0] hidden
+      Label #16 "No surname starts with that." [0,0 0x0] hidden
+    Label #17 "No Contact Selected" [344,179 192x24]
+    Label #18 "Select a contact to edit it." [332,209 216x19]
+    Button #19 "New Contact" [387,234 107x27]
 
 ## large 1280x900
 window 1 "Contacts" 1280x900
   Scroll #1 [0,0 1280x900]
-    Label #2 "Filter:" [20,24 57x19]
-    TextInput #3 "" [85,20 1175x24]
-    Scroll #17 [20,52 1000x139]
-      Button #18 "   Hans, Emil" [0,4 1000x27]
-      Button #19 "   Mustermann, Max" [0,31 1000x27]
-      Button #20 "   Tisch, Roman" [0,58 1000x27]
-      Button #21 "   Mustermann, Erika" [0,85 1000x27]
-      Button #22 "   Doe, John" [0,112 1000x27]
-    Label #23 "Name" [1038,52 224x19]
-    TextInput #24 "" [1040,77 180x24]
-    Label #25 "Surname" [1038,109 224x19]
-    TextInput #26 "" [1040,134 180x24]
-    Button #14 "Create" [20,853 70x27] disabled
-    Button #15 "Update" [102,853 70x27] disabled
-    Button #16 "Delete" [184,853 70x27] disabled
+    TextInput #2 "" [20,20 220x24]
+    Surface #3 [20,52 220x828]
+      Scroll #4 [0,0 220x828]
+        Surface #5 [2,2 216x28]
+          Label #6 "John Doe" [8,5 200x19]
+        Surface #7 [2,30 216x28]
+          Label #8 "Emil Hans" [8,5 200x19]
+        Surface #9 [2,58 216x28]
+          Label #10 "Erika Mustermann" [8,5 200x19]
+        Surface #11 [2,86 216x28]
+          Label #12 "Max Mustermann" [8,5 200x19]
+        Surface #13 [2,114 216x28]
+          Label #14 "Roman Tisch" [8,5 200x19]
+      Label #15 "No Results" [0,0 0x0] hidden
+      Label #16 "No surname starts with that." [0,0 0x0] hidden
+    Label #17 "No Contact Selected" [664,409 192x24]
+    Label #18 "Select a contact to edit it." [652,439 216x19]
+    Button #19 "New Contact" [707,464 107x27]
 
