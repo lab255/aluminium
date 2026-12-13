@@ -444,9 +444,9 @@ impl Notes {
                 .collect()
         });
         match self.sort_by.get() {
-            1 => shown.sort_by(|a, b| (b.created, b.id).cmp(&(a.created, a.id))),
+            1 => shown.sort_by_key(|n| std::cmp::Reverse((n.created, n.id))),
             2 => shown.sort_by_key(|n| n.display_title().to_lowercase()),
-            _ => shown.sort_by(|a, b| (b.edited, b.seq).cmp(&(a.edited, a.seq))),
+            _ => shown.sort_by_key(|n| std::cmp::Reverse((n.edited, n.seq))),
         }
         shown
     }
