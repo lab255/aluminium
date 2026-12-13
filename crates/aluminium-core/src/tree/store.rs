@@ -829,6 +829,13 @@ impl Tree {
                 Some(p) => *p = prop.clone(),
                 None => applied.push(prop.clone()),
             }
+            // `CornerRadius` and `CornerRadii` replace each other: only the
+            // one in effect stays, so the layout pass re-sends only it.
+            match prop {
+                Prop::CornerRadius(_) => applied.retain(|p| !matches!(p, Prop::CornerRadii(_))),
+                Prop::CornerRadii(_) => applied.retain(|p| !matches!(p, Prop::CornerRadius(_))),
+                _ => {}
+            }
         }
 
         // Keep the measurement context in sync for size-affecting props. A
