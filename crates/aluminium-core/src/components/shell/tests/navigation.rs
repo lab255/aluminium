@@ -8,7 +8,7 @@ use crate::headless::HeadlessUi;
 use crate::protocol::{Icon, ToolbarPlacement, WidgetKind, WindowId};
 use crate::reactive::{signal, Signal};
 use crate::theme::Platform;
-use crate::view::{Dyn, Text, TextInput};
+use crate::view::{Column, Dyn, Text, TextInput};
 use crate::{App, Window};
 
 const W: WindowId = WindowId(1);
@@ -686,4 +686,138 @@ fn a_compact_sidebars_test_ids_find_the_rows_on_screen() {
     ui.pointer_down(W, x, y, button);
     ui.pointer_up(W, x, y, button);
     assert!(ui.has_text("Showing Some(\"sent\")"), "the row chose it");
+}
+
+// ---------------------------------------------------------------------------
+// A detail pane (WS-11C2 notes: folders, notes, the note)
+
+fn notes(current: Signal<Option<&'static str>>, shown: Signal<bool>, toolbar: bool) -> App {
+    use crate::components::shell::{Command, CommandGroup, Commands, Toolbar, ToolbarItem};
+    let mut window = Window::new("Notes", move || {
+        NavigationSplit::new(
+            move || {
+                Sidebar::new(current)
+                    .label("Folders")
+                    .section(SidebarSection::untitled().item(SidebarItem::new("all", "All Notes")))
+            },
+            || Text::new("Note list"),
+        )
+        .detail(|| {
+            Column::new()
+                .child(Text::new("Note title"))
+                .child(TextInput::new().test_id("note.body"))
+        })
+        .detail_shown(shown)
+        .content_width(crate::theme::WidthRange::new(200.0, 260.0, 400.0))
+        .into()
+    })
+    .size(1200.0, 500.0);
+    let mut app = App::new();
+    if toolbar {
+        app = app.commands(|| {
+            Commands::new().command(CommandGroup::File, Command::new("note.new", "New Note"))
+        });
+        window = window.toolbar(|| Toolbar::new().item(ToolbarItem::command("note.new")).into());
+    }
+    app.window(window)
+}
+
+fn text_id(ui: &HeadlessUi, text: &str) -> crate::protocol::WidgetId {
+    ui.widgets
+        .iter()
+        .find(|(_, w)| w.text == text)
+        .map(|(id, _)| *id)
+        .unwrap_or_else(|| panic!("{text}"))
+}
+
+/// Wide: three panes, the content at its width and the detail taking the
+/// rest. Compact: the content and the detail stack, `detail_shown`
+/// choosing, with Back above the detail; neither is rebuilt.
+#[test]
+fn a_detail_is_a_third_pane_and_stacks_behind_back_at_compact_width() {
+    for (name, platform) in PLATFORMS {
+        for caps in CAPS {
+            let shown = signal(false);
+            let mut ui = mount(notes(signal(Some("all")), shown, false), platform, caps);
+            let body = ui.find_by_test_id("note.body").unwrap();
+            ui.type_text(body, "unsaved");
+            let list = text_id(&ui, "Note list");
+            assert_eq!(visible(&ui, "All Notes"), 1, "{name} {caps:?}");
+            assert!(
+                !ui.is_hidden(list) && !ui.is_hidden(body),
+                "{name} {caps:?}"
+            );
+            let (lf, bf) = (ui.absolute_frame(list), ui.absolute_frame(body));
+            assert!(lf.x + 150.0 < bf.x, "{name} {caps:?}: side by side");
+            let title = ui.absolute_frame(text_id(&ui, "Note title"));
+            assert!(
+                title.width > 600.0,
+                "{name} {caps:?}: the detail takes the rest: {title:?}"
+            );
+            assert!(tagged(&ui, tags::DETAIL_BACK).is_empty(), "{name} {caps:?}");
+
+            ui.resize(W, 500.0, 500.0);
+            assert!(!ui.is_hidden(list), "{name} {caps:?}: the stack's root");
+            assert!(ui.is_hidden(body), "{name} {caps:?}");
+            assert!(ui.absolute_frame(list).x < 50.0, "{name} {caps:?}");
+            assert_eq!(tagged(&ui, tags::SIDEBAR_SHOW).len(), 1, "{name} {caps:?}");
+
+            shown.set(true);
+            ui.flush();
+            assert!(ui.is_hidden(list), "{name} {caps:?}");
+            assert!(!ui.is_hidden(body), "{name} {caps:?}");
+            let title = ui.absolute_frame(text_id(&ui, "Note title"));
+            assert!(
+                title.x < 50.0 && title.width > 400.0,
+                "{name} {caps:?}: {title:?}"
+            );
+            assert!(
+                tagged(&ui, tags::SIDEBAR_SHOW).is_empty(),
+                "{name} {caps:?}: the sidebar is shown from the root"
+            );
+            let back = tagged(&ui, tags::DETAIL_BACK);
+            assert_eq!(back.len(), 1, "{name} {caps:?}");
+            assert_eq!(ui.widgets[&back[0]].a11y_label.as_deref(), Some("Back"));
+            assert_eq!(ui.widgets[&body].text, "unsaved", "{name} {caps:?}");
+
+            ui.click_id(back[0]);
+            assert!(!shown.get(), "{name} {caps:?}: Back clears it");
+            assert!(!ui.is_hidden(list) && ui.is_hidden(body), "{name} {caps:?}");
+
+            shown.set(true);
+            ui.resize(W, 1200.0, 500.0);
+            assert!(
+                !ui.is_hidden(list) && !ui.is_hidden(body),
+                "{name} {caps:?}"
+            );
+            assert!(tagged(&ui, tags::DETAIL_BACK).is_empty(), "{name} {caps:?}");
+            assert_eq!(
+                ui.find_by_test_id("note.body"),
+                Some(body),
+                "{name} {caps:?}"
+            );
+            assert_eq!(ui.widgets[&body].text, "unsaved", "{name} {caps:?}");
+        }
+    }
+}
+
+/// The toolbar's Show Sidebar item belongs to the stack's root: it goes
+/// while the detail is stacked over the content and comes back with Back.
+#[test]
+fn a_stacked_detail_releases_the_toolbars_sidebar_item() {
+    for (name, platform) in PLATFORMS {
+        let shown = signal(false);
+        let mut ui = mount(
+            notes(signal(Some("all")), shown, true),
+            platform,
+            Caps::Full,
+        );
+        ui.resize(W, 500.0, 500.0);
+        assert!(ui.toolbar_item(W, "Show Sidebar").is_some(), "{name}");
+        shown.set(true);
+        ui.flush();
+        assert!(ui.toolbar_item(W, "Show Sidebar").is_none(), "{name}");
+        ui.click_id(tagged(&ui, tags::DETAIL_BACK)[0]);
+        assert!(ui.toolbar_item(W, "Show Sidebar").is_some(), "{name}");
+    }
 }

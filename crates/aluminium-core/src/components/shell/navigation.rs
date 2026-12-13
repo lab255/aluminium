@@ -472,6 +472,12 @@ pub struct NavigationSplitProps {
     pub autosave: Option<String>,
     /// The title of the button that shows the collapsed sidebar.
     pub sidebar_title: String,
+    /// With a [`detail`](NavigationSplit::detail): the content pane's
+    /// width range beside it; `None`: the theme's sidebar width.
+    pub content_width: Option<WidthRange>,
+    /// The title of the button that goes back from a stacked detail to the
+    /// content.
+    pub back_title: String,
 }
 
 impl Default for NavigationSplitProps {
@@ -481,6 +487,8 @@ impl Default for NavigationSplitProps {
             collapse_below: COMPACT_WIDTH,
             autosave: None,
             sidebar_title: "Show Sidebar".to_string(),
+            content_width: None,
+            back_title: "Back".to_string(),
         }
     }
 }
@@ -496,6 +504,15 @@ impl Default for NavigationSplitProps {
 /// sidebar at the divider position it had. On a backend without split
 /// views the panes are composed from surfaces with fixed dividers, with
 /// the same collapsing.
+///
+/// With a [`detail`](Self::detail) the split has three panes: the
+/// sidebar, the content (a list of notes, say) at
+/// [`NavigationSplitProps::content_width`], and the detail (the note)
+/// taking the rest. Below `collapse_below` the content and the detail
+/// stack: the app's [`detail_shown`](Self::detail_shown) signal chooses
+/// which is shown, and a Back button above the detail clears it. The
+/// sidebar is shown from the stack's root (the content) only. Both stay
+/// built while hidden, so neither loses its state.
 ///
 /// Where the idiom presents settings as a page (Windows), the content
 /// pane shows the app's [`Settings`](super::Settings) when they are
@@ -521,6 +538,11 @@ pub struct NavigationSplit {
     pub content: Slot,
     /// The `inspector` slot.
     pub inspector: Option<Inspector>,
+    /// The `detail` slot: a third pane after the content. Built once.
+    pub detail: Option<Slot>,
+    /// Whether a stacked detail is shown rather than the content (at
+    /// compact width). `None`: the split's own, initially `false`.
+    pub detail_shown: Option<Signal<bool>>,
 }
 
 impl NavigationSplit {
@@ -533,7 +555,29 @@ impl NavigationSplit {
             sidebar: slot(sidebar),
             content: slot(content),
             inspector: None,
+            detail: None,
+            detail_shown: None,
         }
+    }
+
+    /// A third pane after the content (see the type's docs).
+    pub fn detail<D: Into<View>>(mut self, detail: impl Fn() -> D + 'static) -> Self {
+        self.detail = Some(slot(detail));
+        self
+    }
+
+    /// The signal that chooses between the content and the detail while
+    /// they stack: the app sets it when the user opens an item, and the
+    /// Back button clears it. It is left as it is when the window widens,
+    /// so narrowing again shows what was shown.
+    pub fn detail_shown(mut self, shown: Signal<bool>) -> Self {
+        self.detail_shown = Some(shown);
+        self
+    }
+
+    pub fn content_width(mut self, width: WidthRange) -> Self {
+        self.props.content_width = Some(width);
+        self
     }
 
     pub fn inspector(mut self, inspector: Inspector) -> Self {
@@ -590,12 +634,19 @@ fn build_split(split: NavigationSplit) -> View {
         sidebar,
         content,
         inspector,
+        detail,
+        detail_shown,
     } = split;
     let theme = use_theme();
     let (sidebar_width, idiom) = theme.with(|t| (t.layout.sidebar_width, t.idiom));
     let width = props.sidebar_width.unwrap_or(sidebar_width);
     let size = crate::use_window_size();
     let compact = memo(move || size.get().width < props.collapse_below);
+    // With a detail: whether it is shown stacked over the content.
+    let detail_shown = detail
+        .as_ref()
+        .map(|_| detail_shown.unwrap_or_else(|| crate::reactive::signal(false)));
+    let stacked_detail = move || compact.get() && detail_shown.is_some_and(|s| s.get());
 
     // The settings page, where the idiom has one.
     let context = shell_context();
@@ -707,7 +758,7 @@ fn build_split(split: NavigationSplit) -> View {
         let slot = window.sidebar_toggle;
         let owns = move || slot.with(|t| t.as_ref().is_some_and(|t| t.owner == owner));
         effect(move || {
-            let active = compact.get() && is_shown();
+            let active = compact.get() && is_shown() && !stacked_detail();
             untrack(|| {
                 if active && !owns() {
                     slot.set(Some(toggle.clone()));
@@ -725,7 +776,7 @@ fn build_split(split: NavigationSplit) -> View {
     let in_toolbar = move || window_shell.as_ref().is_some_and(|w| w.shell_toolbar.get());
     let sidebar_title = props.sidebar_title.clone();
     let reveal = show(
-        move || compact.get() && !in_toolbar(),
+        move || compact.get() && !in_toolbar() && !stacked_detail(),
         move || {
             let show_sidebar = show_sidebar.clone();
             Row::new()
@@ -744,6 +795,21 @@ fn build_split(split: NavigationSplit) -> View {
         },
     );
 
+    let main: View = match (detail, detail_shown) {
+        (Some(detail), Some(shown)) => {
+            let content_width = props.content_width.unwrap_or(sidebar_width);
+            content_and_detail(
+                &content,
+                &detail,
+                shown,
+                compact,
+                content_width,
+                props.back_title.clone(),
+                idiom.platform,
+            )
+        }
+        _ => crate::components::content::build_slot(&content),
+    };
     let mut content_column = Column::new()
         .grow()
         .child(reveal)
@@ -753,10 +819,10 @@ fn build_split(split: NavigationSplit) -> View {
                 Column::new()
                     .grow()
                     .hidden(move || open.get())
-                    .child(crate::components::content::build_slot(&content))
+                    .child(main)
                     .into()
             }
-            None => crate::components::content::build_slot(&content),
+            None => main,
         });
     if let (Some(open), Some(shell)) = (settings_open, page_settings.clone()) {
         content_column = content_column.child(show(
@@ -808,6 +874,85 @@ fn build_split(split: NavigationSplit) -> View {
         view = view.autosave(name);
     }
     view.into()
+}
+
+/// The content and the detail of a three-pane split: side by side, the
+/// content at its width; stacked below the compact width, with a Back
+/// button above the detail.
+// TODO(wave 5): a draggable divider between them needs a `SplitView` whose
+// panes can hide (the stacked case); until then it is fixed, like the
+// inspector's.
+fn content_and_detail(
+    content: &Slot,
+    detail: &Slot,
+    shown: Signal<bool>,
+    compact: crate::reactive::Memo<bool>,
+    width: WidthRange,
+    back_title: String,
+    platform: Platform,
+) -> View {
+    let stacked = move || compact.get() && shown.get();
+    let ideal = width.ideal.clamp(width.min, width.max.max(width.min));
+    let mut list = Column::new()
+        .hidden(move || compact.get() && shown.get())
+        .child(crate::components::content::build_slot(content));
+    {
+        let el = list.el_mut();
+        el.style.align_self = Some(Align::Stretch);
+        el.interaction.restyle = Some(Rc::new(move |style| {
+            if compact.get() {
+                // The stack's root takes the window.
+                style.width = crate::style::Dim::Auto;
+                style.flex_grow = 1.0;
+                style.flex_shrink = 1.0;
+                style.flex_basis = crate::style::Dim::Px(0.0);
+                style.min_width = crate::style::Dim::Px(0.0);
+            } else {
+                style.width = crate::style::Dim::Px(ideal);
+                style.flex_grow = 0.0;
+                style.flex_shrink = 1.0;
+                style.flex_basis = crate::style::Dim::Auto;
+                style.min_width = crate::style::Dim::Px(width.min);
+            }
+        }));
+    }
+    let back = show(stacked, move || {
+        let icon = if platform == Platform::Windows {
+            Icon::ArrowLeft
+        } else {
+            Icon::ChevronLeft
+        };
+        Row::new()
+            .padding(Space::Xs)
+            .child(slot_tagged(
+                Surface::new()
+                    .a11y_role(crate::protocol::AccessibilityRole::Button)
+                    .a11y_label(back_title.clone())
+                    .tooltip(back_title.clone())
+                    .padding(Space::Xxs)
+                    .on_click(move || shown.set(false))
+                    .child(crate::view::icons::icon(icon)),
+                tags::DETAIL_BACK,
+            ))
+            .into()
+    });
+    let mut detail_column = Column::new()
+        .grow()
+        .hidden(move || compact.get() && !shown.get())
+        .child(back)
+        .child(crate::components::content::build_slot(detail));
+    {
+        let el = detail_column.el_mut();
+        el.style.flex_basis = crate::style::Dim::Px(0.0);
+        el.style.align_self = Some(Align::Stretch);
+    }
+    Row::new()
+        .grow()
+        .align(Align::Stretch)
+        .child(list)
+        .child(crate::view::Divider::new().hidden(move || compact.get()))
+        .child(detail_column)
+        .into()
 }
 
 /// The settings-open signal of a page-presenting shell.

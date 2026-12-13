@@ -81,6 +81,8 @@ pub mod tags {
     pub const SIDEBAR_SHOW: &str = "sidebar.show";
     /// The primary menu's items, where the idiom has one.
     pub const PRIMARY_MENU_ITEM: &str = "primary.menu.item";
+    /// The button that goes back from a stacked detail to the content.
+    pub const DETAIL_BACK: &str = "detail.back";
     /// The row of a sidebar's footer actions.
     pub const SIDEBAR_ACTIONS: &str = "sidebar.actions";
     /// A button made from a command ([`CommandButton`](super::CommandButton))
