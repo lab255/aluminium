@@ -1,0 +1,6 @@
+window 1 "Counter" 320x220
+  Scroll #1 [0,0 320x220]
+    Label #2 "Count: 0" [98,57 125x37]
+    Button #3 "−1" [114,102 40x27]
+    Button #4 "+1" [166,102 40x27]
+    Button #5 "Reset" [129,137 62x27] disabled
