@@ -82,17 +82,19 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             view.refresh_colors();
         }
         Prop::BorderWidth(width) => {
+            view.ivars().explicit_border_width.set(true);
+            view.ivars().role_border_width.set(false);
             if let Some(layer) = backing_layer(view) {
                 let _: () = unsafe { msg_send![&*layer, setBorderWidth: f64::from(width)] };
             }
             view.update_border_stroke();
         }
         Prop::CornerRadius(radius) => {
-            view.ivars().radii.set(CornerRadii::all(radius));
+            view.ivars().radii.set(Some(CornerRadii::all(radius)));
             view.update_shape();
         }
         Prop::CornerRadii(radii) => {
-            view.ivars().radii.set(radii);
+            view.ivars().radii.set(Some(radii));
             view.update_shape();
         }
         Prop::Shadow(shadow) => {
@@ -208,8 +210,15 @@ pub(super) struct SurfaceViewIvars {
     /// `Shadow`, with its colour kept as an `NSColor` to resolve again
     /// when the appearance changes.
     shadow: RefCell<Option<(Retained<NSColor>, Shadow)>>,
-    /// `CornerRadius` or `CornerRadii`.
-    radii: Cell<CornerRadii>,
+    /// `CornerRadius` or `CornerRadii`; `None` until the app sets one (an
+    /// explicit zero is kept over a role's radius).
+    radii: Cell<Option<CornerRadii>>,
+    /// Whether the app set `BorderWidth` (an explicit zero is kept over a
+    /// role's outline).
+    explicit_border_width: Cell<bool>,
+    /// Whether the layer's border width is the role's 1 pt outline, to
+    /// take away with the role.
+    role_border_width: Cell<bool>,
     tracking: RefCell<Option<Retained<NSTrackingArea>>>,
     /// The `Material` prop; `None` draws `background` on this view's layer.
     material: Cell<Option<aluminium_core::Material>>,
@@ -527,7 +536,9 @@ impl SurfaceView {
             pressed: Cell::new(false),
             pointer: Cell::new(PointerMask::NONE),
             shadow: RefCell::new(None),
-            radii: Cell::new(CornerRadii::all(0.0)),
+            radii: Cell::new(None),
+            explicit_border_width: Cell::new(false),
+            role_border_width: Cell::new(false),
             tracking: RefCell::new(None),
             material: Cell::new(None),
             pending_material: Cell::new(None),
@@ -717,12 +728,10 @@ impl SurfaceView {
     /// `CornerRadius`/`CornerRadii`, or the role's radius when the app set
     /// none.
     fn effective_radii(&self) -> CornerRadii {
-        let radii = self.ivars().radii.get();
-        if radii != CornerRadii::all(0.0) {
-            return radii;
-        }
-        self.role_look()
-            .map_or(radii, |look| CornerRadii::all(look.radius))
+        self.ivars()
+            .radii
+            .get()
+            .unwrap_or_else(|| CornerRadii::all(self.role_look().map_or(0.0, |look| look.radius)))
     }
 
     fn update_visual(&self) {
@@ -793,13 +802,16 @@ impl SurfaceView {
         if let Some(border) = &border {
             set_layer_color(self, self, LayerColor::Border, Some(border));
         }
-        // A role's outline is 1 pt (a BorderWidth prop sets its own width).
-        if explicit_border.is_none() && role_border.is_some() {
-            if let Some(layer) = backing_layer(self) {
-                let width: f64 = unsafe { msg_send![&*layer, borderWidth] };
-                if width == 0.0 {
-                    let _: () = unsafe { msg_send![&*layer, setBorderWidth: 1.0f64] };
+        // A role's outline is 1 pt (a BorderWidth prop sets its own width),
+        // and goes with the role.
+        if !self.ivars().explicit_border_width.get() {
+            let outlined = explicit_border.is_none() && role_border.is_some();
+            if outlined != self.ivars().role_border_width.get() {
+                if let Some(layer) = backing_layer(self) {
+                    let width = if outlined { 1.0f64 } else { 0.0 };
+                    let _: () = unsafe { msg_send![&*layer, setBorderWidth: width] };
                 }
+                self.ivars().role_border_width.set(outlined);
             }
         }
         let shadow = self

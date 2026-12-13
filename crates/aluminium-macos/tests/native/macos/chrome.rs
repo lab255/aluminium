@@ -59,6 +59,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_composite_reports_its_text_bearing_childs_baseline,
     ),
     (
+        "chrome::an_explicit_zero_beats_the_role_and_the_role_leaves_nothing_behind",
+        an_explicit_zero_beats_the_role_and_the_role_leaves_nothing_behind,
+    ),
+    (
         "chrome::a_toolbar_click_runs_its_handler_and_a_disabled_item_does_not",
         a_toolbar_click_runs_its_handler_and_a_disabled_item_does_not,
     ),
@@ -1200,6 +1204,49 @@ fn surface_roles_paint_appkits_own_looks() {
 /// The sidebar row height follows the user's sidebar icon size, and the
 /// scroll gutter the scroller style: zero for overlay scrollers, a legacy
 /// scroller's own width otherwise (read from a real scroll view).
+/// A card the app gives `CornerRadius(0)` and `BorderWidth(0)` is square
+/// and unoutlined; a card whose role is taken away loses the role's radius
+/// and outline.
+fn an_explicit_zero_beats_the_role_and_the_role_leaves_nothing_behind() {
+    use aluminium_core::protocol::{Mutation, Prop};
+    let card = |id: &'static str| {
+        Surface::new()
+            .role(aluminium_core::SurfaceRole::Card)
+            .width(200.0)
+            .height(60.0)
+            .test_id(id)
+    };
+    let app = App::new().window(
+        Window::new("Roles", move || {
+            Column::new()
+                .padding(20.0)
+                .gap(10.0)
+                .child(card("square").corner_radius(0.0).border_width(0.0))
+                .child(card("plain"))
+                .into()
+        })
+        .size(300.0, 200.0),
+    );
+    let mut driver = driver(app);
+    let square = driver.view(by_test_id(&driver, "square")).unwrap();
+    let layer = square.layer().unwrap();
+    assert_eq!(layer.cornerRadius(), 0.0, "an explicit zero radius");
+    assert_eq!(layer.borderWidth(), 0.0, "an explicit zero border");
+
+    let plain = by_test_id(&driver, "plain");
+    let layer = driver.view(plain).unwrap().layer().unwrap();
+    assert_eq!(layer.cornerRadius(), 12.0);
+    assert_eq!(layer.borderWidth(), 1.0);
+    driver.apply(vec![Mutation::SetProp {
+        id: plain,
+        prop: Prop::SurfaceRole(None),
+    }]);
+    driver.pump(SETTLE);
+    let layer = driver.view(plain).unwrap().layer().unwrap();
+    assert_eq!(layer.cornerRadius(), 0.0, "the role's radius went with it");
+    assert_eq!(layer.borderWidth(), 0.0, "the role's outline went with it");
+}
+
 fn sidebar_rows_and_the_scroll_gutter_follow_the_user_settings() {
     use objc2_app_kit::{NSScroller, NSScrollerStyle};
     use objc2_foundation::NSUserDefaults;
