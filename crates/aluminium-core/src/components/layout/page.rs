@@ -61,6 +61,8 @@ pub struct PageProps {
     /// The control size the page's controls inherit (see
     /// [`ControlSizeScope`]); `None` leaves them as they are.
     pub control_size: Option<ControlSize>,
+    /// A stable identifier for UI tests (see [`Page::test_id`]).
+    pub test_id: Option<String>,
 }
 
 impl Default for PageProps {
@@ -72,6 +74,7 @@ impl Default for PageProps {
             spacing: Length::Space(Space::Control, 1.0),
             scroll: PageScroll::Automatic,
             control_size: None,
+            test_id: None,
         }
     }
 }
@@ -128,6 +131,14 @@ impl Page {
     /// [`TextRole::Title1`] heading.
     pub fn title(mut self, title: impl Into<String>) -> Self {
         self.props.title = Some(title.into());
+        self
+    }
+
+    /// A stable identifier for UI tests: the page's scroll view gets `id`
+    /// (a page with [`PageScroll::Never`] has no native view of its own),
+    /// and its [`title`](Page::title) heading `"{id}.title"`.
+    pub fn test_id(mut self, id: impl Into<String>) -> Self {
+        self.props.test_id = Some(id.into());
         self
     }
 
@@ -231,6 +242,7 @@ impl From<Page> for View {
             spacing,
             scroll,
             control_size,
+            test_id,
         } = page.props;
         let scrolls = scroll == PageScroll::Automatic;
         let mut content: Vec<View> = if scrolls {
@@ -239,7 +251,11 @@ impl From<Page> for View {
             page.content
         };
         if let Some(title) = title {
-            content.insert(0, Text::new(title).text_style(TextRole::Title1).into());
+            let mut heading = Text::new(title).text_style(TextRole::Title1);
+            if let Some(id) = &test_id {
+                heading = heading.test_id(format!("{id}.title"));
+            }
+            content.insert(0, heading.into());
         }
         // The readable column: as wide as the page up to the theme's
         // maximum, and as tall as the page, so a growing child gets the
@@ -269,11 +285,12 @@ impl From<Page> for View {
             // the page when it is shorter (its `Spacer`s and growing
             // children act on the whole page).
             let body = edit_style(body.into(), |s| s.min_height = Dim::Percent(100.0));
-            Scroll::new(body)
-                .grow()
-                .min_height(0.0)
-                .margin(insets)
-                .into()
+            let scroll = Scroll::new(body);
+            let scroll = match test_id {
+                Some(id) => scroll.test_id(id),
+                None => scroll,
+            };
+            scroll.grow().min_height(0.0).margin(insets).into()
         } else {
             body.grow().min_height(0.0).margin(insets).into()
         };

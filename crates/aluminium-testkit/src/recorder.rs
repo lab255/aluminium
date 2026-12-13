@@ -231,6 +231,14 @@ impl Mirror {
                 Mutation::SetWindowTitle { window, title } => {
                     self.window_mut(*window).title = title.clone();
                 }
+                // WS-9 Phase D: changes nothing the mirror compares, but only
+                // an open window may get one.
+                Mutation::SetWindowBackground { window, .. } => {
+                    assert!(
+                        self.windows.get(window).is_some_and(|w| w.open),
+                        "contract: SetWindowBackground for a window that is not open: {window:?}"
+                    );
+                }
                 Mutation::Create {
                     id,
                     kind,

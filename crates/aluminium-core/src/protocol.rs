@@ -910,6 +910,11 @@ pub struct Capabilities {
     /// before any button (see "Keyboard dispatch"). The core gives a
     /// popover's scrim the Cancel role, so Escape dismisses it.
     pub surface_button_roles: bool,
+    /// Honours `Mutation::SetWindowBackground`, repainting an open window
+    /// (and its title bar where the platform allows). Without it the core
+    /// does not send it, and a design kit's window keeps the platform's
+    /// background.
+    pub window_background_updates: bool,
 }
 
 /// A settable property of a native widget.
@@ -1433,6 +1438,19 @@ pub enum Mutation {
     /// widget in no scroll view. Always supported.
     ScrollToVisible {
         id: WidgetId,
+    },
+    /// Replace a window's background, as `CreateWindow`'s `background` sets
+    /// it (WS-9 Phase D). `Solid` paints the window, title bar included
+    /// where the platform allows, with the colour; `Default` gives the
+    /// window back to the platform. The core sends it for a window whose
+    /// theme paints its own window ([`Theme::window_background`]) when that
+    /// colour or the window's appearance changes, and only to a backend
+    /// with [`Capabilities::window_background_updates`].
+    ///
+    /// [`Theme::window_background`]: crate::theme::Theme::window_background
+    SetWindowBackground {
+        window: WindowId,
+        background: WindowBackground,
     },
 }
 

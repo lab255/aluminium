@@ -69,7 +69,11 @@ pub(crate) use store::{TextOutcome, Tree};
 /// Version 2 (WS-1 Phase D): `WindowOptions` and `Mutation::CreateWindow`
 /// gained `style` and `subtitle`, and the vocabulary gained the Phase D
 /// props, mutations and events.
-pub const PROTOCOL_VERSION: u32 = 2;
+///
+/// Version 3 (WS-9 Phase D): `Mutation::SetWindowBackground` and
+/// `Capabilities::window_background_updates`. (WS-1D2's #43 also takes 3;
+/// whichever merges second takes the next number.)
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust
