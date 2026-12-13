@@ -322,18 +322,7 @@ fn the_window_is_titled_with_its_pane() {
 
 #[test]
 fn every_scene_name_is_known() {
-    for scene in [
-        "general",
-        "appearance",
-        "accounts",
-        "accounts.banner-dismissed",
-        "notifications",
-        "notifications.disabled",
-        "advanced.errors",
-        "advanced.reset-alert",
-        "compact",
-        "search",
-    ] {
+    for scene in SCENES {
         assert!(settings::scene(Prefs::new(), scene).is_some(), "{scene}");
     }
     assert_eq!(settings::scene(Prefs::new(), "nope"), None);
@@ -470,4 +459,77 @@ fn removing_an_account_disposes_its_data() {
         "the removed account's password is still alive"
     );
     assert!(account.name.try_with(|_| ()).is_err());
+}
+
+/// The capture scenes (`WAVE4B.md` §3.4), as `settings::scene` names them.
+const SCENES: [&str; 10] = [
+    "general",
+    "appearance",
+    "accounts",
+    "accounts.banner-dismissed",
+    "notifications",
+    "notifications.disabled",
+    "advanced.errors",
+    "advanced.reset-alert",
+    "compact",
+    "search",
+];
+
+/// Each capture scene's accessibility tree, and its open alert, against
+/// the snapshot in `tests/a11y/<scene>.txt` (`ALUMINIUM_BLESS=1` rewrites
+/// them; review the diff). The trees come from the headless backend.
+#[test]
+fn every_capture_scene_matches_its_accessibility_snapshot() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/a11y");
+    let bless = std::env::var("ALUMINIUM_BLESS").is_ok_and(|v| !v.is_empty() && v != "0");
+    let mut failures = Vec::new();
+    for name in SCENES {
+        let p = Prefs::new();
+        let size = settings::scene(p, name).expect("a known scene");
+        let mut ui = HeadlessUi::new(settings::app_sized(p, size));
+        ui.flush();
+        let mut actual = ui.a11y_tree();
+        if name == "advanced.reset-alert" {
+            ui.click("Reset All Settings…");
+            let (_, alert) = ui.only_alert();
+            actual.push_str(&format!("alert {:?}\n", alert.title));
+            for b in &alert.buttons {
+                actual.push_str(&format!("  button {:?} {:?}\n", b.title, b.role));
+            }
+        }
+        let path = dir.join(format!("{name}.txt"));
+        if bless {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(&path, &actual).unwrap();
+            continue;
+        }
+        match std::fs::read_to_string(&path) {
+            Ok(expected) if expected.replace("\r\n", "\n") == actual => {}
+            Ok(_) => failures.push(format!("{name}: differs from {}", path.display())),
+            Err(e) => failures.push(format!("{name}: {} ({e})", path.display())),
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{}\n(ALUMINIUM_BLESS=1 rewrites them; review the diff)",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn a_capture_scene_holds_the_export_progress_still() {
+    // Outside a scene the export advances on its timer.
+    let (mut ui, p) = launch();
+    ui.advance_timers(2_000);
+    ui.flush();
+    assert_ne!(p.export.get(), Some(0.55), "the export advances");
+    // In a capture scene it shows the same progress however long it runs.
+    let p = Prefs::new();
+    let size = settings::scene(p, "advanced.errors").unwrap();
+    let mut ui = HeadlessUi::new(settings::app_sized(p, size));
+    ui.flush();
+    ui.advance_timers(10_000);
+    ui.flush();
+    assert_eq!(p.export.get(), Some(0.55));
+    assert!(ui.has_text("55%"));
 }

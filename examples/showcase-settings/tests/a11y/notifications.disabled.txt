@@ -1,0 +1,36 @@
+window "Notifications"
+  split-group
+    group "Settings"
+      scroll-area
+        list "Settings" focusable
+          list-item "General"
+          list-item "Appearance"
+          list-item "Accounts"
+          list-item "Notifications" selected
+          list-item "Advanced"
+    scroll-area
+      text "Allow notifications"
+      switch "Allow notifications"
+      text "Notify me about"
+      text "Mentions"
+      switch "Mentions" checked disabled
+      separator
+      text "Replies"
+      switch "Replies" checked disabled
+      separator
+      text "Weekly summary"
+      switch "Weekly summary" disabled
+      text "Quiet hours"
+      text "Enabled"
+      switch "Enabled" checked disabled
+      separator
+      text "From"
+      spin-button "From" value=22 disabled
+      text ":"
+      spin-button "From, minutes" value=0 disabled
+      separator
+      text "To"
+      spin-button "To" value=7 disabled
+      text ":"
+      spin-button "To, minutes" value=0 disabled
+      text "Notifications are silenced between these times."

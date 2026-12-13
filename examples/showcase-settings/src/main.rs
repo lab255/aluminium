@@ -256,6 +256,9 @@ pub struct Prefs {
     pub cache_used: Signal<String>,
     /// The diagnostics export's progress, `None` while none is running.
     pub export: Signal<Option<f64>>,
+    /// Whether the export advances on its timer. A capture scene holds it
+    /// still, so every capture shows the same progress.
+    pub export_ticks: Signal<bool>,
 
     /// Ask to reset once the window is up (a capture aid: the reset alert
     /// scene).
@@ -300,6 +303,7 @@ impl Prefs {
             // The sample opens with an export under way, so its progress
             // shows (`WAVE4B.md` §3.4); its timer is frozen under test.
             export: signal(Some(0.55)),
+            export_ticks: signal(true),
             startup_reset_alert: signal(false),
         };
         prefs.reset();
@@ -1030,7 +1034,11 @@ pub fn ui(p: Prefs) -> View {
         };
         untrack(|| set_appearance(appearance));
     });
-    let timer = aluminium::interval(EXPORT_TICK_MS, move || p.advance_export());
+    let timer = aluminium::interval(EXPORT_TICK_MS, move || {
+        if p.export_ticks.get_untracked() {
+            p.advance_export();
+        }
+    });
     on_cleanup(move || timer.cancel());
     if p.startup_reset_alert.get_untracked() {
         // After the window is shown: one tick of the export timer's period.
@@ -1081,11 +1089,13 @@ pub fn app(p: Prefs) -> App {
 }
 
 /// Put the app in the state of the capture scene `name` (`WAVE4B.md`
-/// §3.4; `tests/visual/scenes/settings.scenes` drives the same states
+/// §3.4; `tests/visual/scenes/showcase-settings.scenes` drives the same states
 /// through the UI). Returns the window size the scene is captured at, or
 /// `None` for an unknown scene.
 pub fn scene(p: Prefs, name: &str) -> Option<(f32, f32)> {
     let go = |pane| p.pane.set(Some(pane));
+    // The export shows the same progress in every capture.
+    p.export_ticks.set(false);
     match name {
         "" | "general" => {}
         "appearance" => go(Pane::Appearance),
