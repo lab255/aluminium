@@ -387,10 +387,10 @@ interactive widget labelled) and `polish.rs` (every pane under the three
 presets through `polish::check_scene`, and the row metrics above). Capture
 scenes are in `tests/visual/scenes/showcase-settings.scenes`. Manual macOS
 and Linux captures are in `docs/design/screens/wave4/settings/`; Windows is
-captured by CI. Natively, two scenes are expected to fail until their
-driver hooks exist: `advanced-reset-alert` needs `hold_next_alert` (owner
-WS-7) and `search` needs `type_in_toolbar_search` (WS-4, WS-6) on AppKit
-and GTK. Both pass headless.
+captured by CI. Two scenes are commented out until the native drivers
+can capture them (each with a TODO and owner in the scenes file): the
+Reset alert (WS-7, WS-5) and the toolbar search (WS-5, WS-6). Both are
+covered headless by `behaviour.rs`.
 
 `DESIGN_SYSTEM.md` §5.2 rows it covers: App and Window, NavigationSplit and
 Sidebar, Toolbar (search), Form, Section and Field (every field type), List
