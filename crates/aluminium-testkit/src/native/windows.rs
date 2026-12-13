@@ -181,7 +181,10 @@ pub fn launch_production(app: App) -> Result<NativeDriver, String> {
 /// new window hears of it (a `WM_MOUSEMOVE` on showing) varies from run to
 /// run, so the same scene captured twice differed (a hovered text field's
 /// border, after `Auto` turned themed on Win32 in #47). Parked, a hover
-/// already shown ends (`WM_MOUSELEAVE`) and none starts.
+/// already shown ends and none starts: every surface is told the pointer
+/// left (the driver's `Hover(false)`, a posted `WM_MOUSELEAVE`, which does
+/// not depend on the desktop delivering input), and from then on the
+/// driver drops the moves Windows generates itself.
 pub fn steady_for_capture(native: &mut NativeDriver) -> String {
     native.park_cursor();
     native
@@ -197,10 +200,24 @@ pub fn steady_for_capture(native: &mut NativeDriver) -> String {
 }
 
 impl NativeDriver {
-    /// Move the real cursor to a corner of the virtual screen that no
+    /// End every surface's hover (the driver's `Hover(false)` on each),
+    /// then move the real cursor to a corner of the virtual screen that no
     /// window of the app covers (left where it is if every corner is
-    /// covered), and let the backend see it leave.
+    /// covered), so none starts again.
     fn park_cursor(&mut self) {
+        let surfaces: Vec<WidgetId> = self
+            .driver
+            .widgets()
+            .into_iter()
+            .filter(|&id| {
+                self.driver
+                    .snapshot(id)
+                    .is_some_and(|s| s.kind == aluminium_core::WidgetKind::Surface)
+            })
+            .collect();
+        for id in surfaces {
+            self.driver.perform(id, NativeAction::Hover(false));
+        }
         use windows::Win32::Foundation::POINT;
         use windows::Win32::UI::WindowsAndMessaging::{
             GetSystemMetrics, SetCursorPos, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
@@ -550,9 +567,6 @@ mod tests {
     #[test]
     fn steadying_a_capture_ends_a_hover_left_by_the_cursor() {
         use aluminium_core::theme::{ControlStyle, ThemeScope};
-        use windows::Win32::Foundation::POINT;
-        use windows::Win32::Graphics::Gdi::ClientToScreen;
-        use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
         let hovered = std::rc::Rc::new(std::cell::Cell::new(false));
         let h = hovered.clone();
         let app = App::new().window(
@@ -576,17 +590,25 @@ mod tests {
             .size(300.0, 120.0),
         );
         let mut native = launch_production(app).expect("start the Win32 backend");
-        let hwnd = native.hwnd(WindowId(1)).expect("the window");
-        // Into the field: 20pt padding, then the field (at 1x on CI; the
-        // centre stays inside at any scale up to 2x).
-        let mut point = POINT { x: 60, y: 30 };
-        // SAFETY: plain window-manager and cursor calls on a live window.
-        unsafe {
-            let _ = ClientToScreen(hwnd, &mut point);
-            SetCursorPos(point.x, point.y).expect("SetCursorPos");
-        }
+        // The pointer over the surface as the driver puts it there (the
+        // real cursor moved, and the move posted, so it holds on a desktop
+        // that delivers no input, as the check job's): the surface around
+        // the field is the first surface built.
+        let wrapper = native
+            .driver
+            .widgets()
+            .into_iter()
+            .filter(|&id| {
+                native
+                    .driver
+                    .snapshot(id)
+                    .is_some_and(|s| s.kind == aluminium_core::WidgetKind::Surface)
+            })
+            .min()
+            .expect("the surface");
+        native.perform(wrapper, NativeAction::Hover(true));
         native.pump(Duration::from_millis(300));
-        assert!(hovered.get(), "the cursor over the field hovers it");
+        assert!(hovered.get(), "the pointer over the surface hovers it");
         steady_for_capture(&mut native);
         assert!(!hovered.get(), "a steadied capture shows no hover");
     }
