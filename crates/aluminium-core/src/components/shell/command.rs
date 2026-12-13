@@ -566,6 +566,7 @@ fn app_items_for(idiom: &Idiom, slot: AppSlot, shell: &Rc<ShellShared>) -> Vec<V
 /// The App group as four sections: About, Settings, the app's own App
 /// commands, Quit. Role commands the app declared take their role item's
 /// place.
+// Four slots: About, Settings, the app's own items, Quit.
 fn app_menu_items(shell: &Rc<ShellShared>, idiom: &Idiom, own: &[Command]) -> [Vec<MenuItem>; 4] {
     let name = shell.name();
     let set = shell.commands();

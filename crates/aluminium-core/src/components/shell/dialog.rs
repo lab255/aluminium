@@ -527,7 +527,7 @@ impl Dialog {
                 .a11y_hidden(true)
                 .on_click(move || choose_outside(cancel));
             scrim.el_mut().style = crate::style::Style {
-                absolute: Some([Some(0.0); 4]),
+                absolute: Some([Some(0.0); 4]), // pinned on all four edges
                 ..crate::style::Style::default()
             };
             if roles_cap && cancel.is_some() {

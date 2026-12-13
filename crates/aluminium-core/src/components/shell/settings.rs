@@ -260,7 +260,7 @@ pub(crate) fn settings_window(
             pane_view(&build, current)
         }
     })
-    .size(600.0, 480.0);
+    .size(600.0, 480.0); // System Settings-like form window (see above)
     if !many && titles.len() > 1 {
         window = window.toolbar(move || {
             let mut toolbar = crate::view::Toolbar::new();

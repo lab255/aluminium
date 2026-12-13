@@ -627,7 +627,7 @@ fn overlay_sidebar(sidebar: &Slot, close: Rc<RefCell<Option<OverlayHandle>>>, wi
         .a11y_hidden(true)
         .on_click(dismiss.clone());
     scrim.el_mut().style = crate::style::Style {
-        absolute: Some([Some(0.0); 4]),
+        absolute: Some([Some(0.0); 4]), // pinned on all four edges
         ..crate::style::Style::default()
     };
     let panel = Surface::new()
