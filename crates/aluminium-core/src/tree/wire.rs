@@ -99,7 +99,8 @@ mod style {
     use crate::components::layout::{ColumnWidth, GridCollapse, GridColumn};
     use crate::protocol::{ControlSize, FontFamily, FontWeight, Rgba, TextAlign};
     use crate::style::{
-        Align, Dim, Edges, GridCell, GridFloor, GridTemplate, Justify, LayoutSemantics, LayoutTokens, Style,
+        Align, Dim, Edges, GridCell, GridFloor, GridTemplate, Justify, LayoutSemantics,
+        LayoutTokens, Style,
     };
     use crate::theme::{Insets, Length};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -640,7 +641,8 @@ mod tests {
         TextEdit, WidgetId, WidgetKind, WindowId,
     };
     use crate::style::{
-        Align, Dim, Edges, GridCell, GridFloor, GridTemplate, Justify, LayoutSemantics, LayoutTokens, Style,
+        Align, Dim, Edges, GridCell, GridFloor, GridTemplate, Justify, LayoutSemantics,
+        LayoutTokens, Style,
     };
     use crate::theme::{ColorToken, Insets, Length, Space};
 
