@@ -262,6 +262,35 @@ fn an_alert_with_suppression_is_a_dialog_that_records_the_checkbox() {
     }
 }
 
+/// The suppression checkbox's state lives as long as its dialog: closing
+/// the alert disposes it, so showing an alert again and again holds no
+/// more state than showing it once.
+#[test]
+fn the_suppression_checkbox_state_goes_with_its_dialog() {
+    let suppressed = signal(false);
+    let app = App::new().window(Window::new("t", move || {
+        Column::new()
+            .child(Button::new("Delete").on_click(move || {
+                Alert::new("Delete the note?")
+                    .action(AlertAction::destructive("Delete"))
+                    .action(AlertAction::cancel())
+                    .suppression("Don't ask again", suppressed)
+                    .show();
+            }))
+            .into()
+    }));
+    let mut ui = mount(app, Platform::MacOS, Caps::Full);
+    ui.click("Delete");
+    let checkbox = crate::components::shell::dialog::LAST_SUPPRESSION
+        .with(|l| l.get())
+        .expect("the checkbox's signal");
+    assert_eq!(checkbox.try_get(), Some(false), "alive while shown");
+    ui.toggle("Don't ask again");
+    ui.press_key(W, Key::Escape, Modifiers::NONE);
+    assert!(suppressed.get(), "written when it closes");
+    assert_eq!(checkbox.try_get(), None, "disposed with the dialog");
+}
+
 #[test]
 fn return_under_a_dialog_chooses_the_dialogs_default_not_the_documents() {
     for in_field in [false, true] {

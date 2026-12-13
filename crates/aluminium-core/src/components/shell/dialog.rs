@@ -365,19 +365,29 @@ impl Alert {
             self.props.actions.clone()
         };
         let roles = normalise(&actions);
-        let checked =
-            crate::reactive::without_scope(|| crate::reactive::signal(suppressed.get_untracked()));
+        // The checkbox's signal lives in the dialog's scope and goes with
+        // it; the state it last held outlives it here.
+        let checked = Rc::new(std::cell::Cell::new(suppressed.get_untracked()));
         let message = self.props.message.clone();
+        let state = checked.clone();
         let content = move || {
             let mut column = crate::view::Column::new().gap(Space::Related);
             if let Some(message) = &message {
                 column = column.child(Text::new(message.clone()).wrap());
             }
-            column.child(crate::view::Checkbox::new(title.clone()).bind(checked))
+            let local = crate::reactive::signal(state.get());
+            #[cfg(test)]
+            LAST_SUPPRESSION.with(|l| l.set(Some(local)));
+            let state = state.clone();
+            column.child(
+                crate::view::Checkbox::new(title.clone())
+                    .bind(local)
+                    .on_toggle(move |v| state.set(v)),
+            )
         };
         let done = RefCell::new(Some(done));
         let mut dialog = Dialog::new(self.props.title.clone(), content).on_action(move |index| {
-            suppressed.set(checked.get_untracked());
+            suppressed.set(checked.get());
             if let Some(done) = done.borrow_mut().take() {
                 done(index, index.map(|i| roles[i]));
             }
@@ -387,6 +397,14 @@ impl Alert {
         }
         dialog.show();
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The signal of the suppression checkbox last built, for the test
+    /// that it is disposed with its dialog.
+    pub(crate) static LAST_SUPPRESSION: std::cell::Cell<Option<crate::reactive::Signal<bool>>> =
+        const { std::cell::Cell::new(None) };
 }
 
 // ---------------------------------------------------------------------------
