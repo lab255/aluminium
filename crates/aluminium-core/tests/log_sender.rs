@@ -280,11 +280,11 @@ fn sender_without_a_current_core_is_none() {
 
 #[test]
 fn a_log_view_wraps_unless_told_not_to() {
-    let mut ui = app(|| LogView::new(&LogHandle::new()).into());
+    let ui = app(|| LogView::new(&LogHandle::new()).into());
     let log = ui.only(WidgetKind::LogView);
     assert!(ui.widgets[&log].wrap, "wraps by default");
 
-    let mut ui = app(|| LogView::new(&LogHandle::new()).wrap(false).into());
+    let ui = app(|| LogView::new(&LogHandle::new()).wrap(false).into());
     let log = ui.only(WidgetKind::LogView);
     assert!(!ui.widgets[&log].wrap);
 }
