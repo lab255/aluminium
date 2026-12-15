@@ -1448,10 +1448,12 @@ Dependencies: WS-10 Phase B's API on `main` to start, and its implementation to 
 | **3b** | WS-1 Phase D · WS-2 Phase B · WS-4 Phase C · WS-5 Phase C · WS-6 Phase C · WS-7 Phase C · WS-8 Phase B · WS-9 Phase B · WS-9 Phase C · WS-10 Phase A · WS-11 Phase A | native chrome; shell components; composites below the seam; Node and Bun |
 | **4a** | WS-1 Phase D2 · WS-2 Phase C · WS-3 Phase B · WS-4 Phase D · WS-4 Phase E · WS-5 Phase D · WS-6 Phase D · WS-7 Phase D · WS-8 Phase C · WS-10 Phase B · WS-11 Phase B | the gallery and sample apps; the Windows themed default; Appliance on macOS |
 | **4b** (starts when WS-10 Phase B's API is on `main`) | WS-9 Phase D · WS-11 Phase C (four agents) · WS-5 Phase E · WS-6 Phase E | the polish gate; the design system in TypeScript |
-| **5** | WS-7 Phase E · WS-8 Phase D | virtualised lists (wave 6) |
-| **6** (outline only) | WS-1 Phase E and backend phases for a virtualised list and table behind the `List` API | — |
+| **5-0** (first) | W5-B1 (`LogSender`, log wrapping) · W5-B2 (window autosave, focus and activation; an open menu is a snapshot) · W5-B3 (`AlertBehavior`, `WindowActivation`) | Appliance, the first app built on the toolkit |
+| **5a** and **5b** (side by side) | 5a: a trustworthy test harness (WS-7, with driver hooks from WS-4, WS-5 and WS-6) · 5b: widget fixes on AppKit, Win32, GTK and in the core layout, and WS-2 Phase C2 | the polish gate; wave 6 builds on 5b's list and form fixes |
+| **5c** | WS-7 Phase E, the polish gate | wave 6 |
+| **6** | Fourteen phases, two at a time: the virtualised list and table, the date and colour pickers, the terminal cell grid, form-row icon and subtitle, and WS-8 Phase D. See [`WAVE6.md`](WAVE6.md) §9. | — |
 
-Rows for waves 3 onwards were re-planned on 2026-12-12 (`DESIGN_SYSTEM.md` §10 explains the changes). The original plan had WS-2 B, the three backend Phase Cs, WS-7 C and WS-8 B in wave 3, and WS-8 C alone in wave 4.
+Rows for waves 3 onwards were re-planned on 2026-12-12 (`DESIGN_SYSTEM.md` §10 explains the changes), and waves 5 and 6 on 2026-12-15 by the owner (see "Wave 5" and "Wave 6" below). The original plan had WS-2 B, the three backend Phase Cs, WS-7 C and WS-8 B in wave 3, and WS-8 C alone in wave 4.
 
 Merge order inside wave 1: WS-1 Phase B first among the core workstreams, then WS-2 Phase A. The three backend phases, WS-7 and WS-8 are file-disjoint and merge in any order.
 
@@ -1463,6 +1465,17 @@ Merge order inside wave 4a: WS-1 Phase D2's task 1 first, since WS-4 Phase E and
 
 Merge order inside wave 4b: WS-2 Phase C before WS-9 Phase D (the `components.rs` token swap). WS-9 Phase D before the WS-11 Phase C agents finish, so their captures show the new defaults; they start without it. WS-4 Phase E before the companion starts. The four WS-11 C agents are file-disjoint except for one line each in the workspace manifest and `docs/EXAMPLES.md`. Wave 4b was planned on 2026-12-13; the original plan had WS-11 Phase C in wave 5 and no WS-9 Phase D.
 
+**Wave 5** (the owner's order, 2026-12-15). It starts from `wave4-done` and has three steps. Its phases were written by the coordinator; agents run two at a time.
+
+- **5-0, blockers.** What Appliance, a windowless macOS menu-bar app, could not work without. B1: text can be appended to a log from any thread, and a log can leave long lines unwrapped. B2: a window's saved frame is named by the app and is opt-in, windows can be focused, and a menu that is open is a snapshot that runs what it showed. B3: what an alert blocks, and whether opening a window activates the app, are typed choices with defaults that hold fully (rule 16 in §4.0).
+- **5a, a trustworthy harness.** The production-driver reference uses the driver's platform metrics. Drivers hold alerts open and type into toolbar search. The parked scenes are back. Expected failures are a checked list with owners. The headless baselines block merges on all three platforms.
+- **5b, widget fixes.** Per backend: macOS 26 button styles and text measurement; a drawn Fluent command bar, segmented-control accessibility and alert keys on Win32; `GtkPopover` and split-view accessibility on GTK. In the core: list rows that cut their text with an ellipsis and keep the accessory whole, nested split views, baselines and alignment, `.grow()` on log and web views. WS-2 Phase C2 makes containers use elevations.
+- **5c, the polish gate.** WS-7 Phase E as specified in §4, once 5a is done. It ends with the owner's sign-off and the tag `wave5-done`.
+
+WS-8 Phase D was in wave 5 and is now in wave 6.
+
+**Wave 6.** The design is in [`WAVE6.md`](WAVE6.md): the widgets in §3 to §7, the phases with their order, owned files and acceptance in §9. The shared protocol phase comes first, so the wire version rises once. WS-8 Phase D keeps the specification in §4; `WAVE6.md` §8 brings it up to date, splits it in two, and wins where they differ.
+
 **Critical path.** WS-1 A → WS-1 B → WS-3 A → WS-8 B → WS-8 C for bindings, unchanged. WS-9 A → WS-10 A → WS-10 B → WS-11 C for the default look, with WS-9 D beside WS-11 C from wave 4b. WS-5 C → WS-5 D, with WS-2 B beside it, for Windows. Windows is still the longest and riskiest chain, and now also carries the platform-default look there; if agent capacity is limited, staff it first.
 
 **What a user can see after each wave.**
@@ -1472,9 +1485,12 @@ Merge order inside wave 4b: WS-2 Phase C before WS-9 Phase D (the `components.rs
 - After wave 3: menus, alerts, animation and the themed tier on all three platforms, with rounded, antialiased Fluent controls on Windows; examples that fill their windows, follow dark mode and use the type ramp; grouped forms, real lists and empty states; the design kit; a first visual diff report; TypeScript at parity on QuickJS for primitives.
 - After wave 4a: toolbars, sidebars, split views and unified title bars on all three platforms; Fluent themed controls as the Windows default; libadwaita on Linux; the seven small examples rebuilt with no hand-tuned numbers; a windowless menu-bar app with a web view, a log view and a popover on macOS; Node and Bun.
 - After wave 4b: a gallery with a page per area and every control state; a Notes app and a Settings app that look like each platform's own; the kit playground with four built-in kits; a menu-bar companion on all three platforms; group, card and accent colours, form rows and margins tuned per platform; captures of about 55 scenes in light and dark on three platforms, report-only.
-- After wave 5: the same scenes as blocking visual goldens, with three-platform contact sheets and a scored design review; the design system in TypeScript.
+- After wave 5: logs, windows, menus and alerts that a background app can rely on; the widget faults found in wave 4 fixed; the same scenes as blocking visual goldens, with three-platform contact sheets and a scored design review.
+- After wave 6: lists and tables of a million rows; date and colour pickers; a terminal grid; icons and subtitles on form rows; the design system, with commands, toolbars and alerts, in TypeScript.
 
-**Not in this plan** (each is a later workstream once the above lands): a virtualised list and table as native kinds (outlined as wave 6; the `List` component's first version is not virtualised); popovers and the remaining missing kinds in H16 (date and colour pickers); right-to-left layout (new APIs already use leading and trailing); bundled-resource images; app packaging and signing; iOS and Android; a WinUI 3 backend; a Qt backend for KDE. Moved into the plan by the 2026-12-12 amendment: tabs, split view and toolbar (WS-1 D, WS-10 B), overlay layout (WS-1 D), and a cross-platform icon set (WS-1 D).
+**Not in this plan** (each is a later workstream once the above lands): drag and drop, and with it dragging rows to reorder them; right-to-left layout (new APIs already use leading and trailing); bundled-resource images; iOS and Android; a WinUI 3 backend; a Qt backend for KDE. Moved into the plan by the 2026-12-12 amendment: tabs, split view and toolbar (WS-1 D, WS-10 B), overlay layout (WS-1 D), and a cross-platform icon set (WS-1 D). Moved into the plan on 2026-12-15: the virtualised list and table, and the date and colour pickers (wave 6); popovers arrived in waves 3 and 4.
+
+**Not Aluminium's job:** packaging, signing and updating an app. That belongs to the app. Appliance packages itself, and nothing here promises it a packaging tool.
 
 ---
 
