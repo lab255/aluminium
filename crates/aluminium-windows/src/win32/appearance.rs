@@ -27,9 +27,8 @@
 //!   colour, edits the dark control colour, and labels without a colour
 //!   draw light text (`WM_CTLCOLOR*`).
 //!
-//! Check box and radio labels keep the theme's text colour, which some
-//! Windows versions draw dark on dark (a known limit of the visual-styles
-//! check box; unverified visually).
+//! A check box's label is light with its dark theme; a radio button's is
+//! not, so the group draws its rows itself (`radio_paint.rs`).
 //!
 //! **High contrast** paints with the system colours (`GetSysColor`)
 //! everywhere and turns the dark title bar and dark themes off.

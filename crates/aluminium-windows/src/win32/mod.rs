@@ -73,6 +73,7 @@ mod notices;
 mod order;
 mod pointer;
 mod procs;
+mod radio_paint;
 mod services;
 mod state;
 mod subclass;

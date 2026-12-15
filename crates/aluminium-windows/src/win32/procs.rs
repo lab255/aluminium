@@ -756,6 +756,7 @@ pub(super) fn handle_group_message(
             Some(LRESULT(0))
         }
         WM_ERASEBKGND => erase_with_background(shared, hwnd, wparam),
+        WM_NOTIFY => super::radio_paint::notify(shared, hwnd, lparam),
         WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
             // Radio rows draw their label over the container's background.
             let hdc = HDC(wparam.0 as *mut c_void);

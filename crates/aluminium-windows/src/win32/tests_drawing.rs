@@ -511,3 +511,55 @@ fn a_themed_fields_text_is_centred_on_the_fields_fill() {
         },
     );
 }
+
+/// Native check boxes and radio buttons draw their labels in the theme's
+/// colour, which for a radio button is black in a dark window too.
+#[test]
+fn native_choices_have_readable_labels_in_light_and_dark() {
+    let _serial = serial();
+    everywhere(
+        || {
+            on_card_and_window(|| {
+                ThemeScope::control_style(
+                    ControlStyle::Native,
+                    Row::new()
+                        .gap(12.0)
+                        .child(RadioGroup::new(["Wide", "Mine"]))
+                        .child(Checkbox::new("Wide").checked(|| true)),
+                )
+            })
+        },
+        |driver, what| {
+            let shot = Shot::take(driver);
+            let mut rows: Vec<HWND> = Vec::new();
+            for id in driver.widgets() {
+                let st = driver.session().shared.state.borrow();
+                let w = &st.widgets[&id.0];
+                match w.kind {
+                    WidgetKind::RadioGroup => rows.extend(&w.radio.as_ref().unwrap().buttons),
+                    WidgetKind::Checkbox => rows.push(w.hwnd),
+                    _ => {}
+                }
+            }
+            assert_eq!(rows.len(), 6, "{what}");
+            for row in rows {
+                let r = shot.rect(row);
+                // Past the circle or box, 13 points wide.
+                let label = RECT {
+                    left: r.left + (18.0 * driver.window_scale(W)) as i32,
+                    ..r
+                };
+                let behind = luma(shot.at(r.right + 2, r.top));
+                let farthest = (label.top..label.bottom)
+                    .flat_map(|y| (label.left..label.right).map(move |x| (x, y)))
+                    .map(|(x, y)| (luma(shot.at(x, y)) - behind).abs())
+                    .max()
+                    .unwrap();
+                assert!(
+                    farthest > 120,
+                    "{what}: the label of {r:?} is {farthest} from the {behind} behind it"
+                );
+            }
+        },
+    );
+}
