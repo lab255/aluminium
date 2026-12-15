@@ -4,13 +4,13 @@ Date: 2026-12-16 · Written against `main` at `bbd11f16` (#86) and the branch `w
 
 The owner decided on 2026-12-15 that wave 6 builds:
 
-1. a virtualised list and table (§3);
+1. a virtualised table, and a list that can be virtualised (§3);
 2. a date picker and a colour picker (§4, §5);
 3. a terminal cell grid (§6);
 4. icon and subtitle slots on form rows (§7);
 5. the design system in TypeScript, WS-8 Phase D, moved here from wave 5 (§8).
 
-§1 holds the rules and findings that apply to all of them, §2 the shared protocol, §9 the phases, §10 the owner's decisions.
+§1 holds the rules and findings that apply to all of them, §2 the shared protocol, §9 the phases, §10 the decisions taken on 2026-12-16.
 
 **How this was done.** By reading: the design documents, `docs/COMPONENTS.md`, `docs/WIDGETS.md`, `docs/BACKEND_CONTRACT.md`, `docs/BINDINGS.md`, `docs/TYPESCRIPT.md`, `docs/TESTING.md`, `protocol.rs` on PR #87's branch, `components/content/**`, `controls/mod.rs`, `tree/composite/**`, the JS package and its schema, and the wave 5 plan. Nothing was built or run.
 
@@ -32,7 +32,7 @@ The brief asks for the terminal grid "on the custom-draw primitive from WS-2 B".
 - text is a `Label`, one native widget per run. A coloured 200 × 60 screen has thousands of runs, and on Win32 each is a child window;
 - a focusable `Surface` reports `KeyDown` only. It has no committed text, dead keys or input-method composition.
 
-So wave 6 adds a native kind, `CellGrid`, that each backend draws in one custom view (§6). A general canvas (`DrawText`, `DrawPath`, …) was considered and left out: it would need the same three backends' work plus a display-list vocabulary, and would still lack text input, selection and accessibility, which are most of a terminal. This is owner decision W6-1.
+So wave 6 adds a native kind, `CellGrid`, that each backend draws in one custom view (§6). A general canvas (`DrawText`, `DrawPath`, …) was considered and left out: it would need the same three backends' work plus a display-list vocabulary, and would still lack text input, selection and accessibility, which are most of a terminal. The owner agreed (decision W6-1).
 
 ### 1.2 Native kinds with one composed fallback
 
@@ -134,6 +134,7 @@ Event::SortRequested { id, column: ColumnId }
 - After the first `SetFrame`, a scroll, a resize or a change of the row count, the backend sends `RowsVisible` with the rows in its viewport, **before it draws the next frame**. The core answers in the same call with `PutRows` for what is missing and `ReleaseRows` for what is no longer kept. `RowsVisible` is not sent when the range is unchanged.
 - Events are never sent while a batch is being applied (the existing rule). A request the platform makes at that moment is answered with an empty row and asked for again when the batch ends, still before drawing.
 - When the platform needs a row outside the last range (an accessibility client, a fast fling), the backend sends `RowWanted` and uses the answer.
+- The core may send `PutRows` for rows the backend did not ask for, up to every row of the table (`BuildRows::All`, §3.3). The backend holds them until `ReleaseRows`.
 - Row indexes in later messages count after earlier splices and moves in the same batch. The backend shifts the indexes of rows it holds and its selection by the same rule; the headless reference defines it. Removed rows leave the selection silently.
 - Widgets under `TableCell` are ordinary core widgets with frames relative to the cell's content box. `ReleaseRows` follows their `Destroy`. `Create` for a cell comes after the row's `PutRows` in the batch.
 - Row offsets can pass 16 million points, where `f32` loses whole points. Backends compute them in `f64`. The protocol sends indexes, never offsets.
@@ -263,25 +264,27 @@ Each flag turns on when its backend phase lands, not in W6-A. The iOS scaffold k
 
 ### 3.1 Design
 
-**One native kind.** A list is a table with one column and no header. `List` keeps its API and gains virtualisation; `Table` is new. Both stand on a new core module, `rows/`, which owns the data, the key index, the diff, the kept range and the selection rules.
+**One native kind.** A list is a table with one column and no header. `List` keeps its API and its behaviour, and gains virtualisation as an option; `Table` is new and virtual by default. Both stand on a new core module, `rows/`, which owns the data, the key index, the diff, the kept range and the selection rules.
 
 **Cells are data; only app views are widgets.** A row's title, subtitle and icon go to the backend as a `TableCell`, so `NSTableCellView`, `GtkLabel` and Win32's DirectWrite draw them natively, with the platform's own selected-text colours. A view the app supplies (an accessory, a `Cell::view`) is a core widget hosted in the cell. A plain row costs no core widget at all, against three today.
 
 **The core answers synchronously.** `RowsVisible` is handled like any event and its batch is applied before the frame is drawn, so rows never appear blank while scrolling. TypeScript apps hand their items to the core as data (§8.3), so they get the same.
 
-**The composed `List` stays** for `ListSizing::FitContent`, which by definition builds every row, and as the fallback without `tables`.
+**A `List` builds every row unless the app asks otherwise** (decision W6-2). That is today's composed list, unchanged. `.build_rows(BuildRows::Visible)` moves that one list to the native kind, which builds only the rows on screen and a few around them. The two must look the same (§3.9). The composed list is also what `ListSizing::FitContent` uses, which by definition builds every row, and the fallback without `tables`.
 
 ### 3.2 Rust API
 
 ```rust
-// Today's code, unchanged. Only the rows on screen are built.
+// A long list: build only the rows on screen. Without `build_rows`, a list
+// builds every row, as today.
 List::new(move || vms.get(), |vm| vm.id, |vm| {
     ListRow::new(vm.name.clone()).subtitle(vm.state.clone()).icon(Icon::Terminal)
 })
 .label("Virtual machines")
+.build_rows(BuildRows::Visible)
 .selection(selected)
 
-// A table.
+// A table. It builds only the rows on screen unless told otherwise.
 Table::new(move || vms.get(), |vm| vm.id)
     .label("Virtual machines")
     .column(TableColumn::new("name", "Name", |vm: &Vm| Cell::text(vm.name.clone()).icon(Icon::Terminal))
@@ -316,20 +319,33 @@ handle.visible_rows();                              // Memo<Range<usize>>
 
 The closure form still works at any size. It compares keys to find the change: a common prefix and suffix are trimmed first, then the middle is diffed by key.
 
+```rust
+/// Which rows a list or table builds.
+pub enum BuildRows {
+    /// Every row, when the list is mounted. State inside a row lasts as long as the row.
+    All,
+    /// The rows on screen and a few around them, as the user scrolls.
+    Visible,
+}
+```
+
+There is no `Automatic`: each name says what happens, and leaving the option out means `All` for a `List` and `Visible` for a `Table`. The prop is `build_rows: Option<BuildRows>`, so the toolkit can tell "not chosen" from a chosen `All` (§3.3, the warning). The rustdoc carries `#[doc(alias = "virtualization")]` and its other spellings, so a search for the usual word finds it.
+
 The props structs are plain data (rule 10): `TableProps { label, columns: Vec<TableColumnProps>, items: Bound<Vec<TableItem<K>>>, selection, sort, … }`, with `TableItem { key, cells: Vec<CellProps>, disabled, test_id }`. `Table::from_items(columns, items)` takes them; `Table::new` and `from_store` are Rust adapters. Rows sorted by a closure (`sort_by`) exist only on the adapters.
 
 ### 3.3 Defaults and overrides
 
 | Behaviour | Default | Override |
 |---|---|---|
-| Virtualisation | `Virtualization::Automatic`: on for `ListSizing::Fill` and `MaxVisibleRows`, off for `FitContent`. Until phase W6-M flips it, `Automatic` is off for `List`. `Table` is always on. | `.virtualization(Always \| Never \| Automatic)`. `Always` with `FitContent` is refused with a debug warning: that size needs every row. |
+| Which rows are built | a `List`: every row. A `Table`: the visible rows. | `.build_rows(BuildRows::Visible)` on a `List`, `.build_rows(BuildRows::All)` on a `Table`. `Visible` with `ListSizing::FitContent` builds every row and warns in debug builds: that size needs them all. |
+| Warning about a long list | in debug builds, once per list, when a `List` with no `build_rows` first holds more than 500 rows | `.build_rows(BuildRows::All)`: the author has chosen, so nothing is printed |
 | Rows kept beyond the viewport | `Overscan::Automatic`: half a viewport on each side, at least 4 rows | `.overscan(Overscan::Rows(n))` |
 | Row height | `RowHeight::Automatic`: the platform's row height or the row's text lines, whichever is taller; a hosted view taller than that grows its row when it is built | `.row_height(Uniform)`: the first row's height for all. `.row_height(Fixed(Length))` |
 | Text that does not fit | one line for each of title and subtitle, cut with an end ellipsis; the accessory is always whole (5b's rule) | 5b's `ListRow::subtitle_lines(n)` and its title twin; `Cell::lines(n)`, `Cell::truncation(..)` |
 | Activation | `Activation::Automatic`: a double click, and Return | `.activation(SingleClick \| DoubleClick)`. Closes the B3 audit's single-click gap. Return always activates when there is an `on_activate`. |
 | Selection | none, single or multiple by which signal is given (as today) | `.selection`, `.multi_selection`, or neither |
 | Sidebar lists | today's rules for `ListStyle::Sidebar` | `.style(..)` |
-| Separators | `RowSeparators::Automatic`: none on macOS and Windows; lines on GNOME | `.separators(None \| Lines \| Alternating)` |
+| Separators | `RowSeparators::Automatic`: on a `List`, none, as today, however its rows are built. On a `Table`, none on macOS and Windows and lines on GNOME | `.separators(None \| Lines \| Alternating)` |
 | Header | shown on a `Table` | `.header(false)` |
 | Column width | `Flexible { min, ideal, max }`, all from content: `min` fits the title and sort mark, flexible columns share the width left | `.width(Fit \| Fixed(Length) \| Flexible { .. })`. `Fit` measures the header and the rows built so far, and only grows. |
 | Column resizing and reordering | resizable; order fixed | `.resizable(false)`, `.reorderable(true)` |
@@ -338,7 +354,19 @@ The props structs are plain data (rule 10): `TableProps { label, columns: Vec<Ta
 | After a sort or filter | the selection is kept by key, and the lead row stays where it was on screen if it can | `.after_reorder(KeepLead \| KeepOffset \| ScrollToTop)` |
 | Rows added above the viewport | the rows on screen do not move | `.insertion(KeepVisible \| StayAtStart)`. `StayAtStart` follows the top while the list is scrolled to it. |
 | Type-to-select | on; matches titles, in a table the first text column | `.type_select(false)`, `.type_select_text(\|item\| …)` |
-| State of rows scrolled away | dropped, except a row that holds focus, marked text, a held pointer or an open popover's anchor | `.virtualization(Never)`, or keep state outside the row, as the docs already ask |
+| State of rows scrolled away | with `All`, kept. With `Visible`, dropped, except in a row that holds focus, marked text, a held pointer or an open popover's anchor | `.build_rows(All)`, or keep state outside the row, as the docs already ask |
+
+**The warning.** It names the list, the count and the option:
+
+```text
+aluminium: the list "Virtual machines" builds all of its 2,140 rows, which is slow.
+Add `.build_rows(BuildRows::Visible)` to build only the rows on screen, or
+`.build_rows(BuildRows::All)` to keep this and silence the warning.
+```
+
+For a `FitContent` list, where `Visible` cannot work, it also says to use `ListSizing::Fill` or `MaxVisibleRows(n)`. The number is 500 for two reasons. The documentation promises lists of "up to a few hundred rows", and the existing tests pin the cost at exactly 500, so a list inside the promise never warns. And at 500 rows a release build already takes about 23 ms to mount and 20 ms to update one item (`docs/COMPONENTS.md`), which is longer than a frame at 60 Hz.
+
+**Options that need `Visible`.** `Scroll` does not tell the core where it is scrolled to, so a list or table that is composed, not native, cannot offer `.overscan`, `.after_reorder`, `.insertion`, `RowsHandle::visible_rows`, or `RowsHandle::scroll_to` with any alignment but `Nearest`. There it keeps the scroll offset as it is, `visible_rows` is the whole range, and `scroll_to` brings the row into view. Setting one of these on a `List` that builds every row warns once in debug builds and names `BuildRows::Visible`. Every other option in the table works the same in both. A native `Table` with `BuildRows::All` offers all of them but `.overscan`, which has nothing to do there.
 
 **No override, with the reason.** The order of keys in `on_activate` and the context menu is always list order, because every consumer relies on it. The type-to-select pause is the platform's interval, a system setting.
 
@@ -360,7 +388,7 @@ The props structs are plain data (rule 10): `TableProps { label, columns: Vec<Ta
 
 **Where the platform's own keys differ** from §3.5 (AppKit scrolls on Home, End, Page Up and Page Down without moving the selection, *confirm*), the backend follows §3.5, because `List` already documents it and its users' tests rely on it.
 
-**Fallback without `tables`.** `List` mounts the composed list. `Table` mounts a composed grid in a `Scroll`: header buttons, the same cells as labels, no column resizing or reordering. Both build every row and warn once, in debug builds, above 500 rows.
+**Fallback without `tables`.** `List` mounts the composed list. `Table` mounts a composed grid in a `Scroll`: header buttons, the same cells as labels, no column resizing or reordering. Both build every row, whatever `build_rows` says. Above 500 rows they warn once in debug builds that this backend has no native table, and do not suggest an option that would change nothing.
 
 ### 3.5 Input
 
@@ -399,6 +427,8 @@ Uses the existing `list`, `list_row`, `sidebar_row` and `divider` styles, `TextR
 
 ### 3.8 Performance and memory
 
+These are for a `Table`, and for a `List` with `BuildRows::Visible`. A list that builds every row keeps the cost its tests pin today.
+
 | Target | Number | How measured |
 |---|---|---|
 | Rows supported | 1,000,000 | a headless test that mounts, jumps to the last row and selects all |
@@ -419,14 +449,15 @@ Scroll cost must not depend on the number of rows: `rows/scroll_step` at 1,000 a
 
 - **Headless unit** (`rows/tests/`): splice, move and diff against a reference vector for 10,000 random edits; the selection model against the composed list's existing test inputs; height index with changing heights; kept rows (focus, marked text, held pointer, popover anchor).
 - **Headless counts**: the gating rows of §3.8.
-- **Component tests**: every existing `List` test runs twice, composed and virtual (`Virtualization::Always`), with no assertion weakened. A test that counts widgets per row states both numbers.
+- **Component tests**: every existing `List` test runs twice, as it is and with `BuildRows::Visible`, with no assertion weakened. A test that counts widgets per row states both numbers. The warning: silent at 500 rows, printed once at 501 and not again at 600, silent with either option set, and its `FitContent` wording.
+- **The two lists look the same** (`lists-pair`): the gallery's Lists page has a switch, "Build only visible rows", and each of its scenes is captured with it off and on. The pair is compared with the polish gate's tolerance, natively, in light and dark: plain, sidebar and pane styles; one and two lines; icons and accessories; selected with and without focus, hovered and disabled rows. Headless, row frames and text positions are equal. A difference is a bug in the native list, not a baseline to bless.
 - **Conformance scenarios**: `table-scroll`, `table-select`, `table-keys`, `table-sort`, `table-columns`, `table-hosted-focus` (scroll a focused editor away and back; its text and focus survive), `table-disabled`, `table-splice-while-scrolled`.
 - **Accessibility**: a native test per backend that reaches row 5,000 of 10,000 as §3.6 says for it.
 - **Scenes**, light and dark, with headless layout baselines on three platforms: `gallery.tables` (header, sort mark, number column, selection), `gallery.tables-unfocused`, `gallery.tables-scrolled` (row 5,000), `gallery.tables-narrow` (sideways scroll), `gallery.lists-virtual`, `gallery.tables-empty`, `gallery.tables-kit`. The headless layout dump of a table lists its columns, built rows and cell text.
 
 ### 3.10 Left out of wave 6
 
-- **Dragging rows**, to reorder them or between views. The protocol has no drag and drop. Reordering through a mechanism of its own would be replaced when general drag and drop arrives, so both wait for it (owner decision W6-3). Apps offer Move Up and Move Down as commands.
+- **Dragging rows**, to reorder them or between views. The protocol has no drag and drop. Reordering through a mechanism of its own would be replaced when general drag and drop arrives, so both wait for it (decision W6-3, the coordinator's). Apps offer Move Up and Move Down as commands.
 - Expandable rows (outline views), section headers that stick, grouped tables, multi-column sorting, frozen columns, in-place text editing, cell-level selection, and data loaded page by page from a server (an app can append to a `RowStore`).
 - Locale-aware collation. `sort_by` takes the app's comparison; `natural_cmp` ignores case and orders digits by value.
 
@@ -856,7 +887,8 @@ async function remove() {
 - Sorting runs in JavaScript and sends a permutation as moves, or a reset when more than half the rows move. The core always sees `SortMode::App`.
 - A cell with a view (`{ view: () => … }`) is built when its row is: the core asks with a `RowsBuilt` node event, and the cell stays empty for the one hop it takes to the Worker. Text cells have no such gap. This is the one place where TypeScript differs from Rust, and the docs say so.
 - `CellGrid` takes frames through `Op::UpdateCells`, merged per animation frame in the package.
-- **Target**: 100,000 rows of three text cells are sent and shown in 250 ms on Node (M-series Mac), and one changed row is one op under 200 bytes. The byte count gates.
+- **`buildRows: 'all' | 'visible'`** on `ui.List` and `ui.Table`, with Rust's defaults, read from the schema: `'all'` for a list, `'visible'` for a table. `docs/TYPESCRIPT.md` shows it in the first `List` example. The published native library is a release build, where Rust's warning is compiled out, so the package prints the same one itself, with `console.warn` and the TypeScript spelling. It knows the row count and the props. It prints nothing when `NODE_ENV` is `production`.
+- **Target**: 100,000 rows of three text cells in a `Table` are sent and shown in 250 ms on Node (M-series Mac), and one changed row is one op under 200 bytes. The byte count gates.
 
 ### 8.4 Not in TypeScript in wave 6
 
@@ -878,11 +910,11 @@ Two agents at a time. Each row of the table is one slot, and its two phases touc
 | 4 | **W6-G** Table on AppKit (WS-4 G) | L | **W6-H** Cell grid on GTK (WS-6 F) | M |
 | 5 | **W6-I** Table on GTK (WS-6 G) | L | **W6-J** Cell grid on Win32 (WS-5 G) | L |
 | 6 | **W6-K** Pickers, core and native (WS-2 D) | L | **W6-L1** TypeScript: components, themes, alerts (WS-8 D1) | L |
-| 7 | **W6-M** The list flip and the wave gate (WS-7 F) | M | **W6-L2** TypeScript: commands, new widgets, examples (WS-8 D2) | L |
+| 7 | **W6-M** The wave gate (WS-7 F) | S | **W6-L2** TypeScript: commands, new widgets, examples (WS-8 D2) | L |
 
 **Why this order.** The protocol is first, so there is one version bump. Appliance waits for the grid on macOS, so W6-E is the first backend phase. Tables come before pickers because they are the larger gap (H16) and the riskier work. Each backend crate has one agent at a time.
 
-**What may move.** W6-L1 needs only W6-A, so it can take any free slot after slot 1. W6-K needs only W6-A too. If agents are short, drop from the end: W6-L2, then W6-K. W6-M needs W6-F, G and I.
+**What may move.** W6-L1 needs only W6-A, so it can take any free slot after slot 1. W6-K needs only W6-A too. If agents are short, drop from the end: W6-L2, then W6-K. W6-M comes last: it needs every widget phase that is not dropped, but not W6-L2.
 
 **Starts when** wave 5 is signed off (`wave5-done`). W6-A and W6-B may start earlier, once PR #87 and 5b's core-layout phase have merged: W6-A touches the alert and window types, W6-B touches `form.rs` and shares the row text rules.
 
@@ -927,16 +959,19 @@ Two agents at a time. Each row of the table is one slot, and its two phases touc
 
 **Owns** `rows/**` (new), `components/content/{list.rs,table.rs}` and tests, the `table_header` style in `theme/components.rs`, the `List` and `Table` composite kinds, the fallback table, `benches/rows.rs`, the gallery's Lists page and a new Tables page.
 
-**Does** §3 except the backends: `RowStore`, the key index and diff, kept rows, heights, `RowsHandle`, hosted cells, sorting, columns, `Virtualization`, strings, the `rows` stream prop.
+**Does** §3 except the backends: `RowStore`, the key index and diff, kept rows, heights, `RowsHandle`, hosted cells, sorting, columns, `BuildRows` and its warning, strings, the `rows` stream prop.
 
 **Acceptance.**
 
 - The gating counts of §3.8, headless, at 1,000, 100,000 and 1,000,000 rows, and the criterion numbers beside their targets.
-- Every existing `List` test passes composed, and passes with `Always`. Differences in counts are listed.
+- Every existing `List` test passes unchanged, and passes with `BuildRows::Visible`. Differences in counts are listed.
 - 10,000 random edits to a `RowStore` leave the same headless table as a fresh mount.
 - With `tables` off, the Tables page mounts through the fallback and passes the same selection and activation tests.
 - Every row of §3.3 has a test of its default and of its override.
-- `Virtualization::Automatic` still resolves to composed for `List`, so no existing golden moves.
+- A `List` without `build_rows` mounts what it mounts today, so no existing golden moves.
+- The warning's tests of §3.9 pass, and no example or gallery page prints it.
+- The option is easy to find: `docs/COMPONENTS.md` shows `.build_rows(BuildRows::Visible)` in the first example of `List` and says when to use it in the paragraph after, before selection. Its "Size" paragraph, the module documentation of `list.rs` and the rustdoc of `List::new` say the same, in place of "not virtualised".
+- The Lists page has the switch of §3.9, and the headless half of `lists-pair` passes.
 
 **Depends on** W6-A, and 5b's `ListRow` truncation.
 
@@ -975,7 +1010,8 @@ Two agents at a time. Each row of the table is one slot, and its two phases touc
 
 **Acceptance**, each on its platform:
 
-- The `table-*` scenarios pass natively, and the `lists` scenes with `Virtualization::Always`.
+- The `table-*` scenarios pass natively, and the `lists` scenes with `BuildRows::Visible`.
+- `lists-pair` (§3.9) passes natively on this platform.
 - No blank row: a scripted fling through 100,000 rows reads every drawn frame's visible rows, and each has content.
 - A hosted text field keeps its text, focus and marked text while its row is scrolled out and back.
 - The accessibility test of §3.6 at row 5,000 of 10,000.
@@ -1011,25 +1047,26 @@ Both **own** `packages/**`, `crates/aluminium-js/**`, `crates/alu/**`, `crates/a
 - `showAlert` resolves with the chosen index, with `null` on Escape without a Cancel button, and with `null` when its window closes, on QuickJS, Node and Bun. With `nonBlocking` the window still takes clicks.
 - A window with `autosave` reopens at its frame natively on macOS. Elsewhere the capability is off and the option is accepted.
 - Re-theming from one kit to another creates no widget.
-- L2: the numbers of §8.3.
+- L2: the numbers of §8.3, `buildRows` with both defaults and both values, and the long-list warning: printed once from `console.warn` at 501 rows, silent with `buildRows` set and with `NODE_ENV=production`.
 - All examples pass on QuickJS, Node and Bun, on the three CI platforms.
 
 **Depend on** W6-A. W6-L2 also on W6-L1, W6-C, W6-D and W6-K.
 
-### 9.11 W6-M — The list flip and the wave gate
+### 9.11 W6-M — The wave gate
 
-**Owns** `Virtualization::Automatic` in `rows/**`, `crates/aluminium-testkit/**`, `tests/visual/**`, `docs/TESTING.md`, `docs/design/reviews/**`.
+**Owns** `crates/aluminium-testkit/**`, `tests/visual/**`, `docs/TESTING.md`, `docs/design/reviews/**`.
 
 **Does**
 
-1. Before the flip, pins `Virtualization::Never` in the tests that test the composed list itself.
-2. Turns `Automatic` on for `List` where the backend has `tables` (owner decision W6-2).
-3. Re-blesses the headless baselines that move, with the coordinator's approval, one reason per file. A list that looks different, not only built differently, is a bug to fix, not a baseline to bless.
-4. Extends the wave 5 polish gate to the new scenes, makes the new contact sheets and prepares the scored review.
+1. Extends the wave 5 polish gate to the new scenes, so a change of their pixels blocks.
+2. Adds `lists-pair` (§3.9) to the gate on the three platforms. The backend phases made it pass one by one; here it becomes a check that stays.
+3. Makes the new contact sheets and prepares the scored review.
 
-**Acceptance.** The gallery, Notes and todo look the same before and after: native captures compared under the polish gate's tolerance. All conformance lists hold no entry owned by wave 6 without a reason the coordinator accepted. Every new scene scores at least 16 of 20 with no zero, on each platform. Ten runs of `main` in a row have no visual failure. Owner sign-off ends the wave (`wave6-done`).
+It changes no default and re-blesses no existing baseline: lists build every row, as before (decision W6-2). It is size S because the gate, its scripts and its procedure exist from wave 5. A fault it finds in a widget goes to that widget's owner.
 
-**Depends on** W6-F, W6-G, W6-I.
+**Acceptance.** `lists-pair` passes on three platforms in light and dark. Scenes from before wave 6 have not moved, except where a wave 6 phase changed them with approval. All conformance lists hold no entry owned by wave 6 without a reason the coordinator accepted. Every new scene scores at least 16 of 20 with no zero, on each platform. Ten runs of `main` in a row have no visual failure. Owner sign-off ends the wave (`wave6-done`).
+
+**Depends on** W6-B, W6-E to W6-K, or those of them that are built.
 
 ### 9.12 New files and owners
 
@@ -1046,44 +1083,52 @@ Both **own** `packages/**`, `crates/aluminium-js/**`, `crates/alu/**`, `crates/a
 
 ---
 
-## 10. Decisions for the owner
+## 10. Decisions
 
-Each phase is written for the recommended answer.
+Decided on 2026-12-16: W6-1, W6-2 and W6-4 by the owner, W6-3 by the coordinator. The options not taken are kept for the record. Each phase is written for the decision.
 
 ### W6-1. The terminal grid is its own widget, without a terminal emulator
 
-There is no custom-draw canvas to build it on (§1.1).
+**Decided: A** (owner). There is no custom-draw canvas to build it on (§1.1).
 
 | Option | Consequence |
 |---|---|
-| **A. A `CellGrid` widget that shows cells and reports input; the app brings the emulator (recommended)** | Fast, accessible, with an input method, on three platforms. Appliance adds an emulator crate and an encoder for keys. |
+| **A. A `CellGrid` widget that shows cells and reports input; the app brings the emulator (decided)** | Fast, accessible, with an input method, on three platforms. Appliance adds an emulator crate and an encoder for keys. |
 | B. A general canvas first, the grid on top | A canvas every app could use. At least one more L phase per backend before the grid, and text input, selection and accessibility still have to be built for the grid. |
 | C. A full `Terminal` widget, emulator and process included | Least work for Appliance. Aluminium takes on escape sequences, processes and their security fixes for good. |
 
-### W6-2. Existing lists become virtualised by default
+### W6-2. Lists build every row unless the app asks
+
+**Decided: B** (owner). This document had recommended A.
 
 | Option | Consequence |
 |---|---|
-| **A. Yes, in the last phase, with `.virtualization(Never)` to opt out (recommended)** | Every app gets long lists for free. State kept only inside a row is lost when it scrolls far away. The documentation already asks for state to be kept outside rows. |
-| B. Only when asked for | No app changes behaviour. Long lists stay slow until each author finds the option, which is against "sane defaults". |
+| A. Existing lists become virtualised by default, in the last phase | Every app gets long lists for free. State kept only inside a row is lost when it scrolls far away. |
+| **B. Only when the app asks, per list (decided)** | No app changes behaviour, and no baseline moves. A long list stays slow until its author sets `.build_rows(BuildRows::Visible)`, so a debug warning above 500 rows and the first example in the documentation name it (§3.3, §9.5). |
+
+`Table` is new, so no app depends on its behaviour: it builds only the visible rows by default, with `.build_rows(BuildRows::All)` as the override.
 
 ### W6-3. Dragging rows waits for general drag and drop
 
+**Decided: A** (the coordinator's decision, not the owner's).
+
 | Option | Consequence |
 |---|---|
-| **A. Leave it out of wave 6 and plan drag and drop as the next protocol work (recommended)** | Wave 6 stays at 14 phases. Lists cannot be reordered by dragging until then. |
+| **A. Leave it out of wave 6 and plan drag and drop as the next protocol work (decided)** | Wave 6 stays at 14 phases. Lists cannot be reordered by dragging until then. |
 | B. Add reordering inside one list now | About one M phase more, spread over three backends, and largely rewritten when real drag and drop arrives. |
 
 ### W6-4. How much of the app shell TypeScript gets
 
+**Decided: A** (owner), in two phases, W6-L1 and W6-L2.
+
 | Option | Consequence |
 |---|---|
-| **A. Commands, toolbars, menus, dialogs and alerts (recommended)** | A TypeScript app can be a complete app. WS-8 D becomes two L phases. |
+| **A. Commands, toolbars, menus, dialogs and alerts (decided)** | A TypeScript app can be a complete app. WS-8 D becomes two L phases. |
 | B. Components, themes, window options and alerts only | One L phase. No menus or toolbars in TypeScript, so no showcase can be ported. |
 
 ### Decided in this pass
 
-Not for the owner unless one looks wrong.
+Design choices made here, open to the review.
 
 - One native kind serves lists and tables, and their text cells are data.
 - Windows gets a table drawn in the backend, not `SysListView32`.
