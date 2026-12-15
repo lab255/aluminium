@@ -659,9 +659,9 @@ fn create(
     registrations.push(
         connection
             .register_object(ITEM_PATH, &item_info)
-            .method_call(move |_, _, _, _, method, _params, invocation| {
+            .method_call(move |_, _, _, _, method, params, invocation| {
                 invocation.return_value(None);
-                item_method(&weak, &d, method);
+                item_method(&weak, &d, method, &params);
             })
             .property(move |_, _, _, _, property| item_property(&weak_p, &d_p, property))
             .build()?,
@@ -696,9 +696,20 @@ fn create(
     })
 }
 
-/// A host clicked the item.
-fn item_method(shared: &Weak<Shared>, data: &ItemData, method: &str) {
+/// A host clicked the item, or gives the token of the click it reports next.
+fn item_method(shared: &Weak<Shared>, data: &ItemData, method: &str, params: &glib::Variant) {
     let button = match method {
+        // Sent before a click or a menu choice: the user's leave to take
+        // the focus, for the next window the app asks to bring forward.
+        "ProvideXdgActivationToken" => {
+            let token = params.get::<(String,)>().map(|(token,)| token);
+            if let Some(shared) = shared.upgrade() {
+                shared
+                    .activation_token
+                    .replace(token.filter(|token| !token.is_empty()));
+            }
+            return;
+        }
         "Activate" => PointerButton::Primary,
         "ContextMenu" => PointerButton::Secondary,
         "SecondaryActivate" => PointerButton::Middle,
