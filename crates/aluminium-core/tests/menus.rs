@@ -936,3 +936,45 @@ fn a_menu_bar_is_not_sent_to_a_backend_without_menus() {
     core.set_capabilities(caps);
     assert!(set_menu_bars(&core.init()).is_empty());
 }
+
+/// A status menu opened by a click stays as it opened, as on screen: the
+/// choice is of its item, with its handler and state. The next opening is
+/// of the newest menu, and a removed item's menu is gone.
+#[test]
+fn an_open_status_menu_is_a_snapshot() {
+    use aluminium_core::inspect::BackendTestDriver;
+    use aluminium_core::protocol::{Mutation, PointerButton};
+    let (n, on) = (signal(0), signal(true));
+    let log = log();
+    let l = log.clone();
+    let mut ui = HeadlessUi::new(App::new().quit_on_last_window_closed(false).status_item(
+        move || {
+            let apply = MenuItem::new("Apply", push(&l, &format!("apply {}", n.get())));
+            StatusItem::new("Tray").menu(Menu::new("").item(apply.enabled(on)))
+        },
+    ));
+    let (id, _) = ui.status_item("Tray").expect("the item");
+    let open = |ui: &mut HeadlessUi| ui.click_status_item(id, PointerButton::Primary).unwrap();
+    open(&mut ui);
+    for i in 1..=40 {
+        n.set(i);
+        ui.flush();
+    }
+    on.set(false);
+    ui.flush();
+    ui.choose_status_menu_item(id, &["Apply"]).unwrap();
+    assert_eq!(*log.borrow(), ["apply 0"]);
+
+    open(&mut ui);
+    on.set(true);
+    ui.flush();
+    let chosen = ui.choose_status_menu_item(id, &["Apply"]);
+    assert!(chosen.is_err(), "it was disabled when the menu opened");
+    ui.choose_status_menu_item(id, &["Apply"]).unwrap();
+    assert_eq!(*log.borrow(), ["apply 0", "apply 40"]);
+
+    open(&mut ui);
+    ui.apply_mutations(vec![Mutation::SetStatusItem { id, item: None }]);
+    assert!(ui.choose_status_menu_item(id, &["Apply"]).is_err());
+    assert_eq!(log.borrow().len(), 2);
+}

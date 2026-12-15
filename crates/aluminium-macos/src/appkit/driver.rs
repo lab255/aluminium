@@ -1062,6 +1062,13 @@ impl MacosTestDriver {
             .push_back(super::context_menu::MenuAnswer::Path(response));
     }
 
+    /// Apply mutations as the core sends them, from within a menu's or a
+    /// panel's own loop.
+    pub fn applier(&self) -> impl Fn(Vec<Mutation>) + 'static {
+        let shared = self.shared.clone();
+        move |batch| shared.apply(batch)
+    }
+
     /// Arm the answer to the next context menu the app shows: `act` gives
     /// it itself, as the user would, through events. It runs in the menu's
     /// tracking loop, every 50 ms, until it returns `true` or the menu

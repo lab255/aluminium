@@ -1136,26 +1136,30 @@ submenus included.
 * With no menu open, a shortcut uses the state at the time of the key press.
 * Tie the release to the platform's own end of tracking, and to the
   teardown of what the menu belongs to, so that no update waits for good.
-* A menu may still be taken down as a whole: a context menu whose widget
-  goes, or a removed status item's. It then runs nothing.
+* Removing what the menu belongs to is not a change to hold back: a
+  context menu whose widget goes and the menu of a removed status item
+  close at once, and run nothing. Quitting closes any open menu.
 
 `backend::HeldMenuUpdates` keeps the held mutations. How each backend knows:
 
 * **AppKit** holds every menu update from `NSMenuDidBeginTracking` of any
   menu until `NSMenuDidEndTracking` and the action that follows it: the
   release waits for the next turn of the run loop.
-* **Win32** holds the bar's from `WM_ENTERMENULOOP` until the loop has
-  ended and its posted `WM_COMMAND` was handled, so a command always meets
-  the bar it was chosen from. A popup menu (`TrackPopupMenuEx`) is built
+* **Win32** holds the bar's from `WM_ENTERMENULOOP` to `WM_EXITMENULOOP`,
+  and applies every change to a bar from a message posted behind the
+  commands already in the queue, so a command always meets the bar it was
+  chosen from. A popup menu (`TrackPopupMenuEx`) is built
   for each opening.
-* **GTK** holds the bar's while one of its popovers is on screen. A status
+* **GTK** holds the bar's while one of its popovers is on screen or a
+  choice from it is yet to be reported. A status
   menu is drawn by the tray's host, in another process: every change is
   published as a new layout with new dbusmenu ids, and a click goes by the
   layout its id came from, however long it takes. A new layout waits
   between the host's `opened` and `closed`. Not every host sends `closed`,
-  so a choice, the host asking for the menu again (`AboutToShow`) or a
-  later `opened` publishes it too. `AboutToShow` does not end an opening:
-  GNOME's host sends it right after `opened`, for the same one.
+  so a choice from that layout or a later `opened` publishes it too.
+  `AboutToShow` does not: GNOME's host sends it right after `opened`, for
+  the same opening. The layout opened last keeps its ids until the next
+  opening.
 
 ### Choosing an item
 

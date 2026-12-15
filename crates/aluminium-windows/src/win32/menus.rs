@@ -14,10 +14,11 @@
 //!   window that owns the bar after the menu has closed, which is the
 //!   contract's order.
 //! * **An open menu is a snapshot.** A change to the bar (`SetMenuBar`, an
-//!   item's state) waits from `WM_ENTERMENULOOP` until the loop has ended
-//!   and its `WM_COMMAND`, which is posted, was handled: [`Tracking`]. A
-//!   command therefore always meets the bar it was chosen from. An open
-//!   context menu keeps the menu it was opened with.
+//!   item's state) waits from `WM_ENTERMENULOOP` to `WM_EXITMENULOOP`, and
+//!   then, like every change to a bar, for the commands already in the
+//!   queue: it is applied from a message posted behind them
+//!   ([`post_release`]). A command therefore always meets the bar it was
+//!   chosen from. An open context menu keeps the menu it was opened with.
 //! * **Choosing.** An enabled item with `action: true` reports
 //!   `MenuAction` with the window whose bar it was (the key window). A role
 //!   item without an action performs the platform's behaviour: the editing
@@ -69,12 +70,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CheckMenuItem, ChildWindowFromPointEx, CreateMenu, CreatePopupMenu, DestroyMenu,
     DrawMenuBar, EnableMenuItem, EndMenu, GetAncestor, GetClientRect, GetMenu, GetParent,
-    GetWindowRect, IsWindowVisible, IsZoomed, PeekMessageW, PostMessageW, RegisterWindowMessageW,
-    SendMessageW, SetForegroundWindow, SetMenu, SetWindowPos, ShowWindow, TrackPopupMenuEx,
-    CWP_SKIPINVISIBLE, GA_ROOT, HMENU, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_CHECKED, MF_ENABLED,
-    MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, PM_NOREMOVE,
-    PM_QS_POSTMESSAGE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE,
-    SW_RESTORE, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLEAR, WM_COMMAND, WM_COPY, WM_CUT, WM_NULL,
+    GetWindowRect, IsWindowVisible, IsZoomed, PostMessageW, RegisterWindowMessageW, SendMessageW,
+    SetForegroundWindow, SetMenu, SetWindowPos, ShowWindow, TrackPopupMenuEx, CWP_SKIPINVISIBLE,
+    GA_ROOT, HMENU, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_POPUP,
+    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_MAXIMIZE,
+    SW_MINIMIZE, SW_RESTORE, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLEAR, WM_COPY, WM_CUT, WM_NULL,
     WM_PASTE, WM_UNDO,
 };
 
@@ -85,23 +85,15 @@ const CONTEXT_FIRST_COMMAND: u16 = 0x8000;
 /// `EM_SETSEL`, for the `SelectAll` role.
 const EM_SETSEL: u32 = 0x00B1;
 
-/// Whether the user has a menu of a bar open.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Tracking {
-    #[default]
-    Closed,
-    /// Windows runs the menu loop of this window.
-    Open(isize),
-    /// The loop has ended; the release message ([`release`]) is on its way.
-    Closing,
-}
-
 /// The menu state of one session.
 #[derive(Default)]
 pub(super) struct MenuState {
-    tracking: Tracking,
-    /// The changes to the bar that wait for the menu to close.
+    /// The window whose bar has a menu open: Windows runs its menu loop.
+    open: Option<isize>,
+    /// The changes to the bar that wait ([`update_bar`]).
     held: HeldMenuUpdates,
+    /// The newest release message ([`post_release`]).
+    release: usize,
     /// The app's bar in its Windows form, with each item's current state;
     /// `None` for the standard bar (none on Windows).
     bar: Option<Vec<NativeMenu>>,
@@ -287,7 +279,7 @@ fn keep_client_size(hwnd: HWND, dpi: u32, width: i32, height: i32) {
 // The menu bar
 // ---------------------------------------------------------------------------
 
-/// The private message that ends [`Tracking`].
+/// The private message behind which the bar may change ([`post_release`]).
 pub(super) fn release_message() -> u32 {
     static MESSAGE: OnceLock<u32> = OnceLock::new();
     *MESSAGE.get_or_init(|| {
@@ -305,7 +297,7 @@ pub(super) fn release_message() -> u32 {
 pub(super) fn bar_opened(shared: &Rc<Shared>, hwnd: HWND) {
     let shown = {
         let mut state = shared.menus.borrow_mut();
-        state.tracking = Tracking::Open(key(hwnd));
+        state.open = Some(key(hwnd));
         let mut items = state.bar.iter().flatten().flat_map(|menu| menu.items());
         items.next().map(|item| item.id)
     };
@@ -317,58 +309,65 @@ pub(super) fn bar_opened(shared: &Rc<Shared>, hwnd: HWND) {
 /// `WM_EXITMENULOOP` for window `hwnd`, or the window is going: Windows
 /// sends none to a window destroyed with its menu open.
 pub(super) fn bar_closed(shared: &Shared, hwnd: HWND) {
-    let mut state = shared.menus.borrow_mut();
-    if state.tracking == Tracking::Open(key(hwnd)) {
-        state.tracking = Tracking::Closing;
-        drop(state);
-        post(shared, release_message());
+    let closed = shared.menus.borrow_mut().open.take_if(|w| *w == key(hwnd));
+    if closed.is_some() {
+        post_release(shared);
     }
 }
 
-/// Whether a bar item's command waits in this thread's queue.
-fn command_waits() -> bool {
-    let mut msg = MSG::default();
-    let flags = PM_NOREMOVE | PM_QS_POSTMESSAGE;
-    // SAFETY: a query of this thread's queue; `msg` is valid for writes.
-    unsafe { PeekMessageW(&mut msg, None, WM_COMMAND, WM_COMMAND, flags) }.as_bool()
-        && msg.lParam.0 == 0
+/// Have the queue say when every command posted so far was handled. Two
+/// messages, one after the other: Windows posts the bar's `WM_COMMAND`
+/// only after `WM_EXITMENULOOP`, so behind the first.
+fn post_release(shared: &Shared) {
+    let release = {
+        let mut state = shared.menus.borrow_mut();
+        state.release += 1;
+        state.release
+    };
+    post(shared, release_message(), release, 0);
 }
 
-/// The release message: the menu has closed. Once its command was handled
-/// the bar takes what was held.
-pub(super) fn release(shared: &Rc<Shared>) {
-    if matches!(shared.menus.borrow().tracking, Tracking::Open(_)) {
-        return; // open again: the end of that loop posts another
-    }
-    if command_waits() {
-        post(shared, release_message());
-        return;
-    }
+/// The release message `release`, its first or second `turn`: the bar takes
+/// what was held, unless a newer release is on its way or a menu is open,
+/// whose end posts one.
+pub(super) fn release(shared: &Rc<Shared>, release: usize, turn: isize) {
     let held = {
         let mut state = shared.menus.borrow_mut();
-        state.tracking = Tracking::Closed;
-        state.held.take()
+        if state.release != release || state.open.is_some() {
+            return;
+        }
+        if turn > 0 {
+            state.held.take()
+        } else {
+            Vec::new()
+        }
     };
+    if turn == 0 {
+        post(shared, release_message(), release, 1);
+    }
     for update in held {
         apply_to_bar(shared, update);
     }
 }
 
-/// `Mutation::SetMenuBar`, or a `SetMenuItemState` for the bar: now, or
-/// when the menu the user has open has closed.
+/// `Mutation::SetMenuBar`, or a `SetMenuItemState` for the bar. A command of
+/// the bar may be in the queue, whose 16-bit id would name an item of the
+/// next one, so the update takes its place behind it, and waits for a menu
+/// that is open. With no bar there is no such command.
 pub(super) fn update_bar(shared: &Rc<Shared>, update: Mutation) {
-    let waits = command_waits();
-    let mut state = shared.menus.borrow_mut();
-    if state.tracking == Tracking::Closed && !waits {
-        drop(state);
+    let mut guard = shared.menus.borrow_mut();
+    let state = &mut *guard;
+    if state.bar.is_none() && state.held.is_empty() && state.open.is_none() {
+        drop(guard);
         return apply_to_bar(shared, update);
     }
-    state.held.hold(update);
-    if state.tracking == Tracking::Closed {
-        // A command posted without a menu, by another program.
-        state.tracking = Tracking::Closing;
-        drop(state);
-        post(shared, release_message());
+    let bar = state.bar.as_deref().unwrap_or_default();
+    let in_bar = |item| menu_logic::find_item(bar, item).is_some();
+    state.held.hold(update, in_bar);
+    let waits = !state.held.is_empty() && state.open.is_none();
+    drop(guard);
+    if waits {
+        post_release(shared);
     }
 }
 
@@ -780,15 +779,15 @@ pub(super) fn show_context_menu(
 }
 
 fn post_context(shared: &Shared) {
-    post(shared, context_message());
+    post(shared, context_message(), 0, 0);
 }
 
-fn post(shared: &Shared, message: u32) {
+fn post(shared: &Shared, message: u32, wparam: usize, lparam: isize) {
     let hwnd = shared.state.borrow().timer_hwnd;
     if !hwnd.0.is_null() {
         // SAFETY: a private message to this session's message-only window.
         unsafe {
-            let _ = PostMessageW(Some(hwnd), message, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(Some(hwnd), message, WPARAM(wparam), LPARAM(lparam));
         }
     }
 }

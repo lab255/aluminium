@@ -20,7 +20,8 @@ use std::rc::Rc;
 use aluminium_core::backend::HeldMenuUpdates;
 use aluminium_core::protocol::{Event, MenuItemId, Mutation, NativeMenu};
 use block2::RcBlock;
-use objc2::sel;
+use objc2::rc::Retained;
+use objc2::{sel, Message};
 use objc2_app_kit::{
     NSApplication, NSMenu, NSMenuDidBeginTrackingNotification, NSMenuDidEndTrackingNotification,
     NSModalPanelRunLoopMode,
@@ -34,7 +35,7 @@ use super::delegate::AluDelegate;
 #[derive(Default)]
 pub(super) struct MenuTracking {
     /// The root menus being tracked.
-    open: Vec<usize>,
+    open: Vec<Retained<NSMenu>>,
     /// Set from the end of tracking until the updates are applied.
     closing: bool,
     /// Whether an alert with no window was up when the menu opened.
@@ -98,6 +99,18 @@ impl Shared {
             };
             st.menu_tracking.holds() && !unopened
         };
+        if let Mutation::SetStatusItem { id, item: None } = &update {
+            // Gone, not changed: its menu closes, and runs nothing.
+            let mut st = self.state.borrow_mut();
+            st.menu_tracking.held.forget_status_item(*id);
+            drop(st);
+            let mtm = self.state.borrow().mtm;
+            if let Some(menu) = self.status_item(*id).and_then(|item| item.menu(mtm)) {
+                self.cancel_menus(|open| std::ptr::eq(open, &*menu));
+            }
+            self.apply_menu_update(update);
+            return;
+        }
         if !holds {
             self.apply_menu_update(update);
             return;
@@ -110,7 +123,17 @@ impl Shared {
             // Its title and icon are not in the menu.
             self.configure_status_button(*id, item);
         }
-        self.state.borrow_mut().menu_tracking.held.hold(update);
+        let st = &mut *self.state.borrow_mut();
+        let applied = |item| st.menu_items.contains_key(&item);
+        st.menu_tracking.held.hold(update, applied);
+    }
+
+    /// Close the open menus that `which` names, with no choice.
+    pub(super) fn cancel_menus(&self, which: impl Fn(&NSMenu) -> bool) {
+        let open = self.state.borrow().menu_tracking.open.clone();
+        for menu in open.iter().filter(|menu| which(menu)) {
+            menu.cancelTracking();
+        }
     }
 
     fn apply_menu_update(self: &Rc<Self>, update: Mutation) {
@@ -136,7 +159,7 @@ impl Shared {
             if !tracking.holds() {
                 tracking.alert = alert;
             }
-            tracking.open.push(menu as *const NSMenu as usize);
+            tracking.open.push(menu.retain());
             st.mtm
         };
         let first = |menus: &[NativeMenu]| -> Option<MenuItemId> {
@@ -168,7 +191,7 @@ impl Shared {
         {
             let mut st = self.state.borrow_mut();
             let open = &mut st.menu_tracking.open;
-            let at = open.iter().position(|m| *m == menu as *const _ as usize);
+            let at = open.iter().position(|m| std::ptr::eq(&**m, menu));
             let Some(at) = at else { return };
             open.remove(at);
             if !open.is_empty() {

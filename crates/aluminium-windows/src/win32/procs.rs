@@ -853,7 +853,7 @@ pub(super) fn handle_top_level(
             Some(LRESULT(0))
         }
         m if m == super::menus::release_message() => {
-            super::menus::release(shared);
+            super::menus::release(shared, wparam.0, lparam.0);
             Some(LRESULT(0))
         }
         // A menu of the bar (wParam: whether it is a shortcut menu).

@@ -71,6 +71,8 @@ pub(crate) struct Menus {
     bar_items: HashMap<MenuItemId, NativeMenuItem>,
     /// The bar's updates that wait for its open menu to close.
     held: HeldMenuUpdates,
+    /// The choices made in the bar whose reports are on their way.
+    choices: usize,
     /// The context menu on screen (or about to be shown).
     context: Option<Rc<Context>>,
     /// A `ShowContextMenu` of the current batch, shown once it is applied.
@@ -278,13 +280,24 @@ fn apply_state(group: &gio::SimpleActionGroup, item: &NativeMenuItem) {
 /// `Mutation::SetMenuBar`, or `SetMenuItemState` for the bar's items: apply
 /// it, or hold it while a menu of the bar is open in any window.
 pub(super) fn update_bar(shared: &Rc<Shared>, update: Mutation) {
-    shared.menus.borrow_mut().held.hold(update);
+    {
+        let menus = &mut *shared.menus.borrow_mut();
+        let applied = |item| menus.bar_items.contains_key(&item);
+        menus.held.hold(update, applied);
+    }
     release_bar(shared);
 }
 
-/// Apply the bar updates that waited, unless a menu of the bar is open.
+/// Apply the bar updates that waited, unless a menu of the bar is open or a
+/// choice from it is yet to be reported.
 fn release_bar(shared: &Rc<Shared>) {
-    if shared.menus.borrow().held.is_empty() || bar_is_open(shared) {
+    {
+        let menus = shared.menus.borrow();
+        if menus.held.is_empty() || menus.choices > 0 {
+            return;
+        }
+    }
+    if bar_is_open(shared) {
         return;
     }
     let held = shared.menus.borrow_mut().held.take();
@@ -424,7 +437,12 @@ fn build_bar(shared: &Rc<Shared>, window: WindowId) {
             let item = shared.menus.borrow().bar_items.get(&id).cloned();
             if let Some(item) = item {
                 // After the menu has closed, from the loop.
-                glib::idle_add_local_once(move || choose_bar_item(&shared, &item, window));
+                shared.menus.borrow_mut().choices += 1;
+                glib::idle_add_local_once(move || {
+                    choose_bar_item(&shared, &item, window);
+                    shared.menus.borrow_mut().choices -= 1;
+                    release_bar(&shared);
+                });
             }
         }));
     }

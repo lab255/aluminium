@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{StatusItemId, WidgetKind};
+use aluminium_core::protocol::{Mutation, StatusItemId, WidgetKind};
 use aluminium_core::WindowId;
 use aluminium_macos::MacosTestDriver;
 
@@ -30,6 +30,18 @@ use objc2_foundation::{
 use super::common::{driver, make_key, only, wait_for, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
+    (
+        "menu_choice::a_removed_status_item_closes_its_menu_and_runs_nothing",
+        a_removed_status_item_closes_its_menu_and_runs_nothing,
+    ),
+    (
+        "menu_choice::a_status_item_removed_after_the_choice_runs_nothing",
+        a_status_item_removed_after_the_choice_runs_nothing,
+    ),
+    (
+        "menu_choice::a_context_menus_choice_is_delivered_before_its_items_change",
+        a_context_menus_choice_is_delivered_before_its_items_change,
+    ),
     (
         "menu_choice::a_click_runs_the_item_the_menu_opened_with",
         a_click_runs_the_item_the_menu_opened_with,
@@ -476,6 +488,50 @@ fn an_item_disabled_after_the_choice_still_runs() {
     assert!(!first(&menu).isEnabled(), "the change was lost");
 }
 
+/// The status item is removed at step `remove` of its open menu, whose item
+/// is pressed at step `press`. Returns how often that ran, and the last
+/// step.
+fn remove_while_open(remove: usize, press: usize) -> (u32, usize) {
+    let ran = Rc::new(Cell::new(0));
+    let r = ran.clone();
+    let mut driver = driver(app_with(move || {
+        let r = r.clone();
+        Menu::new("").item(MenuItem::new("Stop", move || r.set(r.get() + 1)))
+    }));
+    let (id, apply) = (only_item(&driver), driver.applier());
+    let last = Rc::new(Cell::new(0));
+    let steps = last.clone();
+    while_open(&mut driver, move |menu, n| {
+        steps.set(n);
+        if n == remove {
+            apply(vec![Mutation::SetStatusItem { id, item: None }]);
+        }
+        if n == press {
+            first(menu).accessibilityPerformPress();
+        }
+    });
+    driver.pump(SETTLE);
+    let reached = last.get() >= remove;
+    assert_eq!(driver.status_item_ids().is_empty(), reached, "{last:?}");
+    (ran.get(), last.get())
+}
+
+/// Removing a status item is no change of its menu to hold back: the menu
+/// closes at once.
+fn a_removed_status_item_closes_its_menu_and_runs_nothing() {
+    let (ran, last) = remove_while_open(CHOICE, CHOICE);
+    assert_eq!(ran, 0, "the item ran, though its menu was gone");
+    assert!(last < CHOICE + 20, "the menu stayed open: {last}");
+    assert!(remove_while_open(CHOICE, usize::MAX).1 < CHOICE + 20);
+}
+
+/// In the half second between the choice and its action.
+fn a_status_item_removed_after_the_choice_runs_nothing() {
+    let (ran, last) = remove_while_open(CHOICE + 1, CHOICE);
+    // AppKit may close the menu with no step after the choice.
+    assert_eq!(ran, u32::from(last == CHOICE));
+}
+
 /// An app with a context menu, "Stop" and "Other", and a menu bar, whose
 /// items log their titles; each is enabled by its signal.
 fn context_app(ran: &Log, stop: Signal<bool>, bar: Signal<bool>) -> App {
@@ -557,6 +613,40 @@ fn an_accessibility_press_in_a_context_menu_still_runs() {
     choose_from_context_menu(&mut driver, choose, move || set.set(false));
     driver.pump(SETTLE);
     assert_eq!(*ran.borrow(), ["Stop"]);
+}
+
+/// The item is checked in the half second between the choice and its
+/// action, whose handler still sees the menu as it was.
+fn a_context_menus_choice_is_delivered_before_its_items_change() {
+    let on = signal(false);
+    let shown: Rc<RefCell<Option<Retained<NSMenuItem>>>> = Rc::default();
+    let seen = Rc::new(Cell::new(None));
+    let (item, log) = (shown.clone(), seen.clone());
+    let mut driver = driver(
+        App::new().window(
+            Window::new("Host", move || {
+                let (item, log) = (item.clone(), log.clone());
+                Surface::new()
+                    .height(60.0)
+                    .context_menu(move || {
+                        let (item, log) = (item.clone(), log.clone());
+                        let read = move || log.set(item.borrow().as_ref().map(|i| i.state()));
+                        Menu::new("").item(MenuItem::new("Pin", read).checked(on))
+                    })
+                    .into()
+            })
+            .size(240.0, 80.0),
+        ),
+    );
+    let set = driver.core().handle().setter(&on);
+    let choose = move |menu: &NSMenu| {
+        *shown.borrow_mut() = Some(first(menu));
+        press(DOWN);
+        press(RETURN);
+    };
+    choose_from_context_menu(&mut driver, choose, move || set.set(true));
+    driver.pump(SETTLE);
+    assert_eq!(seen.get(), Some(0), "Some(1) is checked");
 }
 
 /// What the app changes in the menu bar while a context menu is open is
@@ -705,7 +795,12 @@ fn a_click_queued_behind_the_choice_opens_the_updated_menu() {
     });
     driver.pump(SETTLE);
     // Before macOS 27 the system passes on clicks in the menu bar itself,
-    // and a queued event opens no status menu.
+    // and a queued event opens no status menu. Later it does, in its own
+    // time: `pump` returns as soon as nothing happens.
+    if again.get() && macos_major() >= 27 {
+        wait_for(&mut driver, "the second opening", |_| openings.get() == 2);
+        driver.pump(SETTLE);
+    }
     // SAFETY: the observer the centre returned.
     unsafe { center.removeObserver((*observer).as_ref()) };
     let opened_again = openings.get() == 2;

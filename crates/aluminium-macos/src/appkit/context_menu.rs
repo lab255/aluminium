@@ -429,18 +429,23 @@ impl Shared {
             st.context_tracking = false;
             st.context_shown.take()
         };
-        // Its action ran: what waited is in before the next menu opens.
+        match shown {
+            None
+            | Some(ShownMenu {
+                ending: Ending::Silent,
+                ..
+            }) => {}
+            Some(ShownMenu {
+                ending: Ending::Open,
+                chosen: Some(item),
+                ..
+            }) => self.dispatch(Event::MenuAction { item, window }),
+            Some(_) => self.dispatch(Event::ContextMenuClosed { id, opening }),
+        }
+        // The choice is delivered: what waited is in before the next menu
+        // opens.
         self.release_menu_updates();
         self.unregister_menu_items(|entry| entry.opening == Some(opening));
-        let Some(shown) = shown else { return };
-        match shown.ending {
-            Ending::Silent => {}
-            Ending::Hidden => self.dispatch(Event::ContextMenuClosed { id, opening }),
-            Ending::Open => match shown.chosen {
-                Some(item) => self.dispatch(Event::MenuAction { item, window }),
-                None => self.dispatch(Event::ContextMenuClosed { id, opening }),
-            },
-        }
     }
 }
 

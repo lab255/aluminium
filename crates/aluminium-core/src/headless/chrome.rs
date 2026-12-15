@@ -56,6 +56,8 @@ pub struct WidgetChrome {
 #[derive(Debug, Default)]
 pub struct AppChrome {
     pub status_items: BTreeMap<StatusItemId, NativeStatusItem>,
+    /// The status menu a click opened, as it was then.
+    pub open_status_menu: Option<(StatusItemId, NativeMenu)>,
     pub activation_policy: ActivationPolicy,
     pub clipboard: Option<String>,
     /// URLs the core asked to open, in order.
@@ -321,6 +323,9 @@ impl HeadlessUi {
                 }
                 None => {
                     self.chrome.status_items.remove(&id);
+                    self.chrome
+                        .open_status_menu
+                        .take_if(|(open, _)| *open == id);
                 }
             },
             Mutation::SetActivationPolicy { policy } => {
@@ -725,15 +730,18 @@ impl HeadlessUi {
             .map(|(id, item)| (*id, item))
     }
 
-    /// Choose an item of a status item's menu, by titles.
+    /// Choose an item of a status item's menu, by titles: of the menu a
+    /// click opened, which stays as it opened, or of the newest.
     pub fn choose_status_menu_item(&mut self, id: StatusItemId, path: &[&str]) -> DriverResult {
-        let item = self
+        let open = self
             .chrome
-            .status_items
-            .get(&id)
-            .and_then(|s| s.menu.as_ref())
-            .and_then(|m| super::find_in_menu(m, path))
-            .cloned()
+            .open_status_menu
+            .take_if(|(open, _)| *open == id);
+        let newest = || self.chrome.status_items.get(&id)?.menu.clone();
+        let item = open
+            .map(|(_, menu)| menu)
+            .or_else(newest)
+            .and_then(|menu| super::find_in_menu(&menu, path).cloned())
             .ok_or_else(|| format!("no item {path:?} in status item {id:?}'s menu"))?;
         if !item.enabled {
             return Err(format!("menu item {path:?} is disabled"));
@@ -969,6 +977,7 @@ impl BackendTestDriver for HeadlessUi {
             None => self.event(Event::StatusItemClicked { id, button }),
             Some(menu) => {
                 let first = menu.items().first().map(|item| item.id);
+                self.chrome.open_status_menu = Some((id, menu.clone()));
                 if let Some(item) = first {
                     self.event(Event::StatusMenuShown { id, item });
                 }

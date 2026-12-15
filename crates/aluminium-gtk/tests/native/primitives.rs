@@ -45,6 +45,10 @@ pub const CASES: &[Case] = &[
         an_open_bar_menu_is_a_snapshot,
     ),
     (
+        "a_bar_choice_is_delivered_before_the_bar_changes",
+        a_bar_choice_is_delivered_before_the_bar_changes,
+    ),
+    (
         "menu_item_state_follows_the_app",
         menu_item_state_follows_the_app,
     ),
@@ -624,6 +628,54 @@ fn an_open_bar_menu_is_a_snapshot() {
     n.set(41);
     driver.flush();
     assert_eq!(driver.menu_bar_lines(MAIN).unwrap(), ["File", "  Run 40"]);
+}
+
+/// The choice is reported from the loop, a moment after the menu closed.
+/// The bar changes after that: the handler still sees the bar of the
+/// choice, whatever the loop did in between.
+fn a_bar_choice_is_delivered_before_the_bar_changes() {
+    let n = signal(0u32);
+    let seen: Rc<RefCell<Vec<String>>> = Rc::default();
+    let bar: Rc<RefCell<Option<gtk4::PopoverMenuBar>>> = Rc::default();
+    let (s, b) = (seen.clone(), bar.clone());
+    let mut driver = boot(
+        App::new()
+            .window(Window::new("Menus", || Text::new("x").into()).size(400.0, 240.0))
+            .menu_bar(move || {
+                let (s, b) = (s.clone(), b.clone());
+                let ran = n.get();
+                let run = move || {
+                    let model = b.borrow().as_ref().and_then(|bar| bar.menu_model());
+                    let title = model.and_then(|m| m.item_attribute_value(0, "label", None));
+                    let title = title.and_then(|t| t.get::<String>()).unwrap_or_default();
+                    s.borrow_mut().push(format!("{ran} with {title}"));
+                };
+                let title = format!("Menu {ran}");
+                MenuBar::new().menu(Menu::new(title).item(MenuItem::new("Run", run)))
+            }),
+    );
+    let window = driver.window(MAIN).expect("the window");
+    let found = descendants(window.upcast_ref()).into_iter();
+    *bar.borrow_mut() = found.filter_map(|w| w.downcast().ok()).next();
+    if bar.borrow().is_none() {
+        return; // libadwaita's primary menu, which is released the same way
+    }
+    driver.choose_menu_item(MAIN, &["Menu 0"]).expect("Menu 0");
+    driver.pump(SETTLE);
+    let popovers = descendants(window.upcast_ref()).into_iter();
+    let mut popovers = popovers.filter_map(|w| w.downcast::<gtk4::PopoverMenu>().ok());
+    let popover = popovers.find(|p| p.is_mapped()).expect("the open menu");
+    n.set(1);
+    driver.flush();
+    let chosen = (1..20).filter(|id| {
+        let action = format!("alu.item-{id}");
+        gtk4::prelude::WidgetExt::activate_action(&window, &action, None).is_ok()
+    });
+    assert_eq!(chosen.count(), 1);
+    popover.popdown();
+    driver.pump(SETTLE);
+    assert_eq!(*seen.borrow(), ["0 with Menu 0"]);
+    assert_eq!(driver.menu_bar_lines(MAIN).unwrap(), ["Menu 1", "  Run"]);
 }
 
 fn menu_item_state_follows_the_app() {

@@ -1833,6 +1833,9 @@ pub(super) fn answer_context_menu(path: Option<Vec<String>>) {
                 std::thread::sleep(Duration::from_millis(30));
             }
             before();
+            if popup_menus().is_empty() {
+                return false; // it took the menu down
+            }
         }
         answer_menu(path.as_deref(), Duration::from_secs(10))
     });
@@ -1957,7 +1960,7 @@ fn answer_menu(path: Option<&[String]>, timeout: Duration) -> bool {
 }
 
 /// The visible popup menu windows (`#32768`) of this process.
-fn popup_menus() -> Vec<HWND> {
+pub(super) fn popup_menus() -> Vec<HWND> {
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetClassNameW, GetWindowThreadProcessId,
     };

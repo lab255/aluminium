@@ -588,8 +588,8 @@ fn a_status_menu_held_open_through_many_rebuilds_runs_the_item_seen() {
     assert_eq!(*ran.borrow(), [0, REBUILDS]);
 }
 
-/// A status item removed while its menu is open takes its commands with
-/// it: the choice made in the menu left on screen runs nothing.
+/// A status item removed while its menu is open takes the menu and its
+/// commands with it.
 #[test]
 fn a_choice_from_a_removed_status_items_menu_runs_nothing() {
     let _serial = serial();
@@ -607,10 +607,15 @@ fn a_choice_from_a_removed_status_items_menu_runs_nothing() {
     super::driver::before_next_menu_answer(move || {
         // As `SetStatusItem` with no item does when its batch applies.
         let _ = probe.ask(move |s| super::tray::set_status_item(s, id, None));
-        seen.store(probe.wait(|s| super::tray::ids(s).is_empty()), SeqCst);
+        let gone = probe.wait(|s| super::tray::ids(s).is_empty());
+        let closed = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            super::driver::popup_menus().is_empty()
+        });
+        seen.store(gone && closed, SeqCst);
     });
     choose(&mut driver, "Stop");
-    assert!(removed.load(SeqCst), "removed before the answer");
+    assert!(removed.load(SeqCst), "the item's menu stayed open");
     assert_eq!(ran.get(), 1, "the removed item's command ran");
 }
 

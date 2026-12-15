@@ -40,10 +40,11 @@
 //! * **A menu on screen stays.** Between the host's `opened` and `closed`
 //!   events the newest menu waits, so the host has no cause to rebuild the
 //!   menu under the pointer. Not every host sends `closed`: the layout is
-//!   also published once an item is chosen, and when the menu is about to
-//!   show (`AboutToShow`) or opens again. `AboutToShow` never ends an
-//!   opening, though: GNOME's host sends it right after `opened`, for the
-//!   same opening (and once when it first attaches to the menu).
+//!   also published once an item of it is chosen, or when the menu opens
+//!   again. `AboutToShow` publishes nothing: GNOME's host sends it right
+//!   after `opened`, for the same opening. A click on an older layout says
+//!   nothing about the menu open now. The layout opened last keeps its ids
+//!   until the next opening, the others for [`RETIRED_LAYOUTS`] changes.
 
 use super::Shared;
 use aluminium_core::protocol::{
@@ -303,6 +304,9 @@ struct ItemData {
 #[derive(Default)]
 struct Layout {
     nodes: HashMap<i32, Node>,
+    /// Whether this is the layout a host opened last: its click may take
+    /// any time to come.
+    opened: bool,
 }
 
 struct Node {
@@ -507,8 +511,9 @@ fn publish(data: &ItemData, connection: &gio::DBusConnection, menu: Option<Nativ
     {
         let mut retired = data.retired.borrow_mut();
         retired.push_back(old);
-        while retired.len() > RETIRED_LAYOUTS {
-            retired.pop_front();
+        if retired.len() > RETIRED_LAYOUTS {
+            let oldest = retired.iter().position(|layout| !layout.opened);
+            oldest.and_then(|oldest| retired.remove(oldest));
         }
     }
     let revision = data.revision.get() + 1;
@@ -530,27 +535,12 @@ fn menu_gone(data: &ItemData, connection: &gio::DBusConnection) {
 }
 
 /// Publish the menu that waits, if one does and differs from the published
-/// one. Returns whether it did.
-fn publish_held(data: &ItemData, connection: &gio::DBusConnection) -> bool {
+/// one.
+fn publish_held(data: &ItemData, connection: &gio::DBusConnection) {
     let held = data.held.take();
-    let Some(menu) = held.filter(|menu| *menu != data.item.borrow().menu) else {
-        return false;
-    };
-    publish(data, connection, menu);
-    true
-}
-
-/// `AboutToShow` on the root: the menu opens, or has just opened. What
-/// waited is published, for a host that never said the last opening ended;
-/// right after `opened` nothing waits yet. Either way a menu that was open
-/// counts as open still, so the next change waits. Returns whether the
-/// host must read the menu again.
-fn about_to_show(shared: &Weak<Shared>, data: &ItemData, connection: &gio::DBusConnection) -> bool {
-    let changed = publish_held(data, connection);
-    if let (true, true, Some(shared)) = (changed, data.open.get(), shared.upgrade()) {
-        report_shown(&shared, data);
+    if let Some(menu) = held.filter(|menu| *menu != data.item.borrow().menu) {
+        publish(data, connection, menu);
     }
-    changed
 }
 
 /// Tell the core which menu is on screen.
@@ -578,28 +568,12 @@ pub(super) fn set_item_state(
         let mut held = entry.data.held.borrow_mut();
         let published = || entry.data.item.borrow().menu.clone();
         let mut menu = held.clone().unwrap_or_else(published);
-        if let Some(found) = menu.as_mut().and_then(|menu| find_item_mut(menu, item)) {
-            found.enabled = enabled;
-            found.checked = checked;
+        let found = menu.as_mut();
+        if found.is_some_and(|menu| menu.set_item_state(item, enabled, checked)) {
             *held = Some(menu);
             return;
         }
     }
-}
-
-fn find_item_mut(menu: &mut NativeMenu, id: MenuItemId) -> Option<&mut NativeMenuItem> {
-    for entry in &mut menu.entries {
-        match entry {
-            NativeMenuEntry::Item(item) if item.id == id => return Some(item),
-            NativeMenuEntry::Submenu(sub) => {
-                if let Some(found) = find_item_mut(sub, id) {
-                    return Some(found);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 /// Register every named item with the watcher whenever it (re)appears.
@@ -887,15 +861,14 @@ fn menu_method(
             }
         }
         "AboutToShow" => {
-            let root = params.child_value(0).get::<i32>() == Some(0);
-            let changed = root && about_to_show(shared, data, &invocation.connection());
-            invocation.return_value(Some(&(changed,).to_variant()));
+            // Nothing to read again: a closed menu is published as soon as
+            // it changes, and one that may be open stays. GNOME's host
+            // asks right after `opened`, for the same opening.
+            invocation.return_value(Some(&(false,).to_variant()));
         }
         "AboutToShowGroup" => {
-            let ids = params.child_value(0).get::<Vec<i32>>().unwrap_or_default();
-            let changed = ids.contains(&0) && about_to_show(shared, data, &invocation.connection());
-            let updated: Vec<i32> = changed.then_some(0).into_iter().collect();
-            invocation.return_value(Some(&(updated, Vec::<i32>::new()).to_variant()));
+            let none = Vec::<i32>::new();
+            invocation.return_value(Some(&(none.clone(), none).to_variant()));
         }
         other => invocation.return_dbus_error(
             "org.freedesktop.DBus.Error.UnknownMethod",
@@ -919,6 +892,10 @@ fn menu_event(
             // Still open? Then the host never said it closed.
             menu_gone(data, connection);
             data.open.set(true);
+            for layout in data.retired.borrow_mut().iter_mut() {
+                layout.opened = false;
+            }
+            data.menu.borrow_mut().opened = true;
             if let Some(shared) = shared.upgrade() {
                 report_shown(&shared, data);
             }
@@ -939,10 +916,12 @@ fn menu_event(
         _ => None,
     };
     // Ids are never reused, so at most one layout has it.
-    let found = clickable(&data.menu.borrow())
-        .or_else(|| data.retired.borrow().iter().rev().find_map(clickable));
-    // The choice closes the menu, whether or not the host says so.
-    menu_gone(data, connection);
+    let current = clickable(&data.menu.borrow());
+    // A choice closes the menu it was made in, whether or not the host says
+    // so. One of an older layout is of an earlier opening, and says nothing
+    // about a menu open now.
+    let closes = current.is_some();
+    let found = current.or_else(|| data.retired.borrow().iter().rev().find_map(clickable));
     let Some(item) = found else {
         return;
     };
@@ -958,6 +937,9 @@ fn menu_event(
             }));
     } else {
         super::menu::activate(&shared, &item, None);
+    }
+    if closes {
+        menu_gone(data, connection);
     }
 }
 

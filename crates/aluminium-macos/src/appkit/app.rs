@@ -1100,6 +1100,8 @@ impl Shared {
             st.stopped = st.modal_depth == 0;
         }
         self.close_app_alert_silently();
+        // A menu's tracking loop does not notice that the app stopped.
+        self.cancel_menus(|_| true);
         let app = NSApplication::sharedApplication(mtm);
         app.stop(None);
         if let Some(wake) = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(

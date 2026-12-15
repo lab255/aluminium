@@ -205,6 +205,18 @@ pub const CASES: &[Case] = &[
         status_a_click_on_its_way_runs_the_entry_as_the_user_saw_it,
     ),
     (
+        "status_about_to_show_changes_nothing_in_an_open_menu",
+        status_about_to_show_changes_nothing_in_an_open_menu,
+    ),
+    (
+        "status_a_late_click_leaves_a_newer_opening_alone",
+        status_a_late_click_leaves_a_newer_opening_alone,
+    ),
+    (
+        "status_a_late_click_survives_any_number_of_changes",
+        status_a_late_click_survives_any_number_of_changes,
+    ),
+    (
         "status_an_open_menu_keeps_its_items_states",
         status_an_open_menu_keeps_its_items_states,
     ),
@@ -1903,8 +1915,8 @@ fn status_a_new_menu_waits_while_the_host_shows_the_old_one() {
 }
 
 /// Not every host sends `closed`. The new menu is published all the same
-/// once an item is chosen, when the menu is about to show, and when it
-/// opens again.
+/// once an item is chosen, and when the menu opens again; not when it is
+/// about to show, which GNOME's host says of a menu that is open.
 fn status_a_host_that_never_says_closed_still_gets_the_new_menu() {
     let _watcher = Watcher::start();
     let (stage, ready) = (signal(0u32), signal(true));
@@ -1924,16 +1936,77 @@ fn status_a_host_that_never_says_closed_still_gets_the_new_menu() {
 
     open_and_change(&mut driver, 2);
     let reply = call_menu(&mut driver, "AboutToShow", (0i32,).to_variant());
-    assert_eq!(
-        reply.child_value(0).get::<bool>(),
-        Some(true),
-        "update needed"
-    );
-    assert!(entry(&mut driver, "Stage 2").is_some(), "about to show");
+    assert_eq!(reply.child_value(0).get::<bool>(), Some(false));
+    assert_eq!(entry(&mut driver, "Stage 2"), None, "it may be open still");
+    menu_event(&mut driver, 0, "opened");
+    assert!(entry(&mut driver, "Stage 2").is_some(), "opened again");
 
     open_and_change(&mut driver, 3);
     menu_event(&mut driver, 0, "opened");
     assert!(entry(&mut driver, "Stage 3").is_some(), "opened again");
+}
+
+/// GNOME's host asks `AboutToShow` just after `opened`: an item enabled in
+/// between stays disabled in this opening.
+fn status_about_to_show_changes_nothing_in_an_open_menu() {
+    let _watcher = Watcher::start();
+    let (stage, ready) = (signal(1u32), signal(false));
+    let ran: Rc<RefCell<Vec<String>>> = Rc::default();
+    let mut driver = staged(stage, ready, ran.clone());
+    let seen = entry(&mut driver, "Stop").expect("Stop");
+    menu_event(&mut driver, 0, "opened");
+    ui_now(&mut driver, move || ready.set(true));
+    call_menu(&mut driver, "AboutToShow", (0i32,).to_variant());
+    call_menu(&mut driver, "AboutToShowGroup", (vec![0i32],).to_variant());
+    assert_eq!(entry(&mut driver, "Stop"), Some(seen), "the layout changed");
+    menu_event(&mut driver, seen, "clicked");
+    assert!(ran.borrow().is_empty(), "it was disabled at opening");
+    menu_event(&mut driver, 0, "closed");
+    let stop = entry(&mut driver, "Stop").expect("Stop");
+    menu_event(&mut driver, stop, "clicked");
+    assert_eq!(*ran.borrow(), ["stop"]);
+}
+
+/// A click that arrives after the menu was opened again is of the earlier
+/// opening: it runs its item, and the menu open now stays as it is.
+fn status_a_late_click_leaves_a_newer_opening_alone() {
+    let _watcher = Watcher::start();
+    let (stage, ready) = (signal(0u32), signal(true));
+    let ran: Rc<RefCell<Vec<String>>> = Rc::default();
+    let mut driver = staged(stage, ready, ran.clone());
+    let late = entry(&mut driver, "Stage 0").expect("Stage 0");
+    menu_event(&mut driver, 0, "opened");
+    menu_event(&mut driver, 0, "closed");
+    ui_now(&mut driver, move || stage.set(1));
+    menu_event(&mut driver, 0, "opened");
+    ui_now(&mut driver, move || stage.set(2));
+    let shown = entry(&mut driver, "Stage 1").expect("the menu on screen");
+    menu_event(&mut driver, late, "clicked");
+    assert_eq!(*ran.borrow(), ["stage 0"]);
+    assert_eq!(entry(&mut driver, "Stage 1"), Some(shown), "still open");
+    menu_event(&mut driver, shown, "clicked");
+    assert_eq!(*ran.borrow(), ["stage 0", "stage 1"]);
+    assert!(entry(&mut driver, "Stage 2").is_some(), "closed now");
+}
+
+/// The click on the menu opened last is run however often the menu changed
+/// since, in its items' state or as a whole.
+fn status_a_late_click_survives_any_number_of_changes() {
+    let _watcher = Watcher::start();
+    let (stage, ready) = (signal(1u32), signal(true));
+    let ran: Rc<RefCell<Vec<String>>> = Rc::default();
+    let mut driver = staged(stage, ready, ran.clone());
+    let seen = entry(&mut driver, "Stop").expect("Stop");
+    menu_event(&mut driver, 0, "opened");
+    menu_event(&mut driver, 0, "closed");
+    for i in 0..41 {
+        ui_now(&mut driver, move || ready.set(i % 2 == 1));
+    }
+    for n in 2..=41 {
+        ui_now(&mut driver, move || stage.set(n));
+    }
+    menu_event(&mut driver, seen, "clicked");
+    assert_eq!(*ran.borrow(), ["stop"]);
 }
 
 /// The calls GNOME's AppIndicator extension makes, in its order

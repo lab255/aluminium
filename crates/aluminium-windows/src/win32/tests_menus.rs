@@ -198,6 +198,31 @@ fn a_command_of_an_old_bar_never_runs_an_item_of_the_new_one() {
     assert!(driver.take_error().is_none());
 }
 
+/// A control's posted notification is a `WM_COMMAND` too. One ahead of the
+/// choice in the queue does not let the new bar in before it.
+#[test]
+fn a_control_notification_ahead_of_a_bar_choice_changes_nothing() {
+    let _serial = serial();
+    let log = Log::default();
+    let running = signal(true);
+    let mut driver = start(server_app(&log, running));
+    let set = driver.core().handle().setter(&running);
+    let hwnd = driver.window_hwnd(WindowId(1)).unwrap();
+    let label = driver.hwnd(nth(&driver, WidgetKind::Label, 0)).unwrap();
+    set.set(false);
+    for _ in 0..3 {
+        let from = LPARAM(label.0 as isize);
+        // SAFETY: posting to a live window of this thread.
+        unsafe { PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(0), from) }.unwrap();
+    }
+    driver
+        .choose_menu_item(WindowId(1), &["Server", "Stop"])
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(*log.borrow(), ["Stop"]);
+    assert_eq!(first_menu(&driver, WindowId(1)), ["Start"]);
+}
+
 /// Open the first menu of window 1's bar for real, run `meanwhile` on
 /// another thread once it is on screen, then choose its item `title` with
 /// the keyboard.

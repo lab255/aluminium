@@ -2377,6 +2377,20 @@ impl NativeMenu {
         walk(self, &mut out);
         out
     }
+
+    /// Give the item `id` of this menu, at any depth, this state. Returns
+    /// whether the menu has it.
+    pub fn set_item_state(&mut self, id: MenuItemId, enabled: bool, checked: Option<bool>) -> bool {
+        self.entries.iter_mut().any(|entry| match entry {
+            NativeMenuEntry::Item(item) if item.id == id => {
+                item.enabled = enabled;
+                item.checked = checked;
+                true
+            }
+            NativeMenuEntry::Submenu(menu) => menu.set_item_state(id, enabled, checked),
+            _ => false,
+        })
+    }
 }
 
 // ---- Alerts and dialogs ----------------------------------------------------

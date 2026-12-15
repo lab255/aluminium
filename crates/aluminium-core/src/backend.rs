@@ -1,7 +1,7 @@
 //! The backend trait implemented by each platform crate.
 
 use crate::error::AluError;
-use crate::protocol::Mutation;
+use crate::protocol::{MenuItemId, Mutation, StatusItemId};
 use crate::runtime::UiCore;
 
 /// A platform backend: owns the native event loop and applies mutation
@@ -28,9 +28,29 @@ pub trait Backend {
 pub struct HeldMenuUpdates(Vec<Mutation>);
 
 impl HeldMenuUpdates {
-    /// Hold `update` after those held so far, dropping the one it
-    /// supersedes: only the latest bar, status item or item state matters.
-    pub fn hold(&mut self, update: Mutation) {
+    /// Hold `update`, dropping the one it supersedes: only the latest bar,
+    /// status item or item state matters. The state of an item of a held
+    /// menu goes into that menu; any other is kept only if `applied` says
+    /// that the item is in a menu the backend has applied. So what is held
+    /// grows with the menus there are, not with the updates.
+    pub fn hold(&mut self, update: Mutation, applied: impl FnOnce(MenuItemId) -> bool) {
+        if let Mutation::SetMenuItemState {
+            item,
+            enabled,
+            checked,
+        } = update
+        {
+            let mut menus = self.0.iter_mut().flat_map(|held| match held {
+                Mutation::SetMenuBar { menus: Some(menus) } => menus.as_mut_slice(),
+                Mutation::SetStatusItem {
+                    item: Some(status), ..
+                } => status.menu.as_mut_slice(),
+                _ => &mut [],
+            });
+            if menus.any(|menu| menu.set_item_state(item, enabled, checked)) || !applied(item) {
+                return;
+            }
+        }
         self.0.retain(|held| match (held, &update) {
             (Mutation::SetMenuBar { .. }, Mutation::SetMenuBar { .. }) => false,
             (Mutation::SetStatusItem { id: a, .. }, Mutation::SetStatusItem { id: b, .. }) => {
@@ -43,6 +63,14 @@ impl HeldMenuUpdates {
             _ => true,
         });
         self.0.push(update);
+    }
+
+    /// Status item `id` was removed, which is never held: neither is what
+    /// waited for it.
+    pub fn forget_status_item(&mut self, id: StatusItemId) {
+        self.0.retain(
+            |held| !matches!(held, Mutation::SetStatusItem { id: held, .. } if *held == id),
+        );
     }
 
     /// What was held, oldest first; nothing is held any more.
@@ -118,7 +146,10 @@ fn first_unhandled_report(
 #[cfg(test)]
 mod tests {
     use super::{first_unhandled_report, HeldMenuUpdates};
-    use crate::protocol::{MenuItemId, Mutation, Prop, StatusItemId, WidgetId};
+    use crate::protocol::{
+        MenuItemId, Mutation, NativeMenu, NativeMenuEntry, NativeMenuItem, Prop, StatusItemId,
+        WidgetId,
+    };
 
     #[test]
     fn held_menu_updates_keep_the_latest_of_each_in_order() {
@@ -142,11 +173,41 @@ mod tests {
             status(2),
             state(1, true),
         ] {
-            held.hold(update);
+            held.hold(update, |_| true);
         }
         let expected = [status(1), state(2, false), bar(), status(2), state(1, true)];
         assert_eq!(held.take(), expected);
         assert!(held.is_empty());
+    }
+
+    /// A menu held open while the app rebuilds its bar and updates each new
+    /// item: one bar is held, as it reads now.
+    #[test]
+    fn held_menu_updates_do_not_grow_with_rebuilds() {
+        let bar = |n, enabled| {
+            let mut item = NativeMenuItem::new(MenuItemId(n), "Run");
+            item.enabled = enabled;
+            let mut menu = NativeMenu::default();
+            let mut more = NativeMenu::default();
+            more.entries.push(NativeMenuEntry::Item(item));
+            menu.entries.push(NativeMenuEntry::Submenu(more));
+            Mutation::SetMenuBar {
+                menus: Some(vec![menu]),
+            }
+        };
+        let off = |n| Mutation::SetMenuItemState {
+            item: MenuItemId(n),
+            enabled: false,
+            checked: None,
+        };
+        let mut held = HeldMenuUpdates::default();
+        for n in 1..=4096 {
+            held.hold(bar(n, true), |_| false);
+            held.hold(off(n), |_| false);
+            // Of a bar replaced since, or of a menu held elsewhere.
+            held.hold(off(n - 1), |_| false);
+        }
+        assert_eq!(held.take(), [bar(4096, false)]);
     }
 
     #[test]
