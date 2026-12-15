@@ -671,7 +671,7 @@ mod tests {
                     Op::RemoveNode { id: NodeId(300) },
                 ])
                 .unwrap(),
-                "0b030001030301020004ac02",
+                "0c030001030301020004ac02",
             ),
             // SetProp(1) id 2, Prop::Text(0) "hi"; Listen(5) mask 1.
             (
@@ -686,7 +686,7 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "0b02010200026869050201",
+                "0c02010200026869050201",
             ),
             // SetText(10) id 7 "a" seq 3.
             (
@@ -696,7 +696,7 @@ mod tests {
                     seq: 3,
                 })
                 .unwrap(),
-                "0b0a07016103",
+                "0c0a07016103",
             ),
             // AppEvent::Node(0) id 3 seq 0 Clicked(0); Timer(2) 9.
             (
@@ -709,7 +709,7 @@ mod tests {
                     AppEvent::Timer { id: 9 },
                 ])
                 .unwrap(),
-                "0b02000300000209",
+                "0c02000300000209",
             ),
             // AppEvent::Rejected(3), OpError::UnknownNode(0) 4.
             (
@@ -717,16 +717,16 @@ mod tests {
                     error: OpError::UnknownNode(NodeId(4)),
                 })
                 .unwrap(),
-                "0b030004",
+                "0c030004",
             ),
             // Mutation::Destroy(6) 5; Event::Clicked(2) 5.
             (
                 encode(&Mutation::Destroy { id: WidgetId(5) }).unwrap(),
-                "0b0605",
+                "0c0605",
             ),
             (
                 encode(&Event::Clicked { id: WidgetId(5) }).unwrap(),
-                "0b0205",
+                "0c0205",
             ),
         ];
         for (bytes, want) in cases {
@@ -748,7 +748,7 @@ mod tests {
                     kind: NodeKind::Composite(button),
                 })
                 .unwrap(),
-                "0b00011491b5a09c03",
+                "0c00011491b5a09c03",
             ),
             // SetCompositeProp(12) id 1 "label" Value::Text(4) "Go";
             // InsertSlotChild(13) 1 "control" 2 None; SetTheme(14)
@@ -772,7 +772,7 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "0b030c01056c6162656c0402476f0d0107636f6e74726f6c02000e02010201",
+                "0c030c01056c6162656c0402476f0d0107636f6e74726f6c02000e02010201",
             ),
             // Value::Color(5) Token(1) "Accent"; Value::Length(6)
             // Space(1) "Control" 2.0.
@@ -782,7 +782,7 @@ mod tests {
                     Value::Length(LengthSpec::Space("Control".into(), 2.0)),
                 ])
                 .unwrap(),
-                "0b02050106416363656e74060107436f6e74726f6c00000040",
+                "0c02050106416363656e74060107436f6e74726f6c00000040",
             ),
             // AppEvent::Node(0) id 1 seq 0 Invoked(9).
             (
@@ -792,7 +792,7 @@ mod tests {
                     kind: NodeEventKind::Invoked,
                 })
                 .unwrap(),
-                "0b00010009",
+                "0c00010009",
             ),
         ];
         for (bytes, want) in cases {
