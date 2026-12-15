@@ -1025,6 +1025,21 @@ pub struct Capabilities {
     /// reported, never written, and focusing it warns once.
     // Appended in protocol version 9: it changes `Capabilities`' encoding.
     pub toolbar_search_control: bool,
+    /// Honours `Mutation::FocusWindow`: brings the window to the front,
+    /// makes it the key (focused) window and activates the app, within
+    /// what the platform allows (see "Window focus and activation" in
+    /// `docs/BACKEND_CONTRACT.md`). Without it the core does not send it
+    /// and `WindowHandle::focus` warns once.
+    // Appended in protocol version 10, as are the two below.
+    pub window_focus: bool,
+    /// Saves and restores the frame of a window whose `CreateWindow`
+    /// names an `autosave` key. Without it windows always open at their
+    /// requested size and the name is ignored.
+    pub window_frame_autosave: bool,
+    /// Presents `Mutation::ShowAppAlert`, an alert with no window.
+    /// Without it the core completes such an alert at once with no
+    /// button, as for an app without `alerts`.
+    pub windowless_alerts: bool,
 }
 
 /// A settable property of a native widget.
@@ -1373,6 +1388,12 @@ pub enum Mutation {
         /// A secondary line under (or beside) the title, where the
         /// platform has one; empty for none.
         subtitle: String,
+        /// The app-chosen name the window's frame is saved under and
+        /// restored from (macOS `setFrameAutosaveName:`), with
+        /// `Capabilities::window_frame_autosave`. Empty for none: the
+        /// window opens at `width` and `height` and nothing is saved.
+        /// Appended in protocol version 10.
+        autosave: String,
     },
     SetWindowTitle {
         window: WindowId,
@@ -1623,6 +1644,30 @@ pub enum Mutation {
     FocusToolbarItem {
         window: WindowId,
         item: ToolbarItemId,
+    },
+    /// Bring window `window` to the front, make it the key window and
+    /// activate the app (deminiaturising or restoring it first), as far as
+    /// the platform lets a running app take the foreground; an app with
+    /// [`ActivationPolicy::Prohibited`] is not activated. Applied after
+    /// the batch, so a window created in the same batch is shown first.
+    /// Ignore an unknown window. Needs `Capabilities::window_focus`.
+    /// Appended in protocol version 10.
+    FocusWindow {
+        window: WindowId,
+    },
+    /// After the batch is applied, present an alert that belongs to no
+    /// window, then report exactly one `AlertCompleted { id }`. It is
+    /// app-modal (the app's windows take no input until it is answered)
+    /// but leaves status-item menus working. `buttons` is never empty.
+    /// Presented in turn with the app-modal alerts, one at a time. Needs
+    /// `Capabilities::windowless_alerts`. Destructure with `..`: fields
+    /// may be added. Appended in protocol version 10.
+    ShowAppAlert {
+        id: u64,
+        style: AlertStyle,
+        title: String,
+        message: String,
+        buttons: Vec<AlertButton>,
     },
 }
 
@@ -2362,18 +2407,27 @@ impl AlertButton {
 #[non_exhaustive]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub enum DialogPresentation {
-    /// App-modal, centred on its window.
+    /// App-modal, centred on its window: every window of the app is
+    /// blocked until it is answered. The default for file dialogs.
     #[default]
     Modal,
     /// Attached to its window and modal to that window only (an AppKit
-    /// sheet). A backend without sheets presents it as `Modal` and leaves
-    /// [`Capabilities::sheets`] false.
+    /// sheet; a dialog owned by the window that disables just it on
+    /// Windows and GTK). The default for alerts ([`AlertOptions`]).
+    /// [`Capabilities::sheets`] says whether it is drawn attached to the
+    /// window (AppKit) or as a dialog over it.
     Sheet,
 }
 
 /// Everything an alert shows, for [`crate::show_alert`]. The core turns it
-/// into a [`Mutation::ShowAlert`].
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
+/// into a [`Mutation::ShowAlert`], or a [`Mutation::ShowAppAlert`] when
+/// there is no window.
+///
+/// The default presentation is [`DialogPresentation::Sheet`]: an alert
+/// with a window is modal to that window only (see "Alerts" in
+/// `docs/BACKEND_CONTRACT.md`). Choose [`DialogPresentation::Modal`] to
+/// block the whole app.
+#[derive(Clone, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct AlertOptions {
@@ -2384,7 +2438,20 @@ pub struct AlertOptions {
     /// In display order. Empty means a single "OK" button with the
     /// `Default` role.
     pub buttons: Vec<AlertButton>,
+    /// Ignored for an alert with no window, which is always app-modal.
     pub presentation: DialogPresentation,
+}
+
+impl Default for AlertOptions {
+    fn default() -> Self {
+        Self {
+            style: AlertStyle::default(),
+            title: String::new(),
+            message: String::new(),
+            buttons: Vec::new(),
+            presentation: DialogPresentation::Sheet,
+        }
+    }
 }
 
 impl AlertOptions {
@@ -3719,4 +3786,12 @@ pub enum ActivationPolicy {
     /// (`WS_EX_TOOLWINDOW`); GTK: windows skip the taskbar where the
     /// desktop allows.
     Accessory,
+    /// A background app: no Dock icon or taskbar presence, and never
+    /// activated, not by opening a window nor by
+    /// `Mutation::FocusWindow` (its windows are ordered front without
+    /// taking the foreground from the active app). AppKit:
+    /// `NSApplicationActivationPolicyProhibited`; Win32 and GTK: as
+    /// `Accessory`, without foreground requests. Appended in protocol
+    /// version 10.
+    Prohibited,
 }

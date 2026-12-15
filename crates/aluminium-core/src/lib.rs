@@ -138,11 +138,24 @@ pub fn save_file_dialog(
     });
 }
 
-/// Present a native alert for the current window and receive the index of
-/// the button the user chose (in [`AlertOptions::buttons`] order), or `None`
-/// when the alert closed without one. The callback runs exactly once, or
-/// never if the window closes first. Must be called while building a window
-/// or handling one of its events.
+/// Present a native alert and receive the index of the button the user
+/// chose (in [`AlertOptions::buttons`] order), or `None` when the alert
+/// closed without one. The callback runs exactly once, or never if the
+/// alert's window closes first.
+///
+/// Called while building a window or handling one of its events, the alert
+/// belongs to that window and, by default
+/// ([`DialogPresentation::Sheet`](crate::protocol::DialogPresentation::Sheet)),
+/// blocks only it: a sheet on macOS, a dialog owned by the window on
+/// Windows and GTK. [`DialogPresentation::Modal`](crate::protocol::DialogPresentation::Modal)
+/// blocks the whole app.
+///
+/// Called with no window current (a status-item menu's handler, an
+/// [`App::on_start`] hook, a timer started there) the alert belongs to no
+/// window: it is app-modal, but the app's status-item menus keep working
+/// while it is up. That needs
+/// [`Capabilities::windowless_alerts`](crate::Capabilities::windowless_alerts);
+/// without it the callback gets `None` after the current event.
 ///
 /// ```no_run
 /// use aluminium_core::{show_alert, AlertButton, AlertOptions, AlertStyle, ButtonRole};
@@ -157,16 +170,17 @@ pub fn save_file_dialog(
 ///     },
 /// );
 /// ```
+///
+/// # Panics
+///
+/// Outside a running app: there must be a core current (a window build,
+/// an event handler, an effect or timer of a running app, an `on_start`
+/// hook).
 pub fn show_alert(options: AlertOptions, on_complete: impl FnOnce(Option<usize>) + 'static) {
     let shown = runtime::with_current_host(|host, window, _| {
-        let window = window.expect(
-            "show_alert() must be called while building a window or handling one of its events",
-        );
         view::presentation::request_alert(host, window, options, Box::new(on_complete));
     });
-    shown.expect(
-        "show_alert() must be called while building a window or handling one of its events",
-    );
+    shown.expect("show_alert() must be called while the app runs (a core must be current)");
 }
 
 /// Run `f`, and animate the batch it is part of: every frame and

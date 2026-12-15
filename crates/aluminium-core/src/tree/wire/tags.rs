@@ -162,6 +162,8 @@ fn index_mutation(value: &Mutation) -> u8 {
         Mutation::SetWindowBackground { .. } => 33,
         Mutation::SetToolbarSearchText { .. } => 34,
         Mutation::FocusToolbarItem { .. } => 35,
+        Mutation::FocusWindow { .. } => 36,
+        Mutation::ShowAppAlert { .. } => 37,
     }
 }
 
@@ -670,6 +672,7 @@ fn index_activation_policy(value: &ActivationPolicy) -> u8 {
     match value {
         ActivationPolicy::Regular => 0,
         ActivationPolicy::Accessory => 1,
+        ActivationPolicy::Prohibited => 2,
     }
 }
 
@@ -943,6 +946,7 @@ fn every_variant_encodes_as_its_declaration_index() {
             appearance: WindowAppearance::System,
             style: WindowStyle::Plain,
             subtitle: String::new(),
+            autosave: String::new(),
         },
         Mutation::SetWindowTitle {
             window: WindowId(1),
@@ -1076,8 +1080,18 @@ fn every_variant_encodes_as_its_declaration_index() {
             window: WindowId(1),
             item: ToolbarItemId(1),
         },
+        Mutation::FocusWindow {
+            window: WindowId(1),
+        },
+        Mutation::ShowAppAlert {
+            id: 1,
+            style: AlertStyle::Informational,
+            title: String::new(),
+            message: String::new(),
+            buttons: Vec::new(),
+        },
     ];
-    assert_eq!(samples.len(), 36, "one sample per variant of Mutation");
+    assert_eq!(samples.len(), 38, "one sample per variant of Mutation");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_mutation(value) as usize,
@@ -2048,11 +2062,14 @@ fn every_variant_encodes_as_its_declaration_index() {
             "NavigationKind tag of {value:?}"
         );
     }
-    let samples: Vec<ActivationPolicy> =
-        vec![ActivationPolicy::Regular, ActivationPolicy::Accessory];
+    let samples: Vec<ActivationPolicy> = vec![
+        ActivationPolicy::Regular,
+        ActivationPolicy::Accessory,
+        ActivationPolicy::Prohibited,
+    ];
     assert_eq!(
         samples.len(),
-        2,
+        3,
         "one sample per variant of ActivationPolicy"
     );
     for (i, value) in samples.iter().enumerate() {

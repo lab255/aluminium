@@ -1,0 +1,351 @@
+//! Wave 5, phase B2 (Appliance blockers): window frame autosave names,
+//! `WindowHandle::focus`, status menus rebuilt while open, and the alert
+//! modality rule, against the headless reference.
+
+use aluminium_core::headless::{headless_capabilities, HeadlessUi};
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::{
+    ActivationPolicy, AlertButton, AlertOptions, ButtonRole, DialogPresentation, Event, NativeMenu,
+    NativeMenuEntry, NativeMenuItem, WindowId,
+};
+use aluminium_core::runtime::{open_window, WindowHandle};
+use aluminium_core::{show_alert, StatusItem};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+// ---- frame autosave ----------------------------------------------------------
+
+/// A window names its frame with `Window::autosave`; `CreateWindow` carries
+/// the name, and a window without one carries none (so a backend never
+/// restores a frame over its `size`).
+#[test]
+fn create_window_carries_the_apps_autosave_name_and_none_by_default() {
+    let ui = HeadlessUi::new(
+        App::new()
+            .window(
+                Window::new("Console", || Text::new("log").into())
+                    .size(760.0, 460.0)
+                    .autosave("console"),
+            )
+            .window(Window::new("Confirm", || Text::new("sure?").into()).size(380.0, 150.0)),
+    );
+    assert_eq!(ui.windows[&WindowId(1)].autosave, "console");
+    assert_eq!(ui.windows[&WindowId(2)].autosave, "");
+    assert_eq!(
+        (
+            ui.windows[&WindowId(2)].width,
+            ui.windows[&WindowId(2)].height
+        ),
+        (380.0, 150.0)
+    );
+}
+
+/// A backend that keeps no frames gets no name at all.
+#[test]
+fn a_backend_without_frame_autosave_gets_no_autosave_name() {
+    let mut caps = headless_capabilities();
+    caps.window_frame_autosave = false;
+    let ui = HeadlessUi::with_capabilities(
+        App::new().window(Window::new("Console", || Text::new("log").into()).autosave("console")),
+        caps,
+    );
+    assert_eq!(ui.windows[&WindowId(1)].autosave, "");
+}
+
+// ---- focus ---------------------------------------------------------------------
+
+fn menu_bar_app(opened: Rc<RefCell<Option<WindowHandle>>>) -> App {
+    App::new()
+        .activation_policy(ActivationPolicy::Accessory)
+        .quit_on_last_window_closed(false)
+        .status_item(move || {
+            let opened = opened.clone();
+            StatusItem::new("App").menu(
+                Menu::new("")
+                    .item(MenuItem::new("Show Window", move || {
+                        let existing = opened.borrow().clone().filter(|w| w.is_open());
+                        let window = existing.unwrap_or_else(|| {
+                            open_window(Window::new("Machines", || Text::new("list").into()))
+                        });
+                        window.focus();
+                        *opened.borrow_mut() = Some(window);
+                    }))
+                    .item(MenuItem::role(MenuRole::Quit)),
+            )
+        })
+}
+
+/// A window opened from a status menu, and focused, is asked to the front
+/// in the same batch it is created in, after it: a backend shows it, then
+/// focuses it. Asking again for an open window focuses it
+/// again without opening another.
+#[test]
+fn focus_asks_the_backend_to_bring_the_window_forward_after_creating_it() {
+    let opened = Rc::new(RefCell::new(None));
+    let mut ui = HeadlessUi::new(menu_bar_app(opened.clone()));
+    let (id, _) = ui.status_item("App").unwrap();
+    ui.choose_status_menu_item(id, &["Show Window"]).unwrap();
+    let window = opened.borrow().as_ref().unwrap().id();
+    assert_eq!(ui.chrome.focus_requests, [window]);
+    // (The reference refuses a `FocusWindow` for a window that is not
+    // open yet, so it came after the window's `CreateWindow`.)
+    assert!(ui.windows[&window].open);
+
+    ui.choose_status_menu_item(id, &["Show Window"]).unwrap();
+    assert_eq!(ui.chrome.focus_requests, [window, window]);
+    assert_eq!(ui.windows.values().filter(|w| w.open).count(), 1);
+}
+
+/// Focusing a closed window, or one closed in the same handler, sends
+/// nothing; neither does a backend without `window_focus`.
+#[test]
+fn focus_does_nothing_for_a_closed_window_or_without_the_capability() {
+    let handle: Rc<RefCell<Option<WindowHandle>>> = Rc::default();
+    let slot = handle.clone();
+    let mut ui = HeadlessUi::new(
+        App::new()
+            .quit_on_last_window_closed(false)
+            .window(Window::new("One", move || {
+                *slot.borrow_mut() = WindowHandle::current();
+                Button::new("Close and focus")
+                    .on_click(|| {
+                        let me = WindowHandle::current().unwrap();
+                        me.close();
+                        me.focus();
+                    })
+                    .into()
+            })),
+    );
+    ui.click("Close and focus");
+    assert!(ui.chrome.focus_requests.is_empty());
+    handle.borrow().as_ref().unwrap().focus();
+    ui.flush();
+    assert!(ui.chrome.focus_requests.is_empty());
+
+    let mut caps = headless_capabilities();
+    caps.window_focus = false;
+    let mut ui = HeadlessUi::with_capabilities(
+        App::new().window(Window::new("One", || {
+            Button::new("Focus me")
+                .on_click(|| WindowHandle::current().unwrap().focus())
+                .into()
+        })),
+        caps,
+    );
+    ui.click("Focus me");
+    assert!(ui.chrome.focus_requests.is_empty());
+}
+
+// ---- status menus rebuilt while open ------------------------------------------
+
+fn find_item<'a>(menu: &'a NativeMenu, title: &str) -> Option<&'a NativeMenuItem> {
+    menu.entries.iter().find_map(|e| match e {
+        NativeMenuEntry::Item(item) if item.title == title => Some(item),
+        NativeMenuEntry::Submenu(sub) => find_item(sub, title),
+        _ => None,
+    })
+}
+
+/// The Appliance repro: a status menu whose items depend on a signal is
+/// rebuilt while the user has it open. The backend keeps showing the menu
+/// the user opened (the contract asks it to), and reports a choice from it
+/// by that menu's item id; the core runs the item the user saw, not
+/// whatever took its place, and not nothing.
+#[test]
+fn a_choice_from_the_menu_the_user_saw_runs_that_item_after_a_rebuild() {
+    let running = signal(false);
+    let ran: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+    let log = ran.clone();
+    let mut ui = HeadlessUi::new(App::new().quit_on_last_window_closed(false).status_item(
+        move || {
+            let (start, stop) = (log.clone(), log.clone());
+            let menu = if running.get() {
+                Menu::new("")
+                    .item(MenuItem::new("Stop appliance", move || {
+                        stop.borrow_mut().push("stop")
+                    }))
+                    .separator()
+                    .item(MenuItem::new("Copy URL", || {}))
+            } else {
+                Menu::new("").item(MenuItem::new("Start appliance", move || {
+                    start.borrow_mut().push("start")
+                }))
+            };
+            StatusItem::new("Appliance").menu(menu)
+        },
+    ));
+    let (id, item) = ui.status_item("Appliance").unwrap();
+    // The user opens the menu: this is what they see.
+    let seen = item.menu.clone().unwrap();
+    let start = find_item(&seen, "Start appliance").unwrap().id;
+
+    // A poll changes the state while the menu is open.
+    running.set(true);
+    ui.flush();
+    let rebuilt = ui.chrome.status_items[&id].menu.clone().unwrap();
+    assert!(find_item(&rebuilt, "Start appliance").is_none());
+    let stop = find_item(&rebuilt, "Stop appliance").unwrap().id;
+    assert_ne!(stop, start, "a rebuilt menu's items have new ids");
+
+    // The user's click lands on the item they saw.
+    ui.deliver(Event::MenuAction {
+        item: start,
+        window: None,
+    });
+    assert_eq!(*ran.borrow(), ["start"]);
+    // And the rebuilt menu works as usual.
+    ui.choose_status_menu_item(id, &["Stop appliance"]).unwrap();
+    assert_eq!(*ran.borrow(), ["start", "stop"]);
+}
+
+/// Each rebuild of a status item sends its menu once, with ids never sent
+/// before (headless asserts that for every menu); the items of earlier
+/// menus stay chosen-able for the last `RETAINED` menus, then go.
+#[test]
+fn earlier_status_menus_keep_their_handlers_for_a_bounded_number_of_rebuilds() {
+    const RETAINED: u32 = 32;
+    let polls = signal(0u32);
+    let ran: Rc<RefCell<Vec<u32>>> = Rc::default();
+    let log = ran.clone();
+    let mut ui = HeadlessUi::new(App::new().quit_on_last_window_closed(false).status_item(
+        move || {
+            let n = polls.get();
+            let log = log.clone();
+            StatusItem::new("Poller").menu(
+                Menu::new("").item(MenuItem::new(format!("Poll {n}"), move || {
+                    log.borrow_mut().push(n)
+                })),
+            )
+        },
+    ));
+    let (id, item) = ui.status_item("Poller").unwrap();
+    let first = find_item(item.menu.as_ref().unwrap(), "Poll 0").unwrap().id;
+    let mut second = None;
+    for n in 1..=RETAINED {
+        polls.set(n);
+        ui.flush();
+        if n == 1 {
+            let menu = ui.chrome.status_items[&id].menu.clone().unwrap();
+            second = Some(find_item(&menu, "Poll 1").unwrap().id);
+        }
+    }
+    // 32 rebuilds later, the first menu is still retained.
+    ui.deliver(Event::MenuAction {
+        item: first,
+        window: None,
+    });
+    assert_eq!(*ran.borrow(), [0]);
+    // One more and it goes; the second is now the oldest kept.
+    polls.set(RETAINED + 1);
+    ui.flush();
+    ui.deliver(Event::MenuAction {
+        item: first,
+        window: None,
+    });
+    assert_eq!(*ran.borrow(), [0], "the oldest menu's items are gone");
+    ui.deliver(Event::MenuAction {
+        item: second.unwrap(),
+        window: None,
+    });
+    assert_eq!(*ran.borrow(), [0, 1]);
+}
+
+// ---- alert modality --------------------------------------------------------------
+
+fn two_window_app(options: impl Fn() -> AlertOptions + 'static) -> HeadlessUi {
+    let options = Rc::new(options);
+    HeadlessUi::new(
+        App::new()
+            .window(Window::new("Editor", move || {
+                let options = options.clone();
+                Button::new("Ask")
+                    .on_click(move || show_alert(options(), |_| {}))
+                    .into()
+            }))
+            .window(Window::new("Other", || Text::new("other").into())),
+    )
+}
+
+/// An alert asked for in a window is modal to that window only (a sheet on
+/// macOS): the app's other windows and its status menus stay usable.
+#[test]
+fn an_alert_in_a_window_blocks_only_that_window_by_default() {
+    let mut ui = two_window_app(|| AlertOptions::new("Discard changes?"));
+    ui.click("Ask");
+    let (_, alert) = ui.only_alert();
+    assert_eq!(alert.window, Some(WindowId(1)));
+    assert_eq!(alert.presentation, DialogPresentation::Sheet);
+    assert!(ui.alert_blocks_window(WindowId(1)));
+    assert!(!ui.alert_blocks_window(WindowId(2)));
+    assert!(!ui.alert_blocks_status_menus());
+}
+
+/// `DialogPresentation::Modal` opts into blocking every window, still not
+/// the status menus.
+#[test]
+fn a_modal_alert_blocks_every_window_but_not_the_status_menus() {
+    let mut ui =
+        two_window_app(|| AlertOptions::new("Quit now?").presentation(DialogPresentation::Modal));
+    ui.click("Ask");
+    assert!(ui.alert_blocks_window(WindowId(1)));
+    assert!(ui.alert_blocks_window(WindowId(2)));
+    assert!(!ui.alert_blocks_status_menus());
+}
+
+fn windowless_alert_app(answers: Rc<RefCell<Vec<Option<usize>>>>) -> App {
+    App::new()
+        .quit_on_last_window_closed(false)
+        .status_item(move || {
+            let answers = answers.clone();
+            StatusItem::new("Appliance").menu(
+                Menu::new("")
+                    .item(MenuItem::new("Stop…", move || {
+                        let answers = answers.clone();
+                        show_alert(
+                            AlertOptions::new("Stop the appliance?")
+                                .button(AlertButton::new("Stop").role(ButtonRole::Destructive))
+                                .button(AlertButton::new("Cancel").role(ButtonRole::Cancel)),
+                            move |choice| answers.borrow_mut().push(choice),
+                        );
+                    }))
+                    .item(MenuItem::new("Copy URL", || {})),
+            )
+        })
+        .window(Window::new("Machines", || Text::new("list").into()))
+}
+
+/// An alert asked for with no window current (a status menu's handler) is
+/// a `ShowAppAlert`: app-modal, every window blocked, the status menus
+/// not. Its answer reaches the callback, with no window current.
+#[test]
+fn an_alert_from_a_status_menu_belongs_to_no_window_and_leaves_status_menus_usable() {
+    let answers: Rc<RefCell<Vec<Option<usize>>>> = Rc::default();
+    let mut ui = HeadlessUi::new(windowless_alert_app(answers.clone()));
+    let (id, _) = ui.status_item("Appliance").unwrap();
+    ui.choose_status_menu_item(id, &["Stop…"]).unwrap();
+    let (alert_id, alert) = ui.only_alert();
+    assert_eq!(alert.window, None);
+    assert_eq!(alert.title, "Stop the appliance?");
+    assert!(ui.alert_blocks_window(WindowId(1)), "app-modal");
+    assert!(!ui.alert_blocks_status_menus());
+    // The status menu still works while the alert is up.
+    ui.choose_status_menu_item(id, &["Copy URL"]).unwrap();
+    // Escape picks Cancel, as for any alert.
+    assert!(ui.press_alert_key(alert_id, Key::Escape));
+    assert_eq!(*answers.borrow(), [Some(1)]);
+    assert!(ui.alerts.is_empty());
+}
+
+/// Without `windowless_alerts`, such an alert completes with no button
+/// after the event, as for a backend without alerts; nothing is sent.
+#[test]
+fn a_windowless_alert_without_the_capability_completes_with_no_button() {
+    let answers: Rc<RefCell<Vec<Option<usize>>>> = Rc::default();
+    let mut caps = headless_capabilities();
+    caps.windowless_alerts = false;
+    let mut ui = HeadlessUi::with_capabilities(windowless_alert_app(answers.clone()), caps);
+    let (id, _) = ui.status_item("Appliance").unwrap();
+    ui.choose_status_menu_item(id, &["Stop…"]).unwrap();
+    assert!(ui.alerts.is_empty());
+    assert_eq!(*answers.borrow(), [None]);
+}

@@ -659,7 +659,7 @@ impl UiCore {
             let Some((window, complete)) = next else {
                 break;
             };
-            let _current_window = context::CurrentWindowGuard::enter(Some(window));
+            let _current_window = context::CurrentWindowGuard::enter(window);
             crate::reactive::batch(complete);
         }
     }

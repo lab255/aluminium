@@ -109,7 +109,14 @@ pub(crate) use store::{TextOutcome, Tree};
 /// `Capabilities::toolbar_search_control` are new, and a style's layout
 /// semantics end with a grid floor (a form's control column, as a share
 /// of its own grid's width).
-pub const PROTOCOL_VERSION: u32 = 9;
+///
+/// Version 10 (wave 5, phase B2): `WindowOptions` and
+/// `Mutation::CreateWindow` end with `autosave` (a frame autosave name);
+/// `Mutation::FocusWindow` and `Mutation::ShowAppAlert` (an alert with no
+/// window), `ActivationPolicy::Prohibited`, and the capabilities
+/// `window_focus`, `window_frame_autosave` and `windowless_alerts` are
+/// new.
+pub const PROTOCOL_VERSION: u32 = 10;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust
@@ -296,6 +303,11 @@ pub struct WindowOptions {
     /// Empty when a JSON client leaves it out.
     #[cfg_attr(feature = "wire", serde(default))]
     pub subtitle: String,
+    /// The name the window's frame is saved under, for the next launch to
+    /// restore it; empty (the default) for none. See
+    /// [`Window::autosave`](crate::app::Window::autosave).
+    #[cfg_attr(feature = "wire", serde(default))]
+    pub autosave: String,
 }
 
 impl WindowOptions {
@@ -313,6 +325,7 @@ impl WindowOptions {
             appearance: WindowAppearance::System,
             style: WindowStyle::Plain,
             subtitle: String::new(),
+            autosave: String::new(),
         }
     }
 
@@ -338,6 +351,7 @@ impl From<&crate::app::Window> for WindowOptions {
             appearance: w.appearance,
             style: w.style,
             subtitle: w.subtitle.clone(),
+            autosave: w.autosave.clone(),
         }
     }
 }

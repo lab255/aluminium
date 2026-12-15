@@ -69,6 +69,9 @@ pub struct AppChrome {
     toolbar_ids_seen: HashSet<ToolbarItemId>,
     /// Widgets the core asked to scroll into view, in order.
     pub scrolled_into_view: Vec<WidgetId>,
+    /// Windows the core asked to bring to the front and focus
+    /// (`FocusWindow`), in order.
+    pub focus_requests: Vec<WindowId>,
     /// Insets to report after the batch.
     pub(super) inset_reports: Vec<(WindowId, WindowInsets)>,
     /// Answers a [`BackendTestDriver`] armed for menus and dialogs not
@@ -347,6 +350,17 @@ impl HeadlessUi {
                 assert!(!url.is_empty(), "OpenUrl without a URL");
                 self.chrome.opened_urls.push(url);
             }
+            Mutation::FocusWindow { window } => {
+                assert!(
+                    self.core.capabilities().window_focus,
+                    "FocusWindow sent to a backend without `window_focus`"
+                );
+                assert!(
+                    self.windows.get(&window).is_some_and(|w| w.open),
+                    "FocusWindow for a window that is not open: {window:?}"
+                );
+                self.chrome.focus_requests.push(window);
+            }
             #[allow(unreachable_patterns)]
             other => unreferenced_variant("Mutation", &other),
         }
@@ -413,7 +427,7 @@ impl HeadlessUi {
         let mut ids: Vec<u64> = self.alerts.keys().copied().collect();
         ids.sort();
         ids.into_iter()
-            .find(|&id| self.front_alert(self.alerts[&id].window) == Some(id))
+            .find(|&id| self.front_alert_in(self.alerts[&id].window) == Some(id))
     }
 
     /// The insets a window shows for its style.

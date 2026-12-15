@@ -14,12 +14,12 @@ use super::presentation::{HostHandle, PresentationHost};
 use super::value::{IntoReactive, Reactive};
 use super::{Button, Column, Divider, Dyn, ElementBuilder, Row, Spacer, TextInput, View};
 use crate::protocol::{
-    Icon, Mutation, NativeStatusItem, NativeToolbar, NativeToolbarItem, PointerButton,
+    Icon, MenuItemId, Mutation, NativeStatusItem, NativeToolbar, NativeToolbarItem, PointerButton,
     StatusItemId, ToolbarItemId, ToolbarPlacement, WindowId, WindowInsets,
 };
 use crate::reactive::{batch, create_scope, dispose_scope, effect, on_cleanup, Scope, Signal};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 // ---------------------------------------------------------------------------
@@ -951,9 +951,21 @@ fn fallback_item(item: ToolbarItem, subtle: bool) -> View {
 // ---------------------------------------------------------------------------
 // Status items, activation policy, reopen
 
+/// How many earlier menus of a status item keep their items' handlers
+/// after a rebuild (see [`install_status_items`]).
+pub(crate) const RETAINED_STATUS_MENUS: usize = 32;
+
 /// Install the app's status items in the app scope: each builder runs in an
 /// effect and its item is sent with `SetStatusItem`, reusing its id on a
 /// rebuild. Its menu's items are registered like the menu bar's.
+///
+/// A rebuilt menu's items have new ids, as every menu's do, but the items
+/// of the menus it replaces stay registered, handlers and all, for the
+/// last [`RETAINED_STATUS_MENUS`] menus: a backend that keeps an open menu
+/// on screen until it closes (the contract asks it to) reports a choice
+/// from it by the old id, and the core runs the item the user saw. The
+/// oldest menu's items go, and its scope is disposed, once that many newer
+/// ones have been sent.
 pub(crate) fn install_status_items(
     handle: HostHandle,
     app_scope: Scope,
@@ -985,14 +997,13 @@ pub(crate) fn install_status_items(
                 return;
             };
             let handle = handle.clone();
-            let current: Rc<RefCell<Option<Scope>>> = Rc::new(RefCell::new(None));
+            // The menus sent so far, oldest first: each one's scope and
+            // item ids. The last is the current one.
+            let generations: Rc<RefCell<VecDeque<(Scope, Vec<MenuItemId>)>>> =
+                Rc::new(RefCell::new(VecDeque::new()));
             effect(move || {
-                if let Some(old) = current.borrow_mut().take() {
-                    dispose_scope(old);
-                }
                 let mut ids = None;
                 handle(&mut |host| {
-                    host.presentation().unregister(MenuOwner::Status(id));
                     ids = Some(host.presentation().item_ids());
                 });
                 let Some(ids) = ids else {
@@ -1013,10 +1024,19 @@ pub(crate) fn install_status_items(
                     native.menu = menu;
                     (native, item.on_click, items)
                 });
-                *current.borrow_mut() = Some(scope);
+                let item_ids: Vec<MenuItemId> = items.iter().map(|(id, _)| *id).collect();
+                let expired = {
+                    let mut generations = generations.borrow_mut();
+                    generations.push_back((scope, item_ids));
+                    let excess = generations.len().saturating_sub(RETAINED_STATUS_MENUS + 1);
+                    generations.drain(..excess).collect::<Vec<_>>()
+                };
                 let mut on_click = Some(on_click);
                 handle(&mut |host| {
                     let state = host.presentation();
+                    for (_, ids) in &expired {
+                        state.unregister_items(ids);
+                    }
                     state.menu_items.extend(items.drain(..));
                     let old = state.chrome.status_items.insert(
                         id,
@@ -1030,6 +1050,9 @@ pub(crate) fn install_status_items(
                         item: Some(native.clone()),
                     });
                 });
+                for (scope, _) in expired {
+                    dispose_scope(scope);
+                }
             });
         }
     });

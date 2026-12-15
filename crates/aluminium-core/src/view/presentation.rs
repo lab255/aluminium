@@ -58,7 +58,8 @@ pub(crate) type AlertCallback = Box<dyn FnOnce(Option<usize>)>;
 
 /// A queued alert's callback, keyed by alert id.
 struct PendingAlert {
-    window: WindowId,
+    /// `None` for an alert with no window (`ShowAppAlert`).
+    window: Option<WindowId>,
     buttons: usize,
     callback: AlertCallback,
 }
@@ -107,7 +108,7 @@ pub(crate) struct PresentationState {
     /// Completions the core owes the app because the backend cannot
     /// answer (an alert or file dialog it does not support), in order. Run
     /// as the outermost entry point finishes, never inside the request.
-    deferred: Vec<(WindowId, Box<dyn FnOnce()>)>,
+    deferred: Vec<(Option<WindowId>, Box<dyn FnOnce()>)>,
     /// The animation the batch being built is marked with.
     batch_animation: Option<Animation>,
     dispatch_depth: Rc<Cell<u32>>,
@@ -138,6 +139,12 @@ impl PresentationState {
     /// Owe the app a completion: `f` runs in `window` as the outermost core
     /// entry point finishes, unless the window has closed by then.
     pub(crate) fn defer(&mut self, window: WindowId, f: Box<dyn FnOnce()>) {
+        self.deferred.push((Some(window), f));
+    }
+
+    /// [`defer`](Self::defer) for a completion that may have no window: it
+    /// runs with no window current.
+    fn defer_in(&mut self, window: Option<WindowId>, f: Box<dyn FnOnce()>) {
         self.deferred.push((window, f));
     }
 
@@ -185,6 +192,18 @@ impl PresentationState {
             .menu_items
             .extract_if(|_, item| item.owner == owner)
             .map(|(_, item)| item)
+            .collect();
+        if !removed.is_empty() {
+            self.park(removed);
+        }
+    }
+
+    /// Forget the registered menu items `ids` (a status item's menu that
+    /// is no longer retained).
+    pub(super) fn unregister_items(&mut self, ids: &[MenuItemId]) {
+        let removed: Vec<RegisteredItem> = ids
+            .iter()
+            .filter_map(|id| self.menu_items.remove(id))
             .collect();
         if !removed.is_empty() {
             self.park(removed);
@@ -495,12 +514,12 @@ pub(crate) fn window_closed(host: &mut dyn PresentationHost, window: WindowId) -
     let state = host.presentation();
     let alerts: Vec<PendingAlert> = state
         .alerts
-        .extract_if(|_, a| a.window == window)
+        .extract_if(|_, a| a.window == Some(window))
         .map(|(_, a)| a)
         .collect();
     let deferred: Vec<_> = state
         .deferred
-        .extract_if(.., |(w, _)| *w == window)
+        .extract_if(.., |(w, _)| *w == Some(window))
         .collect();
     state.park((alerts, deferred));
     let Some(widget) = state.context_menu.as_ref().map(|c| c.widget) else {
@@ -516,18 +535,32 @@ pub(crate) fn window_closed(host: &mut dyn PresentationHost, window: WindowId) -
     }
 }
 
-/// Queue an alert for `window` and emit its `ShowAlert`. When the backend
-/// does not support alerts, nothing is shown and the callback is owed a
-/// `None` completion after the current event.
+/// Queue an alert for `window` and emit its `ShowAlert`, or, with no
+/// window, its `ShowAppAlert` (always app-modal). When the backend does not
+/// support it, nothing is shown and the callback is owed a `None`
+/// completion after the current event.
 pub(crate) fn request_alert(
     host: &mut dyn PresentationHost,
-    window: WindowId,
+    window: Option<WindowId>,
     options: AlertOptions,
     callback: AlertCallback,
 ) {
-    if !host.capabilities().alerts {
+    let capabilities = host.capabilities();
+    let supported = match window {
+        Some(_) => capabilities.alerts,
+        None => {
+            capabilities.alerts
+                && super::chrome::require(
+                    host,
+                    capabilities.windowless_alerts,
+                    "windowless_alerts",
+                    "an alert with no window",
+                )
+        }
+    };
+    if !supported {
         host.presentation()
-            .defer(window, Box::new(move || callback(None)));
+            .defer_in(window, Box::new(move || callback(None)));
         return;
     }
     let AlertOptions {
@@ -553,29 +586,39 @@ pub(crate) fn request_alert(
             callback,
         },
     );
-    host.emit(Mutation::ShowAlert {
-        id,
-        window,
-        style,
-        title,
-        message,
-        buttons,
-        presentation,
+    host.emit(match window {
+        Some(window) => Mutation::ShowAlert {
+            id,
+            window,
+            style,
+            title,
+            message,
+            buttons,
+            presentation,
+        },
+        None => Mutation::ShowAppAlert {
+            id,
+            style,
+            title,
+            message,
+            buttons,
+        },
     });
 }
 
-/// The next completion owed whose window is still open, to run now (in its
-/// window, in a batch). Checked one at a time, since running one may close
-/// the window of the next. Those for closed windows are parked.
+/// The next completion owed whose window is still open (or that has no
+/// window), to run now (in its window, in a batch). Checked one at a
+/// time, since running one may close the window of the next. Those for
+/// closed windows are parked.
 pub(crate) fn take_next_deferred(
     host: &mut dyn PresentationHost,
-) -> Option<(WindowId, Box<dyn FnOnce()>)> {
+) -> Option<(Option<WindowId>, Box<dyn FnOnce()>)> {
     loop {
         if host.presentation().deferred.is_empty() {
             return None;
         }
         let (window, complete) = host.presentation().deferred.remove(0);
-        if host.window_is_open(window) {
+        if window.is_none_or(|w| host.window_is_open(w)) {
             return Some((window, complete));
         }
         host.presentation().park(complete);
@@ -584,7 +627,7 @@ pub(crate) fn take_next_deferred(
 
 /// The window of a pending alert.
 pub(crate) fn alert_window(host: &mut dyn PresentationHost, id: u64) -> Option<WindowId> {
-    host.presentation().alerts.get(&id).map(|a| a.window)
+    host.presentation().alerts.get(&id).and_then(|a| a.window)
 }
 
 /// Take a completed alert's callback with the button to report: an index
