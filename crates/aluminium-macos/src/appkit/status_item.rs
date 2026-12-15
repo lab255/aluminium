@@ -66,13 +66,17 @@ impl StatusItems {
 
 impl Drop for StatusItems {
     fn drop(&mut self) {
-        if self.items.is_empty() {
-            return;
-        }
-        let bar = NSStatusBar::systemStatusBar();
-        for (_, entry) in self.items.drain() {
-            bar.removeStatusItem(&entry.item);
-        }
+        remove_from_menu_bar(std::mem::take(&mut self.items));
+    }
+}
+
+fn remove_from_menu_bar(items: HashMap<StatusItemId, StatusEntry>) {
+    if items.is_empty() {
+        return;
+    }
+    let bar = NSStatusBar::systemStatusBar();
+    for entry in items.into_values() {
+        bar.removeStatusItem(&entry.item);
     }
 }
 
@@ -128,6 +132,13 @@ impl StatusTarget {
 }
 
 impl Shared {
+    /// Take every status item out of the menu bar now, whatever still
+    /// holds `self`.
+    pub(super) fn remove_status_items(&self) {
+        let items = std::mem::take(&mut self.services.borrow_mut().status_items.items);
+        remove_from_menu_bar(items);
+    }
+
     /// `SetStatusItem`: show, update or (with `None`) remove an item.
     pub(super) fn set_status_item(
         self: &Rc<Self>,

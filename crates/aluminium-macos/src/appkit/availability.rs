@@ -7,7 +7,7 @@
 //! newer API reads as missing, as before macOS 26 (where
 //! `NSGlassEffectView` does not exist) or earlier still
 //! (`performAsCurrentDrawingAppearance:` and `hasDestructiveAction` are
-//! macOS 11, `contentTintColor` macOS 10.14).
+//! macOS 11, `contentTintColor` and `controlAccentColor` macOS 10.14).
 
 use std::cell::Cell;
 
@@ -32,6 +32,14 @@ pub(super) fn legacy() -> bool {
 /// pretending to predate it).
 pub(super) fn responds<T: NSObjectProtocol + Message>(object: &T, selector: Sel) -> bool {
     !legacy() && object.respondsToSelector(selector)
+}
+
+/// Whether `class` itself implements the class method `selector`, such as a
+/// system colour's (and the system is not pretending to predate it).
+/// `AnyClass::responds_to` is no use for this: it asks about the class's
+/// instances, so it says no to every class method.
+pub(super) fn class_responds(class: &AnyClass, selector: Sel) -> bool {
+    !legacy() && class.metaclass().responds_to(selector)
 }
 
 /// The class named `name`, if the system has it (and is not pretending

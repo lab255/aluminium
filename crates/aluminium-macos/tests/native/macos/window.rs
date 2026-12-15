@@ -16,6 +16,10 @@ use super::common::{driver, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
+        "window::a_window_left_on_screen_is_reported_once",
+        a_window_left_on_screen_is_reported_once,
+    ),
+    (
         "window::dropping_the_driver_closes_its_windows_through_the_core",
         dropping_the_driver_closes_its_windows_through_the_core,
     ),
@@ -400,4 +404,21 @@ fn a_second_window_with_a_name_in_use_is_not_saved() {
     assert_eq!(content_size_of(&second, "A").0, 510.0, "A's own frame");
     assert_eq!(content_size_of(&second, "B").0, 380.0, "B's size");
     drop(second);
+}
+
+/// The runner's leak check names each window a test left behind once, after
+/// that test, not after every later one too.
+fn a_window_left_on_screen_is_reported_once() {
+    let mut leftovers = super::common::Leftovers::default();
+    leftovers.new_ones();
+    let open = |title| driver(App::new().window(Window::new(title, || Text::new("x").into())));
+    let first = open("Left");
+    let left = leftovers.new_ones();
+    assert!(left.len() == 1 && left[0].starts_with("Left "), "{left:?}");
+    assert!(leftovers.new_ones().is_empty(), "reported already");
+    let second = open("Later");
+    let left = leftovers.new_ones();
+    assert!(left.len() == 1 && left[0].starts_with("Later "), "{left:?}");
+    drop((first, second));
+    assert!(leftovers.new_ones().is_empty());
 }

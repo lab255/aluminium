@@ -15,9 +15,21 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSPasteboard, NSStatusItem};
 use objc2_foundation::{NSDate, NSRunLoop};
 
-use super::common::{driver, find_text, wait_for, QUIET, SETTLE};
+use super::common::{driver, find_text, visible_windows, wait_for, QUIET, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
+    (
+        "status_item::the_stop_icon_is_not_an_empty_square",
+        the_stop_icon_is_not_an_empty_square,
+    ),
+    (
+        "status_item::an_armed_status_menu_answer_belongs_to_its_driver",
+        an_armed_status_menu_answer_belongs_to_its_driver,
+    ),
+    (
+        "status_item::a_held_app_leaves_no_status_item_or_armed_answer_behind",
+        a_held_app_leaves_no_status_item_or_armed_answer_behind,
+    ),
     (
         "status_item::a_status_item_shows_its_title_tooltip_and_template_symbol",
         a_status_item_shows_its_title_tooltip_and_template_symbol,
@@ -396,6 +408,51 @@ fn dropping_the_driver_removes_its_status_items() {
     );
 }
 
+/// Whatever still holds the dropped driver's app, its items leave the menu
+/// bar with the driver. Left behind, an item is a visible window of this
+/// process, which the next test would take for its own app's; and an answer
+/// armed for a menu that never opened would answer the next test's.
+fn a_held_app_leaves_no_status_item_or_armed_answer_behind() {
+    let before = visible_windows();
+    let mut first = driver(app_with(|| StatusItem::new("Held")));
+    assert_ne!(visible_windows(), before, "the item is a window");
+    let held = first.applier();
+    let answered = Rc::new(Cell::new(false));
+    let a = answered.clone();
+    first.act_on_next_status_menu(move || {
+        a.set(true);
+        true
+    });
+    drop(first);
+    assert_eq!(visible_windows(), before, "the item went with its driver");
+    assert_eq!(Rc::strong_count(&answered), 1, "the answer went too");
+    drop(held);
+}
+
+/// An armed answer is its driver's: another driver's end leaves it armed,
+/// and another driver's menu does not take it.
+fn an_armed_status_menu_answer_belongs_to_its_driver() {
+    let app = || {
+        app_with(|| StatusItem::new("Mine").menu(Menu::new("").item(MenuItem::new("Ping", || {}))))
+    };
+    let mut first = driver(app());
+    let answered = Rc::new(Cell::new(false));
+    let a = answered.clone();
+    first.respond_to_next_status_menu_after(None, move || a.set(true));
+    {
+        let mut second = driver(app());
+        let (id, _) = only_item(&second);
+        let _ = second.click_status_item(id, PointerButton::Primary);
+        assert!(!answered.get(), "the other driver's menu took the answer");
+    }
+    assert_eq!(Rc::strong_count(&answered), 2, "still armed");
+    let (id, _) = only_item(&first);
+    first
+        .click_status_item(id, PointerButton::Primary)
+        .expect("the menu opens");
+    assert!(answered.get(), "its own menu is answered");
+}
+
 fn every_icon_has_an_sf_symbol() {
     let missing: Vec<String> = Icon::ALL
         .iter()
@@ -409,6 +466,15 @@ fn every_icon_has_an_sf_symbol() {
         })
         .collect();
     assert!(missing.is_empty(), "no SF Symbol for {missing:?}");
+}
+
+/// The outlined `stop` symbol is an empty square, which reads as an empty
+/// checkbox (design decision D8): Stop is the filled one.
+fn the_stop_icon_is_not_an_empty_square() {
+    assert_eq!(
+        MacosTestDriver::sf_symbol_name(Icon::Stop),
+        Some("stop.fill")
+    );
 }
 
 fn an_accessory_app_has_no_dock_icon_until_the_driver_drops() {

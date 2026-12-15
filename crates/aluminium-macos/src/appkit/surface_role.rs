@@ -114,7 +114,8 @@ fn popover_radius() -> f32 {
 /// (`quaternarySystemFillColor`, macOS 14); the control background before
 /// it.
 fn large_area_fill() -> Retained<NSColor> {
-    if NSColor::class().responds_to(objc2::sel!(quaternarySystemFillColor)) {
+    if super::availability::class_responds(NSColor::class(), objc2::sel!(quaternarySystemFillColor))
+    {
         NSColor::quaternarySystemFillColor()
     } else {
         NSColor::controlBackgroundColor()

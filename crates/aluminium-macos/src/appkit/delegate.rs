@@ -21,6 +21,7 @@ use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol};
 
 use super::app::Shared;
 use super::text::{AluTextView, Settled};
+use super::toolbar::ToolbarDelegate;
 use super::widget::{NativeWidget, WidgetEntry};
 
 pub(super) struct DelegateIvars {
@@ -681,12 +682,15 @@ impl AluDelegate {
         if field.isKindOfClass(NSSecureTextField::class()) {
             return None;
         }
-        // This backend's fields have this object as their delegate.
+        // This backend's fields have this object as their delegate, and its
+        // toolbars' search fields their toolbar's.
         let delegate = field.delegate()?;
-        if !std::ptr::eq(
+        let ours = std::ptr::eq(
             Retained::as_ptr(&delegate).cast::<u8>(),
             (self as *const Self).cast::<u8>(),
-        ) {
+        );
+        let delegate: &AnyObject = (*delegate).as_ref();
+        if !ours && delegate.downcast_ref::<ToolbarDelegate>().is_none() {
             return None;
         }
         let editor = shared
