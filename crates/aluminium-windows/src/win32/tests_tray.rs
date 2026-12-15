@@ -284,6 +284,238 @@ fn a_regular_app_has_a_taskbar_button() {
 }
 
 // ---------------------------------------------------------------------------
+// Activation and WindowHandle::focus
+// ---------------------------------------------------------------------------
+
+/// The window in the foreground of the desktop.
+fn foreground() -> HWND {
+    // SAFETY: a plain query.
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }
+}
+
+fn choose(driver: &mut Win32TestDriver, title: &str) {
+    let id = only_item(driver);
+    driver.respond_to_next_status_menu(Some(&[title]));
+    driver
+        .click_status_item(id, PointerButton::Primary)
+        .unwrap();
+    driver.pump(SETTLE);
+}
+
+/// A tray app's windows come to the front: one it opens from its status
+/// menu, and an earlier one, minimised, that `WindowHandle::focus` asks
+/// for.
+#[test]
+fn an_accessory_apps_windows_come_to_the_front_when_opened_or_focused() {
+    let _serial = serial();
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, ShowWindow, SW_MINIMIZE};
+    let handles: Rc<RefCell<Vec<aluminium_core::runtime::WindowHandle>>> = Rc::default();
+    let mut driver = start(
+        App::new()
+            .activation_policy(ActivationPolicy::Accessory)
+            .quit_on_last_window_closed(false)
+            .status_item(move || {
+                let (open, focus) = (handles.clone(), handles.clone());
+                StatusItem::new("App").menu(
+                    Menu::new("")
+                        .item(MenuItem::new("New Window", move || {
+                            let n = open.borrow().len() + 1;
+                            let window = aluminium_core::runtime::open_window(Window::new(
+                                format!("Window {n}"),
+                                || Text::new("hi").into(),
+                            ));
+                            open.borrow_mut().push(window);
+                        }))
+                        .item(MenuItem::new("Show First", move || {
+                            focus.borrow()[0].focus()
+                        })),
+                )
+            }),
+    );
+    choose(&mut driver, "New Window");
+    let first = driver.window_hwnd(WindowId(1)).expect("window 1");
+    assert_eq!(foreground(), first, "the opened window is in front");
+    choose(&mut driver, "New Window");
+    let second = driver.window_hwnd(WindowId(2)).expect("window 2");
+    assert_eq!(foreground(), second);
+
+    // SAFETY: plain calls on a live window of this thread.
+    unsafe {
+        let _ = ShowWindow(first, SW_MINIMIZE);
+        assert!(IsIconic(first).as_bool());
+    }
+    choose(&mut driver, "Show First");
+    // SAFETY: a plain query.
+    assert!(!unsafe { IsIconic(first) }.as_bool(), "restored");
+    assert_eq!(
+        foreground(),
+        first,
+        "WindowHandle::focus brings it to front"
+    );
+}
+
+/// A background app never takes the foreground: not by opening a window,
+/// not by focusing it. The window is shown.
+#[test]
+fn a_prohibited_app_never_takes_the_foreground() {
+    let _serial = serial();
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    let before = start(App::new().window(Window::new("Front", || Text::new("front").into())));
+    let front = before.window_hwnd(WINDOW).unwrap();
+    // SAFETY: a plain call on a live window of this thread.
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(front);
+    }
+    assert_eq!(foreground(), front);
+    let mut driver = start(
+        App::new()
+            .activation_policy(ActivationPolicy::Prohibited)
+            .quit_on_last_window_closed(false)
+            .on_start(|_| {
+                aluminium_core::runtime::open_window(Window::new("Background", || {
+                    Text::new("hi").into()
+                }))
+                .focus();
+            }),
+    );
+    driver.pump(SETTLE);
+    let background = driver.window_hwnd(WINDOW).expect("the window");
+    // SAFETY: a plain query.
+    assert!(unsafe { IsWindowVisible(background) }.as_bool());
+    assert_eq!(
+        foreground(),
+        front,
+        "the background app took the foreground"
+    );
+    assert_eq!(driver.has_taskbar_presence(WINDOW), Some(false));
+}
+
+// ---------------------------------------------------------------------------
+// The status menu while it is open, and while an alert is up
+// ---------------------------------------------------------------------------
+
+/// The status menu's signal changes while the menu is open: the open menu
+/// is the snapshot the user sees, and the item they choose runs its own
+/// handler. The next opening shows the new menu.
+#[test]
+fn a_status_menu_changed_while_open_runs_the_item_the_user_saw() {
+    let _serial = serial();
+    let running = signal(false);
+    let ran: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+    let log = ran.clone();
+    let mut driver = start(app_with(move || {
+        let titles: &[&'static str] = if running.get() {
+            &["Stop", "Copy URL"]
+        } else {
+            &["Start"]
+        };
+        let mut menu = Menu::new("");
+        for &title in titles {
+            let log = log.clone();
+            menu = menu.item(MenuItem::new(title, move || log.borrow_mut().push(title)));
+        }
+        StatusItem::new("Appliance").menu(menu)
+    }));
+    let set = driver.session().shared.core.handle().setter(&running);
+    // The change arrives from another thread once the menu is on screen,
+    // and is delivered by the menu's own loop before the answer.
+    let changed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = changed.clone();
+    super::driver::before_next_menu_answer(move || {
+        set.set(true);
+        seen.store(true, std::sync::atomic::Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(300));
+    });
+    choose(&mut driver, "Start");
+    assert!(changed.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(*ran.borrow(), ["Start"], "the item the user saw ran");
+    choose(&mut driver, "Copy URL");
+    assert_eq!(*ran.borrow(), ["Start", "Copy URL"]);
+}
+
+/// An alert with no window (asked for from the status menu) is app-modal:
+/// the app's window is disabled while it is up. The status menu is not: it
+/// opens over the alert and its choice runs.
+#[test]
+fn the_status_menu_works_while_an_alert_with_no_window_is_up() {
+    let _serial = serial();
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+    let copied = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let answers: Rc<RefCell<Vec<Option<usize>>>> = Rc::default();
+    let (c, a) = (copied.clone(), answers.clone());
+    let mut driver = start(app_with(move || {
+        let (c, a) = (c.clone(), a.clone());
+        StatusItem::new("Appliance").menu(
+            Menu::new("")
+                .item(MenuItem::new("Stop…", move || {
+                    let a = a.clone();
+                    aluminium_core::show_alert(
+                        AlertOptions::new("Stop the appliance?")
+                            .button(AlertButton::new("Stop").role(ButtonRole::Destructive))
+                            .button(AlertButton::new("Cancel").role(ButtonRole::Cancel)),
+                        move |button| a.borrow_mut().push(button),
+                    );
+                }))
+                .item(MenuItem::new("Copy URL", move || {
+                    c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                })),
+        )
+    }));
+    let host = driver.window_hwnd(WINDOW).unwrap();
+    let id = only_item(&driver);
+    let (owner, icon, message) =
+        super::tray::callback_target(&driver.session().shared, id).expect("an icon");
+    driver.leave_unarmed_dialogs_open();
+    driver.respond_to_next_status_menu(Some(&["Stop…"]));
+    driver.respond_to_next_status_menu(Some(&["Copy URL"]));
+    let (host_raw, owner_raw) = (host.0 as isize, owner.0 as isize);
+    let count = copied.clone();
+    let helper = std::thread::spawn(move || {
+        let (host, owner) = (HWND(host_raw as *mut _), HWND(owner_raw as *mut _));
+        let wait = |done: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while Instant::now() < deadline && !done() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            done()
+        };
+        let alert = || super::dialogs::find_dialog(0, "Stop the appliance?");
+        let up = wait(&|| alert().is_some());
+        std::thread::sleep(Duration::from_millis(300));
+        // SAFETY: plain queries and posts, which accept any handle.
+        unsafe {
+            let enabled = IsWindowEnabled(host).as_bool();
+            // The shell's click (NIN_SELECT) on the icon.
+            let _ = PostMessageW(
+                Some(owner),
+                message,
+                WPARAM(0),
+                LPARAM(((icon << 16) | 0x0400) as isize),
+            );
+            let chosen = wait(&|| count.load(std::sync::atomic::Ordering::SeqCst) == 1);
+            let still_up = alert().is_some();
+            if let Some(alert) = alert() {
+                let _ = PostMessageW(Some(alert), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            (up, enabled, chosen, still_up)
+        }
+    });
+    driver
+        .click_status_item(id, PointerButton::Primary)
+        .unwrap();
+    let (up, enabled, chosen, still_up) = super::tests::pump_until_joined(&mut driver, helper);
+    assert!(up, "the alert opened");
+    assert!(!enabled, "the app's window is blocked");
+    assert!(chosen, "the status menu's choice ran with the alert up");
+    assert!(still_up, "the alert stayed up meanwhile");
+    assert_eq!(*answers.borrow(), [Some(1)], "closing answers Cancel");
+    // SAFETY: a plain query.
+    assert!(unsafe { IsWindowEnabled(host) }.as_bool(), "enabled again");
+}
+
+// ---------------------------------------------------------------------------
 // Quitting
 // ---------------------------------------------------------------------------
 

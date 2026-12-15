@@ -168,7 +168,7 @@ fn show_queued(shared: &Rc<Shared>) {
         // App-modal (the default): the app's other windows are disabled
         // while the dialog shows; a sheet is modal to its owner only.
         let disabled = if dialog.options.presentation == DialogPresentation::Modal {
-            super::alerts::disable_other_windows(shared, owner)
+            super::alerts::disable_other_windows(shared, Some(owner))
         } else {
             Vec::new()
         };

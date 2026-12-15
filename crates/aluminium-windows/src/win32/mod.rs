@@ -307,6 +307,7 @@ impl Session {
             measure_dpi,
             event_log: RefCell::new(log_events.then(Vec::new)),
             focus_request: Cell::new(None),
+            window_focus_requests: RefCell::new(Vec::new()),
             reported_focus: Cell::new(None),
             body_size,
             acc_props: RefCell::new(None),

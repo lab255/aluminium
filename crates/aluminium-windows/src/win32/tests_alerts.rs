@@ -205,10 +205,11 @@ fn a_modal_alert_completes_and_enables_the_other_windows_again() {
 
 /// Blocker from review: for [Delete (Destructive), Cancel (Cancel)] with
 /// no Default, Windows would default to Delete, the first button, and
-/// Return would delete. Return and Escape, typed into the dialog, both
-/// answer Cancel.
+/// Return would delete. The contract: Return, typed into the dialog,
+/// presses neither and the dialog stays up (the driver gives up on the key
+/// after a while and ends it with no button); Escape answers Cancel.
 #[test]
-fn return_and_escape_on_a_destructive_alert_without_a_default_both_cancel() {
+fn on_a_destructive_alert_without_a_default_return_does_nothing_and_escape_cancels() {
     use aluminium_core::inspect::AlertResponse;
     use aluminium_core::protocol::Key;
     let _serial = serial();
@@ -241,8 +242,8 @@ fn return_and_escape_on_a_destructive_alert_without_a_default_both_cancel() {
     }
     assert_eq!(
         *results.borrow(),
-        [Some(1), Some(1)],
-        "Return and Escape both chose Cancel, never Delete"
+        [None, Some(1)],
+        "Return pressed nothing; Escape chose Cancel"
     );
     assert!(driver.alert_dialog().is_none());
 }

@@ -387,13 +387,12 @@ pub(crate) fn text_on(fill: aluminium_core::protocol::Rgba) -> aluminium_core::p
 }
 
 /// An alert's default button (Return), as an index into `roles` (the
-/// buttons as sent): the `Default` button; without one, the `Cancel`
-/// button; without either, none (Return then presses nothing, as in the
-/// headless reference). A `Destructive` button is never the default.
+/// buttons as sent): the `Default` button, or none, and Return then
+/// presses nothing and the alert stays up (the contract's "Alerts"), not
+/// even the `Cancel` button. A `Destructive` button is never the default.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn alert_default(roles: &[ButtonRole]) -> Option<usize> {
-    let find = |role| roles.iter().position(|r| *r == role);
-    find(ButtonRole::Default).or_else(|| find(ButtonRole::Cancel))
+    roles.iter().position(|r| *r == ButtonRole::Default)
 }
 
 /// The button a key activates after the focused widget passed on it
@@ -578,14 +577,14 @@ mod tests {
     #[test]
     fn a_destructive_alert_button_is_never_the_default() {
         use aluminium_core::protocol::ButtonRole::{Cancel, Default, Destructive, Normal};
-        // [Delete, Cancel]: Cancel, not Delete.
-        assert_eq!(super::alert_default(&[Destructive, Cancel]), Some(1));
+        // [Delete, Cancel]: neither (Escape answers Cancel).
+        assert_eq!(super::alert_default(&[Destructive, Cancel]), None);
         // An explicit Default wins.
         assert_eq!(
             super::alert_default(&[Destructive, Default, Cancel]),
             Some(1)
         );
-        // No Default or Cancel: none, even with a Normal button after a
+        // No Default: none, even with a Normal button after a
         // Destructive one (the task dialog would default to the first).
         assert_eq!(super::alert_default(&[Destructive, Normal]), None);
         assert_eq!(super::alert_default(&[Destructive]), None);
