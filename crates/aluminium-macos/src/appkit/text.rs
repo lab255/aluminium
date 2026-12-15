@@ -201,12 +201,25 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         }
         Prop::Align(align) => {
             if let NativeWidget::Label(field) = &entry.widget {
+                // While its text is selected, the label keeps its old
+                // alignment whatever it is told: select it again after.
+                let selected = field.currentEditor().map(|e| e.selectedRange());
+                if selected.is_some() {
+                    field.abortEditing();
+                }
                 field.setAlignment(match align {
                     TextAlign::Start => NSTextAlignment::Natural,
                     TextAlign::Center => NSTextAlignment::Center,
                     TextAlign::End => NSTextAlignment::Right,
                 });
                 apply_line_height(entry);
+                if let Some(range) = selected {
+                    // SAFETY: no sender is needed to select the text.
+                    unsafe { field.selectText(None) };
+                    if let Some(editor) = field.currentEditor() {
+                        editor.setSelectedRange(range);
+                    }
+                }
             }
         }
         _ => {}

@@ -1,6 +1,8 @@
 //! The AppKit text measurer against AppKit's own controls.
 
+use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
+use aluminium_core::protocol::{Mutation, Prop};
 use aluminium_core::{FontFamily, TextMeasurer, TextStyle, WindowId};
 use aluminium_macos::MacTextMeasurer;
 
@@ -12,9 +14,13 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
-use super::common::{driver, find_text, make_key};
+use super::common::{driver, find_text, make_key, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
+    (
+        "measure::realigning_a_selected_label_realigns_its_editor",
+        realigning_a_selected_label_realigns_its_editor,
+    ),
     (
         "measure::a_three_word_wrapping_label_at_width_one_is_its_longest_word",
         a_three_word_wrapping_label_at_width_one_is_its_longest_word,
@@ -415,4 +421,44 @@ fn a_selected_centred_label_keeps_its_lines() {
         "the selected text takes {used:?} of {:?}",
         field.frame()
     );
+}
+
+/// Changing the alignment of a label whose text is selected shows at once:
+/// the editor that draws the selection takes the new alignment and the room
+/// that goes with it, and the selection stays.
+fn realigning_a_selected_label_realigns_its_editor() {
+    const TEXT: &str = "Select a note, or create a new one.";
+    let mut driver = driver(App::new().window(Window::new("Realigned", || {
+        Column::new()
+            .align(Align::Start)
+            .child(Text::new(TEXT).wrap().selectable(true))
+            .into()
+    })));
+    make_key(&mut driver, WindowId(1));
+    let id = find_text(&driver, TEXT);
+    let field: Retained<NSTextField> = driver.view(id).unwrap().downcast().unwrap();
+    // SAFETY: no sender is needed to select the text.
+    unsafe { field.selectText(None) };
+    let editor = field.currentEditor().expect("selected");
+    let range = objc2_foundation::NSRange::new(2, 5);
+    editor.setSelectedRange(range);
+    let start = editor.frame().size.width;
+    let mut widths = Vec::new();
+    for (align, native) in [
+        (TextAlign::Center, objc2_app_kit::NSTextAlignment::Center),
+        (TextAlign::End, objc2_app_kit::NSTextAlignment::Right),
+        (TextAlign::Start, objc2_app_kit::NSTextAlignment::Natural),
+    ] {
+        driver.apply(vec![Mutation::SetProp {
+            id,
+            prop: Prop::Align(align),
+        }]);
+        driver.pump(SETTLE);
+        let now = field.currentEditor().expect("still selected");
+        assert_eq!(now.alignment(), native, "{align:?}");
+        assert_eq!(now.selectedRange(), range, "{align:?}: the selection");
+        widths.push(now.frame().size.width);
+    }
+    assert_eq!(widths[1..], [start, start], "{widths:?}");
+    assert_eq!(field.stringValue().to_string(), TEXT);
 }
