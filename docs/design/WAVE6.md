@@ -86,7 +86,14 @@ pub struct CellKey { pub table: WidgetId, pub row: RowId, pub column: ColumnId, 
 
 - **An id lasts as long as its key is in the model.** A move, a sort, a filter that keeps the key and a reset that keeps the key all keep the id. A key that is removed and added again later gets a new id. Keys are compared within one update, so the core never sends a kept key as a removal and an insertion.
 - **A position means nothing without a revision.** The model starts at revision 0 with no rows. Each `EditRows` raises it by one. Events that carry positions carry the revision the backend had then. A mutation's positions refer to the revision reached at that point of its batch.
-- **Late events.** The core acts on a row by its `id`. An id that is gone makes the event a no-op. A position without an id is mapped through the edits made since its revision; the core keeps the last 8 edits. A `Reset` cannot be mapped through. Then a selection of one row is taken from the lead's id, and any other positional event is dropped and the core's selection sent again.
+- **Late events.** An event may reach the core after more edits. A live id resolves however many edits came in between. An id that is gone makes the event a no-op, but a selection is always answered with the core's `SelectRows`. A position without an id is mapped through the edits made since its revision. The core keeps the last 8, and a `Reset` cannot be mapped through. What cannot be mapped is handled by kind:
+
+| Event | If its positions cannot be mapped |
+|---|---|
+| Selection of one row whose lead has a live id | that row is selected |
+| Any other selection | rejected, and answered with the core's `SelectRows` |
+| `RowsVisible`, `RowWanted` | discarded; the backend asks again at the current revision if it still wants the rows |
+| `RowsActivated` with ranges | dropped. The core never activates anything else instead. |
 
 #### Messages
 
@@ -145,13 +152,20 @@ Mutation::ReleaseRows { id, rows: Vec<RowId> }
 Mutation::ForgetRowHeights { id }                     // every height is an estimate again
 Mutation::SelectRows  { id, ranges: Vec<RowRange>, lead: Option<u32> }   // never echoed
 Mutation::ScrollToRow { id, index: u32, align: RowAlign }     // Nearest | Start | Center | End
+Mutation::RowLocated { id, request: u64, revision: u64, row: Option<RowRef> }   // answers LocateRow
 
 Event::RowsVisible  { id, revision: u64, rows: RowRange }
 Event::RowWanted    { id, revision: u64, index: u32 }
 Event::RowSelectionChanged { id, revision: u64, ranges: Vec<RowRange>, lead: Option<RowRef> }
 Event::RowSelectIntent { id, intent: SelectIntent }   // All | Move { step: RowStep, extend: bool } | ToggleLead
                                                       // RowStep: Up | Down | PageUp(u32) | PageDown(u32) | Home | End
-Event::RowsActivated { id, revision: u64, row: Option<RowRef> }     // None: Return, on the selection
+Event::RowsActivated { id, revision: u64, targets: ActivationTargets }   // Row(RowRef) | Ranges(Vec<RowRange>)
+Event::LocateRow { id, request: u64, query: RowQuery }
+pub enum RowQuery {
+    Id(RowId),
+    Name { text: String, after: Option<RowId> },          // equal to the whole text
+    Identifier { text: String, after: Option<RowId> },    // after: None searches from the first row
+}
 Event::RowMenuRequested { id, revision: u64, row: Option<RowRef>, x: f32, y: f32 }
 Event::RowHeld { id, row: RowId, held: bool }         // a native interaction the core cannot see
 Event::TableTypeSelect { id, text: String }
@@ -169,32 +183,44 @@ The backend holds the row count, the rows it was given, and their heights. A `Sp
 A native callback cannot ask the core. It may run while a batch is applied, while a borrow is held, or inside a query during which the platform forbids a model change. `handle_event` can also drain work the app posted, so its reply may edit or destroy the table. So a request has two stages.
 
 1. **In the callback** (data source, `bind`, measurement, paint): read the cache. For a row that is not there, show a placeholder and record a miss. Nothing else: no event, no model change, no height change.
-2. **In the row step**, run by the backend's outer dispatcher while no batch is applied and no core or native-state borrow is held:
-   1. Work out the visible range, and gather the misses into it. Each miss outside it becomes a `RowWanted`.
-   2. Send `RowsVisible` if the range **or the revision** differs from the last one sent.
-   3. Apply the reply like any batch.
-   4. Look the table up again by id. If it is gone, stop.
-   5. Refresh the native cells of the rows that arrived, and restore the anchor (below).
-   6. If the revision or the visible range changed, go to 1. After 3 rounds, stop, draw, and continue in the next frame.
+2. **In the row step**, run by one outer dispatcher, described next.
+
+**The dispatcher.** One outer dispatcher owns the row step and its budget of three rounds. It starts only while no batch is applied and no core or native-state borrow is held. While it runs, nested apply, layout, bounds and accessibility callbacks record pending work and return cached results; they never start another. For each table with pending work, a round is:
+
+1. Work out the visible range from the current state.
+2. Dispatch **one** request, at the current revision: a pending `LocateRow` or `RowWanted`, or `RowsVisible` if the range **or the revision** differs from the last one sent.
+3. Apply its entire reply.
+4. Look the table up again by id. If it was destroyed, discard its pending work and stop.
+5. Refresh the native cells from the **final** cache, by live `RowId` and `CellKey`, and restore the anchor (below). Never reuse an index or a native-cell reference saved before step 2: the reply may have put a row and then moved it.
+6. Repeat 2 to 5 until each pending request was sent once. Then recompute the range.
+
+If the revision or the range changed, the next round begins. After the third, the frame is drawn, and what is left waits for the next frame.
+
+A miss outside the visible range is only a placeholder that nobody sees. `RowWanted` is sent for a row out of view that an accessibility client or `ScrollToRow` needs.
 
 The core answers `RowsVisible` with `PutRows` for what is missing and `ReleaseRows` for what it no longer keeps. With an edit, it also fills the holes in the last reported range in the same batch, so the common case needs no extra exchange. It may send rows nobody asked for, up to all of them (`BuildRows::All`).
 
-| | Where the row step runs | Before the first frame | While scrolling |
-|---|---|---|---|
-| AppKit | at the end of `apply`, once `applying` is false and before new windows are shown; on the clip view's bounds and frame changes when no batch is applied; and in a main run-loop observer (common modes, before waiting) ordered ahead of Core Animation's commit (*confirm* the order) | guaranteed: the window is shown after the step | guaranteed for a scroll or resize, whose notification comes before layout. A view AppKit draws ahead of the viewport may be a placeholder until the observer runs; it is not on screen. A synchronous `display` forced from outside may show one. |
-| GTK | in a handler connected after GTK's own to the frame clock's `layout` signal. GTK binds rows during layout, so the misses are known by then. Content changes request another layout, which the clock repeats before painting. | guaranteed while the clock repeats layout. It gives up after a few rounds (*confirm* 4 in 4.14); then a placeholder is painted | the same |
-| Win32 | in `pump`, when its event queue is empty, and before `show_created_windows`. The control computes its range from its own offset, so it does not wait for a paint | guaranteed: `UpdateWindow` comes after the step | guaranteed unless another window forces a paint during a batch; that paint shows placeholders and invalidates them |
-| Headless | after every batch and input | guaranteed; this is the reference | guaranteed |
+**What every backend promises for the first frame:** the row step runs after realization and layout and before the first paint, within the budget above. Where the dispatcher runs, and what else can happen:
+
+| | The dispatcher runs | A placeholder can still be painted |
+|---|---|---|
+| AppKit | in the **outermost** `apply`, once `applying` is false and before it shows new windows (a reply's `apply` is nested: it records its work and leaves new windows to the outermost one); on the clip view's bounds and frame notifications, which come before layout; and in a main run-loop observer (common modes, before waiting) ordered ahead of Core Animation's commit (*confirm* the order) | when something outside forces a synchronous `display`. Views AppKit prepares ahead of the viewport may be placeholders until the observer runs; they are not on screen. |
+| GTK | in a handler connected after GTK's own to the frame clock's `layout` signal. A widget has no frame clock before it is realized, so this is after the window is presented and before it is painted. GTK binds rows during layout, so the misses are known by then. Content changes request another layout, which the clock repeats before painting. | when the clock stops repeating layout, after a few rounds (*confirm* 4 in 4.14) |
+| Win32 | in `pump`, when its event queue is empty. The pump hands the request to the core and applies the reply itself, because `dispatch_event` would only queue it. `show_created_windows` moves after the step. The control computes its range from its own offset, so it needs no paint. | when another window forces a paint during a batch; the rows are then invalidated |
+| Headless | after every batch and input; this is the reference | never |
 
 **A placeholder** has the row's known or estimated height, its background and its selection, and no text, icon or hosted view. To assistive technology it is a row with its position and no name. It is never another row's content.
 
-An accessibility client's call that arrives as its own message holds no borrow, so it may run the row step in place and answer with the row. One that arrives inside a batch gets the placeholder.
+An accessibility client's call that arrives as its own message, with no dispatcher running, starts the dispatcher itself and answers with the row. One that arrives while the dispatcher runs or a batch is applied gets the cached result.
+
+**Looking a row up.** The backend knows a row out of view only by its `RowId`, or by a name or identifier that a client asks for. `LocateRow` turns that into a position, from the model's metadata (§3.2). The answer holds at the revision it names. `row: None` means that the id has left the model, or that no later row matches. To realise a row, the backend locates it, asks for it with `RowWanted`, and scrolls to it. There are no other queries.
 
 #### Hosted cells
 
 A widget under `TableCell` is an ordinary core widget with a frame relative to the cell's content box. Its native home is a **host**, one per `CellKey`.
 
-- **`mount`** counts up each time the core builds that cell's content anew. A host exists from the first `Create` with its key until the core destroys that content, removes the row or releases it. `Create` comes after the row's `PutRows`; `ReleaseRows` comes after the `Destroy`s.
+- **`mount`** counts up each time the core builds that cell's content anew. A host exists from the first `Create` with its key until the core destroys that content, removes the row or releases it. `Create` comes after the row's `PutRows`. The `Destroy`s come before the `ReleaseRows` or the `EditRows` that ends the row.
+- **A `Reset` that keeps a pinned row** keeps its `CellKey`s, so the editor and its composition go on. One that removes it destroys the hosted subtree first, and only then the host.
 - **A host is never a child of a recycled native cell.** Moving a view between parents would end its focus and composition. Hosts live in one layer of the table that scrolls with the rows and is clipped to the rows' area:
   - AppKit: subviews of the table view itself, above its row views, placed with `frameOfCellAtColumn:row:` (*confirm* that `NSTableView` leaves them alone);
   - GTK: a layer widget over the list view that takes no pointer input outside its children, placed in the same layout phase from the bound row's bounds;
@@ -207,8 +233,8 @@ A widget under `TableCell` is an ordinary core widget with a frame relative to t
 - **The core owns the heights.** It measures text with the measurer and hosted views with its layout, and sends exact heights in `PutRows`. It keeps measured heights by `RowId`, also after release, as exceptions to the estimate.
 - **The backend mirrors them.** It keeps the heights it was given through `ReleaseRows`, shifts them with `Splice` and `Move`, and answers `heightOfRow` from that map and the estimate, without touching a view. A `Reset` keeps the heights of `held` rows only. The others return to the estimate until they are put again.
 - **What invalidates a height.** New content of that row: its next `PutRows`. A change of a column's width when some cell has more than one line, the font, the scale or the row style: one batch of `TableModel`, `ForgetRowHeights` and `PutRows` for the held rows.
-- **The backend owns the anchor**: a row and the distance from the viewport's top edge to that row's top, in `f64`. It is never sent. By default the row is the topmost one in view, even if it is cut. After every edit, height change or width change the backend sets the scroll position so the anchor has not moved. If the anchor's row was removed, the next surviving row below takes its place, or else the one above.
-- **`AnchorRule`** says otherwise for one edit: keep a given row in its place, keep the plain offset, go to the start, or go to the start only if the view was there. It carries the overrides of §3.3.
+- **The backend owns the anchor**: a row and the distance from the viewport's top edge to that row's top, in `f64`. It is never sent. By default the row is the topmost one in view, even if it is cut. After every edit, height change or width change the backend sets the scroll position so the anchor has not moved. If the anchor's row was removed, the nearest surviving row below becomes the anchor, or else the nearest above, each at the place it had on screen. Across a `Reset` the backend can only look among the rows it held: the old anchor if it is in `held`, else the nearest old successor in `held`, else the nearest predecessor, else the old offset, clamped to the new height.
+- **`AnchorRule`** says otherwise for one edit: keep a given row in its place (if it is not held, the topmost one as usual), keep the plain offset, go to the start, or go to the start only if the view was there. It carries the overrides of §3.3.
 - **`ScrollToRow`** to a row that is not held scrolls by the estimate, runs the row step, and aligns once more with the real heights.
 - **Bound.** Real heights can change the visible range, which is why the row step repeats, at most 3 times a frame. Text on screen never moves because a row above it was measured; only the scroll bar changes.
 - Offsets can pass 16 million points, where `f32` loses whole points, so backends compute them in `f64`. The protocol sends indexes, never offsets.
@@ -219,7 +245,9 @@ GTK cannot be told the height of a row it has not bound, so there the scroll bar
 
 - **Clicks and drags** are native on AppKit and GTK and reported as `RowSelectionChanged`. The core takes out disabled rows and answers with `SelectRows` if the result differs, in the same step.
 - **Keys** that move or extend the selection, and Select All, are `RowSelectIntent`s on every backend. The core's `SelectionModel` decides, since only it knows whether an unbuilt row is enabled, and answers with `SelectRows` and `ScrollToRow`.
-- **Return.** A focused table claims plain Return only while `TableActivates` is true: there is an `on_activate`, and the selection (or, in a table that does not select, the row last clicked) contains an enabled row. Then it sends `RowsActivated`. Otherwise the key goes on to the default button. The core updates the prop in the batch that changes any of these, so the backend never has to ask.
+- **A click in a table that does not select** is reported too: empty ranges, with the clicked row as `lead`. From it the core knows the row Return would activate.
+- **Return.** A focused table claims plain Return only while `TableActivates` is true: there is an `on_activate`, and the selection (or, in a table that does not select, the row last clicked) contains an enabled row. Otherwise the key goes on to the default button. The core updates the prop in the batch that changes any of these, so the backend never has to ask.
+- **An activation carries its targets as they were** at the key press or click: one row as a `RowRef`, several rows as ranges at the event's revision. The core activates those rows, less any that are disabled or gone, and not whatever is selected by the time the event arrives. Rows inserted inside a range since then are not part of it. If no target is left, nothing happens.
 - **Sorting** happens in the core only. GTK's sorter on each sortable column orders nothing and is there to make the header clickable; the rows are never wrapped in a sort model. The mark follows `TableModel.sort`.
 - **A core bug** (an index out of range, an empty column list, a wrong cell count, a revision that skips) panics in the headless reference. Native backends log once and ignore the message.
 
@@ -291,7 +319,7 @@ pub struct CellRun {
     pub row: u16, pub column: u16, pub columns: u16,   // the cells it replaces
     pub text: String, pub shape: RunShape, pub paint: u32,
 }
-pub enum RunShape { Single, Wide, Cluster }
+pub enum RunShape { Single, Wide, Cluster { occupied: u8 } }   // occupied: 1 or 2 cells
 pub struct CellCursor { pub row: u16, pub column: u16, pub shape: CursorShape, pub wide: bool, pub blink: bool }
 pub struct CellSpan { pub row: u16, pub first: u16, pub count: u16 }
 pub struct CellPaint {
@@ -303,6 +331,7 @@ Event::CellText { id, text: String }                        // committed text
 Event::CellComposition { id, text: String, caret: u32 }     // caret in characters; empty text: ended
 Event::CellPaste { id, text: String }
 Event::CellScrolled { id, line: f64 }                       // the line at the top edge
+Event::CellSnapshotRequested { id, have: Option<u64> }       // the base of a patch is missing; have: the revision shown
 Event::CellSelectRequested { id, start: TextPoint, end: TextPoint }   // from an assistive client; { line: u64, character: u32 }
 Key::Insert
 AccessibilityRole::{Table, Row, Cell, ColumnHeader, Terminal, Calendar, ColorWell}
@@ -310,14 +339,27 @@ AccessibilityRole::{Table, Row, Cell, ColumnHeader, Terminal, Calendar, ColorWel
 
 **Coordinates.** `row` and `column` count from 0 at the viewport's top left. The viewport is the rows that fit, plus one for scrolling by pixels. Lines are numbered from the start of the session and never renumbered, so dropping old history moves `first_line` and changes no other number.
 
-**Applying a patch** gives the new viewport in this order: (1) with `base: None`, set the size and clear every cell to a blank in paint 0; (2) take over `paints`; (3) do `shift`; (4) replace the cells of each run; (5) set the cursor and selection. The order is for the applier only. It does not stand for the order of the app's edits.
+**Applying a patch** gives the new viewport in this order: (1) with `base: None`, set the size, clear every cell to a blank in paint 0, empty the paint table, hide the cursor and drop the selection; (2) take over `paints`; (3) do `shift`; (4) replace the cells of each run; (5) set the cursor and selection. The order is for the applier only. It does not stand for the order of the app's edits.
 
-- **Revisions.** `base` is the previous patch's `revision`. A backend that shows another revision ignores the patch and logs once. A fresh mount and a new size come with `base: None`.
-- **Shift** moves the rows from `top` up to but not including `bottom` up by `by` rows, or down if negative, and leaves blanks in paint 0 behind. It is an optimisation the core uses when it makes the patch smaller. There is at most one.
-- **A run** replaces exactly `columns` cells in one row. `Single`: one character per cell. `Wide`: one character per two cells. `Cluster`: the whole text is one grapheme, in one or two cells. Cells the text does not reach become blanks in the run's paint, so empty text clears. The core does the grapheme segmentation, so no backend needs a width table.
+- **Revisions.** A revision names one delivered viewport, and `base` is the revision of the patch before. A fresh mount and a new size come as a snapshot.
+- **A snapshot** is a patch with `base: None`. It depends on nothing the backend had: it supplies every paint it refers to and the reserved ones, and states the cursor (`Hidden` or `At`) and the selection (`Some`) explicitly. A snapshot of a viewport that was already delivered keeps that viewport's revision.
+- **A missing base.** If `base` is not the revision shown, the backend keeps the last valid viewport on screen and sends `CellSnapshotRequested`, once until it is answered. It ignores every other patch until the snapshot comes. Like a row request, it is sent by the outer dispatcher and not from inside the batch. The core answers a live grid at once with a snapshot of its latest viewport, also when no writer ever runs again.
+- **Shift** moves the rows from `top` up to but not including `bottom` up by `by` rows, or down if negative, and leaves blanks in paint 0 behind. It is an optimisation the core uses when it makes the patch smaller. There is at most one, and only on a matching base of the same size, so never in a snapshot.
+- **A run** replaces exactly `columns` cells in one row. `Single`: one character per cell. `Wide`: one character per two cells. `Cluster`: the whole text is one grapheme, drawn in `occupied` cells. `columns` is the span replaced, not the width of the text: the cells the text does not reach (for a cluster, `columns - occupied`) become blanks in the run's paint. Empty text clears. The core does the grapheme segmentation, so no backend needs a width table.
 - **A run never splits a wide character.** If an edit overwrites half of one, the other half becomes a blank, and the run covers both.
-- **Paints.** An id belongs to the delivered viewport, not to the history, which keeps styles. Giving an id a new paint changes every cell that has it after the patch. So the core reuses an id only when no cell that keeps it needs the old paint. Paint 0 is the default text on the default background and always exists.
-- **The viewport moves** when the user scrolls: the backend scrolls to the pixel at once and sends `CellScrolled`. The core answers with a patch for the new `top_line`. The exchange has the two stages and the scheduling points of §2.1. Rows are drawn at the position of their line, so before the answer an uncovered area shows the background, never a wrong line.
+- **Paints.** An id belongs to the delivered viewport, not to the history, which keeps styles. Giving an id a new paint changes every cell that has it after the patch. So the core reuses an id only when no cell that keeps it needs the old paint.
+- **Reserved paints** always exist, and change with the theme like any other. Every other style gets an id from 4.
+
+| Id | Used for |
+|---|---|
+| 0 | default text on the default background; blanks |
+| 1 | the cursor. Block: the cell's text in its foreground on its background. Bar, underline and the unfocused outline: drawn in its background colour, with the cell's own text. |
+| 2 | selected cells while the grid has focus: its foreground and background replace the cell's, and bold, italic, underline and strikethrough stay |
+| 3 | the same without focus |
+
+The cursor is drawn over the selection.
+
+- **The viewport moves** when the user scrolls: the backend scrolls to the pixel at once and sends `CellScrolled`. The core answers with a patch for the new `top_line`. The exchange has the two stages and the dispatcher of §2.1. Rows are drawn at the position of their line, so before the answer an uncovered area shows the background, never a wrong line.
 
 Pointer input uses the existing `Prop::PointerEvents` and `Event::Pointer`, which `CellGrid` now also takes. Keys: §6.4.
 
@@ -329,7 +371,9 @@ Op::ShowFileDialog { id: u64, window: WindowId, kind: FileDialogKind, options: F
 Op::ShowDialog { id: u64, window: WindowId, dialog: DialogSpec, content: NodeId }
 Op::CloseDialog { id: u64 }
 Op::ShowToast { window: WindowId, toast: ToastSpec }
-Op::SetCommands { commands: Vec<CommandSpec> }              // the app's, replaced whole
+Op::SetCommands { commands: Vec<CommandSpec>,                // the app's commands and menus, replaced together
+                  groups: Vec<(CommandGroup, Vec<MenuEntrySpec>)>,
+                  standard: StandardCommandsSpec }           // { edit, window, quit }
 Op::SetCommandState { command: String, enabled: bool, checked: Option<bool> }
 Op::SetToolbar { window: WindowId, items: Vec<ToolbarItemSpec> }
 Op::SetContextMenu { id: NodeId, entries: Vec<MenuEntrySpec> }
@@ -340,25 +384,25 @@ Op::AttachCell { cell: CellKey, content: NodeId }
 AppEvent::Alert { id: u64, button: Option<usize> }
 AppEvent::FileDialog { id: u64, paths: Vec<PathBuf> }
 AppEvent::Dialog { id: u64, action: Option<usize> }
-AppEvent::Command { id: String, action: ActionId, window: Option<WindowId> }
-AppEvent::ActionsRetired { actions: Vec<ActionId> }
+AppEvent::Command { id: String, callback: CallbackId, window: Option<WindowId> }
+AppEvent::CallbacksRetired { callbacks: Vec<CallbackId> }
 AppEvent::ToolbarSearch { window: WindowId, item: String, text: String }
-AppEvent::ToastAction { window: WindowId, id: String, action: ActionId }
+AppEvent::ToastAction { window: WindowId, id: String, callback: CallbackId }
 NodeEventKind::{Pointer(..), DateChanged(..), ColorChanged { .. }, SortRequested { .. }, ColumnsChanged(..),
-                CellsWanted(Vec<CellKey>), CellsReleased(Vec<CellKey>), CellInput(..), CellsResized { columns, rows }}
+                CellsWanted(Vec<CellRequest>), CellsReleased(Vec<CellKey>), CellInput(..), CellsResized { columns, rows }}
+pub struct CellRequest { pub cell: CellKey, pub factory: CallbackId }
 NodeKind::CellGrid
 ```
 
 The `*Spec` types are the component props that exist in `components/shell/**` (`CommandProps`, `ToolbarItemProps`, `DialogProps`, `ToastProps`) as plain data, with commands named by id. `MenuEntrySpec` is `Command(id) | Separator | Submenu { title, entries }`. Ids are allocated by the client.
 
-**Invocation tokens.** `ActionId(u64)` names one registered handler, not the command. Every `CommandSpec` and toast action carries one, and the client allocates a new one whenever the handler changes.
+**The app menu.** `SetCommands` carries what Rust's `Commands` holds: the ordered groups (`App`, `File`, `Edit`, `View`, `Window`, `Help`, `Custom(title)`), their submenus, and which standard commands the platform adds. Entries name registered commands by id. `Separator` is for context menus only, since Rust's groups have none. An unknown id is refused with the op's error.
 
-- `Command` carries the token of the item **as it was shown**. An open menu is a snapshot in the bindings too ("An open menu is a snapshot" in the contract): replacing or disabling a command while its menu is open changes neither what the item runs nor whether it runs.
-- `ActionsRetired` says that no registration and no open menu can invoke these tokens any more. The client keeps a token's callback until then. A `Command` for a token always comes before its retirement, and each token is retired once.
-- Closing a menu without a choice, or removing what it belongs to, retires the tokens that only it still held. Removal runs nothing.
-- With no menu open, a shortcut uses the registration at the key press. If a replacement is still on its way from the Worker, the old token arrives and its callback is still there.
+**Callbacks in a Worker.** `CallbackId(u64)` names one registration of one callback, whatever it is for: a command's handler, a toast's action, or the factory of a hosted cell. The client allocates it, never reuses it, and allocates a new one whenever the callback is replaced. One rule holds for all:
 
-**Hosted cells from a Worker.** `CellsWanted` lists the keys of cells whose views the client should build. `AttachCell` answers for one. If the key is no longer live, the core disposes the content it was given. Every key in a `CellsWanted` gets exactly one `CellsReleased`, whether it was attached, came too late or never came. On it the client disposes that cell's scope.
+- The client keeps a callback until `CallbacksRetired` names it. Each id is retired once, when nothing can invoke it any more: no registration, no open menu and no live cell. Any event that invokes it comes before that.
+- **Commands.** `Command` carries the id of the item **as it was shown**. An open menu is a snapshot in the bindings too ("An open menu is a snapshot" in the contract): replacing or disabling a command while its menu is open changes neither what the item runs nor whether it runs. Closing the menu without a choice, or removing what it belongs to, retires what only it still held. Removal runs nothing. With no menu open, a shortcut uses the registration at the key press; if a replacement is still on its way, the old id arrives and its callback is still there.
+- **Hosted cells.** A row's record carries the factory's id in each cell that has a view. `CellsWanted` names the cell **and** the factory to run, so the client never guesses from a row id or a position. `AttachCell` echoes the `cell`. Replacing the factory ends the old mount. If the key is no longer live when `AttachCell` arrives, the core disposes the content. Every `cell` in a `CellsWanted` gets exactly one `CellsReleased`, whether it was attached, came too late or never came, and also when the table or the window is destroyed. On it the client disposes that cell's scope. It comes before the factory's retirement.
 
 `PropType::Records` gains typed fields (`Records(&[FieldSpec { name, ty }])`) so a table column can carry numbers and flags. This changes the schema export, not the encoding.
 
@@ -467,7 +511,7 @@ pub struct RowInfo<'a> { pub search: Cow<'a, str>, pub enabled: bool }
 | a `Table` without it | every row is enabled; the search text is the cell of the first text column | that one closure per row |
 | plain data (`from_items`), and TypeScript | the items carry `disabled` and their text | nothing to run |
 
-The answers are worked out when first needed, only as far as needed, and kept by key: one bit for enabled, and no copy of the text. They are dropped when the items closure runs again, when `RowStore` changes that row, or when a signal they read changes. The selection that results is the same either way; `row_info` only makes it faster. In debug builds, a `List` that had to run its row closure for more than 5,000 unbuilt rows at once says so and names `.row_info`.
+The answers are worked out when first needed, only as far as needed, and kept by key: one bit for enabled, and no copy of the text. They are dropped when the items closure runs again, when `RowStore` changes that row, or when a signal they read changes. `LocateRow` searches them too. A row's identifier (`ListRow::test_id`) is not in `RowInfo`, so a search by identifier runs the row closure as if there were no `row_info`. The selection that results is the same either way; `row_info` only makes it faster. In debug builds, a `List` that had to run its row closure for more than 5,000 unbuilt rows at once says so and names `.row_info`.
 
 ```rust
 /// Which rows a list or table builds.
@@ -517,7 +561,7 @@ The props structs are plain data (rule 10): `TableProps { label, columns: Vec<Ta
 | `List` | `Visible` | `FitContent` | any | composed, every row | at mount: this size needs every row | today's |
 | `List` | `Visible` | `Fill`, `MaxVisibleRows` | off | composed, every row | above 500 rows: this backend has no native table | today's |
 | `Table` | not set or `Visible` | — | on | native, visible rows | none | §3.8 |
-| `Table` | `All` | — | on | native; the core sends every row and releases none | none | linear in the rows: one `PutRows` at mount, and no `RowsVisible` gets a non-empty answer |
+| `Table` | `All` | — | on | native; the core sends every row and releases none | none | linear in the rows: one `PutRows` at mount, and every `RowsVisible` gets an empty answer |
 | `Table` | not set or `Visible` | — | off | composed, every row | above 500 rows: this backend has no native table | linear |
 | `Table` | `All` | — | off | composed, every row | none | linear |
 
@@ -581,9 +625,9 @@ The table in `docs/COMPONENTS.md` ("Selection") stays the rule for lists and now
 | | Roles | Rows that are not built |
 |---|---|---|
 | AppKit | `NSTableView`'s own table, row, cell and column. A `List` overrides them with `NSAccessibilityListRole` on the list and the `AXListItem` subrole on its rows, as today's composed list has. | `NSTableView` exposes every row and asks for a view on demand, which becomes `RowWanted` |
-| Win32 | `Table`: UIA `DataGrid`, `DataItem`, `HeaderItem`. `List`: `List`, `ListItem`. Patterns: Selection, Scroll, SelectionItem, ScrollItem, ItemContainer, VirtualizedItem; for a `Table` also Grid, Table, GridItem. | `Grid.GetItem(row, column)` for a table, ItemContainer for a list; both lead to `RowWanted` |
+| Win32 | `Table`: UIA `DataGrid`, `DataItem`, `HeaderItem`. `List`: `List`, `ListItem`. Patterns: Selection, Scroll, SelectionItem, ScrollItem, ItemContainer, VirtualizedItem; for a `Table` also Grid, Table, GridItem. | `Grid.GetItem(row, column)` for a table, ItemContainer for a list; both lead to `RowWanted`; an item found by id, name or identifier goes through `LocateRow` first |
 | GTK | GTK's list, grid, row and cell roles | not in the tree. Built rows carry their position and the total. Nothing realises a row that is out of view. This is GTK's own limit. |
-| Headless | `a11y_tree` lists the built rows with ` row=i/n`, then one line `… n more rows` | `HeadlessUi::want_row(id, index)` is the reference for `RowWanted` |
+| Headless | `a11y_tree` lists the built rows with ` row=i/n`, then one line `… n more rows` | `HeadlessUi::want_row(id, index)` and `locate_row(id, query)` are the reference |
 
 `TableModel.semantics` decides between the two sets of roles, so a one-column `Table` without a header is still a table.
 
@@ -598,8 +642,8 @@ The table in `docs/COMPONENTS.md` ("Selection") stays the rule for lists and now
 
 What a screen reader says with this is *confirm* on each platform.
 
-- **ItemContainer** supports the properties Name, AutomationId and SelectionItem.IsSelected, and "any" for the next item. Name is searched through the row metadata of §3.2.
-- **Provider identity** on Win32 is the table, `RowId` and column. A provider outlives its row's release: its next call brings the row back. Once the key has left the model it answers `UIA_E_ELEMENTNOTAVAILABLE`.
+- **ItemContainer** supports Name and AutomationId, through `LocateRow`, and "any property", which is the next item and needs only `RowWanted` for the following index. Other properties are refused. The selected rows come from the Selection pattern.
+- **Provider identity** on Win32 is the table, `RowId` and column. A provider outlives its row's release and a `Reset` that does not list it in `held`: its next call finds the row again with `LocateRow { Id }`. Once the key has left the model it answers `UIA_E_ELEMENTNOTAVAILABLE`.
 - A row's name is its title, in a table the first text column. Its description is the subtitle and the help. Its hosted views stay accessible on their own, as children of their cell.
 - A change of sort is announced: "Sorted by Name, ascending". Filtering announces nothing; the count is in the tree. Both strings come from `TableStrings`, plain data with English defaults, so apps can localise them.
 - A row kept only because of `RowWanted` is released after 32 newer such rows, or when it leaves the list.
@@ -641,6 +685,7 @@ Scroll cost must not depend on the number of rows: `rows/scroll_step` at 1,000 a
 - **Rows that are not built**: Select All, Shift-End and an arrow key over disabled rows that were never built, with and without `row_info`, with the same result; a type-to-select hit far out of view; a visible value that changes while every key stays.
 - **The protocol**: every trace of appendix A.
 - **The model**: a one-column `Table` without a header has table roles; Return with no enabled row selected reaches the default button.
+- **Lookup**: a provider of a released row after a `Reset` that moved the row, and after one that removed it; a name that occurs twice, with `after`; an identifier.
 - **The two lists look the same** (`lists-pair`): the gallery's Lists page has a switch, "Build only visible rows", and each of its scenes is captured with it off and on. The pair is compared with the polish gate's tolerance, natively, in light and dark: plain, sidebar and pane styles; one and two lines; icons and accessories; selected with and without focus, hovered and disabled rows. Headless, row frames and text positions are equal. A difference is a bug in the native list, not a baseline to bless.
 - **Conformance scenarios**: `table-scroll`, `table-select`, `table-keys`, `table-sort`, `table-columns`, `table-hosted-focus` (scroll a focused editor away and back; its text and focus survive), `table-disabled`, `table-splice-while-scrolled`, `table-anchor`, `table-return`.
 - **Accessibility**: the sequence of §3.6 for each backend.
@@ -707,7 +752,7 @@ The three builders share `DatePickerProps { value, parts, style, min, max, disab
 | `.week_numbers(true)` | drawn | drawn | |
 | `.closes_on_choice(..)` | drawn | — | the overlay of `NSDatePicker` is AppKit's own |
 | `.commit(OnEnd)` with a date | drawn field; native calendar in the page | native | in the drawn field the core sees both the focus and the popup. A native field does not say that its overlay closed. |
-| `.commit(OnEnd)`, time only | native | — | the core waits for `FocusChanged(false)` or Return |
+| `.commit(OnEnd)`, time only | drawn field | — | a native field reports values only, and not that Return ended the edit |
 | `.seconds`, `.style` | native: `DateParts`, `DateStyle` | native | |
 | `.style(Calendar)` with a time | the calendar above a time field, two widgets | the same, with a drawn time field | core composition |
 | `optional` | native, behind the button below | native | core composition |
@@ -909,7 +954,7 @@ pub enum CellColor { Default, Ansi(Ansi), Indexed(u8), Rgba(Rgba) }
 
 | Step | Takes | Result |
 |---|---|---|
-| 1. Text system: input method, dead keys, layout | **every** key press from the first one on, whether or not there is marked text, except: ⌘ combinations on macOS; Option combinations with `.option_key(Meta)`; Ctrl combinations that the layout gives no text for | composition: `CellComposition`. Committed text: `CellText`, once. If it did neither, the key goes to step 2. |
+| 1. Text system: input method, dead keys, layout | **every** key press from the first one on, whether or not there is marked text, except: ⌘ combinations on macOS; Option combinations with `.option_key(Meta)`; Ctrl combinations that the layout gives no text for | composition: `CellComposition`. Committed text: `CellText`, once. **If the input method consumed the press, it ends here, even when it produced neither.** Only a press it did not take goes to step 2. |
 | 2. Focus escape | Ctrl-Tab, Ctrl-Shift-Tab; with `.tab_key(MovesFocus)` also Tab and Shift-Tab | moves the focus |
 | 3. App's own list | shortcuts in `.pass_through([..])` | goes on to the window |
 | 4. Clipboard | macOS: ⌘C, ⌘V, ⌘A. Elsewhere: Ctrl-Shift-C, -V, -A, Ctrl-Insert, Shift-Insert, and Ctrl-C while there is a selection (`.copy_key`) | copy, paste, select all |
@@ -934,7 +979,7 @@ pub enum CellColor { Default, Ansi(Ansi), Indexed(u8), Rgba(Rgba) }
 | Cancel, by Escape or the input method | an empty `CellComposition`. The program does not get the Escape. |
 | The grid loses focus, becomes read-only or is destroyed | the input method is reset and the marked text dropped: nothing is sent to a program the user has left |
 
-How commit arrives once: on AppKit only `insertText:` commits, and a `doCommandBySelector:` continues to step 2 with the original event. On GTK the `commit` signal is the only source of text, also for plain typing. On Win32 a result string is taken from `WM_IME_COMPOSITION` and that message is not passed on, so it does not come again as `WM_CHAR`; plain typing comes from `WM_CHAR`, and a press taken by steps 2 to 7 is not translated.
+How a press is known to be consumed, and how a commit arrives once: on AppKit a press that comes back as `doCommandBySelector:` was not consumed and goes on to step 2 with the original event; every other press was, and only `insertText:` commits. On GTK `filter_keypress` returns whether it was consumed, and the `commit` signal is the only source of text, also for plain typing. On Win32 `VK_PROCESSKEY` means consumed. A result string is taken from `WM_IME_COMPOSITION` and that message is not passed on, so it does not come again as `WM_CHAR`; plain typing comes from `WM_CHAR`, and a press taken by steps 2 to 7 is not translated.
 
 **Paste.** The core asks with `PasteCells`, for step 4 and for the context menu's Paste, and the backend answers with `CellPaste`. That is the only time the clipboard is read. An app should wrap a paste for its program itself (bracketed paste).
 
@@ -955,13 +1000,22 @@ How commit arrives once: on AppKit only `insertText:` commits, and a `doCommandB
 
 ### 6.6 Theming
 
-A new component style, `terminal: TerminalStyle { background, foreground, cursor, cursor_text, selection, palette: TerminalPalette }`. The backgrounds and text use `ControlBackground`, `Label`, `Accent` and the unfocused and focused selection tokens. `TerminalPalette` is the 16 ANSI colours. Indexes 16 to 255 are the standard 6 × 6 × 6 cube and grey ramp, computed.
+A new component style, `terminal: TerminalStyle { background, foreground, cursor, cursor_text, selection, selected_text, unfocused_selection, unfocused_selected_text, palette: TerminalPalette }`. The backgrounds and text use `ControlBackground`, `Label`, `Accent` and the unfocused and focused selection tokens. They reach the backend as the reserved paints of §2.4. `TerminalPalette` is the 16 ANSI colours. Indexes 16 to 255 are the standard 6 × 6 × 6 cube and grey ramp, computed.
 
-The ANSI colours are given here as a rule, not as values, because the theme's colour method is changing. Each is solved from its hue against the terminal background in each appearance: at least 4.5:1 for the eight normal colours except the one nearest the background, which is at least 3:1, and the bright ones lighter in dark and darker in light. Presets and kits use the same solver the kit uses for status colours. `contrast_issues` checks the 15.
+The ANSI colours are given here as a rule, not as values, because the theme's colour method is changing. Each is solved from its hue against the toolkit's default terminal background, in each appearance. Presets and kits use the same solver the kit uses for status colours.
 
-**What the 4.5:1 rule covers.** The toolkit answers for what it supplies: default text on the default background, the cursor's text, selected text and the palette above all pass. A colour the app or its program gives (`Rgba`, an index, `.palette(..)`) is shown as given, unless `.minimum_contrast` is set. The one ANSI colour nearest the background is at 3:1 because programs use it for dim text on purpose.
+**Contrast.** Every text colour the toolkit supplies is at least 4.5:1: default text and the ANSI colours on the default background, the cursor's text on the cursor, and selected text on the selection, focused or not. The ANSI entries that cannot be, by their nature:
 
-Changing the theme resends the paint table and no text.
+| Index | Where | Why |
+|---|---|---|
+| 0, black | dark appearance | black text on a dark background. Made light enough to read, it would no longer be black, and programs use it as a background. |
+| 15, bright white | light appearance | the same for white on a light background |
+
+These two have no minimum. The greys, 7 and 8, do meet 4.5:1 in both appearances. The other bright colours are lighter than their normal ones in dark and darker in light. `contrast_issues` checks the 15 entries of each appearance that are not listed, and the cursor and selection pairs.
+
+A colour the app or its program supplies is the app's: `Rgba`, `.palette(..)`, the fixed indexes 16 to 255, and any foreground on a background other than the default. It is shown as given, unless `.minimum_contrast` is set.
+
+Changing the theme resends the paint table, the reserved paints included, and no text.
 
 **Text scaling.** The font size is the body size of the platform, so it follows what the backend reports, and the grid offers fewer cells at 200%. **Right to left.** Columns always run left to right, as programs address them by number. Right-to-left text is shown in the order the program wrote its cells, which is what terminals do.
 
@@ -1005,7 +1059,7 @@ Each runs while a writer holds the lock for 200 ms, and must answer within 20 ms
 
 - **Unit**: the vectors of appendix B, through an independent patch applier and through the core's diff; 10,000 random frames, drained at random moments, where applying the patches gives the reference screen's viewport; wide and combining characters at the right edge; every selection mode; copy text; a paint id reused while the history keeps its style; `box_glyph` edges meeting at 1×, 1.25×, 1.5× and 2×.
 - **Conformance**: `cells-type`, `cells-keys` (each step of §6.4's table, with a default button and a menu with Ctrl-Shift-V in the window, with and without `pass_through`), `cells-compose`, `cells-select-copy`, `cells-scroll-history`, `cells-resize`, `cells-paste`, `cells-focus-escape`.
-- **Keys, native**: text with AltGr; a dead key and its letter; a Chinese or Japanese commit with Return; a composition cancelled with Escape; a composition when the focus leaves. Each asserts the exact events.
+- **Keys, native**: text with AltGr; a dead key and its letter; a Chinese or Japanese commit with Return; a composition cancelled with Escape; a composition when the focus leaves; a press the input method takes without any text or composition, which must reach neither the program nor the window. Each asserts the exact events.
 - **Threads**: 4 writers and a resizing window for 10 seconds, with no torn line (each writer fills a line with one character).
 - **Scenes**: `gallery.terminal` (the 16 colours, styles, a box-drawn table, wide characters, the block cursor), `gallery.terminal-selection`, `gallery.terminal-unfocused`, `gallery.terminal-kit`. The cursor does not blink in a capture. Headless baselines list each row's text and paints.
 - **Example**: the gallery page replays a recorded session from a file of frames. No shell is started.
@@ -1094,10 +1148,17 @@ run({
   autosave: 'main',                 // omitted: the frame is not saved
   activation: 'auto',               // 'auto' | 'always' | 'never'
   theme: designKit({ name: 'Tangerine', accent: '#E8590C', radius: 10, density: 'comfortable' }),
-  commands: [
-    { id: 'vm.delete', title: 'Delete…', icon: 'delete', role: 'destructive',
-      enabled: () => selected.get().length > 0, onInvoke: remove },
-  ],
+  commands: {
+    standard: true,                 // or { edit, window, quit }; omitted: none, as Commands::new()
+    groups: [
+      { group: 'file', items: [{ id: 'vm.new', title: 'New Machine', onInvoke: create }] },
+      { group: { title: 'Machine' }, items: [
+        { id: 'vm.delete', title: 'Delete…', icon: 'delete', role: 'destructive',
+          enabled: () => selected.get().length > 0, onInvoke: remove },
+        { submenu: 'Move to', items: moveCommands },
+      ] },
+    ],
+  },
   toolbar: [{ command: 'vm.delete', placement: 'primary' }, { search: filter, prompt: 'Search' }],
 }, () => Page({}, Table({
   label: 'Virtual machines',
@@ -1130,7 +1191,7 @@ async function remove() {
 3. **Generated.** `ui.d.ts` and `ui.js` come from the schema (`aluminium_capi::schema`), so a new composite kind appears without hand-written code. Only adapters over closures are written by hand: `List`, `Table`, `CellGrid`, and the functions that are not views. The parity test covers both.
 4. **`showAlert` returns a promise** that resolves once, to the index in `buttons`, or `null`. It resolves `null` when the window closes first. Rust drops its callback there, but a promise that never settles would hold the awaiting function for ever. Omitting `window` uses the window whose handler is running, else shows an app alert, as `show_alert` does.
 5. **Defaults come from the schema**, as `run`'s do now, so they cannot drift from Rust's. `showAlert` without `behavior` blocks.
-6. **Handlers belong to what was shown.** Each registered handler has a token (§2.5). A menu opened for machine A runs A's handler, even if the command was replaced while the menu was open. The package keeps a handler until `ActionsRetired` names its token. The app sees none of this.
+6. **Handlers belong to what was shown.** Each registered callback has an id (§2.5). A menu opened for machine A runs A's handler, even if the command was replaced while the menu was open. The package keeps a callback until `CallbacksRetired` names it. Cell views follow the same rule. The app sees none of this.
 7. **Handlers cannot veto**, because the app runs in a Worker on Node and Bun. Enabled and checked state is pushed (`SetCommandState`), never asked for.
 
 ### 8.3 Lists, tables and the cell grid
@@ -1139,7 +1200,7 @@ async function remove() {
 - `RowStore` in JS has the Rust store's methods. A closure or signal is compared by key, then by object identity: an unchanged object costs no call to `cell`.
 - Sorting runs in JavaScript and sends the new order as one `{ order }`, a list of old indexes. The rows keep their keys, so the selection, the ids and a focused editor survive. The core always sees `SortMode::App`.
 - **Text is sent for every row; views are built only for rows on screen.** The records cost the same whatever `buildRows` says. What `'visible'` saves is native rows, hosted views and core widgets. The records carry `disabled` and the text, so selection and search need no `row_info`.
-- A cell with a view (`{ view: () => … }`) is built when its row is: the core asks with `CellsWanted`, the package answers with `AttachCell`, and the cell stays empty for the one hop it takes to the Worker. `CellsReleased` disposes the cell's scope, also when the answer came too late (§2.5). Text cells have no such gap. This is the one place where TypeScript differs from Rust, and the docs say so.
+- A cell with a view (`{ view: () => … }`) is built when its row is: the core asks with `CellsWanted`, which names the factory that row's record registered, the package runs it and answers with `AttachCell`, and the cell stays empty for the one hop it takes to the Worker. `CellsReleased` disposes the cell's scope, also when the answer came too late (§2.5). Text cells have no such gap. This is the one place where TypeScript differs from Rust, and the docs say so. Replacing a row's object registers its views anew, which rebuilds them; a view whose state must survive that reads a signal instead.
 - `CellGrid` takes frames through `Op::UpdateCells`: ordered edits, as in Rust, joined per animation frame in the package.
 - **`buildRows: 'all' | 'visible'`** on `ui.List` and `ui.Table`, with Rust's defaults, read from the schema: `'all'` for a list, `'visible'` for a table. `docs/TYPESCRIPT.md` shows it in the first `List` example. The published native library is a release build, where Rust's warning is compiled out, so the package prints the same one itself, with `console.warn` and the TypeScript spelling. It knows the row count and the props. It prints nothing when `NODE_ENV` is `production`.
 - **Target**, for three text cells of 12 ASCII characters and numeric keys: 100,000 rows in a `Table` are sent and shown in 250 ms on Node (M-series Mac), and one changed row is one op under 200 bytes. The byte count gates.
@@ -1203,7 +1264,7 @@ The four styles are declared here so that later phases do not meet in `theme/com
 - Every existing golden is unchanged but for the version number.
 - `cargo check --target aarch64-apple-ios -p aluminium-mobile` passes.
 
-**W6-A2, reference, ops, routing and harness. Owns** `headless.rs`, `headless/**`, `inspect.rs`, `tree/apply.rs`, `tree/events.rs`, `runtime/events.rs`, `rows/selection.rs` (new), `cells/patch.rs` (new: the patch and its applier), and the testkit's driver, scenario steps and bench wiring. By exception: one call site in each backend's dispatcher (§2.1) that runs an empty row step, and the `bench` job in `ci.yml`, which gets the groups `rows`, `cells` and `controls`.
+**W6-A2, reference, ops, routing and harness. Owns** `headless.rs`, `headless/**`, `inspect.rs`, `tree/apply.rs`, `tree/events.rs`, `runtime/events.rs`, `rows/selection.rs` (new), `cells/patch.rs` (new: the patch and its applier), and the testkit's driver, scenario steps and bench wiring. By exception: one call site in each backend's dispatcher (§2.1) that runs an empty dispatcher, and the `bench` job in `ci.yml`, which gets the groups `rows`, `cells` and `controls`.
 
 **Does**
 
@@ -1215,9 +1276,10 @@ The four styles are declared here so that later phases do not meet in `theme/com
 **Acceptance of W6-A2.**
 
 - The traces of appendix A pass, driven by a scripted stand-in for the rows core. The patch applier reaches "after" for every vector of appendix B.
-- Headless tests for each sentence of §2.1 that a trace does not cover, among them: a splice above, inside and below the held rows and the selection; `RowsVisible` is not sent when neither range nor revision changed; a row step whose reply edits the table again stops after 3 rounds.
-- The empty row step runs at the named point on each backend: a native test reads the order of step, show and first frame.
-- An ops client shows an alert with each `AlertBehavior` and gets one answer, opens a window with `autosave` and `activation`, and runs a command from a toolbar it set. Replacing and disabling a command while its menu is open still delivers the old token, then retires it. Closing the menu without a choice retires it too.
+- Headless tests for each sentence of §2.1 that a trace does not cover, among them: a splice above, inside and below the held rows and the selection; `RowsVisible` is not sent when neither range nor revision changed; a row step whose reply edits the table again stops after 3 rounds; a reply that puts a row and then moves it refreshes the row at its final place.
+- The empty dispatcher runs at the named point on each backend: a native test reads that it ran after layout and before the first paint. A request made while it runs is recorded and does not start a second one.
+- An ops client shows an alert with each `AlertBehavior` and gets one answer, opens a window with `autosave` and `activation`, and runs a command from a toolbar it set. Replacing and disabling a command while its menu is open still delivers the old callback id, then retires it. Closing the menu without a choice retires it too. The menus of `showcase-notes`, sent as `SetCommands`, give the same menu bar as its Rust `Commands`.
+- An ops client with two hosted-cell factories, a sort, and a removed and added key gets each cell's own factory named, one `CellsReleased` per request, and then one retirement per factory.
 - It changes no encoding.
 
 **Depend on** PR #87; W6-A2 also on W6-A1.
@@ -1236,7 +1298,7 @@ The four styles are declared here so that later phases do not meet in `theme/com
 
 **Owns** `rows/**` (but for `selection.rs`, which it may extend), `components/content/{list.rs,table.rs}` and tests, `theme/table.rs`, the `List` and `Table` composite kinds, the fallback table, `benches/rows.rs`, the gallery's Lists page and a new Tables page.
 
-**Does** §3 except the backends: `RowStore`, the key index, ids, revisions and diff, row metadata, pinned rows, heights, `RowsHandle`, hosted cells, sorting, columns, `BuildRows` and its warning, strings, the `rows` stream prop.
+**Does** §3 except the backends: `RowStore`, the key index, ids, revisions and diff, row metadata, pinned rows, heights, `LocateRow`, `RowsHandle`, hosted cells, sorting, columns, `BuildRows` and its warning, strings, the `rows` stream prop.
 
 **Acceptance.**
 
@@ -1434,50 +1496,62 @@ Design choices made here, open to the review.
 
 `r1` is a `RowId`. "Frame" is what `presented` returns. W6-A2 turns each trace into a headless test; W6-F, G and I run them natively.
 
-**A1. First mount.** 1,000 rows, 10 fit.
+**A1. First mount.** 1,000 rows, 10 fit, and the overscan is half a viewport, 5 rows.
 
 1. Batch: `Create` the table, `TableModel`, `EditRows { revision: 1, Splice { at: 0, removed: 0, inserted: 1000 } }`, `SetFrame`. The platform may ask for rows now. It gets placeholders, and misses are recorded.
-2. Row step, before the window is shown: `RowsVisible { revision: 1, rows: 0+10 }`. Reply: `PutRows` for rows 0 to 14 (the overscan is half a viewport).
-3. Frame 1: rows 0 to 9 with content. No placeholder frame.
+2. After layout and before the first paint, the dispatcher sends `RowsVisible { revision: 1, rows: 0+10 }`. Reply: `PutRows` for rows 0 to 14.
+3. Revision and range are unchanged, so it stops after one round.
+4. Frame 1: rows 0 to 9 with content. No placeholder, within the limits of §2.1's table.
 
-**A2. A fling.** Rows 0 to 9 are shown, and the next frame is at row 400.
+**A2. A fling.** The viewport is 240pt and every row is estimated at 24pt. Rows 0 to 9 are shown, rows 0 to 14 are held, and the next frame has row 400 exactly at the top.
 
 1. The offset changes. Callbacks for 400 to 409 find nothing and record misses.
-2. Row step: `RowsVisible { rows: 400+10 }`. Reply: `PutRows` 395 to 414, `ReleaseRows` for the old ones.
-3. Row 403 turns out 30pt taller than the estimate, so 409 is no longer visible. Round 2: the range is now 400+9, and the reply is empty.
-4. Frame: rows 400 to 408, at the heights of the reply. Row 400 has not moved.
+2. Round 1: `RowsVisible { rows: 400+10 }`. Reply: `PutRows` 395 to 414, `ReleaseRows` for 0 to 14.
+3. Row 403 turns out to be 54pt. Row 408 now starts at 222 and row 409 at 246, which is out of view. Round 2: `RowsVisible { rows: 400+9 }`. No new visible content is needed; the reply may release excess overscan.
+4. Frame: rows 400 to 408, at the heights of the reply. Row 400 is still at the top.
 
-**A3. The reply destroys the table.** While handling `RowsVisible`, the core drains a posted closure that closes the panel with the table in it. The reply contains `Destroy`. After applying it, the row step looks the table up, finds nothing, and stops. It touches no native cell after that, and the next frame has no table.
+**A3. The reply destroys the table.** While handling `RowsVisible`, the core drains a posted closure that closes the panel with the table in it. The reply contains `PutRows` and then `Destroy`. After applying all of it, the dispatcher looks the table up, finds nothing, discards its pending work and goes on with other tables. It touches no native cell of this one, and the next frame has no table.
 
 **A4. A splice inside the same range.** Rows 10 to 19 are shown at revision 2. The app replaces the keys at 12 and 13.
 
 1. Batch: `EditRows { revision: 3, Splice { at: 12, removed: 2, inserted: 2 } }`, `PutRows` for the new rows 12 and 13.
-2. The range is still 10+10, but the revision is not, so the row step sends `RowsVisible { revision: 3, rows: 10+10 }`. The reply is empty.
-3. Frame: the new rows 12 and 13. If step 1 had left a hole, this frame would show a placeholder there and not the old row.
+2. The range is still 10+10, but the revision is not, so the dispatcher sends `RowsVisible { revision: 3, rows: 10+10 }`. The reply is empty.
+3. Frame: the new rows 12 and 13. If step 1 had left a hole, the reply in step 2 would fill it; past the budget, the frame would show a placeholder there and not the old row.
 
-**A5. A move, a reset and a queued click on one row.** Rows A to J have ids `r1` to `r10`, at revision 4. The user double-clicks H, at index 7. `RowsActivated { revision: 4, row: { index: 7, id: r8 } }` waits in the queue, behind a `RowSelectionChanged { revision: 4, ranges: [7+1], lead: { 7, r8 } }`.
+**A5. Late events.** Rows A to J are at 0 to 9, with ids `r1` to `r10`, at revision 4. The user double-clicks H. Two events wait in the queue: `RowSelectionChanged { revision: 4, ranges: [7+1], lead: { 7, r8 } }`, then `RowsActivated { revision: 4, targets: Row({ 7, r8 }) }`.
 
-1. Before the core handles them, the app inserts X at 0 (revision 5), moves H to 2 (revision 6), and sorts (revision 7: `Reset { count: 11, held: [.., (r8, 5), ..] }`).
-2. The selection event crosses a reset. It names one row, and `r8` is live, so H is selected at index 5.
+1. Before the core handles them, the app inserts X at 0 (revision 5, H is at 8), moves H to 2 (revision 6), and sorts (revision 7: `Reset { count: 11, held: [.., (r8, 5), ..] }`).
+2. The selection crosses a reset. It names one row, and `r8` is live, so H is selected, at index 5.
 3. The activation finds `r8` and calls `on_activate([H])`. Row 7, whatever it is now, is untouched.
-4. Had only the insertion happened, ranges would map 7 to 8. Had H been removed, both events would do nothing.
 
-**A6. A focused editor and a recycled cell.** Row 3 hosts a text field in column 2 that has focus and marked text. The user scrolls to row 500.
+Variations, each from the start:
 
-1. The core pins row 3: `ReleaseRows` does not name it. The platform recycles row 3's native cell and binds row 503 in it.
+- **Only the insertion:** `r8` is live, at 8. H is selected and activated.
+- **H was removed:** `r8` is gone. The activation does nothing. The selection is rejected and answered with `SelectRows`.
+- **Nine insertions** (revision 13): the core still has the edits that led to revisions 6 to 13, but not the one to 5. `r8` is live, so the click on H works as before. A selection of three rows, `ranges: [2+3]`, cannot be mapped and is answered with `SelectRows`. `RowWanted { revision: 4, index: 7 }` is discarded, and the backend asks again at revision 13 if it still wants a row.
+- **Return, then a new selection:** H is selected, and the user presses Return: `RowsActivated { revision: 4, targets: Row({ 7, r8 }) }`. Before it is handled, the app selects J, which changes no revision. H is activated. J stays selected and is not activated.
+- **Return on several rows:** C and D are selected: `targets: Ranges([2+2])`. The app inserts Y at 3 (revision 5). The ranges map to 2 and 4. C and D are activated, and Y is not.
+- **Return on several rows, then a sort:** the ranges cannot be mapped through the `Reset`, so nothing is activated.
+
+**A6. A focused editor and a recycled cell.** Rows 0 to 9 are shown. Row 3, with id `r4`, hosts a text field in column 2 that has focus and marked text. The user scrolls to row 500.
+
+1. `RowsVisible { rows: 500+10 }`. The reply puts 495 to 514 and releases what was held, except `r4`, which is pinned. The platform recycles row 3's native cell and binds row 503 in it.
 2. The field is in the host layer, so the recycled cell takes nothing from it. The host moves outside the clip.
 3. Frame: row 503 is drawn in the old cell. The field is still first responder, and its marked text is unchanged.
 4. A typed character arrives as `TextEdited` with `composing: true` for the same widget. Scrolling back shows the field in place.
+5. A sort moves the row to 40: `Reset { held: [.., (r4, 40), ..] }`. The `CellKey` is the same, so the field, its focus and its marked text stay. The host moves to row 40's place.
+6. The app removes the row: `Destroy` for the field, then the `EditRows`. The composition is cancelled, the host goes, and the table has the focus.
 
-**A7. The anchor.** The viewport's top edge cuts row 20, a 90pt row, 30pt below its top. The anchor is row 20 at −30.
+**A7. The anchor.** The viewport is 240pt, and rows are 24pt but for row 20, which is 90pt. The viewport's top edge cuts row 20, 30pt below its top. The anchor is row 20 at −30.
 
-1. Three rows are inserted at 5, with estimates of 24pt: row 20 becomes 23. The offset grows by 72. Row 23 is still at −30.
-2. Row 2 is measured for the first time after the user scrolls up by 4 rows, and is 60pt instead of 24. The anchor is by then another row, and that row does not move.
-3. The table gets narrower, and row 23 wraps to 108pt. `ForgetRowHeights` and `PutRows` arrive together, and its top is still at −30.
+1. Three rows are inserted at 5, estimated at 24pt: row 20 becomes 23. The offset grows by 72. Row 23 is still at −30. Rows 23 to 31 are in view, and with the overscan 18 to 36 are held.
+2. The user scrolls up until row 19 is the topmost, at −10. That is now the anchor. Rows 19 to 26 are in view, and the overscan of 4 brings in rows 15 to 17. Row 15 turns out to be 60pt and not 24. The offset grows by 36, and row 19 is still at −10.
+3. The user scrolls back until row 23 is the topmost again, at −30. It is the anchor once more. The table gets narrower, and row 23 wraps to 108pt. `ForgetRowHeights` and `PutRows` arrive in one batch. The offset is worked out anew, and row 23 is still at −30. Row 24 starts at 78.
+4. A filter removes row 23 and others, in a table without a selection (`AnchorRule::KeepTop`): a `Reset`, with the old row 24 in `held`. It is the nearest old successor that survives, so it becomes the anchor at its own place, 78, whatever its new index. Rows before it fill the space above. If `held` is empty, the offset stays as it was, clamped to the new height.
 
 ## Appendix B. Cell patch vectors
 
-A viewport is written as its rows, with `·` for a blank; `世` takes two cells. Every cell is in paint 0 unless said otherwise. The extra row for scrolling by pixels is left out. Fields not shown are unchanged or empty. The independent patch applier of §6.9 must reach "after" from "before" with the patch alone, and the core's diff must produce a patch that does the same.
+A viewport is written as its rows, with `·` for a blank; `世` takes two cells. Every cell is in paint 0 unless said otherwise. The extra row for scrolling by pixels is left out. Fields not shown are unchanged or empty, and `history` is left out where nothing depends on it. "Reserved" stands for paints 0 to 3, whose colours do not matter here. The independent patch applier of §6.9 must reach "after" from "before" with the patch alone, and the core's diff must produce a patch that does the same.
 
 **B1. Write, scroll, write.** 4 × 3.
 
@@ -1495,14 +1569,14 @@ A viewport is written as its rows, with `·` for a blank; `世` takes two cells.
 | Event | `CellScrolled { line: 3.0 }` |
 | Patch | `revision: 9, base: 8, top_line: 3`, runs: rows 0, 1, 2, column 0, 2 cells each, `"h3"`, `"h4"`, `"h5"`; `cursor: Hidden` |
 | After | `h3··` / `h4··` / `h5··` |
-| Then | the program writes on its screen, below the viewport: the next patch has only `history` |
+| Then | the program writes on its screen, below the viewport: the next patch, `revision: 10, base: 9`, has only `history` |
 
 **B3. Resize.** Starts from the end of B1, with the size going from 4 × 3 to 5 × 2.
 
 | | |
 |---|---|
 | The app's frame | `resize(5, 2)`, `put(1, 4, "x")`, cursor at (1, 4) |
-| Patch | `revision: 9, base: None, size: (5, 2), top_line: 12`, `paints`: every paint in use; runs: row 0, column 0, 1 cell, `"A"`; row 1, column 0, 1 cell, `"B"`; row 1, column 4, 1 cell, `"x"`; `cursor: At(1, 4)` |
+| Patch | `revision: 9, base: None, size: (5, 2), top_line: 12`, `paints`: reserved; runs: row 0, column 0, 1 cell, `"A"`; row 1, column 0, 1 cell, `"B"`; row 1, column 4, 1 cell, `"x"`; `cursor: At(1, 4)`; `selection: []` |
 | After | `A····` / `B···x`. Row `b···` went to the history: a grid that loses rows loses them from the top. |
 
 **B4. Narrow over wide.** One row of 4 cells: `世x·`.
@@ -1511,13 +1585,23 @@ A viewport is written as its rows, with `·` for a blank; `世` takes two cells.
 |---|---|
 | `put(0, 0, "n")` | run: row 0, column 0, **2** cells, `Single`, `"n"`. After: `n·x·` |
 | `put(0, 1, "m")` instead | run: row 0, column 0, 2 cells, `Single`, `" m"`. After: `·mx·` |
+| `put(0, 0, "é")` instead, as `e` and a combining accent | run: row 0, column 0, 2 cells, `Cluster { occupied: 1 }`. After: `é·x·`, not a letter two cells wide |
 | `put(0, 2, "界")` instead | run: row 0, column 2, 2 cells, `Wide`, `"界"`. After: `世界` |
 
-**B5. Theme change, and a reused paint id.** One row of 4 cells: `ok··`, with `ok` in paint 1, which is green.
+**B5. Theme change, and a reused paint id.** One row of 4 cells, at revision 20 and `top_line` 50: `ok··`, with `ok` in paint 4, which is green.
 
 | | |
 |---|---|
-| The theme changes | `paints`: 0 and 1 with their new colours. No runs. After: the same cells, in the new colours. |
-| The row scrolls into history, and `no··` in red replaces it | `paints`: (1, red); run: row 0, column 0, 2 cells, `"no"`, paint 1. No cell that stays used the green. |
-| The user scrolls back to `ok··` | `paints`: (1, green); run: row 0, column 0, 2 cells, `"ok"`, paint 1. The history kept the style, not the id. |
-| Both rows are in view (two rows) | the second style needs its own id: `paints`: (2, red). Redefining 1 here would recolour `ok`, so it is a core bug. |
+| The theme changes | `revision: 21, base: 20`, `paints`: reserved and 4, with their new colours. No runs. After: the same cells, in the new colours. |
+| The row scrolls into history, and `no··` in red replaces it | `revision: 22, base: 21, top_line: 51`, `paints`: (4, red); run: row 0, column 0, 2 cells, `"no"`, paint 4. No cell that stays used the green. After: `no··` |
+| The user scrolls back to line 50 | `revision: 23, base: 22, top_line: 50`, `paints`: (4, green); run: row 0, column 0, 2 cells, `"ok"`, paint 4. The history kept the style, not the id. After: `ok··` |
+| The grid grows to two rows | a new size, so a snapshot: `revision: 24, base: None, size: (4, 2), top_line: 50`, `paints`: reserved, (4, green), (5, red); runs: row 0, column 0, 2 cells, `"ok"`, paint 4; row 1, column 0, 2 cells, `"no"`, paint 5; `cursor: Hidden`; `selection: []`. After: `ok··` in green / `no··` in red |
+
+**B6. A missing base.** One row of 4 cells. The backend shows revision 7: `a···`. The program puts `b` in column 1 (revision 8), which the test drops on its way, then `c` in column 2 (revision 9). Nothing else is written.
+
+| | |
+|---|---|
+| `revision: 9, base: 8`, run: row 0, column 2, 1 cell, `"c"` | rejected: the backend shows 7. It still shows `a···`, and sends `CellSnapshotRequested { have: 7 }`. |
+| `revision: 9, base: None, size: (4, 1)`, `paints`: reserved; run: row 0, column 0, 3 cells, `"abc"`; `cursor: Hidden`; `selection: []` | accepted. After: `abc·` |
+| The program puts `d` in column 3: `revision: 10, base: 9`, run: row 0, column 3, 1 cell, `"d"` | accepted. After: `abcd` |
+| Had revision 10 come before the snapshot | ignored, with no second request. The snapshot then is of revision 10, and the next patch has `base: 10`. |
