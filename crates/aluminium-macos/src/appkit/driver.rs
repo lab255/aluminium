@@ -1940,6 +1940,12 @@ impl BackendTestDriver for MacosTestDriver {
                 // is what a click does.
                 unsafe { control.sendAction_to(control.action(), control.target().as_deref()) };
             }
+            (Target::Control(control), NativeAction::Step(up)) => {
+                control
+                    .downcast_ref::<super::range::AluSlider>()
+                    .unwrap_or_else(|| panic!("Step on non-slider {id}"))
+                    .step_by_one(up);
+            }
             (Target::Control(control), NativeAction::Select(index)) => {
                 let popup = control
                     .downcast_ref::<objc2_app_kit::NSPopUpButton>()

@@ -46,6 +46,7 @@ mod macos {
     mod themed;
     mod threading;
     mod timer;
+    mod typed_overrides;
     mod web_view;
     mod window;
     mod window_controls;
@@ -87,6 +88,7 @@ mod macos {
         tests.extend_from_slice(themed::TESTS);
         tests.extend_from_slice(threading::TESTS);
         tests.extend_from_slice(timer::TESTS);
+        tests.extend_from_slice(typed_overrides::TESTS);
         tests.extend_from_slice(web_view::TESTS);
         tests.extend_from_slice(window::TESTS);
         tests.extend_from_slice(window_controls::TESTS);

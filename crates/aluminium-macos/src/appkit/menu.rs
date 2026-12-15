@@ -29,8 +29,8 @@
 //!
 //! **Neither** (`StandardMenuBar::None`): the standard bar and the items
 //! AppKit's app menu gets on its own are left out. The editing shortcuts
-//! stay, as hidden items, since on macOS a text field has them from the menu
-//! alone.
+//! stay, in a hidden menu, since a web page and a save panel's name field
+//! have them from the Edit menu alone.
 //!
 //! Every item built from a model, in the bar or in a context menu (see
 //! `context_menu.rs`), is registered by its `MenuItemId`, so
@@ -154,18 +154,26 @@ fn edit_items() -> [Vec<(&'static str, MenuRole, Sel, &'static str)>; 2] {
 /// always shows, empty, and the editing shortcuts.
 fn install_bare_menu(mtm: MainThreadMarker, app: &NSApplication) {
     let menubar = NSMenu::new(mtm);
-    let app_menu = add_submenu(mtm, &menubar, &app_name());
-    add_hidden_editing(mtm, &app_menu, &[]);
+    add_submenu(mtm, &menubar, &app_name());
+    add_hidden_editing(mtm, &menubar, &[]);
     app.setServicesMenu(None);
     app.setWindowsMenu(None);
     app.setHelpMenu(None);
     app.setMainMenu(Some(&menubar));
 }
 
-/// Add hidden items to `menu` for the editing shortcuts that `menus`, the
-/// app's bar, has no item for. A text field on macOS has none of its own:
-/// they are the Edit menu's, and without them Cmd-C would do nothing.
-fn add_hidden_editing(mtm: MainThreadMarker, menu: &NSMenu, menus: &[NativeMenu]) {
+/// Add a hidden menu to `menubar` for the editing shortcuts that `menus`, the
+/// app's bar, has no item for. The window sends them to our own text
+/// fields (`keyboard.rs`), but a web page and a save panel's name field
+/// have them from the Edit menu alone. A
+/// menu of their own, because AppKit adds AutoFill, Dictation and Emoji to
+/// the menu it finds them in.
+fn add_hidden_editing(mtm: MainThreadMarker, menubar: &NSMenu, menus: &[NativeMenu]) {
+    let menu = add_submenu(mtm, menubar, "Edit");
+    let shown = menubar.itemArray().lastObject();
+    if let Some(shown) = &shown {
+        shown.setHidden(true);
+    }
     let items: Vec<&NativeMenuItem> = menus.iter().flat_map(NativeMenu::items).collect();
     for (title, role, action, key) in edit_items().into_iter().flatten() {
         let Some(letter) = key.chars().next() else {
@@ -185,9 +193,12 @@ fn add_hidden_editing(mtm: MainThreadMarker, menu: &NSMenu, menus: &[NativeMenu]
         {
             continue;
         }
-        let item = add_item(mtm, menu, title, action, key);
+        let item = add_item(mtm, &menu, title, action, key);
         item.setHidden(true);
         item.setAllowsKeyEquivalentWhenHidden(true);
+    }
+    if let Some(unused) = shown.filter(|_| menu.numberOfItems() == 0) {
+        menubar.removeItem(&unused);
     }
 }
 
@@ -652,10 +663,6 @@ impl Shared {
             None => add_standard_quit(mtm, &app_menu, &name, &delegate),
         }
 
-        if bare {
-            add_hidden_editing(mtm, &app_menu, &menus);
-        }
-
         let mut windows_menu = None;
         let mut help_menu = None;
         for model in &rest {
@@ -670,6 +677,10 @@ impl Shared {
                 Some(other) => aluminium_core::unhandled!("appkit", "SubmenuRole", &other),
                 None => {}
             }
+        }
+        if bare {
+            // Last: an Edit menu of the app's comes before it.
+            add_hidden_editing(mtm, &menubar, &menus);
         }
         let built = std::mem::take(&mut builder.built);
         drop(builder);
