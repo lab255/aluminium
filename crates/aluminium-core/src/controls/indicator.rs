@@ -8,7 +8,7 @@ use super::shell::{Keys, Shell};
 use super::state::{Machine, Painter};
 use crate::protocol::{AccessibilityRole, ControlSize, Key, Prop, Stroke};
 use crate::reactive::{effect, signal, untrack, Signal};
-use crate::style::Align;
+use crate::style::{Align, Dim};
 use crate::theme::{use_theme, ComponentStyle, Space, Theme, ThemeHandle};
 use crate::view::{
     Dyn, Element, ElementBuilder, Reactive, Row, Shape, Spacer, Surface, Text, View,
@@ -252,6 +252,23 @@ fn toggle(props: ToggleProps, events: ToggleEvents, common: Common, switch: bool
     if surface.el_mut().style.align_items == Some(Align::Center) {
         // A checkbox's text starts at the leading edge, like a native one.
         surface.el_mut().style.align_items = Some(Align::Start);
+    }
+    if switch {
+        // As wide as its own track, which a theme sizes, not as the native
+        // switch it stands in for: a wider track would be cut off. The
+        // app's own width wins.
+        let style = &mut surface.el_mut().style;
+        let (width, min_width) = (style.width, style.min_width);
+        if width == Dim::Auto {
+            style.set_sizer(move |t, style| {
+                if let Some(track) = t.components.switch.rest.resolved_size(t).0 {
+                    style.width = Dim::Px(track);
+                    if min_width == Dim::Auto {
+                        style.min_width = Dim::Px(track);
+                    }
+                }
+            });
+        }
     }
     surface.into()
 }
