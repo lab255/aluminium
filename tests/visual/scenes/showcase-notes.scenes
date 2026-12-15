@@ -31,16 +31,16 @@ scene sidebar-collapsed
 # app's timers, so the toast stays.
 scene delete-toast
   key Delete
-  click role destructive
+  click "Delete"
   expect-shown "Note moved to Trash"
 
 # The toolbar's search field searches every folder.
 scene search
-  toolbar-search "release"
+  toolbar-search "Search" "release"
   expect-shown "Search Results"
 
 scene search-empty
-  toolbar-search "zzz"
+  toolbar-search "Search" "zzz"
   expect-shown "No Results for “zzz”"
 
 # A folder is chosen and no note in it.

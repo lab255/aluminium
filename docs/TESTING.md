@@ -772,7 +772,9 @@ or harness change). Each `scene <name>` block (lower-case letters, digits,
 `+`: `key primary+shift+f`, where `primary` is ⌘ on macOS and Ctrl
 elsewhere), `menu "View" "Toggle Sidebar"` (a menu bar item by its path),
 `toolbar-search "text"` (the toolbar's search field; `toolbar-search
-"Placeholder" "text"` picks one), `context-menu L "Item" …` (L's context
+"Placeholder" "text"` picks one, and is the form to use: on a platform
+without native toolbars only its placeholder tells the composed toolbar's
+field from the window's others), `context-menu L "Item" …` (L's context
 menu, or its row's, and the item by its path; no path dismisses it;
 `context-menu L hold` keeps it for `expect-context-menu` and the capture:
 GTK leaves the popover up; AppKit, whose menus track in a loop of their
@@ -798,7 +800,9 @@ on that press with the reference's items in the reference's order
 item. A locator `L` is `"text"`,
 `placeholder "text"`, `id name` (a `.test_id()`), `label "name"` (the
 accessible name, `.a11y_label()`), `role default` /
-`role cancel` / `role destructive` (a dialog's button by its role) or
+`role cancel` / `role destructive` (a dialog's button by its role; a button
+Aluminium draws itself, as on Windows, carries no destructive role, so press
+that one by its text) or
 `Kind#n` (`Button#3`).
 A malformed file, or one naming no example, fails the run; an expectation
 that fails makes the scene `NOT CAPTURED`. The syntax is in

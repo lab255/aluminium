@@ -116,5 +116,5 @@ scene dialogs-alert-destructive
 
 # The toolbar's search field filters the sidebar.
 scene search
-  toolbar-search "li"
+  toolbar-search "Search" "li"
   expect-absent "Forms"

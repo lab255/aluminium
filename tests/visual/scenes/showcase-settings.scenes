@@ -50,7 +50,7 @@ scene advanced-reset-alert
 
 # The toolbar's search field filters the sidebar's panes.
 scene search
-  toolbar-search "notif"
+  toolbar-search "Search" "notif"
   expect-shown "Notifications"
   expect-absent "Advanced"
 
