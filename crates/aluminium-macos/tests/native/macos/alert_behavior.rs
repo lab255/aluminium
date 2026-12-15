@@ -17,10 +17,10 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSAccessibility, NSApplication, NSApplicationActivationPolicy, NSFloatingWindowLevel,
-    NSNormalWindowLevel, NSWindow,
+    NSAccessibility, NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy,
+    NSFloatingWindowLevel, NSNormalWindowLevel, NSRunningApplication, NSWindow,
 };
-use objc2_foundation::{NSPoint, NSRunLoop, NSRunLoopCommonModes, NSTimer};
+use objc2_foundation::{NSPoint, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer};
 
 use super::common::{driver, find_text, make_key, wait_for, SETTLE};
 
@@ -364,7 +364,11 @@ fn a_non_blocking_alert_floats_while_the_app_is_active() {
     let app = NSApplication::sharedApplication(mtm());
     wait_for(&mut driver, "the app is active", |_| app.isActive());
     assert_eq!(panel.level(), NSFloatingWindowLevel);
-    app.deactivate();
+    let id = NSString::from_str("com.apple.finder");
+    let finder = NSRunningApplication::runningApplicationsWithBundleIdentifier(&id);
+    let finder = finder.firstObject().expect("the Finder runs");
+    app.yieldActivationToApplication(&finder);
+    finder.activateWithOptions(NSApplicationActivationOptions::empty());
     wait_for(&mut driver, "another app is active", |_| !app.isActive());
     driver.run_for(SETTLE);
     assert_eq!(panel.level(), NSNormalWindowLevel);
