@@ -388,14 +388,22 @@ fn form() -> GtkTestDriver {
     })
     .size(460.0, 720.0)
     .toolbar(|| {
-        Toolbar::new().item(
-            ToolbarItem::button("Pin")
-                .checked(|| false)
-                .on_action(|| log("pin")),
-        )
+        Toolbar::new()
+            .item(
+                ToolbarItem::button("Pin")
+                    .checked(|| false)
+                    .on_action(|| log("pin")),
+            )
+            .item(
+                ToolbarItem::search("Find")
+                    .placement(ToolbarPlacement::Search)
+                    .on_change(|t| log(format!("find {t}"))),
+            )
     });
     let two = Window::new("Two", move || ask("Two").into()).size(400.0, 440.0);
-    boot(App::new().window(one).window(two))
+    let menu = || Menu::new("Do").item(MenuItem::new("Act", || log("menu")));
+    let app = App::new().menu_bar(move || MenuBar::new().menu(menu()));
+    boot(app.window(one).window(two))
 }
 
 /// The only widget of `kind`.
@@ -434,6 +442,13 @@ fn assistive_input(driver: &mut GtkTestDriver) {
     let large = rows.and_then(|rows| rows.last_child());
     large.expect("its second row").activate();
     drop_down(driver).set_selected(1);
+    in_window::<gtk4::SearchEntry>(driver).insert_text("x", &mut 0);
+    let window = driver.window(ONE).expect("One");
+    let act = (1..50).any(|id| {
+        let action = format!("alu.item-{id}");
+        gtk4::prelude::WidgetExt::activate_action(&window, &action, None).is_ok()
+    });
+    assert!(act, "the menu item");
     wait_out(driver);
 }
 
@@ -445,6 +460,26 @@ fn wait_out(driver: &mut GtkTestDriver) {
         driver.pump(Duration::from_millis(20));
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// The only control of type `T` in window One, its toolbar included.
+fn in_window<T: IsA<gtk4::Widget>>(driver: &GtkTestDriver) -> T {
+    let window = driver.window(ONE).expect("One");
+    let mut widgets: Vec<gtk4::Widget> = vec![window.upcast()];
+    while let Some(widget) = widgets.pop() {
+        let mut child = widget.first_child();
+        while let Some(next) = child {
+            child = next.next_sibling();
+            widgets.push(next);
+        }
+        if let Ok(found) = widget.downcast::<T>() {
+            // A drop-down's button is a toggle too.
+            if found.ancestor(gtk4::DropDown::static_type()).is_none() {
+                return found;
+            }
+        }
+    }
+    panic!("no {}", T::static_type());
 }
 
 fn drop_down(driver: &GtkTestDriver) -> gtk4::DropDown {
@@ -465,6 +500,8 @@ fn values(driver: &GtkTestDriver) -> Vec<String> {
         K::Select,
         K::RadioGroup,
     ];
+    let pin = in_window::<gtk4::ToggleButton>(driver).is_active();
+    let find = in_window::<gtk4::SearchEntry>(driver).text();
     kinds
         .iter()
         .map(|kind| {
@@ -472,6 +509,7 @@ fn values(driver: &GtkTestDriver) -> Vec<String> {
             let text = s.text.filter(|_| *kind != K::Checkbox);
             format!("{:?} {:?} {:?} {text:?}", s.checked, s.value, s.selected)
         })
+        .chain([format!("pin {pin} find {find}")])
         .collect()
 }
 
@@ -507,12 +545,16 @@ fn a_blocked_window_refuses_assistive_input() {
         let looks_disabled = !one.is_sensitive();
         assistive_input(&mut driver);
         assert_eq!(values(&driver), before, "{whose}");
-        // The list does not stay open over the alert, nor the window close.
+        // No list or menu stays open over the alert, nor does the window
+        // close.
         drop_down(&driver).activate();
+        let menu = in_window::<gtk4::PopoverMenu>(&driver);
+        menu.popup();
         one.close();
         driver.pump(SETTLE);
         let list = drop_down(&driver).last_child().expect("its list");
-        assert!(!list.is_visible(), "{whose}");
+        assert!(!list.is_visible(), "{whose}: the list");
+        assert!(!menu.is_visible(), "{whose}: the menu");
         assert_eq!(logged(), [""; 0], "{whose}");
         // Only an alert inside another window makes this one insensitive.
         let inside_two = driver
@@ -537,6 +579,8 @@ fn a_blocked_window_refuses_assistive_input() {
                 "check true",
                 "field ",
                 "field spoken",
+                "find x",
+                "menu",
                 "number 3",
                 "pin",
                 "press",
