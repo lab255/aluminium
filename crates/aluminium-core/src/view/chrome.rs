@@ -951,6 +951,9 @@ fn fallback_item(item: ToolbarItem, subtle: bool) -> View {
 // ---------------------------------------------------------------------------
 // Status items, activation policy, reopen
 
+/// A status menu that was sent: the scope and the item ids of its build.
+type StatusMenuGeneration = (Scope, Vec<MenuItemId>);
+
 /// How many earlier menus of a status item keep their items' handlers
 /// after a rebuild (see [`install_status_items`]).
 pub(crate) const RETAINED_STATUS_MENUS: usize = 32;
@@ -999,7 +1002,7 @@ pub(crate) fn install_status_items(
             let handle = handle.clone();
             // The menus sent so far, oldest first: each one's scope and
             // item ids. The last is the current one.
-            let generations: Rc<RefCell<VecDeque<(Scope, Vec<MenuItemId>)>>> =
+            let generations: Rc<RefCell<VecDeque<StatusMenuGeneration>>> =
                 Rc::new(RefCell::new(VecDeque::new()));
             effect(move || {
                 let mut ids = None;

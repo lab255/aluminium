@@ -91,6 +91,9 @@ impl Drop for DispatchGuard {
     }
 }
 
+/// A completion the core owes the app, run with its window current.
+type Deferred = (Option<WindowId>, Box<dyn FnOnce()>);
+
 #[derive(Default)]
 pub(crate) struct PresentationState {
     /// Owns app-lifetime reactive state: the environment signal and the
@@ -108,7 +111,7 @@ pub(crate) struct PresentationState {
     /// Completions the core owes the app because the backend cannot
     /// answer (an alert or file dialog it does not support), in order. Run
     /// as the outermost entry point finishes, never inside the request.
-    deferred: Vec<(Option<WindowId>, Box<dyn FnOnce()>)>,
+    deferred: Vec<Deferred>,
     /// The animation the batch being built is marked with.
     batch_animation: Option<Animation>,
     dispatch_depth: Rc<Cell<u32>>,
@@ -610,9 +613,7 @@ pub(crate) fn request_alert(
 /// window), to run now (in its window, in a batch). Checked one at a
 /// time, since running one may close the window of the next. Those for
 /// closed windows are parked.
-pub(crate) fn take_next_deferred(
-    host: &mut dyn PresentationHost,
-) -> Option<(Option<WindowId>, Box<dyn FnOnce()>)> {
+pub(crate) fn take_next_deferred(host: &mut dyn PresentationHost) -> Option<Deferred> {
     loop {
         if host.presentation().deferred.is_empty() {
             return None;
