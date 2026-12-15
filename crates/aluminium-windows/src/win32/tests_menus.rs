@@ -16,8 +16,8 @@ use super::tests::{nth, serial, start, UiProbe, SETTLE};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetMenu, GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW,
-    GetSubMenu, PostMessageW, SendMessageW, MF_BYPOSITION, MF_CHECKED, MF_GRAYED, SC_KEYMENU,
-    WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_ENTERMENULOOP, WM_SYSCOMMAND,
+    GetSubMenu, IsWindowVisible, PostMessageW, SendMessageW, MF_BYPOSITION, MF_CHECKED, MF_GRAYED,
+    SC_KEYMENU, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_ENTERMENULOOP, WM_SYSCOMMAND,
 };
 
 type Log = Rc<RefCell<Vec<String>>>;
@@ -724,4 +724,77 @@ fn a_disabled_context_menu_item_cannot_be_chosen() {
         .filter(|e| matches!(e, Event::ContextMenuClosed { id, .. } if *id == row))
         .count();
     assert_eq!(closed, 1, "{events:?}");
+}
+
+/// A held context menu is on screen when `pump` returns: its items can be
+/// read, and the next answer armed goes to it.
+#[test]
+fn a_held_context_menu_can_be_read_until_it_is_answered() {
+    let _serial = serial();
+    let log = Log::default();
+    let mut driver = start(context_app(log.clone(), 2));
+    let one = WindowId(1);
+    let row = nth(&driver, WidgetKind::Surface, 1);
+    let closed = |driver: &mut Win32TestDriver| {
+        driver
+            .take_events()
+            .into_iter()
+            .filter(|e| matches!(e, Event::ContextMenuClosed { .. }))
+            .count()
+    };
+    assert_eq!(driver.held_context_menu_items(one), None);
+    for answer in [Some(&["Open"][..]), Some(&["More", "Delete"][..]), None] {
+        log.borrow_mut().clear();
+        driver.hold_next_context_menu();
+        right_click(&driver, row);
+        driver.pump(SETTLE);
+        for _ in 0..2 {
+            assert_eq!(
+                driver.held_context_menu_items(one).as_deref(),
+                Some(&["Open".to_string(), "More ▸".into(), "Disabled".into()][..]),
+                "{answer:?}"
+            );
+            driver.run_for(SETTLE);
+        }
+        let menu = driver.held_context_menu(one).expect("up");
+        // SAFETY: a plain query.
+        assert!(unsafe { IsWindowVisible(menu) }.as_bool(), "{answer:?}");
+        assert!(log.borrow().is_empty() && closed(&mut driver) == 0);
+        driver.respond_to_next_context_menu(answer);
+        driver.run_for(SETTLE * 4);
+        assert_eq!(driver.held_context_menu(one), None, "{answer:?}");
+        let expected: &[&str] = match answer {
+            Some(["Open"]) => &["open 1"],
+            Some(_) => &["delete 1"],
+            None => &[],
+        };
+        assert_eq!(*log.borrow(), expected, "{answer:?}");
+        // A choice reports its action instead.
+        let dismissed = usize::from(answer.is_none());
+        assert_eq!(closed(&mut driver), dismissed, "{answer:?}");
+    }
+    assert!(driver.take_error().is_none());
+}
+
+/// A held context menu nobody answers ends with the driver, unreported, and
+/// the next driver's menus work.
+#[test]
+fn a_held_context_menu_ends_with_the_driver() {
+    let _serial = serial();
+    let log = Log::default();
+    let mut driver = start(context_app(log.clone(), 1));
+    driver.hold_next_context_menu();
+    right_click(&driver, nth(&driver, WidgetKind::Surface, 0));
+    driver.pump(SETTLE);
+    let menu = driver.held_context_menu(WindowId(1)).expect("up");
+    drop(driver);
+    // SAFETY: a plain query; any handle is accepted.
+    assert!(!unsafe { IsWindowVisible(menu) }.as_bool(), "left up");
+    assert!(log.borrow().is_empty());
+
+    let mut driver = start(context_app(log.clone(), 1));
+    driver.respond_to_next_context_menu(Some(&["Open"]));
+    right_click(&driver, nth(&driver, WidgetKind::Surface, 0));
+    driver.pump(SETTLE * 4);
+    assert_eq!(*log.borrow(), ["open 0"]);
 }

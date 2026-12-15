@@ -33,6 +33,10 @@ impl DriverHooks for Win32TestDriver {
                 self.respond_to_next_context_menu(path.as_deref());
                 Ok(())
             }
+            Input::HoldNextContextMenu => {
+                self.hold_next_context_menu();
+                Ok(())
+            }
             Input::RespondToNextAlert(response) => {
                 // Win32TestDriver answers Return and Escape typed into the
                 // task dialog (WS-5D).
@@ -446,6 +450,11 @@ impl TestDriverExt for NativeDriver {
         Some(self.driver.alert_titles(window))
     }
 
+    /// The held menu's, off the menu on screen.
+    fn context_menu_items(&self, window: WindowId) -> Option<Option<Vec<String>>> {
+        Some(self.driver.held_context_menu_items(window))
+    }
+
     fn watch_context_menus(&mut self) -> Result<(), String> {
         self.menu_watch = Some(MenuWatch::start());
         Ok(())
@@ -634,8 +643,9 @@ impl TestDriverExt for NativeDriver {
     /// occluded window still captures.
     /// The capture changes no state: focus stays where it is, and the
     /// caret, which blinks, is hidden for the capture only.
-    /// A held alert is a window of its own over this one: it is printed the
-    /// same way, title bar included, and drawn where it is on screen.
+    /// A held alert or context menu is a window of its own over this one: it
+    /// is printed the same way, frame included, and drawn where it is on
+    /// screen.
     fn capture(&mut self, window: WindowId) -> Result<crate::visual::Image, String> {
         use windows::Win32::UI::WindowsAndMessaging::{HideCaret, ShowCaret};
         let hwnd = self
@@ -663,6 +673,9 @@ impl TestDriverExt for NativeDriver {
         // Front first, so drawn last.
         for dialog in self.driver.alert_dialogs(window).into_iter().rev() {
             draw_dialog(&mut image, hwnd, dialog)?;
+        }
+        if let Some(menu) = self.driver.held_context_menu(window) {
+            draw_dialog(&mut image, hwnd, menu)?;
         }
         Ok(image)
     }

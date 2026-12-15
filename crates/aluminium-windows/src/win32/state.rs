@@ -454,9 +454,8 @@ pub(super) struct Shared {
     /// The menu bar and context menus (`menus.rs`).
     pub(super) menus: RefCell<super::menus::MenuState>,
     /// Test driver sessions only: the answers armed for the next context
-    /// menus, in order: the path of the item to choose, or `None` to
-    /// dismiss. A menu that opens with none armed is dismissed.
-    pub(super) context_responses: RefCell<Option<VecDeque<Option<Vec<String>>>>>,
+    /// menus, in order. A menu that opens with none armed is dismissed.
+    pub(super) context_responses: RefCell<Option<VecDeque<super::menus::ArmedMenu>>>,
     /// Alerts waiting or on screen (`alerts.rs`).
     pub(super) alerts: RefCell<super::alerts::AlertState>,
     /// Test driver sessions only: the buttons armed for the next alerts,

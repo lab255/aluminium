@@ -28,6 +28,7 @@ use super::alerts::ArmedAlert;
 use super::appearance::IMMERSIVE_COLOR_SET;
 use super::comctl::comctl32;
 use super::driver_fiber::PumpFiber;
+use super::menus::ArmedMenu;
 use super::state::Shared;
 use super::util::{key, wide};
 use super::widgets::get_window_text;
@@ -354,7 +355,9 @@ impl Win32TestDriver {
             .context_responses
             .borrow_mut()
             .get_or_insert_with(Default::default)
-            .push_back(path.map(|p| p.iter().map(|s| s.to_string()).collect()));
+            .push_back(ArmedMenu::Answer(
+                path.map(|p| p.iter().map(|s| s.to_string()).collect()),
+            ));
     }
 
     /// Arm the answer for the next alert the app shows: press the button
@@ -1854,6 +1857,35 @@ thread_local! {
 #[cfg(test)]
 pub(super) fn before_next_menu_answer(f: impl FnOnce() + Send + 'static) {
     BEFORE_MENU_ANSWER.with(|b| *b.borrow_mut() = Some(Box::new(f)));
+}
+
+/// The items popup menu window `popup` shows: separators left out, a
+/// submenu's title followed by ` ▸`.
+pub(super) fn popup_menu_items(popup: HWND) -> Vec<String> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetMenuItemCount, GetMenuState, GetMenuStringW, GetSubMenu, HMENU, MF_BYPOSITION,
+        MF_SEPARATOR,
+    };
+    // SAFETY: queries on this thread's live menu; the buffer is valid for
+    // writes.
+    unsafe {
+        let menu = HMENU(SendMessageW(popup, MN_GETHMENU, None, None).0 as *mut _);
+        let count = GetMenuItemCount(Some(menu)).max(0);
+        let mut items = Vec::new();
+        for i in 0..count as u32 {
+            let submenu = !GetSubMenu(menu, i as i32).0.is_null();
+            // A submenu's state has its item count in the high bytes.
+            if !submenu && GetMenuState(menu, i, MF_BYPOSITION) & MF_SEPARATOR.0 != 0 {
+                continue;
+            }
+            let mut buf = [0u16; 256];
+            let len = GetMenuStringW(menu, i, Some(&mut buf), MF_BYPOSITION).max(0) as usize;
+            let label = String::from_utf16_lossy(&buf[..len]);
+            let title = label.split('\t').next().unwrap_or("").replace("&&", "&");
+            items.push(format!("{title}{}", if submenu { " ▸" } else { "" }));
+        }
+        items
+    }
 }
 
 fn answer_menu(path: Option<&[String]>, timeout: Duration) -> bool {
