@@ -220,35 +220,46 @@ fn trim_to_lines(text: &mut String, max: u32) -> bool {
 /// of the UI's event loop. Once the view is destroyed, what it sends is
 /// dropped.
 ///
+/// The sender does not stop the worker. End what feeds the log where its
+/// owner ends, with [`on_cleanup`](crate::on_cleanup): here the window's
+/// content, so closing the window or quitting kills the child, which
+/// closes its pipe and ends the thread. A worker that only checks
+/// [`LogSender::is_alive`] between lines would outlive the window for as
+/// long as the child prints nothing.
+///
 /// ```no_run
 /// use aluminium_core::prelude::*;
 /// use std::io::{BufRead, BufReader};
+/// use std::process::{Command, Stdio};
 ///
 /// fn console() -> Window {
 ///     Window::new("Console", || {
 ///         let log = LogHandle::new();
 ///         let sender = log.sender();
+///         let mut child = Command::new("tail")
+///             .args(["-f", "server.log"])
+///             .stdout(Stdio::piped())
+///             .spawn()
+///             .expect("tail");
+///         let out = child.stdout.take().expect("piped");
 ///         std::thread::spawn(move || {
-///             let mut child = std::process::Command::new("ping")
-///                 .args(["-c", "5", "localhost"])
-///                 .stdout(std::process::Stdio::piped())
-///                 .spawn()
-///                 .expect("ping");
-///             let out = child.stdout.take().expect("piped");
-///             for line in BufReader::new(out).lines() {
-///                 // The window closed: stop the child too.
-///                 if !sender.is_alive() {
-///                     let _ = child.kill();
-///                     break;
-///                 }
-///                 sender.append_line(line.unwrap_or_default());
+///             // Ends when the child does: its pipe closes.
+///             for line in BufReader::new(out).lines().map_while(Result::ok) {
+///                 sender.append_line(line);
 ///             }
+///         });
+///         on_cleanup(move || {
+///             let _ = child.kill();
 ///             let _ = child.wait(); // reap it
 ///         });
 ///         LogView::new(&log).max_lines(5_000).wrap(false).into()
 ///     })
 /// }
 /// ```
+///
+/// If the child should outlive the view (a console the user can close and
+/// reopen), keep it and the [`LogHandle`] in the app's own state, and kill
+/// it from there.
 ///
 /// On a backend without
 /// [`Capabilities::log_view`](crate::Capabilities::log_view) it is composed
