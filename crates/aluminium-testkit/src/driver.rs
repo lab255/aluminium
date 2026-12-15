@@ -994,12 +994,12 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
     }
 
     /// The driver's rendering of the window once it is at rest: after the
-    /// settle time, when [`REST_FRAMES`] frames in a row look the same. A
+    /// settle time, when four frames in a row look the same as the one before. A
     /// platform control can animate longer than any settle time and say
     /// nothing about it (an `NSSwitch` slides for 0.8 s, drawn by AppKit
     /// itself with no layer animation to ask about), so what is waited for
     /// is the picture itself. A window that never rests (a spinner) is
-    /// taken as it is after [`REST_LIMIT`] frames, and its `source`, which
+    /// taken as it is after 120 frames, and its `source`, which
     /// the report shows, says so.
     fn capture(&mut self, window: WindowId) -> Result<crate::visual::Image, String> {
         self.driver.pump(self.settle);
