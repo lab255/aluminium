@@ -13,7 +13,8 @@ use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::{WidgetId, WidgetKind};
 use aluminium_macos::{LogStats, MacosTestDriver};
-use objc2_app_kit::NSTextView;
+use objc2::rc::Retained;
+use objc2_app_kit::{NSScrollView, NSTextView};
 
 use super::common::{driver, find_text, only, SETTLE};
 
@@ -65,6 +66,22 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "log_view::a_log_view_is_an_application_log_to_accessibility",
         a_log_view_is_an_application_log_to_accessibility,
+    ),
+    (
+        "log_view::without_wrap_a_long_line_is_wider_than_the_view_and_scrolls_sideways",
+        without_wrap_a_long_line_is_wider_than_the_view_and_scrolls_sideways,
+    ),
+    (
+        "log_view::by_default_a_long_line_wraps_at_the_views_width",
+        by_default_a_long_line_wraps_at_the_views_width,
+    ),
+    (
+        "log_view::a_sender_on_worker_threads_appends_through_the_waker",
+        a_sender_on_worker_threads_appends_through_the_waker,
+    ),
+    (
+        "log_view::a_flood_from_a_sender_arrives_over_several_batches",
+        a_flood_from_a_sender_arrives_over_several_batches,
     ),
 ];
 
@@ -387,4 +404,124 @@ fn a_clicked_log_keeps_first_responder_for_selecting_and_copying() {
         "the log's text view keeps first responder, not {:?}",
         responder.class().name()
     );
+}
+
+/// The log's scroll view and text view, and the text view's frame size.
+fn log_views(
+    driver: &MacosTestDriver,
+    id: WidgetId,
+) -> (Retained<NSScrollView>, Retained<NSTextView>) {
+    let scroll = driver
+        .view(id)
+        .expect("view")
+        .downcast::<NSScrollView>()
+        .expect("a log view is a scroll view");
+    let text = scroll
+        .documentView()
+        .and_then(|v| v.downcast::<NSTextView>().ok())
+        .expect("the scroll view holds a text view");
+    (scroll, text)
+}
+
+fn long_line() -> String {
+    let mut line: String = (0..60).map(|n| format!("word{n:02} ")).collect();
+    line.push('\n');
+    line
+}
+
+fn without_wrap_a_long_line_is_wider_than_the_view_and_scrolls_sideways() {
+    let (mut driver, action, log, id) = setup(|h| LogView::new(h).wrap(false));
+    append(&mut driver, &action, &log, long_line());
+    driver.pump(SETTLE);
+    let (scroll, text) = log_views(&driver, id);
+    let viewport = scroll.contentSize().width;
+    let width = text.frame().size.width;
+    assert!(scroll.hasHorizontalScroller(), "a horizontal scroller");
+    assert!(
+        width > viewport * 2.0,
+        "the line is laid out on one line ({width} wide in a {viewport} viewport)"
+    );
+    // One line high: nothing wrapped.
+    let one_line = text.font().expect("font").boundingRectForFont().size.height;
+    let inset = text.textContainerInset().height * 2.0;
+    assert!(
+        text.frame().size.height < (one_line * 2.0 + inset).max(viewport),
+        "one line high"
+    );
+    // The user can scroll it sideways.
+    let clip = scroll.contentView();
+    clip.scrollToPoint(objc2_foundation::NSPoint::new(100.0, 0.0));
+    scroll.reflectScrolledClipView(&clip);
+    assert!(
+        scroll.documentVisibleRect().origin.x > 0.0,
+        "scrolled sideways"
+    );
+}
+
+fn by_default_a_long_line_wraps_at_the_views_width() {
+    let (mut driver, action, log, id) = setup(LogView::new);
+    append(&mut driver, &action, &log, long_line());
+    driver.pump(SETTLE);
+    let (scroll, text) = log_views(&driver, id);
+    let viewport = scroll.contentSize().width;
+    assert!(!scroll.hasHorizontalScroller());
+    assert!(
+        text.frame().size.width <= viewport + 1.0,
+        "{} wide in a {viewport} viewport",
+        text.frame().size.width
+    );
+}
+
+fn a_sender_on_worker_threads_appends_through_the_waker() {
+    let (mut driver, action, log, id) = setup(|h| LogView::new(h).max_lines(500));
+    let slot: Rc<RefCell<Option<aluminium_core::view::LogSender>>> = Rc::default();
+    let (s, h) = (slot.clone(), log.clone());
+    // Made in an event handler, as an app would.
+    run(&mut driver, &action, move || {
+        *s.borrow_mut() = Some(h.sender())
+    });
+    let sender = slot.borrow_mut().take().expect("a sender");
+    let workers: Vec<_> = (0..4)
+        .map(|t| {
+            let sender = sender.clone();
+            std::thread::spawn(move || {
+                for i in 0..2_500 {
+                    sender.append_line(format!("t{t} {i}"));
+                }
+            })
+        })
+        .collect();
+    for w in workers {
+        w.join().unwrap();
+    }
+    // Only the waker gets the text onto the UI thread: pump until it has.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while driver.log_line_count(id) != Some(500) && Instant::now() < deadline {
+        driver.pump(Duration::from_millis(20));
+    }
+    assert_eq!(driver.log_line_count(id), Some(500), "capped");
+    let text = driver.log_text(id).expect("text");
+    assert!(text.ends_with(" 2499\n"), "{}", &text[text.len() - 40..]);
+    driver.pump(SETTLE);
+    assert_eq!(driver.log_at_end(id), Some(true), "followed the tail");
+}
+
+/// More than one batch: the log's timer brings the rest, with no other
+/// event to carry it.
+fn a_flood_from_a_sender_arrives_over_several_batches() {
+    let (mut driver, _action, log, id) = setup(LogView::new);
+    let before = driver.log_stats(id).expect("log view");
+    let sender = log.sender();
+    let text = numbered(0, 100_000); // over 1 MiB
+    let sent = text.clone();
+    std::thread::spawn(move || sender.append(sent))
+        .join()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while driver.log_line_count(id) != Some(100_000) && Instant::now() < deadline {
+        driver.pump(Duration::from_millis(20));
+    }
+    assert_eq!(driver.log_text(id).as_deref(), Some(text.as_str()));
+    let edits = driver.log_stats(id).expect("log view").edits - before.edits;
+    assert!(edits >= 4, "one edit per batch, not {edits}");
 }

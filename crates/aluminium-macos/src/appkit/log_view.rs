@@ -19,6 +19,12 @@
 //! the text they are reading stays where it is on screen as lines above it
 //! go.
 //!
+//! **Wrapping.** By default the text container tracks the view's width, so
+//! long lines wrap. `Wrap(false)` is AppKit's horizontal-scrolling recipe:
+//! the container is unbounded and does not track the view, the text view
+//! resizes horizontally to its longest line, and the scroll view gets a
+//! horizontal scroller (auto-hidden, as the vertical one is).
+//!
 //! **Following the tail.** With `FollowTail`, the view scrolls to the end
 //! after an append, unless the user has scrolled away from the end: the
 //! decision is taken from where the view is when the first append of a
@@ -35,8 +41,8 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AllocAnyThread, MainThreadMarker};
 use objc2_app_kit::{
-    NSColor, NSFont, NSFontAttributeName, NSFontWeightRegular, NSForegroundColorAttributeName,
-    NSScrollView, NSTextView,
+    NSAutoresizingMaskOptions, NSColor, NSFont, NSFontAttributeName, NSFontWeightRegular,
+    NSForegroundColorAttributeName, NSScrollView, NSTextView,
 };
 use objc2_core_foundation::{kCFRunLoopCommonModes, CFRunLoop};
 use objc2_foundation::{
@@ -59,6 +65,8 @@ pub(super) struct LogView {
     length: usize,
     max_lines: u32,
     follow_tail: bool,
+    /// Long lines wrap at the view's width (`Prop::Wrap`).
+    wrap: bool,
     font_size: f32,
     attributes: Retained<NSDictionary<NSAttributedStringKey, AnyObject>>,
     /// A follow-the-tail scroll is queued for the end of the batch.
@@ -123,6 +131,7 @@ pub(super) fn create_log_view(mtm: MainThreadMarker) -> NativeWidget {
         length: 0,
         max_lines: 0,
         follow_tail: true,
+        wrap: true,
         font_size: size,
         attributes: attributes(size),
         scroll_queued: false,
@@ -283,6 +292,47 @@ impl LogView {
         visible.origin.y + visible.size.height >= height - 1.0
     }
 
+    /// `Prop::Wrap`: wrap at the view's width, or lay each line out on
+    /// one line and scroll sideways.
+    fn set_wrap(&mut self, wrap: bool) {
+        if self.wrap == wrap {
+            return;
+        }
+        self.wrap = wrap;
+        /// "Unbounded" for AppKit sizes, as `text.rs` uses.
+        const UNBOUNDED: f64 = f32::MAX as f64;
+        let text = &self.text;
+        text.setMaxSize(NSSize::new(UNBOUNDED, UNBOUNDED));
+        text.setHorizontallyResizable(!wrap);
+        text.setAutoresizingMask(if wrap {
+            NSAutoresizingMaskOptions::ViewWidthSizable
+        } else {
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable
+        });
+        // SAFETY: the container is owned by the text view's text system,
+        // which the view keeps alive; plain property writes on the main
+        // thread.
+        if let Some(container) = unsafe { text.textContainer() } {
+            if wrap {
+                let width = self.scroll.contentSize().width;
+                container.setContainerSize(NSSize::new(width, UNBOUNDED));
+                container.setWidthTracksTextView(true);
+            } else {
+                container.setWidthTracksTextView(false);
+                container.setContainerSize(NSSize::new(UNBOUNDED, UNBOUNDED));
+            }
+        }
+        if wrap {
+            // Back to the clip view's width; the container follows it.
+            let mut frame = text.frame();
+            frame.size.width = self.scroll.contentSize().width;
+            text.setFrame(frame);
+        }
+        self.scroll.setHasHorizontalScroller(!wrap);
+        text.sizeToFit();
+    }
+
     fn set_font_size(&mut self, size: f32) {
         self.font_size = size;
         self.attributes = attributes(size);
@@ -305,6 +355,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             log.follow_tail = follow;
             log.pin_end &= follow;
         }
+        Prop::Wrap(wrap) => log.set_wrap(wrap),
         _ => {}
     }
 }

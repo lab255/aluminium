@@ -270,6 +270,9 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                 entry.state.wrap = wrap;
                 update_label_layout(entry);
             }
+            if let Native::Log(log) = &entry.native {
+                log.set_wrap(wrap);
+            }
         }
         Prop::Align(align) => {
             if let Native::Label(label) = &entry.native {

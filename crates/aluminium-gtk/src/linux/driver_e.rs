@@ -214,6 +214,22 @@ impl GtkTestDriver {
         }
     }
 
+    /// The horizontal adjustment of log view `id`'s scrolled window, its
+    /// horizontal scrollbar policy, and its text view's wrap mode.
+    pub fn log_horizontal(
+        &self,
+        id: WidgetId,
+    ) -> Option<(gtk4::Adjustment, gtk4::PolicyType, gtk4::WrapMode)> {
+        match &self.shared.state.borrow().widgets.get(&id)?.native {
+            Native::Log(log) => Some((
+                log.scrolled.hadjustment(),
+                log.scrolled.policy().0,
+                gtk4::prelude::TextViewExt::wrap_mode(&log.view),
+            )),
+            _ => None,
+        }
+    }
+
     /// The vertical adjustment of log view `id`'s scrolled window.
     pub fn log_adjustment(&self, id: WidgetId) -> Option<gtk4::Adjustment> {
         match &self.shared.state.borrow().widgets.get(&id)?.native {

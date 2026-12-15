@@ -11,6 +11,10 @@
 //!   redrawn in captured output) ends none. The buffer's own lines are no
 //!   guide: GTK ends a paragraph at a CR too. The LFs are counted as text
 //!   goes in and out, never by reading the buffer.
+//! * **Wrapping.** Long lines wrap at word or character boundaries
+//!   (`GTK_WRAP_WORD_CHAR`) with no horizontal scrolling, by default.
+//!   `Wrap(false)` sets `GTK_WRAP_NONE` and lets the scrolled window
+//!   scroll sideways (an automatic horizontal policy).
 //! * **Following the tail.** With `FollowTail` (the default), an append
 //!   scrolls to the end if the view was at the end before it, so a user
 //!   who scrolls up stops the following and scrolling back to the end
@@ -191,6 +195,19 @@ impl LogView {
         self.state.max_lines.set(max);
         let follow = self.should_follow();
         self.trim(follow);
+    }
+
+    /// `Prop::Wrap`: wrap at the view's width, or keep each line on one
+    /// line and scroll sideways.
+    pub(crate) fn set_wrap(&self, wrap: bool) {
+        let (mode, policy) = if wrap {
+            (gtk4::WrapMode::WordChar, gtk4::PolicyType::Never)
+        } else {
+            (gtk4::WrapMode::None, gtk4::PolicyType::Automatic)
+        };
+        self.view.set_wrap_mode(mode);
+        self.scrolled
+            .set_policy(policy, gtk4::PolicyType::Automatic);
     }
 
     /// `Prop::FollowTail`.
