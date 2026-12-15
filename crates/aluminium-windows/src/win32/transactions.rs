@@ -476,6 +476,7 @@ pub(super) fn tick(shared: &Rc<Shared>) {
         }
     }
     flush_frames(shared);
+    super::behind::refresh(shared);
     let stop_timer = {
         let mut t = shared.transactions.borrow_mut();
         let stop = t.timer && t.animations.is_empty();

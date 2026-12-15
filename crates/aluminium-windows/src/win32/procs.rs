@@ -11,9 +11,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use aluminium_core::protocol::{
-    Event, NativeParent, Rgba, TextEdit, WidgetId, WidgetKind, WindowId,
-};
+use aluminium_core::protocol::{Event, Rgba, TextEdit, WidgetId, WidgetKind, WindowId};
 
 use super::appearance::{
     dark_control_colorref, default_text, on_setting_change, Palette, DARK_TEXT,
@@ -34,7 +32,8 @@ use super::widgets::{
 use super::{DEFAULT_WHEEL_LINES, SLIDER_TICKS, TBM_GETPOS};
 use crate::logic::{to_pt, to_px};
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, FrameRect, GetSysColorBrush,
     InvalidateRect, SetBkColor, SetBkMode, SetTextColor, COLOR_BTNFACE, HBRUSH, HDC, PAINTSTRUCT,
@@ -45,8 +44,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetActiveWindow, GetFocus, IsWindowEnabled, SetFocus,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetAncestor, GetClientRect, GetParent, GetScrollInfo, GetWindowLongPtrW,
-    GetWindowRect, IsChild, IsWindow, PostMessageW, RegisterWindowMessageW, SendMessageW,
+    DefWindowProcW, GetAncestor, GetClientRect, GetPropW, GetScrollInfo, GetWindowLongPtrW,
+    GetWindowRect, IsChild, IsWindow, PostMessageW, RegisterWindowMessageW, SendMessageW, SetPropW,
     SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WindowFromPoint, BM_GETCHECK,
     BM_SETCHECK, BN_CLICKED, CBN_SELCHANGE, CB_GETCURSEL, CB_SETCURSEL, CREATESTRUCTW, EN_CHANGE,
     EN_KILLFOCUS, GA_ROOT, GWLP_USERDATA, HTCLIENT, MINMAXINFO, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP,
@@ -56,8 +55,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
     WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ENTERMENULOOP, WM_ERASEBKGND, WM_EXITMENULOOP,
     WM_GETMINMAXINFO, WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE,
-    WM_NCDESTROY, WM_NOTIFY, WM_NULL, WM_PAINT, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE,
-    WM_SIZE, WM_TIMER, WM_UPDATEUISTATE, WM_VSCROLL,
+    WM_NCDESTROY, WM_NOTIFY, WM_NULL, WM_PAINT, WM_PRINTCLIENT, WM_SETCURSOR, WM_SETFOCUS,
+    WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WM_UPDATEUISTATE, WM_VSCROLL,
 };
 
 // ---------------------------------------------------------------------------
@@ -317,23 +316,14 @@ pub(super) unsafe extern "system" fn surface_proc(
     unsafe { class_proc(hwnd, msg, wparam, lparam, handle_surface_message) }
 }
 
-/// The brush a container paints behind its controls: the nearest enclosing
-/// Surface's (`hwnd` itself included), else the window colour of its
-/// top-level window's appearance. Every control
-/// inside a Surface, however deep in scrolls and radio groups, then sits on
-/// the colour the Surface paints.
-fn background_brush(st: &State, hwnd: HWND) -> HBRUSH {
-    let mut id = st.widget_ids.get(&key(hwnd)).copied();
-    while let Some(w) = id.and_then(|id| st.widgets.get(&id.0)) {
-        if w.kind == WidgetKind::Surface && !w.surface_brush.0.is_null() {
-            return w.surface_brush;
-        }
-        id = match w.parent {
-            NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p) => Some(p),
-            _ => None,
-        };
+/// The brush behind child `control`: of the colour under it
+/// (`behind.rs`), or its window's.
+fn brush_behind(st: &State, control: HWND) -> HBRUSH {
+    let id = st.widget_ids.get(&key(control)).copied();
+    if let Some(brush) = id.and_then(|id| super::behind::brush_behind(st, id)) {
+        return brush;
     }
-    match palette_at(st, hwnd) {
+    match palette_at(st, control) {
         Palette::Dark => st.dark_face_brush,
         Palette::Light => st.light_face_brush,
         // SAFETY: system brushes are owned by the OS and never deleted.
@@ -341,68 +331,12 @@ fn background_brush(st: &State, hwnd: HWND) -> HBRUSH {
     }
 }
 
-/// The fill of a painted sibling Surface lying behind child `control` (a
-/// form section's backdrop, which is the rows' sibling, not their parent):
-/// the first window below it in the z-order that covers its rect. The
-/// parent's background is the answer otherwise.
-fn brush_below(st: &State, control: HWND) -> Option<HBRUSH> {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindow, GetWindowLongPtrW, GWL_STYLE, GW_HWNDNEXT, WS_VISIBLE,
-    };
-    let mut mine = RECT::default();
-    // SAFETY: plain window-manager queries on live windows of this thread.
-    unsafe { GetWindowRect(control, &mut mine) }.ok()?;
-    let mut next = unsafe { GetWindow(control, GW_HWNDNEXT) }.ok();
-    while let Some(hwnd) = next.filter(|h| !h.0.is_null()) {
-        let painted = st
-            .widget_ids
-            .get(&key(hwnd))
-            .and_then(|id| st.widgets.get(&id.0))
-            .filter(|w| w.kind == WidgetKind::Surface && !w.surface_brush.0.is_null());
-        // A hidden surface paints nothing. Its own style bit, not
-        // `IsWindowVisible`, which also asks its ancestors.
-        // SAFETY: as above.
-        let shown = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } & WS_VISIBLE.0 as isize != 0;
-        if let Some(w) = painted.filter(|_| shown) {
-            let mut r = RECT::default();
-            // SAFETY: as above.
-            if unsafe { GetWindowRect(hwnd, &mut r) }.is_ok()
-                && r.left <= mine.left
-                && r.top <= mine.top
-                && r.right >= mine.right
-                && r.bottom >= mine.bottom
-            {
-                return Some(w.surface_brush);
-            }
-        }
-        // SAFETY: as above.
-        next = unsafe { GetWindow(hwnd, GW_HWNDNEXT) }.ok();
-    }
-    None
-}
-
-/// The colour `background_brush` paints for `hwnd`.
-fn background_color(st: &State, hwnd: HWND) -> Rgba {
-    let mut id = st.widget_ids.get(&key(hwnd)).copied();
-    while let Some(w) = id.and_then(|id| st.widgets.get(&id.0)) {
-        if w.kind == WidgetKind::Surface && !w.surface_brush.0.is_null() {
-            if let Some(fill) = w.surface_fill {
-                return fill;
-            }
-        }
-        id = match w.parent {
-            NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p) => Some(p),
-            _ => None,
-        };
-    }
-    palette_at(st, hwnd).face()
-}
-
-/// The colour behind child window `hwnd`: what its parent paints.
+/// The colour behind child window `hwnd`.
 pub(super) fn color_behind(st: &State, hwnd: HWND) -> Rgba {
-    // SAFETY: plain window-manager query.
-    let parent = unsafe { GetParent(hwnd) }.unwrap_or_default();
-    background_color(st, parent)
+    match st.widget_ids.get(&key(hwnd)) {
+        Some(id) => super::behind::color_behind(st, *id),
+        None => palette_at(st, hwnd).face(),
+    }
 }
 
 /// The palette of the top-level window holding `hwnd` (or being it).
@@ -414,24 +348,64 @@ pub(super) fn palette_at(st: &State, hwnd: HWND) -> Palette {
         .map_or(Palette::Light, |w| Palette::of(st, *w))
 }
 
-/// Fill a container's client area with its background brush on
+/// Fill a container that has no look of its own (a window, a scroll view, a
+/// radio group) with what is behind it and the shadows of what is on it, on
 /// `WM_ERASEBKGND` (the class brush would always be the window face).
 fn erase_with_background(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESULT> {
-    let (brush, behind) = {
-        let st = shared.state.borrow();
-        (background_brush(&st, hwnd), background_color(&st, hwnd))
-    };
+    use aluminium_core::protocol::NativeParent;
     let hdc = HDC(wparam.0 as *mut c_void);
     let mut rect = RECT::default();
-    // SAFETY: hdc is the DC this WM_ERASEBKGND hands over; hwnd is live.
+    // SAFETY: hwnd is live.
+    let _ = unsafe { GetClientRect(hwnd, &mut rect) };
+    let (job, brush) = {
+        let st = shared.state.borrow();
+        let id = st.widget_ids.get(&key(hwnd)).copied();
+        let window = st.window_ids.get(&key(hwnd)).copied();
+        let shadows = match (id, window) {
+            (Some(id), _) => super::behind::shadows_in(&st, NativeParent::ScrollContent(id), None),
+            (_, Some(window)) => super::behind::shadows_in(&st, NativeParent::Window(window), None),
+            _ => Vec::new(),
+        };
+        let behind = match id {
+            Some(id) => super::behind::behind(&st, id),
+            None => super::behind::Behind::face(palette_at(&st, hwnd).face()),
+        };
+        let plain = shadows.is_empty() && behind.flat().is_some();
+        let job = (!plain).then_some(super::draw::SurfacePaint {
+            behind,
+            fill: None,
+            border: None,
+            radii: [0.0; 4],
+            shadows,
+        });
+        (job, brush_behind(&st, hwnd))
+    };
+    let paint = |hdc| match &job {
+        Some(job) => super::draw::paint_surface(shared, hdc, &rect, job),
+        None => false,
+    };
+    // SAFETY: hdc is the DC this WM_ERASEBKGND hands over.
     unsafe {
-        let _ = GetClientRect(hwnd, &mut rect);
-        // Children's shadows are drawn by their parent, here.
-        if !super::draw::paint_background_with_shadows(shared, hwnd, hdc, &rect, behind) {
+        if !with_print_buffer(shared, hdc, &rect, paint) {
             FillRect(hdc, &rect, brush);
         }
     }
     Some(LRESULT(1))
+}
+
+/// Paint into `hdc`, through a bitmap while windows are being printed for a
+/// snapshot (`behind.rs`): Direct2D ignores such a DC's origin.
+fn with_print_buffer(
+    shared: &Shared,
+    hdc: HDC,
+    rect: &RECT,
+    paint: impl FnOnce(HDC) -> bool,
+) -> bool {
+    if shared.printing.get() {
+        super::behind::buffered(hdc, rect, paint)
+    } else {
+        paint(hdc)
+    }
 }
 
 /// Surface messages: painting, plus the notifications of the controls
@@ -495,7 +469,26 @@ pub(super) fn handle_surface_message(
         // paint it twice (flicker).
         WM_ERASEBKGND => Some(LRESULT(1)),
         WM_PAINT => {
-            paint_surface(shared, hwnd);
+            let mut paint = PAINTSTRUCT::default();
+            let mut rect = RECT::default();
+            // SAFETY: hwnd is live and this is its WM_PAINT.
+            unsafe {
+                let hdc = BeginPaint(hwnd, &mut paint);
+                let _ = GetClientRect(hwnd, &mut rect);
+                paint_surface(shared, hwnd, hdc, &rect);
+                let _ = EndPaint(hwnd, &paint);
+            }
+            Some(LRESULT(0))
+        }
+        WM_PRINTCLIENT => {
+            let hdc = HDC(wparam.0 as *mut c_void);
+            let mut rect = RECT::default();
+            // SAFETY: plain query on a live window.
+            let _ = unsafe { GetClientRect(hwnd, &mut rect) };
+            super::behind::buffered(hdc, &rect, |hdc| {
+                paint_surface(shared, hwnd, hdc, &rect);
+                true
+            });
             Some(LRESULT(0))
         }
         WM_SIZE => {
@@ -605,167 +598,93 @@ pub(super) fn focus_cues_shown(hwnd: HWND) -> bool {
     state.0 & UISF_HIDEFOCUS == 0
 }
 
-/// GDI fallback for Surface: a solid fill plus an inset border. Corner
-/// radius and materials are not drawn (`Capabilities` says so).
-fn paint_surface(shared: &Rc<Shared>, hwnd: HWND) {
-    if paint_with_d2d(shared, hwnd) {
-        return;
+/// Paint a surface or a shape into `hdc`: what is behind it, then itself.
+/// A plain rectangle on one colour is filled with GDI; anything else is
+/// drawn with Direct2D, and as a rectangle with GDI if that fails.
+fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
+    use super::draw::SurfacePaint;
+    use aluminium_core::protocol::{LineCap, LineJoin, ShapePath};
+    struct ShapeJob {
+        path: Option<ShapePath>,
+        fill: Option<Rgba>,
+        stroke: Option<(Rgba, f32, LineCap, LineJoin)>,
+        opacity: f32,
     }
-    let (fill, border, width, dpi, palette) = {
+    let (job, shape, corners, dpi, palette) = {
         let st = shared.state.borrow();
-        let palette = palette_at(&st, hwnd);
-        let face = palette.face();
-        let behind = color_behind(&st, hwnd);
-        let (fill, border, width, dpi) = st
-            .widget_ids
-            .get(&key(hwnd))
-            .and_then(|id| st.widgets.get(&id.0))
-            .map(|w| {
-                let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
-                (w.surface_fill, w.border_color, w.border_width, dpi)
-            })
-            .unwrap_or((None, None, 0.0, 96));
-        // GDI has no alpha: a translucent fill is composited over what the
-        // parent paints, and a translucent border (a kit's hairline
-        // separator) over the fill, as Direct2D would blend them.
-        let fill = fill.map_or(face, |f| super::widgets::composite(f, behind));
-        let border = super::widgets::composite(
-            border.unwrap_or(aluminium_core::protocol::Rgba::rgb(128, 128, 128)),
-            fill,
-        );
-        (fill, border, width, dpi, palette)
-    };
-    let mut paint = PAINTSTRUCT::default();
-    // SAFETY: hwnd is live and this is its WM_PAINT; every GDI object
-    // created here is deleted here.
-    unsafe {
-        let hdc = BeginPaint(hwnd, &mut paint);
-        let mut rect = RECT::default();
-        let _ = GetClientRect(hwnd, &mut rect);
-        let bg = CreateSolidBrush(colorref(fill));
-        FillRect(hdc, &rect, bg);
-        let _ = DeleteObject(bg.into());
-        if width > 0.0 {
-            let brush = CreateSolidBrush(colorref(border));
-            for _ in 0..to_px(width, dpi).max(1) {
-                FrameRect(hdc, &rect, brush);
-                rect.left += 1;
-                rect.top += 1;
-                rect.right -= 1;
-                rect.bottom -= 1;
-            }
-            let _ = DeleteObject(brush.into());
-        }
-        if GetFocus() == hwnd && focus_cues_shown(hwnd) {
-            let mut client = RECT::default();
-            let _ = GetClientRect(hwnd, &mut client);
-            super::draw::paint_focus_visual(
-                shared,
-                hdc,
-                &client,
-                palette,
-                aluminium_core::protocol::CornerRadii::default(),
-                dpi,
-            );
-        }
-        let _ = EndPaint(hwnd, &paint);
-    }
-}
-
-/// Paint a rounded surface, a shape, or a surface whose children cast
-/// shadows, with Direct2D (`draw.rs`); false leaves it to GDI.
-fn paint_with_d2d(shared: &Rc<Shared>, hwnd: HWND) -> bool {
-    enum Job {
-        Surface(super::draw::SurfacePaint),
-        Shape {
-            behind: Rgba,
-            path: Option<aluminium_core::protocol::ShapePath>,
-            fill: Option<Rgba>,
-            stroke: Option<(
-                Rgba,
-                f32,
-                aluminium_core::protocol::LineCap,
-                aluminium_core::protocol::LineJoin,
-            )>,
-            opacity: f32,
-        },
-    }
-    let has_shadows = !super::draw::child_shadows(shared, hwnd).is_empty();
-    let (job, palette) = {
-        let st = shared.state.borrow();
-        let Some(w) = st
-            .widget_ids
-            .get(&key(hwnd))
-            .and_then(|id| st.widgets.get(&id.0))
-        else {
-            return false;
+        let Some(id) = st.widget_ids.get(&key(hwnd)).copied() else {
+            return;
         };
-        if !super::draw::paints_with_d2d(w) && !has_shadows {
-            return false;
-        }
-        let palette = super::appearance::Palette::of(&st, w.window);
+        let Some(w) = st.widgets.get(&id.0) else {
+            return;
+        };
+        let palette = Palette::of(&st, w.window);
         let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
-        let behind = color_behind(&st, hwnd);
-        let job = match w.shape.as_deref() {
-            Some(shape) => Job::Shape {
-                behind,
-                path: shape.path.clone(),
-                fill: shape.fill.map(|c| super::appearance::resolve(c, palette)),
-                stroke: super::draw::stroke_px(shape.stroke, palette, dpi),
-                opacity: w.opacity,
-            },
-            None => Job::Surface(super::draw::SurfacePaint {
-                behind,
-                fill: w.surface_fill.unwrap_or(palette.face()),
-                border: (w.border_width > 0.0).then(|| {
-                    (
-                        w.border_color.unwrap_or(Rgba::rgb(128, 128, 128)),
-                        (w.border_width * dpi as f32 / 96.0).max(1.0),
-                    )
-                }),
-                radii: w.radii,
-                dpi,
-            }),
+        let job = SurfacePaint {
+            behind: super::behind::behind(&st, id),
+            fill: w.background,
+            border: super::behind::border(w, dpi),
+            radii: super::draw::radii_px(w.radii, dpi),
+            shadows: super::behind::shadows_on(&st, id, None),
         };
-        (job, palette)
+        let shape = w.shape.as_deref().map(|shape| ShapeJob {
+            path: shape.path.clone(),
+            fill: shape.fill.map(|c| super::appearance::resolve(c, palette)),
+            stroke: super::draw::stroke_px(shape.stroke, palette, dpi),
+            opacity: w.opacity,
+        });
+        (job, shape, w.radii, dpi, palette)
     };
-    let mut paint = PAINTSTRUCT::default();
-    // SAFETY: hwnd is live and this is its WM_PAINT.
-    unsafe {
-        let hdc = BeginPaint(hwnd, &mut paint);
-        let mut rect = RECT::default();
-        let _ = GetClientRect(hwnd, &mut rect);
-        let painted = match &job {
-            Job::Surface(p) => super::draw::paint_rounded_surface(shared, hwnd, hdc, &rect, p),
-            Job::Shape {
-                behind,
-                path,
-                fill,
-                stroke,
-                opacity,
-            } => super::draw::paint_shape(
+    let flat = job.behind.flat();
+    let plain = shape.is_none()
+        && flat.is_some()
+        && job.shadows.is_empty()
+        && !super::draw::has_radius(corners);
+    let painted = !plain
+        && match &shape {
+            Some(s) => super::draw::paint_shape(
                 shared,
                 hdc,
-                &rect,
-                *behind,
-                path.as_ref(),
-                *fill,
-                *stroke,
-                *opacity,
+                rect,
+                Some(&job.behind),
+                s.path.as_ref(),
+                s.fill,
+                s.stroke,
+                s.opacity,
             ),
+            None => super::draw::paint_surface(shared, hdc, rect, &job),
         };
-        if let (true, Job::Surface(p)) = (painted, &job) {
-            if GetFocus() == hwnd && focus_cues_shown(hwnd) {
-                super::draw::paint_focus_visual(shared, hdc, &rect, palette, p.radii, p.dpi);
+    if !painted {
+        // GDI has no alpha: a translucent fill is composited over what is
+        // behind, and a translucent border (a kit's hairline separator)
+        // over the fill, as Direct2D blends them.
+        let behind = flat.unwrap_or_else(|| job.behind.color(palette.face()));
+        let fill = job
+            .fill
+            .map_or(behind, |f| super::widgets::composite(f, behind));
+        let mut rect = *rect;
+        // SAFETY: every GDI object created here is deleted here.
+        unsafe {
+            let brush = CreateSolidBrush(colorref(fill));
+            FillRect(hdc, &rect, brush);
+            let _ = DeleteObject(brush.into());
+            if let Some((border, width)) = job.border {
+                let brush = CreateSolidBrush(colorref(super::widgets::composite(border, fill)));
+                for _ in 0..width.round() as i32 {
+                    FrameRect(hdc, &rect, brush);
+                    rect.left += 1;
+                    rect.top += 1;
+                    rect.right -= 1;
+                    rect.bottom -= 1;
+                }
+                let _ = DeleteObject(brush.into());
             }
         }
-        let _ = EndPaint(hwnd, &paint);
-        if !painted {
-            // Direct2D failed: GDI paints the next time round.
-            return false;
-        }
     }
-    true
+    // SAFETY: a plain query.
+    if shape.is_none() && unsafe { GetFocus() } == hwnd && focus_cues_shown(hwnd) {
+        super::draw::paint_focus_visual(shared, hdc, rect, palette, corners, dpi);
+    }
 }
 
 /// Whether input may reach `hwnd`: it is enabled, and so is its window,
@@ -842,10 +761,7 @@ pub(super) fn handle_group_message(
             let hdc = HDC(wparam.0 as *mut c_void);
             let (brush, text) = {
                 let st = shared.state.borrow();
-                (
-                    background_brush(&st, hwnd),
-                    default_text(palette_at(&st, hwnd)),
-                )
+                (brush_behind(&st, hwnd), default_text(palette_at(&st, hwnd)))
             };
             // SAFETY: hdc is the row's paint DC for this message.
             unsafe {
@@ -1268,9 +1184,7 @@ pub(super) fn control_message(
                 let id = st.widget_ids.get(&key(control)).copied()?;
                 let w = st.widgets.get(&id.0)?;
                 let color = w.color.or_else(|| default_text(Palette::of(&st, w.window)));
-                let brush =
-                    brush_below(&st, control).unwrap_or_else(|| background_brush(&st, parent));
-                (color, brush)
+                (color, brush_behind(&st, control))
             };
             // SAFETY: hdc is the control's paint DC for this message; the
             // returned brush stays alive while the control paints (system
@@ -1288,6 +1202,22 @@ pub(super) fn control_message(
         // dark control colour. Otherwise the system's.
         WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
             let hdc = HDC(wparam.0 as *mut c_void);
+            let control = HWND(lparam.0 as *mut c_void);
+            if msg == WM_CTLCOLOREDIT && frameless(control) {
+                // An editor without a frame lies on its field's chrome and
+                // takes its colour, not a patch of its own.
+                let st = shared.state.borrow();
+                let palette = palette_at(&st, parent);
+                let brush = brush_behind(&st, control);
+                // SAFETY: hdc is the control's paint DC for this message.
+                unsafe {
+                    if let Some(text) = default_text(palette) {
+                        SetTextColor(hdc, colorref(text));
+                    }
+                    SetBkColor(hdc, colorref(color_behind(&st, control)));
+                }
+                return Some(LRESULT(brush.0 as isize));
+            }
             let brush = {
                 let st = shared.state.borrow();
                 if !palette_at(&st, parent).is_dark() {
@@ -1305,6 +1235,23 @@ pub(super) fn control_message(
         }
         _ => None,
     }
+}
+
+/// The window property of an editor created without a frame.
+const FRAMELESS: PCWSTR = w!("AluminiumFrameless");
+
+/// Record that `edit` was created without a frame. Its style does not say:
+/// an EDIT takes `WS_BORDER` off itself and draws the border on its own.
+pub(super) fn set_frameless(edit: HWND) {
+    // SAFETY: a live window of this thread; only whether there is a value counts, and
+    // the system drops the entry with the window.
+    let _ = unsafe { SetPropW(edit, FRAMELESS, Some(HANDLE(std::ptr::dangling_mut()))) };
+}
+
+/// Whether `edit` was created without a frame ([`set_frameless`]).
+pub(super) fn frameless(edit: HWND) -> bool {
+    // SAFETY: a plain query on a live window.
+    !unsafe { GetPropW(edit, FRAMELESS) }.0.is_null()
 }
 
 /// Enforce the window's minimum *content* size (plus frame) during resize.

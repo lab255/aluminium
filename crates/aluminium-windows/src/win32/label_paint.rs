@@ -40,6 +40,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetParent, SendMessageW, WM_CTLCOLORSTATIC, WM_GETFONT, WM_NCDESTROY, WM_PAINT,
+    WM_PRINTCLIENT,
 };
 
 /// What a label in the ellipsizing mode last painted.
@@ -313,7 +314,7 @@ unsafe extern "system" fn label_proc(
             }
         });
     }
-    if msg != WM_PAINT {
+    if msg != WM_PAINT && msg != WM_PRINTCLIENT {
         // SAFETY: standard forwarding along the subclass chain.
         return unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
     }
@@ -340,7 +341,8 @@ unsafe extern "system" fn label_proc(
         };
         match mode {
             Some(layout) if !panicked(&shared) => {
-                let (lines, tops) = paint(hwnd, layout);
+                let given = (msg == WM_PRINTCLIENT).then_some(HDC(wparam.0 as *mut _));
+                let (lines, tops) = paint(hwnd, layout, given);
                 if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                     w.rendered = Some(RenderedLabel {
                         lines,
@@ -356,8 +358,9 @@ unsafe extern "system" fn label_proc(
     })
 }
 
-/// Paint the label (this is its `WM_PAINT`) and return the lines drawn.
-fn paint(hwnd: HWND, layout: Layout) -> (Vec<String>, Vec<i32>) {
+/// Paint the label, into `given` (its `WM_PRINTCLIENT`) or as its
+/// `WM_PAINT`, and return the lines drawn.
+fn paint(hwnd: HWND, layout: Layout, given: Option<HDC>) -> (Vec<String>, Vec<i32>) {
     let Layout { align, factor, .. } = layout;
     let text = get_window_text(hwnd);
     let mut ps = PAINTSTRUCT::default();
@@ -365,7 +368,7 @@ fn paint(hwnd: HWND, layout: Layout) -> (Vec<String>, Vec<i32>) {
     // EndPaint, the font is deselected before it, and the parent's brush
     // is only used, not kept.
     unsafe {
-        let hdc = BeginPaint(hwnd, &mut ps);
+        let hdc = given.unwrap_or_else(|| BeginPaint(hwnd, &mut ps));
         let mut client = RECT::default();
         let _ = GetClientRect(hwnd, &mut client);
         // Colours as a STATIC asks for them: the parent sets the text
@@ -434,7 +437,9 @@ fn paint(hwnd: HWND, layout: Layout) -> (Vec<String>, Vec<i32>) {
         if let Some(old) = old {
             SelectObject(hdc, old);
         }
-        let _ = EndPaint(hwnd, &ps);
+        if given.is_none() {
+            let _ = EndPaint(hwnd, &ps);
+        }
         (lines, tops)
     }
 }

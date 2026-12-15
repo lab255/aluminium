@@ -21,15 +21,16 @@
 //! tab stop nor in the UI Automation tree (it is AT-hidden), so moving it
 //! changes neither order.
 //!
-//! The other exception is overlapping content at a window's top level:
-//! the overlay layer (a popover's scrim and panel, a toast, an in-window
-//! dialog) comes after the content in document order and lies over it,
-//! and the contract puts a later overlapping sibling above (it is drawn on
-//! top and hit first). After each batch, [`stack_overlaps`] lifts every
-//! top-level sibling whose frame overlaps an earlier one above everything
-//! earlier, later ones higher; siblings that overlap nothing keep the
-//! document-order z-order. A lifted widget is first in Tab and UI
-//! Automation order, which suits an overlay (it is what the user acts on).
+//! The other exception is content that overlaps: the overlay layer (a
+//! popover's scrim and panel, a toast, an in-window dialog) comes after the
+//! window's content in document order and lies over it, and inside a dialog
+//! the panel lies over the scrim. The contract puts a later overlapping
+//! sibling above (it is drawn on top and hit first). After each batch,
+//! [`stack_overlaps`] lifts every sibling whose frame overlaps an earlier
+//! one above everything earlier, later ones higher; siblings that overlap
+//! nothing keep the document-order z-order. A lifted widget is first in Tab
+//! and UI Automation order, which suits an overlay (it is what the user
+//! acts on).
 //!
 //! A `NumberInput` is two sibling windows, the `EDIT` and its up-down. The
 //! up-down always sits directly below its `EDIT`, so the pair moves as one
@@ -38,7 +39,7 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use aluminium_core::protocol::{NativeParent, Rect, WidgetId, WindowId};
+use aluminium_core::protocol::{NativeParent, Rect, WidgetId};
 
 use super::state::{Shared, State};
 use super::util::key;
@@ -56,7 +57,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// A backdrop goes to the bottom instead, and a widget placed last (or
 /// before a backdrop) goes directly above its siblings' backdrops.
 pub(super) fn place(shared: &Rc<Shared>, id: WidgetId, before: Option<WidgetId>) {
-    record_top_order(&mut shared.state.borrow_mut(), id, before);
+    record_order(&mut shared.state.borrow_mut(), id, before);
     let (hwnd, satellite, anchor, backdrop, backdrops) = {
         let st = shared.state.borrow();
         let Some(w) = st.widgets.get(&id.0) else {
@@ -122,88 +123,125 @@ pub(super) fn place(shared: &Rc<Shared>, id: WidgetId, before: Option<WidgetId>)
     }
 }
 
-/// Keep a window's top-level document order (`State::top_order`) for
-/// widget `id` placed before `before` (or last).
-fn record_top_order(st: &mut State, id: WidgetId, before: Option<WidgetId>) {
-    let Some(NativeParent::Window(window)) = st.widgets.get(&id.0).map(|w| w.parent) else {
+/// Keep a parent's document order (`State::top_order`) for widget `id`
+/// placed before `before` (or last).
+fn record_order(st: &mut State, id: WidgetId, before: Option<WidgetId>) {
+    let Some(parent) = st.widgets.get(&id.0).map(|w| w.parent) else {
         return;
     };
-    let order = st.top_order.entry(window.0).or_default();
-    order.retain(|o| *o != id);
+    let order = st.top_order.entry(parent).or_default();
+    if let Some(at) = order.iter().rposition(|o| *o == id) {
+        order.remove(at);
+    }
     let at = before
         .and_then(|b| order.iter().position(|o| *o == b))
         .unwrap_or(order.len());
     order.insert(at, id);
-    st.restack.insert(window.0);
+    st.restack.insert(parent);
 }
 
 /// A widget under `parent` changed geometry, visibility or order: its
-/// window's overlaps are stacked again after the batch.
+/// siblings' overlaps are stacked again after the batch.
 pub(super) fn touch(st: &mut State, parent: NativeParent) {
-    if let NativeParent::Window(window) = parent {
-        st.restack.insert(window.0);
-    }
+    st.restack.insert(parent);
 }
 
-/// Widget `id` under `parent` is being destroyed.
-pub(super) fn forget_top(st: &mut State, parent: NativeParent, id: WidgetId) {
-    if let NativeParent::Window(window) = parent {
-        if let Some(order) = st.top_order.get_mut(&window.0) {
-            order.retain(|o| *o != id);
+/// Widget `id` under `parent` is being destroyed (its children are gone).
+pub(super) fn forget(st: &mut State, parent: NativeParent, id: WidgetId) {
+    if let Some(order) = st.top_order.get_mut(&parent) {
+        if let Some(at) = order.iter().position(|o| *o == id) {
+            order.remove(at);
         }
-        st.restack.insert(window.0);
     }
+    for own in [
+        NativeParent::SurfaceContent(id),
+        NativeParent::ScrollContent(id),
+    ] {
+        st.top_order.remove(&own);
+        st.restack.remove(&own);
+        st.shadowed.remove(&own);
+    }
+    st.restack.insert(parent);
     st.lifted.remove(&id.0);
 }
 
-/// Lift overlapping top-level siblings above the earlier ones they overlap
-/// (see the module docs). Called after a batch's frames are applied, for
-/// the windows whose top level changed (`touch`).
+/// Lift overlapping siblings above the earlier ones they overlap (see the
+/// module docs). Called after a batch's frames are applied, for the parents
+/// whose children changed (`touch`).
 pub(super) fn stack_overlaps(shared: &Shared) {
-    let windows: Vec<WindowId> = {
+    let parents: Vec<NativeParent> = {
         let mut st = shared.state.borrow_mut();
         let dirty = std::mem::take(&mut st.restack);
         dirty
             .into_iter()
-            .filter(|w| st.windows.contains_key(w))
-            .map(WindowId)
+            .filter(|p| parent_hwnd(&st, *p).is_some())
             .collect()
     };
-    for window in windows {
-        stack_parent(shared, NativeParent::Window(window));
+    for parent in parents {
+        stack_parent(shared, parent);
     }
 }
 
-fn overlaps(a: &Rect, b: &Rect) -> bool {
-    a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+/// By how much two frames must overlap, in points on both axes, to count:
+/// neighbours whose edges meet may miss by a rounding error.
+const OVERLAP: f32 = 0.5;
+
+/// Which of `frames` (in document order, `None` when not shown) overlap an
+/// earlier one.
+fn overlapping(frames: &[Option<Rect>]) -> Vec<usize> {
+    // Sweep down the page: only frames whose vertical spans meet are
+    // compared, so a long list costs its sort.
+    let mut order: Vec<(usize, Rect)> = frames
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| f.map(|f| (i, f)))
+        .collect();
+    order.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
+    let mut active: Vec<(usize, Rect)> = Vec::new();
+    let mut out = Vec::new();
+    for (i, f) in order {
+        active.retain(|(_, a)| a.y + a.height > f.y + OVERLAP);
+        for (j, a) in &active {
+            let tall = f.y + f.height > a.y + OVERLAP;
+            if tall && a.x + a.width > f.x + OVERLAP && f.x + f.width > a.x + OVERLAP {
+                out.push(i.max(*j));
+            }
+        }
+        active.push((i, f));
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 fn stack_parent(shared: &Shared, parent: NativeParent) {
     shared.state.borrow_mut().stack_passes += 1;
     let (z, doc, lifted) = {
         let st = shared.state.borrow();
-        // Current z-order, top to bottom, of the movable siblings (not
-        // backdrops, which stay at the bottom).
-        let z: Vec<WidgetId> = native_children(&st, parent)
-            .into_iter()
+        let Some(order) = st.top_order.get(&parent) else {
+            return;
+        };
+        // The movable siblings (not backdrops, which stay at the bottom).
+        let doc: Vec<WidgetId> = order
+            .iter()
+            .copied()
             .filter(|id| st.widgets.get(&id.0).is_some_and(|w| !w.backdrop))
             .collect();
-        if z.len() < 2 {
-            return;
-        }
-        let doc = in_document_order(&st, parent, z.clone());
-        // Shown: not hidden itself (a top-level widget's only ancestor is
-        // the window, which may not be shown yet in its creating batch).
+        // Shown: not hidden itself (an ancestor may be, or a window not
+        // shown yet in its creating batch).
         let shown = |id: &WidgetId| -> Option<Rect> {
             let w = st.widgets.get(&id.0)?;
             (!w.hidden && w.frame.width > 0.0 && w.frame.height > 0.0).then_some(w.frame)
         };
         let frames: Vec<Option<Rect>> = doc.iter().map(shown).collect();
-        let lifted: HashSet<u64> = (0..doc.len())
-            .filter(|&i| {
-                frames[i].is_some_and(|fi| frames[..i].iter().flatten().any(|fj| overlaps(&fi, fj)))
-            })
-            .map(|i| doc[i].0)
+        let lifted: HashSet<u64> = overlapping(&frames).into_iter().map(|i| doc[i].0).collect();
+        if lifted.is_empty() && !doc.iter().any(|id| st.lifted.contains(&id.0)) {
+            return; // in document order already (`place`)
+        }
+        // Current z-order, top to bottom.
+        let z: Vec<WidgetId> = native_children(&st, parent)
+            .into_iter()
+            .filter(|id| st.widgets.get(&id.0).is_some_and(|w| !w.backdrop))
             .collect();
         (z, doc, lifted)
     };
@@ -353,14 +391,10 @@ pub(super) fn parent_hwnd(st: &State, parent: NativeParent) -> Option<HWND> {
     }
 }
 
-/// Siblings listed in z-order (top first) put back in document order. At a
-/// window's top level that is the recorded order (`State::top_order`);
-/// elsewhere nothing is lifted and z-order is document order.
+/// Siblings listed in z-order (top first) put back in the recorded
+/// document order (`State::top_order`).
 fn in_document_order(st: &State, parent: NativeParent, z: Vec<WidgetId>) -> Vec<WidgetId> {
-    let NativeParent::Window(window) = parent else {
-        return z;
-    };
-    let Some(order) = st.top_order.get(&window.0) else {
+    let Some(order) = st.top_order.get(&parent) else {
         return z;
     };
     let present: HashSet<WidgetId> = z.iter().copied().collect();
@@ -401,4 +435,48 @@ pub(super) fn native_children(st: &State, parent: NativeParent) -> Vec<WidgetId>
         child = unsafe { GetWindow(hwnd, GW_HWNDNEXT) }.ok();
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Option<Rect> {
+        Some(Rect {
+            x,
+            y,
+            width: w,
+            height: h,
+        })
+    }
+
+    #[test]
+    fn the_later_of_two_overlapping_frames_is_lifted() {
+        let scrim = rect(0.0, 0.0, 400.0, 300.0);
+        let panel = rect(100.0, 100.0, 200.0, 100.0);
+        assert_eq!(overlapping(&[scrim, panel]), vec![1]);
+        assert_eq!(overlapping(&[panel, scrim]), vec![1]);
+        assert_eq!(overlapping(&[scrim, None, panel, panel]), vec![2, 3]);
+        assert_eq!(
+            overlapping(&[
+                rect(0.0, 0.0, 50.0, 50.0),
+                rect(60.0, 0.0, 50.0, 50.0),
+                scrim
+            ]),
+            vec![2]
+        );
+    }
+
+    #[test]
+    fn neighbours_that_meet_within_rounding_do_not_overlap() {
+        let rows: Vec<_> = (0..1000)
+            .map(|i| rect(0.0, i as f32 * 33.333_332, 200.0, 33.333_34))
+            .collect();
+        assert_eq!(overlapping(&rows), Vec::<usize>::new());
+        let columns = [
+            rect(0.0, 0.0, 66.666_67, 20.0),
+            rect(66.666_66, 0.0, 10.0, 20.0),
+        ];
+        assert_eq!(overlapping(&columns), Vec::<usize>::new());
+    }
 }

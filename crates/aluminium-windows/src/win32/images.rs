@@ -6,7 +6,6 @@ use std::time::SystemTime;
 
 use aluminium_core::protocol::{ImageFit, Rgba, WidgetId};
 
-use super::appearance::Palette;
 use super::state::Shared;
 use super::util::{session_com, wide};
 use crate::logic::to_px;
@@ -130,7 +129,7 @@ pub(super) fn refresh_image(shared: &Rc<Shared>, id: WidgetId, force: bool) {
         if !force && (w_px, h_px) == img.size_px {
             return;
         }
-        let bg = Palette::of(&st, w.window).face();
+        let bg = super::behind::color_behind(&st, id);
         (w.hwnd, img.source.clone(), img.fit, w_px, h_px, bg)
     };
     let hbitmap = if !source.is_empty() && w_px > 0 && h_px > 0 {

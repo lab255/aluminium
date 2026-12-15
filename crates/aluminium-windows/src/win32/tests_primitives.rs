@@ -472,7 +472,7 @@ fn the_nearest_widget_cursor_shows_over_it_and_its_content() {
 /// The client area of `hwnd` as the compositor shows it (`PrintWindow`
 /// with `PW_RENDERFULLCONTENT`, which includes layered children), as
 /// `(width, pixels)` of 0x00RRGGBB, rows top-down.
-fn capture(hwnd: HWND) -> (i32, i32, Vec<u32>) {
+pub(super) fn capture(hwnd: HWND) -> (i32, i32, Vec<u32>) {
     use windows::Win32::Graphics::Gdi::{
         CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
         SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
@@ -1387,7 +1387,7 @@ fn a_switch_draws_as_a_fluent_toggle_switch() {
             .snapshot(nth(&driver, WidgetKind::Switch, n))
             .unwrap()
             .frame;
-        assert_eq!((frame.width, frame.height), (46.0, 26.0), "switch {n}");
+        assert_eq!((frame.width, frame.height), (48.0, 26.0), "switch {n}");
     }
     if palette == Palette::HighContrast {
         // System colours: the shape checks below assume the Fluent ones.

@@ -543,6 +543,10 @@ fn restyle(shared: &Rc<Shared>, window: WindowId, hwnd: HWND, palette: Palette) 
             RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN,
         );
     }
+    super::behind::changed(&mut shared.state.borrow_mut(), None);
+    if !shared.dispatching.get() {
+        super::behind::refresh(shared);
+    }
 }
 
 /// Give `hwnd` and every window inside it the dark (or default) theme for

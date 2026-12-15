@@ -150,10 +150,23 @@ fn defer_moves(group: &[&Move]) {
 /// Kind-specific work after a widget's native window moved.
 fn after_move(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
     super::draw::shadow_changed(&shared.state.borrow(), id.0);
+    {
+        let mut st = shared.state.borrow_mut();
+        super::behind::changed(&mut st, Some(id));
+    }
     let Some(kind) = shared.state.borrow().widgets.get(&id.0).map(|w| w.kind) else {
         return;
     };
     match kind {
+        // It paints what is behind it, which is another part now. Windows
+        // would move the old picture along.
+        WidgetKind::Surface | WidgetKind::Shape => {
+            // SAFETY: hwnd is a live window of this thread.
+            unsafe {
+                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, false);
+            }
+            super::behind::repaint_over(&shared.state.borrow(), id);
+        }
         WidgetKind::Scroll => update_scroll_metrics(shared, id),
         // Re-render only when the frame's pixel size actually changed (a
         // pure move keeps the bitmap).
@@ -298,6 +311,10 @@ pub(super) fn scroll_to(shared: &Rc<Shared>, id: WidgetId, target_px: i32) {
         if let Some(sc) = st.widgets.get_mut(&id.0).and_then(|w| w.scroll.as_mut()) {
             sc.offset_px = new;
         }
+    }
+    super::behind::changed(&mut shared.state.borrow_mut(), Some(id));
+    if !shared.dispatching.get() {
+        super::behind::refresh(shared); // the wheel or the bar: no batch
     }
     let si = SCROLLINFO {
         cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
