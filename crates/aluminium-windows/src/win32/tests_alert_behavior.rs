@@ -472,6 +472,229 @@ fn a_window_opened_under_a_modal_file_dialog_is_disabled_until_it_closes() {
     }
 }
 
+/// The alert's window takes nothing from an assistive app either: real UI
+/// Automation calls, from another process's place (another thread), on the
+/// toolkit's own controls and on the system's.
+#[test]
+fn block_refuses_assistive_input_in_its_window() {
+    let _serial = serial();
+    logged();
+    let mut driver = start(
+        App::new().window(
+            Window::new("Form", || {
+                Column::new()
+                    .child(Button::new("Ask").on_click(show_next))
+                    .child(Button::new("Press").on_click(|| log("button")))
+                    .child(Checkbox::new("Check").on_toggle(|on| log(format!("check {on}"))))
+                    .child(
+                        TextInput::new()
+                            .text(|| "field".into())
+                            .on_input(|t| log(format!("text {t}"))),
+                    )
+                    .child(
+                        Surface::new()
+                            .a11y_label("Card")
+                            .on_click(|| log("surface"))
+                            .child(Text::new("card")),
+                    )
+                    .into()
+            })
+            .size(320.0, 320.0),
+        ),
+    );
+    driver.leave_unarmed_dialogs_open();
+    let handle = |driver: &Win32TestDriver, kind, n| {
+        driver.hwnd(nth(driver, kind, n)).expect("a control").0 as isize
+    };
+    let controls = [
+        handle(&driver, WidgetKind::Button, 1),
+        handle(&driver, WidgetKind::Checkbox, 0),
+        handle(&driver, WidgetKind::TextInput, 0),
+        handle(&driver, WidgetKind::Surface, 0),
+    ];
+    let probe = UiProbe::new(&driver);
+    let helper = std::thread::spawn(move || {
+        let up = probe.wait(|s| s.alerts.borrow().dialog.is_some());
+        std::thread::sleep(Duration::from_millis(300));
+        assistive_input(controls);
+        std::thread::sleep(Duration::from_millis(300));
+        let under = probe.ask(|_| logged());
+        let _ = probe.ask(|s| cancel(s.alerts.borrow().dialog));
+        (up, under)
+    });
+    ask(&mut driver, ONE, "Alert", AlertBehavior::Block);
+    let (up, under) = pump_until_joined(&mut driver, helper);
+    assert!(up, "the alert opened");
+    assert_eq!(under, Some(vec![]), "refused");
+    let field = driver.snapshot(nth(&driver, WidgetKind::TextInput, 0));
+    assert_eq!(field.unwrap().text.as_deref(), Some("field"));
+    expect_log(&mut driver, &["Alert: None"]);
+    let helper = std::thread::spawn(move || assistive_input(controls));
+    pump_until_joined(&mut driver, helper);
+    expect_log(
+        &mut driver,
+        &["button", "check true", "text set", "surface"],
+    );
+}
+
+/// Invoke the button and the surface, toggle the checkbox and set the text,
+/// as a screen reader does. Windows may refuse any of them itself.
+fn assistive_input([button, check, field, surface]: [isize; 4]) {
+    use windows::core::{Interface, BSTR};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_MULTITHREADED,
+    };
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationInvokePattern, IUIAutomationTogglePattern,
+        IUIAutomationValuePattern, UIA_InvokePatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+        UIA_PATTERN_ID,
+    };
+    // SAFETY: COM on this thread, which has no windows; standard in-process
+    // activation and calls on live objects, all released before the end.
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).unwrap();
+        {
+            let automation: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).expect("UIA");
+            fn pattern<T: Interface>(
+                automation: &IUIAutomation,
+                control: isize,
+                id: UIA_PATTERN_ID,
+            ) -> Option<T> {
+                // SAFETY: as above.
+                unsafe {
+                    let element = automation.ElementFromHandle(HWND(control as *mut _)).ok()?;
+                    element.GetCurrentPatternAs(id).ok()
+                }
+            }
+            let invoke = |control| {
+                let invoke: Option<IUIAutomationInvokePattern> =
+                    pattern(&automation, control, UIA_InvokePatternId);
+                if let Some(invoke) = invoke {
+                    let _ = invoke.Invoke();
+                }
+            };
+            invoke(button);
+            let toggle: Option<IUIAutomationTogglePattern> =
+                pattern(&automation, check, UIA_TogglePatternId);
+            if let Some(toggle) = toggle {
+                let _ = toggle.Toggle();
+            }
+            let value: Option<IUIAutomationValuePattern> =
+                pattern(&automation, field, UIA_ValuePatternId);
+            if let Some(value) = value {
+                let _ = value.SetValue(&BSTR::from("set"));
+            }
+            invoke(surface);
+        }
+        CoUninitialize();
+    }
+}
+
+/// An alert with no default drops Return for its own dialog only: another
+/// dialog its loop runs (a file chooser the user opened in a window that
+/// works) gets it.
+#[test]
+fn an_alert_without_a_default_drops_return_in_its_own_dialog_only() {
+    use super::alerts::{filter_key, DialogKeys};
+    use windows::Win32::UI::WindowsAndMessaging::MSG;
+    let _serial = serial();
+    let driver = two_windows();
+    // Their windows stand in for the two dialogs.
+    let [alert, chooser] = [ONE, TWO].map(|window| hwnd(&driver, window));
+    let inside = |window| driver.hwnd(button(&driver, window, 0)).unwrap();
+    let dropped = |hwnd| {
+        filter_key(&MSG {
+            hwnd,
+            message: WM_KEYDOWN,
+            wParam: WPARAM(VK_RETURN.0.into()),
+            ..Default::default()
+        })
+    };
+    let _keys = DialogKeys::install(None, true);
+    DialogKeys::created(alert);
+    assert!(dropped(alert) && dropped(inside(ONE)), "the alert's own");
+    assert!(!dropped(chooser) && !dropped(inside(TWO)), "the chooser's");
+}
+
+/// Alerts that block the whole app show one at a time, from a window or
+/// from none, and the one up is enabled and takes its answer, also after a
+/// window opened under it.
+#[test]
+fn app_wide_alerts_take_turns() {
+    thread_local! {
+        static ASK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    fn alert(title: &'static str) {
+        let options = AlertOptions::new(title).behavior(AlertBehavior::BlockApp);
+        show_alert(options, move |choice| log(format!("{title}: {choice:?}")));
+    }
+    /// From One's timer, or with no window from posted work.
+    fn request(windowed: bool) {
+        match windowed {
+            true => ASK.with(|a| a.set(true)),
+            false => alert("None"),
+        }
+    }
+    let _serial = serial();
+    for windowed_first in [true, false] {
+        logged();
+        let mut driver = start(
+            App::new().window(
+                Window::new("One", || {
+                    let timer = interval(20, || {
+                        if ASK.with(|a| a.replace(false)) {
+                            alert("One");
+                        }
+                    });
+                    std::mem::forget(timer); // it stops with the window
+                    Text::new("one").into()
+                })
+                .size(320.0, 220.0),
+            ),
+        );
+        driver.leave_unarmed_dialogs_open();
+        let probe = UiProbe::new(&driver);
+        let helper = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for turn in 0..2 {
+                let up = probe.wait(|s| s.alerts.borrow().dialog.is_some_and(visible));
+                if turn == 0 {
+                    let _ = probe.ask(move |_| {
+                        request(!windowed_first);
+                        let later = Window::new("Later", || Text::new("hi").into());
+                        aluminium_core::runtime::open_window(later);
+                    });
+                    probe.wait(|s| of(s, TWO).is_some_and(visible));
+                }
+                std::thread::sleep(Duration::from_millis(300));
+                let works = probe.ask(|s| {
+                    let dialog = s.alerts.borrow().dialog;
+                    let windows = [ONE, TWO].map(|w| of(s, w).map(enabled));
+                    if let Some(dialog) = dialog {
+                        press(dialog);
+                    }
+                    (dialog.map(enabled), windows)
+                });
+                seen.push((up, works));
+                probe.wait(move |_| LOG.with(|l| l.borrow().len()) > turn);
+            }
+            seen
+        });
+        let handle = driver.session().shared.core.handle();
+        handle.run_on_ui(move || request(windowed_first)).unwrap();
+        let seen = pump_until_joined(&mut driver, helper);
+        let one = (true, Some((Some(true), [Some(false); 2])));
+        assert_eq!(seen, [one, one], "the alert works, the windows do not");
+        let mut want = ["None: Some(0)", "One: Some(0)"];
+        if windowed_first {
+            want.reverse();
+        }
+        expect_log(&mut driver, &want);
+    }
+}
+
 /// Open a window from posted work, with another thread's window in front.
 fn open_behind(policy: ActivationPolicy, activation: WindowActivation) -> bool {
     let mut driver = start(

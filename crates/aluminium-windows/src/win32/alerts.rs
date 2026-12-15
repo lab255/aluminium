@@ -292,7 +292,10 @@ pub(super) enum Answer {
 /// [`created`](Self::created) leaves alone and [`tick`](Self::tick) ends.
 /// `pump` runs inside the loop of an alert that blocks, and does not return
 /// before it closes, so what a test does meanwhile has to be called from
-/// `tick`.
+/// `tick`. `needs_timer` must say yes for the hold too, or a blocking
+/// alert's dialog sends no `TDN_TIMER`. A `NonBlocking` alert's `tick` runs
+/// on that dialog's own thread, not the UI thread: what it calls there must
+/// go through a `UiHandle`.
 #[derive(Default)]
 pub(super) struct Answering {
     answer: Option<Answer>,
@@ -387,6 +390,7 @@ unsafe extern "system" fn callback(
             if let Ok(mut alerts) = data.shared.alerts.try_borrow_mut() {
                 alerts.dialog = Some(hwnd);
             }
+            DialogKeys::created(hwnd);
             data.answering.created(hwnd);
         } else if msg == TDN_TIMER {
             data.answering.tick(hwnd);
@@ -695,6 +699,9 @@ struct KeyRules {
     /// An alert with no Default button has no default, and Return must not
     /// press one (focused or first).
     no_return: bool,
+    /// The task dialog, once created. Its loop runs the keys of dialogs
+    /// opened meanwhile through the filter too (a file chooser's).
+    dialog: Option<isize>,
 }
 
 thread_local! {
@@ -716,7 +723,13 @@ pub(super) struct DialogKeys(HHOOK);
 impl DialogKeys {
     pub(super) fn install(session: Option<&Rc<Shared>>, no_return: bool) -> DialogKeys {
         let session = session.map(Rc::downgrade);
-        KEY_RULES.with_borrow_mut(|rules| rules.push(KeyRules { session, no_return }));
+        KEY_RULES.with_borrow_mut(|rules| {
+            rules.push(KeyRules {
+                session,
+                no_return,
+                dialog: None,
+            })
+        });
         // SAFETY: a thread-local hook on this thread, removed on drop.
         let hook = unsafe {
             SetWindowsHookExW(
@@ -728,6 +741,15 @@ impl DialogKeys {
         }
         .unwrap_or_default();
         DialogKeys(hook)
+    }
+
+    /// The task dialog the innermost rules are for was created.
+    pub(super) fn created(dialog: HWND) {
+        KEY_RULES.with_borrow_mut(|rules| {
+            if let Some(rules) = rules.last_mut() {
+                rules.dialog = Some(key(dialog));
+            }
+        });
     }
 }
 
@@ -744,7 +766,7 @@ impl Drop for DialogKeys {
 }
 
 /// Whether the key was dealt with, so the dialog's loop must not see it.
-fn filter_key(msg: &MSG) -> bool {
+pub(super) fn filter_key(msg: &MSG) -> bool {
     let Some(rules) = KEY_RULES.with_borrow(|rules| rules.last().cloned()) else {
         return false;
     };
@@ -770,7 +792,9 @@ fn filter_key(msg: &MSG) -> bool {
         WM_KEYDOWN => msg.wParam.0 == usize::from(VK_RETURN.0),
         _ => false,
     };
-    rules.no_return && enter
+    // SAFETY: a plain query.
+    let root = unsafe { GetAncestor(msg.hwnd, GA_ROOT) };
+    rules.no_return && enter && rules.dialog == Some(key(root))
 }
 
 unsafe extern "system" fn dialog_filter(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {

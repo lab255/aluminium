@@ -15,9 +15,9 @@ use super::tests::{nth, serial, start, UiProbe, SETTLE};
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetMenu, GetMenuItemCount, GetMenuState, GetMenuStringW, GetSubMenu,
-    PostMessageW, SendMessageW, MF_BYPOSITION, MF_CHECKED, MF_GRAYED, SC_KEYMENU, WM_CLOSE,
-    WM_COMMAND, WM_CONTEXTMENU, WM_ENTERMENULOOP, WM_SYSCOMMAND,
+    GetClientRect, GetMenu, GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW,
+    GetSubMenu, PostMessageW, SendMessageW, MF_BYPOSITION, MF_CHECKED, MF_GRAYED, SC_KEYMENU,
+    WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_ENTERMENULOOP, WM_SYSCOMMAND,
 };
 
 type Log = Rc<RefCell<Vec<String>>>;
@@ -179,8 +179,8 @@ fn a_bar_choice_on_its_way_runs_the_item_chosen() {
     assert!(driver.take_error().is_none());
 }
 
-/// Every bar's command ids start at 1. A command posted with no menu open,
-/// as a script does, must not run the item that took its place either.
+/// A command posted with no menu open, as a script does, must not run the
+/// item that took its place either.
 #[test]
 fn a_command_of_an_old_bar_never_runs_an_item_of_the_new_one() {
     let _serial = serial();
@@ -196,6 +196,68 @@ fn a_command_of_an_old_bar_never_runs_an_item_of_the_new_one() {
     assert!(!log.borrow().contains(&"Start".into()), "{:?}", log);
     assert_eq!(first_menu(&driver, WindowId(1)), ["Start"]);
     assert!(driver.take_error().is_none());
+}
+
+/// The same wherever the command stands to the messages of a release that
+/// was on its way already, for another change: it runs the item it was
+/// posted for or nothing.
+#[test]
+fn a_command_among_release_messages_never_runs_an_item_of_the_next_bar() {
+    use aluminium_core::protocol::{
+        MenuItemId, Mutation, NativeMenu, NativeMenuEntry, NativeMenuItem,
+    };
+    let _serial = serial();
+    for handled in 0..6 {
+        let log = Log::default();
+        let mut driver = start(server_app(&log, signal(true)));
+        let shared = driver.session().shared.clone();
+        let hwnd = driver.window_hwnd(WindowId(1)).unwrap();
+        let bar = |id, title: &str| {
+            let mut menu = NativeMenu::new("Server");
+            let item = NativeMenuItem::new(MenuItemId(id), title);
+            menu.entries.push(NativeMenuEntry::Item(item));
+            let menus = Some(vec![menu]);
+            Mutation::SetMenuBar { menus }
+        };
+        let command = || {
+            // SAFETY: plain queries on live menus.
+            unsafe { GetMenuItemID(GetSubMenu(GetMenu(hwnd), 0), 0) }
+        };
+        let (stop, start) = (9001, 9002);
+        super::menus::update_bar(&shared, bar(stop, "Stop"));
+        driver.pump(SETTLE);
+        assert_eq!(first_menu(&driver, WindowId(1)), ["Stop"]);
+        driver.take_events();
+        // A release is on its way, for a check mark.
+        super::menus::update_bar(
+            &shared,
+            Mutation::SetMenuItemState {
+                item: MenuItemId(stop),
+                enabled: true,
+                checked: Some(true),
+            },
+        );
+        for _ in 0..handled {
+            driver.pump(std::time::Duration::ZERO); // one message
+        }
+        let posted = command();
+        // SAFETY: posting to a live window of this thread.
+        unsafe { PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(posted as usize), LPARAM(0)) }
+            .unwrap();
+        super::menus::update_bar(&shared, bar(start, "Start"));
+        driver.pump(SETTLE);
+        let ran: Vec<u64> = driver
+            .take_events()
+            .iter()
+            .filter_map(|event| match event {
+                Event::MenuAction { item, .. } => Some(item.0),
+                _ => None,
+            })
+            .collect();
+        assert!(!ran.contains(&start), "{handled} messages on: ran {ran:?}");
+        assert_eq!(first_menu(&driver, WindowId(1)), ["Start"]);
+        assert_ne!(command(), posted, "the next bar has other ids");
+    }
 }
 
 /// A control's posted notification is a `WM_COMMAND` too. One ahead of the

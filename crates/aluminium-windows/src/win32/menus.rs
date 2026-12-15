@@ -9,18 +9,21 @@
 //!   bar resizes the window so its content area keeps its size. `None`
 //!   restores the standard bar, which on Windows is no bar at all.
 //! * **Commands.** Windows carries a menu command in 16 bits, so items get
-//!   small command ids per tree (`menu_logic::CommandIds`): the bar from 1,
-//!   a context menu from `0x8000`. A bar item's `WM_COMMAND` reaches the
+//!   small command ids per tree (`menu_logic::CommandIds`): a context menu
+//!   from `0x8000`, a bar below that, consecutive bars in different halves
+//!   ([`BAR_COMMANDS`]), so that no command of one bar names an item of the
+//!   next. A bar item's `WM_COMMAND` reaches the
 //!   window that owns the bar after the menu has closed, which is the
 //!   contract's order.
 //! * **An open menu is a snapshot.** A change to the bar (`SetMenuBar`, an
 //!   item's state) waits from `WM_ENTERMENULOOP` to `WM_EXITMENULOOP`, and
 //!   then, like every change to a bar, for the commands already in the
 //!   queue: it is applied from a message posted behind them
-//!   ([`post_release`]). A command therefore always meets the bar it was
-//!   chosen from. Changes that come while that message is on its way go
-//!   with it, so an app that never stops changing the bar cannot put it
-//!   off. An open context menu keeps the menu it was opened with.
+//!   ([`post_release`]). A choice from a menu therefore always meets the
+//!   bar it was made from. Changes that come while that message is on its
+//!   way go with it, so an app that never stops changing the bar cannot put
+//!   it off. A command posted with no menu open may then come behind the
+//!   change; it finds no item and does nothing. An open context menu keeps the menu it was opened with.
 //! * **Choosing.** An enabled item with `action: true` reports
 //!   `MenuAction` with the window whose bar it was (the key window). A role
 //!   item without an action performs the platform's behaviour: the editing
@@ -48,6 +51,7 @@
 //!   `ContextMenuClosed`.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -80,8 +84,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_PASTE, WM_UNDO,
 };
 
-/// The first command id of the bar's items.
-const BAR_FIRST_COMMAND: u16 = 1;
+/// The command ids of the bars' items: each bar takes the range the one
+/// before it did not. A command in the queue is at most one bar late, as a
+/// change after that one waits behind it ([`post_release`]).
+const BAR_COMMANDS: [Range<u16>; 2] = [1..0x4000, 0x4000..CONTEXT_FIRST_COMMAND];
 /// The first command id of a context menu's items.
 const CONTEXT_FIRST_COMMAND: u16 = 0x8000;
 /// `EM_SETSEL`, for the `SelectAll` role.
@@ -103,6 +109,10 @@ pub(super) struct MenuState {
     bar: Option<Vec<NativeMenu>>,
     /// The bar's command ids.
     bar_commands: CommandIds,
+    /// Whether the next bar takes the second of [`BAR_COMMANDS`].
+    second_range: bool,
+    /// The range the bar took.
+    bar_range: Range<u16>,
     /// Each open window's bar `HMENU` (destroyed with the window, or when
     /// replaced).
     window_menus: HashMap<u32, HMENU>,
@@ -356,12 +366,11 @@ pub(super) fn release(shared: &Rc<Shared>, release: usize, turn: isize) {
     }
 }
 
-/// `Mutation::SetMenuBar`, or a `SetMenuItemState` for the bar. A command of
-/// the bar may be in the queue, whose 16-bit id would name an item of the
-/// next one, so the update takes its place behind it, and waits for a menu
-/// that is open. A command comes only from a menu, which ends the release
-/// on its way as it opens: without one, that release will do for this
-/// update too. With no bar there is no such command.
+/// `Mutation::SetMenuBar`, or a `SetMenuItemState` for the bar. A choice
+/// from the bar may be in the queue, so the update takes its place behind
+/// it, and waits for a menu that is open. A choice comes only from a menu,
+/// which ends the release on its way as it opens: without one, that release
+/// will do for this update too. With no bar there is no choice to wait for.
 pub(super) fn update_bar(shared: &Rc<Shared>, update: Mutation) {
     let mut guard = shared.menus.borrow_mut();
     let state = &mut *guard;
@@ -404,10 +413,15 @@ fn set_menu_bar(shared: &Rc<Shared>, menus: Option<Vec<NativeMenu>>) {
     state.bar = menus.map(|menus| menus.iter().map(menu_logic::for_windows).collect());
     state.window_menus.clear();
     let bar = state.bar.clone();
+    if bar.is_some() {
+        state.bar_range = BAR_COMMANDS[usize::from(state.second_range)].clone();
+        state.second_range = !state.second_range;
+    }
+    let range = state.bar_range.clone();
     drop(state);
     for (id, hwnd, dpi) in windows {
         let menu = bar.as_deref().and_then(|menus| {
-            let mut commands = CommandIds::starting_at(BAR_FIRST_COMMAND);
+            let mut commands = CommandIds::within(range.clone());
             let menu = build_bar(menus, &mut commands);
             // Every window's tree allocates the same ids in the same order.
             shared.menus.borrow_mut().bar_commands = commands;
@@ -423,7 +437,7 @@ fn set_menu_bar(shared: &Rc<Shared>, menus: Option<Vec<NativeMenu>>) {
     }
     if bar.is_some() && shared.menus.borrow().window_menus.is_empty() {
         // No window yet: allocate the ids now, for the shortcuts.
-        let mut commands = CommandIds::starting_at(BAR_FIRST_COMMAND);
+        let mut commands = CommandIds::within(range);
         if let Some(menu) = bar.as_deref().and_then(|m| build_bar(m, &mut commands)) {
             // SAFETY: a menu we just created and attached to nothing.
             unsafe {
@@ -436,11 +450,14 @@ fn set_menu_bar(shared: &Rc<Shared>, menus: Option<Vec<NativeMenu>>) {
 
 /// A window was just created: give it the app's bar, if there is one.
 pub(super) fn window_created(shared: &Rc<Shared>, window: WindowId, hwnd: HWND, dpi: u32) {
-    let bar = shared.menus.borrow().bar.clone();
+    let (bar, range) = {
+        let state = shared.menus.borrow();
+        (state.bar.clone(), state.bar_range.clone())
+    };
     let Some(bar) = bar else {
         return;
     };
-    let mut commands = CommandIds::starting_at(BAR_FIRST_COMMAND);
+    let mut commands = CommandIds::within(range);
     if let Some(menu) = build_bar(&bar, &mut commands) {
         attach(hwnd, dpi, Some(menu));
         shared

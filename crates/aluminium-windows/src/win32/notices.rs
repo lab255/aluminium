@@ -377,6 +377,7 @@ fn created(data: &CallbackData, dialog: HWND) {
     if data.link.get().cancelled {
         click(dialog, IDCANCEL.0);
     } else {
+        DialogKeys::created(dialog);
         data.answering.created(dialog);
     }
 }
