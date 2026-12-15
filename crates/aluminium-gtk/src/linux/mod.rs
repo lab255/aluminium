@@ -1228,13 +1228,24 @@ fn create_window(
     // decorations (always, with libadwaita) take their frame out of the
     // default size, so the first allocation is short by it. That is
     // corrected once by growing the default size by the difference.
-    let requested = Cell::new(Some((width.round() as i32, height.round() as i32)));
+    // The minimum comes first on each axis.
+    let requested = Cell::new(Some((
+        width.max(min_width).round() as i32,
+        height.max(min_height).round() as i32,
+    )));
     let gtk_window = window.downgrade();
     root.connect_resized(move |w, h| {
         if let (Some((want_w, want_h)), Some(window)) = (requested.take(), gtk_window.upgrade()) {
-            let (dw, dh) = (want_w - w, want_h - h);
-            let frame = |d: i32| (0..=MAX_DECORATION).contains(&d);
-            if (dw, dh) != (0, 0) && frame(dw) && frame(dh) {
+            // Each axis by itself: a minimum may stretch only one.
+            let short = |d: i32| {
+                if (1..=MAX_DECORATION).contains(&d) {
+                    d
+                } else {
+                    0
+                }
+            };
+            let (dw, dh) = (short(want_w - w), short(want_h - h));
+            if (dw, dh) != (0, 0) {
                 let (default_w, default_h) = window.default_size();
                 window.set_default_size(default_w + dw, default_h + dh);
             }
