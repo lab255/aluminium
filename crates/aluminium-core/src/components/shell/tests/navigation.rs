@@ -986,3 +986,158 @@ fn a_plain_count_on_the_selected_row_reads_in_the_label_colour() {
     ui.flush();
     assert_ne!(colour(&ui, "3"), colour(&ui, "Inbox"), "not selected");
 }
+
+/// Each pane's content can read the width it is shown at, which is the
+/// width it is laid out at: beside the sidebar, after the divider moves,
+/// in a narrower window, and while a pane is hidden.
+#[test]
+fn a_pane_knows_the_width_it_is_shown_at() {
+    use crate::components::shell::use_pane_width;
+    use crate::reactive::Memo;
+    // A view as wide as its pane, saying how wide that is meant to be.
+    fn pane(id: &'static str, slot: Signal<Option<Memo<f32>>>) -> Column {
+        slot.set(Some(use_pane_width()));
+        Column::new()
+            .grow()
+            .child(TextInput::new().width_percent(100.0).test_id(id))
+    }
+    for (name, platform) in PLATFORMS {
+        for caps in CAPS {
+            for detail in [false, true] {
+                let current = signal(Some("inbox"));
+                let shown = signal(false);
+                let slots: [Signal<Option<Memo<f32>>>; 4] = std::array::from_fn(|_| signal(None));
+                let ids = ["sidebar", "content", "detail", "inspector"];
+                let app = App::new().window(
+                    Window::new("Panes", move || {
+                        let _ = current;
+                        let mut split = NavigationSplit::new(
+                            move || pane(ids[0], slots[0]),
+                            move || pane(ids[1], slots[1]),
+                        )
+                        .inspector(Inspector::new(move || pane(ids[3], slots[3])));
+                        if detail {
+                            split = split
+                                .detail(move || pane(ids[2], slots[2]))
+                                .detail_shown(shown);
+                        }
+                        split.into()
+                    })
+                    .size(1400.0, 500.0),
+                );
+                let mut ui = mount(app, platform, caps);
+                let check = |ui: &HeadlessUi, when: &str| {
+                    for (i, id) in ids.into_iter().enumerate() {
+                        let Some(width) = slots[i].get() else {
+                            assert!(!detail && i == 2, "{id} was built");
+                            continue;
+                        };
+                        let widget = ui.find_by_test_id(id).expect(id);
+                        let want = match ui.is_hidden(widget) {
+                            true => 0.0,
+                            false => ui.absolute_frame(widget).width,
+                        };
+                        assert!(
+                            (width.get() - want).abs() <= 1.0,
+                            "{name} {caps:?} detail {detail} {when}: {id} reads {}, is {want}",
+                            width.get()
+                        );
+                    }
+                };
+                check(&ui, "at open");
+                if caps != Caps::NoToolbarsOrSplits {
+                    let split = ui.only(WidgetKind::SplitView);
+                    ui.drag_divider(split, 0, 300.0).unwrap();
+                    check(&ui, "after a drag");
+                }
+                // The inspector hides, then the sidebar.
+                ui.resize(W, 900.0, 500.0);
+                check(&ui, "at a medium width");
+                ui.resize(W, 500.0, 500.0);
+                check(&ui, "at compact width");
+                shown.set(true);
+                ui.flush();
+                check(&ui, "with the detail over the content");
+                ui.resize(W, 1400.0, 500.0);
+                check(&ui, "wide again");
+            }
+        }
+    }
+}
+
+/// Outside a split it is the window's width, and a split inside a pane
+/// shares that pane's.
+#[test]
+fn a_pane_width_is_of_the_innermost_split() {
+    use crate::components::shell::use_pane_width;
+    let read = signal(None);
+    let app = App::new().window(
+        Window::new("Nested", move || {
+            let window = use_pane_width();
+            assert_eq!(window.get(), 1400.0);
+            NavigationSplit::new(
+                || Text::new("outer"),
+                move || {
+                    NavigationSplit::new(
+                        || Text::new("inner"),
+                        move || {
+                            read.set(Some(use_pane_width()));
+                            TextInput::new().width_percent(100.0)
+                        },
+                    )
+                },
+            )
+            .into()
+        })
+        .size(1400.0, 500.0),
+    );
+    let ui = mount(app, Platform::Windows, Caps::Full);
+    let field = ui.absolute_frame(ui.only(WidgetKind::TextInput));
+    assert_eq!(read.get().expect("built").get(), field.width);
+}
+
+/// A tab bar is a named choice of one: a radio group of radio buttons, as
+/// the segmented strip is, rather than buttons that do not say they are
+/// alternatives.
+#[test]
+fn a_tab_bar_is_a_named_group_of_options() {
+    use crate::components::shell::TabsStyle;
+    use crate::protocol::AccessibilityRole;
+    for (name, platform) in PLATFORMS {
+        let current = signal(0u8);
+        let app = App::new().window(Window::new("t", move || {
+            Tabs::new(current)
+                .style(TabsStyle::Bar)
+                .label("Sections")
+                .tab(Tab::new(0, "One", || Text::new("one")))
+                .tab(Tab::new(1, "Two", || Text::new("two")))
+                .into()
+        }));
+        let mut ui = mount(app, platform, Caps::Full);
+        let tabs = tagged(&ui, tags::TAB);
+        assert_eq!(tabs.len(), 2, "{name}");
+        for (i, &tab) in tabs.iter().enumerate() {
+            let widget = ui.widget(tab);
+            assert_eq!(
+                widget.a11y_role,
+                Some(AccessibilityRole::RadioButton),
+                "{name}"
+            );
+            assert_eq!(widget.chrome.a11y_selected, i == 0, "{name}");
+        }
+        let group = ui
+            .widgets
+            .iter()
+            .find(|(_, w)| w.a11y_label.as_deref() == Some("Sections"))
+            .map(|(id, _)| *id)
+            .unwrap_or_else(|| panic!("{name}: the strip is named"));
+        assert_eq!(
+            ui.widget(group).a11y_role,
+            Some(AccessibilityRole::RadioGroup),
+            "{name}"
+        );
+        ui.click_id(tabs[1]);
+        assert_eq!(current.get(), 1, "{name}");
+        assert!(ui.widget(tabs[1]).chrome.a11y_selected, "{name}");
+    }
+}
