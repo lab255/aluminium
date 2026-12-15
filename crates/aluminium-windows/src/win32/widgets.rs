@@ -188,7 +188,10 @@ pub(super) fn create_widget(
         WidgetKind::WebView if super::web_view::register_class(shared.hinstance) => {
             (super::web_view::HOST_CLASS, super::web_view::style())
         }
-        WidgetKind::LogView => (WC_EDIT, super::log_view::style()),
+        WidgetKind::LogView => (
+            WC_EDIT,
+            super::log_view::style(super::log_view::wraps(&props)),
+        ),
         // An empty STATIC keeps the id valid for the frames, props and
         // destroy the core will still send for it.
         other => {
@@ -773,6 +776,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 }
             }
         }
+        Prop::Wrap(wrap) if kind == K::LogView => super::log_view::set_wrap(wrap),
         Prop::Wrap(wrap) => {
             if kind == K::Label {
                 if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {

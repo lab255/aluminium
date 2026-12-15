@@ -1,9 +1,13 @@
 //! `WidgetKind::LogView`: a read-only, monospaced, scrolling `EDIT` that
 //! only grows (contract: "Log views").
 //!
-//! * **The control.** A multi-line `EDIT` with `ES_READONLY`, both scroll
-//!   bars and no word wrap (`ES_AUTOHSCROLL`), so a log line is one line
-//!   on screen and long lines scroll sideways. Its text limit is lifted
+//! * **The control.** A multi-line `EDIT` with `ES_READONLY` and a
+//!   vertical scroll bar. It word-wraps long lines by default; with
+//!   `Wrap(false)` it has no word wrap (`ES_AUTOHSCROLL`) and a horizontal
+//!   scroll bar (`WS_HSCROLL`), so a log line is one line on screen and
+//!   long lines scroll sideways. An `EDIT` decides wrapping when it is
+//!   created, so the `Wrap` in `Create`'s props decides it, and a later
+//!   `Wrap` is ignored (contract: "Log views"). Its text limit is lifted
 //!   (`EM_SETLIMITTEXT(0)`). The face is Cascadia Mono where installed
 //!   (Windows 11), else Consolas. It is a tab stop, so a keyboard user
 //!   can reach, scroll and copy it, and it paints the edit background
@@ -144,19 +148,33 @@ fn excess(lines: &VecDeque<usize>, max: u32) -> (usize, usize) {
 // Lifecycle
 // ---------------------------------------------------------------------------
 
-/// The window style of a log view's `EDIT`.
-pub(super) fn style() -> windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE {
+/// Whether a log view created with `props` wraps long lines (the core's
+/// default, unless `Wrap(false)` is among them).
+pub(super) fn wraps(props: &[aluminium_core::protocol::Prop]) -> bool {
+    !props
+        .iter()
+        .any(|p| matches!(p, aluminium_core::protocol::Prop::Wrap(false)))
+}
+
+/// The window style of a log view's `EDIT`: a multi-line `EDIT` without
+/// `ES_AUTOHSCROLL` word-wraps, and one with it (and `WS_HSCROLL`)
+/// scrolls sideways instead.
+pub(super) fn style(wrap: bool) -> windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE {
     use windows::Win32::UI::WindowsAndMessaging::{
         ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, WINDOW_STYLE, WS_BORDER,
         WS_CHILD, WS_HSCROLL, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
     };
-    WS_CHILD
+    let base = WS_CHILD
         | WS_VISIBLE
         | WS_TABSTOP
         | WS_BORDER
         | WS_VSCROLL
-        | WS_HSCROLL
-        | WINDOW_STYLE((ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_AUTOHSCROLL) as u32)
+        | WINDOW_STYLE((ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32);
+    if wrap {
+        base
+    } else {
+        base | WS_HSCROLL | WINDOW_STYLE(ES_AUTOHSCROLL as u32)
+    }
 }
 
 /// A log view's `EDIT` was created: lift its text limit, track the user's
@@ -278,6 +296,11 @@ pub(super) fn set_max_lines(shared: &Shared, id: WidgetId, max: u32) {
         }
     }
 }
+
+/// `Prop::Wrap`: decided by `Create`'s props (see `wraps`). An `EDIT`
+/// cannot change its wrapping once it exists, so a later, different value
+/// is ignored (contract: "Log views").
+pub(super) fn set_wrap(_wrap: bool) {}
 
 pub(super) fn set_follow_tail(shared: &Shared, id: WidgetId, follow: bool) {
     let mut logs = shared.appliance.logs.borrow_mut();
