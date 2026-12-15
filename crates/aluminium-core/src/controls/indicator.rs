@@ -6,10 +6,11 @@ use super::dispatch::{reader, take_value, Common};
 use super::glyphs;
 use super::shell::{Keys, Shell};
 use super::state::{Machine, Painter};
-use crate::protocol::{AccessibilityRole, ControlSize, Key, Prop, Stroke};
+use crate::protocol::{AccessibilityRole, ColorValue, ControlSize, Key, Prop, Rgba, Stroke};
 use crate::reactive::{effect, signal, untrack, Signal};
 use crate::style::Align;
-use crate::theme::{use_theme, ComponentStyle, Space, Theme, ThemeHandle};
+use crate::theme::kit::color_space::contrast_ratio;
+use crate::theme::{use_theme, Color, ColorToken, ComponentStyle, Space, Theme, ThemeHandle};
 use crate::view::{
     Dyn, Element, ElementBuilder, Reactive, Row, Shape, Spacer, Surface, Text, View,
 };
@@ -129,6 +130,30 @@ pub(super) fn glyph(
     })
 }
 
+/// The colour of an on switch's thumb or a selected radio button's dot,
+/// which the style gives as `color`, white.
+///
+/// At high contrast a kit's accent lightens under a dark label, and white
+/// can fall below 3:1 on it; there the mark takes the label's colour, which
+/// is solved on the accent. At standard contrast it stays white on any
+/// accent, as it does in a platform preset.
+fn mark_on_accent(handle: &ThemeHandle, theme: &Theme, color: Option<Color>) -> Option<Color> {
+    const WHITE: Rgba = Rgba::rgb(255, 255, 255);
+    let high = theme.native_palette.is_none()
+        && color == Some(Color::Rgba(WHITE))
+        && theme.contrast.is_high(handle.increase_contrast());
+    if !high {
+        return color;
+    }
+    match theme.resolve_with(ColorToken::Accent, handle.appearance(), true) {
+        ColorValue::Rgba(accent) if contrast_ratio(WHITE, accent) < 3.0 => {
+            Some(ColorToken::OnAccent.into())
+        }
+        // A system accent is the platform's, and so is what reads on it.
+        _ => color,
+    }
+}
+
 fn toggle(props: ToggleProps, events: ToggleEvents, common: Common, switch: bool) -> View {
     let theme = use_theme();
     let machine = Machine::new(reader(props.enabled));
@@ -164,7 +189,15 @@ fn toggle(props: ToggleProps, events: ToggleEvents, common: Common, switch: bool
         }
         let thumb = Painter {
             theme: theme.clone(),
-            pick: Rc::new(thumb_style),
+            pick: {
+                let handle = theme.clone();
+                Rc::new(move |t: &Theme| {
+                    let mut thumb = thumb_style(t);
+                    let on = &mut thumb.selected.background;
+                    *on = mark_on_accent(&handle, t, *on);
+                    thumb
+                })
+            },
             flags,
             cap: None,
         };
@@ -473,11 +506,17 @@ fn radio_row(
     };
     let circle = Painter {
         theme: theme.clone(),
-        pick: Rc::new(|t: &Theme| {
-            // The dot is drawn in the foreground; the selected circle keeps
-            // its accent fill.
-            t.components.radio
-        }),
+        pick: {
+            let handle = theme.clone();
+            Rc::new(move |t: &Theme| {
+                // The dot is drawn in the foreground; the selected circle
+                // keeps its accent fill.
+                let mut radio = t.components.radio;
+                let dot = &mut radio.rest.foreground;
+                *dot = mark_on_accent(&handle, t, *dot);
+                radio
+            })
+        },
         flags,
         cap: None,
     };

@@ -1367,6 +1367,18 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
     tagged(surface, tags::LIST).into()
 }
 
+/// The state a row is drawn in, for a view in it (a sidebar's badge) whose
+/// colour depends on the row's fill: context of the accessory's scope.
+#[derive(Clone)]
+pub(crate) struct DrawnState(Rc<dyn Fn() -> ControlState>);
+
+impl DrawnState {
+    /// The state now (tracked).
+    pub(crate) fn get(&self) -> ControlState {
+        (self.0)()
+    }
+}
+
 /// How rows are painted in each state, resolved once per list against
 /// the theme and appearance in scope, so a row's props only pick a value
 /// (rows are many; the theme lookups are not repeated per row).
@@ -1608,7 +1620,13 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
         }
         content = content.child(Column::new().grow().children(texts));
         if let Some(accessory) = accessory {
-            content = content.child(accessory);
+            // Rows are built in one scope, so the row's state is context of
+            // a scope of the accessory's own.
+            let drawn = DrawnState(row_state.clone());
+            content = content.child(super::scoped(move || {
+                crate::reactive::provide_context(drawn);
+                accessory
+            }));
         }
         surface.child(content)
     };

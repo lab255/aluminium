@@ -345,6 +345,17 @@ and dialog levels, at rest, under `FillHover` and under `FillPressed`:
   dark label on a light accent in light appearance, where a 7:1 accent would
   fall below 3:1 against the window. There the label turns white and the
   accent darkens.
+* An on switch's knob and a selected radio button's dot are white. At high
+  contrast, where white would be under 3:1 on the lighter accent (in dark
+  appearance), they take `OnAccent` instead.
+* **Known limit:** the selected row of a list without focus is drawn with
+  `FillPressed`, so at high contrast its fill is visible but well under 3:1
+  against the list (1.2:1 to 1.3:1 in the house kit). No fill can do better and
+  stay a wash: 3:1 against the surface and 7:1 under the text multiply to
+  21:1, the whole range from black to white, and no kit's surfaces span it.
+  It would take an edge that only high contrast draws. The row's selected
+  state still reaches accessibility, and the row takes the solid accent when
+  the list has focus.
 * A status colour is text first. On a prominent destructive button, where
   `Danger` is the fill, a kit's label is `ControlBackground`, which `Danger`
   is solved against.

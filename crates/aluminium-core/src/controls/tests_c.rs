@@ -1749,3 +1749,98 @@ fn a_switch_knob_and_radio_dot_stay_white_on_a_light_accent() {
         "a white knob with its own border"
     );
 }
+
+/// At high contrast a kit's accent lightens under a dark label, so a white
+/// knob or dot could fall to 2.7:1 on it. There they take the label's
+/// colour; wherever white reads at 3:1, and at standard contrast, they stay
+/// white. Follows the platform's contrast setting without a rebuild.
+#[test]
+fn a_switch_knob_and_radio_dot_stand_out_on_a_high_contrast_accent() {
+    use crate::protocol::{Appearance, ColorValue, Environment, Rgba, WidgetKind};
+    use crate::theme::kit::{color_space::contrast_ratio, DesignKit};
+    use crate::theme::{ColorToken, ControlStyle, Theme, ThemeScope};
+    use crate::view::{RadioGroup, Switch};
+    const WHITE: Rgba = Rgba::rgb(255, 255, 255);
+    // (the knob, the dot) as drawn.
+    let marks = |theme: Theme, appearance, increase_contrast| {
+        let mut ui = ui(move || {
+            ThemeScope::new(
+                signal(theme.clone()),
+                Column::new()
+                    .child(
+                        Switch::new()
+                            .checked(|| true)
+                            .a11y_label("On")
+                            .control_style(ControlStyle::Themed),
+                    )
+                    .child(
+                        RadioGroup::new(["X", "Y"])
+                            .selected(|| 0)
+                            .a11y_label("R")
+                            .control_style(ControlStyle::Themed),
+                    ),
+            )
+            .into()
+        });
+        ui.set_appearance(appearance);
+        ui.set_environment(Environment {
+            increase_contrast,
+            ..Environment::default()
+        });
+        ui.flush();
+        let dot = ui
+            .widgets
+            .values()
+            .find(|w| w.kind == WidgetKind::Shape && w.fill.is_some() && !w.hidden)
+            .and_then(|w| w.fill)
+            .expect("the dot");
+        // The thumb is the surface with nothing in it.
+        let knob = ui
+            .widgets
+            .iter()
+            .filter(|(_, w)| w.kind == WidgetKind::Surface && w.border_width > 0.0)
+            .filter(|(id, _)| {
+                ui.native_children(crate::protocol::NativeParent::SurfaceContent(**id))
+                    .is_empty()
+            })
+            .filter_map(|(_, w)| w.background)
+            .collect::<Vec<_>>();
+        assert_eq!(knob.len(), 1, "one thumb");
+        (knob[0], dot)
+    };
+    for kit in [
+        DesignKit::aluminium(),
+        DesignKit::fluent(),
+        DesignKit::graphite(),
+        DesignKit::sorbet(),
+        DesignKit::paper(),
+    ] {
+        let theme = kit.build();
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            for high in [false, true] {
+                let color = |token| match theme.resolve_with(token, appearance, high) {
+                    ColorValue::Rgba(c) => c,
+                    other => panic!("{other:?}"),
+                };
+                let accent = color(ColorToken::Accent);
+                let (knob, dot) = marks(theme.clone(), appearance, high);
+                let place = format!("{} {appearance:?} high {high}", kit.name);
+                assert_eq!(knob, dot, "{place}");
+                let ratio = contrast_ratio(knob, accent);
+                assert!(ratio >= 3.0, "{place}: {ratio:.2}:1");
+                let white_reads = contrast_ratio(WHITE, accent) >= 3.0;
+                let want = if white_reads {
+                    WHITE
+                } else {
+                    color(ColorToken::OnAccent)
+                };
+                assert_eq!(knob, want, "{place}");
+                assert_eq!(white_reads, !(high && appearance == Appearance::Dark));
+            }
+        }
+    }
+    for preset in [Theme::macos(), Theme::fluent(), Theme::adwaita()] {
+        let marks = marks(preset, Appearance::Dark, true);
+        assert_eq!(marks, (WHITE, WHITE), "a preset's marks stay white");
+    }
+}

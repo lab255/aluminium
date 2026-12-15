@@ -1,6 +1,6 @@
 //! NavigationSplit, Sidebar, Inspector and Tabs.
 
-use super::{mount, tagged, Caps, CAPS, PLATFORMS};
+use super::{mount, mount_themed, tagged, Caps, CAPS, PLATFORMS};
 use crate::components::shell::{
     tags, Inspector, NavigationSplit, Sidebar, SidebarItem, SidebarSection, Tab, Tabs,
 };
@@ -985,4 +985,76 @@ fn a_plain_count_on_the_selected_row_reads_in_the_label_colour() {
     current.set(Some("sent"));
     ui.flush();
     assert_ne!(colour(&ui, "3"), colour(&ui, "Inbox"), "not selected");
+}
+
+/// On a selected macOS sidebar row, a kit's count takes the colour solved on
+/// the fill the row draws: the selected label on the accent while the list
+/// has focus, the label on the pressed wash while it has not. A preset's
+/// count keeps the label in both.
+#[test]
+fn a_selected_rows_count_reads_on_its_fill_in_a_kit() {
+    use crate::components::content::tags::{LIST, LIST_ROW};
+    use crate::protocol::{Appearance, ColorValue, Rgba};
+    use crate::theme::kit::color_space::{composite, contrast_ratio};
+    use crate::theme::kit::DesignKit;
+    use crate::theme::{ColorToken, Contrast, Theme};
+    // The count's colour and the row's fill, unfocused then focused.
+    let looks = |theme: Theme, appearance| {
+        let app = mail(signal(Some("inbox")), false).theme(theme);
+        let mut ui = mount_themed(app, Platform::MacOS, Caps::Full);
+        ui.set_appearance(appearance);
+        ui.flush();
+        let look = |ui: &HeadlessUi| {
+            let count = ui.find_by_text("3").expect("the count");
+            let row = tagged(ui, LIST_ROW)
+                .into_iter()
+                .find(|id| ui.widgets[id].chrome.a11y_selected)
+                .expect("the selected row");
+            (
+                ui.widgets[&count].text_color.expect("a colour"),
+                ui.widgets[&row].background.expect("a fill"),
+            )
+        };
+        let unfocused = look(&ui);
+        let list = tagged(&ui, LIST)[0];
+        ui.focus(list);
+        ui.flush();
+        (unfocused, look(&ui))
+    };
+    for kit in [
+        DesignKit::aluminium(),
+        DesignKit::fluent(),
+        DesignKit::graphite(),
+        DesignKit::sorbet(),
+        DesignKit::paper(),
+    ] {
+        for (contrast, min) in [(Contrast::Standard, 4.5), (Contrast::High, 7.0)] {
+            let theme = kit.clone().contrast(contrast).build_for(Platform::MacOS);
+            for appearance in [Appearance::Light, Appearance::Dark] {
+                let color = |token| -> Rgba {
+                    match theme.resolve(token, appearance) {
+                        ColorValue::Rgba(c) => c,
+                        other => panic!("{other:?}"),
+                    }
+                };
+                let (unfocused, focused) = looks(theme.clone(), appearance);
+                assert_eq!(focused.1, color(ColorToken::SelectedBackground));
+                assert_eq!(focused.0, color(ColorToken::SelectedLabel));
+                assert_eq!(unfocused.0, color(ColorToken::Label));
+                for (text, fill) in [unfocused, focused] {
+                    let fill = composite(fill, color(ColorToken::SidebarBackground));
+                    let ratio = contrast_ratio(text, fill);
+                    assert!(
+                        ratio >= min,
+                        "{} {contrast:?} {appearance:?}: {ratio:.2}:1",
+                        kit.name
+                    );
+                }
+            }
+        }
+    }
+    let preset = Theme::macos().with_color(ColorToken::Label, Rgba::rgb(1, 2, 3));
+    let (unfocused, focused) = looks(preset, Appearance::Light);
+    assert_eq!(unfocused.0, Rgba::rgb(1, 2, 3));
+    assert_eq!(focused.0, Rgba::rgb(1, 2, 3));
 }
