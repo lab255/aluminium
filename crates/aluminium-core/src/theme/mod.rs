@@ -36,6 +36,8 @@ mod typography;
 #[cfg(test)]
 mod defaults_tests;
 #[cfg(test)]
+mod golden_tests;
+#[cfg(test)]
 mod layout_tests;
 #[cfg(test)]
 mod preset_tests;

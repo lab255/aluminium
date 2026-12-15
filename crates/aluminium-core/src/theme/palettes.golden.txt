@@ -1,0 +1,305 @@
+Colours of the built-in themes. See golden_tests.rs.
+
+preset MacOS
+  token: light, dark | high contrast light, dark
+  Label: Label, Label | Label, Label
+  SecondaryLabel: SecondaryLabel, SecondaryLabel | SecondaryLabel, SecondaryLabel
+  TertiaryLabel: TertiaryLabel, TertiaryLabel | TertiaryLabel, TertiaryLabel
+  Accent: Accent, Accent | Accent, Accent
+  OnAccent: TextOnAccent, TextOnAccent | TextOnAccent, TextOnAccent
+  WindowBackground: WindowBackground, WindowBackground | WindowBackground, WindowBackground
+  ControlBackground: ControlBackground, ControlBackground | ControlBackground, ControlBackground
+  ElevatedBackground: ControlBackground, ControlBackground | ControlBackground, ControlBackground
+  Separator: Separator, Separator | Separator, Separator
+  FillHover: #0000000D, #FFFFFF12 | #0000001A, #FFFFFF1F
+  FillPressed: #0000001F, #FFFFFF26 | #00000033, #FFFFFF3D
+  FillDisabled: #0000000A, #FFFFFF0D | #0000000A, #FFFFFF0D
+  FocusRing: Accent, Accent | Accent, Accent
+  Danger: #FF3B30, #FF453A | #D70015, #FF6961
+  Warning: #FF9500, #FF9F0A | #C93400, #FFB340
+  Success: #28A745, #30D158 | #248A3D, #30DB5B
+  Link: Link, Link | Link, Link
+  SelectedBackground: SelectedContentBackground, SelectedContentBackground | SelectedContentBackground, SelectedContentBackground
+  SelectedLabel: #FFFFFF, #FFFFFF | #FFFFFF, #FFFFFF
+  GroupBackground: #0000000A, #FFFFFF0D | #0000000A, #FFFFFF0D
+  SidebarBackground: #E2E2E2, #2A2A2A | #E2E2E2, #2A2A2A
+  Placeholder: PlaceholderText, PlaceholderText | PlaceholderText, PlaceholderText
+  Scrim: #00000033, #00000066 | #00000033, #00000066
+  Info: #007AFF, #0A84FF | #0040DD, #409CFF
+  DangerBackground: #FF3B301F, #FF453A2E | #FF3B301F, #FF453A2E
+  WarningBackground: #FF95001F, #FF9F0A2E | #FF95001F, #FF9F0A2E
+  SuccessBackground: #28A7451F, #30D1582E | #28A7451F, #30D1582E
+  InfoBackground: #007AFF1A, #0A84FF2E | #007AFF1A, #0A84FF2E
+  Border: #00000026, #FFFFFF26 | #00000066, #FFFFFF66
+  StrongBorder: #00000080, #FFFFFF80 | #000000BF, #FFFFFFBF
+  AccentText: Accent, Accent | Accent, Accent
+  GroupBorder: #0000000F, #FFFFFF0F | #00000066, #FFFFFF66
+  slider track: Some(Token(FillPressed))
+  progress track: Some(Token(FillPressed))
+  switch track: Some(Token(FillPressed))
+
+preset Windows
+  token: light, dark | high contrast light, dark
+  Label: Label, Label | Label, Label
+  SecondaryLabel: SecondaryLabel, SecondaryLabel | SecondaryLabel, SecondaryLabel
+  TertiaryLabel: TertiaryLabel, TertiaryLabel | TertiaryLabel, TertiaryLabel
+  Accent: Accent, Accent | Accent, Accent
+  OnAccent: TextOnAccent, TextOnAccent | ControlBackground, ControlBackground
+  WindowBackground: #F3F3F3, #202020 | WindowBackground, WindowBackground
+  ControlBackground: #FFFFFFB3, #FFFFFF0F | ControlBackground, ControlBackground
+  ElevatedBackground: #F9F9F9, #2C2C2C | ControlBackground, ControlBackground
+  Separator: #0000000F, #FFFFFF15 | Separator, Separator
+  FillHover: #00000009, #FFFFFF0F | #00000009, #FFFFFF0F
+  FillPressed: #00000006, #FFFFFF0A | #00000006, #FFFFFF0A
+  FillDisabled: #F9F9F94D, #FFFFFF0B | #F9F9F94D, #FFFFFF0B
+  FocusRing: #000000E4, #FFFFFF | Label, Label
+  Danger: #C42B1C, #FF99A4 | Label, Label
+  Warning: #9D5D00, #FCE100 | Label, Label
+  Success: #0F7B0F, #6CCB5F | Label, Label
+  Link: Link, Link | Link, Link
+  SelectedBackground: #00000009, #FFFFFF0F | SelectedContentBackground, SelectedContentBackground
+  SelectedLabel: Label, Label | ControlBackground, ControlBackground
+  GroupBackground: #FFFFFFB3, #FFFFFF0D | ControlBackground, ControlBackground
+  SidebarBackground: #F3F3F3, #202020 | WindowBackground, WindowBackground
+  Placeholder: PlaceholderText, PlaceholderText | PlaceholderText, PlaceholderText
+  Scrim: #0000004D, #0000004D | #0000004D, #0000004D
+  Info: #005FB7, #60CDFF | Label, Label
+  DangerBackground: #FDE7E9, #442726 | ControlBackground, ControlBackground
+  WarningBackground: #FFF4CE, #433519 | ControlBackground, ControlBackground
+  SuccessBackground: #DFF6DD, #393D1B | ControlBackground, ControlBackground
+  InfoBackground: #F6F6F680, #FFFFFF08 | ControlBackground, ControlBackground
+  Border: #0000000F, #FFFFFF12 | Separator, Separator
+  StrongBorder: #00000072, #FFFFFF8B | Label, Label
+  AccentText: Link, Link | Link, Link
+  GroupBorder: #0000000F, #00000019 | Label, Label
+  slider track: Some(Token(FillPressed))
+  progress track: Some(Token(FillPressed))
+  switch track: Some(Token(FillPressed))
+
+preset Linux
+  token: light, dark | high contrast light, dark
+  Label: #000000CC, #FFFFFF | #000000, #FFFFFF
+  SecondaryLabel: #00000070, #FFFFFF8C | #000000B8, #FFFFFFCC
+  TertiaryLabel: #0000004D, #FFFFFF59 | #0000008C, #FFFFFF99
+  Accent: Accent, Accent | Accent, Accent
+  OnAccent: #FFFFFF, #FFFFFF | #FFFFFF, #FFFFFF
+  WindowBackground: #FAFAFA, #242424 | #FAFAFA, #242424
+  ControlBackground: #FFFFFF, #1E1E1E | #FFFFFF, #1E1E1E
+  ElevatedBackground: #FFFFFF, #383838 | #FFFFFF, #383838
+  Separator: #00000026, #FFFFFF26 | #00000080, #FFFFFF80
+  FillHover: #0000000E, #FFFFFF12 | #0000001A, #FFFFFF1F
+  FillPressed: #00000021, #FFFFFF29 | #00000033, #FFFFFF3D
+  FillDisabled: #0000000A, #FFFFFF0D | #0000000A, #FFFFFF0D
+  FocusRing: Accent, Accent | Accent, Accent
+  Danger: #C01C28, #FF7B63 | #C01C28, #FF7B63
+  Warning: #9C6E03, #F8E45C | #9C6E03, #F8E45C
+  Success: #1B8553, #8FF0A4 | #1B8553, #8FF0A4
+  Link: Link, Link | Link, Link
+  SelectedBackground: #0000001A, #FFFFFF1A | #0000001A, #FFFFFF1A
+  SelectedLabel: #000000CC, #FFFFFF | #000000, #FFFFFF
+  GroupBackground: #FFFFFF, #FFFFFF14 | #FFFFFF, #FFFFFF14
+  SidebarBackground: #EBEBEB, #303030 | #EBEBEB, #303030
+  Placeholder: #00000066, #FFFFFF80 | #0000008C, #FFFFFF99
+  Scrim: #00000033, #00000080 | #00000033, #00000080
+  Info: #1C71D8, #78AEED | #1C71D8, #78AEED
+  DangerBackground: #E01B241F, #C01C2833 | #E01B241F, #C01C2833
+  WarningBackground: #E5A50A26, #CD930933 | #E5A50A26, #CD930933
+  SuccessBackground: #2EC27E26, #26A26933 | #2EC27E26, #26A26933
+  InfoBackground: #3584E41F, #3584E433 | #3584E41F, #3584E433
+  Border: #00000024, #FFFFFF26 | #00000080, #FFFFFF80
+  StrongBorder: #00000073, #FFFFFF73 | #000000CC, #FFFFFFCC
+  AccentText: Link, Link | Link, Link
+  GroupBorder: #00000608, #00000000 | #00000080, #FFFFFF80
+  slider track: Some(Token(FillPressed))
+  progress track: Some(Token(FillPressed))
+  switch track: Some(Token(FillPressed))
+
+kit Aluminium
+  token: light, dark | high contrast light, dark
+  Label: #1B1B1B, #F8F8F8 | #020202, #FFFFFF
+  SecondaryLabel: #52565B, #A5AAB0 | #35373A, #CDD0D4
+  TertiaryLabel: #656B72, #868D93 | #52575C, #A4AAAF
+  Accent: #3A5AD8, #547AFB | #3A5AD8, #547AFB
+  OnAccent: #FFFFFF, #0D0D0D | #FFFFFF, #0D0D0D
+  WindowBackground: #F7F8F8, #101111 | #F7F8F8, #101111
+  ControlBackground: #FFFFFF, #191A1B | #FFFFFF, #191A1B
+  ElevatedBackground: #FFFFFF, #222426 | #FFFFFF, #222426
+  Separator: #1B1B1B24, #F8F8F824 | #1B1B1B6C, #F8F8F86C
+  FillHover: #1B1B1B0D, #F8F8F812 | #1B1B1B1A, #F8F8F824
+  FillPressed: #1B1B1B1A, #F8F8F824 | #1B1B1B33, #F8F8F847
+  FillDisabled: #1B1B1B0A, #F8F8F80D | #1B1B1B0A, #F8F8F80D
+  FocusRing: #3A5AD8, #4062E1 | #3A5AD8, #5A82FF
+  Danger: #D63331, #FF7266 | #D63331, #FF7266
+  Warning: #A16500, #E19000 | #A16500, #E19000
+  Success: #00843C, #53BE70 | #00843C, #53BE70
+  Link: #3A5AD8, #5D84FF | #2840BD, #8CACFF
+  SelectedBackground: #3A5AD8, #547AFB | #3A5AD8, #547AFB
+  SelectedLabel: #FFFFFF, #0D0D0D | #FFFFFF, #0D0D0D
+  GroupBackground: #FFFFFF, #191A1B | #FFFFFF, #191A1B
+  SidebarBackground: #ECEEF0, #0D0D0D | #ECEEF0, #0D0D0D
+  Placeholder: #656B72, #868D93 | #52575C, #A4AAAF
+  Scrim: #00000059, #0000008C | #00000059, #0000008C
+  Info: #1375C6, #52A9FE | #1375C6, #52A9FE
+  DangerBackground: #FFE9E6, #47211D | #FFE9E6, #47211D
+  WarningBackground: #FFEBD5, #412805 | #FFEBD5, #412805
+  SuccessBackground: #DCF7E1, #14361D | #DCF7E1, #14361D
+  InfoBackground: #E2F0FF, #142F4B | #E2F0FF, #142F4B
+  Border: #1B1B1B33, #F8F8F833 | #1B1B1B86, #F8F8F886
+  StrongBorder: #7E848A, #72787E | #484C51, #B2B6BB
+  AccentText: #3A5AD8, #5D84FF | #2840BD, #8CACFF
+  GroupBorder: #1B1B1B24, #F8F8F824 | #1B1B1B6C, #F8F8F86C
+  slider track: Some(Token(FillPressed))
+  progress track: Some(Token(FillPressed))
+  switch track: Some(Token(FillPressed))
+
+kit Fluent
+  token: light, dark | high contrast light, dark
+  Label: #1B1B1B, #F8F8F8 | #020202, #FFFFFF
+  SecondaryLabel: #575757, #A7A7A7 | #373737, #D0D0D0
+  TertiaryLabel: #6A6A6A, #8C8C8C | #565656, #A9A9A9
+  Accent: #0078D4, #2388E6 | #0078D4, #2388E6
+  OnAccent: #FFFFFF, #0D0D0D | #FFFFFF, #0D0D0D
+  WindowBackground: #F8F8F8, #111111 | #F8F8F8, #111111
+  ControlBackground: #FFFFFF, #1A1A1A | #FFFFFF, #1A1A1A
+  ElevatedBackground: #FFFFFF, #242424 | #FFFFFF, #242424
+  Separator: #1B1B1B24, #F8F8F824 | #1B1B1B6C, #F8F8F86C
+  FillHover: #1B1B1B0D, #F8F8F812 | #1B1B1B1A, #F8F8F824
+  FillPressed: #1B1B1B1A, #F8F8F824 | #1B1B1B33, #F8F8F847
+  FillDisabled: #1B1B1B0A, #F8F8F80D | #1B1B1B0A, #F8F8F80D
+  FocusRing: #0078D4, #0078D4 | #006EC3, #278DEA
+  Danger: #D63331, #FF7266 | #D63331, #FF7266
+  Warning: #A16500, #E19000 | #A16500, #E19000
+  Success: #00843C, #53BE70 | #00843C, #53BE70
+  Link: #006CC2, #278FEC | #005093, #6BB3FF
+  SelectedBackground: #0078D4, #2388E6 | #0078D4, #2388E6
+  SelectedLabel: #FFFFFF, #0D0D0D | #FFFFFF, #0D0D0D
+  GroupBackground: #FFFFFF, #1A1A1A | #FFFFFF, #1A1A1A
+  SidebarBackground: #EEEEEE, #0D0D0D | #EEEEEE, #0D0D0D
+  Placeholder: #6A6A6A, #8C8C8C | #565656, #A9A9A9
+  Scrim: #00000059, #0000008C | #00000059, #0000008C
+  Info: #1475C6, #52A9FE | #1475C6, #52A9FE
+  DangerBackground: #FFE9E6, #47211D | #FFE9E6, #47211D
+  WarningBackground: #FFEBD5, #412805 | #FFEBD5, #412805
+  SuccessBackground: #DCF7E1, #14361D | #DCF7E1, #14361D
+  InfoBackground: #E2F0FF, #142F4B | #E2F0FF, #142F4B
+  Border: #1B1B1B33, #F8F8F833 | #1B1B1B86, #F8F8F886
+  StrongBorder: #838383, #777777 | #4C4C4C, #B6B6B6
+  AccentText: #006CC2, #278FEC | #005093, #6BB3FF
+  GroupBorder: #1B1B1B24, #F8F8F824 | #1B1B1B6C, #F8F8F86C
+  slider track: Some(Token(FillPressed))
+  progress track: Some(Token(FillPressed))
+  switch track: Some(Token(FillPressed))
+
+kit Graphite
+  token: light, dark | high contrast light, dark
+  Label: #1B1B1B, #F8F8F8 | #020202, #FFFFFF
+  SecondaryLabel: #4D4E50, #B2B3B5 | #363738, #CFD0D1
+  TertiaryLabel: #68696B, #8A8C8E | #555658, #A7A9AB
+  Accent: #1F9E8F, #1F9E8F | #1F9E8F, #1F9E8F
+  OnAccent: #1B1B1B, #0D0D0D | #1B1B1B, #0D0D0D
+  WindowBackground: #F6F6F6, #101010 | #F6F6F6, #101010
+  ControlBackground: #FFFFFF, #1A1A1A | #FFFFFF, #1A1A1A
+  ElevatedBackground: #FFFFFF, #232424 | #FFFFFF, #232424
+  Separator: #1B1B1B2D, #F8F8F82D | #1B1B1B78, #F8F8F878
+  FillHover: #1B1B1B0D, #F8F8F812 | #1B1B1B1A, #F8F8F824
+  FillPressed: #1B1B1B1A, #F8F8F824 | #1B1B1B33, #F8F8F847
+  FillDisabled: #1B1B1B0A, #F8F8F80D | #1B1B1B0A, #F8F8F80D
+  FocusRing: #13988A, #1F9E8F | #00786D, #1F9E8F
+  Danger: #D5312F, #FF7266 | #D5312F, #FF7266
+  Warning: #9F6400, #E19000 | #9F6400, #E19000
+  Success: #00833B, #53BE70 | #00833B, #53BE70
+  Link: #00776B, #1F9E8F | #005850, #4FC0AE
+  SelectedBackground: #1F9E8F, #1F9E8F | #1F9E8F, #1F9E8F
+  SelectedLabel: #1B1B1B, #0D0D0D | #1B1B1B, #0D0D0D
+  GroupBackground: #FFFFFF, #1A1A1A | #FFFFFF, #1A1A1A
+  SidebarBackground: #EBECEC, #0D0D0D | #EBECEC, #0D0D0D
+  Placeholder: #68696B, #8A8C8E | #555658, #A7A9AB
+  Scrim: #00000059, #0000008C | #00000059, #0000008C
+  Info: #1173C4, #52A9FE | #1173C4, #52A9FE
+  DangerBackground: #FFE9E6, #47211D | #FFE9E6, #47211D
+  WarningBackground: #FFEBD5, #412805 | #FFEBD5, #412805
+  SuccessBackground: #DCF7E1, #14361D | #DCF7E1, #14361D
+  InfoBackground: #E2F0FF, #142F4B | #E2F0FF, #142F4B
+  Border: #1B1B1B3F, #F8F8F83F | #1B1B1B91, #F8F8F891
+  StrongBorder: #818385, #76787A | #4A4C4D, #B4B6B8
+  AccentText: #00776B, #1F9E8F | #005850, #4FC0AE
+  GroupBorder: #1B1B1B2D, #F8F8F82D | #1B1B1B78, #F8F8F878
+  slider track: Some(Token(FillPressed))
+  progress track: Some(Token(FillPressed))
+  switch track: Some(Token(FillPressed))
+
+kit Sorbet
+  token: light, dark | high contrast light, dark
+  Label: #1B1B1B, #F8F8F8 | #020202, #FFFFFF
+  SecondaryLabel: #615954, #ABA29C | #3A3633, #D4CFCB
+  TertiaryLabel: #746964, #938A83 | #5C5550, #B0A7A2
+  Accent: #E8590C, #E8590C | #E8590C, #E8590C
+  OnAccent: #1B1B1B, #0D0D0D | #1B1B1B, #0D0D0D
+  WindowBackground: #F9F8F8, #121111 | #F9F8F8, #121111
+  ControlBackground: #FFFFFF, #1B1A18 | #FFFFFF, #1B1A18
+  ElevatedBackground: #FFFFFF, #262321 | #FFFFFF, #262321
+  Separator: #1B1B1B1E, #F8F8F81E | #1B1B1B65, #F8F8F865
+  FillHover: #1B1B1B0D, #F8F8F812 | #1B1B1B1A, #F8F8F824
+  FillPressed: #1B1B1B1A, #F8F8F824 | #1B1B1B33, #F8F8F847
+  FillDisabled: #1B1B1B0A, #F8F8F80D | #1B1B1B0A, #F8F8F80D
+  FocusRing: #E8590C, #E8590C | #BE4500, #EB5C12
+  Danger: #D63331, #FF7266 | #D63331, #FF7266
+  Warning: #A16500, #E19000 | #A16500, #E19000
+  Success: #00843C, #53BE70 | #00843C, #53BE70
+  Link: #BB4400, #ED5E15 | #8E3100, #FF9063
+  SelectedBackground: #E8590C, #E8590C | #E8590C, #E8590C
+  SelectedLabel: #1B1B1B, #0D0D0D | #1B1B1B, #0D0D0D
+  GroupBackground: #FFFFFF, #1B1A18 | #FFFFFF, #1B1A18
+  SidebarBackground: #F1EEED, #0D0D0D | #F1EEED, #0D0D0D
+  Placeholder: #746964, #938A83 | #5C5550, #B0A7A2
+  Scrim: #00000059, #0000008C | #00000059, #0000008C
+  Info: #1475C6, #52A9FE | #1475C6, #52A9FE
+  DangerBackground: #FFE9E6, #47211D | #FFE9E6, #47211D
+  WarningBackground: #FFEBD5, #412805 | #FFEBD5, #412805
+  SuccessBackground: #DCF7E1, #14361D | #DCF7E1, #14361D
+  InfoBackground: #E2F0FF, #142F4B | #E2F0FF, #142F4B
+  Border: #1B1B1B2B, #F8F8F82B | #1B1B1B7E, #F8F8F87E
+  StrongBorder: #8B817B, #7F756F | #514A46, #BCB4AF
+  AccentText: #BB4400, #ED5E15 | #8E3100, #FF9063
+  GroupBorder: #1B1B1B1E, #F8F8F81E | #1B1B1B65, #F8F8F865
+  slider track: Some(Token(FillPressed))
+  progress track: Some(Token(FillPressed))
+  switch track: Some(Token(FillPressed))
+
+kit Paper
+  token: light, dark | high contrast light, dark
+  Label: #1B1B1B, #F8F8F8 | #020202, #FFFFFF
+  SecondaryLabel: #4A4742, #BDBBB5 | #393734, #D2D0CC
+  TertiaryLabel: #6C6861, #8F8B84 | #595650, #ACA9A2
+  Accent: #B3261E, #DD5043 | #B3261E, #DD5043
+  OnAccent: #FFFFFF, #0D0D0D | #FFFFFF, #0D0D0D
+  WindowBackground: #F5F5F3, #0F0F0F | #F5F5F3, #0F0F0F
+  ControlBackground: #FFFFFF, #1B1A18 | #FFFFFF, #1B1A18
+  ElevatedBackground: #FFFFFF, #252321 | #FFFFFF, #252321
+  Separator: #1B1B1B33, #F8F8F833 | #1B1B1B80, #F8F8F880
+  FillHover: #1B1B1B0D, #F8F8F812 | #1B1B1B1A, #F8F8F824
+  FillPressed: #1B1B1B1A, #F8F8F824 | #1B1B1B33, #F8F8F847
+  FillDisabled: #1B1B1B0A, #F8F8F80D | #1B1B1B0A, #F8F8F80D
+  FocusRing: #B3261E, #C63A2E | #B3261E, #E95B4C
+  Danger: #D4302E, #FF7266 | #D4302E, #FF7266
+  Warning: #9E6300, #E19000 | #9E6300, #E19000
+  Success: #00823B, #53BE70 | #00823B, #53BE70
+  Link: #B3261E, #EA5D4E | #9E0507, #FF8E7E
+  SelectedBackground: #B3261E, #DD5043 | #B3261E, #DD5043
+  SelectedLabel: #FFFFFF, #0D0D0D | #FFFFFF, #0D0D0D
+  GroupBackground: #FFFFFF, #1B1A18 | #FFFFFF, #1B1A18
+  SidebarBackground: #EBEAE8, #0D0D0D | #EBEAE8, #0D0D0D
+  Placeholder: #6C6861, #8F8B84 | #595650, #ACA9A2
+  Scrim: #00000059, #0000008C | #00000059, #0000008C
+  Info: #1173C4, #52A9FE | #1173C4, #52A9FE
+  DangerBackground: #FFE9E6, #47211D | #FFE9E6, #47211D
+  WarningBackground: #FFEBD5, #412805 | #FFEBD5, #412805
+  SuccessBackground: #DCF7E1, #14361D | #DCF7E1, #14361D
+  InfoBackground: #E2F0FF, #142F4B | #E2F0FF, #142F4B
+  Border: #1B1B1B47, #F8F8F847 | #1B1B1B99, #F8F8F899
+  StrongBorder: #86837B, #7B7770 | #4E4B46, #B8B5AF
+  AccentText: #B3261E, #EA5D4E | #9E0507, #FF8E7E
+  GroupBorder: #1B1B1B33, #F8F8F833 | #1B1B1B80, #F8F8F880
+  slider track: Some(Token(FillPressed))
+  progress track: Some(Token(FillPressed))
+  switch track: Some(Token(FillPressed))
