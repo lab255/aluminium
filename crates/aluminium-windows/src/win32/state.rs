@@ -400,6 +400,9 @@ pub(super) struct Shared {
     /// The batch's last `Focus` request, applied once the batch is done
     /// (`focus.rs`).
     pub(super) focus_request: Cell<Option<WidgetId>>,
+    /// `FocusWindow` requests of the batch being applied, for
+    /// [`apply_window_focus_requests`](super::focus::apply_window_focus_requests).
+    pub(super) window_focus_requests: RefCell<Vec<WindowId>>,
     /// The widget last reported focused with `FocusChanged` (`focus.rs`).
     pub(super) reported_focus: Cell<Option<WidgetId>>,
     /// The size of the font the core measures text with when a widget sets

@@ -297,6 +297,23 @@ pub(super) fn xid(surface: &gtk4::gdk::Surface) -> Option<c_ulong> {
     }
 }
 
+/// The X server's current time (`gdk_x11_get_server_time`, looked up as in
+/// [`xid`]); `None` for a surface that is not on X11.
+pub(super) fn server_time(surface: &gtk4::gdk::Surface) -> Option<u32> {
+    use gtk4::glib::translate::ToGlibPtr;
+    use gtk4::prelude::*;
+    type GetTime = unsafe extern "C" fn(*mut c_void) -> u32;
+    if surface.display().type_().name() != "GdkX11Display" {
+        return None;
+    }
+    // SAFETY: as in `xid`; the surface belongs to an X11 display.
+    unsafe {
+        let get: GetTime = symbol(std::ptr::null_mut(), c"gdk_x11_get_server_time")?;
+        let ptr: *mut gtk4::gdk::ffi::GdkSurface = surface.to_glib_none().0;
+        Some(get(ptr.cast()))
+    }
+}
+
 impl Drop for Pointer {
     fn drop(&mut self) {
         // SAFETY: the display was opened by `open` and is closed once.

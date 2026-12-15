@@ -139,8 +139,11 @@ impl Win32TestDriver {
             driving_pointer: false,
         };
         // Best effort: keyboard focus behaves as for a user when the window
-        // is in the foreground.
-        if let Some(hwnd) = driver.first_window() {
+        // is in the foreground. Not for a background app, whose windows
+        // must never be.
+        let background = driver.session.shared.appliance.services.borrow().policy
+            == aluminium_core::protocol::ActivationPolicy::Prohibited;
+        if let Some(hwnd) = driver.first_window().filter(|_| !background) {
             // SAFETY: hwnd is a live top-level window of this thread.
             unsafe {
                 let _ = SetForegroundWindow(hwnd);
@@ -1822,7 +1825,35 @@ const MN_GETHMENU: u32 = 0x01E1;
 /// drive it. An item that cannot be reached (a disabled one, which the
 /// keyboard skips) dismisses the menu instead, so the loop always ends.
 pub(super) fn answer_context_menu(path: Option<Vec<String>>) {
-    std::thread::spawn(move || answer_menu(path.as_deref(), Duration::from_secs(10)));
+    #[cfg(test)]
+    let before = BEFORE_MENU_ANSWER.with(|b| b.borrow_mut().take());
+    std::thread::spawn(move || {
+        #[cfg(test)]
+        if let Some(before) = before {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while popup_menus().is_empty() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            before();
+        }
+        answer_menu(path.as_deref(), Duration::from_secs(10))
+    });
+}
+
+#[cfg(test)]
+type BeforeAnswer = Box<dyn FnOnce() + Send>;
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_MENU_ANSWER: std::cell::RefCell<Option<BeforeAnswer>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// For this crate's tests: run `f` on the helper thread that answers the
+/// next menu, once the menu is on screen and before it is answered.
+#[cfg(test)]
+pub(super) fn before_next_menu_answer(f: impl FnOnce() + Send + 'static) {
+    BEFORE_MENU_ANSWER.with(|b| *b.borrow_mut() = Some(Box::new(f)));
 }
 
 fn answer_menu(path: Option<&[String]>, timeout: Duration) -> bool {

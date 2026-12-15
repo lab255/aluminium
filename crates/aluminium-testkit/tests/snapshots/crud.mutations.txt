@@ -1,6 +1,6 @@
 # Mutation stream of crud-rs: init, then its scenario.
 > init
-CreateWindow { window: WindowId(1), title: "Contacts", width: 640.0, height: 440.0, min_width: 360.0, min_height: 440.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "" }
+CreateWindow { window: WindowId(1), title: "Contacts", width: 640.0, height: 440.0, min_width: 360.0, min_height: 440.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "", autosave: "" }
 Create { id: WidgetId(1), kind: Scroll, parent: Window(WindowId(1)), props: [], before: None }
 Create { id: WidgetId(2), kind: TextInput, parent: ScrollContent(WidgetId(1)), props: [Placeholder("Filter by surname"), AccessibilityLabel("Filter by surname"), Text("")], before: None }
 Create { id: WidgetId(3), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(List), AccessibilityLabel("Contacts"), Focusable(true), Background(System(ControlBackground)), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 15 })), BorderWidth(1.0), CornerRadius(10.0)], before: None }
@@ -266,7 +266,7 @@ SetFrame { id: WidgetId(76), frame: Rect { x: 550.0, y: 393.0, width: 70.0, heig
 # step 23: answer the next alert Key(Escape)
 # step 24: Click on "Delete…"
 > Clicked { id: WidgetId(73) }
-ShowAlert { id: 1, window: WindowId(1), style: Warning, title: "Delete John Doe?", message: "You can’t undo this action.", buttons: [AlertButton { title: "Delete", role: Destructive }, AlertButton { title: "Cancel", role: Cancel }], presentation: Modal }
+ShowAlert { id: 1, window: WindowId(1), style: Warning, title: "Delete John Doe?", message: "You can’t undo this action.", buttons: [AlertButton { title: "Delete", role: Destructive }, AlertButton { title: "Cancel", role: Cancel }], presentation: Sheet }
 SetMenuItemState { item: MenuItemId(12), enabled: false, checked: None }
 SetProp { id: WidgetId(73), prop: Enabled(false) }
 > AlertCompleted { id: 1, button: Some(1) }
@@ -277,7 +277,7 @@ SetProp { id: WidgetId(73), prop: Enabled(true) }
 # step 27: answer the next alert Button(0)
 # step 28: Click on "Delete…"
 > Clicked { id: WidgetId(73) }
-ShowAlert { id: 2, window: WindowId(1), style: Warning, title: "Delete John Doe?", message: "You can’t undo this action.", buttons: [AlertButton { title: "Delete", role: Destructive }, AlertButton { title: "Cancel", role: Cancel }], presentation: Modal }
+ShowAlert { id: 2, window: WindowId(1), style: Warning, title: "Delete John Doe?", message: "You can’t undo this action.", buttons: [AlertButton { title: "Delete", role: Destructive }, AlertButton { title: "Cancel", role: Cancel }], presentation: Sheet }
 SetMenuItemState { item: MenuItemId(12), enabled: false, checked: None }
 SetProp { id: WidgetId(73), prop: Enabled(false) }
 > AlertCompleted { id: 2, button: Some(0) }
@@ -369,7 +369,7 @@ SetFrame { id: WidgetId(98), frame: Rect { x: 550.0, y: 393.0, width: 70.0, heig
 # step 35: answer the next alert Key(Enter)
 # step 36: Click on "Delete…"
 > Clicked { id: WidgetId(95) }
-ShowAlert { id: 3, window: WindowId(1), style: Warning, title: "Delete Emil Hans?", message: "You can’t undo this action.", buttons: [AlertButton { title: "Delete", role: Destructive }, AlertButton { title: "Cancel", role: Cancel }], presentation: Modal }
+ShowAlert { id: 3, window: WindowId(1), style: Warning, title: "Delete Emil Hans?", message: "You can’t undo this action.", buttons: [AlertButton { title: "Delete", role: Destructive }, AlertButton { title: "Cancel", role: Cancel }], presentation: Sheet }
 SetMenuItemState { item: MenuItemId(12), enabled: false, checked: None }
 SetProp { id: WidgetId(95), prop: Enabled(false) }
 # step 37: expect "Delete…" Enabled(false)

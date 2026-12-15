@@ -154,8 +154,11 @@ pub struct Mirror {
     /// Context menus that closed after the last batch (their widget was
     /// hidden), to report with `ContextMenuClosed`.
     closed_menus: Vec<(WidgetId, u64)>,
-    /// Alerts on screen or queued: id → (window, each button's role).
-    pub alerts: BTreeMap<u64, (WindowId, Vec<ButtonRole>)>,
+    /// Alerts on screen or queued: id → (window, each button's role). The
+    /// window is `None` for an alert with no window (`ShowAppAlert`).
+    pub alerts: BTreeMap<u64, (Option<WindowId>, Vec<ButtonRole>)>,
+    /// Windows the core asked to bring forward (`FocusWindow`), in order.
+    pub window_focus_requests: Vec<WindowId>,
     /// Each alert's title, by id, while it is in [`Mirror::alerts`].
     pub alert_titles: BTreeMap<u64, String>,
     /// The widget holding the pointer capture.
@@ -379,7 +382,7 @@ impl Mirror {
                 Mutation::CloseWindow { window } => {
                     self.window_mut(*window).open = false;
                     // Its dialogs go with it, and report nothing.
-                    self.alerts.retain(|_, (w, _)| w != window);
+                    self.alerts.retain(|_, (w, _)| *w != Some(*window));
                     self.file_dialogs.retain(|_, (w, _)| w != window);
                 }
                 Mutation::Quit => {
@@ -481,10 +484,35 @@ impl Mirror {
                     );
                     assert!(
                         self.alerts
-                            .insert(*id, (*window, buttons.iter().map(|b| b.role).collect()))
+                            .insert(
+                                *id,
+                                (Some(*window), buttons.iter().map(|b| b.role).collect())
+                            )
                             .is_none(),
                         "contract: ShowAlert {id} while alert {id} is still shown"
                     );
+                }
+                Mutation::ShowAppAlert {
+                    id, buttons, title, ..
+                } => {
+                    self.alert_titles.insert(*id, title.clone());
+                    assert!(
+                        !buttons.is_empty(),
+                        "contract: ShowAppAlert {id} without buttons"
+                    );
+                    assert!(
+                        self.alerts
+                            .insert(*id, (None, buttons.iter().map(|b| b.role).collect()))
+                            .is_none(),
+                        "contract: ShowAppAlert {id} while alert {id} is still shown"
+                    );
+                }
+                Mutation::FocusWindow { window } => {
+                    assert!(
+                        self.windows.get(window).is_some_and(|w| w.open),
+                        "contract: FocusWindow for a window that is not open: {window:?}"
+                    );
+                    self.window_focus_requests.push(*window);
                 }
                 Mutation::SetWindowSubtitle { window, .. } => {
                     self.window_mut(*window);
@@ -1477,19 +1505,24 @@ impl RecordingTarget {
                 });
             }
             Input::ClickStatusItem { title, button, .. } => {
-                let (id, has_menu) = self
+                let (id, menu) = self
                     .mirror
                     .status_items
                     .iter()
                     .find(|(_, item)| item.title == *title)
-                    .map(|(id, item)| (*id, item.menu.is_some()))
+                    .map(|(id, item)| (*id, item.menu.clone()))
                     .ok_or_else(|| format!("no status item {title:?}"))?;
                 // An item with a menu opens it instead of reporting a click.
-                if !has_menu {
-                    self.event(Event::StatusItemClicked {
+                match menu {
+                    None => self.event(Event::StatusItemClicked {
                         id,
                         button: *button,
-                    });
+                    }),
+                    Some(menu) => {
+                        if let Some(item) = menu.items().first().map(|item| item.id) {
+                            self.event(Event::StatusMenuShown { id, item });
+                        }
+                    }
                 }
             }
             Input::DragSplitDivider {
@@ -2259,7 +2292,7 @@ impl ScenarioTarget for RecordingTarget {
             .mirror
             .alerts
             .iter()
-            .filter(|(_, (w, _))| *w == window)
+            .filter(|(_, (w, _))| *w == Some(window))
             .filter_map(|(id, _)| self.mirror.alert_titles.get(id).cloned())
             .collect())
     }

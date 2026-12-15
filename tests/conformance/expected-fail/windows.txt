@@ -25,7 +25,7 @@ scale: step 0 mismatch window1.size — the Windows runner's 1024x768 screen cap
 # method for still fails, until the backend adopts the unified names in
 # wave 4.
 visual-props: step 3 mismatch #1.opacity — the conformance runner's executable declares no Windows 8 manifest, so Win32 has no layered child windows and a surface's opacity stays 1 (Capabilities report surface_opacity false there; an app built from the templates has the manifest) (owner WS-7)
-crud-rs: step 36 mismatch #95.enabled — the core leaves an alert with no Default-role button up on Return (HeadlessUi::press_alert_key), but Win32 (WS-5D's TaskDialog/in-window alert) answers Return on crud's [Delete (Destructive), Cancel] alert with Cancel, so the alert is gone and Delete… (#95) is enabled again where the reference keeps it disabled; BACKEND_CONTRACT.md "Alerts" does not say what Return does without a Default button (owner WS-1, WS-5)
+crud-rs: step 36 mismatch #95.enabled — Return on crud's [Delete (Destructive), Cancel] alert answers nothing on Win32 either, but a task dialog runs a modal loop inside the test driver's pump, so Win32TestDriver cannot leave it up for the next step: it ends the alert with no button after 5 s, and Delete… (#95) is enabled again where the reference keeps it disabled; a driver limit, which hold_next_alert lifts (owner WS-5)
 
 # The WS-1 Phase D scenarios (WS-7 Phase D). No backend declares the Phase D
 # capabilities or implements the Phase D BackendTestDriver methods yet.

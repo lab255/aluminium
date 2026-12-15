@@ -167,7 +167,7 @@ fn choosing_an_item_runs_its_handler_in_the_key_window() {
     assert_eq!(ui.key_window(), Some(WindowId(2)));
     ui.choose_menu_item(&["File", "Ask"]).unwrap();
     let (_, alert) = ui.only_alert();
-    assert_eq!(alert.window, WindowId(2));
+    assert_eq!(alert.window, Some(WindowId(2)));
     assert!(ui.choose_menu_item(&["File", "Nope"]).is_err());
 }
 

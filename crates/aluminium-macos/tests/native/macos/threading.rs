@@ -282,7 +282,8 @@ fn the_app_activates_once_for_its_first_window() {
 /// the default quit policy, which applies only once a window has closed),
 /// shows nothing, keeps running and does not take the focus from the app
 /// in front. A background thread opens a window through `UiHandle`, which
-/// appears natively, and the app activates for it then.
+/// appears natively, and the app still does not activate: the window was not
+/// part of its launch, and an app that wants to come forward calls `focus()`.
 fn a_windowless_app_starts_idle_and_opens_a_window_from_a_background_thread() {
     let mut driver = driver(App::new());
     driver.pump(Duration::from_millis(200));
@@ -311,8 +312,8 @@ fn a_windowless_app_starts_idle_and_opens_a_window_from_a_background_thread() {
     assert!(opened, "windows: {:?}", native_titles(&driver));
     assert_eq!(
         driver.activations(),
-        1,
-        "the first window activates the app"
+        0,
+        "a window from background work activated the app"
     );
     assert!(!driver.is_quit());
 }

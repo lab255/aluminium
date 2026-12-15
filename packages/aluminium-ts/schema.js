@@ -2216,6 +2216,7 @@ export const schema = {
     },
     "windowOptions": {
       "appearance": "System",
+      "autosave": "",
       "background": "Default",
       "height": 360.0,
       "min_height": 150.0,
@@ -2354,7 +2355,7 @@ export const schema = {
     "FieldChrome",
     "Borderless"
   ],
-  "protocolVersion": 9,
+  "protocolVersion": 10,
   "registry": {
     "AccessibilityRole": {
       "ENUM": {
@@ -4950,6 +4951,9 @@ export const schema = {
         },
         {
           "subtitle": "STR"
+        },
+        {
+          "autosave": "STR"
         }
       ]
     },

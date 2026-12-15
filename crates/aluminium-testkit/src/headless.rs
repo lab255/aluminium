@@ -770,7 +770,7 @@ impl ScenarioTarget for HeadlessTarget {
             .ui
             .alerts
             .iter()
-            .filter(|(_, a)| a.window == window)
+            .filter(|(_, a)| a.window == Some(window))
             .map(|(id, _)| *id)
             .collect();
         ids.sort_unstable();

@@ -671,7 +671,7 @@ mod tests {
                     Op::RemoveNode { id: NodeId(300) },
                 ])
                 .unwrap(),
-                "09030001030301020004ac02",
+                "0a030001030301020004ac02",
             ),
             // SetProp(1) id 2, Prop::Text(0) "hi"; Listen(5) mask 1.
             (
@@ -686,7 +686,7 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "0902010200026869050201",
+                "0a02010200026869050201",
             ),
             // SetText(10) id 7 "a" seq 3.
             (
@@ -696,7 +696,7 @@ mod tests {
                     seq: 3,
                 })
                 .unwrap(),
-                "090a07016103",
+                "0a0a07016103",
             ),
             // AppEvent::Node(0) id 3 seq 0 Clicked(0); Timer(2) 9.
             (
@@ -709,7 +709,7 @@ mod tests {
                     AppEvent::Timer { id: 9 },
                 ])
                 .unwrap(),
-                "0902000300000209",
+                "0a02000300000209",
             ),
             // AppEvent::Rejected(3), OpError::UnknownNode(0) 4.
             (
@@ -717,16 +717,16 @@ mod tests {
                     error: OpError::UnknownNode(NodeId(4)),
                 })
                 .unwrap(),
-                "09030004",
+                "0a030004",
             ),
             // Mutation::Destroy(6) 5; Event::Clicked(2) 5.
             (
                 encode(&Mutation::Destroy { id: WidgetId(5) }).unwrap(),
-                "090605",
+                "0a0605",
             ),
             (
                 encode(&Event::Clicked { id: WidgetId(5) }).unwrap(),
-                "090205",
+                "0a0205",
             ),
         ];
         for (bytes, want) in cases {
@@ -748,7 +748,7 @@ mod tests {
                     kind: NodeKind::Composite(button),
                 })
                 .unwrap(),
-                "0900011491b5a09c03",
+                "0a00011491b5a09c03",
             ),
             // SetCompositeProp(12) id 1 "label" Value::Text(4) "Go";
             // InsertSlotChild(13) 1 "control" 2 None; SetTheme(14)
@@ -772,7 +772,7 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "09030c01056c6162656c0402476f0d0107636f6e74726f6c02000e02010201",
+                "0a030c01056c6162656c0402476f0d0107636f6e74726f6c02000e02010201",
             ),
             // Value::Color(5) Token(1) "Accent"; Value::Length(6)
             // Space(1) "Control" 2.0.
@@ -782,7 +782,7 @@ mod tests {
                     Value::Length(LengthSpec::Space("Control".into(), 2.0)),
                 ])
                 .unwrap(),
-                "0902050106416363656e74060107436f6e74726f6c00000040",
+                "0a02050106416363656e74060107436f6e74726f6c00000040",
             ),
             // AppEvent::Node(0) id 1 seq 0 Invoked(9).
             (
@@ -792,7 +792,7 @@ mod tests {
                     kind: NodeEventKind::Invoked,
                 })
                 .unwrap(),
-                "0900010009",
+                "0a00010009",
             ),
         ];
         for (bytes, want) in cases {
@@ -857,7 +857,7 @@ mod tests {
         // semantics, all None.
         assert_eq!(
             hex(&encode(&full_style()).unwrap()),
-            "090100002041020000484200010000803f020000c84201000000400000803f\
+            "0a0100002041020000484200010000803f020000c84201000000400000803f\
              00000000020000c8410000803f0000004000004040000080400000a0400000\
              c0400000e04000000041000010410103010501010100005041010101ff0080\
              ff01010000000000"
@@ -881,7 +881,7 @@ mod tests {
         let want: Vec<String> = (0..6)
             .map(|tag| {
                 format!(
-                    "09000000000000000000000000803f00000000000000000000000000000000\
+                    "0a000000000000000000000000803f00000000000000000000000000000000\
                      0000000000000000000000000000000000000000000001{tag:02x}000000000000000100000000"
                 )
             })

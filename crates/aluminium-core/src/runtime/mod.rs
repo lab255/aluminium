@@ -673,7 +673,7 @@ impl UiCore {
             let Some((window, complete)) = next else {
                 break;
             };
-            let _current_window = context::CurrentWindowGuard::enter(Some(window));
+            let _current_window = context::CurrentWindowGuard::enter(window);
             crate::reactive::batch(complete);
         }
     }
@@ -689,6 +689,7 @@ impl UiCore {
         context::release_parked(&self.inner);
         let mut inner = self.inner.borrow_mut();
         let mut out = inner.tree.finish();
+        inner.presentation.chrome.batches += 1;
         // The batch's animation, if any, covers the whole batch.
         if let Some(animation) = inner.presentation.take_batch_animation() {
             if !out.is_empty() {

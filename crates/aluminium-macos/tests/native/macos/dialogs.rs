@@ -73,6 +73,10 @@ pub const TESTS: &[(&str, fn())] = &[
         "dialogs::a_shell_alerts_cancel_action_keeps_escape",
         a_shell_alerts_cancel_action_keeps_escape,
     ),
+    (
+        "dialogs::escape_without_a_cancel_button_closes_the_alert_with_no_button",
+        escape_without_a_cancel_button_closes_the_alert_with_no_button,
+    ),
 ];
 
 thread_local! {
@@ -111,6 +115,7 @@ fn delete_alert(presentation: DialogPresentation) -> AlertOptions {
 
 fn no_default() -> AlertOptions {
     AlertOptions::new("Discard changes?")
+        .presentation(DialogPresentation::Modal)
         .button(AlertButton::new("Discard").role(ButtonRole::Destructive))
         .button(AlertButton::new("Never mind").role(ButtonRole::Cancel))
 }
@@ -320,7 +325,10 @@ fn a_sheet_waits_for_its_windows_app_modal_alert() {
         Window::new("Ask", || {
             Button::new("Ask")
                 .on_click(|| {
-                    show_alert(AlertOptions::new("Modal"), |_| log("modal done"));
+                    show_alert(
+                        AlertOptions::new("Modal").presentation(DialogPresentation::Modal),
+                        |_| log("modal done"),
+                    );
                     let ticker = aluminium_core::interval(150, || {
                         if let Some(ticker) = TICKER.with(|t| t.borrow_mut().take()) {
                             ticker.cancel();
@@ -418,9 +426,11 @@ fn closing_a_window_ends_its_modal_alert() {
                     let handle = open_window(Window::new("Second", || {
                         Button::new("Ask")
                             .on_click(|| {
-                                show_alert(AlertOptions::new("Modal"), |choice| {
-                                    log(format!("alert: {choice:?}"))
-                                });
+                                show_alert(
+                                    AlertOptions::new("Modal")
+                                        .presentation(DialogPresentation::Modal),
+                                    |choice| log(format!("alert: {choice:?}")),
+                                );
                             })
                             .into()
                     }));
@@ -487,10 +497,14 @@ fn posts_keep_running_under_an_alert_that_posted_work_opened() {
                 // The builder shows the alert, so it is in the batch the
                 // post produces.
                 let second = open_window(Window::new("Second", || {
-                    show_alert(AlertOptions::new("Waiting for a worker"), |choice| {
-                        ALERT_DONE_AT.set(Some(Instant::now()));
-                        log(format!("alert: {choice:?}"));
-                    });
+                    show_alert(
+                        AlertOptions::new("Waiting for a worker")
+                            .presentation(DialogPresentation::Modal),
+                        |choice| {
+                            ALERT_DONE_AT.set(Some(Instant::now()));
+                            log(format!("alert: {choice:?}"));
+                        },
+                    );
                     Text::new("second").into()
                 }));
                 SECOND.with(|s| *s.borrow_mut() = Some(second));
@@ -670,4 +684,34 @@ fn a_save_panel_returns_the_path_it_was_given() {
         .collect();
     let expected = target.display().to_string();
     assert_eq!(resolved, [expected.as_str(), expected.as_str(), ""]);
+}
+
+/// Escape closes an alert that has no Cancel-role button, with no button
+/// reported: a sheet and an app-modal one alike.
+fn escape_without_a_cancel_button_closes_the_alert_with_no_button() {
+    fn erase(presentation: DialogPresentation) -> AlertOptions {
+        AlertOptions::new("Erase everything?")
+            .presentation(presentation)
+            .button(AlertButton::new("Erase").role(ButtonRole::Destructive))
+    }
+    let mut driver = driver(asking(|| {
+        vec![
+            erase(DialogPresentation::Sheet),
+            erase(DialogPresentation::Modal),
+        ]
+    }));
+    super::common::make_key(&mut driver, WindowId(1));
+    driver.respond_to_next_alert_with_key(Key::Escape);
+    driver.respond_to_next_alert_with_key(Key::Escape);
+    let started = Instant::now();
+    ask(&mut driver);
+    pump_for(&mut driver, 2);
+    let mut answers = logged();
+    answers.sort();
+    assert_eq!(answers, ["alert 0: None", "alert 1: None"]);
+    // The driver ends an app-modal alert a key left up after a second.
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "the key did not answer"
+    );
 }

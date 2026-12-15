@@ -284,7 +284,9 @@ pub struct PendingFileDialog {
 /// An alert the core asked for and the test has not completed yet.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct PendingAlert {
-    pub window: WindowId,
+    /// `None` for an alert with no window (`ShowAppAlert`), which is
+    /// app-modal.
+    pub window: Option<WindowId>,
     pub style: AlertStyle,
     pub title: String,
     pub message: String,
@@ -352,6 +354,8 @@ pub struct FakeWindow {
     pub scale: f32,
     pub style: WindowStyle,
     pub subtitle: String,
+    /// The frame autosave name `CreateWindow` gave it; empty for none.
+    pub autosave: String,
     /// The insets last reported with `WindowInsetsChanged`.
     pub insets: WindowInsets,
     /// The toolbar as last set.
@@ -465,6 +469,11 @@ pub fn headless_capabilities() -> Capabilities {
         announcements: true,
         modal_surfaces: true,
         toolbar_search_control: true,
+        // Wave 5 B2: focus requests and autosave names are recorded
+        // (`AppChrome::focus_requests`, `FakeWindow::autosave`).
+        window_focus: true,
+        window_frame_autosave: true,
+        windowless_alerts: true,
         // WS-9 Phase D: recorded on the `FakeWindow`.
         window_background_updates: true,
         ..Capabilities::default()
@@ -639,6 +648,7 @@ impl HeadlessUi {
                     appearance,
                     style,
                     subtitle,
+                    autosave,
                     ..
                 } => {
                     assert!(
@@ -672,6 +682,7 @@ impl HeadlessUi {
                             scale: 1.0,
                             style,
                             subtitle,
+                            autosave,
                             insets: WindowInsets::ZERO,
                             toolbar: None,
                             toolbar_search_text: HashMap::new(),
@@ -909,12 +920,40 @@ impl HeadlessUi {
                     self.alerts.insert(
                         id,
                         PendingAlert {
-                            window,
+                            window: Some(window),
                             style,
                             title,
                             message,
                             buttons,
                             presentation,
+                        },
+                    );
+                }
+                Mutation::ShowAppAlert {
+                    id,
+                    style,
+                    title,
+                    message,
+                    buttons,
+                } => {
+                    assert!(
+                        self.core.capabilities().windowless_alerts,
+                        "ShowAppAlert {id} sent to a backend without `windowless_alerts`"
+                    );
+                    assert!(!buttons.is_empty(), "ShowAppAlert {id} without buttons");
+                    assert!(
+                        !self.alerts.contains_key(&id),
+                        "ShowAppAlert {id} while alert {id} is still shown"
+                    );
+                    self.alerts.insert(
+                        id,
+                        PendingAlert {
+                            window: None,
+                            style,
+                            title,
+                            message,
+                            buttons,
+                            presentation: DialogPresentation::Modal,
                         },
                     );
                 }
@@ -968,7 +1007,7 @@ impl HeadlessUi {
                         .unwrap_or_else(|| panic!("CloseWindow for unknown {window:?}"))
                         .open = false;
                     // Its dialogs go with it, and report nothing.
-                    self.alerts.retain(|_, alert| alert.window != window);
+                    self.alerts.retain(|_, alert| alert.window != Some(window));
                     self.file_dialogs
                         .retain(|_, dialog| dialog.window != window);
                 }
@@ -2426,7 +2465,7 @@ impl HeadlessUi {
             .get(&id)
             .unwrap_or_else(|| panic!("no alert {id} on screen"))
             .window;
-        let front = self.front_alert(window).expect("an alert in the window");
+        let front = self.front_alert_in(window).expect("an alert in the window");
         assert_eq!(
             front, id,
             "alert {id} is queued behind alert {front} in {window:?}; only the front alert can be answered"
@@ -2484,11 +2523,39 @@ impl HeadlessUi {
 
     /// The alert on screen in `window`: the earliest still pending there.
     pub fn front_alert(&self, window: WindowId) -> Option<u64> {
+        self.front_alert_in(Some(window))
+    }
+
+    /// The earliest alert pending in `window`, or, for `None`, the
+    /// earliest alert with no window.
+    pub fn front_alert_in(&self, window: Option<WindowId>) -> Option<u64> {
         self.alerts
             .iter()
             .filter(|(_, a)| a.window == window)
             .map(|(id, _)| *id)
             .min()
+    }
+
+    /// Whether an alert keeps the user from using `window` (the modality
+    /// rule in "Alerts", `docs/BACKEND_CONTRACT.md`): an alert of that
+    /// window, a [`DialogPresentation::Modal`] alert of any window, or an
+    /// alert with no window. A `Sheet` alert blocks only its own window.
+    /// Headless still delivers whatever a test sends; this is what a
+    /// backend would refuse.
+    pub fn alert_blocks_window(&self, window: WindowId) -> bool {
+        self.alerts.values().any(|a| {
+            a.window == Some(window)
+                || a.window.is_none()
+                || a.presentation == DialogPresentation::Modal
+        })
+    }
+
+    /// Whether an alert keeps the user from opening the app's status-item
+    /// menus: never, on every backend, whatever alerts are up (the
+    /// modality rule in "Alerts", `docs/BACKEND_CONTRACT.md`). Here so
+    /// the rule has a reference to test against.
+    pub fn alert_blocks_status_menus(&self) -> bool {
+        false
     }
 
     /// The single alert on screen; panics if there are none or several.
