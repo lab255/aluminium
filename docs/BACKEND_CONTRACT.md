@@ -1271,9 +1271,10 @@ Rules:
     for `Modal`.) AppKit shows a `ShowAppAlert` as a floating panel
     outside a modal session for this reason, and refuses itself what is
     aimed at the app's windows and their sheets: mouse, key, scroll and
-    gesture events, accessibility presses on the toolkit's own controls,
-    and text dropped, dictated or set by an assistive app. A refused
-    control keeps the value it had. An accessibility press inside an open
+    gesture events, pointer moves, accessibility presses on the toolkit's
+    own controls and on the title-bar buttons, and text dropped, dictated
+    or set by an assistive app. A refused control keeps the value it had,
+    and a surface's hover is reported after the alert, if it changed. An accessibility press inside an open
     or save panel or a web page, which other processes draw, does not pass
     through the app and is not refused.
 * **Completion.** Deliver exactly one `Event::AlertCompleted { id, button }`
@@ -1895,6 +1896,8 @@ nothing changes below the seam, but the waker must work (see
     host's `opened` and `closed` events and exports it, under new dbusmenu
     ids, once the menu closes. Not every host sends `closed`, so a choice,
     or the host asking for the menu again (`AboutToShow`), exports it too.
+    `AboutToShow` does not end an opening: GNOME's host sends it right
+    after `opened`, for the same one, and later changes wait all the same.
     Clicks on the old ids still run the items they stood for.
 * `SetActivationPolicy { policy }` is sent in `init`'s batch when the
   policy is not `Regular`. `Accessory`: no Dock icon and no taskbar

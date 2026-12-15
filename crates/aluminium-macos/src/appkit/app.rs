@@ -669,6 +669,7 @@ impl Shared {
         self.report_chrome();
         self.report_shown_status_menus();
         self.remember_control_values();
+        self.block_title_buttons();
         let quit = quit || self.run_dialogs();
         if quit {
             self.stop_all_timers();

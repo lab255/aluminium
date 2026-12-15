@@ -11,13 +11,14 @@
 //! ending a modal session. App-modality is ours to enforce. A local event
 //! monitor drops, while the alert is up, mouse presses and keys aimed at
 //! the app's own windows and their sheets (with a beep), and a press there
-//! brings the alert back to the front; scrolling and gestures there are
-//! dropped silently. What reaches a control without an event is refused
+//! brings the alert back to the front; scrolling, gestures and pointer moves
+//! there are dropped silently, and a surface's hover is reported once the
+//! alert is gone, if it changed. What reaches a control without an event is refused
 //! where it arrives ([`Shared::refuse_under_app_alert`]), the control put
 //! back as it was: an accessibility press, text dropped, dictated or set
 //! by an assistive app;
-//! an alert sheet's buttons, whose actions are AppKit's, are disabled
-//! meanwhile. Events for the status bar's windows are not the app's
+//! an alert sheet's buttons and the windows' title-bar buttons, whose
+//! actions are AppKit's, are disabled meanwhile. Events for the status bar's windows are not the app's
 //! windows' and pass, so the status menus open and choose as usual. (An
 //! open or save panel and a web page live in other processes: events to
 //! them are dropped, an accessibility press inside them is not seen.)
@@ -43,7 +44,7 @@ use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThr
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSButton,
     NSEvent, NSEventMask, NSEventType, NSModalPanelWindowLevel, NSModalResponse,
-    NSModalResponseAbort, NSWindow,
+    NSModalResponseAbort, NSWindow, NSWindowButton,
 };
 use objc2_foundation::{NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSTimer};
 
@@ -66,6 +67,9 @@ pub(super) struct AppAlertUp {
     _monitor: Option<EventMonitor>,
     /// The buttons of the alert sheets under it, disabled meanwhile.
     sheet_buttons: Vec<Retained<NSButton>>,
+    /// The windows' title-bar buttons, disabled meanwhile, and whether each
+    /// was enabled.
+    title_buttons: Vec<(Retained<NSButton>, bool)>,
     /// The values of the controls a refused action changes, as they were
     /// after the last batch.
     values: HashMap<WidgetId, f64>,
@@ -193,6 +197,7 @@ impl Shared {
             answer,
             _monitor: monitor,
             sheet_buttons: sheet_buttons.clone(),
+            title_buttons: Vec::new(),
             values: HashMap::new(),
             texts: HashMap::new(),
         });
@@ -201,6 +206,33 @@ impl Shared {
             button.setEnabled(false);
         }
         self.remember_control_values();
+        self.block_title_buttons();
+    }
+
+    /// While an app alert is up: disable the windows' close, minimize and
+    /// zoom buttons, which assistive apps can press. Again after each
+    /// batch, which may have opened a window or restyled one.
+    pub(super) fn block_title_buttons(&self) {
+        let mut st = self.state.borrow_mut();
+        let st = &mut *st;
+        let Some(up) = &mut st.app_alert else {
+            return;
+        };
+        for entry in st.windows.values() {
+            for kind in [
+                NSWindowButton::CloseButton,
+                NSWindowButton::MiniaturizeButton,
+                NSWindowButton::ZoomButton,
+            ] {
+                let Some(button) = entry.window.standardWindowButton(kind) else {
+                    continue;
+                };
+                if !up.title_buttons.iter().any(|(known, _)| *known == button) {
+                    up.title_buttons.push((button.clone(), button.isEnabled()));
+                }
+                button.setEnabled(false);
+            }
+        }
     }
 
     /// Whether an action from one of the app's windows must be refused,
@@ -352,6 +384,7 @@ impl Shared {
                     | NSEventType::SmartMagnify
                     | NSEventType::Rotate
                     | NSEventType::Swipe
+                    | NSEventType::MouseMoved
             );
             if ours && moves {
                 return std::ptr::null_mut();
@@ -363,6 +396,7 @@ impl Shared {
             | NSEventMask::SmartMagnify
             | NSEventMask::Rotate
             | NSEventMask::Swipe
+            | NSEventMask::MouseMoved
             | NSEventMask::KeyDown
             | NSEventMask::LeftMouseDown
             | NSEventMask::RightMouseDown
@@ -420,6 +454,22 @@ impl Shared {
         .map(EventMonitor)
     }
 
+    /// After an app alert: the hover changes it kept from the surfaces.
+    /// Another alert may be up already; then they wait for that one.
+    fn report_hovers(&self) {
+        let surfaces: Vec<_> = {
+            let st = self.state.borrow();
+            let surfaces = st.widgets.values().filter_map(|entry| match &entry.widget {
+                NativeWidget::Surface(view) => Some(view.clone()),
+                _ => None,
+            });
+            surfaces.collect()
+        };
+        for surface in surfaces {
+            surface.report_hover();
+        }
+    }
+
     /// The app alert's window and title, for the test driver.
     pub(super) fn app_alert(&self) -> Option<(Retained<NSWindow>, String)> {
         self.state
@@ -456,6 +506,7 @@ fn report_when_idle(shared: Weak<Shared>, event: Event) {
         shared.state.borrow_mut().alert_reports -= 1;
         let event = event.borrow_mut().take();
         if let (Some(event), false) = (event, quit) {
+            shared.report_hovers();
             shared.dispatch(event);
         }
     });
@@ -474,6 +525,9 @@ fn take_down(up: AppAlertUp) {
     }
     for button in &up.sheet_buttons {
         button.setEnabled(true);
+    }
+    for (button, enabled) in &up.title_buttons {
+        button.setEnabled(*enabled);
     }
     up.window.orderOut(None);
 }

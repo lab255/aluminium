@@ -119,6 +119,14 @@ pub const TESTS: &[(&str, fn())] = &[
         an_alert_with_no_window_blocks_sheets_and_accessibility_presses,
     ),
     (
+        "status_item::an_alert_with_no_window_blocks_pointer_moves_and_hover",
+        an_alert_with_no_window_blocks_pointer_moves_and_hover,
+    ),
+    (
+        "status_item::an_alert_with_no_window_blocks_the_title_bar_buttons",
+        an_alert_with_no_window_blocks_the_title_bar_buttons,
+    ),
+    (
         "status_item::an_alert_with_no_window_blocks_text_and_scrolling",
         an_alert_with_no_window_blocks_text_and_scrolling,
     ),
@@ -1095,6 +1103,167 @@ fn an_alert_with_no_window_blocks_sheets_and_accessibility_presses() {
     check.accessibilityPerformPress();
     click(&mut driver);
     assert_eq!(*log.borrow(), ["press", "check true", "sheet Some(0)"]);
+}
+
+/// Nor do the windows under an alert with no window follow the pointer. A
+/// hover that ended meanwhile is reported once the alert is gone.
+fn an_alert_with_no_window_blocks_pointer_moves_and_hover() {
+    use aluminium_core::protocol::{PointerMask, PointerPhase};
+    use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+    use objc2_foundation::NSPoint;
+    let log: Rc<RefCell<Vec<String>>> = Rc::default();
+    let l = log.clone();
+    let mut driver = driver(
+        App::new()
+            .window(
+                Window::new("Main", move || {
+                    let (moves, hovers) = (l.clone(), l.clone());
+                    Surface::new()
+                        .on_pointer_events(PointerMask::HOVER, move |event| {
+                            if event.phase == PointerPhase::Move {
+                                moves.borrow_mut().push("move".into());
+                            }
+                        })
+                        .on_hover(move |over| hovers.borrow_mut().push(format!("hover {over}")))
+                        .child(Text::new("surface"))
+                        .into()
+                })
+                .size(400.0, 300.0),
+            )
+            .status_item(about_item),
+    );
+    let main = super::common::make_key(&mut driver, WindowId(1));
+    let id = driver
+        .widget_ids()
+        .into_iter()
+        .find(|id| {
+            driver
+                .snapshot(*id)
+                .is_some_and(|s| s.kind == WidgetKind::Surface)
+        })
+        .expect("the surface");
+    let view = driver.view(id).expect("its view");
+    // Through the event queue, as the system's are.
+    let move_over = |driver: &mut MacosTestDriver| {
+        let size = view.bounds().size;
+        let at = view.convertPoint_toView(NSPoint::new(size.width / 2.0, size.height / 2.0), None);
+        let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            NSEventType::MouseMoved, at, NSEventModifierFlags::empty(), 0.0, main.windowNumber(), None, 0, 0, 0.0,
+        )
+        .expect("an event");
+        NSApplication::sharedApplication(mtm()).postEvent_atStart(&event, false);
+        driver.pump(SETTLE);
+    };
+    // The real pointer may be anywhere: only what the test does counts.
+    let count = |what: &str| log.borrow().iter().filter(|l| *l == what).count();
+    driver.perform(id, NativeAction::Hover(true));
+    move_over(&mut driver);
+    assert!(count("move") > 0, "moves are reported: {:?}", log.borrow());
+
+    open_about(&mut driver);
+    driver.perform(id, NativeAction::Hover(true));
+    log.borrow_mut().clear();
+    move_over(&mut driver);
+    for over in [false, true, false] {
+        driver.perform(id, NativeAction::Hover(over));
+    }
+    driver.pump(SETTLE);
+    assert!(
+        log.borrow().is_empty(),
+        "under the alert: {:?}",
+        log.borrow()
+    );
+
+    driver.press_app_alert_button("OK").expect("the button");
+    driver.pump(SETTLE);
+    move_over(&mut driver);
+    assert!(count("move") > 0, "moves are reported again");
+    log.borrow_mut().clear();
+    driver.perform(id, NativeAction::Hover(true));
+    assert_eq!(count("hover true"), 1);
+
+    // Hovered when the alert comes, left while it is up.
+    open_about(&mut driver);
+    driver.perform(id, NativeAction::Hover(true));
+    driver.perform(id, NativeAction::Hover(false));
+    let mut states = log.borrow().clone();
+    states.retain(|l| l.starts_with("hover"));
+    driver.press_app_alert_button("OK").expect("the button");
+    driver.pump(SETTLE);
+    let mut after = log.borrow().clone();
+    after.retain(|l| l.starts_with("hover"));
+    assert_eq!(after.last().map(String::as_str), Some("hover false"));
+    assert!(after.len() <= states.len() + 1, "reported once: {after:?}");
+}
+
+/// Nor can an assistive app close, minimise or zoom them: the title-bar
+/// buttons, whose actions are AppKit's, are disabled, those of a window
+/// opened meanwhile too. Each is as it was once the alert is gone.
+fn an_alert_with_no_window_blocks_the_title_bar_buttons() {
+    use objc2_app_kit::{NSAccessibility, NSWindow, NSWindowButton};
+    let closes = Rc::new(Cell::new(0));
+    let c = closes.clone();
+    let mut driver = driver(
+        App::new()
+            .window(
+                Window::new("Main", move || {
+                    let c = c.clone();
+                    on_close_requested(move || {
+                        c.set(c.get() + 1);
+                        CloseDecision::Cancel
+                    });
+                    Text::new("main").into()
+                })
+                .size(400.0, 300.0),
+            )
+            .status_item(about_item),
+    );
+    let main = super::common::make_key(&mut driver, WindowId(1));
+    let buttons = |window: &NSWindow| {
+        [
+            NSWindowButton::CloseButton,
+            NSWindowButton::MiniaturizeButton,
+            NSWindowButton::ZoomButton,
+        ]
+        .map(|kind| window.standardWindowButton(kind).expect("the button"))
+    };
+    let [close, minimize, zoom] = buttons(&main);
+    // One the app's window had disabled stays so.
+    zoom.setEnabled(false);
+    open_about(&mut driver);
+    driver
+        .core()
+        .handle()
+        .run_on_ui(|| {
+            aluminium_core::runtime::open_window(Window::new("Later", || Text::new("hi").into()));
+        })
+        .expect("the UI accepts work");
+    driver.pump(SETTLE);
+    let later = driver.window(WindowId(2)).expect("the later window");
+    for window in [&main, &later] {
+        let frame = window.frame();
+        for button in buttons(window) {
+            assert!(!button.isEnabled(), "{:?}", window.title());
+            button.accessibilityPerformPress();
+        }
+        driver.pump(std::time::Duration::from_millis(600));
+        assert!(!window.isMiniaturized(), "minimised under the alert");
+        assert!(window.isVisible(), "closed under the alert");
+        assert_eq!(window.frame(), frame, "zoomed under the alert");
+    }
+    assert_eq!(closes.get(), 0, "asked to close under the alert");
+
+    driver.press_app_alert_button("OK").expect("the button");
+    driver.pump(SETTLE);
+    assert!(close.isEnabled() && minimize.isEnabled(), "enabled again");
+    assert!(!zoom.isEnabled(), "still as the window had it");
+    assert!(buttons(&later).iter().all(|button| button.isEnabled()));
+    close.accessibilityPerformPress();
+    driver.pump(SETTLE);
+    assert_eq!(closes.get(), 1, "the close button works again");
+    minimize.accessibilityPerformPress();
+    driver.pump(std::time::Duration::from_millis(600));
+    assert!(main.isMiniaturized(), "the minimize button works again");
 }
 
 /// Nor does text get into the windows under an alert with no window, by a

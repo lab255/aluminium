@@ -211,6 +211,10 @@ pub(super) struct SurfaceViewIvars {
     /// `Focusable`: takes first responder and sits in the key-view loop.
     focusable: Cell<bool>,
     hoverable: Cell<bool>,
+    /// Whether the pointer is over it, and what was last reported: they
+    /// differ only under an app alert (`app_alert.rs`).
+    hovered: Cell<bool>,
+    reported_hover: Cell<bool>,
     pressed: Cell<bool>,
     /// `PointerEvents` (see `pointer.rs`).
     pointer: Cell<PointerMask>,
@@ -546,6 +550,8 @@ impl SurfaceView {
             clickable: Cell::new(false),
             focusable: Cell::new(false),
             hoverable: Cell::new(false),
+            hovered: Cell::new(false),
+            reported_hover: Cell::new(false),
             pressed: Cell::new(false),
             pointer: Cell::new(PointerMask::NONE),
             shadow: RefCell::new(None),
@@ -1169,14 +1175,29 @@ impl SurfaceView {
         }
     }
 
+    /// The pointer came or went. Under an app alert the report waits until
+    /// the alert is gone.
     pub(super) fn dispatch_hover(&self, hovered: bool) {
+        self.ivars().hovered.set(hovered);
         if self.ivars().hoverable.get() {
             if let Some(shared) = self.ivars().shared.upgrade() {
+                if shared.state.borrow().app_alert.is_some() {
+                    return;
+                }
+                self.ivars().reported_hover.set(hovered);
                 shared.dispatch(Event::HoverChanged {
                     id: self.ivars().id,
                     hovered,
                 });
             }
+        }
+    }
+
+    /// Report the hover state if an app alert kept a change of it back.
+    pub(super) fn report_hover(&self) {
+        let hovered = self.ivars().hovered.get();
+        if hovered != self.ivars().reported_hover.get() {
+            self.dispatch_hover(hovered);
         }
     }
 }
