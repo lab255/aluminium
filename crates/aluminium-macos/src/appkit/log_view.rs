@@ -30,7 +30,11 @@
 //! decision is taken from where the view is when the first append of a
 //! batch arrives, so scrolling back to the end resumes following. The
 //! scroll itself runs once per batch, from the run loop right after it
-//! (`CFRunLoopPerformBlock`), however many appends the batch held.
+//! (`CFRunLoopPerformBlock`), however many appends the batch held. It
+//! moves the view down only: the column the user scrolled to stays. A log
+//! that was never laid out has no scroll position to judge, so it is
+//! pinned to its end until its first follow at a size (text can arrive
+//! before the first `SetFrame`).
 
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
@@ -71,9 +75,10 @@ pub(super) struct LogView {
     attributes: Retained<NSDictionary<NSAttributedStringKey, AnyObject>>,
     /// A follow-the-tail scroll is queued for the end of the batch.
     scroll_queued: bool,
-    /// Text was set while following: the view belongs at the end as soon
-    /// as it has a size (a log opened on text it already holds), whatever
-    /// its initial scroll position says about the user.
+    /// New, or its text was replaced, while following: the view belongs at
+    /// the end as soon as it has a size (a log opened on text it already
+    /// holds, or sent before its first layout), whatever its scroll
+    /// position says about the user.
     pin_end: bool,
     /// What crossed into the text storage, for tests: UTF-16 units
     /// inserted and deleted, and edits made.
@@ -135,7 +140,7 @@ pub(super) fn create_log_view(mtm: MainThreadMarker) -> NativeWidget {
         font_size: size,
         attributes: attributes(size),
         scroll_queued: false,
-        pin_end: false,
+        pin_end: true,
         stats: LogStats::default(),
     };
     log.text.setFont(Some(&monospaced(size)));
@@ -191,7 +196,7 @@ impl LogView {
         self.stats.inserted_units += self.length as u64;
         self.lines = lines.into();
         self.open = open;
-        self.pin_end = self.follow_tail && self.length > 0;
+        self.pin_end = self.follow_tail;
         self.trim();
     }
 
@@ -397,8 +402,8 @@ impl Shared {
         }
     }
 
-    /// After `SetFrame`: a log pinned to its end (opened on text while
-    /// following) scrolls there once the batch is laid out.
+    /// After `SetFrame`: a log pinned to its end (see `pin_end`)
+    /// scrolls there once the batch is laid out.
     pub(super) fn log_frame_changed(self: &Rc<Self>, id: WidgetId) {
         let queue = {
             let mut st = self.state.borrow_mut();
@@ -426,13 +431,25 @@ impl Shared {
                     if follow && log.scroll.frame().size.height > 0.0 {
                         log.pin_end = false;
                     }
-                    follow.then(|| (log.text.clone(), log.length))
+                    follow.then(|| (log.scroll.clone(), log.text.clone(), log.length))
                 }
                 _ => None,
             }
         };
-        if let Some((view, length)) = target {
+        if let Some((scroll, view, length)) = target {
+            let clip = scroll.contentView();
+            let column = clip.bounds().origin.x;
+            // Lays out the end, so the view's height is right there.
             view.scrollRangeToVisible(NSRange::new(length, 0));
+            // That also scrolled to the last line's start, and may stop
+            // short of the bottom inset (`at_end` would then read as the
+            // user having scrolled up): go to the very end, in the column
+            // the user chose (or the last one there still is).
+            let mut bounds = clip.bounds();
+            bounds.origin.x = column;
+            bounds.origin.y = view.frame().size.height - bounds.size.height;
+            clip.scrollToPoint(clip.constrainBoundsRect(bounds).origin);
+            scroll.reflectScrolledClipView(&clip);
         }
     }
 }

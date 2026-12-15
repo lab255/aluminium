@@ -83,6 +83,14 @@ pub const TESTS: &[(&str, fn())] = &[
         "log_view::a_flood_from_a_sender_arrives_over_several_batches",
         a_flood_from_a_sender_arrives_over_several_batches,
     ),
+    (
+        "log_view::following_keeps_the_horizontal_offset_the_user_chose",
+        following_keeps_the_horizontal_offset_the_user_chose,
+    ),
+    (
+        "log_view::a_log_mounted_in_an_open_window_follows_its_held_text",
+        a_log_mounted_in_an_open_window_follows_its_held_text,
+    ),
 ];
 
 type Action = Rc<RefCell<Option<Box<dyn FnMut()>>>>;
@@ -524,4 +532,96 @@ fn a_flood_from_a_sender_arrives_over_several_batches() {
     assert_eq!(driver.log_text(id).as_deref(), Some(text.as_str()));
     let edits = driver.log_stats(id).expect("log view").edits - before.edits;
     assert!(edits >= 4, "one edit per batch, not {edits}");
+}
+
+/// Scroll the log to `x`, keeping its vertical position.
+fn scroll_sideways(scroll: &NSScrollView, x: f64) {
+    let clip = scroll.contentView();
+    clip.scrollToPoint(objc2_foundation::NSPoint::new(x, clip.bounds().origin.y));
+    scroll.reflectScrolledClipView(&clip);
+}
+
+/// Following the tail moves the view down only: the column the user
+/// scrolled to stays, for each append.
+fn following_keeps_the_horizontal_offset_the_user_chose() {
+    let (mut driver, action, log, id) = setup(|h| LogView::new(h).wrap(false));
+    append(&mut driver, &action, &log, long_line().repeat(50));
+    driver.pump(SETTLE);
+    let (scroll, _) = log_views(&driver, id);
+    assert_eq!(driver.log_at_end(id), Some(true), "follows the tail");
+    scroll_sideways(&scroll, 150.0);
+    for n in 0..3 {
+        append(&mut driver, &action, &log, long_line());
+        driver.pump(SETTLE);
+        let after = scroll.documentVisibleRect().origin;
+        assert_eq!(after.x, 150.0, "append {n} kept the column");
+        assert_eq!(driver.log_at_end(id), Some(true), "append {n} followed");
+    }
+    // Scrolled up, the user is not pulled back, in either direction.
+    driver.log_scroll_wheel(id, 400).expect("scroll up");
+    let reading = scroll.documentVisibleRect().origin;
+    append(&mut driver, &action, &log, long_line());
+    driver.pump(SETTLE);
+    assert_eq!(scroll.documentVisibleRect().origin, reading);
+}
+
+/// Text sent before the view is mounted, then the view mounted in a
+/// window that is already open: it opens at the end and follows.
+fn a_log_mounted_in_an_open_window_follows_its_held_text() {
+    for wrap in [true, false] {
+        let action: Action = Rc::default();
+        let handle = LogHandle::new();
+        let sender = handle.sender();
+        let show: Rc<std::cell::Cell<Option<Signal<bool>>>> = Rc::default();
+        let (a, h, s) = (action.clone(), handle.clone(), show.clone());
+        let app = App::new().window(
+            Window::new("Log", move || {
+                let visible = signal(false);
+                s.set(Some(visible));
+                let (a, h) = (a.clone(), h.clone());
+                Column::new()
+                    .child(Button::new("Run").on_click(move || {
+                        if let Some(f) = a.borrow_mut().as_mut() {
+                            f();
+                        }
+                    }))
+                    .child(Dyn::new(move || {
+                        if visible.get() {
+                            LogView::new(&h).wrap(wrap).into()
+                        } else {
+                            Text::new("hidden").into()
+                        }
+                    }))
+                    .into()
+            })
+            .size(360.0, 220.0),
+        );
+        let mut driver = driver(app);
+        driver.pump(SETTLE);
+        sender.append(numbered(0, 100));
+        let visible = show.get().expect("built");
+        run(&mut driver, &action, move || visible.set(true));
+        let id = only(&driver, WidgetKind::LogView);
+        driver.pump(SETTLE);
+        assert_eq!(driver.log_line_count(id), Some(100));
+        assert_eq!(
+            driver.log_at_end(id),
+            Some(true),
+            "opened at the end (wrap {wrap})"
+        );
+        sender.append(numbered(100, 120));
+        driver.pump(SETTLE);
+        assert_eq!(driver.log_line_count(id), Some(120));
+        assert_eq!(
+            driver.log_at_end(id),
+            Some(true),
+            "and follows (wrap {wrap})"
+        );
+        // Still the user's to scroll.
+        driver.log_scroll_wheel(id, 400).expect("scroll up");
+        let reading = driver.log_scroll_offset(id);
+        sender.append(numbered(120, 140));
+        driver.pump(SETTLE);
+        assert_eq!(driver.log_scroll_offset(id), reading, "not pulled back");
+    }
 }
