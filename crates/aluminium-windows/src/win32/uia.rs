@@ -275,12 +275,11 @@ impl Dumper<'_> {
                 let _ = write!(out, " selected={value:?}");
             }
             Some(AccessibilityRole::RadioGroup) => {
-                // A surface reports the choice it was given (a group of
-                // options each saying whether it is selected has none).
-                let row = match kind {
-                    WidgetKind::Surface => None,
-                    _ => self.selected_row(element),
-                };
+                // A themed group's options are elements too
+                // (`uia_choice.rs`). A surface the app made a group of, with
+                // options of its own, reports no choice.
+                let own = kind == WidgetKind::Surface && !self.has_items(id);
+                let row = (!own).then(|| self.selected_row(element)).flatten();
                 let value = row.or_else(|| legacy_value(element)).unwrap_or_default();
                 let _ = write!(out, " selected={value:?}");
             }
@@ -396,6 +395,13 @@ impl Dumper<'_> {
             child = unsafe { self.walker.GetNextSiblingElement(&element) }.ok();
         }
         rows
+    }
+
+    /// Whether widget `id` was given its options (`Prop::Items`).
+    fn has_items(&self, id: WidgetId) -> bool {
+        let st = self.shared.state.borrow();
+        let w = st.widgets.get(&id.0);
+        w.is_some_and(|w| !w.a11y.themed.items.is_empty())
     }
 
     fn has_radio_rows(&self, group: &IUIAutomationElement) -> bool {

@@ -116,6 +116,7 @@ mod tooltip;
 mod transactions;
 mod tray;
 mod uia;
+mod uia_choice;
 mod uia_provider;
 mod util;
 mod web_view;

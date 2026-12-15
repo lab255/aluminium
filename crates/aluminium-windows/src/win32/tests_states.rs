@@ -572,3 +572,138 @@ fn a_disabled_themed_surface_is_disabled_natively() {
     assert!(driver.snapshot(surface).unwrap().enabled, "enabled again");
     assert!(uia_enabled(), "UIA reports it enabled");
 }
+
+/// A themed segmented control and a themed radio group are groups with the
+/// Selection pattern, and their options radio buttons with SelectionItem:
+/// an assistive technology reads which one is selected and chooses another,
+/// through the app, unless the control is disabled.
+#[test]
+fn a_themed_choice_exposes_its_options_to_ui_automation() {
+    use aluminium_core::controls::Segmented;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use windows::core::BSTR;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationSelectionItemPattern,
+        IUIAutomationSelectionPattern, TreeScope_Children, TreeScope_Descendants,
+        UIA_NamePropertyId, UIA_RadioButtonControlTypeId, UIA_SelectionItemPatternId,
+        UIA_SelectionPatternId,
+    };
+    let _serial = serial();
+    let chosen = Rc::new(RefCell::new(Vec::<(&str, usize)>::new()));
+    let c = chosen.clone();
+    let mut driver = start(window(move || {
+        let view = signal(0usize);
+        let size = signal(1usize);
+        let (c1, c2, c3) = (c.clone(), c.clone(), c.clone());
+        ThemeScope::control_style(
+            ControlStyle::Themed,
+            Column::new()
+                .padding(8.0)
+                .gap(8.0)
+                .child(
+                    Segmented::new(["Day", "Week", "Month"])
+                        .selected(move || view.get())
+                        .on_select(move |i| {
+                            c1.borrow_mut().push(("View", i));
+                            view.set(i);
+                        })
+                        .a11y_label("View"),
+                )
+                .child(
+                    RadioGroup::new(["Small", "Large"])
+                        .selected(move || size.get())
+                        .on_select(move |i| {
+                            c2.borrow_mut().push(("Size", i));
+                            size.set(i);
+                        })
+                        .a11y_label("Size"),
+                )
+                .child(
+                    Segmented::new(["On", "Off"])
+                        .selected(|| 0)
+                        .on_select(move |i| c3.borrow_mut().push(("Locked", i)))
+                        .enabled(|| false)
+                        .a11y_label("Locked"),
+                ),
+        )
+        .into()
+    }));
+    let window = driver.window_hwnd(driver.windows()[0]).expect("window");
+    let _com = super::util::ComGuard::init();
+    // SAFETY: COM on this thread; standard in-process activation and
+    // calls on live objects, here and below.
+    let automation: IUIAutomation =
+        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.expect("UIA");
+    let group = |name: &str| unsafe {
+        let condition = automation
+            .CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(BSTR::from(name)))
+            .expect("condition");
+        automation
+            .ElementFromHandle(window)
+            .expect("window element")
+            .FindFirst(TreeScope_Descendants, &condition)
+            .unwrap_or_else(|e| panic!("no element named {name}: {e}"))
+    };
+    let options = |name: &str| -> Vec<IUIAutomationElement> {
+        unsafe {
+            let all = automation.CreateTrueCondition().expect("condition");
+            let found = group(name)
+                .FindAll(TreeScope_Children, &all)
+                .expect("children");
+            (0..found.Length().expect("length"))
+                .map(|i| found.GetElement(i).expect("element"))
+                .collect()
+        }
+    };
+    let item = |e: &IUIAutomationElement| -> IUIAutomationSelectionItemPattern {
+        unsafe { e.GetCurrentPatternAs(UIA_SelectionItemPatternId) }.expect("SelectionItem")
+    };
+    // The options' names, the selected one by its own word, and by the group's.
+    let read = |name: &str| unsafe {
+        let names: Vec<String> = options(name)
+            .iter()
+            .map(|e| {
+                assert_eq!(
+                    e.CurrentControlType().unwrap(),
+                    UIA_RadioButtonControlTypeId
+                );
+                let r = e.CurrentBoundingRectangle().unwrap();
+                assert!(r.right > r.left && r.bottom > r.top, "{name}: {r:?}");
+                e.CurrentName().unwrap().to_string()
+            })
+            .collect();
+        let selected: Vec<String> = options(name)
+            .iter()
+            .filter(|e| item(e).CurrentIsSelected().unwrap().as_bool())
+            .map(|e| e.CurrentName().unwrap().to_string())
+            .collect();
+        let pattern: IUIAutomationSelectionPattern = group(name)
+            .GetCurrentPatternAs(UIA_SelectionPatternId)
+            .expect("Selection");
+        assert!(!pattern.CurrentCanSelectMultiple().unwrap().as_bool());
+        let by_group = pattern.GetCurrentSelection().expect("selection");
+        assert_eq!(by_group.Length().unwrap(), 1, "{name}");
+        let by_group = by_group.GetElement(0).unwrap().CurrentName().unwrap();
+        assert_eq!(selected, [by_group.to_string()], "{name}");
+        (names.join(" "), selected.concat())
+    };
+    let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+    assert_eq!(read("View"), pair("Day Week Month", "Day"));
+    assert_eq!(read("Size"), pair("Small Large", "Large"));
+    assert_eq!(read("Locked"), pair("On Off", "On"));
+    // SAFETY: as above.
+    unsafe { item(&options("View")[2]).Select() }.expect("Select");
+    driver.run_for(SETTLE);
+    assert_eq!(read("View"), pair("Day Week Month", "Month"));
+    unsafe { item(&options("Size")[0]).Select() }.expect("Select");
+    driver.run_for(SETTLE);
+    assert_eq!(read("Size"), pair("Small Large", "Small"));
+    let refused = unsafe { item(&options("Locked")[1]).Select() };
+    assert!(refused.is_err(), "a disabled control was changed");
+    driver.run_for(SETTLE);
+    assert_eq!(read("Locked"), pair("On Off", "On"));
+    assert_eq!(*chosen.borrow(), [("View", 2), ("Size", 0)]);
+}

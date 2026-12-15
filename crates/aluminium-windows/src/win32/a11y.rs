@@ -125,6 +125,7 @@ pub(super) fn is_state_prop(kind: WidgetKind, prop: &Prop) -> bool {
 
 /// Apply a state prop ([`is_state_prop`]) to widget `id`.
 pub(super) fn apply_state(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
+    let selection = matches!(prop, Prop::Selected(_));
     {
         let mut st = shared.state.borrow_mut();
         let Some(w) = st.widgets.get_mut(&id.0) else {
@@ -144,6 +145,9 @@ pub(super) fn apply_state(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         }
     }
     refresh(shared, id);
+    if selection {
+        super::uia_choice::selection_changed(shared, id);
+    }
 }
 
 /// The MSAA state bits (`STATE_SYSTEM_*`) widget annotations carry: a

@@ -19,6 +19,9 @@
 //! from the surface's current state, so an assistive client can query the
 //! actual range (the MSAA annotations carry only a value string).
 //!
+//! A themed radio group or segmented control has its own provider, with its
+//! options as elements (`uia_choice.rs`).
+//!
 //! A web view's host window answers the same way with a Document control
 //! type (the dump's web area): UIA reports a plain window as a pane, and
 //! its MSAA role annotation does not change the control type.
@@ -84,7 +87,7 @@ impl HeadingProvider {
     }
 }
 
-fn text(s: &str) -> VARIANT {
+pub(super) fn text(s: &str) -> VARIANT {
     if s.is_empty() {
         VARIANT::default()
     } else {
