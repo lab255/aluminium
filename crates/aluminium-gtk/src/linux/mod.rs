@@ -65,6 +65,7 @@ mod driver;
 mod driver_c;
 mod driver_d;
 mod driver_e;
+mod edges;
 mod focus;
 mod font;
 mod icons;

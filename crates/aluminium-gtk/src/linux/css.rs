@@ -46,6 +46,9 @@ checkbutton.alu-size-large check, .alu-size-large checkbutton radio {
 .alu-size-small switch slider { min-width: 16px; min-height: 16px; }
 .alu-size-large switch slider { min-width: 28px; min-height: 28px; }
 .alu-size-small scale slider { min-width: 16px; min-height: 16px; }
+/* The trough is as tall as the knob less its margins (Adwaita's -8px), so
+   the small knob would leave it no height, and nothing to slide along. */
+.alu-size-small scale trough { min-height: 4px; }
 .alu-size-large scale slider { min-width: 24px; min-height: 24px; }
 
 /* A borderless text area (`Prop::Borderless`): its text sits on the
