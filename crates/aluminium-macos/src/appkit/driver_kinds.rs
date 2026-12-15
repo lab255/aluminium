@@ -39,6 +39,13 @@ thread_local! {
         const { std::cell::RefCell::new(VecDeque::new()) };
 }
 
+/// Forget the answers armed for menus that never opened, with what their
+/// closures hold: the next driver's menus are not theirs.
+pub(super) fn forget_status_menu_answers() {
+    let unused = STATUS_MENU_ANSWERS.with(|a| std::mem::take(&mut *a.borrow_mut()));
+    drop(unused);
+}
+
 /// How long AppKit may take to finish a wheel's scroll.
 const WHEEL_REST: Duration = Duration::from_millis(250);
 

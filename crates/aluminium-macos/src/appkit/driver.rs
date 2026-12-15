@@ -1450,6 +1450,11 @@ impl Drop for MacosTestDriver {
             window.orderOut(None);
             window.close();
         }
+        // The status items too, which are windows the next test would find:
+        // `Shared` takes them away when it goes, but something may hold it
+        // for longer (an `applier`, a timer AppKit has yet to release).
+        self.shared.remove_status_items();
+        super::driver_kinds::forget_status_menu_answers();
     }
 }
 

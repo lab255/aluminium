@@ -15,9 +15,13 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSPasteboard, NSStatusItem};
 use objc2_foundation::{NSDate, NSRunLoop};
 
-use super::common::{driver, find_text, wait_for, QUIET, SETTLE};
+use super::common::{driver, find_text, visible_windows, wait_for, QUIET, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
+    (
+        "status_item::a_held_app_leaves_no_status_item_or_armed_answer_behind",
+        a_held_app_leaves_no_status_item_or_armed_answer_behind,
+    ),
     (
         "status_item::a_status_item_shows_its_title_tooltip_and_template_symbol",
         a_status_item_shows_its_title_tooltip_and_template_symbol,
@@ -394,6 +398,27 @@ fn dropping_the_driver_removes_its_status_items() {
         item.load().is_none(),
         "the item outlived its driver, so it is still in the menu bar"
     );
+}
+
+/// Whatever still holds the dropped driver's app, its items leave the menu
+/// bar with the driver. Left behind, an item is a visible window of this
+/// process, which the next test would take for its own app's; and an answer
+/// armed for a menu that never opened would answer the next test's.
+fn a_held_app_leaves_no_status_item_or_armed_answer_behind() {
+    let before = visible_windows();
+    let mut first = driver(app_with(|| StatusItem::new("Held")));
+    assert_ne!(visible_windows(), before, "the item is a window");
+    let held = first.applier();
+    let answered = Rc::new(Cell::new(false));
+    let a = answered.clone();
+    first.act_on_next_status_menu(move || {
+        a.set(true);
+        true
+    });
+    drop(first);
+    assert_eq!(visible_windows(), before, "the item went with its driver");
+    assert_eq!(Rc::strong_count(&answered), 1, "the answer went too");
+    drop(held);
 }
 
 fn every_icon_has_an_sf_symbol() {

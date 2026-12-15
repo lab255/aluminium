@@ -47,6 +47,18 @@ pub fn driver(app: App) -> MacosTestDriver {
     driver
 }
 
+/// The titles and classes of this app's visible windows. Status items are
+/// windows too ("Item-0", an `NSStatusBarWindow`).
+pub fn visible_windows() -> Vec<String> {
+    let mtm = MainThreadMarker::new().expect("main thread");
+    NSApplication::sharedApplication(mtm)
+        .windows()
+        .iter()
+        .filter(|w| w.isVisible())
+        .map(|w| format!("{} ({})", w.title(), w.class().name().to_string_lossy()))
+        .collect()
+}
+
 /// Activate the app and make `window` key, as a user clicking it would.
 /// Key equivalents and nil-targeted menu actions go to the key window, which
 /// only an active app has.
