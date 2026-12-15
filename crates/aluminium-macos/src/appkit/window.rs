@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
 
 use aluminium_core::protocol::{Event, WindowId, WindowInsets, WindowStyle};
 
@@ -624,7 +625,23 @@ pub(super) struct AluWindowIvars {
     /// through nested calls; only the state after the outermost one
     /// counts.
     responder_depth: Cell<u32>,
+    /// The toolbar search field AppKit is revealing, if one is (see
+    /// [`AluWindow::search_reveal_began`]).
+    reveal: RefCell<Option<SearchReveal>>,
 }
+
+/// A toolbar search field `beginSearchInteraction` is bringing on screen.
+struct SearchReveal {
+    field: Retained<NSView>,
+    began: Instant,
+    /// Something else took focus since, which the end of the reveal must
+    /// not undo.
+    superseded: bool,
+}
+
+/// How long after `beginSearchInteraction` its animation may still end
+/// (it takes about 0.2 s on an idle machine).
+const REVEAL_LIMIT: Duration = Duration::from_secs(2);
 
 define_class!(
     // SAFETY: NSWindow has no subclassing requirements beyond calling its
@@ -645,6 +662,9 @@ define_class!(
         #[unsafe(method(makeFirstResponder:))]
         fn make_first_responder(&self, responder: Option<&NSResponder>) -> bool {
             let depth = &self.ivars().responder_depth;
+            if depth.get() == 0 {
+                self.reveal_focus_moves(responder);
+            }
             depth.set(depth.get() + 1);
             // SAFETY: the superclass implementation, same arguments.
             let made: bool = unsafe { msg_send![super(self), makeFirstResponder: responder] };
@@ -698,6 +718,7 @@ define_class!(
                 shared.handle_key(self, event, &native);
             } else if !shared.context_click(self, event) {
                 shared.route_pointer(self, event);
+                self.reveal_press(event);
                 native();
             }
             shared.event_done();
@@ -729,6 +750,83 @@ define_class!(
 );
 
 impl AluWindow {
+    /// `beginSearchInteraction` is about to bring the toolbar search field
+    /// `field` on screen. When its animation ends AppKit focuses the field
+    /// (again), even if something else took focus in the meantime; the
+    /// field asks [`late_reveal_focus`](Self::late_reveal_focus) first.
+    pub(super) fn search_reveal_began(&self, field: Retained<NSView>) {
+        *self.ivars().reveal.borrow_mut() = Some(SearchReveal {
+            field,
+            began: Instant::now(),
+            superseded: false,
+        });
+    }
+
+    /// Focus goes to the search field anew: an earlier reveal is history.
+    pub(super) fn search_reveal_over(&self) {
+        *self.ivars().reveal.borrow_mut() = None;
+    }
+
+    /// `field` is asked to take focus (`selectText:`). Whether that is
+    /// AppKit ending its reveal after the app or the user focused something
+    /// else, whose choice stands. One that `makeFirstResponder:` sends is
+    /// somebody choosing the field.
+    pub(super) fn late_reveal_focus(&self, field: &NSView) -> bool {
+        if self.ivars().responder_depth.get() > 0 {
+            return false;
+        }
+        let mut slot = self.ivars().reveal.borrow_mut();
+        let late = slot.as_ref().is_some_and(|reveal| {
+            reveal.superseded
+                && std::ptr::eq(&*reveal.field, field)
+                && reveal.began.elapsed() < REVEAL_LIMIT
+        });
+        if late {
+            *slot = None; // it comes once
+        }
+        late
+    }
+
+    /// `responder` is about to become first responder. A widget of ours, or
+    /// whatever a user's event focuses, supersedes a reveal (AppKit's own
+    /// moves do not); the field itself chosen again makes it good.
+    fn reveal_focus_moves(&self, responder: Option<&NSResponder>) {
+        let Some(shared) = self.ivars().shared.upgrade() else {
+            return;
+        };
+        let chosen = shared.state.borrow().in_event > 0
+            || responder.is_some_and(|r| shared.widget_for_responder(r).is_some());
+        if let Some(reveal) = self.ivars().reveal.borrow_mut().as_mut() {
+            let field: &NSResponder = &reveal.field;
+            if responder.is_some_and(|r| std::ptr::eq(r, field)) {
+                reveal.superseded = false;
+            } else if chosen {
+                reveal.superseded = true;
+            }
+        }
+    }
+
+    /// A press on the view that has the focus already chooses it, though it
+    /// makes nothing first responder.
+    fn reveal_press(&self, event: &NSEvent) {
+        if event.r#type() != NSEventType::LeftMouseDown || self.ivars().reveal.borrow().is_none() {
+            return;
+        }
+        let hit = self
+            .contentView()
+            .and_then(|content| content.hitTest(event.locationInWindow()));
+        let focused = self
+            .firstResponder()
+            .and_then(|r| r.downcast::<NSView>().ok());
+        let (Some(hit), Some(focused)) = (hit, focused) else {
+            return;
+        };
+        if let Some(reveal) = self.ivars().reveal.borrow_mut().as_mut() {
+            reveal.superseded |=
+                hit.isDescendantOf(&focused) && !focused.isDescendantOf(&reveal.field);
+        }
+    }
+
     /// A new window, as an `NSWindow`.
     fn create(
         mtm: MainThreadMarker,
@@ -740,6 +838,7 @@ impl AluWindow {
             shared,
             seen: RefCell::new(None),
             responder_depth: Cell::new(0),
+            reveal: RefCell::new(None),
         });
         // SAFETY: NSWindow's designated initializer; we disable
         // release-when-closed in `create_window` so the `Retained` we hold
