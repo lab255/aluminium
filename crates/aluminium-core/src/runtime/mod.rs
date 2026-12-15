@@ -602,6 +602,10 @@ impl UiCore {
         tree::composite::host::ready(&self.inner, false);
         let app = self.app.clone();
         crate::view::presentation::init_app(&mut *self.inner.borrow_mut(), app.on_reopen.clone());
+        crate::view::chrome::init_standard_menu_bar(
+            &mut *self.inner.borrow_mut(),
+            app.standard_menu_bar,
+        );
         crate::view::chrome::init_activation_policy(
             &mut *self.inner.borrow_mut(),
             app.activation_policy,

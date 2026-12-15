@@ -124,7 +124,19 @@ pub(crate) use store::{TextOutcome, Tree};
 /// and `Mutation::ShowAppAlert` ends with one; `WindowOptions` and
 /// `Mutation::CreateWindow` end with a `WindowActivation`; the capability
 /// `window_activation` is new.
-pub const PROTOCOL_VERSION: u32 = 12;
+///
+/// Version 13 (wave 5, phase 5b-5): typed overrides. `WindowOptions` and
+/// `Mutation::CreateWindow` end with `WindowControls` and a
+/// `WindowPlacement`; `Mutation::ShowAlert` ends with an
+/// `AlertPresentation` and an optional `AlertSuppression`, and
+/// `Mutation::ShowAppAlert` with the latter; `Event::AlertCompleted` ends
+/// with `suppressed`. `Mutation::ReloadWebView`,
+/// `Mutation::SetStandardMenuBar`, `Event::WebViewLoadFailed`,
+/// `NodeEventKind::LoadFailed` and `Prop::MaxRestarts` are new, `Prop::Step`
+/// applies to a slider, and so are the capabilities `window_controls`,
+/// `window_placement`, `in_window_alerts`, `alert_suppression`,
+/// `web_view_failures`, `standard_menu_bar` and `slider_step`.
+pub const PROTOCOL_VERSION: u32 = 13;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust
@@ -266,7 +278,7 @@ impl EventMask {
     pub const DISMISSED: EventMask = EventMask(1 << 11);
     /// The split and web view events ([`NodeEventKind::SplitChanged`],
     /// [`NodeEventKind::Navigated`], [`NodeEventKind::TitleChanged`],
-    /// [`NodeEventKind::Message`]).
+    /// [`NodeEventKind::Message`], [`NodeEventKind::LoadFailed`]).
     pub const CONTENT: EventMask = EventMask(1 << 12);
     /// Every event.
     pub const ALL: EventMask = EventMask((1 << 13) - 1);
@@ -536,6 +548,13 @@ pub enum NodeEventKind {
     TitleChanged(String),
     /// A web view's page posted a message to the host.
     Message(String),
+    /// A web view could not load a page, or lost the one it showed (see
+    /// [`Event::WebViewLoadFailed`]).
+    LoadFailed {
+        url: String,
+        reason: crate::protocol::WebViewFailureReason,
+        detail: String,
+    },
 }
 
 /// What happened to a window. See the matching [`Event`] variants.

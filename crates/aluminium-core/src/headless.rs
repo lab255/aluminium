@@ -147,7 +147,11 @@ impl FakeWidget {
             indeterminate: false,
             items: Vec::new(),
             selected: 0,
-            step: 1.0,
+            // A slider has steps only once told of them.
+            step: match kind {
+                WidgetKind::Slider => 0.0,
+                _ => 1.0,
+            },
             background: None,
             border_color: None,
             border_width: 0.0,
@@ -504,14 +508,19 @@ pub fn headless_capabilities() -> Capabilities {
         windowless_alerts: true,
         // Wave 5 B3: recorded (`FakeWindow::activation`).
         window_activation: true,
-        // Wave 5 phase 5b-5: modelled (`HeadlessUi::user_resize` and its
-        // siblings) and recorded (`FakeWindow::placement`).
+        // Wave 5 phase 5b-5: modelled (`HeadlessUi::resize`, `minimize`,
+        // `zoom`, `request_close`) and recorded (`FakeWindow::placement`).
         window_controls: true,
         window_placement: true,
         // Recorded (`PendingAlert::presentation`) and modelled
         // (`HeadlessUi::toggle_alert_suppression`).
         in_window_alerts: true,
         alert_suppression: true,
+        // Modelled: `HeadlessUi::{fail_load, end_page_process, step_slider}`
+        // and the standard shortcuts in `press_key`.
+        web_view_failures: true,
+        standard_menu_bar: true,
+        slider_step: true,
         // WS-9 Phase D: recorded on the `FakeWindow`.
         window_background_updates: true,
         ..Capabilities::default()
@@ -1439,11 +1448,34 @@ impl HeadlessUi {
         self.event(Event::Toggled { id, value });
     }
 
+    /// Simulate the user dragging a slider to `value`, or an assistive app
+    /// setting it: to the nearest value it can have, with `Prop::Step`.
     pub fn set_slider(&mut self, id: WidgetId, value: f64) {
         let w = self.widgets.get_mut(&id).expect("unknown slider");
         assert_eq!(w.kind, WidgetKind::Slider);
+        let value = match w.step > 0.0 {
+            true => crate::protocol::snap_to_step(value, w.min, w.max, w.step),
+            false => value,
+        };
         w.value = value;
         self.event(Event::ValueChanged { id, value });
+    }
+
+    /// The user presses an arrow key on a slider with a step, or an
+    /// assistive app increments or decrements it: one step `up` or down.
+    /// Does nothing without a step, whose amount is the platform's, or at
+    /// the end of the range.
+    pub fn step_slider(&mut self, id: WidgetId, up: bool) {
+        let w = self.widgets.get_mut(&id).expect("unknown slider");
+        assert_eq!(w.kind, WidgetKind::Slider);
+        if !w.enabled || w.step <= 0.0 {
+            return;
+        }
+        let value = crate::protocol::next_step(w.value, w.min, w.max, w.step, up);
+        if value != w.value {
+            w.value = value;
+            self.event(Event::ValueChanged { id, value });
+        }
     }
 
     /// Simulate the user picking an option in a select or radio group.
@@ -1654,6 +1686,7 @@ impl HeadlessUi {
 
     /// Advance the deterministic clock; simultaneous timers fire by ascending id.
     pub fn advance_timers(&mut self, elapsed_ms: u64) {
+        self.chrome.clock_ms = self.chrome.clock_ms.saturating_add(elapsed_ms);
         let mut due = Vec::new();
         for (&id, (period, elapsed)) in &mut self.timers {
             // In u128: a period near `u64::MAX` plus a jump must not overflow.
@@ -2107,6 +2140,23 @@ impl HeadlessUi {
         if let Some(item) = menu_item {
             self.activate_menu_item(&item, Some(window));
             return None;
+        }
+        // The platform's own shortcuts, of an app with no menu bar that
+        // did not turn them off ("The standard bar").
+        let standard = self.menu_bar.is_none()
+            && self.chrome.standard_menu_bar == crate::protocol::StandardMenuBar::Auto;
+        if standard && shortcut.modifiers == self.platform_modifiers(Modifiers::PRIMARY) {
+            match key {
+                Key::Character('q') => {
+                    self.request_quit();
+                    return None;
+                }
+                Key::Character('w') => {
+                    self.request_close(window);
+                    return None;
+                }
+                _ => {}
+            }
         }
         let hit = by_role()?;
         self.event(Event::Clicked { id: hit });

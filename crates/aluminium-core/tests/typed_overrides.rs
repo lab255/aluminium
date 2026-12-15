@@ -6,8 +6,8 @@ use aluminium_core::components::shell::{AlertAction, Dialog};
 use aluminium_core::headless::{headless_capabilities, HeadlessUi};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
-    ButtonRole, Event, Key, MenuRole, Modifiers, Mutation, WindowControls, WindowId,
-    WindowPlacement,
+    ButtonRole, Event, Key, MenuRole, Modifiers, Mutation, WidgetId, WidgetKind, WindowControls,
+    WindowId, WindowPlacement,
 };
 use aluminium_core::runtime::{on_close_requested, request_quit, CloseDecision, WindowHandle};
 use aluminium_core::UiCore;
@@ -348,4 +348,258 @@ fn an_explicit_dialog_goes_by_its_buttons_and_return() {
     ui.press_key(W, Key::Enter, Modifiers::NONE);
     assert_eq!(log.get(), ["Some(0)"]);
     assert_eq!(ui.find_by_test_id("field"), None);
+}
+
+// ---- web views ----------------------------------------------------------------
+
+fn web_of(ui: &HeadlessUi) -> WidgetId {
+    let mut web = ui
+        .widgets
+        .iter()
+        .filter(|(_, w)| w.kind == WidgetKind::WebView);
+    *web.next().expect("the web view").0
+}
+
+fn web_app(
+    restarts: Option<u32>,
+    caps: aluminium_core::Capabilities,
+) -> (HeadlessUi, Signal<Vec<WebViewFailure>>, WebViewHandle) {
+    let failures = signal(Vec::new());
+    let handle = WebViewHandle::new();
+    let bound = handle.clone();
+    let app = App::new().window(Window::new("w", move || {
+        let mut web = WebView::new("https://example.com/")
+            .handle(&bound)
+            .on_load_failed(move |f| failures.update(|v| v.push(f)));
+        if let Some(n) = restarts {
+            web = web.max_restarts(n);
+        }
+        web.into()
+    }));
+    (HeadlessUi::with_capabilities(app, caps), failures, handle)
+}
+
+#[test]
+fn a_page_that_cannot_be_loaded_is_reported_with_a_reason() {
+    let (mut ui, failures, _) = web_app(None, headless_capabilities());
+    let web = web_of(&ui);
+    ui.fail_load(web, "https://nowhere/", WebViewFailureReason::HostNotFound);
+    let seen = failures.get();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].url, "https://nowhere/");
+    assert_eq!(seen[0].reason, WebViewFailureReason::HostNotFound);
+}
+
+/// A page whose process ends comes back, three times in a row by default or
+/// as often as the app says; then the app hears of it, once.
+#[test]
+fn a_page_whose_process_ends_is_started_again_as_often_as_the_app_says() {
+    for (asked, want) in [(None, 3), (Some(0), 0), (Some(1), 1), (Some(5), 5)] {
+        let (mut ui, failures, handle) = web_app(asked, headless_capabilities());
+        let web = web_of(&ui);
+        for _ in 0..want {
+            assert!(ui.end_page_process(web), "{asked:?}");
+            assert!(failures.get().is_empty(), "{asked:?}");
+        }
+        assert!(!ui.end_page_process(web), "{asked:?}");
+        let seen = failures.get();
+        assert_eq!(seen.len(), 1, "{asked:?}");
+        assert_eq!(seen[0].reason, WebViewFailureReason::ProcessEnded);
+        assert!(ui.widgets[&web].chrome.page_lost);
+        // Reloading brings it back and begins a new count.
+        assert!(handle.reload());
+        ui.flush();
+        assert!(!ui.widgets[&web].chrome.page_lost);
+        for _ in 0..want {
+            assert!(ui.end_page_process(web), "{asked:?}, after a reload");
+        }
+        assert!(!ui.end_page_process(web), "{asked:?}, after a reload");
+    }
+}
+
+#[test]
+fn a_calm_minute_begins_a_new_count_of_restarts() {
+    let (mut ui, failures, _) = web_app(Some(1), headless_capabilities());
+    let web = web_of(&ui);
+    for _ in 0..4 {
+        assert!(ui.end_page_process(web));
+        ui.advance_timers(61_000);
+    }
+    assert!(ui.end_page_process(web));
+    ui.advance_timers(30_000);
+    assert!(!ui.end_page_process(web), "within the minute");
+    assert_eq!(failures.get().len(), 1);
+}
+
+#[test]
+fn without_the_capability_a_web_view_gets_no_restarts_and_no_reload() {
+    let mut caps = headless_capabilities();
+    caps.web_view_failures = false;
+    let (mut ui, _, handle) = web_app(Some(1), caps);
+    let web = web_of(&ui);
+    assert_eq!(ui.widgets[&web].chrome.max_restarts, None);
+    assert!(!handle.reload());
+    ui.flush();
+    assert_eq!(ui.widgets[&web].chrome.reloads, 0);
+}
+
+// ---- the standard menu bar ------------------------------------------------------
+
+#[test]
+fn the_standard_shortcuts_go_with_the_standard_menu_bar() {
+    let app = |bar: Option<StandardMenuBar>| {
+        let app = App::new().window(window("w"));
+        HeadlessUi::new(match bar {
+            Some(bar) => app.standard_menu_bar(bar),
+            None => app,
+        })
+    };
+    for (key, quits) in [('q', true), ('w', false)] {
+        for bar in [None, Some(StandardMenuBar::Auto)] {
+            let mut ui = app(bar);
+            ui.press_key(W, Key::Character(key), Modifiers::PRIMARY);
+            assert!(!ui.windows[&W].open, "{key}");
+            assert!(ui.is_quit() || !quits);
+        }
+        let mut ui = app(Some(StandardMenuBar::None));
+        ui.press_key(W, Key::Character(key), Modifiers::PRIMARY);
+        assert!(ui.windows[&W].open && !ui.is_quit(), "{key}");
+        // The system's own way still works.
+        assert!(ui.request_quit());
+    }
+}
+
+/// The choice comes before anything else in the first batch, and only when
+/// it is one.
+#[test]
+fn the_standard_menu_bar_is_sent_first_and_only_when_turned_off() {
+    let first = |app: App| {
+        let core = UiCore::new(app.window(window("w")));
+        core.set_capabilities(headless_capabilities());
+        core.init().remove(0)
+    };
+    let none = first(App::new().standard_menu_bar(StandardMenuBar::None));
+    assert!(matches!(
+        none,
+        Mutation::SetStandardMenuBar {
+            bar: StandardMenuBar::None
+        }
+    ));
+    for app in [
+        App::new(),
+        App::new().standard_menu_bar(StandardMenuBar::Auto),
+    ] {
+        assert!(matches!(first(app), Mutation::CreateWindow { .. }));
+    }
+}
+
+// ---- slider steps -----------------------------------------------------------------
+
+fn slider_app(step: Option<f64>, style: ControlStyle, caps: bool) -> (HeadlessUi, Signal<f64>) {
+    let value = signal(0.0);
+    let app = App::new().window(Window::new("w", move || {
+        let mut slider = Slider::new(0.0, 10.0)
+            .bind(value)
+            .control_style(style)
+            .test_id("slider");
+        if let Some(step) = step {
+            slider = slider.step(step);
+        }
+        slider.into()
+    }));
+    let mut capabilities = headless_capabilities();
+    capabilities.slider_step = caps;
+    (HeadlessUi::with_capabilities(app, capabilities), value)
+}
+
+/// A stepped slider takes the nearest step, and both ends, by dragging; one
+/// step a press by key; and a plain one any value.
+#[test]
+fn a_stepped_slider_gives_the_app_steps_only() {
+    let (mut ui, value) = slider_app(None, ControlStyle::Native, true);
+    let slider = ui.find_by_test_id("slider").unwrap();
+    ui.set_slider(slider, 4.4);
+    assert_eq!(value.get(), 4.4, "every value by default");
+
+    for caps in [true, false] {
+        let (mut ui, value) = slider_app(Some(3.0), ControlStyle::Native, caps);
+        let slider = ui.find_by_test_id("slider").unwrap();
+        for (dragged, want) in [(4.4, 3.0), (4.6, 6.0), (9.4, 9.0), (9.6, 10.0), (0.2, 0.0)] {
+            ui.set_slider(slider, dragged);
+            assert_eq!(value.get(), want, "{dragged}, declared: {caps}");
+        }
+        // What the app sets is shown as it is.
+        value.set(4.0);
+        ui.flush();
+        assert_eq!(ui.widgets[&slider].value, 4.0);
+    }
+    let (mut ui, value) = slider_app(Some(3.0), ControlStyle::Native, true);
+    let slider = ui.find_by_test_id("slider").unwrap();
+    value.set(4.0);
+    ui.flush();
+    for (up, want) in [
+        (true, 6.0),
+        (true, 9.0),
+        (true, 10.0),
+        (true, 10.0),
+        (false, 9.0),
+        (false, 6.0),
+    ] {
+        ui.step_slider(slider, up);
+        assert_eq!(value.get(), want);
+    }
+}
+
+/// The themed slider keeps the same steps, by pointer and by key.
+#[test]
+fn a_themed_stepped_slider_keeps_its_steps() {
+    for caps in [true, false] {
+        let (mut ui, value) = slider_app(Some(3.0), ControlStyle::Themed, caps);
+        let slider = ui.find_by_test_id("slider").unwrap();
+        ui.focus(slider);
+        let mut press = |key: Key| {
+            ui.press_key(W, key, Modifiers::NONE);
+            value.get()
+        };
+        assert_eq!(press(Key::ArrowRight), 3.0);
+        assert_eq!(press(Key::ArrowUp), 6.0);
+        assert_eq!(press(Key::ArrowLeft), 3.0);
+        assert_eq!(press(Key::PageUp), 6.0, "a page is a step at least");
+        assert_eq!(press(Key::End), 10.0);
+        assert_eq!(press(Key::ArrowDown), 9.0);
+        assert_eq!(press(Key::Home), 0.0);
+        let frame = ui.absolute_frame(slider);
+        ui.pointer_down(
+            W,
+            frame.x + frame.width * 0.45,
+            frame.y + frame.height / 2.0,
+            PointerButton::Primary,
+        );
+        assert_eq!(value.get(), 3.0);
+    }
+}
+
+/// Steps that are no numbers, and steps that do not add up exactly.
+#[test]
+fn steps_are_exact_and_a_bad_step_is_none() {
+    use aluminium_core::protocol::{next_step, snap_to_step};
+    for step in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(snap_to_step(4.4, 0.0, 10.0, step), 4.4, "{step}");
+        let (mut ui, value) = slider_app(Some(step), ControlStyle::Native, true);
+        let slider = ui.find_by_test_id("slider").unwrap();
+        ui.set_slider(slider, 4.4);
+        assert_eq!(value.get(), 4.4, "{step}");
+    }
+    // Ten presses cross a range of ten tenths, and ten come back.
+    let mut at = 0.0;
+    for _ in 0..10 {
+        at = next_step(at, 0.0, 1.0, 0.1, true);
+    }
+    assert_eq!(at, 1.0);
+    for _ in 0..10 {
+        at = next_step(at, 0.0, 1.0, 0.1, false);
+    }
+    assert_eq!(at, 0.0);
+    assert_eq!(snap_to_step(50.0, 0.0, 10.0, 3.0), 10.0);
+    assert_eq!(snap_to_step(-5.0, -10.0, 10.0, 3.0), -4.0);
 }

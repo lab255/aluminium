@@ -1183,6 +1183,18 @@ pub struct Capabilities {
     /// reports its state. Without it the core sends none, and reports the
     /// state it would have opened with.
     pub alert_suppression: bool,
+    /// Reports `Event::WebViewLoadFailed`, starts a page whose process
+    /// ended again as `Prop::MaxRestarts` says, and honours
+    /// `Mutation::ReloadWebView`. Without it the core sends neither, and
+    /// the app hears of no failure.
+    pub web_view_failures: bool,
+    /// Honours `Mutation::SetStandardMenuBar`. Without it the core does
+    /// not send it and the platform's standard bar and shortcuts stay.
+    pub standard_menu_bar: bool,
+    /// Honours `Prop::Step` on a `Slider`, for every way the user has to
+    /// move it. Without it the core rounds the values the app gets, and
+    /// the thumb may rest between two steps.
+    pub slider_step: bool,
 }
 
 /// A settable property of a native widget.
@@ -1193,7 +1205,7 @@ pub struct Capabilities {
 /// * `Button`: `Text`, `FontSize`, `Enabled`
 /// * `TextInput`: `Text`, `Placeholder`, `FontSize`, `Enabled`, `Borderless`
 /// * `Checkbox`: `Text`, `Checked`, `FontSize`, `Enabled`
-/// * `Slider`: `Value`, `Range`, `Enabled`
+/// * `Slider`: `Value`, `Range`, `Step`, `Enabled`
 /// * `Scroll`: none
 /// * `TextArea`: `Text`, `FontSize`, `Enabled`, `Borderless`
 /// * `Image`: `Source`, `Symbol`, `ImageTint`, `Fit`
@@ -1220,8 +1232,9 @@ pub struct Capabilities {
 ///
 /// Added by WS-1 Phase D: `Label` takes `FontWeight` and `LineHeight`;
 /// `Image` takes `Icon`; `Surface` takes `SurfaceRole`; `SplitView` takes
-/// `SplitPanes` and `SplitAutosave`; `WebView` takes `Url`; `LogView` takes
-/// `Text` (replacing everything), `FontSize`, `MaxLines` and `FollowTail`.
+/// `SplitPanes` and `SplitAutosave`; `WebView` takes `Url` and (wave 5)
+/// `MaxRestarts`; `LogView` takes `Text` (replacing everything),
+/// `FontSize`, `MaxLines` and `FollowTail`.
 ///
 /// Added in wave 5 (Phase B1): `LogView` takes `Wrap` (`false`: long lines
 /// stay on one line and the view scrolls sideways).
@@ -1438,6 +1451,60 @@ pub enum Prop {
     /// `Capabilities::borderless_text`. `TextInput`, `SecureInput` and
     /// `TextArea` take it.
     Borderless(bool),
+    /// How many times in a row a `WebView` starts its page again after the
+    /// process showing it ended, before it gives up and reports
+    /// [`WebViewFailureReason::ProcessEnded`]; `0`: at once. Defaults to
+    /// [`DEFAULT_WEB_VIEW_RESTARTS`]. See "Web views" in the contract.
+    MaxRestarts(u32),
+}
+
+/// [`Prop::MaxRestarts`] of a web view the app set none for.
+pub const DEFAULT_WEB_VIEW_RESTARTS: u32 = 3;
+
+/// `value` as a slider from `min` to `max` in steps of `step` takes it from
+/// the user: the nearest of `min`, `min + step`, `min + 2 * step`... and
+/// `max`, which can always be reached even when the steps miss it. A `step`
+/// that is not a positive number means no steps.
+pub fn snap_to_step(value: f64, min: f64, max: f64, step: f64) -> f64 {
+    let max = max.max(min);
+    let value = if value.is_nan() {
+        min
+    } else {
+        value.clamp(min, max)
+    };
+    if !(step.is_finite() && step > 0.0) {
+        return value;
+    }
+    let count = ((value - min) / step).round();
+    let mut snapped = min + count * step;
+    if snapped > max {
+        snapped = min + (count - 1.0) * step;
+    }
+    if max - value < (value - snapped).abs() {
+        max
+    } else {
+        snapped.clamp(min, max)
+    }
+}
+
+/// Where one step up (`up`) or down takes a slider at `value`: to the next
+/// value a user can choose ([`snap_to_step`]) in that direction, also from
+/// a value the app set between two. `step` must be positive.
+pub fn next_step(value: f64, min: f64, max: f64, step: f64, up: bool) -> f64 {
+    let max = max.max(min);
+    // A value this close to a step is on it: `0.1 + 0.2` is not `0.3`.
+    let at = (value.clamp(min, max) - min) / step;
+    let near = if (at - at.round()).abs() < 1e-6 {
+        at.round()
+    } else {
+        at
+    };
+    let next = if up {
+        near.floor() + 1.0
+    } else {
+        near.ceil() - 1.0
+    };
+    (min + next * step).clamp(min, max)
 }
 
 /// Where a native widget is attached and what its frames are relative to.
@@ -1837,6 +1904,20 @@ pub enum Mutation {
         /// window to be drawn in it is native.
         suppression: Option<AlertSuppression>,
     },
+    /// Load web view `id`'s page again, as the user's Reload would: the
+    /// page shown, or the one that failed to load or lost its process
+    /// (whose count of restarts begins again). The app's own load, so the
+    /// core is not asked. Needs `Capabilities::web_view_failures`.
+    ReloadWebView {
+        id: WidgetId,
+    },
+    /// Whether the platform adds a menu bar, menu items and shortcuts of
+    /// its own. Sent once, first in `init`'s batch, when the app asked for
+    /// [`StandardMenuBar::None`]; see "The standard bar" in the contract.
+    /// Needs `Capabilities::standard_menu_bar`.
+    SetStandardMenuBar {
+        bar: StandardMenuBar,
+    },
 }
 
 /// A notification from the backend to the core.
@@ -2064,6 +2145,11 @@ pub enum Event {
     MenuBarShown {
         item: MenuItemId,
     },
+    /// A web view could not load a page, or lost the one it showed for
+    /// good. Not for a navigation that was refused, stopped or replaced by
+    /// another, nor for a page the server answered with an HTTP error: that
+    /// is a page.
+    WebViewLoadFailed(WebViewFailure),
 }
 
 /// Font parameters that affect text measurement.
@@ -4033,6 +4119,65 @@ impl NavigationRequest {
     }
 }
 
+/// Why a web view shows no page, in a [`WebViewFailure`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum WebViewFailureReason {
+    /// The address's host has no known address: a wrong name, or no
+    /// network to ask.
+    HostNotFound,
+    /// The host refused the connection or dropped it, or the network is
+    /// down.
+    Unreachable,
+    /// The host did not answer in time.
+    TimedOut,
+    /// No secure connection could be made: a certificate that is not
+    /// trusted, expired, or for another host.
+    Certificate,
+    /// The process showing the page ended, and the view has used the
+    /// restarts it may ([`Prop::MaxRestarts`]). It stays blank until the
+    /// app reloads it or sets another URL.
+    ProcessEnded,
+    /// The platform's web engine is missing or cannot start.
+    EngineUnavailable,
+    /// Anything else (a file that is not there, an address the engine
+    /// cannot read): see [`WebViewFailure::detail`].
+    #[default]
+    Other,
+}
+
+/// A page a web view could not load, or lost
+/// ([`Event::WebViewLoadFailed`]). Build it with [`WebViewFailure::new`].
+#[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct WebViewFailure {
+    pub id: WidgetId,
+    /// The address that failed.
+    pub url: String,
+    pub reason: WebViewFailureReason,
+    /// The engine's own words, for a log; not for the user, and not to
+    /// match on. May be empty.
+    pub detail: String,
+}
+
+impl WebViewFailure {
+    pub fn new(id: WidgetId, url: impl Into<String>, reason: WebViewFailureReason) -> Self {
+        Self {
+            id,
+            url: url.into(),
+            reason,
+            detail: String::new(),
+        }
+    }
+
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = detail.into();
+        self
+    }
+}
+
 // ---- Status items and app activation -------------------------------------------
 
 /// Identifies a status (menu-bar or tray) item. Allocated by the core.
@@ -4090,4 +4235,24 @@ pub enum ActivationPolicy {
     /// `Accessory`, without foreground requests. Appended in protocol
     /// version 10.
     Prohibited,
+}
+
+/// What the platform adds of its own to the menu bar and the keyboard: see
+/// [`Mutation::SetStandardMenuBar`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum StandardMenuBar {
+    /// What apps have on the platform. macOS: without a menu bar of the
+    /// app's, About, Services, Hide, Quit, Edit, Window and Help with
+    /// their shortcuts; with one, Services, Hide and Quit in its app menu.
+    /// Windows and GTK: no bar, Ctrl+Q quits and Ctrl+W closes the window.
+    #[default]
+    Auto,
+    /// Nothing: the menus, items and shortcuts are the app's own or none.
+    /// macOS still shows the app's name in the menu bar, and the editing
+    /// shortcuts (copy, paste, undo...) still work in text fields. The
+    /// system's own ways to quit or close (the Dock, the taskbar, the
+    /// title bar, Alt+F4) stay: give the user one in the app too.
+    None,
 }

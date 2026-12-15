@@ -159,6 +159,9 @@ pub(crate) struct Tree {
     /// has no `activation_policy` to keep it by: what would activate the app
     /// is lowered in `finish`.
     pub never_activated: bool,
+    /// Without `slider_step`: each live slider's range and step, which the
+    /// backend is not sent and [`Tree::stepped`] applies instead.
+    core_stepped: HashMap<WidgetId, (f64, f64, f64)>,
     /// Client node ids that were removed; ids are never reused.
     pub retired: HashSet<NodeId>,
     pub mutations: Vec<Mutation>,
@@ -342,6 +345,7 @@ fn lower_prop(caps: &crate::protocol::Capabilities, prop: Prop) -> Option<Prop> 
     match prop {
         Prop::FontWeight(weight) if !caps.font_weights => Some(Prop::Bold(weight.is_bold())),
         Prop::LineHeight(_) if !caps.line_height => None,
+        Prop::MaxRestarts(_) if !caps.web_view_failures => None,
         prop => Some(prop),
     }
 }
@@ -474,6 +478,7 @@ impl Tree {
             used_windows: HashSet::new(),
             capabilities: crate::protocol::Capabilities::default(),
             never_activated: false,
+            core_stepped: HashMap::new(),
             retired: HashSet::new(),
             mutations: Vec::new(),
             pending_creates: HashMap::new(),
@@ -1540,7 +1545,11 @@ impl Tree {
         self.pending_creates.clear();
         let caps = self.capabilities;
         let never_activated = self.never_activated;
-        std::mem::take(&mut self.mutations)
+        let mut mutations = std::mem::take(&mut self.mutations);
+        if !caps.slider_step {
+            mutations.retain_mut(|m| self.keep_step(m));
+        }
+        mutations
             .into_iter()
             .filter_map(|m| lower_mutation(&caps, m))
             .filter_map(|m| match never_activated {
@@ -1548,6 +1557,49 @@ impl Tree {
                 false => Some(m),
             })
             .collect()
+    }
+
+    /// Without `slider_step`: take a slider's `Step` out of `mutation` and
+    /// remember it. Whether anything of the mutation is left to send.
+    fn keep_step(&mut self, mutation: &mut Mutation) -> bool {
+        let apply = |at: &mut (f64, f64, f64), prop: &Prop| match prop {
+            Prop::Range { min, max } => (at.0, at.1) = (*min, *max),
+            Prop::Step(step) => at.2 = *step,
+            _ => {}
+        };
+        match mutation {
+            Mutation::Create {
+                id,
+                kind: WidgetKind::Slider,
+                props,
+                ..
+            } => {
+                let mut at = (0.0, 1.0, 0.0);
+                props.iter().for_each(|p| apply(&mut at, p));
+                props.retain(|p| !matches!(p, Prop::Step(_)));
+                self.core_stepped.insert(*id, at);
+            }
+            Mutation::SetProp { id, prop } => {
+                if let Some(at) = self.core_stepped.get_mut(id) {
+                    apply(at, prop);
+                    return !matches!(prop, Prop::Step(_));
+                }
+            }
+            Mutation::Destroy { id } => {
+                self.core_stepped.remove(id);
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// The value the app gets for `value` from widget `id`: on a step,
+    /// where the backend cannot keep a slider to its steps.
+    pub(crate) fn stepped(&self, id: WidgetId, value: f64) -> f64 {
+        match self.core_stepped.get(&id) {
+            Some(&(min, max, step)) => crate::protocol::snap_to_step(value, min, max, step),
+            None => value,
+        }
     }
 
     /// The native widgets of every open window in document order, grouped

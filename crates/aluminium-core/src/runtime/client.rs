@@ -250,6 +250,7 @@ impl UiCore {
             | Event::WebViewNavigated { .. }
             | Event::WebViewTitleChanged { .. }
             | Event::WebViewMessage { .. }
+            | Event::WebViewLoadFailed(_)
             | Event::StatusItemClicked { .. }
             | Event::StatusMenuShown { .. }
             | Event::MenuBarShown { .. }

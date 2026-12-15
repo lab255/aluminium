@@ -196,6 +196,20 @@ impl Slider {
         Self { el, tier: None }
     }
 
+    /// Move in steps of `step` from `min`: the user can choose `min`,
+    /// `min + step` and so on, and `max`, also when the steps miss it, by
+    /// dragging, with the arrow keys (one step a press) and through
+    /// assistive technology. By default, and with a step that is not a
+    /// positive number, every value can be chosen. A value the app sets is
+    /// shown as it is. There are no tick marks.
+    pub fn step(mut self, step: f64) -> Self {
+        self.el.props.retain(|p| !matches!(p, Prop::Step(_)));
+        if step.is_finite() && step > 0.0 {
+            self.el.push_static_prop(Prop::Step(step));
+        }
+        self
+    }
+
     /// Two-way bind to an f64 signal. Composes with `on_change` in either
     /// call order — the write-back runs first, then the user handler.
     pub fn bind(mut self, s: Signal<f64>) -> Self {

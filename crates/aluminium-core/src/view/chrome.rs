@@ -1162,6 +1162,26 @@ pub(crate) fn init_activation_policy(
     }
 }
 
+/// Send the app's choice about the platform's own menus at startup when it
+/// is not the default.
+pub(crate) fn init_standard_menu_bar(
+    host: &mut dyn PresentationHost,
+    bar: crate::protocol::StandardMenuBar,
+) {
+    if bar == crate::protocol::StandardMenuBar::Auto {
+        return;
+    }
+    let has = host.capabilities().standard_menu_bar;
+    if require(
+        host,
+        has,
+        "standard_menu_bar",
+        "an app without the platform's menus and shortcuts",
+    ) {
+        host.emit(Mutation::SetStandardMenuBar { bar });
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Clipboard and URLs
 

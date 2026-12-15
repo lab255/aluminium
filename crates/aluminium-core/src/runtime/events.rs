@@ -18,7 +18,7 @@ use super::tree::TextOutcome;
 use super::UiCore;
 use crate::protocol::{
     Appearance, Environment, Event, FileDialogResult, Key, Modifiers, Mutation, NavigationRequest,
-    PointerEvent, Size, SplitChange, TextEdit, WidgetId, WindowId, WindowInsets,
+    PointerEvent, Size, SplitChange, TextEdit, WebViewFailure, WidgetId, WindowId, WindowInsets,
 };
 use crate::reactive::batch;
 use crate::view::Handlers;
@@ -115,7 +115,8 @@ impl UiCore {
             | Event::NavigationRequested(NavigationRequest { id, .. })
             | Event::WebViewNavigated { id, .. }
             | Event::WebViewTitleChanged { id, .. }
-            | Event::WebViewMessage { id, .. } => self.window_of_widget(*id),
+            | Event::WebViewMessage { id, .. }
+            | Event::WebViewLoadFailed(WebViewFailure { id, .. }) => self.window_of_widget(*id),
             Event::WindowInsetsChanged { window, .. }
             | Event::ToolbarAction { window, .. }
             | Event::ToolbarSearchChanged { window, .. }
@@ -163,11 +164,14 @@ impl UiCore {
                 |h| (h.toggle_writeback.clone(), h.on_toggle.clone()),
                 value,
             ),
-            Event::ValueChanged { id, value } => self.call_bound(
-                id,
-                |h| (h.change_writeback.clone(), h.on_change.clone()),
-                value,
-            ),
+            Event::ValueChanged { id, value } => {
+                let value = self.inner.borrow().tree.stepped(id, value);
+                self.call_bound(
+                    id,
+                    |h| (h.change_writeback.clone(), h.on_change.clone()),
+                    value,
+                )
+            }
             Event::SelectionChanged { id, index } => self.call_bound(
                 id,
                 |h| (h.select_writeback.clone(), h.on_select.clone()),
@@ -240,6 +244,9 @@ impl UiCore {
             }
             Event::WebViewMessage { id, message } => {
                 self.call(id, |h| h.on_message.clone(), |f| f(message))
+            }
+            Event::WebViewLoadFailed(failure) => {
+                self.call(failure.id, |h| h.on_load_failed.clone(), |f| f(failure))
             }
             Event::StatusItemClicked { id, button } => {
                 chrome::status_item_clicked(&super::context::host_handle(&self.inner), id, button);

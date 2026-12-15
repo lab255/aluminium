@@ -3,8 +3,8 @@
 use crate::backend::Backend;
 use crate::error::AluError;
 use crate::protocol::{
-    ActivationPolicy, WindowActivation, WindowAppearance, WindowBackground, WindowControls,
-    WindowPlacement, WindowStyle,
+    ActivationPolicy, StandardMenuBar, WindowActivation, WindowAppearance, WindowBackground,
+    WindowControls, WindowPlacement, WindowStyle,
 };
 use crate::runtime::UiCore;
 use crate::runtime::{UiHandle, WindowHandle};
@@ -233,6 +233,8 @@ pub struct App {
     pub(crate) status_items: Vec<Rc<dyn Fn() -> crate::view::StatusItem>>,
     /// Set with [`App::activation_policy`].
     pub(crate) activation_policy: ActivationPolicy,
+    /// Set with [`App::standard_menu_bar`].
+    pub(crate) standard_menu_bar: StandardMenuBar,
     /// Set with [`App::on_reopen`].
     pub(crate) on_reopen: Option<Rc<dyn Fn(bool)>>,
     /// Name, commands and settings, set with `App::name`, `App::commands`
@@ -352,6 +354,21 @@ impl App {
     /// app usually also sets `quit_on_last_window_closed(false)`.
     pub fn activation_policy(mut self, policy: ActivationPolicy) -> Self {
         self.activation_policy = policy;
+        self
+    }
+
+    /// Whether the platform adds menus, menu items and shortcuts of its own:
+    /// [`StandardMenuBar::Auto`] by default. With
+    /// [`StandardMenuBar::None`] an app without a
+    /// [`menu_bar`](Self::menu_bar) has none, and no Quit, Close, Minimize
+    /// or Hide shortcut that it did not declare; one with a menu bar has
+    /// exactly that. Copy, paste and the other editing shortcuts always
+    /// work in text fields.
+    ///
+    /// Needs [`Capabilities::standard_menu_bar`](crate::Capabilities::standard_menu_bar);
+    /// without it the core warns once and the platform's stay.
+    pub fn standard_menu_bar(mut self, bar: StandardMenuBar) -> Self {
+        self.standard_menu_bar = bar;
         self
     }
 
