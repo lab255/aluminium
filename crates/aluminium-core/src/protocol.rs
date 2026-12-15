@@ -2359,6 +2359,31 @@ impl NativeMenu {
         walk(self, &mut out);
         out
     }
+
+    /// Whether `other` has this menu's shape: the same entries in the same
+    /// order (items, separators and submenus, recursively), each item with
+    /// the same role and `action`, each submenu with the same role. Titles,
+    /// item ids, shortcuts, `enabled` and `checked` may differ. A backend
+    /// updates a menu on screen in place to another of its shape (see
+    /// "Status items, activation policy and Reopen" in
+    /// `docs/BACKEND_CONTRACT.md`): the items keep their places, each
+    /// now standing for the other menu's item.
+    pub fn same_shape(&self, other: &NativeMenu) -> bool {
+        self.role == other.role
+            && self.entries.len() == other.entries.len()
+            && self
+                .entries
+                .iter()
+                .zip(&other.entries)
+                .all(|pair| match pair {
+                    (NativeMenuEntry::Item(a), NativeMenuEntry::Item(b)) => {
+                        a.role == b.role && a.action == b.action
+                    }
+                    (NativeMenuEntry::Separator, NativeMenuEntry::Separator) => true,
+                    (NativeMenuEntry::Submenu(a), NativeMenuEntry::Submenu(b)) => a.same_shape(b),
+                    _ => false,
+                })
+    }
 }
 
 // ---- Alerts and dialogs ----------------------------------------------------

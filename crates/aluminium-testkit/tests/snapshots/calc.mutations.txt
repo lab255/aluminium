@@ -1,6 +1,6 @@
 # Mutation stream of calc-rs: init, then its scenario.
 > init
-CreateWindow { window: WindowId(1), title: "Calculator", width: 300.0, height: 420.0, min_width: 260.0, min_height: 380.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "" }
+CreateWindow { window: WindowId(1), title: "Calculator", width: 300.0, height: 420.0, min_width: 260.0, min_height: 380.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "", autosave: "" }
 Create { id: WidgetId(1), kind: Scroll, parent: Window(WindowId(1)), props: [], before: None }
 Create { id: WidgetId(2), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Align(End), AccessibilityHidden(true), AccessibilityIdentifier("pending"), Text(""), TextColor(Some(System(SecondaryLabel)))], before: None }
 Create { id: WidgetId(3), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Align(End), AccessibilityLabel("Display"), AccessibilityIdentifier("display"), Text("0"), FontSize(26.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }

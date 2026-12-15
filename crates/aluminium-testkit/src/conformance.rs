@@ -508,6 +508,8 @@ pub fn scenarios() -> Vec<Scenario> {
         context_menu_closed_by_rebuild(),
         themed_accessibility(),
         borderless_text(),
+        window_focus(),
+        app_alert(),
     ]
     .into_iter()
     .chain(
@@ -516,6 +518,79 @@ pub fn scenarios() -> Vec<Scenario> {
             .map(|e| crate::examples::scenario(*e)),
     )
     .collect()
+}
+
+/// `FocusWindow` (wave 5 B2): a window's button opens a second window and
+/// focuses it, then focuses it again once open, as a menu-bar app's "Show
+/// Window" does (`WindowHandle::focus`).
+fn window_focus() -> Scenario {
+    use aluminium_core::runtime::{open_window, WindowHandle};
+    Scenario::new("window-focus", || {
+        let details: Rc<RefCell<Option<WindowHandle>>> = Rc::default();
+        let shown = signal(0u32);
+        window("Focus", move || {
+            let details = details.clone();
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Button::new("Show details").on_click(move || {
+                    let open = details.borrow().clone().filter(|w| w.is_open());
+                    let window = open.unwrap_or_else(|| {
+                        open_window(
+                            Window::new("Details", move || {
+                                Text::dynamic(move || format!("details {}", shown.get())).into()
+                            })
+                            .size(240.0, 120.0),
+                        )
+                    });
+                    shown.update(|n| *n += 1);
+                    window.focus();
+                    *details.borrow_mut() = Some(window);
+                }))
+                .into()
+        })
+    })
+    .click("Show details")
+    .expect_shown("details 1")
+    .click("Show details")
+    .expect_shown("details 2")
+}
+
+/// `ShowAppAlert` (wave 5 B2): an alert asked for with no window current
+/// (here a timer the app starts in `on_start`, as a menu-bar app's poller
+/// does) belongs to no window; its answer reaches the app.
+fn app_alert() -> Scenario {
+    Scenario::new("app-alert", || {
+        let answer = signal(String::from("none yet"));
+        App::new()
+            .window(
+                Window::new("App alert", move || {
+                    Column::new()
+                        .padding(16.0)
+                        .child(Text::dynamic(move || format!("answer {}", answer.get())))
+                        .into()
+                })
+                .size(420.0, 200.0),
+            )
+            .on_start(move |_| {
+                let timer: Rc<RefCell<Option<aluminium_core::IntervalHandle>>> = Rc::default();
+                let slot = timer.clone();
+                *timer.borrow_mut() = Some(interval(50, move || {
+                    if let Some(timer) = slot.borrow_mut().take() {
+                        timer.cancel();
+                    }
+                    aluminium_core::show_alert(
+                        AlertOptions::new("Stop the appliance?")
+                            .button(AlertButton::new("Stop").role(ButtonRole::Destructive))
+                            .button(AlertButton::new("Cancel").role(ButtonRole::Cancel)),
+                        move |button| answer.set(format!("{button:?}")),
+                    );
+                }));
+            })
+    })
+    .respond_to_next_alert(AlertResponse::Button(0))
+    .wait(200)
+    .expect_shown("answer Some(0)")
 }
 
 /// Names of [`scenarios`].
