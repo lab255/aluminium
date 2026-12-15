@@ -19,6 +19,7 @@ use super::tests::{nth, serial, start};
 
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::Graphics::Gdi::{GetObjectW, HGDIOBJ, LOGFONTW};
+use windows::Win32::UI::Controls::{EM_GETFIRSTVISIBLELINE, EM_LINEINDEX, EM_POSFROMCHAR};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetScrollInfo, GetWindowLongW, SendMessageW, ES_AUTOHSCROLL, ES_MULTILINE, ES_READONLY,
     GWL_STYLE, SB_HORZ, SB_LINERIGHT, SCROLLINFO, SIF_POS, WM_GETFONT, WM_HSCROLL, WS_HSCROLL,
@@ -359,16 +360,24 @@ fn by_default_a_long_line_wraps_at_the_views_width() {
     assert!(lines > 2, "the long line wraps onto {lines} lines");
 }
 
-/// The log's horizontal scroll position, from its scroll bar.
-fn column(driver: &Win32TestDriver, id: WidgetId) -> i32 {
+/// Where the log is scrolled sideways: its scroll bar's position, and the
+/// x the control draws its top line's first character at (the bar alone
+/// could be stale: the backend edits with redraw off).
+fn column(driver: &Win32TestDriver, id: WidgetId) -> (i32, i16) {
+    let hwnd = driver.hwnd(id).unwrap();
     let mut info = SCROLLINFO {
         cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
         fMask: SIF_POS,
         ..Default::default()
     };
-    // SAFETY: a live control; info is valid for writes with cbSize set.
-    unsafe { GetScrollInfo(driver.hwnd(id).unwrap(), SB_HORZ, &mut info) }.expect("scroll info");
-    info.nPos
+    // SAFETY: plain queries on a live control; info is valid for writes
+    // with cbSize set.
+    unsafe {
+        GetScrollInfo(hwnd, SB_HORZ, &mut info).expect("scroll info");
+        let send = |msg, w: isize| SendMessageW(hwnd, msg, Some(WPARAM(w as usize)), None).0;
+        let start = send(EM_LINEINDEX, send(EM_GETFIRSTVISIBLELINE, 0));
+        (info.nPos, send(EM_POSFROMCHAR, start) as i16)
+    }
 }
 
 /// Following the tail moves the view down only, and appending or trimming
@@ -391,7 +400,10 @@ fn following_and_trimming_keep_the_horizontal_offset_the_user_chose() {
         };
     }
     let chosen = column(&driver, id);
-    assert!(chosen > 0, "scrolled sideways");
+    assert!(
+        chosen.0 > 0 && chosen.1 < 0,
+        "scrolled sideways: {chosen:?}"
+    );
     for n in 0..3 {
         append(&mut driver, &action, &log, long_line());
         assert_eq!(column(&driver, id), chosen, "append {n} kept the column");
