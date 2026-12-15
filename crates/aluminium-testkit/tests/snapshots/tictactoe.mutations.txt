@@ -1,6 +1,6 @@
 # Mutation stream of tictactoe-rs: init, then its scenario.
 > init
-CreateWindow { window: WindowId(1), title: "Tic-Tac-Toe", width: 380.0, height: 480.0, min_width: 340.0, min_height: 440.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "", autosave: "" }
+CreateWindow { window: WindowId(1), title: "Tic-Tac-Toe", width: 380.0, height: 480.0, min_width: 340.0, min_height: 440.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "", autosave: "", activation: Auto }
 Create { id: WidgetId(1), kind: Scroll, parent: Window(WindowId(1)), props: [], before: None }
 Create { id: WidgetId(2), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("X to move"), FontSize(17.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
 Create { id: WidgetId(3), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [BorderWidth(1.0), CornerRadius(6.0), AccessibilityIdentifier("cell-0"), AccessibilityRole(Button), Clickable(true), Focusable(true), Hoverable(true), Background(System(ControlBackground)), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 38 })), AccessibilityLabel("Row 1, column 1: empty")], before: None }

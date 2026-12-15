@@ -1257,6 +1257,12 @@ Window::new("Library", || SafeArea::new(content()).into())
 
 * `WindowStyle::Plain | Unified | FullSizeContent`. A full-size-content
   window extends the content under the title bar.
+* `.activation(…)` chooses whether opening the window brings the app to the
+  front. `WindowActivation::Auto`, the default, does for the windows the app
+  launches with and for every window of an `Accessory` app (a menu-bar app),
+  but not for a window a regular app opens later, which may be in the
+  background. `Always` and `Never` override that for one window. Backends
+  without `Capabilities::window_activation` use `Auto`.
 * `use_window_insets()` returns a reactive reader of the area the title bar
   covers. `SafeArea::new(child)` pads its child by those insets.
 * A toolbar item's `enabled` can be a signal. Disabled items do nothing.

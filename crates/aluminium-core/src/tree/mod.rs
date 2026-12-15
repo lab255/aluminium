@@ -318,6 +318,7 @@ pub struct WindowOptions {
     pub autosave: String,
     /// Whether opening the window activates the app; see
     /// [`Window::activation`](crate::app::Window::activation).
+    #[cfg_attr(feature = "wire", serde(default))]
     pub activation: WindowActivation,
 }
 

@@ -1063,7 +1063,7 @@ pub struct Capabilities {
     pub windowless_alerts: bool,
     /// Honours `CreateWindow`'s `activation`. Without it the core sends
     /// [`WindowActivation::Auto`] for every window.
-    // Appended in protocol version 11.
+    // Appended in protocol version 12.
     pub window_activation: bool,
 }
 

@@ -107,6 +107,7 @@ fn trace_roots(tracer: &mut Tracer, samples: &Samples) -> serde_reflection::Resu
         LineCap,
         LineJoin,
         WindowStyle,
+        WindowActivation,
         SurfaceRole,
         Icon,
         PaneRole,
