@@ -540,7 +540,7 @@ fn window_focus() -> Scenario {
                             Window::new("Details", move || {
                                 Text::dynamic(move || format!("details {}", shown.get())).into()
                             })
-                            .size(240.0, 120.0),
+                            .size(420.0, 200.0),
                         )
                     });
                     shown.update(|n| *n += 1);
