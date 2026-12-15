@@ -20,8 +20,8 @@ use super::tests::{nth, serial, start};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::Graphics::Gdi::{GetObjectW, HGDIOBJ, LOGFONTW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongW, SendMessageW, ES_AUTOHSCROLL, ES_MULTILINE, ES_READONLY, GWL_STYLE, WM_GETFONT,
-    WS_HSCROLL,
+    GetScrollInfo, GetWindowLongW, SendMessageW, ES_AUTOHSCROLL, ES_MULTILINE, ES_READONLY,
+    GWL_STYLE, SB_HORZ, SB_LINERIGHT, SCROLLINFO, SIF_POS, WM_GETFONT, WM_HSCROLL, WS_HSCROLL,
 };
 
 type Action = Rc<RefCell<Option<Box<dyn FnMut()>>>>;
@@ -357,4 +357,121 @@ fn by_default_a_long_line_wraps_at_the_views_width() {
     assert_eq!(style & WS_HSCROLL.0, 0, "no horizontal scroll bar");
     assert_eq!(style & ES_AUTOHSCROLL as u32, 0, "word wrap");
     assert!(lines > 2, "the long line wraps onto {lines} lines");
+}
+
+/// The log's horizontal scroll position, from its scroll bar.
+fn column(driver: &Win32TestDriver, id: WidgetId) -> i32 {
+    let mut info = SCROLLINFO {
+        cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+        fMask: SIF_POS,
+        ..Default::default()
+    };
+    // SAFETY: a live control; info is valid for writes with cbSize set.
+    unsafe { GetScrollInfo(driver.hwnd(id).unwrap(), SB_HORZ, &mut info) }.expect("scroll info");
+    info.nPos
+}
+
+/// Following the tail moves the view down only, and appending or trimming
+/// while the user reads further up keeps their column too.
+#[test]
+fn following_and_trimming_keep_the_horizontal_offset_the_user_chose() {
+    let _serial = serial();
+    let (mut driver, action, log, id) = setup(|h| LogView::new(h).wrap(false).max_lines(100));
+    append(&mut driver, &action, &log, long_line().repeat(100));
+    let hwnd = driver.hwnd(id).unwrap();
+    for _ in 0..20 {
+        // SAFETY: what the scroll bar's right arrow sends its control.
+        unsafe {
+            SendMessageW(
+                hwnd,
+                WM_HSCROLL,
+                Some(WPARAM(SB_LINERIGHT.0 as usize)),
+                Some(LPARAM(0)),
+            )
+        };
+    }
+    let chosen = column(&driver, id);
+    assert!(chosen > 0, "scrolled sideways");
+    for n in 0..3 {
+        append(&mut driver, &action, &log, long_line());
+        assert_eq!(column(&driver, id), chosen, "append {n} kept the column");
+        assert_eq!(driver.log_at_end(id), Some(true), "append {n} followed");
+    }
+    driver.log_scroll_wheel(id, 5).unwrap();
+    assert_eq!(driver.log_at_end(id), Some(false));
+    append(&mut driver, &action, &log, long_line());
+    assert_eq!(driver.log_at_end(id), Some(false), "not pulled back down");
+    assert_eq!(column(&driver, id), chosen, "the trim kept the column");
+}
+
+/// Text sent before the view is mounted, then the view mounted in a
+/// window that is already open: it opens at the end and follows.
+#[test]
+fn a_log_mounted_in_an_open_window_follows_its_held_text() {
+    let _serial = serial();
+    for wrap in [true, false] {
+        let action: Action = Rc::default();
+        let handle = LogHandle::new();
+        let sender = handle.sender();
+        let show: Rc<std::cell::Cell<Option<Signal<bool>>>> = Rc::default();
+        let (a, s) = (action.clone(), show.clone());
+        let app = App::new().window(
+            Window::new("Log", move || {
+                let visible = signal(false);
+                s.set(Some(visible));
+                let (a, h) = (a.clone(), handle.clone());
+                Column::new()
+                    .child(Button::new("Run").on_click(move || {
+                        if let Some(f) = a.borrow_mut().as_mut() {
+                            f();
+                        }
+                    }))
+                    .child(Dyn::new(move || {
+                        if visible.get() {
+                            LogView::new(&h).wrap(wrap).into()
+                        } else {
+                            Text::new("hidden").into()
+                        }
+                    }))
+                    .into()
+            })
+            .size(360.0, 220.0),
+        );
+        let mut driver = start(app);
+        sender.append(numbered(0, 100));
+        let visible = show.get().expect("built");
+        run(&mut driver, &action, move || visible.set(true));
+        driver.pump(Duration::from_millis(100));
+        let id = nth(&driver, WidgetKind::LogView, 0);
+        let shown = |driver: &Win32TestDriver| {
+            let text = driver.log_text(id).expect("a log");
+            (
+                text.lines().count(),
+                driver.log_at_end(id),
+                driver.log_top_line(id),
+            )
+        };
+        let (lines, at_end, top) = shown(&driver);
+        assert_eq!(lines, 100);
+        assert_eq!(
+            at_end,
+            Some(true),
+            "opened at the end (wrap {wrap}): {top:?}"
+        );
+        // A view full of lines, not only the last one at its top.
+        let top: usize = top
+            .unwrap()
+            .trim_start_matches("line ")
+            .parse()
+            .unwrap_or(100);
+        assert!(
+            (80..98).contains(&top),
+            "line {top} at the top (wrap {wrap})"
+        );
+        sender.append(numbered(100, 120));
+        driver.pump(Duration::from_millis(100));
+        let (lines, at_end, top) = shown(&driver);
+        assert_eq!(lines, 120);
+        assert_eq!(at_end, Some(true), "and follows (wrap {wrap}): {top:?}");
+    }
 }
