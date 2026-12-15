@@ -1228,9 +1228,10 @@ empty) and at least one button, in order. Each `AlertButton` has a
   with a Cancel-role button completes it with that button's index, on
   every backend (AppKit's `\e` key equivalent, `TaskDialog`'s or the
   in-window dialog's cancel, `AdwAlertDialog`'s close response). An alert
-  with no Cancel-role button either ignores Escape or, where the platform
-  lets Escape close it, completes with `None`. Dismissing an alert in a
-  test driver (`AlertResponse::Dismiss`) is pressing Escape.
+  with no Cancel-role button closes on Escape too, on every backend, and
+  completes with `None`; where the platform would ignore the key (an
+  `NSAlert`), the backend handles it. Dismissing an alert in a test driver
+  (`AlertResponse::Dismiss`) is pressing Escape.
 * `ButtonRole::Destructive` is drawn as destructive where the platform has
   a style for it.
 
@@ -1253,7 +1254,8 @@ Rules:
     dialog, Win32 a dialog owned by the window). A backend without
     `sheets` presents it as `Modal`.
   * `Modal`, which an app has to ask for, blocks every window of the app
-    until it is answered (AppKit `runModal`).
+    until it is answered, windows opened while it is up included (AppKit
+    `runModal`).
   * `Mutation::ShowAppAlert { id, style, title, message, buttons }` is an
     alert with no window: what `show_alert` sends when no window is
     current (a status item's menu, `on_start` or a timer it started). It
@@ -1267,8 +1269,11 @@ Rules:
     in a modal session, in which the system decides what its status menus
     may do; an app that wants its status menu to stay live does not ask
     for `Modal`.) AppKit shows a `ShowAppAlert` as a floating panel
-    outside a modal session for this reason, and drops the input aimed at
-    the app's windows itself.
+    outside a modal session for this reason, and refuses itself what is
+    aimed at the app's windows and their sheets: mouse and key events, and
+    accessibility presses on the toolkit's own controls. An accessibility
+    press inside an open or save panel or a web page, which other processes
+    draw, does not pass through the app and is not refused.
 * **Completion.** Deliver exactly one `Event::AlertCompleted { id, button }`
   per `ShowAlert`. `button` is `Some(index)` of the chosen button, or `None`
   when the alert closed without one (Escape on an alert with no
@@ -1817,9 +1822,19 @@ scroll view holding a label.
   whole new `NativeMenu`, whose items have new ids, and one may arrive
   while the user has the menu open (an app that polls). The user's click
   must run the item they saw:
-  * The core keeps the items of a status item's last 32 earlier menus, so
-    `MenuAction` with an id from a replaced menu runs that menu's handler.
-    It ignores older ids.
+  * A backend reports the menu it puts on screen with
+    `StatusMenuShown { id, item }`, where `item` is any item of that menu,
+    when the menu opens and again when it updates the open menu in place.
+    The core keeps that menu's items until another menu of the status item
+    is reported, however many rebuilds arrive meanwhile. Send any choice
+    made in the menu before a later menu's report.
+  * The core also keeps the items of the last 32 other menus, for a click
+    on its way from a tray host in another process. `MenuAction` with an id
+    from a kept menu runs that menu's handler; older ids are ignored.
+  * `SetMenuItemState` for an item of a menu that waits for the open one to
+    close applies to the waiting menu, so it is right when it shows.
+  * A choice made in the menu of a status item that was removed meanwhile
+    does nothing.
   * A backend never closes or rebuilds the menu on screen. Either it
     updates the open menu's items in place when the new menu has the same
     shape (`NativeMenu::same_shape`: the same entries, submenus and
@@ -1830,9 +1845,11 @@ scroll view holding a label.
     ids it reports; the next opening shows the new menu. On Linux the menu
     is drawn by the tray's host, in another process, whose clicks may
     cross an update on the bus: GTK updates in place only a menu whose
-    titles are the same too, and otherwise exports the new menu under new
-    dbusmenu ids (the host decides how to redraw an open menu) and goes on
-    taking clicks on the old ones, for the items they stood for.
+    titles are the same too. Otherwise it holds the new menu between the
+    host's `opened` and `closed` events and exports it, under new dbusmenu
+    ids, once the menu closes. Not every host sends `closed`, so a choice,
+    or the host asking for the menu again (`AboutToShow`), exports it too.
+    Clicks on the old ids still run the items they stood for.
 * `SetActivationPolicy { policy }` is sent in `init`'s batch when the
   policy is not `Regular`. `Accessory`: no Dock icon and no taskbar
   presence; its windows still open and take focus. `Prohibited`: the same,
@@ -1855,20 +1872,30 @@ warns once.
 
 Opening a window activates the app according to its policy:
 
-* `Regular`: the app's first window activates it (it was just launched).
-  Later ones open in front of the app's other windows.
+* `Regular`: the windows opened as part of the launch (the app's initial
+  windows and those opened from `on_start`) activate it. A window opened
+  later does not: it may come from background work, and opens in front of
+  the app's other windows without taking the foreground from another app.
+  An app that wants to come forward calls `focus()`.
 * `Accessory`: showing a window activates the app, once per batch. The app
   is usually not the active one then: its user clicked in the menu bar or
   the tray.
 * `Prohibited`: nothing activates the app, neither a window nor
   `FocusWindow`, which only orders the window above the app's others.
 
+A `FocusWindow` applies after every window of its batch is shown: with A and
+B opened together and A focused, A ends up the key window.
+
 What the platforms allow:
 
 * AppKit activates with `activateIgnoringOtherApps:`. The cooperative
   `activate` of macOS 14 is declined while another app is active and has
   not yielded, which is the case of a click on a status item.
-* Win32 calls `SetForegroundWindow`. Windows grants it to an app the user is
+* Win32 shows a window with `SW_SHOW` whenever it opens, in a `Regular` app
+  too: the system's foreground rules already keep an app the user is not
+  working in from taking the foreground, so the backend adds no rule of its
+  own. For `FocusWindow`, and for an `Accessory` app's windows, it calls
+  `SetForegroundWindow`. Windows grants it to an app the user is
   interacting with (a click on its tray icon, or in one of its windows) and
   otherwise flashes the window's taskbar button. While an alert has the
   window disabled, the alert comes to the front instead.
@@ -1886,8 +1913,8 @@ frame (size and position) of the window. Requires `window_frame_autosave`.
 * With a name, restore the frame saved under it when the window is created,
   in place of `width` and `height`, and save the frame when the user moves
   or resizes the window. A restored frame is never smaller than the
-  window's minimum content size. Two open windows should not share a name;
-  the second one is not saved.
+  window's minimum content size. Two open windows should not share a name:
+  the second one is neither restored nor saved.
 * With an empty name, the default, neither save nor restore anything: the
   window opens at its requested size. Never derive a name from a
   `WindowId`: ids follow the order windows open in, so one window would
@@ -1981,7 +2008,7 @@ nothing; the headless reference records each message in
 | `font_weights`, `line_height` | `Prop::FontWeight`, `Prop::LineHeight`. |
 | `web_view` | `WidgetKind::WebView` and its props, mutations and events. |
 | `log_view` | `WidgetKind::LogView`, `AppendText`, `MaxLines`, `FollowTail`. |
-| `status_items` | `SetStatusItem`, `StatusItemClicked`. |
+| `status_items` | `SetStatusItem`, `StatusItemClicked`, `StatusMenuShown`. |
 | `activation_policy` | `SetActivationPolicy`. |
 | `window_focus` | `FocusWindow`. |
 | `window_frame_autosave` | `CreateWindow`'s `autosave`. |
@@ -2015,7 +2042,8 @@ version 8 (WS-2 Phase C2) added `Prop::FieldChrome`,
 and a style's grid floor (`GridFloor`, a form's control column as a
 share of its grid's width), and version 10 added `CreateWindow`'s and
 `WindowOptions`' `autosave`, `Mutation::FocusWindow`,
-`Mutation::ShowAppAlert`, `ActivationPolicy::Prohibited` and the
+`Mutation::ShowAppAlert`, `Event::StatusMenuShown`,
+`ActivationPolicy::Prohibited` and the
 `window_focus`, `window_frame_autosave` and `windowless_alerts`
 capabilities. A message with
 any other version is refused with
