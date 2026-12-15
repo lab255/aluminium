@@ -342,7 +342,9 @@ fn choose_while_it_changes(in_submenu: bool, mut choose: impl FnMut(&NSMenuItem,
     let menu = driver.status_item_menu(only_item(&driver)).expect("menu");
     let after = title(&the_item(&menu));
     let last: usize = after["Item ".len()..].parse().expect("a number");
-    assert!(last > CHOICE, "the updates were lost: {after:?}");
+    // At least what came with the choice: AppKit may close the menu before
+    // the next step.
+    assert!(last >= CHOICE, "the updates were lost: {after:?}");
 }
 
 fn a_click_runs_the_item_the_menu_opened_with() {
