@@ -21,7 +21,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSPoint, NSRunLoop, NSRunLoopCommonModes, NSTimer};
 
-use super::common::{driver, find_text, make_key, SETTLE};
+use super::common::{driver, find_text, make_key, wait_for, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
@@ -82,9 +82,6 @@ pub const TESTS: &[(&str, fn())] = &[
     ),
 ];
 
-/// How long a minimise animation takes to have begun, if it will.
-const ANIMATION: Duration = Duration::from_millis(600);
-
 thread_local! {
     static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// The alert the next "Ask" shows.
@@ -99,6 +96,13 @@ fn log(entry: impl Into<String>) {
 /// What was logged since the last call.
 fn logged() -> Vec<String> {
     LOG.with(|l| std::mem::take(&mut *l.borrow_mut()))
+}
+
+/// Wait for as many entries as `expected` has: they are what was logged.
+fn expect_log(driver: &mut MacosTestDriver, expected: &[&str]) {
+    let count = || LOG.with(|l| l.borrow().len());
+    driver.pump_until(Duration::from_secs(10), |_| count() >= expected.len());
+    assert_eq!(logged(), expected);
 }
 
 fn show_next() {
@@ -153,7 +157,7 @@ fn choose(driver: &mut MacosTestDriver, title: &str) {
     driver
         .click_status_item(id, PointerButton::Primary)
         .expect("the menu opens");
-    driver.pump(SETTLE);
+    driver.run_for(SETTLE);
 }
 
 /// Show `title` as `behavior` from window `from` (`None`: from the status
@@ -168,7 +172,12 @@ fn hold(driver: &mut MacosTestDriver, from: Option<&str>, title: &str, behavior:
         }
         None => choose(driver, "Ask"),
     }
-    driver.pump(ANIMATION);
+    wait_for(driver, title, |driver| {
+        driver.last_alert().is_some_and(|alert| {
+            alert.messageText().to_string() == title && alert.window().isVisible()
+        })
+    });
+    driver.run_for(SETTLE);
 }
 
 /// Click "Press `name`" with the pointer, through the event queue.
@@ -180,7 +189,7 @@ fn click(driver: &mut MacosTestDriver, name: &str) {
     // Refused under a block; what the app saw is the log's to say.
     let _ = driver.pointer_down(id, x, y, PointerButton::Primary);
     let _ = driver.pointer_up(id, x, y, PointerButton::Primary);
-    driver.pump(SETTLE);
+    driver.run_for(SETTLE);
 }
 
 /// Press it as an assistive app does.
@@ -188,7 +197,7 @@ fn accessibility_press(driver: &mut MacosTestDriver, name: &str) {
     let button = find_text(driver, &format!("Press {name}"));
     let view = driver.view(button).expect("its view");
     view.accessibilityPerformPress();
-    driver.pump(SETTLE);
+    driver.run_for(SETTLE);
 }
 
 /// Both windows take a click and an accessibility press.
@@ -243,10 +252,9 @@ fn block_blocks_the_alerts_window_and_no_other() {
     assert_eq!(logged(), [""; 0], "its window is blocked");
     assert_usable(&mut driver, "Two");
     choose(&mut driver, "Log");
-    assert_eq!(logged(), ["status"]);
+    expect_log(&mut driver, &["status"]);
     driver.press_panel_button(&sheet, "OK").expect("the button");
-    driver.pump(ANIMATION);
-    assert_eq!(logged(), ["Alert: Some(0)"]);
+    expect_log(&mut driver, &["Alert: Some(0)"]);
     assert_usable(&mut driver, "One");
 }
 
@@ -267,10 +275,9 @@ fn block_app_blocks_an_unrelated_window() {
     assert_blocked(&mut driver, "Two");
     assert_blocked(&mut driver, "One");
     choose(&mut driver, "Log");
-    assert_eq!(logged(), ["status"]);
+    expect_log(&mut driver, &["status"]);
     driver.press_app_alert_button("OK").expect("the button");
-    driver.pump(SETTLE);
-    assert_eq!(logged(), ["Alert: Some(0)"]);
+    expect_log(&mut driver, &["Alert: Some(0)"]);
     assert!(native(&driver, 1).isKeyWindow(), "its window is key again");
     assert_usable(&mut driver, "Two");
     assert_usable(&mut driver, "One");
@@ -297,10 +304,10 @@ fn non_blocking_leaves_every_window_usable() {
     assert_usable(&mut driver, "One");
     assert_usable(&mut driver, "Two");
     choose(&mut driver, "Log");
-    assert_eq!(logged(), ["status"]);
+    expect_log(&mut driver, &["status"]);
     // Used or not, its window stays under it.
     one.makeKeyAndOrderFront(None);
-    driver.pump(SETTLE);
+    driver.run_for(SETTLE);
     assert!(
         panel.isVisible() && is_above(panel, &one),
         "above its window"
@@ -309,12 +316,11 @@ fn non_blocking_leaves_every_window_usable() {
     let mut to = one.frame().origin;
     to.x += 30.0;
     one.setFrameOrigin(to);
-    driver.pump(SETTLE);
+    driver.run_for(SETTLE);
     assert_eq!(panel.frame().origin.x, before.x + 30.0, "moves along");
 
     driver.press_panel_button(panel, "OK").expect("the button");
-    driver.pump(SETTLE);
-    assert_eq!(logged(), ["Alert: Some(0)"]);
+    expect_log(&mut driver, &["Alert: Some(0)"]);
     assert!(!panel.isVisible() && driver.notices().is_empty());
 }
 
@@ -339,10 +345,9 @@ fn non_blocking_with_no_window_leaves_every_window_usable() {
         assert!(panel.isVisible() && is_above(panel, &window));
     }
     choose(&mut driver, "Log");
-    assert_eq!(logged(), ["status"]);
+    expect_log(&mut driver, &["status"]);
     driver.press_panel_button(panel, "OK").expect("the button");
-    driver.pump(SETTLE);
-    assert_eq!(logged(), ["Alert: Some(0)"]);
+    expect_log(&mut driver, &["Alert: Some(0)"]);
 }
 
 /// With no window, `BlockApp` is what `Block` is.
@@ -354,9 +359,9 @@ fn block_app_with_no_window_blocks_every_window() {
         assert_blocked(&mut driver, "One");
         assert_blocked(&mut driver, "Two");
         choose(&mut driver, "Log");
-        assert_eq!(logged(), ["status"]);
+        expect_log(&mut driver, &["status"]);
         driver.press_app_alert_button("OK").expect("the button");
-        driver.pump(SETTLE);
+        driver.run_for(SETTLE);
         assert_usable(&mut driver, "One");
     }
 }
@@ -375,14 +380,13 @@ fn an_app_wide_alert_blocks_a_non_blocking_one() {
     let (_, notice, _) = driver.notices().remove(0);
     logged();
     driver.press_panel_button(&notice, "OK").expect("there");
-    driver.pump(SETTLE);
+    driver.run_for(SETTLE);
     assert_eq!(logged(), [""; 0], "the notice is blocked");
     assert!(notice.isVisible());
     driver.press_app_alert_button("OK").expect("the button");
-    driver.pump(SETTLE);
+    driver.run_for(SETTLE);
     driver.press_panel_button(&notice, "OK").expect("there");
-    driver.pump(SETTLE);
-    assert_eq!(logged(), ["App: Some(0)", "Notice: Some(0)"]);
+    expect_log(&mut driver, &["App: Some(0)", "Notice: Some(0)"]);
 }
 
 /// Nor does it take a press while an app-modal file panel runs, not even
@@ -419,12 +423,10 @@ fn a_modal_file_panel_blocks_a_non_blocking_alert() {
     unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
     let open = find_text(&driver, "Open Two");
     driver.perform(open, NativeAction::Click);
-    driver.pump(ANIMATION);
-    assert_eq!(logged(), ["pressed", "panel done"]);
+    expect_log(&mut driver, &["pressed", "panel done"]);
     assert!(notice.isVisible(), "still up");
     button.accessibilityPerformPress();
-    driver.pump(SETTLE);
-    assert_eq!(logged(), ["Notice: Some(0)"]);
+    expect_log(&mut driver, &["Notice: Some(0)"]);
 }
 
 /// A window's blocking alert does not wait for its `NonBlocking` one, which
@@ -447,15 +449,17 @@ fn a_blocking_alert_shows_over_a_non_blocking_one() {
     driver.hold_next_alert();
     let ask = find_text(&driver, "Ask One");
     driver.perform(ask, NativeAction::Click);
-    driver.pump(SETTLE);
+    driver.run_for(SETTLE);
     let (_, first, _) = driver.notices().remove(0);
     driver.press_panel_button(&first, "OK").expect("there");
-    driver.pump(SETTLE);
-    assert_eq!(logged(), ["First: Some(0)"]);
+    expect_log(&mut driver, &["First: Some(0)"]);
+    driver.run_for(SETTLE);
     assert!(driver.notices().is_empty(), "the third waits for the sheet");
     driver.press_panel_button(&sheet, "OK").expect("there");
-    driver.pump(ANIMATION);
-    assert_eq!(logged(), ["Sheet: Some(0)"]);
+    expect_log(&mut driver, &["Sheet: Some(0)"]);
+    wait_for(&mut driver, "the third", |driver| {
+        !driver.notices().is_empty()
+    });
     let notices = driver.notices();
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].2, "Third");
@@ -473,7 +477,7 @@ fn a_non_blocking_alert_goes_with_its_window() {
     let (_, panel, _) = driver.notices().remove(0);
     logged();
     native(&driver, 1).performClose(None);
-    driver.pump(SETTLE);
+    driver.run_for(SETTLE);
     assert!(driver.window(WindowId(1)).is_none(), "the window closed");
     assert!(!panel.isVisible() && driver.notices().is_empty());
     assert_eq!(logged(), [""; 0]);
@@ -490,8 +494,7 @@ fn escape_closes_a_non_blocking_alert_without_a_cancel_button() {
     driver.respond_to_next_alert_with_key(Key::Escape);
     let ask = find_text(&driver, "Ask One");
     driver.perform(ask, NativeAction::Click);
-    driver.pump(ANIMATION);
-    assert_eq!(logged(), ["Alert: None"]);
+    expect_log(&mut driver, &["Alert: None"]);
     assert!(driver.notices().is_empty());
 }
 
@@ -516,7 +519,7 @@ fn opening(
         app
     };
     let mut driver = driver(app);
-    driver.pump(SETTLE);
+    driver.run_for(SETTLE);
     let open = move |driver: &mut MacosTestDriver| {
         let before = LATER.with(|n| n.replace(n.get() + 1));
         driver
@@ -526,7 +529,7 @@ fn opening(
                 aluminium_core::runtime::open_window(window(&format!("Later {before}")));
             })
             .expect("the UI accepts work");
-        driver.pump(SETTLE);
+        driver.run_for(SETTLE);
     };
     (driver, open)
 }

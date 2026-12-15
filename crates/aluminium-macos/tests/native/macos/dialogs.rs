@@ -15,7 +15,7 @@ use aluminium_macos::MacosTestDriver;
 
 use objc2_app_kit::{NSAlertStyle, NSOpenPanel};
 
-use super::common::{driver, find_text, SETTLE};
+use super::common::{driver, find_text, wait_for, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
@@ -210,11 +210,9 @@ fn a_sheet_alert_attaches_to_its_window() {
     assert!(logged().is_empty(), "a sheet does not block");
     pump_for(&mut driver, 1);
     assert_eq!(logged(), ["alert 0: Some(2)"]);
-    driver.pump(Duration::from_millis(300));
-    assert!(
-        driver.attached_sheet(WindowId(1)).is_none(),
-        "the sheet ended"
-    );
+    wait_for(&mut driver, "the sheet's end", |driver| {
+        driver.attached_sheet(WindowId(1)).is_none()
+    });
 }
 
 /// A shell `Alert` with a destructive action and a cancel action titled
@@ -401,9 +399,12 @@ fn closing_a_window_ends_its_sheet_silently() {
     SECOND.with(|s| s.borrow().as_ref().expect("opened").close());
     let batch = driver.core().flush();
     driver.apply(batch);
-    driver.pump(Duration::from_millis(400));
-    assert!(driver.window(WindowId(2)).is_none());
-    assert!(!alert.window().isVisible(), "the sheet is still up");
+    wait_for(
+        &mut driver,
+        "the end of the window and its sheet",
+        |driver| driver.window(WindowId(2)).is_none() && !alert.window().isVisible(),
+    );
+    driver.run_for(Duration::from_millis(400));
     assert!(logged().is_empty(), "{:?}", logged());
     assert_eq!(
         driver
