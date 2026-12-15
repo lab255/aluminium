@@ -71,13 +71,12 @@ mod native {
             "a_capture_starts_before_any_timer_ticks",
             a_capture_starts_before_any_timer_ticks,
         ),
-        // `Win32TestDriver` cannot hold an alert yet (the expected failure
-        // `alert-held`).
-        #[cfg(not(target_os = "windows"))]
         (
             "a_capture_shows_the_alert_that_is_up",
             a_capture_shows_the_alert_that_is_up,
         ),
+        // `Win32TestDriver` cannot hold a context menu yet (the expected
+        // failure `context-menu-held`).
         #[cfg(not(target_os = "windows"))]
         (
             "a_capture_shows_the_context_menu_that_is_held",
@@ -192,7 +191,6 @@ mod native {
     /// the order of its words, which leaves the panel and every other widget
     /// where they were: the pictures must differ clearly, in one line, and
     /// title, message and button in that order from the top.
-    #[cfg(not(target_os = "windows"))]
     fn a_capture_shows_the_alert_that_is_up() -> Result<(), String> {
         const TITLE: &str = "Keep or drop?";
         const MESSAGE: &str = "It all goes now.";
@@ -227,7 +225,6 @@ mod native {
 
     /// The rows in which two captures differ by a legible amount. An error:
     /// they do not, or in more than a line of text.
-    #[cfg(not(target_os = "windows"))]
     fn changed_line(
         one: &aluminium_testkit::visual::Image,
         other: &aluminium_testkit::visual::Image,
@@ -259,7 +256,6 @@ mod native {
         Ok(lines)
     }
 
-    #[cfg(not(target_os = "windows"))]
     fn capture_an_alert(
         appearance: Appearance,
         title: &'static str,
@@ -299,7 +295,6 @@ mod native {
     }
 
     /// The main window after `scenario`, as a visual scene captures it.
-    #[cfg(not(target_os = "windows"))]
     fn captured(
         scenario: &aluminium_testkit::Scenario,
     ) -> Result<aluminium_testkit::visual::Image, String> {

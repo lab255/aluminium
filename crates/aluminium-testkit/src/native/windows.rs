@@ -38,8 +38,8 @@ impl DriverHooks for Win32TestDriver {
                 // task dialog (WS-5D).
                 use aluminium_core::inspect::AlertResponse as Core;
                 if *response == AlertResponse::Hold {
-                    // The driver answers every alert; it cannot leave one up.
-                    return Err(aluminium_core::inspect::missing_hook("hold_next_alert"));
+                    self.hold_next_alert();
+                    return Ok(());
                 }
                 BackendTestDriver::respond_to_next_alert(
                     self,
@@ -88,13 +88,13 @@ impl DriverHooks for Win32TestDriver {
             // the page asynchronously after the widget is created: wait for
             // it to load (as the backend's own web view tests do) before
             // handing the event to the driver, which refuses a web view with
-            // no page yet.
+            // no page yet, and say so if it does not.
             Input::WebNavigate { id, .. }
             | Input::WebSetPageTitle { id, .. }
             | Input::WebPostFromPage { id, .. } => {
                 let id = *id;
                 if !self.web_view_unavailable() {
-                    self.pump_until(WEB_PAGE_WAIT, |driver| driver.web_view_idle(id));
+                    self.wait_for_web_page(id, WEB_PAGE_WAIT)?;
                 }
                 super::hooks::by_name!(self, input).unwrap_or_else(|| refuse_unified(input))
             }
@@ -106,8 +106,9 @@ impl DriverHooks for Win32TestDriver {
 }
 
 /// How long a page event waits for WebView2 to load the web view's first
-/// page.
-const WEB_PAGE_WAIT: Duration = Duration::from_secs(10);
+/// page. It ends as soon as the page has loaded. The `web-view` scenario
+/// usually takes 2 to 4 s on CI, all told, but 9 s has been seen.
+const WEB_PAGE_WAIT: Duration = Duration::from_secs(30);
 
 /// The Win32 driver, with window actions through the top-level `HWND`.
 pub struct NativeDriver {
@@ -440,6 +441,10 @@ impl TestDriverExt for NativeDriver {
         Ok(())
     }
 
+    fn alert_titles(&self, window: WindowId) -> Option<Vec<String>> {
+        Some(self.driver.alert_titles(window))
+    }
+
     fn watch_context_menus(&mut self) -> Result<(), String> {
         self.menu_watch = Some(MenuWatch::start());
         Ok(())
@@ -628,6 +633,8 @@ impl TestDriverExt for NativeDriver {
     /// occluded window still captures.
     /// The capture changes no state: focus stays where it is, and the
     /// caret, which blinks, is hidden for the capture only.
+    /// A held alert is a window of its own over this one: it is printed the
+    /// same way, title bar included, and drawn where it is on screen.
     fn capture(&mut self, window: WindowId) -> Result<crate::visual::Image, String> {
         use windows::Win32::UI::WindowsAndMessaging::{HideCaret, ShowCaret};
         let hwnd = self
@@ -651,10 +658,57 @@ impl TestDriverExt for NativeDriver {
             // SAFETY: undoes the HideCaret above.
             let _ = unsafe { ShowCaret(None) };
         }
-        image
+        let mut image = image?;
+        // Front first, so drawn last.
+        for dialog in self.driver.alert_dialogs(window).into_iter().rev() {
+            draw_dialog(&mut image, hwnd, dialog)?;
+        }
+        Ok(image)
     }
 
     hooked_methods!(driver);
+}
+
+/// Draw `dialog` over `image`, the capture of `window`'s client area, where
+/// it is on screen. Its window reaches past the frame a user sees by the
+/// invisible resize border, which is left out, as is its shadow.
+fn draw_dialog(
+    image: &mut crate::visual::Image,
+    window: windows::Win32::Foundation::HWND,
+    dialog: windows::Win32::Foundation::HWND,
+) -> Result<(), String> {
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let (mut outer, mut seen, mut origin) = (RECT::default(), RECT::default(), POINT::default());
+    // SAFETY: plain queries on live windows into valid out-pointers.
+    unsafe {
+        GetWindowRect(dialog, &mut outer).map_err(|e| e.to_string())?;
+        DwmGetWindowAttribute(
+            dialog,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&raw mut seen).cast(),
+            std::mem::size_of::<RECT>() as u32,
+        )
+        .map_err(|e| e.to_string())?;
+        if !ClientToScreen(window, &mut origin).as_bool() {
+            return Err("the window has no place on screen".into());
+        }
+    }
+    let whole = print_window(dialog, image.scale, true)?;
+    let top = whole.crop(
+        (seen.left - outer.left).max(0) as u32,
+        (seen.top - outer.top).max(0) as u32,
+        (seen.right - seen.left) as u32,
+        (seen.bottom - seen.top) as u32,
+    );
+    image.draw_over(
+        &top,
+        (seen.left - origin.x).into(),
+        (seen.top - origin.y).into(),
+    );
+    Ok(())
 }
 
 /// The client area of `hwnd` printed into memory (see `capture`).
@@ -662,19 +716,37 @@ fn print(
     hwnd: windows::Win32::Foundation::HWND,
     scale: f32,
 ) -> Result<crate::visual::Image, String> {
+    print_window(hwnd, scale, false)
+}
+
+/// The client area of `hwnd`, or all of it with its frame.
+fn print_window(
+    hwnd: windows::Win32::Foundation::HWND,
+    scale: f32,
+    frame: bool,
+) -> Result<crate::visual::Image, String> {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Gdi::{
         CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
         BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
     };
     use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS, PW_CLIENTONLY};
-    use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, PW_RENDERFULLCONTENT};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClientRect, GetWindowRect, PW_RENDERFULLCONTENT,
+    };
     let mut client = RECT::default();
     // SAFETY: plain query on a live window.
-    unsafe { GetClientRect(hwnd, &mut client) }.map_err(|e| e.to_string())?;
+    unsafe {
+        if frame {
+            GetWindowRect(hwnd, &mut client)
+        } else {
+            GetClientRect(hwnd, &mut client)
+        }
+    }
+    .map_err(|e| e.to_string())?;
     let (w, h) = (client.right - client.left, client.bottom - client.top);
     if w <= 0 || h <= 0 {
-        return Err(format!("the client area is {w}x{h}"));
+        return Err(format!("there is nothing to print: {w}x{h}"));
     }
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -703,7 +775,8 @@ fn print(
             }
         };
         let old = SelectObject(dc, bitmap.into());
-        let flags = PRINT_WINDOW_FLAGS(PW_CLIENTONLY.0 | PW_RENDERFULLCONTENT);
+        let part = if frame { 0 } else { PW_CLIENTONLY.0 };
+        let flags = PRINT_WINDOW_FLAGS(part | PW_RENDERFULLCONTENT);
         let printed = PrintWindow(hwnd, dc, flags).as_bool();
         let data = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
         // B, G, R, x: GDI leaves the fourth byte undefined, and the

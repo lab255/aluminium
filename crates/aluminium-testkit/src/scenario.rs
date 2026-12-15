@@ -578,8 +578,8 @@ pub enum AlertResponse {
     /// Leave the alert up, unanswered, as a user who has not answered yet:
     /// it stays on screen for [`Step::ExpectAlert`] and captures, until a
     /// later armed answer completes it. Natively, AppKit holds a sheet
-    /// (`MacosTestDriver::hold_next_alert`); a driver without that hook
-    /// fails the step as a missing hook (`hold_next_alert`).
+    /// (`MacosTestDriver::hold_next_alert`), GTK its dialog, and Win32 its
+    /// task dialog (`Win32TestDriver::hold_next_alert`).
     Hold,
 }
 

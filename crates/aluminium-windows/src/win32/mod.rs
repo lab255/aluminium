@@ -54,6 +54,8 @@ mod dialogs;
 mod dispatch;
 mod draw;
 pub(crate) mod driver;
+mod driver_alerts;
+mod driver_fiber;
 pub(crate) mod driver_kinds;
 mod environment;
 mod focus;

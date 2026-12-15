@@ -249,6 +249,27 @@ impl Win32TestDriver {
         super::web_view::is_idle(self.shared(), id)
     }
 
+    /// Wait until web view `id` has loaded its page; an error says how far
+    /// it had come, and what WebView2 refused, which ends the wait early.
+    pub fn wait_for_web_page(&mut self, id: WidgetId, timeout: Duration) -> Result<(), String> {
+        let start = Instant::now();
+        self.pump_until(timeout, |driver| {
+            driver.web_view_idle(id) || super::web_view::refusal(driver.shared()).is_some()
+        });
+        if self.web_view_idle(id) {
+            return Ok(());
+        }
+        let refused = super::web_view::refusal(self.shared())
+            .map(|what| format!(" ({what})"))
+            .unwrap_or_default();
+        Err(format!(
+            "the web view has no page after {:.1} s of at most {} s: {}{refused}",
+            start.elapsed().as_secs_f32(),
+            timeout.as_secs(),
+            super::web_view::stage(self.shared(), id),
+        ))
+    }
+
     /// The URL web view `id` shows, as WebView2 reports it.
     pub fn web_view_url(&self, id: WidgetId) -> Option<String> {
         super::web_view::url(self.shared(), id)

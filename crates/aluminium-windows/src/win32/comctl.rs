@@ -242,6 +242,29 @@ impl VisualStyles {
     }
 }
 
+/// This thread's activation, for a fiber of it (`driver_fiber.rs`): each
+/// fiber has an activation stack of its own. Ends with the guard, which
+/// must be dropped on the fiber.
+pub(super) fn on_this_fiber() -> Option<FiberStyles> {
+    let handle = THREAD_STYLES.with(|t| t.borrow().context.map(|(handle, _)| handle))?;
+    let mut cookie = 0usize;
+    // SAFETY: the live context the thread's sessions share; cookie is valid
+    // for writes.
+    unsafe { ActivateActCtx(Some(handle), &mut cookie) }.ok()?;
+    Some(FiberStyles(cookie))
+}
+
+pub(super) struct FiberStyles(usize);
+
+impl Drop for FiberStyles {
+    fn drop(&mut self) {
+        // SAFETY: the cookie from `on_this_fiber`, on the same fiber.
+        unsafe {
+            let _ = DeactivateActCtx(0, self.0);
+        }
+    }
+}
+
 fn activate_context(handle: HANDLE) -> Option<(HANDLE, usize)> {
     let mut cookie = 0usize;
     // SAFETY: handle is a live activation context; cookie is valid for

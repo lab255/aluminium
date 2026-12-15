@@ -37,6 +37,8 @@ thread_local! {
     static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// The alert the next "Ask" shows.
     static NEXT: RefCell<Option<AlertOptions>> = const { RefCell::new(None) };
+    /// The window that asked last.
+    static ASKED: RefCell<Option<WindowHandle>> = const { RefCell::new(None) };
 }
 
 fn log(entry: impl Into<String>) {
@@ -51,6 +53,7 @@ fn logged() -> Vec<String> {
 fn show_next() {
     let options = NEXT.with(|n| n.borrow_mut().take()).expect("an alert");
     let title = options.title.clone();
+    ASKED.with(|a| *a.borrow_mut() = WindowHandle::current());
     show_alert(options, move |choice| log(format!("{title}: {choice:?}")));
 }
 
@@ -435,6 +438,148 @@ fn a_non_blocking_alert_takes_armed_answers() {
         ask(&mut driver, ONE, "Alert", AlertBehavior::NonBlocking);
         expect_log(&mut driver, &[expected]);
     }
+}
+
+/// A held alert, whatever it blocks, is up when `pump` returns: it can be
+/// read, the app goes on under it as far as the alert lets it, and the next
+/// answer armed goes to it.
+#[test]
+fn a_held_alert_lets_the_test_go_on_until_it_is_answered() {
+    let _serial = serial();
+    let mut driver = two_windows();
+    for behavior in [
+        AlertBehavior::Block,
+        AlertBehavior::BlockApp,
+        AlertBehavior::NonBlocking,
+    ] {
+        driver.hold_next_alert();
+        ask(&mut driver, ONE, "Alert", behavior);
+        // One pump, and all of the dialog is there to be read.
+        driver.pump(SETTLE);
+        assert_eq!(driver.alert_titles(ONE), ["Alert"], "{behavior:?}");
+        assert_eq!(driver.alert_titles(TWO), [""; 0], "{behavior:?}");
+        let dialog = driver.alert_dialogs(ONE)[0];
+        assert!(visible(dialog) && enabled(dialog), "{behavior:?}");
+        assert_eq!(logged(), [""; 0], "{behavior:?}: answered");
+        let usable = [ONE, TWO].map(|window| enabled(hwnd(&driver, window)));
+        let expected = match behavior {
+            AlertBehavior::Block => [false, true],
+            AlertBehavior::NonBlocking => [true, true],
+            _ => [false, false],
+        };
+        assert_eq!(usable, expected, "{behavior:?}");
+        if behavior != AlertBehavior::BlockApp {
+            // Two's click and what it does run in the alert's own loop.
+            assert_usable(&mut driver, TWO, "Two");
+            assert_eq!(driver.alert_dialogs(ONE), [dialog], "{behavior:?}");
+        }
+        BackendTestDriver::respond_to_next_alert(&mut driver, AlertResponse::Button(0)).unwrap();
+        expect_log(&mut driver, &["Alert: Some(0)"]);
+        assert!(driver.alert_dialogs(ONE).is_empty(), "{behavior:?}");
+        for (window, name) in [(ONE, "One"), (TWO, "Two")] {
+            assert_usable(&mut driver, window, name);
+        }
+    }
+    // Held again: one answer leaves it up, and the next ends it.
+    driver.hold_next_alert();
+    ask(&mut driver, ONE, "Alert", AlertBehavior::Block);
+    driver.run_for(SETTLE);
+    driver.hold_next_alert();
+    driver.run_for(SETTLE * 2);
+    assert_eq!(driver.alert_titles(ONE), ["Alert"]);
+    BackendTestDriver::respond_to_next_alert(&mut driver, AlertResponse::Dismiss).unwrap();
+    expect_log(&mut driver, &["Alert: None"]);
+    assert!(driver.take_error().is_none());
+}
+
+/// A held alert ends with its window or with the driver, and the app hears
+/// nothing: its dialog is gone, and the thread is as before for the next
+/// driver.
+#[test]
+fn a_held_alert_ends_with_its_window_and_with_the_driver() {
+    let _serial = serial();
+    // SAFETY: a plain query; any handle is accepted.
+    let exists = |window: HWND| unsafe { IsWindow(Some(window)) }.as_bool();
+    for behavior in [
+        AlertBehavior::Block,
+        AlertBehavior::BlockApp,
+        AlertBehavior::NonBlocking,
+    ] {
+        for window_closes in [true, false] {
+            let what = format!("{behavior:?}, its window closes: {window_closes}");
+            let mut driver = two_windows();
+            driver.hold_next_alert();
+            ask(&mut driver, ONE, "Alert", behavior);
+            until(&mut driver, &what, |d| !d.alert_dialogs(ONE).is_empty());
+            driver.run_for(SETTLE);
+            let dialog = driver.alert_dialogs(ONE)[0];
+            if window_closes {
+                // By the app: the close button of a blocked window is blocked.
+                let handle = driver.session().shared.core.handle();
+                handle
+                    .run_on_ui(|| ASKED.with(|a| a.borrow().as_ref().expect("One").close()))
+                    .unwrap();
+                until(&mut driver, &what, |_| !exists(dialog));
+                driver.run_for(SETTLE);
+                assert_eq!(driver.windows(), [TWO], "{what}");
+                assert!(enabled(hwnd(&driver, TWO)), "{what}");
+                assert!(driver.take_error().is_none(), "{what}");
+            }
+            drop(driver);
+            assert!(!exists(dialog), "{what}: the alert is left");
+            assert_eq!(logged(), [""; 0], "{what}");
+        }
+    }
+    // With no window, nothing that closes takes it along.
+    let mut driver = two_windows();
+    driver.hold_next_alert();
+    let handle = driver.session().shared.core.handle();
+    handle
+        .run_on_ui(|| show_alert(AlertOptions::new("Alert"), |_| {}))
+        .unwrap();
+    until(&mut driver, "the app's alert", |d| {
+        d.alert_dialog().is_some()
+    });
+    driver.run_for(SETTLE);
+    let dialog = driver.alert_dialog().expect("still up");
+    drop(driver);
+    assert!(!exists(dialog), "the app's alert is left");
+
+    let mut driver = two_windows();
+    BackendTestDriver::respond_to_next_alert(&mut driver, AlertResponse::Button(0)).unwrap();
+    ask(&mut driver, ONE, "Alert", AlertBehavior::Block);
+    expect_log(&mut driver, &["Alert: Some(0)"]);
+}
+
+/// A panic in the app under a held alert ends the session as it does
+/// without one, rather than being lost on the pump's other stack.
+#[test]
+fn a_panic_under_a_held_alert_reaches_the_driver() {
+    let _serial = serial();
+    logged();
+    let mut driver = start(
+        App::new()
+            .window(
+                Window::new("One", || Button::new("Ask").on_click(show_next).into())
+                    .size(240.0, 160.0),
+            )
+            .window(
+                Window::new("Two", || {
+                    Button::new("Panic")
+                        .on_click(|| panic!("on purpose"))
+                        .into()
+                })
+                .size(240.0, 160.0),
+            ),
+    );
+    driver.hold_next_alert();
+    NEXT.with(|n| *n.borrow_mut() = Some(AlertOptions::new("Alert")));
+    driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
+    driver.run_for(SETTLE);
+    assert_eq!(driver.alert_titles(ONE), ["Alert"]);
+    driver.perform(nth(&driver, WidgetKind::Button, 1), NativeAction::Click);
+    driver.run_for(SETTLE);
+    assert!(driver.take_error().is_some(), "the panic was lost");
 }
 
 /// A window opened while an app-modal file dialog is up is blocked like

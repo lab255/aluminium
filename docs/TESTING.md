@@ -560,7 +560,7 @@ it does nothing.
 | `wheel`: turn the mouse wheel at a point | line-delta scroll events through the window's `sendEvent:` | XTEST buttons 4 and 5 | `WM_MOUSEWHEEL` |
 | `hold_timers(held)`: no `Event::Tick` reaches the core while held; ticks due meanwhile are dropped, and the native timers keep their schedule | yes | yes | yes |
 | typing in the toolbar's search field | `type_in_toolbar_search` | `type_in_toolbar_search` | not needed: the core composes the toolbar, and the step types into its `TextInput` |
-| leave an alert up (`alert hold`) | `hold_next_alert`, sheets only | the dialog is not answered | none yet (a task dialog runs a modal loop inside `pump`) |
+| leave an alert up (`alert hold`) | `hold_next_alert`, sheets only | the dialog is not answered | `hold_next_alert`: the pump runs on a fiber, so it returns while the task dialog's own modal loop is suspended (`driver_fiber.rs`); a `NonBlocking` alert has its own thread, and the pump waits until it is up |
 
 `HeadlessDriver` in `src/driver.rs` is the minimal loopback implementation.
 `tests/examples.rs` runs every example scenario through it, and
@@ -809,9 +809,9 @@ own, keeps what the menu showed and then dismisses it),
 `click-row L` (a pointer press and release at L's centre: a list row by
 its title), `alert N` / `alert dismiss` / `alert hold` (the answer to the next alert,
 given before the step that opens it; `hold` leaves it up for
-`expect-alert "Title"` and the capture: natively on macOS, where the
-shell's alerts are sheets, drawn over the window without the window
-server's shadow; an app-modal alert cannot be held), `resize W H`, `wait MS`,
+`expect-alert "Title"` and the capture, where it is drawn over the window
+as on screen, without its shadow; on macOS only a sheet, which the shell's
+alerts are, can be held), `resize W H`, `wait MS`,
 `continuous-motion` (no step: the scene never comes to rest; before the first
 `scene` line it declares this of the initial window),
 `capture-newest-window` (no step: the capture is of the window opened last
@@ -851,9 +851,9 @@ another step or kind is `NOT CAPTURED`, saying how it differs. A listed
 scene that captures is an `UNEXPECTED PASS`, which fails the job, so the
 list shrinks as hooks land; an entry naming no scene fails every visual
 run, headless included, on every OS. An app
-lists its own scenes in the PR that adds them, typically an `alert hold`
-scene on a platform without `hold_next_alert`, or a `toolbar-search` scene
-without `type_in_toolbar_search`. Headless, every scene must capture.
+lists its own scenes in the PR that adds them, typically a
+scene with a step the platform's driver has no hook for. Headless, every
+scene must capture.
 
 **Adding a scene for an example** is a one-file change: create or edit
 `tests/visual/scenes/<example>.scenes`,
