@@ -646,13 +646,17 @@ every example's scenes (below) and the polish settings scene. It compares each w
    same at every scale.
 
 **When a capture is taken.** Never after a fixed time alone.
-`DriverTarget::capture` waits until the window is at rest: four frames in a
-row, 25 ms apart, with the same pixels. An AppKit switch slides for 0.8 s
-after a click and reports no animation, so only its picture tells. A window
+On macOS (`TestDriverExt::controls_animate`) `DriverTarget::capture` waits
+until the window is at rest: four frames in a row, 25 ms apart, with the same
+pixels. An AppKit switch slides for 0.8 s after a click and reports no
+animation, so only its picture tells; GTK's and Win32's animations are off
+in a capture. A window
 that still changes after 120 frames (a spinner) is captured as it is, and the
 report's pixel source says `(still changing)`. On GTK each capture first
 waits for a frame drawn after its own style change with no layout pending,
-because GTK draws nothing of a widget that waits to be laid out.
+because GTK draws nothing of a widget that waits to be laid out. The core's
+own timers run in real time natively and stand still in the reference, so a
+scene with a toast must be captured within its 5 s.
 
 **Scale.** Hosted runners have 1× displays and a capture renders at the
 window's own backing scale, so every committed baseline is 1×. Real 2×

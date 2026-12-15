@@ -247,6 +247,15 @@ pub trait TestDriverExt: BackendTestDriver {
         Ok(())
     }
 
+    /// Whether the platform's own controls animate in a capture although the
+    /// app's environment holds reduced motion (AppKit's switch slides for
+    /// 0.8 s; GTK's and Win32's animations are off). A capture then waits
+    /// for the window to come to rest; elsewhere it would only take time,
+    /// in which a toast dismisses itself.
+    fn controls_animate(&self) -> bool {
+        false
+    }
+
     /// The environment the driver holds its app in, where the harness
     /// pinned one (`native::steady_for_capture`: reduced motion). The
     /// shadow is given the same, since a view may build other widgets
@@ -993,17 +1002,20 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
         }
     }
 
-    /// The driver's rendering of the window once it is at rest: after the
-    /// settle time, when four frames in a row look the same as the one before. A
-    /// platform control can animate longer than any settle time and say
-    /// nothing about it (an `NSSwitch` slides for 0.8 s, drawn by AppKit
-    /// itself with no layer animation to ask about), so what is waited for
-    /// is the picture itself. A window that never rests (a spinner) is
-    /// taken as it is after 120 frames, and its `source`, which
-    /// the report shows, says so.
+    /// The driver's rendering of the window after the settle time, and where
+    /// [`TestDriverExt::controls_animate`], once it is at rest: when four
+    /// frames in a row look the same as the one before. A platform control
+    /// can animate longer than any settle time and say nothing about it (an
+    /// `NSSwitch` is drawn by AppKit itself, with no layer animation to ask
+    /// about), so what is waited for is the picture itself. A window that
+    /// never rests (a spinner) is taken as it is after 120 frames, and its
+    /// `source`, which the report shows, says so.
     fn capture(&mut self, window: WindowId) -> Result<crate::visual::Image, String> {
         self.driver.pump(self.settle);
         let mut image = TestDriverExt::capture(&mut self.driver, window)?;
+        if !self.driver.controls_animate() {
+            return Ok(image);
+        }
         let mut same = 0;
         for _ in 0..REST_LIMIT {
             self.driver.pump(REST_FRAME);

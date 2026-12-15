@@ -378,6 +378,9 @@ impl TestDriverExt for NativeDriver {
         Some(self.driver.core().capabilities())
     }
 
+    fn controls_animate(&self) -> bool {
+        true
+    }
     fn held_environment(&self) -> Option<aluminium_core::Environment> {
         self.held
     }

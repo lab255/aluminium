@@ -33,6 +33,8 @@ struct Faulty {
     frames: Vec<u8>,
     /// How many captures were taken.
     captures: usize,
+    /// Report controls that animate whatever the environment holds.
+    animates: bool,
 }
 
 impl Faulty {
@@ -47,6 +49,7 @@ impl Faulty {
             presses: Vec::new(),
             frames: Vec::new(),
             captures: 0,
+            animates: true,
         }
     }
 }
@@ -93,6 +96,9 @@ impl TestDriverExt for Faulty {
             self.presses.push((*x, *y));
         }
         self.inner.input(input)
+    }
+    fn controls_animate(&self) -> bool {
+        self.animates
     }
     fn capture(&mut self, _: WindowId) -> Result<Image, String> {
         let last = self.frames.len().checked_sub(1).ok_or("no pixels")?;
@@ -678,4 +684,12 @@ fn a_capture_waits_for_the_window_to_come_to_rest() {
     let (_, source, frames) = captured((0..=255).collect());
     assert_eq!(source.as_deref(), Some("(still changing)"));
     assert_eq!(frames, 121);
+    // Where nothing animates, one frame: the wait would cost a slow runner
+    // the seconds after which a toast dismisses itself.
+    let mut driver = Faulty::new(labelled());
+    driver.frames = vec![1, 2, 3];
+    driver.animates = false;
+    let mut target = DriverTarget::new(driver, labelled());
+    assert_eq!(target.capture(WindowId(1)).unwrap().pixels[0], 1);
+    assert_eq!(target.driver.captures, 1);
 }
