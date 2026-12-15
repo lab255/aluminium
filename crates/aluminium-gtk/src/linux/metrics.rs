@@ -284,8 +284,16 @@ impl<'a> Lab<'a> {
     fn control(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
         let body_line = self.line(DEFAULT_FONT_SIZE);
         match kind {
-            // `css::BASE_RULES` pads labels 2px a side.
-            WidgetKind::Label => ControlMetrics::chrome(4.0, 0.0),
+            WidgetKind::Label => {
+                let padding = f32::from(super::css::LABEL_PADDING_X);
+                ControlMetrics::chrome(2.0 * padding, 0.0).with_alignment_insets(
+                    aluminium_core::Edges {
+                        left: padding,
+                        right: padding,
+                        ..Default::default()
+                    },
+                )
+            }
             WidgetKind::Button | WidgetKind::Checkbox | WidgetKind::Select => {
                 let sample = "Mg";
                 let build = |font: f32| -> gtk4::Widget {

@@ -31,11 +31,11 @@ use objc2_app_kit::{
     NSAccessibilityGroupRole, NSAccessibilityHeadingRole, NSAccessibilityImageRole,
     NSAccessibilityIncrementorRole, NSAccessibilityLinkRole, NSAccessibilityListRole,
     NSAccessibilityPopUpButtonRole, NSAccessibilityProgressIndicatorRole,
-    NSAccessibilityRadioGroupRole, NSAccessibilityRole, NSAccessibilityScrollAreaRole,
-    NSAccessibilitySecureTextFieldSubrole, NSAccessibilitySliderRole,
-    NSAccessibilitySplitGroupRole, NSAccessibilitySplitterRole, NSAccessibilityStaticTextRole,
-    NSAccessibilitySubrole, NSAccessibilitySwitchSubrole, NSAccessibilityTextAreaRole,
-    NSAccessibilityTextFieldRole, NSControl, NSView,
+    NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole, NSAccessibilityRole,
+    NSAccessibilityScrollAreaRole, NSAccessibilitySecureTextFieldSubrole,
+    NSAccessibilitySliderRole, NSAccessibilitySplitGroupRole, NSAccessibilitySplitterRole,
+    NSAccessibilityStaticTextRole, NSAccessibilitySubrole, NSAccessibilitySwitchSubrole,
+    NSAccessibilityTextAreaRole, NSAccessibilityTextFieldRole, NSControl, NSView,
 };
 use objc2_foundation::NSString;
 
@@ -72,6 +72,7 @@ pub(super) fn ns_role(
                 Some(NSAccessibilitySwitchSubrole),
             ),
             AccessibilityRole::RadioGroup => (NSAccessibilityRadioGroupRole, None),
+            AccessibilityRole::RadioButton => (NSAccessibilityRadioButtonRole, None),
             AccessibilityRole::Slider => (NSAccessibilitySliderRole, None),
             AccessibilityRole::ProgressIndicator => (NSAccessibilityProgressIndicatorRole, None),
             AccessibilityRole::PopUpButton => (NSAccessibilityPopUpButtonRole, None),
@@ -360,6 +361,10 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: &Prop) -> bool {
             for target in targets(view) {
                 // SAFETY: an NSAccessibility BOOL setter.
                 let _: () = unsafe { msg_send![&*target, setAccessibilitySelected: *selected] };
+            }
+            // A radio button's value is whether it is selected.
+            if let NativeWidget::Surface(surface) = &entry.widget {
+                surface.control_changed();
             }
         }
         Prop::AccessibilityRequired(required) => {

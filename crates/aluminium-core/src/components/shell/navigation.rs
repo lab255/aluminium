@@ -8,8 +8,10 @@ use crate::components::content::{
     ListStyle, Slot,
 };
 use crate::controls::Segmented;
-use crate::protocol::{ButtonStyle, Icon, Key, SurfaceRole};
-use crate::reactive::{effect, memo, untrack, Signal};
+use crate::protocol::{
+    AccessibilityRole, ButtonStyle, Icon, Key, SurfaceRole, SPLIT_DIVIDER_THICKNESS,
+};
+use crate::reactive::{effect, memo, signal, untrack, Memo, Signal};
 use crate::style::{Align, Justify};
 use crate::theme::{
     use_theme, ColorToken, ComponentStyle, ControlState, Platform, SettingsPresentation, Space,
@@ -643,6 +645,57 @@ fn next_split_id() -> u64 {
     })
 }
 
+/// The width of the pane the view is in, provided to each pane's content.
+#[derive(Clone, Copy)]
+struct PaneWidth(Signal<f32>);
+
+/// The width, in points, of the [`NavigationSplit`] pane the view is
+/// built in: the sidebar's, the content's, the detail's or the
+/// inspector's, or the window's outside a split. It follows the divider,
+/// the window and a collapsing pane, so a view can choose how many columns
+/// fit beside the sidebar; a [`Breakpoint`](crate::Breakpoint) follows the
+/// window only. Call it while building (a pane's closure, a `Dyn`
+/// builder).
+///
+/// It is the width layout gave the pane, content that keeps it wider
+/// included, and it changes in the batch that changes the pane: what reads
+/// it is laid out again before anything is drawn. Content that makes its
+/// own pane wider or narrower by what it reads is laid out a few times,
+/// then left as it is. A hidden pane's width is 0, and the first build of
+/// a pane reads what it would get with nothing else pushing it.
+///
+/// ```
+/// use aluminium_core::prelude::*;
+/// use aluminium_core::components::shell::{use_pane_width, NavigationSplit, Sidebar};
+/// let current = signal(None::<u32>);
+/// let view: View = NavigationSplit::new(
+///     move || Sidebar::new(current),
+///     || {
+///         let width = use_pane_width();
+///         Text::dynamic(move || if width.get() < 480.0 { "Narrow" } else { "Wide" }.into())
+///     },
+/// )
+/// .into();
+/// ```
+pub fn use_pane_width() -> Memo<f32> {
+    match crate::reactive::use_context::<PaneWidth>() {
+        Some(pane) => memo(move || pane.0.get()),
+        None => {
+            let size = crate::use_window_size();
+            memo(move || size.get().width)
+        }
+    }
+}
+
+/// `slot`'s view, built with [`use_pane_width`] giving `width`.
+fn pane_slot(slot: &Slot, width: Signal<f32>) -> View {
+    let slot = slot.clone();
+    crate::components::content::scoped(move || {
+        crate::reactive::provide_context(PaneWidth(width));
+        crate::components::content::build_slot(&slot)
+    })
+}
+
 fn build_split(split: NavigationSplit) -> View {
     let NavigationSplit {
         props,
@@ -657,6 +710,33 @@ fn build_split(split: NavigationSplit) -> View {
     let width = props.sidebar_width.unwrap_or(sidebar_width);
     let size = crate::use_window_size();
     let compact = memo(move || size.get().width < props.collapse_below);
+    // What each pane is shown at, for `use_pane_width`: layout publishes
+    // it. Until the first layout, before anything is drawn, a pane is
+    // taken to have its ideal width and the content the rest.
+    let extent = use_pane_width().get_untracked();
+    let ideal = |w: WidthRange| w.ideal.clamp(w.min, w.max.max(w.min));
+    let inspector_shown = inspector.as_ref().map(|inspector| {
+        let below = inspector.props.collapse_below;
+        let hidden = memo(move || size.get().width < below);
+        (
+            ideal(inspector.props.width.unwrap_or(sidebar_width)),
+            hidden,
+        )
+    });
+    let sidebar_pane = signal(if compact.get_untracked() {
+        0.0
+    } else {
+        ideal(width)
+    });
+    let inspector_pane = signal(match inspector_shown {
+        Some((width, hidden)) if !hidden.get_untracked() => width,
+        _ => 0.0,
+    });
+    let beside = |w: Signal<f32>| match w.get_untracked() {
+        w if w > 0.0 => w + SPLIT_DIVIDER_THICKNESS,
+        _ => 0.0,
+    };
+    let content_pane = signal((extent - beside(sidebar_pane) - beside(inspector_pane)).max(0.0));
     // With a detail: whether it is shown stacked over the content.
     let detail_shown = detail
         .as_ref()
@@ -703,7 +783,8 @@ fn build_split(split: NavigationSplit) -> View {
     // The sidebar pane.
     let mut sidebar_column = Column::new()
         .grow()
-        .child(crate::components::content::build_slot(&sidebar));
+        .child(pane_slot(&sidebar, sidebar_pane));
+    sidebar_column.el_mut().interaction.shown_width = Some(sidebar_pane);
     if let Some(entry) = &settings_entry {
         sidebar_column = sidebar_column.child(entry());
     }
@@ -825,11 +906,11 @@ fn build_split(split: NavigationSplit) -> View {
                 shown,
                 compact,
                 content_width,
+                content_pane.get_untracked(),
                 props.back_title.clone(),
-                idiom.platform,
             )
         }
-        _ => crate::components::content::build_slot(&content),
+        _ => pane_slot(&content, content_pane),
     };
     let mut content_column = Column::new()
         .grow()
@@ -858,19 +939,19 @@ fn build_split(split: NavigationSplit) -> View {
     // and ignores its maximum.
     // TODO(wave 5): a draggable inspector divider needs a `SplitView`
     // whose flexible pane is not the last.
-    let content_pane: View = match inspector {
+    content_column.el_mut().interaction.shown_width = Some(content_pane);
+    let content_view: View = match inspector {
         None => content_column.into(),
         Some(inspector) => {
-            let iw = inspector.props.width.unwrap_or(sidebar_width);
-            let below = inspector.props.collapse_below;
-            let hidden = memo(move || size.get().width < below);
+            let (side_width, hidden) = inspector_shown.expect("the split has an inspector");
             let mut content = content_column;
             content.el_mut().style.flex_basis = crate::style::Dim::Px(0.0);
             content.el_mut().style.min_width = crate::style::Dim::Px(width.min);
             let mut side = Column::new()
-                .width(iw.ideal.clamp(iw.min, iw.max.max(iw.min)))
+                .width(side_width)
                 .hidden(move || hidden.get())
-                .child(crate::components::content::build_slot(&inspector.content));
+                .child(pane_slot(&inspector.content, inspector_pane));
+            side.el_mut().interaction.shown_width = Some(inspector_pane);
             side.el_mut().style.flex_shrink = 0.0;
             side.el_mut().style.align_self = Some(Align::Stretch);
             Row::new()
@@ -889,7 +970,7 @@ fn build_split(split: NavigationSplit) -> View {
                 .limits(width.min, width.max)
                 .collapsible(),
         )
-        .pane(Pane::new(content_pane).limits(width.min, f32::INFINITY))
+        .pane(Pane::new(content_view).limits(width.min, f32::INFINITY))
         .collapse_below(props.collapse_below);
     if let Some(name) = props.autosave {
         view = view.autosave(name);
@@ -909,16 +990,26 @@ fn content_and_detail(
     shown: Signal<bool>,
     compact: crate::reactive::Memo<bool>,
     width: WidthRange,
+    room: f32,
     back_title: String,
-    platform: Platform,
 ) -> View {
     let stacked = move || compact.get() && shown.get();
     let ideal = width.ideal.clamp(width.min, width.max.max(width.min));
+    // What each is shown at before the first layout: side by side, the
+    // list at its width and the detail at the rest; stacked, the one shown
+    // has all of it.
+    let (list_width, detail_width) = match (compact.get_untracked(), shown.get_untracked()) {
+        (true, true) => (0.0, room),
+        (true, false) => (room, 0.0),
+        (false, _) => (ideal, (room - ideal - SPLIT_DIVIDER_THICKNESS).max(0.0)),
+    };
+    let (list_width, detail_width) = (signal(list_width), signal(detail_width));
     let mut list = Column::new()
         .hidden(move || compact.get() && shown.get())
-        .child(crate::components::content::build_slot(content));
+        .child(pane_slot(content, list_width));
     {
         let el = list.el_mut();
+        el.interaction.shown_width = Some(list_width);
         el.style.align_self = Some(Align::Stretch);
         el.interaction.restyle = Some(Rc::new(move |style| {
             if compact.get() {
@@ -937,7 +1028,7 @@ fn content_and_detail(
             }
         }));
     }
-    let target = use_theme().with(|t| t.layout.min_hit_target);
+    let (target, platform) = use_theme().with(|t| (t.layout.min_hit_target, t.idiom.platform));
     let back = show(stacked, move || {
         let icon = if platform == Platform::Windows {
             Icon::ArrowLeft
@@ -967,9 +1058,10 @@ fn content_and_detail(
         .grow()
         .hidden(move || compact.get() && !shown.get())
         .child(back)
-        .child(crate::components::content::build_slot(detail));
+        .child(pane_slot(detail, detail_width));
     {
         let el = detail_column.el_mut();
+        el.interaction.shown_width = Some(detail_width);
         el.style.flex_basis = crate::style::Dim::Px(0.0);
         el.style.align_self = Some(Align::Stretch);
     }
@@ -1020,7 +1112,8 @@ fn overlay_sidebar(
         absolute: Some([Some(0.0); 4]), // pinned on all four edges
         ..crate::style::Style::default()
     };
-    let panel = Surface::new()
+    let shown_width = signal(width);
+    let mut panel = Surface::new()
         .role(SurfaceRole::Sidebar)
         .width(width)
         .on_key_down(move |key, _| {
@@ -1030,9 +1123,10 @@ fn overlay_sidebar(
         })
         .child({
             crate::reactive::provide_context(TransientSidebar(close));
-            crate::components::content::build_slot(sidebar)
+            pane_slot(sidebar, shown_width)
         })
         .children(settings_entry.map(|entry| entry()));
+    panel.el_mut().interaction.shown_width = Some(shown_width);
     Row::new()
         .grow()
         .align(Align::Stretch)
@@ -1210,6 +1304,7 @@ fn build_tabs<K: PartialEq + Clone + 'static>(tabs: Tabs<K>) -> View {
                 let surface = paint_component_in(
                     Surface::new()
                         .padding((Space::Md, Space::Xs))
+                        .a11y_role(AccessibilityRole::RadioButton)
                         .a11y_label(tab.props.title.clone())
                         .a11y_selected(selected)
                         .on_click(move || selection.set(key.clone()))
@@ -1219,7 +1314,14 @@ fn build_tabs<K: PartialEq + Clone + 'static>(tabs: Tabs<K>) -> View {
                 );
                 row = row.child(slot_tagged(surface, tags::TAB));
             }
-            row.into()
+            // One choice of several, as the segmented strip is and as
+            // AppKit's own tabs are (radio buttons): the protocol has no
+            // tab roles.
+            Surface::new()
+                .a11y_role(AccessibilityRole::RadioGroup)
+                .a11y_label(label)
+                .child(row)
+                .into()
         }
     };
     let mut body = Column::new().grow();

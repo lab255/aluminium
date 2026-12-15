@@ -283,7 +283,8 @@ All widgets except `Spacer` and `Dyn` have the style methods (`width`,
 `Column`, `Row` and `Surface` additionally have the container methods:
 `child`, `children` (any iterator of things that convert into a `View`:
 builders, strings or views), `gap`, `align` (cross-axis), `justify`
-(main-axis). `Scroll` does **not** — it takes exactly one content view in
+(main-axis). In Rust, `spacing` is another name for `gap`, on these and on
+every component that has either; the last one called wins. `Scroll` does **not** — it takes exactly one content view in
 its constructor.
 
 Every builder, virtual containers and `Spacer` included, has
@@ -436,6 +437,7 @@ TS: one overloaded factory — `Text('static')` or `Text(() => dynamic)`.
 | `min_lines(n)` | no | reserve at least `n` text line boxes |
 | `color(Rgba)` | no | TS `color('#rrggbb')` — 6-digit hex only, no alpha |
 | `wrap()` | no | allow multi-line word wrap |
+| `padding(p)` | no | space around the text; the label itself keeps its size inside it, and its baseline is still its text's. Earlier versions ignored it, so remove any inset you added to make up for that |
 | `align_text(TextAlign)` | no | `Start`/`Center`/`End`; TS `textAlign('start' \| 'center' \| 'end')` |
 
 Events: none.
@@ -1348,6 +1350,10 @@ WebView::new("https://example.com")
   page loads in the same view.
 * `page.post_message(text)` calls `window.aluminium.onmessage` in the
   page; the page calls `window.aluminium.postMessage(text)` to send back.
+* It fills the space it is given, as a `Scroll` does: the width of its
+  column, and the height left to it when it grows (`.grow()`). Where
+  nothing gives it a height (a page that scrolls) it has its default one.
+  `.width(..)`, `.height(..)` and the minimums override either.
 * Without the capability, the URL is shown as text.
 
 ## LogView
@@ -1361,6 +1367,18 @@ log.append("server started\n");
 * Appends cross the protocol once. Text already shown is never resent.
 * The oldest lines beyond `max_lines` are dropped.
 * `follow_tail` keeps the end in view unless the user has scrolled up.
+* It fills the space it is given, as a `WebView` does, whatever is
+  appended to it; `.width(..)` and `.height(..)` override that.
+* Lines wrap at its width. `.wrap(false)` (`wrap: false` in the TypeScript
+  schema) keeps each on one line and scrolls sideways, for columns of
+  output. Set it when building the view: Win32 ignores a later change.
+* `log.sender()` is a `LogSender`, which is `Send` and `Clone`: append from
+  any thread, and the lines reach the view on the UI thread.
+
+```rust
+let sender = log.sender();
+std::thread::spawn(move || sender.append("from a worker\n"));
+```
 
 ## App-level operations
 

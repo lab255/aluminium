@@ -21,7 +21,9 @@
 
 use super::slot::{self, label_control, tagged, tags, Bound, ControlA11y, Slot};
 use super::style::{self, ContentStyles};
-use crate::components::layout::{ColumnWidth, Grid, GridCollapse, GridColumn, GridItem};
+use crate::components::layout::{
+    aligning_visible_edges, sharing_cell, ColumnWidth, Grid, GridCollapse, GridColumn, GridItem,
+};
 use crate::protocol::TextAlign;
 use crate::reactive::{memo, Memo, Signal};
 use crate::style::{Align, Dim, GridFloor};
@@ -781,6 +783,7 @@ fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bo
             .align(Align::Stretch),
         );
         line.push(GridItem::new(row.label));
+        line.push(row.label_gap);
         line.push(GridItem::new(row.line));
         grid = grid.row(line);
         if let Some(below) = row.below {
@@ -887,6 +890,7 @@ fn keyed_row(row: &FormRow, p: Presentation, last: Last, enabled: Option<Gate>) 
             .justify(Align::Stretch)
             .align(Align::Stretch),
             GridItem::new(row.label),
+            row.label_gap,
             GridItem::new(row.line),
         ]);
     if let Some(below) = row.below {
@@ -972,6 +976,8 @@ pub(super) fn native_group_surface() -> bool {
 struct RowCells {
     /// The label column's cell.
     label: View,
+    /// The gap under it while the grid is stacked.
+    label_gap: GridItem,
     /// The line: the control, and the label and help where the presenter
     /// puts them beside or above it.
     line: View,
@@ -1189,11 +1195,12 @@ fn error_text(error: &Rc<dyn Fn() -> String>) -> View {
     .into()
 }
 
-/// Whether `view` is a text field, secure field or text area the app gave
-/// no width: under a stacked label it spans the form, as data-entry forms
-/// do on every platform. Other controls keep their own size.
 /// Whether `view` is a control that draws a line of text, and so has a
-/// first baseline for a label beside it to meet.
+/// first baseline for a label beside it to meet: a text control, or a row
+/// with a line of its own, as layout finds it (any text in a row aligning
+/// baselines, else its first view: a number with its unit, but not a
+/// slider centred on its value). A column of several views centres, as a
+/// tall control does.
 fn has_first_baseline(view: &View) -> bool {
     let text = |kind: ElementKind| {
         matches!(
@@ -1209,12 +1216,25 @@ fn has_first_baseline(view: &View) -> bool {
         )
     };
     match &view.node {
+        ViewNode::Element(el) if el.kind == ElementKind::Row => {
+            let line = match el.style.align_items {
+                Some(Align::Baseline) => el.children.len(),
+                _ => 1,
+            };
+            el.children.iter().take(line).any(has_first_baseline)
+        }
+        ViewNode::Element(el) if el.kind == ElementKind::Column => {
+            matches!(&el.children[..], [only] if has_first_baseline(only))
+        }
         ViewNode::Element(el) => text(el.kind),
         ViewNode::Scoped(sv) => sv.control.is_some_and(|(kind, _)| text(kind)),
         _ => false,
     }
 }
 
+/// Whether `view` is a text field, secure field or text area the app gave
+/// no width: under a stacked label it spans the form, as data-entry forms
+/// do on every platform. Other controls keep their own size.
 fn is_stretchy_entry(view: &View) -> bool {
     let entry = |kind: ElementKind, width: Dim| {
         matches!(
@@ -1285,8 +1305,10 @@ fn edge(left: Length, top: Length, right: Length, bottom: Length) -> Insets {
 /// `Space::Control` before the control and against the edge the idiom
 /// puts labels at. The column is at most what the control column's floor
 /// ([`control_floor_strut`]) leaves, so a long label wraps; a
-/// word wider than that stacks the form instead of being clipped. Only
-/// text: it is rebuilt when the alignment changes.
+/// word wider than that stacks the form instead of being clipped, and a
+/// stacked label starts at its control's edge (the grid places a cell by
+/// its `justify` in columns only). Only text: it is rebuilt when the
+/// alignment changes.
 fn label_cell(label: &str, p: Presentation, enabled: Option<Gate>) -> View {
     let zero = Length::Points(0.0);
     if label.is_empty() {
@@ -1295,25 +1317,48 @@ fn label_cell(label: &str, p: Presentation, enabled: Option<Gate>) -> View {
     }
     let (columns, trailing) = (p.columns, p.trailing);
     let label = label.to_string();
-    Column::new()
-        .margin(edge(zero, zero, Space::Control.into(), zero))
+    let mut cell = Column::new();
+    // The column's edge the idiom puts labels at.
+    cell.el_mut().interaction.restyle = Some(Rc::new(move |style| {
+        if let Some(cell) = &mut style.semantics_mut().cell {
+            cell.justify = Some(if trailing.get() {
+                Align::End
+            } else {
+                Align::Start
+            });
+        }
+    }));
+    // Padding, not a margin: taffy takes a justified cell's margin from its
+    // room twice, so the widest label would wrap.
+    cell.padding(edge(zero, zero, Space::Control.into(), zero))
+        .align(Align::Start)
         .hidden(move || !columns.get())
         .child(Dyn::new(move || {
-            let (align, text_align) = if trailing.get() {
-                (Align::End, TextAlign::End)
+            let align = if trailing.get() {
+                TextAlign::End
             } else {
-                (Align::Start, TextAlign::Start)
+                TextAlign::Start
             };
             Column::new()
-                .align(align)
-                .child(Column::new().child(label_text_aligned(
-                    &label,
-                    text_align,
-                    enabled.as_ref(),
-                )))
+                .child(label_text_aligned(&label, align, enabled.as_ref()))
                 .into()
         }))
         .into()
+}
+
+/// The gap under a label the grid stacks above its control: a cell in the
+/// label's place, which beside the control is shorter than the line and
+/// so adds nothing.
+fn stacked_label_gap(label: &str, p: Presentation) -> GridItem {
+    let (columns, unlabelled) = (p.columns, label.is_empty());
+    let zero = Length::Points(0.0);
+    GridItem::new(sharing_cell(
+        Column::new()
+            .padding(edge(zero, Space::Related.into(), zero, zero))
+            .hidden(move || unlabelled || !columns.get())
+            .into(),
+    ))
+    .align(Align::Start)
 }
 
 /// One form row. Built once: switching presenter only hides and shows
@@ -1382,10 +1427,14 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
             .children(help.map(help_text))
             .children(error.as_ref().map(error_text))
     });
-    let above = Column::new()
-        .margin(edge(zero, zero, zero, Space::Related.into()))
-        .hidden(move || unlabelled || grouped.get() || columns.get())
-        .children((!unlabelled).then(|| label_text(&label, enabled.as_ref())));
+    // The label's text, not its frame, at the control's edge.
+    let above = aligning_visible_edges(
+        Column::new()
+            .margin(edge(zero, zero, zero, Space::Related.into()))
+            .hidden(move || unlabelled || grouped.get() || columns.get())
+            .children((!unlabelled).then(|| label_text(&label, enabled.as_ref())))
+            .into(),
+    );
     let below = (help.is_some() || error.is_some()).then(|| {
         let has_help = help.is_some();
         let err = error.clone();
@@ -1409,11 +1458,16 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
     } else {
         Align::Center
     };
-    let control = if stretchy {
-        from_zero(Column::new()).grow().child(stretch(control))
+    // By its visible edges, so a value's text (or a unit's, ending a row)
+    // ends at the row inset as a field's bezel does.
+    let control = aligning_visible_edges(if stretchy {
+        from_zero(Column::new())
+            .grow()
+            .child(stretch(control))
+            .into()
     } else {
-        Column::new().child(control)
-    };
+        Column::new().child(control).into()
+    });
     let filler = Column::new()
         .grow()
         .hidden(move || (grouped.get() && !unlabelled) || stretchy);
@@ -1489,6 +1543,7 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
         Some(activate) => button_row(field, activate, enabled.clone()),
     };
     RowCells {
+        label_gap: stacked_label_gap(&label, p),
         label: label_cell(&label, p, enabled),
         line,
         below,

@@ -382,6 +382,7 @@ fn clone_control(el: &Element) -> Element {
         autofocus: i.autofocus,
         focus_handle: i.focus_handle.clone(),
         restyle: i.restyle.clone(),
+        shown_width: el.interaction.shown_width,
     };
     copy
 }

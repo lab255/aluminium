@@ -178,6 +178,10 @@ pub const TESTS: &[(&str, fn())] = &[
         selected_and_required_reach_appkit_accessibility,
     ),
     (
+        "chrome::a_drawn_tab_bar_is_a_radio_group_of_radio_buttons",
+        a_drawn_tab_bar_is_a_radio_group_of_radio_buttons,
+    ),
+    (
         "chrome::a_numeric_weight_is_rendered_and_measured_at_that_weight",
         a_numeric_weight_is_rendered_and_measured_at_that_weight,
     ),
@@ -1804,6 +1808,57 @@ fn selected_and_required_reach_appkit_accessibility() {
         "{tree}"
     );
     assert!(!tree.contains("\"Plain\" selected"), "{tree}");
+}
+
+/// A drawn tab bar is an `AXRadioGroup` of `AXRadioButton`s, as AppKit's
+/// own tabs are: the current one is selected and its value is 1.
+fn a_drawn_tab_bar_is_a_radio_group_of_radio_buttons() {
+    use aluminium_core::components::shell::{Tab, Tabs, TabsStyle};
+    let current = signal(0u8);
+    let app = App::new().window(
+        Window::new("Tabs", move || {
+            Tabs::new(current)
+                .style(TabsStyle::Bar)
+                .label("Sections")
+                .tab(Tab::new(0, "One", move || {
+                    Button::new("Next").on_click(move || current.set(1))
+                }))
+                .tab(Tab::new(1, "Two", || Text::new("second page")))
+                .into()
+        })
+        .size(300.0, 200.0),
+    );
+    let mut driver = driver(app);
+    let tree = driver.a11y_tree();
+    assert!(tree.contains("radio-group \"Sections\""), "{tree}");
+    assert!(tree.contains("radio-button \"One\" selected"), "{tree}");
+    assert!(tree.contains("radio-button \"Two\"\n"), "{tree}");
+    let value = |driver: &MacosTestDriver, text: &str| -> Option<i32> {
+        // The tab is the surface its title is in.
+        let mut view = driver.view(super::common::find_text(driver, text)).unwrap();
+        loop {
+            let role: Option<objc2::rc::Retained<objc2_foundation::NSString>> =
+                unsafe { objc2::msg_send![&*view, accessibilityRole] };
+            if role.is_some_and(|r| r.to_string() == "AXRadioButton") {
+                let value: Option<objc2::rc::Retained<objc2::runtime::AnyObject>> =
+                    unsafe { objc2::msg_send![&*view, accessibilityValue] };
+                return value?
+                    .downcast::<objc2_foundation::NSNumber>()
+                    .ok()
+                    .map(|n| n.as_i32());
+            }
+            view = unsafe { view.superview() }?;
+        }
+    };
+    assert_eq!(value(&driver, "One"), Some(1));
+    assert_eq!(value(&driver, "Two"), Some(0));
+    let next = only(&driver, WidgetKind::Button);
+    driver.perform(next, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(value(&driver, "One"), Some(0));
+    assert_eq!(value(&driver, "Two"), Some(1));
+    let tree = driver.a11y_tree();
+    assert!(tree.contains("radio-button \"Two\" selected"), "{tree}");
 }
 
 // ---- text weight and line height ---------------------------------------------

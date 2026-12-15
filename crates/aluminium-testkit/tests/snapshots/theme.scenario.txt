@@ -26,7 +26,7 @@ window 1 "Kit Playground" 960x560
       Label #24 "Name" [32,108 0x0] hidden
       Label #25 "Name" [32,120 35x19]
       TextInput #26 "Aluminium" [164,116 124x24]
-      Label #27 "Colour" [20,168 280x19]
+      Label #27 "Colour" [18,168 284x19]
       Surface #28 [20,193 280x355]
       Surface #29 [20,20 0x0] hidden
       Label #30 "Accent" [20,20 0x0] hidden
@@ -40,22 +40,22 @@ window 1 "Kit Playground" 960x560
       Label #38 "Neutral hue" [20,20 0x0] hidden
       Label #39 "Neutral hue" [32,234 0x0] hidden
       Label #40 "Neutral hue" [32,242 57x38]
-      Slider #41 [97,249 148x24] value=250
-      Label #42 "250°" [253,252 35x19]
+      Slider #41 [97,249 150x24] value=250
+      Label #42 "250°" [255,252 35x19]
       Divider #43 [32,288 268x1]
       Surface #44 [20,20 0x0] hidden
       Label #45 "Neutral chroma" [20,20 0x0] hidden
       Label #46 "Neutral chroma" [32,289 0x0] hidden
       Label #47 "Neutral chroma" [32,297 57x38]
-      Slider #48 [97,304 141x24] value=0.012000000104308128
-      Label #49 "0.012" [246,307 42x19]
+      Slider #48 [97,304 143x24] value=0.012000000104308128
+      Label #49 "0.012" [248,307 42x19]
       Divider #50 [32,343 268x1]
       Surface #51 [20,20 0x0] hidden
       Label #52 "Contrast" [20,20 0x0] hidden
       Label #53 "Contrast" [32,344 0x0] hidden
       Label #54 "Contrast" [32,355 65x19]
-      Slider #55 [105,352 140x24] value=0.550000011920929
-      Label #56 "0.55" [253,355 35x19]
+      Slider #55 [105,352 142x24] value=0.550000011920929
+      Label #56 "0.55" [255,355 35x19]
       Divider #57 [32,384 268x1]
       Surface #58 [20,20 0x0] hidden
       Label #59 "Danger" [20,20 0x0] hidden
@@ -88,14 +88,14 @@ window 1 "Kit Playground" 960x560
       TextInput #86 "" [164,516 124x24]
       Label #87 "" [32,508 0x0] hidden
       Label #88 "" [20,20 0x0] hidden
-      Label #89 "Shape" [20,568 280x19]
+      Label #89 "Shape" [18,568 284x19]
       Surface #90 [20,593 280x224]
       Surface #91 [20,20 0x0] hidden
       Label #92 "Radius" [20,20 0x0] hidden
       Label #93 "Radius" [32,593 0x0] hidden
       Label #94 "Radius" [32,604 50x19]
-      Slider #95 [90,601 155x24] value=8
-      Label #96 "8 pt" [253,604 35x19]
+      Slider #95 [90,601 157x24] value=8
+      Label #96 "8 pt" [255,604 35x19]
       Divider #97 [32,633 268x1]
       Surface #98 [20,20 0x0] hidden
       Label #99 "Corners" [20,20 0x0] hidden
@@ -113,22 +113,22 @@ window 1 "Kit Playground" 960x560
       Label #111 "Stroke" [20,20 0x0] hidden
       Label #112 "Stroke" [32,678 0x0] hidden
       Label #113 "Stroke" [32,689 50x19]
-      Slider #114 [90,686 163x24] value=1
-      Label #115 "1.0" [261,689 27x19]
+      Slider #114 [90,686 165x24] value=1
+      Label #115 "1.0" [263,689 27x19]
       Divider #116 [32,718 268x1]
       Surface #117 [20,20 0x0] hidden
       Label #118 "Stroke contrast" [20,20 0x0] hidden
       Label #119 "Stroke contrast" [32,719 0x0] hidden
       Label #120 "Stroke contrast" [32,727 65x38]
-      Slider #121 [105,734 140x24] value=0.5
-      Label #122 "0.50" [253,737 35x19]
+      Slider #121 [105,734 142x24] value=0.5
+      Label #122 "0.50" [255,737 35x19]
       Divider #123 [32,773 268x1]
       Surface #124 [20,20 0x0] hidden
       Label #125 "Elevation" [20,20 0x0] hidden
       Label #126 "Elevation" [32,774 0x0] hidden
       Label #127 "Elevation" [32,786 72x19]
       Select #128 [210,782 78x27] selected=1
-      Label #129 "Size" [20,837 280x19]
+      Label #129 "Size" [18,837 284x19]
       Surface #130 [20,862 280x441]
       Surface #131 [20,20 0x0] hidden
       Label #132 "Density" [20,20 0x0] hidden
@@ -140,8 +140,8 @@ window 1 "Kit Playground" 960x560
       Label #138 "Control height" [20,20 0x0] hidden
       Label #139 "Control height" [32,906 0x0] hidden
       Label #140 "Control height" [32,914 57x38]
-      Slider #141 [97,921 141x24] value=30
-      Label #142 "30 pt" [246,924 42x19]
+      Slider #141 [97,921 143x24] value=30
+      Label #142 "30 pt" [248,924 42x19]
       Divider #143 [32,960 268x1]
       Surface #144 [20,20 0x0] hidden
       Label #145 "Fit hit target" [20,20 0x0] hidden
@@ -159,15 +159,15 @@ window 1 "Kit Playground" 960x560
       Label #157 "Type base" [20,20 0x0] hidden
       Label #158 "Type base" [32,1046 0x0] hidden
       Label #159 "Type base" [32,1054 35x57]
-      Slider #160 [75,1071 163x24] value=14
-      Label #161 "14 pt" [246,1073 42x19]
+      Slider #160 [75,1071 165x24] value=14
+      Label #161 "14 pt" [248,1073 42x19]
       Divider #162 [32,1119 268x1]
       Surface #163 [20,20 0x0] hidden
       Label #164 "Type ratio" [20,20 0x0] hidden
       Label #165 "Type ratio" [32,1120 0x0] hidden
       Label #166 "Type ratio" [32,1128 42x38]
-      Slider #167 [82,1135 163x24] value=1.2000000476837158
-      Label #168 "1.20" [253,1138 35x19]
+      Slider #167 [82,1135 165x24] value=1.2000000476837158
+      Label #168 "1.20" [255,1138 35x19]
       Divider #169 [32,1174 268x1]
       Surface #170 [20,20 0x0] hidden
       Label #171 "Body weight" [20,20 0x0] hidden
@@ -186,21 +186,21 @@ window 1 "Kit Playground" 960x560
       Label #184 "Follow text size" [32,1263 0x0] hidden
       Label #185 "Follow text size" [32,1274 125x19]
       Switch #186 [234,1271 54x24] unchecked
-      Label #187 "Focus and motion" [20,1323 280x19]
+      Label #187 "Focus and motion" [18,1323 284x19]
       Surface #188 [20,1348 280x323]
       Surface #189 [20,20 0x0] hidden
       Label #190 "Ring width" [20,20 0x0] hidden
       Label #191 "Ring width" [32,1348 0x0] hidden
       Label #192 "Ring width" [32,1356 42x38]
-      Slider #193 [82,1363 163x24] value=2
-      Label #194 "2 pt" [253,1366 35x19]
+      Slider #193 [82,1363 165x24] value=2
+      Label #194 "2 pt" [255,1366 35x19]
       Divider #195 [32,1402 268x1]
       Surface #196 [20,20 0x0] hidden
       Label #197 "Ring offset" [20,20 0x0] hidden
       Label #198 "Ring offset" [32,1403 0x0] hidden
       Label #199 "Ring offset" [32,1411 50x38]
-      Slider #200 [90,1418 155x24] value=2
-      Label #201 "2 pt" [253,1421 35x19]
+      Slider #200 [90,1418 157x24] value=2
+      Label #201 "2 pt" [255,1421 35x19]
       Divider #202 [32,1457 268x1]
       Surface #203 [20,20 0x0] hidden
       Label #204 "Ring colour" [20,20 0x0] hidden
@@ -220,8 +220,8 @@ window 1 "Kit Playground" 960x560
       Label #218 "Speed" [20,20 0x0] hidden
       Label #219 "Speed" [32,1543 0x0] hidden
       Label #220 "Speed" [32,1554 42x19]
-      Slider #221 [82,1551 156x24] value=1
-      Label #222 "1.00×" [246,1554 42x19]
+      Slider #221 [82,1551 158x24] value=1
+      Label #222 "1.00×" [248,1554 42x19]
       Divider #223 [32,1583 268x1]
       Surface #224 [20,20 0x0] hidden
       Label #225 "Easing" [20,20 0x0] hidden
@@ -734,7 +734,7 @@ window 1 "Kit Playground" 960x560
       Label #24 "Name" [32,108 0x0] hidden
       Label #25 "Name" [32,120 35x19]
       TextInput #26 "Sorbet" [164,116 124x24]
-      Label #27 "Colour" [20,168 280x19]
+      Label #27 "Colour" [18,168 284x19]
       Surface #28 [20,193 280x355]
       Surface #29 [20,20 0x0] hidden
       Label #30 "Accent" [20,20 0x0] hidden
@@ -748,22 +748,22 @@ window 1 "Kit Playground" 960x560
       Label #38 "Neutral hue" [20,20 0x0] hidden
       Label #39 "Neutral hue" [32,234 0x0] hidden
       Label #40 "Neutral hue" [32,242 57x38]
-      Slider #41 [97,249 156x24] value=55
-      Label #42 "55°" [261,252 27x19]
+      Slider #41 [97,249 158x24] value=55
+      Label #42 "55°" [263,252 27x19]
       Divider #43 [32,288 268x1]
       Surface #44 [20,20 0x0] hidden
       Label #45 "Neutral chroma" [20,20 0x0] hidden
       Label #46 "Neutral chroma" [32,289 0x0] hidden
       Label #47 "Neutral chroma" [32,297 57x38]
-      Slider #48 [97,304 141x24] value=0.014999999664723873
-      Label #49 "0.015" [246,307 42x19]
+      Slider #48 [97,304 143x24] value=0.014999999664723873
+      Label #49 "0.015" [248,307 42x19]
       Divider #50 [32,343 268x1]
       Surface #51 [20,20 0x0] hidden
       Label #52 "Contrast" [20,20 0x0] hidden
       Label #53 "Contrast" [32,344 0x0] hidden
       Label #54 "Contrast" [32,355 65x19]
-      Slider #55 [105,352 140x24] value=0.4000000059604645
-      Label #56 "0.40" [253,355 35x19]
+      Slider #55 [105,352 142x24] value=0.4000000059604645
+      Label #56 "0.40" [255,355 35x19]
       Divider #57 [32,384 268x1]
       Surface #58 [20,20 0x0] hidden
       Label #59 "Danger" [20,20 0x0] hidden
@@ -796,14 +796,14 @@ window 1 "Kit Playground" 960x560
       TextInput #86 "" [164,516 124x24]
       Label #87 "" [32,508 0x0] hidden
       Label #88 "" [20,20 0x0] hidden
-      Label #89 "Shape" [20,568 280x19]
+      Label #89 "Shape" [18,568 284x19]
       Surface #90 [20,593 280x224]
       Surface #91 [20,20 0x0] hidden
       Label #92 "Radius" [20,20 0x0] hidden
       Label #93 "Radius" [32,593 0x0] hidden
       Label #94 "Radius" [32,604 50x19]
-      Slider #95 [90,601 148x24] value=12
-      Label #96 "12 pt" [246,604 42x19]
+      Slider #95 [90,601 150x24] value=12
+      Label #96 "12 pt" [248,604 42x19]
       Divider #97 [32,633 268x1]
       Surface #98 [20,20 0x0] hidden
       Label #99 "Corners" [20,20 0x0] hidden
@@ -821,22 +821,22 @@ window 1 "Kit Playground" 960x560
       Label #111 "Stroke" [20,20 0x0] hidden
       Label #112 "Stroke" [32,678 0x0] hidden
       Label #113 "Stroke" [32,689 50x19]
-      Slider #114 [90,686 163x24] value=1
-      Label #115 "1.0" [261,689 27x19]
+      Slider #114 [90,686 165x24] value=1
+      Label #115 "1.0" [263,689 27x19]
       Divider #116 [32,718 268x1]
       Surface #117 [20,20 0x0] hidden
       Label #118 "Stroke contrast" [20,20 0x0] hidden
       Label #119 "Stroke contrast" [32,719 0x0] hidden
       Label #120 "Stroke contrast" [32,727 65x38]
-      Slider #121 [105,734 140x24] value=0.30000001192092896
-      Label #122 "0.30" [253,737 35x19]
+      Slider #121 [105,734 142x24] value=0.30000001192092896
+      Label #122 "0.30" [255,737 35x19]
       Divider #123 [32,773 268x1]
       Surface #124 [20,20 0x0] hidden
       Label #125 "Elevation" [20,20 0x0] hidden
       Label #126 "Elevation" [32,774 0x0] hidden
       Label #127 "Elevation" [32,786 72x19]
       Select #128 [210,782 78x27] selected=1
-      Label #129 "Size" [20,837 280x19]
+      Label #129 "Size" [18,837 284x19]
       Surface #130 [20,862 280x441]
       Surface #131 [20,20 0x0] hidden
       Label #132 "Density" [20,20 0x0] hidden
@@ -848,8 +848,8 @@ window 1 "Kit Playground" 960x560
       Label #138 "Control height" [20,20 0x0] hidden
       Label #139 "Control height" [32,906 0x0] hidden
       Label #140 "Control height" [32,914 57x38]
-      Slider #141 [97,921 141x24] value=34
-      Label #142 "34 pt" [246,924 42x19]
+      Slider #141 [97,921 143x24] value=34
+      Label #142 "34 pt" [248,924 42x19]
       Divider #143 [32,960 268x1]
       Surface #144 [20,20 0x0] hidden
       Label #145 "Fit hit target" [20,20 0x0] hidden
@@ -867,15 +867,15 @@ window 1 "Kit Playground" 960x560
       Label #157 "Type base" [20,20 0x0] hidden
       Label #158 "Type base" [32,1046 0x0] hidden
       Label #159 "Type base" [32,1054 35x57]
-      Slider #160 [75,1071 163x24] value=15
-      Label #161 "15 pt" [246,1073 42x19]
+      Slider #160 [75,1071 165x24] value=15
+      Label #161 "15 pt" [248,1073 42x19]
       Divider #162 [32,1119 268x1]
       Surface #163 [20,20 0x0] hidden
       Label #164 "Type ratio" [20,20 0x0] hidden
       Label #165 "Type ratio" [32,1120 0x0] hidden
       Label #166 "Type ratio" [32,1128 42x38]
-      Slider #167 [82,1135 163x24] value=1.25
-      Label #168 "1.25" [253,1138 35x19]
+      Slider #167 [82,1135 165x24] value=1.25
+      Label #168 "1.25" [255,1138 35x19]
       Divider #169 [32,1174 268x1]
       Surface #170 [20,20 0x0] hidden
       Label #171 "Body weight" [20,20 0x0] hidden
@@ -894,21 +894,21 @@ window 1 "Kit Playground" 960x560
       Label #184 "Follow text size" [32,1263 0x0] hidden
       Label #185 "Follow text size" [32,1274 125x19]
       Switch #186 [234,1271 54x24] unchecked
-      Label #187 "Focus and motion" [20,1323 280x19]
+      Label #187 "Focus and motion" [18,1323 284x19]
       Surface #188 [20,1348 280x323]
       Surface #189 [20,20 0x0] hidden
       Label #190 "Ring width" [20,20 0x0] hidden
       Label #191 "Ring width" [32,1348 0x0] hidden
       Label #192 "Ring width" [32,1356 42x38]
-      Slider #193 [82,1363 163x24] value=3
-      Label #194 "3 pt" [253,1366 35x19]
+      Slider #193 [82,1363 165x24] value=3
+      Label #194 "3 pt" [255,1366 35x19]
       Divider #195 [32,1402 268x1]
       Surface #196 [20,20 0x0] hidden
       Label #197 "Ring offset" [20,20 0x0] hidden
       Label #198 "Ring offset" [32,1403 0x0] hidden
       Label #199 "Ring offset" [32,1411 50x38]
-      Slider #200 [90,1418 155x24] value=2
-      Label #201 "2 pt" [253,1421 35x19]
+      Slider #200 [90,1418 157x24] value=2
+      Label #201 "2 pt" [255,1421 35x19]
       Divider #202 [32,1457 268x1]
       Surface #203 [20,20 0x0] hidden
       Label #204 "Ring colour" [20,20 0x0] hidden
@@ -928,8 +928,8 @@ window 1 "Kit Playground" 960x560
       Label #218 "Speed" [20,20 0x0] hidden
       Label #219 "Speed" [32,1543 0x0] hidden
       Label #220 "Speed" [32,1554 42x19]
-      Slider #221 [82,1551 156x24] value=1
-      Label #222 "1.00×" [246,1554 42x19]
+      Slider #221 [82,1551 158x24] value=1
+      Label #222 "1.00×" [248,1554 42x19]
       Divider #223 [32,1583 268x1]
       Surface #224 [20,20 0x0] hidden
       Label #225 "Easing" [20,20 0x0] hidden
@@ -1442,7 +1442,7 @@ window 1 "Kit Playground" 960x560
       Label #24 "Name" [32,108 0x0] hidden
       Label #25 "Name" [32,120 35x19]
       TextInput #26 "Custom" [164,116 124x24]
-      Label #27 "Colour" [20,168 280x19]
+      Label #27 "Colour" [18,168 284x19]
       Surface #28 [20,193 280x355]
       Surface #29 [20,20 0x0] hidden
       Label #30 "Accent" [20,20 0x0] hidden
@@ -1456,22 +1456,22 @@ window 1 "Kit Playground" 960x560
       Label #38 "Neutral hue" [20,20 0x0] hidden
       Label #39 "Neutral hue" [32,234 0x0] hidden
       Label #40 "Neutral hue" [32,242 57x38]
-      Slider #41 [97,249 156x24] value=55
-      Label #42 "55°" [261,252 27x19]
+      Slider #41 [97,249 158x24] value=55
+      Label #42 "55°" [263,252 27x19]
       Divider #43 [32,288 268x1]
       Surface #44 [20,20 0x0] hidden
       Label #45 "Neutral chroma" [20,20 0x0] hidden
       Label #46 "Neutral chroma" [32,289 0x0] hidden
       Label #47 "Neutral chroma" [32,297 57x38]
-      Slider #48 [97,304 141x24] value=0.014999999664723873
-      Label #49 "0.015" [246,307 42x19]
+      Slider #48 [97,304 143x24] value=0.014999999664723873
+      Label #49 "0.015" [248,307 42x19]
       Divider #50 [32,343 268x1]
       Surface #51 [20,20 0x0] hidden
       Label #52 "Contrast" [20,20 0x0] hidden
       Label #53 "Contrast" [32,344 0x0] hidden
       Label #54 "Contrast" [32,355 65x19]
-      Slider #55 [105,352 140x24] value=0.4000000059604645
-      Label #56 "0.40" [253,355 35x19]
+      Slider #55 [105,352 142x24] value=0.4000000059604645
+      Label #56 "0.40" [255,355 35x19]
       Divider #57 [32,384 268x1]
       Surface #58 [20,20 0x0] hidden
       Label #59 "Danger" [20,20 0x0] hidden
@@ -1504,14 +1504,14 @@ window 1 "Kit Playground" 960x560
       TextInput #86 "" [164,516 124x24]
       Label #87 "" [32,508 0x0] hidden
       Label #88 "" [20,20 0x0] hidden
-      Label #89 "Shape" [20,568 280x19]
+      Label #89 "Shape" [18,568 284x19]
       Surface #90 [20,593 280x224]
       Surface #91 [20,20 0x0] hidden
       Label #92 "Radius" [20,20 0x0] hidden
       Label #93 "Radius" [32,593 0x0] hidden
       Label #94 "Radius" [32,604 50x19]
-      Slider #95 [90,601 148x24] value=12
-      Label #96 "12 pt" [246,604 42x19]
+      Slider #95 [90,601 150x24] value=12
+      Label #96 "12 pt" [248,604 42x19]
       Divider #97 [32,633 268x1]
       Surface #98 [20,20 0x0] hidden
       Label #99 "Corners" [20,20 0x0] hidden
@@ -1529,22 +1529,22 @@ window 1 "Kit Playground" 960x560
       Label #111 "Stroke" [20,20 0x0] hidden
       Label #112 "Stroke" [32,678 0x0] hidden
       Label #113 "Stroke" [32,689 50x19]
-      Slider #114 [90,686 163x24] value=1
-      Label #115 "1.0" [261,689 27x19]
+      Slider #114 [90,686 165x24] value=1
+      Label #115 "1.0" [263,689 27x19]
       Divider #116 [32,718 268x1]
       Surface #117 [20,20 0x0] hidden
       Label #118 "Stroke contrast" [20,20 0x0] hidden
       Label #119 "Stroke contrast" [32,719 0x0] hidden
       Label #120 "Stroke contrast" [32,727 65x38]
-      Slider #121 [105,734 140x24] value=0.30000001192092896
-      Label #122 "0.30" [253,737 35x19]
+      Slider #121 [105,734 142x24] value=0.30000001192092896
+      Label #122 "0.30" [255,737 35x19]
       Divider #123 [32,773 268x1]
       Surface #124 [20,20 0x0] hidden
       Label #125 "Elevation" [20,20 0x0] hidden
       Label #126 "Elevation" [32,774 0x0] hidden
       Label #127 "Elevation" [32,786 72x19]
       Select #128 [210,782 78x27] selected=1
-      Label #129 "Size" [20,837 280x19]
+      Label #129 "Size" [18,837 284x19]
       Surface #130 [20,862 280x441]
       Surface #131 [20,20 0x0] hidden
       Label #132 "Density" [20,20 0x0] hidden
@@ -1556,8 +1556,8 @@ window 1 "Kit Playground" 960x560
       Label #138 "Control height" [20,20 0x0] hidden
       Label #139 "Control height" [32,906 0x0] hidden
       Label #140 "Control height" [32,914 57x38]
-      Slider #141 [97,921 141x24] value=34
-      Label #142 "34 pt" [246,924 42x19]
+      Slider #141 [97,921 143x24] value=34
+      Label #142 "34 pt" [248,924 42x19]
       Divider #143 [32,960 268x1]
       Surface #144 [20,20 0x0] hidden
       Label #145 "Fit hit target" [20,20 0x0] hidden
@@ -1575,15 +1575,15 @@ window 1 "Kit Playground" 960x560
       Label #157 "Type base" [20,20 0x0] hidden
       Label #158 "Type base" [32,1046 0x0] hidden
       Label #159 "Type base" [32,1054 35x57]
-      Slider #160 [75,1071 163x24] value=15
-      Label #161 "15 pt" [246,1073 42x19]
+      Slider #160 [75,1071 165x24] value=15
+      Label #161 "15 pt" [248,1073 42x19]
       Divider #162 [32,1119 268x1]
       Surface #163 [20,20 0x0] hidden
       Label #164 "Type ratio" [20,20 0x0] hidden
       Label #165 "Type ratio" [32,1120 0x0] hidden
       Label #166 "Type ratio" [32,1128 42x38]
-      Slider #167 [82,1135 163x24] value=1.25
-      Label #168 "1.25" [253,1138 35x19]
+      Slider #167 [82,1135 165x24] value=1.25
+      Label #168 "1.25" [255,1138 35x19]
       Divider #169 [32,1174 268x1]
       Surface #170 [20,20 0x0] hidden
       Label #171 "Body weight" [20,20 0x0] hidden
@@ -1602,21 +1602,21 @@ window 1 "Kit Playground" 960x560
       Label #184 "Follow text size" [32,1263 0x0] hidden
       Label #185 "Follow text size" [32,1274 125x19]
       Switch #186 [234,1271 54x24] unchecked
-      Label #187 "Focus and motion" [20,1323 280x19]
+      Label #187 "Focus and motion" [18,1323 284x19]
       Surface #188 [20,1348 280x323]
       Surface #189 [20,20 0x0] hidden
       Label #190 "Ring width" [20,20 0x0] hidden
       Label #191 "Ring width" [32,1348 0x0] hidden
       Label #192 "Ring width" [32,1356 42x38]
-      Slider #193 [82,1363 163x24] value=3
-      Label #194 "3 pt" [253,1366 35x19]
+      Slider #193 [82,1363 165x24] value=3
+      Label #194 "3 pt" [255,1366 35x19]
       Divider #195 [32,1402 268x1]
       Surface #196 [20,20 0x0] hidden
       Label #197 "Ring offset" [20,20 0x0] hidden
       Label #198 "Ring offset" [32,1403 0x0] hidden
       Label #199 "Ring offset" [32,1411 50x38]
-      Slider #200 [90,1418 155x24] value=2
-      Label #201 "2 pt" [253,1421 35x19]
+      Slider #200 [90,1418 157x24] value=2
+      Label #201 "2 pt" [255,1421 35x19]
       Divider #202 [32,1457 268x1]
       Surface #203 [20,20 0x0] hidden
       Label #204 "Ring colour" [20,20 0x0] hidden
@@ -1636,8 +1636,8 @@ window 1 "Kit Playground" 960x560
       Label #218 "Speed" [20,20 0x0] hidden
       Label #219 "Speed" [32,1543 0x0] hidden
       Label #220 "Speed" [32,1554 42x19]
-      Slider #221 [82,1551 156x24] value=1
-      Label #222 "1.00×" [246,1554 42x19]
+      Slider #221 [82,1551 158x24] value=1
+      Label #222 "1.00×" [248,1554 42x19]
       Divider #223 [32,1583 268x1]
       Surface #224 [20,20 0x0] hidden
       Label #225 "Easing" [20,20 0x0] hidden
@@ -2150,7 +2150,7 @@ window 1 "Kit Playground" 960x560
       Label #24 "Name" [32,108 0x0] hidden
       Label #25 "Name" [32,120 35x19]
       TextInput #26 "Aluminium" [164,116 124x24]
-      Label #27 "Colour" [20,168 280x19]
+      Label #27 "Colour" [18,168 284x19]
       Surface #28 [20,193 280x355]
       Surface #29 [20,20 0x0] hidden
       Label #30 "Accent" [20,20 0x0] hidden
@@ -2164,22 +2164,22 @@ window 1 "Kit Playground" 960x560
       Label #38 "Neutral hue" [20,20 0x0] hidden
       Label #39 "Neutral hue" [32,234 0x0] hidden
       Label #40 "Neutral hue" [32,242 57x38]
-      Slider #41 [97,249 148x24] value=250
-      Label #42 "250°" [253,252 35x19]
+      Slider #41 [97,249 150x24] value=250
+      Label #42 "250°" [255,252 35x19]
       Divider #43 [32,288 268x1]
       Surface #44 [20,20 0x0] hidden
       Label #45 "Neutral chroma" [20,20 0x0] hidden
       Label #46 "Neutral chroma" [32,289 0x0] hidden
       Label #47 "Neutral chroma" [32,297 57x38]
-      Slider #48 [97,304 141x24] value=0.012000000104308128
-      Label #49 "0.012" [246,307 42x19]
+      Slider #48 [97,304 143x24] value=0.012000000104308128
+      Label #49 "0.012" [248,307 42x19]
       Divider #50 [32,343 268x1]
       Surface #51 [20,20 0x0] hidden
       Label #52 "Contrast" [20,20 0x0] hidden
       Label #53 "Contrast" [32,344 0x0] hidden
       Label #54 "Contrast" [32,355 65x19]
-      Slider #55 [105,352 140x24] value=0.550000011920929
-      Label #56 "0.55" [253,355 35x19]
+      Slider #55 [105,352 142x24] value=0.550000011920929
+      Label #56 "0.55" [255,355 35x19]
       Divider #57 [32,384 268x1]
       Surface #58 [20,20 0x0] hidden
       Label #59 "Danger" [20,20 0x0] hidden
@@ -2212,14 +2212,14 @@ window 1 "Kit Playground" 960x560
       TextInput #86 "" [164,516 124x24]
       Label #87 "" [32,508 0x0] hidden
       Label #88 "" [20,20 0x0] hidden
-      Label #89 "Shape" [20,568 280x19]
+      Label #89 "Shape" [18,568 284x19]
       Surface #90 [20,593 280x224]
       Surface #91 [20,20 0x0] hidden
       Label #92 "Radius" [20,20 0x0] hidden
       Label #93 "Radius" [32,593 0x0] hidden
       Label #94 "Radius" [32,604 50x19]
-      Slider #95 [90,601 155x24] value=8
-      Label #96 "8 pt" [253,604 35x19]
+      Slider #95 [90,601 157x24] value=8
+      Label #96 "8 pt" [255,604 35x19]
       Divider #97 [32,633 268x1]
       Surface #98 [20,20 0x0] hidden
       Label #99 "Corners" [20,20 0x0] hidden
@@ -2237,22 +2237,22 @@ window 1 "Kit Playground" 960x560
       Label #111 "Stroke" [20,20 0x0] hidden
       Label #112 "Stroke" [32,678 0x0] hidden
       Label #113 "Stroke" [32,689 50x19]
-      Slider #114 [90,686 163x24] value=1
-      Label #115 "1.0" [261,689 27x19]
+      Slider #114 [90,686 165x24] value=1
+      Label #115 "1.0" [263,689 27x19]
       Divider #116 [32,718 268x1]
       Surface #117 [20,20 0x0] hidden
       Label #118 "Stroke contrast" [20,20 0x0] hidden
       Label #119 "Stroke contrast" [32,719 0x0] hidden
       Label #120 "Stroke contrast" [32,727 65x38]
-      Slider #121 [105,734 140x24] value=0.5
-      Label #122 "0.50" [253,737 35x19]
+      Slider #121 [105,734 142x24] value=0.5
+      Label #122 "0.50" [255,737 35x19]
       Divider #123 [32,773 268x1]
       Surface #124 [20,20 0x0] hidden
       Label #125 "Elevation" [20,20 0x0] hidden
       Label #126 "Elevation" [32,774 0x0] hidden
       Label #127 "Elevation" [32,786 72x19]
       Select #128 [210,782 78x27] selected=1
-      Label #129 "Size" [20,837 280x19]
+      Label #129 "Size" [18,837 284x19]
       Surface #130 [20,862 280x441]
       Surface #131 [20,20 0x0] hidden
       Label #132 "Density" [20,20 0x0] hidden
@@ -2264,8 +2264,8 @@ window 1 "Kit Playground" 960x560
       Label #138 "Control height" [20,20 0x0] hidden
       Label #139 "Control height" [32,906 0x0] hidden
       Label #140 "Control height" [32,914 57x38]
-      Slider #141 [97,921 141x24] value=30
-      Label #142 "30 pt" [246,924 42x19]
+      Slider #141 [97,921 143x24] value=30
+      Label #142 "30 pt" [248,924 42x19]
       Divider #143 [32,960 268x1]
       Surface #144 [20,20 0x0] hidden
       Label #145 "Fit hit target" [20,20 0x0] hidden
@@ -2283,15 +2283,15 @@ window 1 "Kit Playground" 960x560
       Label #157 "Type base" [20,20 0x0] hidden
       Label #158 "Type base" [32,1046 0x0] hidden
       Label #159 "Type base" [32,1054 35x57]
-      Slider #160 [75,1071 163x24] value=14
-      Label #161 "14 pt" [246,1073 42x19]
+      Slider #160 [75,1071 165x24] value=14
+      Label #161 "14 pt" [248,1073 42x19]
       Divider #162 [32,1119 268x1]
       Surface #163 [20,20 0x0] hidden
       Label #164 "Type ratio" [20,20 0x0] hidden
       Label #165 "Type ratio" [32,1120 0x0] hidden
       Label #166 "Type ratio" [32,1128 42x38]
-      Slider #167 [82,1135 163x24] value=1.2000000476837158
-      Label #168 "1.20" [253,1138 35x19]
+      Slider #167 [82,1135 165x24] value=1.2000000476837158
+      Label #168 "1.20" [255,1138 35x19]
       Divider #169 [32,1174 268x1]
       Surface #170 [20,20 0x0] hidden
       Label #171 "Body weight" [20,20 0x0] hidden
@@ -2310,21 +2310,21 @@ window 1 "Kit Playground" 960x560
       Label #184 "Follow text size" [32,1263 0x0] hidden
       Label #185 "Follow text size" [32,1274 125x19]
       Switch #186 [234,1271 54x24] unchecked
-      Label #187 "Focus and motion" [20,1323 280x19]
+      Label #187 "Focus and motion" [18,1323 284x19]
       Surface #188 [20,1348 280x323]
       Surface #189 [20,20 0x0] hidden
       Label #190 "Ring width" [20,20 0x0] hidden
       Label #191 "Ring width" [32,1348 0x0] hidden
       Label #192 "Ring width" [32,1356 42x38]
-      Slider #193 [82,1363 163x24] value=2
-      Label #194 "2 pt" [253,1366 35x19]
+      Slider #193 [82,1363 165x24] value=2
+      Label #194 "2 pt" [255,1366 35x19]
       Divider #195 [32,1402 268x1]
       Surface #196 [20,20 0x0] hidden
       Label #197 "Ring offset" [20,20 0x0] hidden
       Label #198 "Ring offset" [32,1403 0x0] hidden
       Label #199 "Ring offset" [32,1411 50x38]
-      Slider #200 [90,1418 155x24] value=2
-      Label #201 "2 pt" [253,1421 35x19]
+      Slider #200 [90,1418 157x24] value=2
+      Label #201 "2 pt" [255,1421 35x19]
       Divider #202 [32,1457 268x1]
       Surface #203 [20,20 0x0] hidden
       Label #204 "Ring colour" [20,20 0x0] hidden
@@ -2344,8 +2344,8 @@ window 1 "Kit Playground" 960x560
       Label #218 "Speed" [20,20 0x0] hidden
       Label #219 "Speed" [32,1543 0x0] hidden
       Label #220 "Speed" [32,1554 42x19]
-      Slider #221 [82,1551 156x24] value=1
-      Label #222 "1.00×" [246,1554 42x19]
+      Slider #221 [82,1551 158x24] value=1
+      Label #222 "1.00×" [248,1554 42x19]
       Divider #223 [32,1583 268x1]
       Surface #224 [20,20 0x0] hidden
       Label #225 "Easing" [20,20 0x0] hidden

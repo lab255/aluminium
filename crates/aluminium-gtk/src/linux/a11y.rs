@@ -34,6 +34,7 @@ pub(crate) fn gtk_role(role: AccessibilityRole) -> gtk4::AccessibleRole {
         AccessibilityRole::Checkbox => G::Checkbox,
         AccessibilityRole::Switch => G::Switch,
         AccessibilityRole::RadioGroup => G::RadioGroup,
+        AccessibilityRole::RadioButton => G::Radio,
         AccessibilityRole::Slider => G::Slider,
         AccessibilityRole::ProgressIndicator => G::ProgressBar,
         AccessibilityRole::PopUpButton => G::ComboBox,
@@ -142,6 +143,12 @@ pub(super) fn apply(entry: &mut WidgetEntry, prop: &Prop) -> bool {
         }
         Prop::AccessibilitySelected(selected) => {
             node.update_state(&[gtk4::accessible::State::Selected(Some(*selected))]);
+            // Which of a radio group's options is chosen is their checked
+            // state, as GTK's own radio buttons have it.
+            if node.accessible_role() == gtk4::AccessibleRole::Radio {
+                entry.state.control.checked = *selected;
+                sync_checked(&node, &entry.state.control);
+            }
         }
         Prop::AccessibilityRequired(required) => {
             node.update_property(&[gtk4::accessible::Property::Required(*required)]);
@@ -1117,6 +1124,7 @@ pub(crate) mod atspi {
             "checkbox" => "checkbox",
             "switch" => "switch",
             "radio group" => "radio-group",
+            "radio" | "radio button" => "radio-button",
             "slider" => "slider",
             "progress bar" => "progress",
             "combo box" => "pop-up-button",

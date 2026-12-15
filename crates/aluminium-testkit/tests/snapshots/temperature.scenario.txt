@@ -32,7 +32,7 @@ window 1 "Temperature" 440x220
     Label #6 "Celsius" [108,20 0x0] hidden
     TextInput #7 "abc" [108,20 312x24]
     Label #8 "Not a number. Fahrenheit keeps its last value." [108,20 0x0] hidden
-    Label #9 "Not a number. Fahrenheit keeps its last value." [108,50 312x16]
+    Label #9 "Not a number. Fahrenheit keeps its last value." [106,50 316x16]
     Divider #10 [20,44 0x0] hidden
     Surface #11 [20,20 0x0] hidden
     Label #12 "Fahrenheit" [20,78 80x19]

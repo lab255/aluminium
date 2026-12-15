@@ -25,7 +25,7 @@ window 1 "Notifications" 820x600
       Label #72 "Allow notifications" [32,20 0x0] hidden
       Label #73 "Allow notifications" [32,31 148x19]
       Switch #74 [513,28 54x24] checked
-      Label #75 "Notify me about" [20,80 125x19]
+      Label #75 "Notify me about" [18,80 125x19]
       Surface #76 [20,105 559x122]
       Surface #77 [20,20 0x0] hidden
       Label #78 "Mentions" [20,20 0x0] hidden
@@ -44,7 +44,7 @@ window 1 "Notifications" 820x600
       Label #91 "Weekly summary" [32,187 0x0] hidden
       Label #92 "Weekly summary" [32,198 110x19]
       Switch #93 [513,195 54x24] unchecked
-      Label #94 "Quiet hours" [20,247 93x19]
+      Label #94 "Quiet hours" [18,247 93x19]
       Surface #95 [20,272 559x122]
       Surface #96 [20,20 0x0] hidden
       Label #97 "Enabled" [20,20 0x0] hidden
@@ -55,7 +55,7 @@ window 1 "Notifications" 820x600
       Surface #102 [20,20 0x0] hidden
       Label #103 "From" [20,20 0x0] hidden
       Label #104 "From" [32,313 0x0] hidden
-      Label #105 "From" [32,324 35x19]
+      Label #105 "From" [32,325 35x19]
       NumberInput #106 [395,321 72x24] value=22
       Label #107 ":" [475,324 12x19]
       NumberInput #108 [495,321 72x24] value=0
@@ -63,7 +63,7 @@ window 1 "Notifications" 820x600
       Surface #110 [20,20 0x0] hidden
       Label #111 "To" [20,20 0x0] hidden
       Label #112 "To" [32,354 0x0] hidden
-      Label #113 "To" [32,365 20x19]
+      Label #113 "To" [32,366 20x19]
       NumberInput #114 [395,362 72x24] value=7
       Label #115 ":" [475,365 12x19]
       NumberInput #116 [495,362 72x24] value=0

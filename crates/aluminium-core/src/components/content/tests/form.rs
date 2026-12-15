@@ -8,7 +8,7 @@ use crate::headless::HeadlessUi;
 use crate::protocol::WidgetKind;
 use crate::reactive::{signal, Signal};
 use crate::theme::{FormContext, FormStyle, Theme};
-use crate::view::{Select, Text, TextInput, View};
+use crate::view::{Column, Select, Text, TextInput, View};
 use crate::{App, Window};
 use std::rc::Rc;
 
@@ -864,7 +864,9 @@ fn a_label_shares_its_controls_first_baseline_whatever_its_help() {
                 h.y >= input.y + input.height,
                 "the help is under the control"
             );
-            assert!((h.x - input.x).abs() < 0.5, "at the control's edge");
+            // Its text, not its frame, which is 2pt wider on each side.
+            let text = text_edges(&ui, help).0;
+            assert!((text - input.x).abs() < 0.5, "at the control's edge");
         }
     }
 }
@@ -1249,6 +1251,11 @@ fn a_checkbox_row_aligns_to_the_control_column() {
             );
             match style {
                 FormStyle::Columns => assert_eq!(checkbox.x, input.x, "{what}"),
+                FormStyle::Stacked => {
+                    // The label's text, not its frame.
+                    let label = text_edges(&ui, "Name").0;
+                    assert_eq!(checkbox.x, label, "{what}: at the leading edge");
+                }
                 _ => {
                     let label = frame_of(&ui, "Name");
                     assert_eq!(checkbox.x, label.x, "{what}: at the leading edge");
@@ -1797,5 +1804,194 @@ fn a_long_label_wraps_inside_its_share() {
         );
         no_clipped_text(&ui).unwrap_or_else(|e| panic!("{name}: {e}"));
         form_columns_align(&ui, FormLayout::Columns).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+/// The visible edges of the label showing `text`.
+fn text_edges(ui: &HeadlessUi, text: &str) -> (f32, f32) {
+    super::visible_edges(ui, visible_text(ui, text))
+}
+
+/// A trailing value's text ends at the row inset, where a pop-up's or a
+/// field's bezel in the next row does, not 2pt short of it: alone, and as
+/// the unit after a number.
+#[test]
+fn a_trailing_value_ends_at_the_row_inset() {
+    use crate::components::HStack;
+    use crate::view::NumberInput;
+    for (name, theme) in IDIOMS {
+        let theme = theme();
+        let inset = theme.layout.row_inset_horizontal;
+        let ui = run(theme, 560.0, 400.0, || {
+            Page::new()
+                .child(
+                    Form::new().style(FormStyle::Grouped).section(
+                        Section::new("About")
+                            .content(LabeledContent::new("Version", || Text::new("2.1")))
+                            .field(Field::new("Delay", || {
+                                HStack::new()
+                                    .child(NumberInput::new(0.0, 60.0))
+                                    .child(Text::new("minutes"))
+                            }))
+                            .field(Field::new("Size", || Select::new(["Small", "Large"]))),
+                    ),
+                )
+                .into()
+        });
+        let group = ui.absolute_frame(group_surfaces(&ui)[0]);
+        let select = ui.absolute_frame(ui.only(WidgetKind::Select));
+        let end = group.x + group.width - inset;
+        assert_eq!(select.x + select.width, end, "{name}");
+        assert_eq!(text_edges(&ui, "2.1").1, end, "{name}");
+        assert_eq!(text_edges(&ui, "minutes").1, end, "{name}");
+    }
+}
+
+/// A stacked label, its control, and the help under it start at one edge.
+#[test]
+fn a_stacked_label_starts_at_its_controls_edge() {
+    for (name, theme) in IDIOMS {
+        let ui = run(theme(), 400.0, 400.0, || {
+            Form::new()
+                .style(FormStyle::Stacked)
+                .field(Field::new("Name", TextInput::new).help("Your full name."))
+                .into()
+        });
+        let input = ui_input(&ui).x;
+        assert_eq!(text_edges(&ui, "Name").0, input, "{name}");
+        assert_eq!(text_edges(&ui, "Your full name.").0, input, "{name}");
+    }
+}
+
+/// A number with a unit after it still draws a line of text, so the row's
+/// label meets the number's baseline as it does a number's alone, rather
+/// than centring on the stack. A slider with its value keeps its label on
+/// the value's line, and a row of things without text centres.
+#[test]
+fn a_label_meets_the_baseline_of_a_number_with_a_unit() {
+    use crate::components::HStack;
+    // Taller text than the label's, as a number is against its label in
+    // the Windows and GNOME metrics: centring and the baseline differ.
+    let number = || crate::view::NumberInput::new(0.0, 60.0).font_size(28.0);
+    for (name, theme) in IDIOMS {
+        for style in [FormStyle::Grouped, FormStyle::Columns] {
+            let offset = |unit: bool| {
+                let ui = run(theme(), 560.0, 400.0, move || {
+                    Page::new()
+                        .child(Form::new().style(style).field(Field::new(
+                            "Delay",
+                            move || -> View {
+                                if unit {
+                                    HStack::new()
+                                        .child(number())
+                                        .child(Text::new("minutes"))
+                                        .into()
+                                } else {
+                                    number().into()
+                                }
+                            },
+                        )))
+                        .into()
+                });
+                let input = ui.absolute_frame(ui.only(WidgetKind::NumberInput));
+                if unit {
+                    let (label, unit) = (frame_of(&ui, "Delay"), frame_of(&ui, "minutes"));
+                    assert!((label.y - unit.y).abs() <= 1.0, "{name}: one line");
+                }
+                frame_of(&ui, "Delay").y - input.y
+            };
+            let (alone, with_unit) = (offset(false), offset(true));
+            assert!(
+                (alone - with_unit).abs() <= 1.0,
+                "{name} {style:?}: label {with_unit} below the number, {alone} alone"
+            );
+        }
+    }
+}
+
+/// A label column too narrow for a label's widest word stacks its labels,
+/// and they look as `FormStyle::Stacked`'s do: each starts at its
+/// control's edge, `Space::Related` above it, wherever the idiom puts the
+/// labels of a column. A section's keyed rows too.
+#[test]
+fn labels_stacked_by_a_narrow_grid_start_at_their_controls() {
+    const WORD: &str = "Datenschutzeinstellungen";
+    for (name, theme) in IDIOMS {
+        for keyed in [false, true] {
+            let theme = theme();
+            let related = theme.layout.related;
+            let ui = run(theme, 380.0, 400.0, move || {
+                let section = Section::untitled();
+                let section = if keyed {
+                    section.rows_keyed(
+                        || vec![WORD],
+                        |w| *w,
+                        |w| Field::new(*w, TextInput::new).into(),
+                    )
+                } else {
+                    section.field(Field::new(WORD, TextInput::new))
+                };
+                Column::new()
+                    .width(330.0)
+                    .child(Form::new().style(FormStyle::Columns).section(section))
+                    .into()
+            });
+            let (label, input) = (frame_of(&ui, WORD), ui_input(&ui));
+            let what = format!("{name} keyed {keyed}");
+            assert_eq!(text_edges(&ui, WORD).0, input.x, "{what}: leading edge");
+            assert_eq!(input.y - (label.y + label.height), related, "{what}: gap");
+        }
+    }
+}
+
+/// A label that fits beside its control keeps to one line, the widest of
+/// its column included (it wrapped when the column was measured without
+/// the gap after it).
+#[test]
+fn the_widest_label_of_a_column_keeps_to_one_line() {
+    for (name, theme) in IDIOMS {
+        let ui = run(theme(), 560.0, 400.0, || {
+            Form::new()
+                .style(FormStyle::Columns)
+                .field(Field::new("Error *", TextInput::new))
+                .into()
+        });
+        let line = run(theme(), 560.0, 400.0, || Text::new("Error *").into());
+        assert_eq!(
+            frame_of(&ui, "Error *").height,
+            frame_of(&line, "Error *").height,
+            "{name}"
+        );
+    }
+}
+
+/// A slider centred on its value has no line of its own: its label, also
+/// one that wraps, centres on it and the row stays as tall as its content.
+#[test]
+fn a_label_centres_on_a_row_that_centres() {
+    use crate::components::HStack;
+    use crate::view::Slider;
+    for (name, theme) in IDIOMS {
+        let ui = run(theme(), 280.0, 400.0, || {
+            Form::new()
+                .style(FormStyle::Grouped)
+                .field(Field::new("Neutral chroma amount", || {
+                    HStack::new()
+                        .align(crate::style::Align::Center)
+                        .child(Slider::new(0.0, 1.0).min_width(120.0))
+                        .child(Text::new("0.012"))
+                }))
+                .into()
+        });
+        let (label, slider) = (
+            frame_of(&ui, "Neutral chroma amount"),
+            ui.absolute_frame(ui.only(WidgetKind::Slider)),
+        );
+        let centre = |r: crate::protocol::Rect| r.y + r.height / 2.0;
+        assert!(label.height > slider.height, "{name}: the label wraps");
+        assert!(
+            (centre(label) - centre(slider)).abs() <= 1.0,
+            "{name}: {label:?} {slider:?}"
+        );
     }
 }

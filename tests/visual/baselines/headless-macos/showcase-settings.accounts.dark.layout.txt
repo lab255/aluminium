@@ -41,7 +41,7 @@ window 1 "Accounts" 820x600
             Label #88 "Family" [32,2 491x19]
             Label #89 "fam@example.com" [32,21 491x16]
       Button #90 "Add Account…" [20,264 115x27]
-      Label #91 "Selected account" [20,311 133x19]
+      Label #91 "Selected account" [18,311 133x19]
       Surface #92 [20,336 559x163]
       Surface #93 [20,311 0x0] hidden
       Label #94 "Display name" [20,311 0x0] hidden
@@ -64,7 +64,7 @@ window 1 "Accounts" 820x600
       Surface #111 [20,311 0x0] hidden
       Label #112 "Sync every" [20,311 0x0] hidden
       Label #113 "Sync every" [32,459 0x0] hidden
-      Label #114 "Sync every" [32,470 80x19]
-      NumberInput #115 [430,467 72x24] value=15
-      Label #116 "minutes" [510,470 57x19]
+      Label #114 "Sync every" [32,471 80x19]
+      NumberInput #115 [432,467 72x24] value=15
+      Label #116 "minutes" [512,470 57x19]
       Button #117 "Remove Account…" [441,519 138x27]

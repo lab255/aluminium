@@ -207,6 +207,25 @@ impl GridItem {
     }
 }
 
+/// `view` as a cell that lies in the cell before it, taking no column.
+/// Stacked, it follows that cell on a row of its own like any other, so an
+/// empty one is a gap that only a stacked grid has. The mark is on the
+/// content, so [`GridItem`] stays plain data.
+pub(crate) fn sharing_cell(mut view: View) -> View {
+    if let crate::view::ViewNode::Element(el) = &mut view.node {
+        el.style.semantics_mut().shares_cell = true;
+    }
+    view
+}
+
+/// Whether `view` is a [`sharing_cell`].
+fn shares_cell(view: &View) -> bool {
+    match &view.node {
+        crate::view::ViewNode::Element(el) => el.style.semantics().is_some_and(|s| s.shares_cell),
+        _ => false,
+    }
+}
+
 /// `view` as a backdrop, if it is a `Surface`.
 fn mark_backdrop(mut view: View) -> View {
     if let crate::view::ViewNode::Element(el) = &mut view.node {
@@ -277,23 +296,38 @@ impl Grid {
     }
 
     /// The gap between rows and between columns: a [`Space`] or points.
-    pub fn spacing(mut self, spacing: impl Into<Length>) -> Self {
-        let spacing = spacing.into();
-        self.props.row_spacing = spacing;
-        self.props.column_spacing = spacing;
+    pub fn gap(mut self, gap: impl Into<Length>) -> Self {
+        let gap = gap.into();
+        self.props.row_spacing = gap;
+        self.props.column_spacing = gap;
         self
     }
 
     /// The gap between rows.
-    pub fn row_spacing(mut self, spacing: impl Into<Length>) -> Self {
-        self.props.row_spacing = spacing.into();
+    pub fn row_gap(mut self, gap: impl Into<Length>) -> Self {
+        self.props.row_spacing = gap.into();
         self
     }
 
     /// The gap between columns.
-    pub fn column_spacing(mut self, spacing: impl Into<Length>) -> Self {
-        self.props.column_spacing = spacing.into();
+    pub fn column_gap(mut self, gap: impl Into<Length>) -> Self {
+        self.props.column_spacing = gap.into();
         self
+    }
+
+    /// Another name for [`gap`](Self::gap).
+    pub fn spacing(self, spacing: impl Into<Length>) -> Self {
+        self.gap(spacing)
+    }
+
+    /// Another name for [`row_gap`](Self::row_gap).
+    pub fn row_spacing(self, spacing: impl Into<Length>) -> Self {
+        self.row_gap(spacing)
+    }
+
+    /// Another name for [`column_gap`](Self::column_gap).
+    pub fn column_spacing(self, spacing: impl Into<Length>) -> Self {
+        self.column_gap(spacing)
     }
 
     /// How cells sit in their row.
@@ -336,7 +370,13 @@ impl From<Grid> for View {
         for (row, items) in rows.into_iter().enumerate() {
             let row = u16::try_from(row).unwrap_or(u16::MAX);
             let mut column = 0u16;
+            let mut before = 0u16;
             for item in items {
+                let next = column;
+                let sharing = shares_cell(&item.content);
+                if sharing {
+                    column = before;
+                }
                 // A cell behind others is a background: it fills its area
                 // unless told otherwise, rather than taking the column's
                 // alignment or the row's baseline.
@@ -356,11 +396,15 @@ impl From<Grid> for View {
                 let align = item.align.or(stretch);
                 cells.push(edit_style(item.content, move |s| {
                     s.semantics_mut().cell = Some(cell);
+                    s.semantics_mut().shares_cell = false;
                     if let Some(align) = align {
                         s.align_self = Some(align);
                     }
                 }));
-                if !item.behind {
+                if sharing {
+                    column = next;
+                } else if !item.behind {
+                    before = column;
                     column = column.saturating_add(item.span);
                 }
             }

@@ -42,8 +42,8 @@ pub use dialog::{
     alert_order, ActionRole, Alert, AlertAction, AlertProps, Dialog, DialogHandle, DialogProps,
 };
 pub use navigation::{
-    Inspector, InspectorProps, NavigationSplit, NavigationSplitProps, Sidebar, SidebarItem,
-    SidebarItemProps, SidebarSection, Tab, TabProps, Tabs, TabsStyle, COMPACT_WIDTH,
+    use_pane_width, Inspector, InspectorProps, NavigationSplit, NavigationSplitProps, Sidebar,
+    SidebarItem, SidebarItemProps, SidebarSection, Tab, TabProps, Tabs, TabsStyle, COMPACT_WIDTH,
     INSPECTOR_WIDTH,
 };
 pub use reachability::{command_reachability, declared_commands};

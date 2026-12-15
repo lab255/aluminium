@@ -77,9 +77,6 @@ struct Known {
 /// * `hit_targets` on the segmented control's segments (WS-2 / WS-7): each
 ///   segment is a clickable surface 23pt tall inside the 32pt (Fluent) or
 ///   34pt (GNOME) control, which is the hit target.
-/// * `no_clipped_text` in crud's list at 200% text (WS-10): a `ListRow`
-///   title neither wraps nor truncates, so a long name runs past the
-///   sidebar.
 /// * `window_margin` on counter's leading and top edges (WS-7): the
 ///   page's growing, centring `VStack` is not a native view, so the
 ///   assertion takes the content's union (centred in the page) for the
@@ -90,11 +87,6 @@ struct Known {
 ///   WS-10): `Page` clamps its content to the preset's 600pt and centres
 ///   it, which the assertion does not allow for (and `Page` has no way to
 ///   opt a sidebar layout out of the clamp).
-/// * Labels 2pt (their AppKit alignment inset) off the edge (core layout,
-///   alignment rects, WS-10): a primitive outsets only its direct
-///   children, and only on its cross axis, so a label leading a row
-///   (tictactoe's score line) keeps its frame, not its text, on the edge:
-///   `window_margin` measures the text.
 const KNOWN: &[Known] = &[
     Known {
         example: "crud-rs",
@@ -105,11 +97,6 @@ const KNOWN: &[Known] = &[
         example: "colors-rs",
         assertion: "hit_targets",
         contains: "x23]] in window 1 is",
-    },
-    Known {
-        example: "crud-rs",
-        assertion: "no_clipped_text",
-        contains: "Mustermann",
     },
     Known {
         example: "counter-rs",
@@ -125,21 +112,6 @@ const KNOWN: &[Known] = &[
         example: "crud-rs",
         assertion: "window_margin",
         contains: "leading inset is 20, not exactly the window margin 12",
-    },
-    Known {
-        example: "tictactoe-rs",
-        assertion: "window_margin",
-        contains: "leading inset is 22, not exactly the window margin 20",
-    },
-    Known {
-        example: "tictactoe-rs",
-        assertion: "window_margin",
-        contains: "leading inset is 26, not exactly the window margin 24",
-    },
-    Known {
-        example: "tictactoe-rs",
-        assertion: "window_margin",
-        contains: "leading inset is 14, not exactly the window margin 12",
     },
 ];
 

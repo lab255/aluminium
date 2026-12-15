@@ -6,15 +6,15 @@ Create { id: WidgetId(2), kind: TextInput, parent: ScrollContent(WidgetId(1)), p
 Create { id: WidgetId(3), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(List), AccessibilityLabel("Contacts"), Focusable(true), Background(System(ControlBackground)), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 15 })), BorderWidth(1.0), CornerRadius(10.0)], before: None }
 Create { id: WidgetId(4), kind: Scroll, parent: SurfaceContent(WidgetId(3)), props: [], before: None }
 Create { id: WidgetId(5), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("John Doe"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: None }
-Create { id: WidgetId(6), kind: Label, parent: SurfaceContent(WidgetId(5)), props: [Text("John Doe"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(6), kind: Label, parent: SurfaceContent(WidgetId(5)), props: [Text("John Doe"), LineLimit(1), Truncation(End), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
 Create { id: WidgetId(7), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Emil Hans"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: None }
-Create { id: WidgetId(8), kind: Label, parent: SurfaceContent(WidgetId(7)), props: [Text("Emil Hans"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(8), kind: Label, parent: SurfaceContent(WidgetId(7)), props: [Text("Emil Hans"), LineLimit(1), Truncation(End), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
 Create { id: WidgetId(9), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Erika Mustermann"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: None }
-Create { id: WidgetId(10), kind: Label, parent: SurfaceContent(WidgetId(9)), props: [Text("Erika Mustermann"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(10), kind: Label, parent: SurfaceContent(WidgetId(9)), props: [Text("Erika Mustermann"), LineLimit(1), Truncation(End), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
 Create { id: WidgetId(11), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Max Mustermann"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: None }
-Create { id: WidgetId(12), kind: Label, parent: SurfaceContent(WidgetId(11)), props: [Text("Max Mustermann"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(12), kind: Label, parent: SurfaceContent(WidgetId(11)), props: [Text("Max Mustermann"), LineLimit(1), Truncation(End), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
 Create { id: WidgetId(13), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Roman Tisch"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: None }
-Create { id: WidgetId(14), kind: Label, parent: SurfaceContent(WidgetId(13)), props: [Text("Roman Tisch"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(14), kind: Label, parent: SurfaceContent(WidgetId(13)), props: [Text("Roman Tisch"), LineLimit(1), Truncation(End), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
 Create { id: WidgetId(15), kind: Label, parent: SurfaceContent(WidgetId(3)), props: [Text("No Results"), Align(Center), FontSize(17.0), FontWeight(FontWeight(400)), FontFamily(System), Hidden(true)], before: None }
 Create { id: WidgetId(16), kind: Label, parent: SurfaceContent(WidgetId(3)), props: [Text("No surname starts with that."), Align(Center), Wrap(true), TextColor(Some(System(SecondaryLabel))), Hidden(true)], before: None }
 Create { id: WidgetId(17), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("No Contact Selected"), Align(Center), FontSize(17.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
@@ -59,11 +59,11 @@ SetFrame { id: WidgetId(11), frame: Rect { x: 2.0, y: 30.0, width: 216.0, height
 # step 4: SetText("") on placeholder "Filter by surname"
 > TextChanged { id: WidgetId(2), text: "" }
 Create { id: WidgetId(20), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("John Doe"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: Some(WidgetId(9)) }
-Create { id: WidgetId(21), kind: Label, parent: SurfaceContent(WidgetId(20)), props: [Text("John Doe"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(21), kind: Label, parent: SurfaceContent(WidgetId(20)), props: [Text("John Doe"), LineLimit(1), Truncation(End), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
 Create { id: WidgetId(22), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Emil Hans"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: Some(WidgetId(9)) }
-Create { id: WidgetId(23), kind: Label, parent: SurfaceContent(WidgetId(22)), props: [Text("Emil Hans"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(23), kind: Label, parent: SurfaceContent(WidgetId(22)), props: [Text("Emil Hans"), LineLimit(1), Truncation(End), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
 Create { id: WidgetId(24), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Roman Tisch"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: None }
-Create { id: WidgetId(25), kind: Label, parent: SurfaceContent(WidgetId(24)), props: [Text("Roman Tisch"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(25), kind: Label, parent: SurfaceContent(WidgetId(24)), props: [Text("Roman Tisch"), LineLimit(1), Truncation(End), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
 SetFrame { id: WidgetId(20), frame: Rect { x: 2.0, y: 2.0, width: 216.0, height: 28.0 } }
 SetFrame { id: WidgetId(21), frame: Rect { x: 8.0, y: 5.0, width: 200.0, height: 19.0 } }
 SetFrame { id: WidgetId(22), frame: Rect { x: 2.0, y: 30.0, width: 216.0, height: 28.0 } }
@@ -96,7 +96,7 @@ Create { id: WidgetId(41), kind: Button, parent: ScrollContent(WidgetId(1)), pro
 Create { id: WidgetId(42), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("New"), Enabled(false)], before: None }
 Create { id: WidgetId(43), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Save"), Enabled(false)], before: None }
 Create { id: WidgetId(44), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Create"), Enabled(false)], before: None }
-SetFrame { id: WidgetId(26), frame: Rect { x: 260.0, y: 20.0, width: 37.0, height: 19.0 } }
+SetFrame { id: WidgetId(26), frame: Rect { x: 258.0, y: 20.0, width: 37.0, height: 19.0 } }
 SetFrame { id: WidgetId(27), frame: Rect { x: 260.0, y: 45.0, width: 360.0, height: 99.0 } }
 SetFrame { id: WidgetId(28), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(29), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
@@ -125,7 +125,7 @@ SetProp { id: WidgetId(44), prop: Enabled(true) }
 # step 9: Click on "Create"
 > Clicked { id: WidgetId(44) }
 Create { id: WidgetId(45), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Ada Lovelace"), PointerEvents(PointerMask(3)), AccessibilitySelected(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 31 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: Some(WidgetId(9)) }
-Create { id: WidgetId(46), kind: Label, parent: SurfaceContent(WidgetId(45)), props: [Text("Ada Lovelace"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(46), kind: Label, parent: SurfaceContent(WidgetId(45)), props: [Text("Ada Lovelace"), LineLimit(1), Truncation(End), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
 SetMenuItemState { item: MenuItemId(12), enabled: true, checked: None }
 SetProp { id: WidgetId(41), prop: Enabled(true) }
 SetProp { id: WidgetId(44), prop: Enabled(false) }
@@ -195,13 +195,13 @@ SetFrame { id: WidgetId(49), frame: Rect { x: 387.0, y: 234.0, width: 107.0, hei
 # step 18: SetText("") on placeholder "Filter by surname"
 > TextChanged { id: WidgetId(2), text: "" }
 Create { id: WidgetId(50), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("John Doe"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: Some(WidgetId(9)) }
-Create { id: WidgetId(51), kind: Label, parent: SurfaceContent(WidgetId(50)), props: [Text("John Doe"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(51), kind: Label, parent: SurfaceContent(WidgetId(50)), props: [Text("John Doe"), LineLimit(1), Truncation(End), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
 Create { id: WidgetId(52), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Emil Hans"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: Some(WidgetId(9)) }
-Create { id: WidgetId(53), kind: Label, parent: SurfaceContent(WidgetId(52)), props: [Text("Emil Hans"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(53), kind: Label, parent: SurfaceContent(WidgetId(52)), props: [Text("Emil Hans"), LineLimit(1), Truncation(End), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
 Create { id: WidgetId(54), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Ada Lovelace"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: Some(WidgetId(9)) }
-Create { id: WidgetId(55), kind: Label, parent: SurfaceContent(WidgetId(54)), props: [Text("Ada Lovelace"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(55), kind: Label, parent: SurfaceContent(WidgetId(54)), props: [Text("Ada Lovelace"), LineLimit(1), Truncation(End), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
 Create { id: WidgetId(56), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Roman Tisch"), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: None }
-Create { id: WidgetId(57), kind: Label, parent: SurfaceContent(WidgetId(56)), props: [Text("Roman Tisch"), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
+Create { id: WidgetId(57), kind: Label, parent: SurfaceContent(WidgetId(56)), props: [Text("Roman Tisch"), LineLimit(1), Truncation(End), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
 SetFrame { id: WidgetId(50), frame: Rect { x: 2.0, y: 2.0, width: 216.0, height: 28.0 } }
 SetFrame { id: WidgetId(51), frame: Rect { x: 8.0, y: 5.0, width: 200.0, height: 19.0 } }
 SetFrame { id: WidgetId(52), frame: Rect { x: 2.0, y: 30.0, width: 216.0, height: 28.0 } }
@@ -242,7 +242,7 @@ SetProp { id: WidgetId(50), prop: AccessibilitySelected(true) }
 SetProp { id: WidgetId(50), prop: Background(System(SelectedContentBackground)) }
 SetProp { id: WidgetId(51), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 }))) }
 ScrollToVisible { id: WidgetId(50) }
-SetFrame { id: WidgetId(58), frame: Rect { x: 260.0, y: 20.0, width: 37.0, height: 19.0 } }
+SetFrame { id: WidgetId(58), frame: Rect { x: 258.0, y: 20.0, width: 37.0, height: 19.0 } }
 SetFrame { id: WidgetId(59), frame: Rect { x: 260.0, y: 45.0, width: 360.0, height: 99.0 } }
 SetFrame { id: WidgetId(60), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(61), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
@@ -346,7 +346,7 @@ SetProp { id: WidgetId(52), prop: AccessibilitySelected(true) }
 SetProp { id: WidgetId(52), prop: Background(System(SelectedContentBackground)) }
 SetProp { id: WidgetId(53), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 }))) }
 ScrollToVisible { id: WidgetId(52) }
-SetFrame { id: WidgetId(80), frame: Rect { x: 260.0, y: 20.0, width: 37.0, height: 19.0 } }
+SetFrame { id: WidgetId(80), frame: Rect { x: 258.0, y: 20.0, width: 37.0, height: 19.0 } }
 SetFrame { id: WidgetId(81), frame: Rect { x: 260.0, y: 45.0, width: 360.0, height: 99.0 } }
 SetFrame { id: WidgetId(82), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(83), frame: Rect { x: 260.0, y: 20.0, width: 0.0, height: 0.0 } }

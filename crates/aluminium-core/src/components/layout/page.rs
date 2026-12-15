@@ -161,9 +161,14 @@ impl Page {
     }
 
     /// The gap between children: a [`Space`] or points.
-    pub fn spacing(mut self, spacing: impl Into<Length>) -> Self {
-        self.props.spacing = spacing.into();
+    pub fn gap(mut self, gap: impl Into<Length>) -> Self {
+        self.props.spacing = gap.into();
         self
+    }
+
+    /// Another name for [`gap`](Self::gap).
+    pub fn spacing(self, spacing: impl Into<Length>) -> Self {
+        self.gap(spacing)
     }
 
     /// When the page scrolls.

@@ -103,7 +103,7 @@ pub(crate) struct MeasureCtx {
 
 /// The native widget an element kind becomes, if any (`Column`, `Row` and
 /// `Spacer` are virtual).
-fn widget_kind(kind: ElementKind) -> Option<WidgetKind> {
+pub(crate) fn widget_kind(kind: ElementKind) -> Option<WidgetKind> {
     Some(match kind {
         ElementKind::Label => WidgetKind::Label,
         ElementKind::Button => WidgetKind::Button,
@@ -185,6 +185,24 @@ pub(crate) fn divider_axis(taffy_style: &mut taffy::Style, s: &Style, parent_is_
     }
 }
 
+/// Whether a leaf's padding is space around its widget rather than part of
+/// its frame. A label has no box of its own to draw a padding in (a backend
+/// would draw the text in the corner of a bigger frame), so its frame is
+/// its box less the padding. A control's frame is its bezel, which padding
+/// makes bigger.
+pub(crate) fn pads_content(kind: ElementKind) -> bool {
+    kind == ElementKind::Label
+}
+
+/// Whether `kind` is a view onto content of any size (a page, a log)
+/// rather than a control with a size of its own: it takes the space its
+/// container gives it, and its default size is only its natural size, for
+/// where there is none to take (a scroll view's height, an `align` other
+/// than stretch).
+pub(crate) fn fills_its_space(kind: WidgetKind) -> bool {
+    matches!(kind, WidgetKind::WebView | WidgetKind::LogView)
+}
+
 /// Default frame size for controls whose style leaves an axis `Auto`, from
 /// the platform's [`ControlMetrics`]. Text fields grow with their font (see
 /// [`ControlMetrics::height_per_font_point`]); kinds without a default size
@@ -202,6 +220,11 @@ fn default_size(
     let Some(kind) = widget_kind(kind) else {
         return (auto(), auto());
     };
+    // Its default size is its natural one, which [`measure`] gives it where
+    // nothing else sizes it; a fixed size would keep it from stretching.
+    if fills_its_space(kind) {
+        return (auto(), auto());
+    }
     let m = control_metrics(kind, style.control_size, metrics);
     let font_size = style.text_style(metrics).size;
     let body_size = metrics.body_font().size;
@@ -355,6 +378,16 @@ pub(crate) fn to_taffy(
         };
     }
 
+    // Like a scroll view, it shows part of its content in any frame.
+    if s.control_kind.is_none() && widget_kind(kind).is_some_and(fills_its_space) {
+        if s.min_width == Dim::Auto {
+            style.min_size.width = length(0.0_f32);
+        }
+        if s.min_height == Dim::Auto {
+            style.min_size.height = length(0.0_f32);
+        }
+    }
+
     // Containers default to stretching children on the cross axis, matching
     // what stack layouts do on every native platform.
     if matches!(
@@ -498,6 +531,21 @@ pub(crate) fn measure(
             height: known.height.unwrap_or(natural.height),
         };
     }
+    if fills_its_space(ctx.kind) {
+        let m = control_metrics(ctx.kind, ctx.control_size, metrics);
+        // It can be as narrow as its container: what it shows wraps or
+        // scrolls. Its height is kept in a scroll view's content, whose
+        // own height is its children's least; where there is a height to
+        // fill it can shrink to nothing too (`to_taffy`).
+        let width = match available.width {
+            AvailableSpace::MinContent => 0.0,
+            _ => m.default_width.unwrap_or(0.0),
+        };
+        return taffy::Size {
+            width: known.width.unwrap_or(width),
+            height: known.height.or(m.default_height).unwrap_or(0.0),
+        };
+    }
     let insets = chrome(ctx, metrics);
     // A RadioGroup measures as a stack of rows: each item is one text line
     // plus the per-row chrome, rows separated by `RADIO_ROW_GAP`; the width
@@ -623,8 +671,10 @@ pub(crate) const SEMANTIC_ROUNDS: usize = 64;
 ///   layout primitives), each control's frame is pushed out by its
 ///   [`ControlMetrics::alignment_insets`] on the cross axis (left and right
 ///   in a column or grid, top and bottom in a row), so the *visible* edges
-///   of a label, a field and a button line up instead of their frames. The
-///   main axis is untouched: gaps stay between frames.
+///   of a label, a field and a button line up instead of their frames. A
+///   layout-only container among the children is pushed out by the insets
+///   of what is at its left and right edges (`SemanticPass::side_insets`).
+///   The main axis is untouched: gaps stay between frames.
 /// - **First baselines.** In a `Row` aligned [`Align::Baseline`] (and each
 ///   row of a grid so aligned), every participating child gets the top
 ///   margin that brings its first baseline to the lowest one in the row.
@@ -803,6 +853,8 @@ thread_local! {
     /// this thread. Tests compare it to show the passes walk the changed
     /// path, not the tree.
     pub(crate) static SEMANTIC_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Nodes asked how far their visible edges are in, on this thread.
+    pub(crate) static EDGE_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Margins the semantic passes looked at (`set_margin` calls), on this
     /// thread.
     pub(crate) static MARGINS_SET: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -1179,7 +1231,7 @@ impl SemanticPass<'_, '_> {
                 )
                 .width
             });
-            return measured.max(floor);
+            return (measured + horizontal_padding(style)).max(floor);
         }
         if node.kind == ElementKind::Scroll {
             return floor;
@@ -1528,13 +1580,14 @@ impl SemanticPass<'_, '_> {
                 let child = &nodes[self.through(c)];
                 let mut m = child.style.margin;
                 if alignment_rects {
-                    let insets = self.alignment_insets(child);
                     match axis {
                         Axis::Column | Axis::Grid => {
-                            m.left -= insets.left;
-                            m.right -= insets.right;
+                            let (left, right) = self.side_insets(c, axis);
+                            m.left -= left;
+                            m.right -= right;
                         }
                         Axis::Row => {
+                            let insets = self.alignment_insets(child);
                             m.top -= insets.top;
                             m.bottom -= insets.bottom;
                         }
@@ -1748,6 +1801,7 @@ impl SemanticPass<'_, '_> {
             height: fixed(outer.size.height),
         };
         let ctx = self.taffy.get_node_context(node.taffy);
+        let known = without_padding(known, style);
         // Without a measure context the style sizes it; only the height
         // matters to a baseline (the width only to how text wraps, and a
         // node without a context has no text to wrap).
@@ -1796,6 +1850,80 @@ impl SemanticPass<'_, '_> {
             self.measurer,
             self.metrics,
         )
+    }
+
+    /// How far the visible left and right edges of `key` are inside its
+    /// frame: a control's [`Self::alignment_insets`], or for a layout-only
+    /// container the insets of what is at its own edges, so a label
+    /// leading a row (or inside a wrapper) lines up as it would alone.
+    ///
+    /// A row's are its first visible child's left and its last one's
+    /// right; a raw column's are what all its visible children share. A
+    /// primitive column or a grid has aligned its children to its frame
+    /// already. A column that packs its children at one side meets only
+    /// that edge. A container of a set width, or one that clamps it, keeps
+    /// its frame, and so does a side with padding or a margin: that space
+    /// is from the frame. In a grid's columns such a space on either side
+    /// keeps the cell to its track (a form's labels, whose column is at
+    /// most a share of the form).
+    ///
+    /// Each subtree is visited once: a row with one child asks it for both
+    /// edges together.
+    fn side_insets(&self, key: LKey, within: Axis) -> (f32, f32) {
+        #[cfg(test)]
+        EDGE_VISITS.with(|n| n.set(n.get() + 1));
+        let nodes = self.nodes;
+        let node = &nodes[self.through(key)];
+        if widget_kind(node.kind).is_some() {
+            let insets = self.alignment_insets(node);
+            return (insets.left, insets.right);
+        }
+        let outer = &nodes[key].style;
+        let sized = |s: &Style| s.width != Dim::Auto || s.max_width != Dim::Auto;
+        if sized(&node.style) || sized(outer) {
+            return (0.0, 0.0);
+        }
+        let mut shown = node
+            .children
+            .iter()
+            .copied()
+            .filter(|&c| !nodes[c].hidden && nodes[c].style.absolute.is_none());
+        let (left, right) = match self.axis(node) {
+            Axis::Row => {
+                let Some(first) = shown.next() else {
+                    return (0.0, 0.0);
+                };
+                let (left, right) = self.side_insets(first, Axis::Row);
+                match shown.next_back() {
+                    Some(last) => (left, self.side_insets(last, Axis::Row).1),
+                    None => (left, right),
+                }
+            }
+            Axis::Column if node.style.semantics().is_none_or(|s| !s.alignment_rects) => {
+                let (left, right) = shown
+                    .map(|c| self.side_insets(c, Axis::Column))
+                    .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1)))
+                    .unwrap_or_default();
+                match node.style.align_items {
+                    Some(Align::Start) => (left, 0.0),
+                    Some(Align::End) => (0.0, right),
+                    _ => (left, right),
+                }
+            }
+            _ => (0.0, 0.0),
+        };
+        let spaced = |pad: f32, margin: f32| pad != 0.0 || margin != 0.0;
+        let (pad, margin) = (node.style.padding, outer.margin);
+        match (
+            spaced(pad.left, margin.left),
+            spaced(pad.right, margin.right),
+        ) {
+            (false, false) => (left, right),
+            _ if within == Axis::Grid => (0.0, 0.0),
+            (true, false) => (0.0, right),
+            (false, true) => (left, 0.0),
+            (true, true) => (0.0, 0.0),
+        }
     }
 
     fn alignment_insets(&self, node: &Node) -> Edges {
@@ -1889,6 +2017,30 @@ impl SemanticPass<'_, '_> {
     /// A leaf's first baseline from the top of a `width` × `frame_height`
     /// frame; `None` when it draws no text.
     fn leaf_baseline(&self, key: LKey, width: f32, frame_height: f32) -> Option<f32> {
+        let node = &self.nodes[key];
+        let kind = widget_kind(node.kind)?;
+        if kind == WidgetKind::Label {
+            // The widget is the box less its padding (`pads_content`).
+            let style = self.taffy.style(node.taffy).ok()?;
+            let [left, right, top, bottom] = [
+                style.padding.left,
+                style.padding.right,
+                style.padding.top,
+                style.padding.bottom,
+            ]
+            .map(|p| points(p).unwrap_or(0.0));
+            let inner = self.text_baseline(
+                key,
+                (width - left - right).max(0.0),
+                (frame_height - top - bottom).max(0.0),
+            )?;
+            return Some(top + inner);
+        }
+        self.text_baseline(key, width, frame_height)
+    }
+
+    /// [`Self::leaf_baseline`] from the top of the widget's own frame.
+    fn text_baseline(&self, key: LKey, width: f32, frame_height: f32) -> Option<f32> {
         let node = &self.nodes[key];
         let kind = widget_kind(node.kind)?;
         let m = control_metrics(kind, node.style.control_size, self.metrics);
@@ -1992,6 +2144,30 @@ fn horizontal_padding(style: &taffy::Style) -> f32 {
     .into_iter()
     .filter_map(points)
     .sum()
+}
+
+/// A leaf's `known` size (its box, as taffy passes it to the measure
+/// function) less its padding and border: the size its content has. The
+/// available space taffy passes is already less them.
+pub(crate) fn without_padding(
+    known: taffy::Size<Option<f32>>,
+    style: &taffy::Style,
+) -> taffy::Size<Option<f32>> {
+    let vertical: f32 = [
+        style.padding.top,
+        style.padding.bottom,
+        style.border.top,
+        style.border.bottom,
+    ]
+    .into_iter()
+    .filter_map(points)
+    .sum();
+    taffy::Size {
+        width: known
+            .width
+            .map(|w| (w - horizontal_padding(style)).max(0.0)),
+        height: known.height.map(|h| (h - vertical).max(0.0)),
+    }
 }
 
 /// Whether a native `kind` draws text, so has a first baseline even when

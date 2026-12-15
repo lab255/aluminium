@@ -28,9 +28,9 @@
 
 use aluminium::components::layout::{ControlSizeScope, Grid, GridColumn, GridItem, PageWidth};
 use aluminium::components::shell::{
-    Alert, AlertAction, Command, CommandButton, CommandGroup, CommandMenu, Commands, Dialog,
-    Inspector, NavigationSplit, Sidebar, SidebarItem, SidebarSection, StatusBar, Tab, Tabs, Toast,
-    Toolbar as ShellToolbar, ToolbarItem as ShellToolbarItem,
+    use_pane_width, Alert, AlertAction, Command, CommandButton, CommandGroup, CommandMenu,
+    Commands, Dialog, Inspector, NavigationSplit, Sidebar, SidebarItem, SidebarSection, StatusBar,
+    Tab, Tabs, Toast, Toolbar as ShellToolbar, ToolbarItem as ShellToolbarItem,
 };
 use aluminium::controls::{SearchField, Segmented};
 use aluminium::prelude::*;
@@ -487,6 +487,27 @@ fn pair(left: impl Fn() -> View + 'static, right: impl Fn() -> View + 'static) -
     .into()
 }
 
+/// [`pair`] in equal halves, whatever the length of the text in each: a
+/// column that grows from its content's width gives a long line the room
+/// of the other.
+fn halves(left: impl Fn() -> View + 'static, right: impl Fn() -> View + 'static) -> View {
+    let breakpoint = use_breakpoint();
+    Dyn::new(move || {
+        let grid = Grid::new().spacing(Space::Group);
+        if breakpoint.get() == Breakpoint::Compact {
+            grid.columns([GridColumn::fill()])
+                .row([left()])
+                .row([right()])
+                .into()
+        } else {
+            grid.columns([GridColumn::fill(), GridColumn::fill()])
+                .row([left(), right()])
+                .into()
+        }
+    })
+    .into()
+}
+
 /// A state matrix: a header row naming the states, then one row per
 /// variant, its name in a leading column. Every cell's view is built by
 /// `cell(variant, state)`; `None` leaves the cell empty. The cells of a
@@ -576,23 +597,15 @@ const MATRIX_LEADING: f32 = 110.0;
 const STATE_COLUMN: f32 = 118.0;
 
 /// How many of a matrix's `states` fit side by side in the detail pane:
-/// all, else [`COMPACT_STATES`], else one. The pane is the window less the
-/// sidebar beside it (at its platform's ideal width, which it opens at;
-/// the split reports no width the app could follow while it is dragged)
-/// and the page's margins. A memo: the matrix rebuilds only when the count changes.
+/// all, else [`COMPACT_STATES`], else one. The room is the pane's width
+/// ([`use_pane_width`]), which follows the sidebar's divider, less the
+/// page's margins. A memo: the matrix rebuilds only when the count changes.
 fn states_per_row(states: usize) -> Memo<usize> {
-    let size = use_window_size();
+    let pane = use_pane_width();
     let theme = use_theme();
     memo(move || {
-        let width = size.get().width;
-        let (sidebar, margin) =
-            theme.with(|t| (t.layout.sidebar_width.ideal, t.space(Space::WindowMargin)));
-        let beside = if Breakpoint::from_width(width) == Breakpoint::Compact {
-            0.0
-        } else {
-            sidebar
-        };
-        let room = width - beside - 2.0 * margin - MATRIX_LEADING;
+        let margin = theme.with(|t| t.space(Space::WindowMargin));
+        let room = pane.get() - 2.0 * margin - MATRIX_LEADING;
         let fit = (room / STATE_COLUMN).floor().max(1.0) as usize;
         [states, COMPACT_STATES, 1]
             .into_iter()
@@ -1166,10 +1179,6 @@ impl ListsState {
 }
 
 /// The single-selection specimen's rows: key, title, icon, unread count.
-///
-/// TODO(WS-10): WAVE4B §3.2 shows Archive disabled (a row that cannot be
-/// selected); `ListRow` has no disabled state yet, so it is an ordinary
-/// row until the List owner adds one.
 const MAILBOXES: [(&str, &str, Icon, &str); 4] = [
     ("inbox", "Inbox", Icon::Mail, "12"),
     ("drafts", "Drafts", Icon::Edit, "3"),
@@ -1185,10 +1194,18 @@ const FILES: [(&str, &str, Icon); 4] = [
     ("budget", "Budget.xlsx", Icon::Grid),
 ];
 
-/// The detail rows: key, title, subtitle, icon.
+/// The detail rows: key, title, subtitle, icon. The second's subtitle is
+/// longer than any row: it keeps to one line, and the row its chevron.
 const EVENTS: [(&str, &str, &str, Icon); 3] = [
     ("review", "Design review", "Tomorrow, 10:00", Icon::Calendar),
-    ("notes", "Release notes", "Draft", Icon::Document),
+    (
+        "notes",
+        "Release notes",
+        "Draft. Covers the new list rows, pane widths and text padding, and \
+         still needs the migration steps, a screenshot from each platform and \
+         a last read by whoever is on release duty this week",
+        Icon::Document,
+    ),
     ("sync", "Weekly sync", "Friday, 14:30", Icon::Users),
 ];
 
@@ -1198,7 +1215,8 @@ fn lists_page(state: ListsState) -> Vec<View> {
             || MAILBOXES.to_vec(),
             |m| m.0,
             |m| {
-                let row = ListRow::new(m.1).icon(m.2);
+                // The spec's disabled row (WAVE4B §3.2).
+                let row = ListRow::new(m.1).icon(m.2).disabled(m.0 == "archive");
                 if m.3.is_empty() {
                     row
                 } else {
@@ -1262,7 +1280,7 @@ fn lists_page(state: ListsState) -> Vec<View> {
             move || specimen("Single selection", single()).into(),
             move || specimen("Multiple selection", multiple()).into(),
         ),
-        pair(
+        halves(
             move || specimen("Rows with detail", detail()).into(),
             move || specimen("Empty", empty()).into(),
         ),

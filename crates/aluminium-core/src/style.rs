@@ -170,6 +170,10 @@ pub(crate) struct LayoutSemantics {
     pub grid: Option<GridTemplate>,
     /// Where this child sits in its parent grid.
     pub cell: Option<GridCell>,
+    /// As a grid's cell, it lies in the cell before it
+    /// (`components::layout::grid::sharing_cell`). The grid clears it as
+    /// it places the cell, so no mounted node has it.
+    pub shares_cell: bool,
     /// At least what the nearest grid deciding its columns leaves (see
     /// [`GridFloor`]).
     pub grid_floor: Option<GridFloor>,
