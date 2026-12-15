@@ -743,6 +743,16 @@ pub(super) fn menu_titles(shared: &Shared, id: StatusItemId) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Whether the item titled `title` of status item `id`'s stored menu is
+/// enabled, for this crate's tests.
+#[cfg(test)]
+pub(super) fn menu_item_enabled(shared: &Shared, id: StatusItemId, title: &str) -> Option<bool> {
+    let tray = shared.appliance.tray.borrow();
+    let menu = tray.items.get(&id)?.item.menu.as_ref()?;
+    let item = menu.items().into_iter().find(|item| item.title == title)?;
+    Some(item.enabled)
+}
+
 /// Whether the shell has icon `icon_id` of `owner` (a no-change
 /// `NIM_MODIFY` succeeds only for a live icon), for the test driver to
 /// check icons are removed with their session.

@@ -319,6 +319,10 @@ pub(super) struct State {
     pub(super) context_pending: Option<super::context_menu::PendingMenu>,
     pub(super) context_shown: Option<super::context_menu::ShownMenu>,
     pub(super) context_tracking: bool,
+    /// Items of the bar or the context menu that are to be disabled once
+    /// the menu the user just chose from has closed, with their checked
+    /// state (`menu.rs`, `disable_after_choice`).
+    pub(super) disabled_after_choice: HashMap<MenuItemId, Option<bool>>,
     /// The test driver's armed answers to the next context menus, and the
     /// last menu shown (`None` outside the driver).
     pub(super) context_menu_responses: Option<super::context_menu::MenuResponses>,
@@ -495,6 +499,7 @@ impl Shared {
                 context_pending: None,
                 context_shown: None,
                 context_tracking: false,
+                disabled_after_choice: HashMap::new(),
                 context_menu_responses: options.test_driver.then(VecDeque::new),
                 last_context_menu: None,
                 held_context_menu: None,

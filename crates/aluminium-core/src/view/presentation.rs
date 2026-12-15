@@ -330,19 +330,19 @@ pub(crate) fn install_menu_bar(handle: HostHandle, builder: Rc<dyn Fn() -> MenuB
     });
 }
 
-/// Answer a `MenuAction`: run the handler of a live, enabled item that has
-/// one, in a batch. Choosing a context menu item also closes that menu on
+/// Answer a `MenuAction`: run the handler of a live item that has one and
+/// has been enabled, in a batch. Choosing a context menu item also closes that menu on
 /// the core's side (after its handler). An item of a context menu whose
 /// widget is gone is stale: the menu is dropped and nothing runs.
 pub(crate) fn menu_action(handle: &HostHandle, item: MenuItemId) {
     let mut run = None;
     let mut retire = None;
     handle(&mut |host| {
-        let Some((owner, enabled, handler)) = host
+        let Some((owner, may_run, handler)) = host
             .presentation()
             .menu_items
             .get(&item)
-            .map(|entry| (entry.owner, entry.enabled(), entry.handler.clone()))
+            .map(|entry| (entry.owner, entry.may_run(), entry.handler.clone()))
         else {
             return;
         };
@@ -353,7 +353,7 @@ pub(crate) fn menu_action(handle: &HostHandle, item: MenuItemId) {
             }
             retire = host.presentation().context_menu.as_ref().map(|c| c.scope);
         }
-        if enabled {
+        if may_run {
             run = handler;
         }
     });

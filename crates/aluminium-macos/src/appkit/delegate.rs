@@ -248,6 +248,16 @@ define_class!(
             if shared.state.borrow().applying {
                 return;
             }
+            // From a status menu, the item as the user saw it.
+            if let Some((id, enabled)) = shared.chosen_status_item(sender) {
+                if enabled {
+                    shared.dispatch(Event::MenuAction {
+                        item: id,
+                        window: None,
+                    });
+                }
+                return;
+            }
             match shared.menu_item_id(sender) {
                 Some((id, Some(opening))) => shared.context_item_chosen(id, opening),
                 Some((id, None)) => shared.menu_bar_item_chosen(id),
@@ -684,6 +694,11 @@ impl AluDelegate {
         // SAFETY: `NSObject`'s `init` called on an allocated instance with
         // initialized ivars.
         unsafe { msg_send![super(this), init] }
+    }
+
+    /// The backend, for work put off.
+    pub(super) fn shared(&self) -> Weak<Shared> {
+        self.ivars().shared.clone()
     }
 
     /// Deliver `WindowResized` with the window's current content-area size.

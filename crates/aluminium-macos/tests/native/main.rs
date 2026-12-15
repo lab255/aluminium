@@ -30,6 +30,7 @@ mod macos {
     mod log_view;
     mod measure;
     mod menu;
+    mod menu_choice;
     mod metrics;
     mod order;
     mod pointer;
@@ -76,6 +77,7 @@ mod macos {
         tests.extend_from_slice(primitives::TESTS);
         tests.extend_from_slice(props::TESTS);
         tests.extend_from_slice(sidebar::TESTS);
+        tests.extend_from_slice(menu_choice::TESTS);
         tests.extend_from_slice(status_item::TESTS);
         tests.extend_from_slice(surface::TESTS);
         tests.extend_from_slice(text::TESTS);

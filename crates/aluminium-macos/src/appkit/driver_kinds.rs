@@ -29,6 +29,8 @@ use super::widget::NativeWidget;
 struct StatusMenuAnswer {
     during: Option<Box<dyn FnOnce()>>,
     path: Option<Vec<String>>,
+    /// The test answers the menu itself.
+    act: Option<Box<dyn FnMut() -> bool>>,
 }
 
 thread_local! {
@@ -65,8 +67,11 @@ impl MacosTestDriver {
     /// dismiss it. A menu opened with nothing armed is dismissed.
     pub fn respond_to_next_status_menu(&mut self, path: Option<Vec<String>>) {
         STATUS_MENU_ANSWERS.with(|a| {
-            a.borrow_mut()
-                .push_back(StatusMenuAnswer { during: None, path })
+            a.borrow_mut().push_back(StatusMenuAnswer {
+                during: None,
+                path,
+                act: None,
+            })
         });
     }
 
@@ -84,6 +89,21 @@ impl MacosTestDriver {
             a.borrow_mut().push_back(StatusMenuAnswer {
                 during: Some(Box::new(during)),
                 path,
+                act: None,
+            })
+        });
+    }
+
+    /// Arm the answer to the next status item menu that opens: `act` gives
+    /// it itself, as the user would, through events or accessibility. It
+    /// runs in the menu's tracking loop, every 50 ms, until it returns
+    /// `true`; the menu then stays open until what `act` did closes it.
+    pub fn act_on_next_status_menu(&mut self, act: impl FnMut() -> bool + 'static) {
+        STATUS_MENU_ANSWERS.with(|a| {
+            a.borrow_mut().push_back(StatusMenuAnswer {
+                during: None,
+                path: None,
+                act: Some(Box::new(act)),
             })
         });
     }
@@ -183,6 +203,7 @@ impl MacosTestDriver {
                 .unwrap_or(StatusMenuAnswer {
                     during: None,
                     path: None,
+                    act: None,
                 });
             answer_menu(menu.clone(), answer, opened.clone())
         });
@@ -461,12 +482,24 @@ fn answer_menu(
     answer: StatusMenuAnswer,
     opened: Rc<Cell<bool>>,
 ) -> Retained<NSTimer> {
-    let StatusMenuAnswer { during, path } = answer;
+    let StatusMenuAnswer { during, path, act } = answer;
+    let act = std::cell::RefCell::new(act);
     // Ticks to wait after `during` ran, for what it posted to run.
     let wait = Cell::new(if during.is_some() { 4u32 } else { 0 });
     let during = Cell::new(during);
     let answer = RcBlock::new(move |timer: NonNull<NSTimer>| {
         opened.set(true);
+        // Run with it taken: it may run the loop, and so this, again.
+        let taken = act.borrow_mut().take();
+        if let Some(mut taken) = taken {
+            if taken() {
+                // SAFETY: the timer is alive while its block runs.
+                unsafe { timer.as_ref() }.invalidate();
+            } else {
+                act.replace(Some(taken));
+            }
+            return;
+        }
         if let Some(during) = during.take() {
             during();
             return;

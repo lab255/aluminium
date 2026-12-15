@@ -1123,8 +1123,28 @@ When the user chooses an enabled item whose `action` is `true`, deliver
 the key window at the time of the choice, or `None` when no window of the
 app is key. The core runs the item's handler with `window` as the current
 window (for a context menu item, the widget's window when `window` is
-`None`), so window-scoped calls such as `show_alert` target it. A disabled
-item reports nothing; if a backend reports it anyway the core runs nothing.
+`None`), so window-scoped calls such as `show_alert` target it.
+
+**A choice is of what the user saw.** Some time passes between the choice
+(the click, the key press, the accessibility press) and its action, and
+the app goes on running: AppKit blinks the menu for half a second, and a
+Linux tray's click crosses the session bus. What the app changes in that
+time must not change what runs:
+
+* The backend reports the item that had the title and state on screen when
+  the user chose, never one that has taken its place since. A change of an
+  item's title and of its id reach the menu together: no title ever stands
+  for another item's handler.
+* The backend checks that the item is enabled when it is chosen, not when
+  its action is sent. A disabled item reports nothing. The core runs a
+  reported item that has been enabled at any time, so one disabled in
+  between still runs; one that never was runs nothing. An item of a command
+  (`Command`) does the same.
+* What changed after the choice shows the next time the menu opens.
+* The menu bar is the exception: the ids of a replaced bar are dead (see
+  *Replacement* above), so a choice made while the bar is being rebuilt
+  may run nothing. It never runs an item of the new bar: Win32, whose
+  `WM_COMMAND` carries a 16-bit number, gives every bar numbers of its own.
 
 ### Context menus
 
@@ -1891,13 +1911,19 @@ nothing changes below the seam, but the waker must work (see
     separators in the same order), reporting each item under its new id,
     or it leaves the menu as it is and shows the new one once it closes.
   * AppKit updates in place what has the same shape and swaps the rest at
-    `menuDidClose:`. Win32's `TrackPopupMenuEx` shows a snapshot, whose
+    `menuDidClose:`. Once the user has chosen, every update waits for the
+    menu to close, and the action reports the item as it was at the time of
+    the click or key event. A key that turns out to choose nothing delays
+    updates by a second. An accessibility press has no event: it counts
+    from the moment AppKit acts on it. Win32's `TrackPopupMenuEx` shows a snapshot, whose
     ids it reports; the next opening shows the new menu. On Linux the menu
     is drawn by the tray's host, in another process, whose clicks may
-    cross an update on the bus: GTK updates in place only a menu whose
-    titles are the same too. Otherwise it holds the new menu between the
-    host's `opened` and `closed` events and exports it, under new dbusmenu
-    ids, once the menu closes. Not every host sends `closed`, so a choice,
+    cross an update on the bus. So GTK does not update an open menu in
+    place, even by one that reads the same: it holds the new menu between
+    the host's `opened` and `closed` events and exports it, under new
+    dbusmenu ids, once the menu closes. `SetMenuItemState` does reach the
+    open menu, and a click on an item disabled less than two seconds ago
+    counts as made before. Not every host sends `closed`, so a choice,
     or the host asking for the menu again (`AboutToShow`), exports it too.
     `AboutToShow` does not end an opening: GNOME's host sends it right
     after `opened`, for the same one, and later changes wait all the same.
