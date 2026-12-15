@@ -17,7 +17,7 @@ use aluminium_macos::MacosTestDriver;
 
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSAccessibility, NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
-use objc2_app_kit::{NSMenu, NSMenuItem};
+use objc2_app_kit::{NSMenu, NSMenuItem, NSScreen};
 use objc2_foundation::{NSPoint, NSProcessInfo, NSString};
 
 use super::common::{driver, make_key, only, SETTLE};
@@ -95,14 +95,50 @@ fn press((characters, code): (&str, u16)) {
     }
 }
 
+/// Where the pointer was, and is again once dropped. Before macOS 27 an
+/// open menu asks where the pointer is rather than where the event says it
+/// was, so there the tests move it.
+struct Pointer(Option<NSPoint>);
+
+impl Pointer {
+    fn keep() -> Self {
+        let version = NSProcessInfo::processInfo().operatingSystemVersion();
+        Pointer((version.majorVersion < 27).then(NSEvent::mouseLocation))
+    }
+
+    /// Move the pointer to `point` of the screen, its origin at the bottom.
+    fn warp(point: NSPoint) {
+        #[link(name = "CoreGraphics", kind = "framework")]
+        extern "C" {
+            fn CGWarpMouseCursorPosition(point: NSPoint) -> i32;
+        }
+        let main = NSScreen::screens(mtm()).objectAtIndex(0);
+        let top = main.frame().size.height;
+        // SAFETY: the function takes a `CGPoint` by value and returns a
+        // `CGError`.
+        unsafe { CGWarpMouseCursorPosition(NSPoint::new(point.x, top - point.y)) };
+    }
+}
+
+impl Drop for Pointer {
+    fn drop(&mut self) {
+        if let Some(point) = self.0 {
+            Self::warp(point);
+        }
+    }
+}
+
 /// Mouse events on `item` of the menu on screen.
-fn mouse(item: &NSMenuItem, kinds: &[NSEventType]) {
+fn mouse(pointer: &Pointer, item: &NSMenuItem, kinds: &[NSEventType]) {
     let app = NSApplication::sharedApplication(mtm());
     let frame = item.accessibilityFrame();
     let (x, y) = (
         frame.origin.x + frame.size.width / 2.0,
         frame.origin.y + frame.size.height / 2.0,
     );
+    if pointer.0.is_some() {
+        Pointer::warp(NSPoint::new(x, y));
+    }
     let windows = app.windows();
     let window = windows
         .iter()
@@ -156,6 +192,12 @@ fn while_open(driver: &mut MacosTestDriver, mut step: impl FnMut(&NSMenu, usize)
     const STEPS: usize = 80;
     let id = only_item(driver);
     let menu = driver.status_item_menu(id).expect("menu");
+    // Out of the way of the menu: an item opened under it is highlighted.
+    let pointer = Pointer::keep();
+    if pointer.0.is_some() {
+        let screen = NSScreen::screens(mtm()).objectAtIndex(0).frame().size;
+        Pointer::warp(NSPoint::new(screen.width / 2.0, 1.0));
+    }
     let mut n = 0;
     let stayed = Rc::new(Cell::new(false));
     let gave_up = stayed.clone();
@@ -233,9 +275,11 @@ fn choose_while_it_changes(
 }
 
 fn a_click_runs_the_item_as_it_read_when_clicked() {
-    choose_while_it_changes(false, true, |item, n| match n {
-        4 => mouse(item, &[NSEventType::MouseMoved]),
+    let pointer = Pointer::keep();
+    choose_while_it_changes(false, true, move |item, n| match n {
+        4 => mouse(&pointer, item, &[NSEventType::MouseMoved]),
         CHOICE => mouse(
+            &pointer,
             item,
             &[NSEventType::LeftMouseDown, NSEventType::LeftMouseUp],
         ),
