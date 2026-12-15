@@ -408,7 +408,8 @@ fn only(driver: &GtkTestDriver, kind: WidgetKind) -> WidgetId {
 fn assistive_input(driver: &mut GtkTestDriver) {
     use WidgetKind as K;
     let act = |driver: &mut GtkTestDriver, id| {
-        driver.a11y_do_action(id, 0).expect("AT-SPI");
+        // An insensitive window's controls offer none: refused already.
+        let _ = driver.a11y_do_action(id, 0);
     };
     let press = find_text(driver, "Press");
     act(driver, press);
@@ -433,7 +434,17 @@ fn assistive_input(driver: &mut GtkTestDriver) {
     let large = rows.and_then(|rows| rows.last_child());
     large.expect("its second row").activate();
     drop_down(driver).set_selected(1);
-    driver.pump(SETTLE);
+    wait_out(driver);
+}
+
+/// Run the loop for longer than the quarter of a second GTK takes to report
+/// a button it was told to press. `pump` returns once the loop is idle.
+fn wait_out(driver: &mut GtkTestDriver) {
+    let end = std::time::Instant::now() + Duration::from_millis(500);
+    while std::time::Instant::now() < end {
+        driver.pump(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 fn drop_down(driver: &GtkTestDriver) -> gtk4::DropDown {
@@ -564,9 +575,11 @@ fn an_app_wide_alert_refuses_assistive_answers_to_others() {
     ui.run_on_ui(move || show(app)).unwrap();
     driver.pump(SETTLE);
     for button in ["Noted", "Agreed"] {
-        driver.a11y_press_named(button).expect("the button");
+        // Without libadwaita the sheet's dialog is insensitive, and offers no
+        // action.
+        let _ = driver.a11y_press_named(button);
     }
-    driver.pump(SETTLE);
+    wait_out(&mut driver);
     assert_eq!(logged(), [""; 0]);
     assert_eq!(driver.alerts().len(), 3);
     for (button, says) in [
@@ -575,7 +588,7 @@ fn an_app_wide_alert_refuses_assistive_answers_to_others() {
         ("Agreed", "Sheet: Some(0)"),
     ] {
         driver.a11y_press_named(button).expect("the button");
-        driver.pump(SETTLE);
+        wait_out(&mut driver);
         assert_eq!(logged(), [says]);
     }
 }
