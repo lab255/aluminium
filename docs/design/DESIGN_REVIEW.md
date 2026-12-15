@@ -1490,7 +1490,7 @@ WS-8 Phase D was in wave 5 and is now in wave 6.
 
 **Not in this plan** (each is a later workstream once the above lands): drag and drop, and with it dragging rows to reorder them; right-to-left layout (new APIs already use leading and trailing); bundled-resource images; iOS and Android; a WinUI 3 backend; a Qt backend for KDE. Moved into the plan by the 2026-12-12 amendment: tabs, split view and toolbar (WS-1 D, WS-10 B), overlay layout (WS-1 D), and a cross-platform icon set (WS-1 D). Moved into the plan on 2026-12-15: the virtualised list and table, and the date and colour pickers (wave 6); popovers arrived in waves 3 and 4.
 
-**Not Aluminium's job:** packaging, signing and updating an app. That belongs to the app. Appliance packages itself, and nothing here promises it a packaging tool.
+**Not Aluminium's job:** packaging, signing, distributing and updating apps. Appliance does that: it is the runtime, packaging and distribution layer on top of Aluminium, for apps in general. Aluminium builds no packaging tool. Appliance may later ask for the hooks it needs from the toolkit, such as the bundle id, the manifest and resource paths.
 
 ---
 
