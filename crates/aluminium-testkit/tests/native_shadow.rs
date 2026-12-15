@@ -78,6 +78,11 @@ mod native {
             "a_capture_shows_the_alert_that_is_up",
             a_capture_shows_the_alert_that_is_up,
         ),
+        #[cfg(not(target_os = "windows"))]
+        (
+            "a_capture_shows_the_context_menu_that_is_held",
+            a_capture_shows_the_context_menu_that_is_held,
+        ),
         #[cfg(target_os = "linux")]
         (
             "the_settings_shortcut_opens_gnomes_dialog_on_both_sides",
@@ -262,8 +267,7 @@ mod native {
         action: &'static str,
     ) -> Result<aluminium_testkit::visual::Image, String> {
         use aluminium_core::components::shell::{Alert, AlertAction};
-        use aluminium_core::WindowId;
-        use aluminium_testkit::{run, AlertResponse, Locator, Motion, Scenario, ScenarioTarget};
+        use aluminium_testkit::{AlertResponse, Locator, Scenario};
         let scenario = Scenario::new("alert", move || {
             App::new().window(
                 Window::new("Main", move || {
@@ -291,12 +295,77 @@ mod native {
         .respond_to_next_alert(AlertResponse::Hold)
         .click(Locator::test_id("ask"))
         .expect_alert(title);
+        captured(&scenario)
+    }
+
+    /// The main window after `scenario`, as a visual scene captures it.
+    #[cfg(not(target_os = "windows"))]
+    fn captured(
+        scenario: &aluminium_testkit::Scenario,
+    ) -> Result<aluminium_testkit::visual::Image, String> {
+        use aluminium_testkit::{run, Motion, ScenarioTarget};
         let (driver, _) = aluminium_testkit::native::launch_for_capture(scenario.app())?;
         let mut target = DriverTarget::new(driver, scenario.app());
         target.settle = std::time::Duration::from_millis(250);
         target.compare = false;
-        run(&scenario, &mut target).map_err(|e| e.to_string())?;
-        target.capture(WindowId(1), Motion::ComesToRest)
+        run(scenario, &mut target).map_err(|e| e.to_string())?;
+        target.capture(aluminium_core::WindowId(1), Motion::ComesToRest)
+    }
+
+    /// As for an alert: the items of a held context menu can be read in a
+    /// capture, in both appearances. The dark menu of macOS 26 was once
+    /// white on white.
+    #[cfg(not(target_os = "windows"))]
+    fn a_capture_shows_the_context_menu_that_is_held() -> Result<(), String> {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let case = || -> Result<(), String> {
+                let base = capture_a_menu(appearance, "Keep or drop", "Move it all")?;
+                let first = capture_a_menu(appearance, "drop or Keep", "Move it all")?;
+                let first = changed_line(&base, &first).map_err(|e| format!("first item: {e}"))?;
+                let last = capture_a_menu(appearance, "Keep or drop", "all it Move")?;
+                let last = changed_line(&base, &last).map_err(|e| format!("last item: {e}"))?;
+                if last.start < first.end {
+                    return Err(format!("the items are at {first:?} and {last:?}"));
+                }
+                Ok(())
+            };
+            case().map_err(|e| format!("{appearance:?}: {e}"))?;
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn capture_a_menu(
+        appearance: Appearance,
+        first: &'static str,
+        last: &'static str,
+    ) -> Result<aluminium_testkit::visual::Image, String> {
+        use aluminium_testkit::{Locator, Scenario};
+        let scenario = Scenario::new("context menu", move || {
+            App::new().window(
+                Window::new("Main", move || {
+                    Column::new()
+                        .padding(16.0)
+                        .gap(4.0)
+                        .child(Surface::new().height(40.0).test_id("card").context_menu(
+                            move || {
+                                Menu::new("")
+                                    .item(MenuItem::new(first, || {}))
+                                    .separator()
+                                    .item(MenuItem::new(last, || {}))
+                            },
+                        ))
+                        .children((0..12).map(|_| View::from(Text::new("Left of the middle"))))
+                        .into()
+                })
+                .size(640.0, 480.0),
+            )
+        })
+        .system_appearance(appearance)
+        .hold_next_context_menu()
+        .secondary_click(Locator::test_id("card"), 200.0, 12.0)
+        .expect_context_menu(&[first, last]);
+        captured(&scenario)
     }
 
     #[cfg(target_os = "linux")]
