@@ -16,7 +16,7 @@ use aluminium_macos::{LogStats, MacosTestDriver};
 use objc2::rc::Retained;
 use objc2_app_kit::{NSScrollView, NSTextView};
 
-use super::common::{driver, find_text, only, SETTLE};
+use super::common::{driver, find_text, only, wait_for, QUIET, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
@@ -124,7 +124,7 @@ fn run(driver: &mut MacosTestDriver, action: &Action, f: impl FnMut() + 'static)
     *action.borrow_mut() = Some(Box::new(f));
     let button = find_text(driver, "Run");
     driver.perform(button, NativeAction::Click);
-    driver.pump(Duration::from_millis(60));
+    driver.run_for(Duration::from_millis(60));
 }
 
 fn append(driver: &mut MacosTestDriver, action: &Action, log: &LogHandle, text: String) {
@@ -453,7 +453,7 @@ fn a_clicked_log_keeps_first_responder_for_selecting_and_copying() {
     driver
         .pointer_up(window, x, y, PointerButton::Primary)
         .expect("release");
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     let responder = native.firstResponder().expect("a first responder");
     assert!(
         responder.downcast_ref::<NSTextView>().is_some(),
@@ -551,11 +551,9 @@ fn a_sender_on_worker_threads_appends_through_the_waker() {
         w.join().unwrap();
     }
     // Only the waker gets the text onto the UI thread: pump until it has.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while driver.log_line_count(id) != Some(500) && Instant::now() < deadline {
-        driver.pump(Duration::from_millis(20));
-    }
-    assert_eq!(driver.log_line_count(id), Some(500), "capped");
+    wait_for(&mut driver, "the lines, capped", |d| {
+        d.log_line_count(id) == Some(500) && d.log_text(id).is_some_and(|t| t.ends_with(" 2499\n"))
+    });
     let text = driver.log_text(id).expect("text");
     assert!(text.ends_with(" 2499\n"), "{}", &text[text.len() - 40..]);
     driver.pump(SETTLE);
@@ -573,10 +571,9 @@ fn a_flood_from_a_sender_arrives_over_several_batches() {
     std::thread::spawn(move || sender.append(sent))
         .join()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while driver.log_line_count(id) != Some(100_000) && Instant::now() < deadline {
-        driver.pump(Duration::from_millis(20));
-    }
+    wait_for(&mut driver, "every line", |d| {
+        d.log_line_count(id) == Some(100_000)
+    });
     assert_eq!(driver.log_text(id).as_deref(), Some(text.as_str()));
     let edits = driver.log_stats(id).expect("log view").edits - before.edits;
     assert!(edits >= 4, "one edit per batch, not {edits}");
@@ -613,7 +610,7 @@ fn following_keeps_the_horizontal_offset_the_user_chose() {
     driver.pump(SETTLE);
     let reading = driver.log_top_line(id);
     append(&mut driver, &action, &log, long_line());
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     assert_eq!(driver.log_top_line(id), reading, "not pulled back");
     assert_eq!(driver.log_at_end(id), Some(false));
     assert_eq!(scroll.documentVisibleRect().origin.x, 150.0);
@@ -676,7 +673,7 @@ fn a_log_mounted_in_an_open_window_follows_its_held_text() {
         driver.pump(SETTLE);
         let reading = driver.log_top_line(id);
         sender.append(numbered(120, 140));
-        driver.pump(SETTLE);
+        driver.run_for(QUIET);
         assert_eq!(driver.log_top_line(id), reading, "not pulled back");
         assert_eq!(driver.log_at_end(id), Some(false));
     }

@@ -18,7 +18,7 @@ use aluminium_macos::MacosTestDriver;
 use objc2_app_kit::{NSVisualEffectMaterial, NSVisualEffectView};
 use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo, NSRect};
 
-use super::common::{driver, find_text, only, SETTLE};
+use super::common::{driver, find_text, only, QUIET, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
@@ -261,11 +261,11 @@ fn return_clicks_an_enabled_default_role_surface_before_the_default_button() {
     assert_eq!((surface.get(), button.get()), (1, 0), "the surface first");
     let hide = find_text(&driver, "Hide");
     driver.perform(hide, NativeAction::Click);
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     driver
         .key_press(WINDOW, Key::Enter, Modifiers::NONE)
         .expect("Return");
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     assert_eq!(
         (surface.get(), button.get()),
         (1, 1),
@@ -286,7 +286,7 @@ fn return_clicks_an_enabled_default_role_surface_before_the_default_button() {
     driver
         .key_press(WINDOW, Key::Enter, Modifiers::NONE)
         .expect("Return");
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     assert_eq!(
         (surface.get(), button.get()),
         (1, 2),
@@ -433,11 +433,11 @@ fn a_themed_default_behind_a_modal_dialog_does_not_take_return() {
     );
     let offer = find_text(&driver, "Offer OK");
     driver.perform(offer, NativeAction::Click);
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     driver
         .key_press(WINDOW, Key::Enter, Modifiers::NONE)
         .expect("Return");
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     assert_eq!(
         (behind.get(), inside.get()),
         (0, 1),

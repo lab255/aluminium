@@ -227,7 +227,7 @@ define_class!(
             let Some(shared) = self.ivars().shared.upgrade() else { return };
             let id = {
                 let st = shared.state.borrow();
-                if st.applying { return; }
+                if st.applying || st.timers_held { return; }
                 st.timer_by_ptr
                     .get(&(sender as *const AnyObject as usize))
                     .copied()

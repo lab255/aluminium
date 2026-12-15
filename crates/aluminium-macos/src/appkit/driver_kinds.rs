@@ -39,6 +39,9 @@ thread_local! {
         const { std::cell::RefCell::new(VecDeque::new()) };
 }
 
+/// How long AppKit may take to finish a wheel's scroll.
+const WHEEL_REST: Duration = Duration::from_millis(250);
+
 impl MacosTestDriver {
     // ---- status items, quitting, reopening -------------------------------
 
@@ -435,6 +438,50 @@ impl MacosTestDriver {
         let event = NSEvent::eventWithCGEvent(&cg).ok_or("no NSEvent for the scroll")?;
         scroll.scrollWheel(&event);
         self.pump_slice(Duration::from_millis(20));
+        Ok(())
+    }
+
+    /// Turn the mouse wheel `notches` (positive: up, towards the start)
+    /// with the pointer at `(x, y)` in `window`'s content (top-left
+    /// origin): wheel events with line deltas, as a mouse sends them,
+    /// delivered through the window's `sendEvent:` to the view its own hit
+    /// test finds there. Returns once the view is at rest (AppKit can
+    /// animate a wheel's scroll).
+    pub fn wheel(
+        &mut self,
+        window: aluminium_core::WindowId,
+        (x, y): (f32, f32),
+        notches: i32,
+    ) -> Result<(), String> {
+        let native = self
+            .window(window)
+            .ok_or_else(|| format!("no window {}", window.0))?;
+        // The core's coordinates are the root's (see `mouse_event`).
+        let root: Retained<NSView> = match self.shared.state.borrow().windows.get(&window) {
+            Some(entry) => entry.root.clone().into_super(),
+            None => native.contentView().ok_or("no content view")?,
+        };
+        let at = root.convertPoint_toView(super::context_menu::view_point(&root, x, y), None);
+        // CoreGraphics counts from the top of the screen with the menu bar.
+        let top = objc2_app_kit::NSScreen::screens(self.mtm)
+            .firstObject()
+            .ok_or("no screen")?
+            .frame()
+            .size
+            .height;
+        for _ in 0..notches.unsigned_abs() {
+            let lines = 3 * notches.signum();
+            let event =
+                CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Line, 1, lines, 0, 0)
+                    .ok_or("no scroll event")?;
+            // An `NSEvent` made from a `CGEvent` has no window, so its
+            // location is the one on the screen, and the window's hit test
+            // takes that for its own.
+            CGEvent::set_location(Some(&event), NSPoint::new(at.x, top - at.y));
+            let event = NSEvent::eventWithCGEvent(&event).ok_or("no NSEvent for the scroll")?;
+            native.sendEvent(&event);
+        }
+        self.run_for(WHEEL_REST);
         Ok(())
     }
 

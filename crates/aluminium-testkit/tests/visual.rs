@@ -32,7 +32,7 @@
 use aluminium_core::Appearance;
 use aluminium_testkit::polish::scenes::{self, Fault};
 use aluminium_testkit::visual::{self, Capture, Image, Outcome, Tolerance};
-use aluminium_testkit::{run, DriverTarget, HeadlessDriver, Scenario};
+use aluminium_testkit::{run, DriverTarget, HeadlessDriver, Scenario, ScenarioTarget};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
@@ -191,15 +191,32 @@ fn find(name: &str) -> Result<Option<SceneSpec>, String> {
         .find(|s| s.name == name))
 }
 
-/// The scenario a scene runs: settle in the requested appearance, then
-/// capture.
+/// The scenario a scene runs: its steps, then the capture.
 fn scenario(spec: &SceneSpec) -> Scenario {
     let mut s = (spec.build)();
     s.name = spec.name.clone();
-    if spec.appearance != Appearance::Light {
-        s = s.system_appearance(spec.appearance);
-    }
     s.capture(spec.name.clone())
+}
+
+/// Run a scene on `target`: the requested appearance first, then the
+/// scene, so that whatever its steps open is drawn in that appearance, as
+/// for a user whose system is dark. (AppKit keeps the picture of a context
+/// menu from its opening: switched afterwards, the dark scene had a light
+/// menu.) The switch is a scenario of its own, so a step keeps its number
+/// in both appearances, which the expected-failure lists name.
+#[allow(clippy::result_large_err)] // as `run`, whose result it returns
+fn run_scene(
+    spec: &SceneSpec,
+    scenario: &Scenario,
+    target: &mut impl ScenarioTarget,
+) -> Result<aluminium_testkit::Report, aluminium_testkit::ScenarioError> {
+    if spec.appearance != Appearance::Light {
+        let mut switch = (spec.build)();
+        switch.name = spec.name.clone();
+        switch.steps.clear();
+        run(&switch.system_appearance(spec.appearance), target)?;
+    }
+    run(scenario, target)
 }
 
 // ---- the child -------------------------------------------------------------
@@ -229,10 +246,10 @@ fn child(name: &str) -> i32 {
         e.to_string()
     };
     let report = match mode() {
-        Mode::Native => run_native(&scenario).and_then(|r| r.map_err(record)),
+        Mode::Native => run_native(&spec, &scenario).and_then(|r| r.map_err(record)),
         _ => {
             let mut target = DriverTarget::new(HeadlessDriver::new(scenario.app()), scenario.app());
-            run(&scenario, &mut target).map_err(record)
+            run_scene(&spec, &scenario, &mut target).map_err(record)
         }
     };
     match report {
@@ -258,16 +275,15 @@ type NativeRun =
     Result<Result<aluminium_testkit::Report, aluminium_testkit::ScenarioError>, String>;
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-fn run_native(scenario: &Scenario) -> NativeRun {
+fn run_native(spec: &SceneSpec, scenario: &Scenario) -> NativeRun {
     // Production metrics (the platform's text measurer and measured
     // control metrics), as a user sees the app. Its frames are not the
     // headless reference's, so nothing is compared with the shadow: the
     // layout recorded is the native one.
-    let mut driver = aluminium_testkit::native::launch_production(scenario.app())?;
-    // Deterministic (DESIGN_SYSTEM.md §9.2): reduced motion held, the
-    // accent pinned or recorded. Opaque materials come from the child's
-    // environment (`spawn`).
-    let accent = aluminium_testkit::native::steady_for_capture(&mut driver);
+    // Deterministic (DESIGN_SYSTEM.md §9.2): reduced motion and the core's
+    // timers held, the accent pinned or recorded. Opaque materials come
+    // from the child's environment (`spawn`).
+    let (driver, accent) = aluminium_testkit::native::launch_for_capture(scenario.app())?;
     let mut target = DriverTarget::new(driver, scenario.app());
     target.settle = NATIVE_SETTLE;
     target.compare = false;
@@ -282,7 +298,7 @@ fn run_native(scenario: &Scenario) -> NativeRun {
             .ui
             .set_environment(aluminium_core::Environment::default());
     }
-    let result = run(scenario, &mut target);
+    let result = run_scene(spec, scenario, &mut target);
     drop(target);
     Ok(result.map(|mut report| {
         for capture in &mut report.captures {
@@ -293,7 +309,7 @@ fn run_native(scenario: &Scenario) -> NativeRun {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-fn run_native(_: &Scenario) -> NativeRun {
+fn run_native(_: &SceneSpec, _: &Scenario) -> NativeRun {
     Err("this platform has no native backend".into())
 }
 

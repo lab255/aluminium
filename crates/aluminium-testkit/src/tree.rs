@@ -105,6 +105,26 @@ impl Tree {
         false
     }
 
+    /// The widgets showing exactly `text`.
+    pub fn showing(&self, text: &str) -> Vec<WidgetId> {
+        self.nodes
+            .iter()
+            .filter(|n| n.state.as_ref().and_then(|s| s.text.as_deref()) == Some(text))
+            .map(|n| n.id)
+            .collect()
+    }
+
+    /// The window `id` is in.
+    pub fn window_of(&self, id: WidgetId) -> Option<WindowId> {
+        let mut parent = self.node(id)?.parent;
+        loop {
+            if let NativeParent::Window(window) = parent {
+                return Some(window);
+            }
+            parent = self.node(container_of(parent)?)?.parent;
+        }
+    }
+
     /// Nodes in document order.
     pub fn in_order(&self) -> Vec<&NodeInfo> {
         let mut nodes: Vec<&NodeInfo> = self.nodes.iter().collect();

@@ -930,7 +930,7 @@ pub(super) fn handle_top_level(
         WM_MOUSEWHEEL => on_top_level_wheel(shared, wparam, lparam),
         WM_TIMER => {
             let id = wparam.0 as u64;
-            if shared.state.borrow().timers.contains_key(&id) {
+            if !shared.timers_held.get() && shared.state.borrow().timers.contains_key(&id) {
                 dispatch_event(shared, Event::Tick { id });
             }
             Some(LRESULT(0))

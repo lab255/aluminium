@@ -15,7 +15,7 @@ use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{NSCursor, NSWindow, NSWindowStyleMask};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
-use super::common::{driver, find_text, make_key, SETTLE};
+use super::common::{driver, find_text, make_key, wait_for, QUIET, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
@@ -54,6 +54,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "pointer::a_press_on_a_view_that_tracks_the_mouse_is_released_in_its_loop",
         a_press_on_a_view_that_tracks_the_mouse_is_released_in_its_loop,
+    ),
+    (
+        "pointer::the_wheel_scrolls_the_view_under_the_pointer",
+        the_wheel_scrolls_the_view_under_the_pointer,
     ),
 ];
 
@@ -223,7 +227,7 @@ fn hover_moves_go_to_the_widget_under_the_pointer() {
     driver
         .pointer_move(WindowId(1), tx + 5.0, ty + 5.0)
         .unwrap();
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     assert_eq!(take_log(), ["pad move 150,70"]);
 }
 
@@ -248,7 +252,7 @@ fn the_secondary_button_and_click_counts_are_reported() {
     driver
         .pointer_up(w, x + 160.0, y + 80.0, PointerButton::Secondary)
         .unwrap();
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     assert_eq!(
         take_log(),
         ["pad down secondary 150,80", "pad up secondary 160,80"]
@@ -266,7 +270,7 @@ fn the_secondary_button_and_click_counts_are_reported() {
     driver
         .pointer_up(w, x + 150.0, y + 80.0, PointerButton::Primary)
         .unwrap();
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     assert_eq!(
         take_log(),
         ["pad down primary 150,80 x2", "pad up primary 150,80 x2"]
@@ -319,7 +323,7 @@ fn presses_go_through_labels_and_plain_surfaces_but_not_controls() {
     driver
         .pointer_up(w, bx + 5.0, by + 5.0, PointerButton::Primary)
         .unwrap();
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     assert!(
         take_log().iter().all(|e| !e.starts_with("pad")),
         "the button's press reached the pad"
@@ -352,12 +356,14 @@ fn losing_key_status_cancels_the_capture() {
     // SAFETY: the window is closed below, before it is released.
     unsafe { other.setReleasedWhenClosed(false) };
     other.makeKeyAndOrderFront(None);
-    driver.pump(SETTLE);
+    wait_for(&mut driver, "the window lost key status", |_| {
+        !window.isKeyWindow()
+    });
     assert!(!window.isKeyWindow());
     driver
         .pointer_up(w, x + 60.0, y + 55.0, PointerButton::Primary)
         .unwrap();
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     other.close();
     assert_eq!(
         take_log(),
@@ -592,5 +598,70 @@ fn a_press_on_a_view_that_tracks_the_mouse_is_released_in_its_loop() {
         log.iter().any(|e| e.starts_with("pad down"))
             && log.iter().any(|e| e.starts_with("pad up")),
         "the next press: {log:?}"
+    );
+}
+
+/// `MacosTestDriver::wheel`: the scroll view under the pointer scrolls, by
+/// its own handling of the event, down and back up, and no other does.
+fn the_wheel_scrolls_the_view_under_the_pointer() {
+    let rows = || {
+        (0..40).fold(Column::new(), |column, n| {
+            column.child(Text::new(format!("Row {n}")))
+        })
+    };
+    let app = App::new().window(
+        Window::new("Wheel", move || {
+            Column::new()
+                .child(Scroll::new(rows()).height(120.0))
+                .child(Scroll::new(rows()).height(120.0))
+                .child(Text::new("Below"))
+                .into()
+        })
+        .size(300.0, 300.0),
+    );
+    let mut driver = driver(app);
+    let window = WindowId(1);
+    driver.window(window).unwrap().orderFront(None);
+    driver.pump(SETTLE);
+    let scrolls: Vec<WidgetId> = driver
+        .widget_ids()
+        .into_iter()
+        .filter(|&id| {
+            driver
+                .snapshot(id)
+                .is_some_and(|s| s.kind == WidgetKind::Scroll)
+        })
+        .collect();
+    let offsets = |driver: &MacosTestDriver| -> Vec<f64> {
+        scrolls
+            .iter()
+            .map(|&id| {
+                let view = driver.view(id).unwrap();
+                let scroll = view.downcast::<objc2_app_kit::NSScrollView>().unwrap();
+                scroll.documentVisibleRect().origin.y
+            })
+            .collect()
+    };
+    assert_eq!(offsets(&driver), [0.0, 0.0]);
+    let (x, y) = origin(&driver, scrolls[1]);
+    let over = (x + 50.0, y + 60.0);
+    driver.wheel(window, over, -3).unwrap();
+    let down = offsets(&driver);
+    assert_eq!(down[0], 0.0, "not the other one");
+    assert!(down[1] > 20.0, "scrolled down: {down:?}");
+    driver.wheel(window, over, 1).unwrap();
+    let up = offsets(&driver);
+    assert!(
+        0.0 < up[1] && up[1] < down[1],
+        "back up: {up:?} from {down:?}"
+    );
+    driver.wheel(window, over, 20).unwrap();
+    assert_eq!(offsets(&driver), [0.0, 0.0], "to the start and no further");
+    let (x, y) = origin(&driver, find_text(&driver, "Below"));
+    driver.wheel(window, (x + 5.0, y + 5.0), -3).unwrap();
+    assert_eq!(offsets(&driver), [0.0, 0.0], "over neither");
+    assert!(
+        driver.wheel(WindowId(9), over, 1).is_err(),
+        "no such window"
     );
 }

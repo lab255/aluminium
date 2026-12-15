@@ -24,7 +24,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{ns_string, NSArray, NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
-use super::common::{driver, make_key, only, SETTLE};
+use super::common::{driver, make_key, only, QUIET, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
@@ -527,7 +527,7 @@ fn search_field(driver: &MacosTestDriver) -> Retained<objc2_app_kit::NSSearchFie
 fn flush(driver: &mut MacosTestDriver) {
     let batch = driver.core().flush();
     driver.apply(batch);
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
 }
 
 /// `SetToolbarSearchText`: the field starts with the app's text and
