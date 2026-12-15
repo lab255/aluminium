@@ -169,7 +169,8 @@ mod native {
             use std::time::Instant;
             let app = App::new().window(
                 Window::new("Main", || {
-                    let buttons = ["One", "Two", "Three"].map(|title| View::from(Button::new(title)));
+                    let buttons =
+                        ["One", "Two", "Three"].map(|title| View::from(Button::new(title)));
                     Column::new().padding(16.0).children(buttons).into()
                 })
                 .size(320.0, 200.0),
