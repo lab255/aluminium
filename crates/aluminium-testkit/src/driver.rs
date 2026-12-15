@@ -277,6 +277,13 @@ pub trait TestDriverExt: BackendTestDriver {
     }
 }
 
+/// The time between two frames compared to see whether a window is at rest.
+const REST_FRAME: Duration = Duration::from_millis(25);
+/// How many frames in a row must equal the one before: a tenth of a second.
+const REST_FRAMES: usize = 4;
+/// How many frames to wait for that: three seconds and the captures' time.
+const REST_LIMIT: usize = 120;
+
 /// Runs scenarios against a native backend through its test driver.
 pub struct DriverTarget<D> {
     pub driver: D,
@@ -986,10 +993,36 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
         }
     }
 
-    /// The driver's rendering of the window, after letting it settle.
+    /// The driver's rendering of the window once it is at rest: after the
+    /// settle time, when [`REST_FRAMES`] frames in a row look the same. A
+    /// platform control can animate longer than any settle time and say
+    /// nothing about it (an `NSSwitch` slides for 0.8 s, drawn by AppKit
+    /// itself with no layer animation to ask about), so what is waited for
+    /// is the picture itself. A window that never rests (a spinner) is
+    /// taken as it is after [`REST_LIMIT`] frames, and its `source`, which
+    /// the report shows, says so.
     fn capture(&mut self, window: WindowId) -> Result<crate::visual::Image, String> {
         self.driver.pump(self.settle);
-        TestDriverExt::capture(&mut self.driver, window)
+        let mut image = TestDriverExt::capture(&mut self.driver, window)?;
+        let mut same = 0;
+        for _ in 0..REST_LIMIT {
+            self.driver.pump(REST_FRAME);
+            let next = TestDriverExt::capture(&mut self.driver, window)?;
+            let still = (next.width, next.height) == (image.width, image.height)
+                && next.pixels == image.pixels;
+            same = if still { same + 1 } else { 0 };
+            image = next;
+            if same == REST_FRAMES {
+                return Ok(image);
+            }
+        }
+        let source = image.source.take().unwrap_or_default();
+        image.source = Some(
+            format!("{source} (still changing)")
+                .trim_start()
+                .to_string(),
+        );
+        Ok(image)
     }
 
     /// The driver's dump, if it equals the shadow's; otherwise every

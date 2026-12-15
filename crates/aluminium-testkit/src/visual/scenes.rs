@@ -30,7 +30,7 @@
 //! | `type L "text"` | replace an input's text |
 //! | `submit L` | press Enter in an input |
 //! | `set L 42.5` | set a slider's or number input's value |
-//! | `select L 2` | choose item 2 (from 0) of a select or radio group |
+//! | `select L 2` | choose item 2 (from 0) of a select or radio group; a themed select is pressed and the item chosen from the menu it opens |
 //! | `spin L up` / `spin L down` | step a number input |
 //! | `focus L` | focus a widget |
 //! | `hover L` | put the pointer over a widget |

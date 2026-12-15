@@ -77,6 +77,11 @@ mod native {
             "a_click_on_a_suppression_alerts_destructive_button_reaches_gtk",
             linux::a_click_on_a_suppression_alerts_destructive_button_reaches_gtk,
         ),
+        #[cfg(target_os = "linux")]
+        (
+            "a_capture_waits_for_a_pending_layout",
+            linux::a_capture_waits_for_a_pending_layout,
+        ),
     ];
 
     /// A sidebar with settings: on Windows it ends in a Settings button,
@@ -152,6 +157,52 @@ mod native {
             run(scenario, &mut target)
                 .map(|_| ())
                 .map_err(|e| e.to_string())
+        }
+
+        /// A resize queued while no frame can run, as on a stalled machine:
+        /// GTK draws nothing of the window until it is laid out, so a
+        /// capture must wait for that rather than for a fixed time (#80's
+        /// first run: "the window painted nothing").
+        pub fn a_capture_waits_for_a_pending_layout() -> Result<(), String> {
+            use gtk4::glib;
+            use gtk4::prelude::{Cast as _, WidgetExt as _};
+            use std::time::Instant;
+            let app = App::new().window(
+                Window::new("Main", || {
+                    let buttons = ["One", "Two", "Three"].map(|title| View::from(Button::new(title)));
+                    Column::new().padding(16.0).children(buttons).into()
+                })
+                .size(320.0, 200.0),
+            );
+            let mut driver = aluminium_testkit::native::launch_production(app)?;
+            let window = driver
+                .driver
+                .window(aluminium_core::WindowId(1))
+                .ok_or("no window")?;
+            // The innermost widget: its resize marks everything above it, as
+            // a toast appearing does.
+            let mut inner: gtk4::Widget = window.upcast();
+            while let Some(child) = inner.first_child() {
+                inner = child;
+            }
+            let until = Instant::now() + Duration::from_millis(300);
+            // Above the frame clock's priority: it starves every frame.
+            glib::idle_add_local_full(glib::Priority::HIGH, move || {
+                inner.queue_resize();
+                if Instant::now() < until {
+                    glib::ControlFlow::Continue
+                } else {
+                    glib::ControlFlow::Break
+                }
+            });
+            let image = TestDriverExt::capture(&mut driver, aluminium_core::WindowId(1))?;
+            if image.is_blank() {
+                return Err("the capture is blank".into());
+            }
+            if Instant::now() < until {
+                return Err("the capture did not wait for the layout".into());
+            }
+            Ok(())
         }
 
         pub fn the_settings_shortcut_opens_gnomes_dialog_on_both_sides() -> Result<(), String> {

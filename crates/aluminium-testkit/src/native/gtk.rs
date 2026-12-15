@@ -720,7 +720,7 @@ impl TestDriverExt for NativeDriver {
             &caret,
             gtk4::STYLE_PROVIDER_PRIORITY_USER + 1,
         );
-        self.driver.pump(Duration::from_millis(20));
+        let painted = self.wait_until_painted(native.upcast_ref());
         // The backend's own capture first (`BackendTestDriver::capture`,
         // not the driver's inherent `capture`, which returns its own
         // type); the test kit's paintable only when it has none.
@@ -733,6 +733,7 @@ impl TestDriverExt for NativeDriver {
             || render(&native),
         );
         gtk4::style_context_remove_provider_for_display(&display, &caret);
+        painted?;
         let mut image = image?;
         // A held alert is a window of its own: draw it centred over this
         // one, where a compositing window manager attaches a modal dialog
@@ -752,6 +753,7 @@ impl TestDriverExt for NativeDriver {
             self.driver.context_menu_point(),
         ) {
             use gtk4::prelude::Cast as _;
+            self.wait_until_painted(popover.upcast_ref())?;
             let top = render_widget(popover.upcast_ref())?;
             let scale = f64::from(image.scale);
             image.draw_over(
@@ -761,6 +763,7 @@ impl TestDriverExt for NativeDriver {
             );
         }
         for dialog in held {
+            self.wait_until_painted(dialog.upcast_ref())?;
             let top = render_window(&dialog)?;
             let x = (i64::from(image.width) - i64::from(top.width)) / 2;
             let y = (i64::from(image.height) - i64::from(top.height)) / 2;
@@ -770,6 +773,67 @@ impl TestDriverExt for NativeDriver {
     }
 
     hooked_methods!(driver, before_input = adapt_input);
+}
+
+/// How long a window may take to paint a frame: far more than a loaded
+/// machine needs, so running out means it never will.
+const PAINT_TIMEOUT: Duration = Duration::from_secs(10);
+
+impl NativeDriver {
+    /// Pump until `widget`'s window has painted a frame that began after now
+    /// (with whatever was changed just before, styles included) and nothing
+    /// in it waits to be laid out again.
+    ///
+    /// GTK draws nothing of a widget whose allocation is pending
+    /// (`gtk_widget_snapshot` returns early), and any queued resize marks
+    /// the window's own. A capture after a fixed time therefore came out
+    /// empty ("the window painted nothing") whenever a slow frame left a
+    /// resize queued (#80's first run, `gallery.feedback-toast.dark`).
+    fn wait_until_painted(&mut self, widget: &gtk4::Widget) -> Result<(), String> {
+        use std::{cell::Cell, rc::Rc};
+        let clock = widget
+            .frame_clock()
+            .ok_or("the window has no frame clock: it is not realized")?;
+        let frame = Rc::new(Cell::new(false));
+        let seen = frame.clone();
+        let handler = clock.connect_after_paint(move |_| seen.set(true));
+        widget.queue_draw();
+        let deadline = Instant::now() + PAINT_TIMEOUT;
+        let painted = loop {
+            if frame.get() && paints(widget) {
+                break true;
+            }
+            if Instant::now() >= deadline {
+                break false;
+            }
+            self.driver.pump(Duration::from_millis(5));
+        };
+        clock.disconnect(handler);
+        if painted {
+            return Ok(());
+        }
+        Err(format!(
+            "the window painted nothing for {} s ({}, mapped: {})",
+            PAINT_TIMEOUT.as_secs(),
+            if frame.get() {
+                "its layout stayed pending"
+            } else {
+                "no frame was drawn"
+            },
+            widget.is_mapped()
+        ))
+    }
+}
+
+/// Whether `widget` draws anything now: not while its layout is pending.
+fn paints(widget: &gtk4::Widget) -> bool {
+    let snapshot = gtk4::Snapshot::new();
+    gtk4::WidgetPaintable::new(Some(widget)).snapshot(
+        &snapshot,
+        f64::from(widget.width()),
+        f64::from(widget.height()),
+    );
+    snapshot.to_node().is_some()
 }
 
 /// The window rendered in process (see [`GtkDriver`]'s `capture`).

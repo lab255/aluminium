@@ -4,6 +4,7 @@
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
 use aluminium_core::prelude::*;
 use aluminium_core::{Environment, NativeParent, WidgetId, WidgetKind, WindowId};
+use aluminium_testkit::visual::Image;
 use aluminium_testkit::{
     run, DriverTarget, Expect, HeadlessDriver, HeadlessTarget, Input, Locator, Scenario,
     ScenarioTarget, TestDriverExt, WindowAction, WindowReadback,
@@ -27,6 +28,11 @@ struct Faulty {
     shifted: Option<(WidgetId, f32)>,
     /// The pointer presses the driver received, in window coordinates.
     presses: Vec<(f32, f32)>,
+    /// What each capture in turn shows, one shade a frame; the last one
+    /// from then on. Empty: the driver renders nothing.
+    frames: Vec<u8>,
+    /// How many captures were taken.
+    captures: usize,
 }
 
 impl Faulty {
@@ -39,6 +45,8 @@ impl Faulty {
             unmounted: None,
             shifted: None,
             presses: Vec::new(),
+            frames: Vec::new(),
+            captures: 0,
         }
     }
 }
@@ -85,6 +93,12 @@ impl TestDriverExt for Faulty {
             self.presses.push((*x, *y));
         }
         self.inner.input(input)
+    }
+    fn capture(&mut self, _: WindowId) -> Result<Image, String> {
+        let last = self.frames.len().checked_sub(1).ok_or("no pixels")?;
+        let shade = self.frames[self.captures.min(last)];
+        self.captures += 1;
+        Ok(Image::filled(2, 2, [shade, shade, shade, 255]))
     }
     fn native_tree(&self, windows: &[WindowId]) -> Option<Vec<(WidgetId, Option<NativeParent>)>> {
         let mut tree = self.inner.native_tree(windows)?;
@@ -636,4 +650,32 @@ fn a_drop_down_the_platform_did_not_choose_from_fails() {
             .contains("but the platform shows Some(\"Apple\")"),
         "{error}"
     );
+}
+
+/// The capture of a driver showing `frames`: its shade, its source and how
+/// many frames were taken.
+fn captured(frames: Vec<u8>) -> (u8, Option<String>, usize) {
+    let mut driver = Faulty::new(labelled());
+    driver.frames = frames;
+    let mut target = DriverTarget::new(driver, labelled());
+    let image = target.capture(WindowId(1)).unwrap();
+    (image.pixels[0], image.source, target.driver.captures)
+}
+
+/// A control animating past the settle time (AppKit's switch, 0.8 s) is
+/// captured once it is at rest, not in the middle of its slide.
+#[test]
+fn a_capture_waits_for_the_window_to_come_to_rest() {
+    // At rest already: the frames that show it, no more.
+    assert_eq!(captured(vec![9]), (9, None, 5));
+    // Sliding for 40 frames, holding one shade for a moment on the way.
+    let mut slide: Vec<u8> = (0..40).collect();
+    slide.splice(20..20, [20, 20]);
+    slide.push(200);
+    let (shade, source, _) = captured(slide);
+    assert_eq!((shade, source), (200, None));
+    // A spinner never rests: captured all the same, and marked.
+    let (_, source, frames) = captured((0..=255).collect());
+    assert_eq!(source.as_deref(), Some("(still changing)"));
+    assert_eq!(frames, 121);
 }

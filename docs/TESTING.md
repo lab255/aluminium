@@ -645,6 +645,15 @@ every example's scenes (below) and the polish settings scene. It compares each w
    pixels. §9.2 sets the region threshold in device pixels, so it is the
    same at every scale.
 
+**When a capture is taken.** Never after a fixed time alone.
+`DriverTarget::capture` waits until the window is at rest: four frames in a
+row, 25 ms apart, with the same pixels. An AppKit switch slides for 0.8 s
+after a click and reports no animation, so only its picture tells. A window
+that still changes after 120 frames (a spinner) is captured as it is, and the
+report's pixel source says `(still changing)`. On GTK each capture first
+waits for a frame drawn after its own style change with no layout pending,
+because GTK draws nothing of a widget that waits to be laid out.
+
 **Scale.** Hosted runners have 1× displays and a capture renders at the
 window's own backing scale, so every committed baseline is 1×. Real 2×
 captures (a 2× display or a forced backing scale) are deferred to wave 5;
@@ -737,7 +746,10 @@ shell's alerts are sheets, drawn over the window without the window
 server's shadow; an app-modal alert cannot be held), `resize W H`, `wait MS`,
 `expect-shown "text"`, `expect-alert "Title"`, `expect-context-menu
 "Item" …` (a held menu's top-level items, a submenu as `"Title ▸"`),
-`expect-absent L`. A locator `L` is `"text"`,
+`expect-absent L`. `select` chooses from the platform's own
+pop-up or from a drop-down Aluminium draws (a themed `Select`): there it
+presses the control, waits for the menu it opens and chooses the item, and
+fails unless the control then shows it. A locator `L` is `"text"`,
 `placeholder "text"`, `id name` (a `.test_id()`), `label "name"` (the
 accessible name, `.a11y_label()`), `role default` /
 `role cancel` / `role destructive` (a dialog's button by its role) or
