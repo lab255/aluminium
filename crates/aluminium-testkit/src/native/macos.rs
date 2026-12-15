@@ -681,8 +681,24 @@ fn draw_sheet(
     let sheet_content = sheet.contentView().ok_or("the sheet has no content view")?;
     // SAFETY: `superview` is a weak property; the sheet is on screen.
     let frame_view = unsafe { sheet_content.superview() }.unwrap_or(sheet_content);
+    // macOS 26 caches the alert's glass as opaque white, in a dark
+    // appearance too, where the alert's text is white. It is a view beside
+    // the content (`NSGlassView`, an AppKit class matched by name; macOS 27
+    // has none there): hide it for the capture only.
+    let glass: Vec<_> = frame_view
+        .subviews()
+        .iter()
+        .filter(|v| !v.isHidden() && v.class().name().to_string_lossy().contains("NSGlassView"))
+        .collect();
+    for view in &glass {
+        view.setHidden(true);
+    }
     frame_view.displayIfNeeded();
-    let mut top = cache_display(&frame_view, frame_view.bounds())?;
+    let top = cache_display(&frame_view, frame_view.bounds());
+    for view in &glass {
+        view.setHidden(false);
+    }
+    let mut top = top?;
     // An alert's window is clear behind its material; the material's
     // opaque fallback is the window background, as under its parent.
     top.flatten_over(background_of(window));

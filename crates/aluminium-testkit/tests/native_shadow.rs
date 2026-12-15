@@ -165,9 +165,17 @@ mod native {
     /// app's, outside what the app drew (libadwaita's `AdwAlertDialog`):
     /// either way a capture of the window shows it, as the user sees it.
     /// The GTK alert scenes were once captured without their alert, and
-    /// passed.
+    /// passed; the dark ones of macOS 26 had its white text on white.
     #[cfg(not(target_os = "windows"))]
     fn a_capture_shows_the_alert_that_is_up() -> Result<(), String> {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            capture_an_alert(appearance).map_err(|e| format!("{appearance:?}: {e}"))?;
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn capture_an_alert(appearance: Appearance) -> Result<(), String> {
         use aluminium_core::components::shell::{Alert, AlertAction};
         use aluminium_core::WindowId;
         use aluminium_testkit::{run, AlertResponse, Locator, Scenario};
@@ -198,6 +206,9 @@ mod native {
         let mut target = DriverTarget::new(driver, scenario.app());
         target.settle = std::time::Duration::from_millis(250);
         target.compare = false;
+        let turn = Scenario::new("appearance", || unreachable!("the app runs already"))
+            .system_appearance(appearance);
+        run(&turn, &mut target).map_err(|e| e.to_string())?;
         let image = TestDriverExt::capture(&mut target.driver, WindowId(1))?;
         let see_through = image.pixels.as_chunks::<4>().0.iter().any(|p| p[3] < 255);
         if see_through {
@@ -215,13 +226,27 @@ mod native {
             .click(Locator::test_id("ask"))
             .expect_alert("Discard your changes?");
         run(&scenario, &mut target).map_err(|e| e.to_string())?;
-        let after = middle(&TestDriverExt::capture(&mut target.driver, WindowId(1))?);
+        let image = TestDriverExt::capture(&mut target.driver, WindowId(1))?;
+        let after = middle(&image);
         // Its text and buttons; a window that is only dimmed has one colour.
         if after < 0.02 {
             return Err(format!(
                 "the alert is up, but the capture does not show it: {:.2}% of the window's \
                  middle is not background",
                 after * 100.0
+            ));
+        }
+        // Only the text and the symbols of a dark alert are white.
+        let pixels = image.pixels.as_chunks::<4>().0;
+        let white = pixels
+            .iter()
+            .filter(|p| p[..3].iter().all(|c| *c >= 250))
+            .count();
+        let white = white as f64 / pixels.len() as f64;
+        if appearance == Appearance::Dark && white > 0.05 {
+            return Err(format!(
+                "the dark alert is on white, its text unreadable: {:.0}% of the capture is white",
+                white * 100.0
             ));
         }
         Ok(())
