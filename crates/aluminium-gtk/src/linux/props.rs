@@ -520,6 +520,15 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                 if let Some(class) = role.and_then(super::adw::role_class) {
                     canvas.add_css_class(class);
                 }
+                // Nothing inside covers a popover's rounded corners, as in
+                // GTK's own.
+                canvas.set_overflow(
+                    if role == Some(aluminium_core::protocol::SurfaceRole::Popover) {
+                        gtk4::Overflow::Hidden
+                    } else {
+                        gtk4::Overflow::Visible
+                    },
+                );
             }
         }
         Prop::SplitPanes(panes) => {

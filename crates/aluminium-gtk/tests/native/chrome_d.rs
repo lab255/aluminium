@@ -22,6 +22,10 @@ use std::time::Duration;
 
 pub const CASES: &[Case] = &[
     (
+        "a_popover_surface_looks_like_gtks_popover",
+        a_popover_surface_looks_like_gtks_popover,
+    ),
+    (
         "backend_instances_leave_no_libadwaita_resources_behind",
         backend_instances_leave_no_libadwaita_resources_behind,
     ),
@@ -917,4 +921,138 @@ fn backend_instances_leave_no_libadwaita_resources_behind() {
     let (providers, handlers) = GtkTestDriver::libadwaita_resources();
     assert_eq!(handlers, before, "no handler outlives its instance");
     assert!(providers <= 1, "the role rules, once per display");
+}
+
+/// Pixels of a picture of a widget, premultiplied over `over`.
+struct Picture {
+    width: usize,
+    pixels: Vec<[f32; 3]>,
+}
+
+/// GTK's own popover of `size` (arrowless, as a drop-down's list is), drawn
+/// `margin` points in from the corner of a picture, over `over`.
+fn real_popover(size: (i32, i32), margin: i32, over: f32) -> Picture {
+    let window = gtk4::Window::builder()
+        .default_width(400)
+        .default_height(300)
+        .build();
+    let anchor = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    window.set_child(Some(&anchor));
+    window.present();
+    let popover = gtk4::Popover::builder()
+        .has_arrow(false)
+        .autohide(false)
+        .build();
+    let content = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    popover.set_child(Some(&content));
+    popover.set_parent(&anchor);
+    let contents = content.parent().expect("the popover's contents");
+    popover.popup();
+    let run = |ms: u64| {
+        let until = std::time::Instant::now() + Duration::from_millis(ms);
+        while std::time::Instant::now() < until {
+            gtk4::glib::MainContext::default().iteration(false);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    run(300);
+    let (_, natural, _, _) = contents.measure(gtk4::Orientation::Horizontal, -1);
+    // Its hairline goes round the content, outside `size`.
+    content.set_size_request(size.0 + 2 - natural, size.1 + 2 - natural);
+    run(500);
+    let bounds = contents.compute_bounds(&popover).expect("its contents");
+    let (dx, dy) = (
+        (margin - 1) as f32 - bounds.x(),
+        (margin - 1) as f32 - bounds.y(),
+    );
+    let (width, height) = (size.0 + 2 * margin, size.1 + 2 * margin);
+    let snapshot = gtk4::Snapshot::new();
+    snapshot.translate(&gtk4::graphene::Point::new(dx, dy));
+    gtk4::WidgetPaintable::new(Some(&popover)).snapshot(
+        &snapshot,
+        f64::from(popover.width()),
+        f64::from(popover.height()),
+    );
+    let node = snapshot.to_node().expect("a drawing");
+    let frame = gtk4::graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
+    let texture = popover
+        .renderer()
+        .expect("a renderer")
+        .render_texture(&node, Some(&frame));
+    let mut bytes = vec![0u8; (width * height * 4) as usize];
+    let mut download = gtk4::gdk::TextureDownloader::new(&texture);
+    download.set_format(gtk4::gdk::MemoryFormat::R8g8b8a8Premultiplied);
+    let (data, stride) = download.download_bytes();
+    for y in 0..height as usize {
+        let row = y * width as usize * 4;
+        bytes[row..row + width as usize * 4]
+            .copy_from_slice(&data[y * stride..y * stride + width as usize * 4]);
+    }
+    popover.unparent();
+    window.destroy();
+    let pixels = bytes
+        .chunks_exact(4)
+        .map(|p| {
+            let rest = over * (1.0 - f32::from(p[3]) / 255.0);
+            [0, 1, 2].map(|c| f32::from(p[c]) + rest)
+        })
+        .collect();
+    Picture {
+        width: width as usize,
+        pixels,
+    }
+}
+
+/// A popover-role surface looks like GTK's own popover in light and dark:
+/// background, corner radius, border and the shadow around it, pixel by
+/// pixel. (The contract's popover has no arrow: the core does not tell the
+/// backend what it points at.)
+fn a_popover_surface_looks_like_gtks_popover() {
+    const SIZE: (i32, i32) = (160, 100);
+    const MARGIN: i32 = 24;
+    if !GtkTestDriver::uses_libadwaita() {
+        return;
+    }
+    for (appearance, over) in [(Appearance::Light, 250u8), (Appearance::Dark, 36)] {
+        let mut driver = boot(
+            App::new().window(
+                Window::new("Popover", move || {
+                    Surface::new()
+                        .grow()
+                        .background(Rgba::rgb(over, over, over))
+                        .padding(MARGIN as f32)
+                        .child(
+                            Surface::new()
+                                .role(SurfaceRole::Popover)
+                                .width(SIZE.0 as f32)
+                                .height(SIZE.1 as f32),
+                        )
+                        .into()
+                })
+                .size(400.0, 300.0),
+            ),
+        );
+        driver.simulate_system_appearance(Some(appearance));
+        driver.pump(SETTLE);
+        let ours = driver.capture(MAIN).expect("a capture");
+        let real = real_popover(SIZE, MARGIN, f32::from(over));
+        let height = real.pixels.len() / real.width;
+        let (mut worst, mut off) = (0.0f32, 0);
+        for y in 0..height {
+            for x in 0..real.width {
+                let want = real.pixels[y * real.width + x];
+                let p = ours.pixel(x, y).expect("a pixel");
+                let have = [p.r, p.g, p.b].map(f32::from);
+                let d = (0..3)
+                    .map(|c| (want[c] - have[c]).abs())
+                    .fold(0.0, f32::max);
+                worst = worst.max(d);
+                off += usize::from(d > 2.0);
+            }
+        }
+        assert_eq!(
+            off, 0,
+            "{appearance:?}: {off} pixels differ from GTK's popover, by up to {worst}"
+        );
+    }
 }

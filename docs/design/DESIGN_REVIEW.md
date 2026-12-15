@@ -1048,7 +1048,7 @@ Tasks (each with a native test and its capability turned on):
 1. **WebView** on WebKitGTK 6 behind a cargo feature that is on by default, with the same contract as WS-4 E. Without the feature the capability is off.
 2. **LogView**: a read-only monospace `GtkTextView` with `AppendText`, the line cap and follow-tail, 10,000 lines without re-sending the text.
 3. **Status item** as a StatusNotifierItem over D-Bus, with the menu from the menu model. Stock GNOME has no host for it: where none is registered the capability is off and the app is told so, which is the polite-guest rule of decision D3.
-4. **Popover** on `GtkPopover`, anchored to a widget with a preferred edge.
+4. **Popover**, anchored to a widget with a preferred edge. Planned on `GtkPopover`; decided in wave 5 to stay on the core's overlay, painted with libadwaita's popover look (see "The GTK popover" below).
 5. **Clipboard write** on `GdkClipboard` and **open URL** through the portal (`GtkUriLauncher`), stubbed in tests.
 6. **`request_quit` and `QuitRequested`**, with close vetoes honoured.
 
@@ -1473,10 +1473,17 @@ Merge order inside wave 4b: WS-2 Phase C before WS-9 Phase D (the `components.rs
 
 - **5-0, blockers.** What Appliance, a windowless macOS menu-bar app, could not work without. B1: text can be appended to a log from any thread, and a log can leave long lines unwrapped. B2: a window's saved frame is named by the app and is opt-in, windows can be focused, and a menu that is open is a snapshot that runs what it showed. B3: what an alert blocks, and whether opening a window activates the app, are typed choices with defaults that hold fully (rule 16 in §4.0).
 - **5a, a trustworthy harness.** The production-driver reference uses the driver's platform metrics. Drivers hold alerts open and type into toolbar search. The parked scenes are back. Expected failures are a checked list with owners. The headless baselines block merges on all three platforms.
-- **5b, widget fixes.** Per backend: macOS 26 button styles and text measurement; a drawn Fluent command bar, segmented-control accessibility and alert keys on Win32; `GtkPopover` and split-view accessibility on GTK. In the core: list rows that cut their text with an ellipsis and keep the accessory whole, nested split views, baselines and alignment, `.grow()` on log and web views. WS-2 Phase C2 makes containers use elevations.
+- **5b, widget fixes.** Per backend: macOS 26 button styles and text measurement; a drawn Fluent command bar, segmented-control accessibility and alert keys on Win32; popovers (see "The GTK popover" below) and split-view accessibility on GTK. In the core: list rows that cut their text with an ellipsis and keep the accessory whole, nested split views, baselines and alignment, `.grow()` on log and web views. WS-2 Phase C2 makes containers use elevations.
 - **5c, the polish gate.** WS-7 Phase E as specified in §4, once 5a is done. It ends with the owner's sign-off and the tag `wave5-done`.
 
 WS-8 Phase D was in wave 5 and is now in wave 6.
+
+**The GTK popover** (decided 2026-12-16, phase 5b-4). A popover on GTK is a surface in the window's overlay layer, not a `GtkPopover`.
+
+- *Why.* A `GtkPopover` is a popup surface, which the window system stacks above everything drawn in its window, and `AdwAlertDialog` is drawn in the window. An alert asked for while a popover is open would be under it. Tested with GTK 4.22.4 and libadwaita 1.9.1: the alert is hidden on X11 and on Wayland, and on X11 a real click on the part that is covered does nothing. (Whether the click is lost on Wayland too is not known: none could be injected there.) An alert has to be readable and answerable whatever is open, and hiding the popover while one is up would lose what the user was doing.
+- *What it looks like.* The `Popover` surface role paints libadwaita's own popover: background, 15-point corners, hairline and shadow. A test compares it with a real `GtkPopover` in light and dark. It has no arrow.
+- *The cost.* A popover cannot reach past its window's edge, so one larger than a small window is cut off. The popup of a drop-down inside it is GTK's own and can.
+- *When to look again.* When GTK or libadwaita lets an alert stack above an open popover.
 
 **Wave 6.** The design is in [`WAVE6.md`](WAVE6.md): the widgets in §3 to §7, the phases with their order, owned files and acceptance in §9. The shared protocol phase comes first, so the wire version rises once. WS-8 Phase D keeps the specification in §4; `WAVE6.md` §8 brings it up to date, splits it in two, and wins where they differ.
 

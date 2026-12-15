@@ -24,11 +24,11 @@ mod tray;
 #[cfg(target_os = "linux")]
 mod wayland {
     use super::tray;
-    use aluminium_core::inspect::BackendTestDriver;
+    use aluminium_core::inspect::{BackendTestDriver, NativeAction};
     use aluminium_core::prelude::*;
     use aluminium_core::protocol::StatusItemId;
-    use aluminium_core::view::StatusItem;
-    use aluminium_core::{WidgetKind, WindowId};
+    use aluminium_core::view::{Popover, StatusItem};
+    use aluminium_core::{FocusHandle, WidgetKind, WindowId};
     use aluminium_gtk::GtkTestDriver;
     use gtk4::prelude::*;
     use std::cell::RefCell;
@@ -209,6 +209,129 @@ mod wayland {
         assert!(active, "focus() used the tray host's token");
     }
 
+    /// A popover on Wayland: placed below its anchor, above it when there is
+    /// no room below, and inside its window through a resize; Tab and typing
+    /// reach its field; a drop-down in it opens and takes its own Escape;
+    /// Escape dismisses it, once. The keys are real (`wtype`). A headless
+    /// Sway has no pointer, so a click outside is tested on X11 only
+    /// (`native`, `popover_shows_on_its_preferred_edge…`).
+    pub fn a_popover_keeps_its_contract() {
+        let dismissed = Rc::new(std::cell::Cell::new(0));
+        let count = dismissed.clone();
+        let mut driver = GtkTestDriver::new(
+            App::new().window(
+                Window::new("Popover", move || {
+                    let button = |label: &'static str| {
+                        let anchor = FocusHandle::new();
+                        let (a, count) = (anchor.clone(), count.clone());
+                        Button::new(label).focus_handle(&anchor).on_click(move || {
+                            let count = count.clone();
+                            let content = || {
+                                Column::new()
+                                    .child(TextInput::new().width(120.0))
+                                    .child(Select::new(["One", "Two"]).width(120.0))
+                                    .into()
+                            };
+                            Popover::new(content)
+                                .anchor(&a)
+                                .on_dismiss(move || count.set(count.get() + 1))
+                                .show();
+                        })
+                    };
+                    Column::new()
+                        .grow()
+                        .child(button("Above"))
+                        .child(Spacer::new())
+                        .child(button("Below"))
+                        .into()
+                })
+                .size(400.0, 300.0),
+            ),
+        )
+        .expect("GTK driver");
+        run(&mut driver, Duration::from_millis(400), || true);
+        let window = driver.window(MAIN).expect("the window");
+        let content = canvas_in(window.upcast_ref()).expect("its content");
+        let bounds = |widget: &gtk4::Widget| widget.compute_bounds(&content).expect("bounds");
+        let named = |driver: &GtkTestDriver, label: &str| {
+            let id = driver
+                .widgets()
+                .into_iter()
+                .map(|(id, _)| id)
+                .find(|id| driver.snapshot(*id).and_then(|s| s.text).as_deref() == Some(label));
+            id.expect("the button")
+        };
+        let only = |driver: &GtkTestDriver, kind: WidgetKind| {
+            let mut all = driver.widgets().into_iter().filter(|(_, k)| *k == kind);
+            all.next().map(|(id, _)| id)
+        };
+        // Real keys, from a keyboard that comes and goes: a wait first, for
+        // the app to take it up.
+        let keys = |driver: &mut GtkTestDriver, args: &[&str]| {
+            let mut wtype = std::process::Command::new("wtype")
+                .args(["-s", "300"])
+                .args(args)
+                .args(["-s", "300"])
+                .spawn()
+                .expect("wtype");
+            run(driver, Duration::from_millis(900), || true);
+            assert!(wtype.wait().expect("wtype").success());
+        };
+        swaymsg("[title=\"^Popover$\"] floating enable");
+        for (round, label) in ["Above", "Below"].into_iter().enumerate() {
+            let anchor = named(&driver, label);
+            driver.perform(anchor, NativeAction::Click);
+            run(&mut driver, Duration::from_millis(300), || true);
+            let field = only(&driver, WidgetKind::TextInput).expect("the popover's field");
+            let field_widget = driver.native_widget(field).expect("a field");
+            for (width, height) in [(400, 300), (520, 420), (320, 300)] {
+                swaymsg(&format!(
+                    "[title=\"^Popover$\"] resize set {width} {height}"
+                ));
+                run(&mut driver, Duration::from_millis(500), || true);
+                let a = bounds(&driver.native_widget(anchor).expect("the anchor"));
+                let f = bounds(&field_widget);
+                let at = format!("{label} at {width}x{height}: {f:?}, its anchor {a:?}");
+                if label == "Above" {
+                    assert!(f.y() >= a.y() + a.height(), "below, {at}");
+                } else {
+                    assert!(f.y() + f.height() <= a.y(), "flipped, {at}");
+                }
+                // With the popover's 12 points of padding and the margin.
+                assert!(
+                    f.x() >= 20.0 && f.x() + f.width() <= content.width() as f32 - 20.0,
+                    "inside, {at}"
+                );
+                assert!(
+                    f.y() >= 20.0 && f.y() + f.height() <= content.height() as f32 - 20.0,
+                    "inside, {at}"
+                );
+            }
+            keys(&mut driver, &["-k", "Tab", "-s", "100", "hi"]);
+            let typed = driver.snapshot(field).and_then(|s| s.text);
+            assert_eq!(typed.as_deref(), Some("hi"), "Tab and typing reach it");
+            let select = only(&driver, WidgetKind::Select).expect("the drop-down");
+            let list = list_in(&driver.native_widget(select).expect("it")).expect("its list");
+            keys(&mut driver, &["-k", "Tab", "-s", "100", "-k", "space"]);
+            assert!(list.is_mapped(), "the drop-down's list is open");
+            keys(&mut driver, &["-k", "Escape"]);
+            assert!(!list.is_mapped(), "Escape closes the list");
+            assert_eq!(dismissed.get(), round, "and only the list");
+            keys(&mut driver, &["-k", "Escape"]);
+            assert_eq!(dismissed.get(), round + 1, "then the popover, once");
+            assert!(only(&driver, WidgetKind::TextInput).is_none(), "gone");
+        }
+    }
+
+    /// The popup a drop-down shows its list in.
+    fn list_in(widget: &gtk4::Widget) -> Option<gtk4::Widget> {
+        if widget.is::<gtk4::Popover>() {
+            return Some(widget.clone());
+        }
+        std::iter::successors(widget.first_child(), |w| w.next_sibling())
+            .find_map(|child| list_in(&child))
+    }
+
     /// 125 % → 200 % → 125 % on a running output: each time the window
     /// reports the compositor's scale, the 11.2-pt surface (14 device
     /// pixels at 125 %) is allocated whole logical pixels that cover its
@@ -331,6 +454,10 @@ fn main() {
             (
                 "fractional_output_scales_allocate_against_the_surface_scale",
                 wayland::fractional_output_scales_allocate_against_the_surface_scale,
+            ),
+            (
+                "a_popover_keeps_its_contract",
+                wayland::a_popover_keeps_its_contract,
             ),
             (
                 "a_capture_is_in_device_pixels_at_a_fractional_scale",
