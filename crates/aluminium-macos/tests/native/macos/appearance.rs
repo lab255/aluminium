@@ -22,6 +22,10 @@ pub const TESTS: &[(&str, fn())] = &[
         "appearance::an_untinted_symbol_is_redrawn_for_the_new_appearance",
         an_untinted_symbol_is_redrawn_for_the_new_appearance,
     ),
+    (
+        "appearance::a_themed_shadow_is_the_same_switched_live_or_from_the_start",
+        a_themed_shadow_is_the_same_switched_live_or_from_the_start,
+    ),
 ];
 
 fn symbol_and_appearance() -> App {
@@ -125,4 +129,108 @@ fn an_untinted_symbol_is_redrawn_for_the_new_appearance() {
             assert!(brightness < 0.2, "{name}: ink is light ({brightness:.2})");
         }
     }
+}
+
+/// The alpha of the themed button's shadow (what its layer holds and what
+/// is on screen) and the pixels of the window around it.
+fn themed_shadow(driver: &aluminium_macos::MacosTestDriver) -> (f64, f64, Vec<[i32; 4]>) {
+    let button = driver
+        .widget_ids()
+        .into_iter()
+        .filter(|&id| {
+            driver
+                .snapshot(id)
+                .is_some_and(|s| s.kind == WidgetKind::Surface)
+        })
+        .filter_map(|id| driver.view(id))
+        .find(|view| view.layer().is_some_and(|l| l.shadowOpacity() > 0.0))
+        .expect("a surface with a shadow");
+    let layer = button.layer().unwrap();
+    let alpha = |layer: &objc2_quartz_core::CALayer| {
+        layer
+            .shadowColor()
+            .map_or(0.0, |c| objc2_core_graphics::CGColor::alpha(Some(&c)))
+    };
+    // SAFETY: a copy of the layer as shown, on the main thread.
+    let shown = unsafe { layer.presentationLayer() }.map_or(-1.0, |l| alpha(&l));
+    let content = driver.window(WindowId(1)).unwrap().contentView().unwrap();
+    let rep = content
+        .bitmapImageRepForCachingDisplayInRect(content.bounds())
+        .unwrap();
+    content.cacheDisplayInRect_toBitmapImageRep(content.bounds(), &rep);
+    let mut pixels = Vec::new();
+    for y in 0..rep.pixelsHigh() {
+        for x in 0..rep.pixelsWide() {
+            let c = rep.colorAtX_y(x, y).unwrap();
+            pixels.push(
+                [
+                    c.redComponent(),
+                    c.greenComponent(),
+                    c.blueComponent(),
+                    c.alphaComponent(),
+                ]
+                .map(|v| (v * 255.0).round() as i32),
+            );
+        }
+    }
+    (alpha(&layer), shown, pixels)
+}
+
+/// A design kit's shadow is stronger in the dark. A window the user's
+/// switch to dark finds open draws the same picture as one opened in the
+/// dark, and back in the light as one opened there.
+fn a_themed_shadow_is_the_same_switched_live_or_from_the_start() {
+    let app = || {
+        App::new().window(
+            Window::new("Shadow", || {
+                ThemeScope::new(
+                    signal(Theme::aluminium()),
+                    Column::new().padding(24.0).child(Button::new("Save")),
+                )
+                .into()
+            })
+            .size(200.0, 120.0),
+        )
+    };
+    let from = |first: Appearance, then: Appearance| {
+        let name = match first {
+            Appearance::Dark => "NSAppearanceNameDarkAqua",
+            _ => "NSAppearanceNameAqua",
+        };
+        let mtm = objc2::MainThreadMarker::new().unwrap();
+        let named = objc2_app_kit::NSAppearance::appearanceNamed(
+            &objc2_foundation::NSString::from_str(name),
+        );
+        objc2_app_kit::NSApplication::sharedApplication(mtm).setAppearance(named.as_deref());
+        let mut driver = driver(app());
+        driver.simulate_system_appearance(Some(then)).unwrap();
+        driver.run_for(std::time::Duration::from_millis(600));
+        themed_shadow(&driver)
+    };
+    let worst = |a: &[[i32; 4]], b: &[[i32; 4]]| {
+        assert_eq!(a.len(), b.len());
+        a.iter()
+            .zip(b)
+            .flat_map(|(a, b)| (0..4).map(move |i| (a[i] - b[i]).abs()))
+            .max()
+            .unwrap()
+    };
+    let mut strength = Vec::new();
+    for (now, before) in [
+        (Appearance::Dark, Appearance::Light),
+        (Appearance::Light, Appearance::Dark),
+    ] {
+        let start = from(now, now);
+        let live = from(before, now);
+        strength.push((start, live));
+    }
+    for (start, live) in &strength {
+        assert_eq!(start.0, live.0, "the layer's shadow");
+        assert_eq!(start.1, live.1, "the shadow on screen");
+        assert!(worst(&start.2, &live.2) <= 1, "the picture");
+    }
+    assert!(
+        strength[0].0 .0 > strength[1].0 .0,
+        "the kit's shadow is stronger in the dark"
+    );
 }

@@ -311,10 +311,14 @@ define_class!(
         fn is_flipped(&self) -> bool { true }
 
         /// Layers keep the static colours they were given; resolve the
-        /// background and border again for the new appearance.
+        /// background, border and shadow again for the new appearance.
+        /// AppKit has also just set the layer's `shadowOpacity` to 0 (it
+        /// applies the view's own `shadow`, which is nil), so the shadow
+        /// is put back.
         #[unsafe(method(viewDidChangeEffectiveAppearance))]
         fn view_did_change_effective_appearance(&self) {
             let _: () = unsafe { msg_send![super(self), viewDidChangeEffectiveAppearance] };
+            self.update_shape();
             self.refresh_colors();
         }
 
