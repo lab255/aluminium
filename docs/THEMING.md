@@ -324,7 +324,7 @@ and dialog levels, at rest, under `FillHover` and under `FillPressed`:
 
 | Token | Also solved on | Standard | High |
 |---|---|---|---|
-| `SecondaryLabel` | the same surfaces under an accent tint (a soft selection) | 4.5:1 | 7:1 |
+| `SecondaryLabel` | the same surfaces under an accent tint (a soft selection); at high contrast in light appearance, under 20% of `Label` (a trough) | 4.5:1 | 7:1 |
 | `AccentText`, `Link` | | 4.5:1 | 7:1 |
 | `Danger`, `Warning`, `Success`, `Info` | their own `…Background`, in the same three states | 4.5:1 | 7:1 |
 | `OnAccent` on `Accent`, `SelectedLabel` on `SelectedBackground` | solid fills, with no wash over them | 4.5:1 | 7:1 |

@@ -117,7 +117,7 @@ preset Linux
 kit Aluminium
   token: light, dark | high contrast light, dark
   Label: #1B1B1B, #F8F8F8 | #020202, #FFFFFF
-  SecondaryLabel: #52565B, #B1B6BC | #35373A, #D9DCE1
+  SecondaryLabel: #52565B, #B1B6BC | #2F3033, #D9DCE1
   TertiaryLabel: #656B72, #868D93 | #52575C, #A4AAAF
   Accent: #3A5AD8, #547AFB | #2E4BC8, #7498FF
   OnAccent: #FFFFFF, #0D0D0D | #FFFFFF, #0D0D0D
@@ -155,7 +155,7 @@ kit Aluminium
 kit Fluent
   token: light, dark | high contrast light, dark
   Label: #1B1B1B, #F8F8F8 | #020202, #FFFFFF
-  SecondaryLabel: #575757, #B4B3B3 | #373737, #DCDCDB
+  SecondaryLabel: #575757, #B4B3B3 | #303030, #DCDCDB
   TertiaryLabel: #6A6A6A, #8C8C8C | #565656, #A9A9A9
   Accent: #0078D4, #2388E6 | #0059A1, #40A0FF
   OnAccent: #FFFFFF, #0D0D0D | #FFFFFF, #0D0D0D
@@ -193,7 +193,7 @@ kit Fluent
 kit Graphite
   token: light, dark | high contrast light, dark
   Label: #1B1B1B, #F8F8F8 | #020202, #FFFFFF
-  SecondaryLabel: #4D4E50, #B7B8BA | #363738, #DCDDDE
+  SecondaryLabel: #4D4E50, #B7B8BA | #2F2F30, #DCDDDE
   TertiaryLabel: #68696B, #8A8C8E | #555658, #A7A9AB
   Accent: #1F9E8F, #1F9E8F | #006359, #37AE9E
   OnAccent: #1B1B1B, #0D0D0D | #FFFFFF, #0D0D0D
@@ -231,7 +231,7 @@ kit Graphite
 kit Sorbet
   token: light, dark | high contrast light, dark
   Label: #1B1B1B, #F8F8F8 | #020202, #FFFFFF
-  SecondaryLabel: #5E5752, #B7ADA6 | #3A3633, #E1DCD7
+  SecondaryLabel: #5E5752, #B7ADA6 | #34302E, #E1DCD7
   TertiaryLabel: #746964, #938A83 | #5C5550, #B0A7A2
   Accent: #E8590C, #E8590C | #9B3700, #FF7234
   OnAccent: #1B1B1B, #0D0D0D | #FFFFFF, #0D0D0D
@@ -269,7 +269,7 @@ kit Sorbet
 kit Paper
   token: light, dark | high contrast light, dark
   Label: #1B1B1B, #F8F8F8 | #020202, #FFFFFF
-  SecondaryLabel: #4A4742, #BDBBB5 | #373633, #E5E3DD
+  SecondaryLabel: #4A4742, #BDBBB5 | #302E2C, #E5E3DD
   TertiaryLabel: #6C6861, #8F8B84 | #595650, #ACA9A2
   Accent: #B3261E, #DD5043 | #AC1E18, #FF6F5F
   OnAccent: #FFFFFF, #0D0D0D | #FFFFFF, #0D0D0D

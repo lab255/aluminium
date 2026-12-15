@@ -111,6 +111,10 @@ fn failures(kit: &DesignKit) -> Vec<String> {
                     let trough = composite(c(T::FillHover), *surface);
                     check(T::Label, on(trough), min, &format!("{name} trough {state}"));
                 }
+                if high && appearance == Appearance::Light {
+                    let trough = composite(with_alpha(c(T::Label), 0.20), *surface);
+                    check(T::SecondaryLabel, trough, min, &format!("{name} trough"));
+                }
             }
             for (text, background) in [
                 (T::Danger, T::DangerBackground),

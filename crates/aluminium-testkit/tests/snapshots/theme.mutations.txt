@@ -607,19 +607,19 @@ Create { id: WidgetId(601), kind: Label, parent: ScrollContent(WidgetId(541)), p
 Create { id: WidgetId(602), kind: Label, parent: ScrollContent(WidgetId(541)), props: [Text("SecondaryLabel / WindowBackground")], before: None }
 Create { id: WidgetId(603), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.9.0"), Text("6.95 ✓")], before: None }
 Create { id: WidgetId(604), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.9.1"), Text("9.26 ✓")], before: None }
-Create { id: WidgetId(605), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.9.2"), Text("11.22 ✓")], before: None }
+Create { id: WidgetId(605), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.9.2"), Text("12.40 ✓")], before: None }
 Create { id: WidgetId(606), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.9.3"), Text("13.76 ✓")], before: None }
 Create { id: WidgetId(607), kind: Label, parent: ScrollContent(WidgetId(541)), props: [Text("4.5 / 4.5"), FontFamily(MonoDigits), TextColor(Some(Rgba(Rgba { r: 82, g: 86, b: 91, a: 255 })))], before: None }
 Create { id: WidgetId(608), kind: Label, parent: ScrollContent(WidgetId(541)), props: [Text("SecondaryLabel / ControlBackground")], before: None }
 Create { id: WidgetId(609), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.10.0"), Text("7.39 ✓")], before: None }
 Create { id: WidgetId(610), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.10.1"), Text("8.54 ✓")], before: None }
-Create { id: WidgetId(611), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.10.2"), Text("11.94 ✓")], before: None }
+Create { id: WidgetId(611), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.10.2"), Text("13.20 ✓")], before: None }
 Create { id: WidgetId(612), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.10.3"), Text("12.68 ✓")], before: None }
 Create { id: WidgetId(613), kind: Label, parent: ScrollContent(WidgetId(541)), props: [Text("4.5 / 4.5"), FontFamily(MonoDigits), TextColor(Some(Rgba(Rgba { r: 82, g: 86, b: 91, a: 255 })))], before: None }
 Create { id: WidgetId(614), kind: Label, parent: ScrollContent(WidgetId(541)), props: [Text("SecondaryLabel / GroupBackground")], before: None }
 Create { id: WidgetId(615), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.11.0"), Text("7.39 ✓")], before: None }
 Create { id: WidgetId(616), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.11.1"), Text("8.54 ✓")], before: None }
-Create { id: WidgetId(617), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.11.2"), Text("11.94 ✓")], before: None }
+Create { id: WidgetId(617), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.11.2"), Text("13.20 ✓")], before: None }
 Create { id: WidgetId(618), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.11.3"), Text("12.68 ✓")], before: None }
 Create { id: WidgetId(619), kind: Label, parent: ScrollContent(WidgetId(541)), props: [Text("4.5 / 4.5"), FontFamily(MonoDigits), TextColor(Some(Rgba(Rgba { r: 82, g: 86, b: 91, a: 255 })))], before: None }
 Create { id: WidgetId(620), kind: Label, parent: ScrollContent(WidgetId(541)), props: [Text("Link / WindowBackground")], before: None }
@@ -1884,19 +1884,19 @@ Create { id: WidgetId(881), kind: Label, parent: ScrollContent(WidgetId(541)), p
 Create { id: WidgetId(882), kind: Label, parent: ScrollContent(WidgetId(541)), props: [Text("SecondaryLabel / WindowBackground")], before: None }
 Create { id: WidgetId(883), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.9.0"), Text("6.95 ✓")], before: None }
 Create { id: WidgetId(884), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.9.1"), Text("9.26 ✓")], before: None }
-Create { id: WidgetId(885), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.9.2"), Text("11.22 ✓")], before: None }
+Create { id: WidgetId(885), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.9.2"), Text("12.40 ✓")], before: None }
 Create { id: WidgetId(886), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.9.3"), Text("13.76 ✓")], before: None }
 Create { id: WidgetId(887), kind: Label, parent: ScrollContent(WidgetId(541)), props: [Text("4.5 / 4.5"), FontFamily(MonoDigits), TextColor(Some(Rgba(Rgba { r: 82, g: 86, b: 91, a: 255 })))], before: None }
 Create { id: WidgetId(888), kind: Label, parent: ScrollContent(WidgetId(541)), props: [Text("SecondaryLabel / ControlBackground")], before: None }
 Create { id: WidgetId(889), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.10.0"), Text("7.39 ✓")], before: None }
 Create { id: WidgetId(890), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.10.1"), Text("8.54 ✓")], before: None }
-Create { id: WidgetId(891), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.10.2"), Text("11.94 ✓")], before: None }
+Create { id: WidgetId(891), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.10.2"), Text("13.20 ✓")], before: None }
 Create { id: WidgetId(892), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.10.3"), Text("12.68 ✓")], before: None }
 Create { id: WidgetId(893), kind: Label, parent: ScrollContent(WidgetId(541)), props: [Text("4.5 / 4.5"), FontFamily(MonoDigits), TextColor(Some(Rgba(Rgba { r: 82, g: 86, b: 91, a: 255 })))], before: None }
 Create { id: WidgetId(894), kind: Label, parent: ScrollContent(WidgetId(541)), props: [Text("SecondaryLabel / GroupBackground")], before: None }
 Create { id: WidgetId(895), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.11.0"), Text("7.39 ✓")], before: None }
 Create { id: WidgetId(896), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.11.1"), Text("8.54 ✓")], before: None }
-Create { id: WidgetId(897), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.11.2"), Text("11.94 ✓")], before: None }
+Create { id: WidgetId(897), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.11.2"), Text("13.20 ✓")], before: None }
 Create { id: WidgetId(898), kind: Label, parent: ScrollContent(WidgetId(541)), props: [FontFamily(MonoDigits), AccessibilityIdentifier("contrast.11.3"), Text("12.68 ✓")], before: None }
 Create { id: WidgetId(899), kind: Label, parent: ScrollContent(WidgetId(541)), props: [Text("4.5 / 4.5"), FontFamily(MonoDigits), TextColor(Some(Rgba(Rgba { r: 82, g: 86, b: 91, a: 255 })))], before: None }
 Create { id: WidgetId(900), kind: Label, parent: ScrollContent(WidgetId(541)), props: [Text("Link / WindowBackground")], before: None }
@@ -2655,17 +2655,17 @@ SetProp { id: WidgetId(875), prop: TextColor(Some(Rgba(Rgba { r: 94, g: 87, b: 8
 SetProp { id: WidgetId(881), prop: TextColor(Some(Rgba(Rgba { r: 94, g: 87, b: 82, a: 255 }))) }
 SetProp { id: WidgetId(883), prop: Text("6.69 ✓") }
 SetProp { id: WidgetId(884), prop: Text("8.57 ✓") }
-SetProp { id: WidgetId(885), prop: Text("11.29 ✓") }
+SetProp { id: WidgetId(885), prop: Text("12.32 ✓") }
 SetProp { id: WidgetId(886), prop: Text("13.84 ✓") }
 SetProp { id: WidgetId(887), prop: TextColor(Some(Rgba(Rgba { r: 94, g: 87, b: 82, a: 255 }))) }
 SetProp { id: WidgetId(889), prop: Text("7.09 ✓") }
 SetProp { id: WidgetId(890), prop: Text("7.90 ✓") }
-SetProp { id: WidgetId(891), prop: Text("11.96 ✓") }
+SetProp { id: WidgetId(891), prop: Text("13.06 ✓") }
 SetProp { id: WidgetId(892), prop: Text("12.77 ✓") }
 SetProp { id: WidgetId(893), prop: TextColor(Some(Rgba(Rgba { r: 94, g: 87, b: 82, a: 255 }))) }
 SetProp { id: WidgetId(895), prop: Text("7.09 ✓") }
 SetProp { id: WidgetId(896), prop: Text("7.90 ✓") }
-SetProp { id: WidgetId(897), prop: Text("11.96 ✓") }
+SetProp { id: WidgetId(897), prop: Text("13.06 ✓") }
 SetProp { id: WidgetId(898), prop: Text("12.77 ✓") }
 SetProp { id: WidgetId(899), prop: TextColor(Some(Rgba(Rgba { r: 94, g: 87, b: 82, a: 255 }))) }
 SetProp { id: WidgetId(901), prop: Text("5.87 ✓") }
@@ -3750,17 +3750,17 @@ SetProp { id: WidgetId(875), prop: TextColor(Some(Rgba(Rgba { r: 177, g: 182, b:
 SetProp { id: WidgetId(881), prop: TextColor(Some(Rgba(Rgba { r: 177, g: 182, b: 188, a: 255 }))) }
 SetProp { id: WidgetId(883), prop: Text("6.95 ✓") }
 SetProp { id: WidgetId(884), prop: Text("9.26 ✓") }
-SetProp { id: WidgetId(885), prop: Text("11.22 ✓") }
+SetProp { id: WidgetId(885), prop: Text("12.40 ✓") }
 SetProp { id: WidgetId(886), prop: Text("13.76 ✓") }
 SetProp { id: WidgetId(887), prop: TextColor(Some(Rgba(Rgba { r: 177, g: 182, b: 188, a: 255 }))) }
 SetProp { id: WidgetId(889), prop: Text("7.39 ✓") }
 SetProp { id: WidgetId(890), prop: Text("8.54 ✓") }
-SetProp { id: WidgetId(891), prop: Text("11.94 ✓") }
+SetProp { id: WidgetId(891), prop: Text("13.20 ✓") }
 SetProp { id: WidgetId(892), prop: Text("12.68 ✓") }
 SetProp { id: WidgetId(893), prop: TextColor(Some(Rgba(Rgba { r: 177, g: 182, b: 188, a: 255 }))) }
 SetProp { id: WidgetId(895), prop: Text("7.39 ✓") }
 SetProp { id: WidgetId(896), prop: Text("8.54 ✓") }
-SetProp { id: WidgetId(897), prop: Text("11.94 ✓") }
+SetProp { id: WidgetId(897), prop: Text("13.20 ✓") }
 SetProp { id: WidgetId(898), prop: Text("12.68 ✓") }
 SetProp { id: WidgetId(899), prop: TextColor(Some(Rgba(Rgba { r: 177, g: 182, b: 188, a: 255 }))) }
 SetProp { id: WidgetId(901), prop: Text("5.88 ✓") }

@@ -372,6 +372,10 @@ const fn wash(dark: bool) -> (f64, f64) {
     }
 }
 
+/// The strength of the web's trough at high contrast in light appearance, as
+/// the label's alpha.
+const HIGH_TROUGH: f64 = 0.20;
+
 /// `color` moved along its lightness until it reaches `min` on every
 /// background. Each step answers the worst background, so a colour that
 /// already passes stays exactly as it is.
@@ -469,8 +473,15 @@ fn solve_states(c: &mut Colors, raised: &[Rgba], dark: bool, high: bool) {
     // Secondary text also sits on an accent tint (a soft selection). The
     // tint weakens before that text moves far: a pale accent on a dark page
     // would otherwise wash the text out. `tint` is in hundredths.
+    // At high contrast it is also solved on a segmented control's trough,
+    // whose unselected labels the web sets in it in light appearance only.
     let accent = c.get(T::Accent);
-    let secondary = readable(c.get(T::SecondaryLabel), &everywhere, aim);
+    let mut under_secondary = everywhere.clone();
+    if high && !dark {
+        let trough = with_alpha(c.get(T::Label), HIGH_TROUGH);
+        under_secondary.extend(surfaces.iter().map(|&bg| composite(trough, bg)));
+    }
+    let secondary = readable(c.get(T::SecondaryLabel), &under_secondary, aim);
     let on_tint = |tint: u32| {
         let fill = with_alpha(accent, f64::from(tint) / 100.0);
         let tinted: Vec<Rgba> = surfaces.iter().map(|&bg| composite(fill, bg)).collect();
