@@ -6,16 +6,16 @@ use std::collections::HashMap;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Mutation, Prop};
-use aluminium_core::{ButtonRole, WidgetId, WidgetKind, WindowId};
+use aluminium_core::{ButtonRole, Rect, WidgetId, WidgetKind, WindowId};
 use aluminium_macos::MacosTestDriver;
 
 use objc2::rc::Retained;
-use objc2::sel;
+use objc2::{sel, MainThreadOnly};
 use objc2_app_kit::{
-    NSBorderType, NSButton, NSColor, NSColorSpace, NSControl, NSControlSize, NSFocusRingType,
-    NSLineBreakMode, NSScrollView, NSTextField, NSTextView, NSView,
+    NSBorderType, NSButton, NSColor, NSControl, NSControlSize, NSFocusRingType, NSLineBreakMode,
+    NSScrollView, NSTextField, NSTextView, NSView,
 };
-use objc2_foundation::NSObjectProtocol;
+use objc2_foundation::{NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 
 use super::common::{driver, find_text, force_appearance, make_key, only, QUIET, SETTLE};
 
@@ -352,8 +352,12 @@ fn a_surface_change_never_frames_a_borderless_editor() {
 /// The fill and the text of a button as drawn: the colour of most of its
 /// inner pixels, and the one furthest from it.
 fn fill_and_text(driver: &MacosTestDriver, id: WidgetId) -> ([f64; 3], [f64; 3]) {
+    fill_and_text_in(driver, driver.snapshot(id).unwrap().frame)
+}
+
+/// The same of whatever button is drawn in `frame`.
+fn fill_and_text_in(driver: &MacosTestDriver, frame: Rect) -> ([f64; 3], [f64; 3]) {
     let capture = driver.capture_window(WindowId(1)).expect("a capture");
-    let frame = driver.snapshot(id).unwrap().frame;
     let scale = capture.width as f32 / {
         let window = driver.window(WindowId(1)).unwrap();
         window.contentView().unwrap().bounds().size.width as f32
@@ -402,8 +406,9 @@ fn apart(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 /// What a user sees, read from the drawn window. In the key window a
-/// prominent button is filled with the accent colour under white text, and
-/// a destructive one is red: its text, or the fill of a prominent one.
+/// prominent button has the fill and the text of AppKit's own default
+/// button, whatever the user's accent colour (on yellow the text is black),
+/// and a destructive one is red: its text, or the fill of a prominent one.
 /// Disabled, they look like any other disabled button, whose title can
 /// still be made out, and enabling them brings the colour back. In a window
 /// that is not key they look like any other button. (The fill used
@@ -446,31 +451,44 @@ fn prominent_and_destructive_buttons_are_filled_and_readable() {
         return; // before macOS 26: `button_styles_set_the_bezel_and_tint`
     }
     let white = [1.0; 3];
+    // AppKit's own primary button, in the same window: a default button.
+    let reference = {
+        let content = driver.window(WindowId(1)).unwrap().contentView().unwrap();
+        // SAFETY: no target or action.
+        let native = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &NSString::from_str("Prominent"),
+                None,
+                None,
+                content.mtm(),
+            )
+        };
+        native.setKeyEquivalent(&NSString::from_str("\r"));
+        let ours = driver.snapshot(ids[1]).unwrap().frame;
+        // Beside ours, at its size.
+        native.setFrame(NSRect::new(
+            NSPoint::new(f64::from(ours.x + ours.width) + 16.0, f64::from(ours.y)),
+            NSSize::new(f64::from(ours.width), f64::from(ours.height)),
+        ));
+        content.addSubview(&native);
+        Rect::new(ours.x + ours.width + 16.0, ours.y, ours.width, ours.height)
+    };
     for name in ["NSAppearanceNameAqua", "NSAppearanceNameDarkAqua"] {
         let window = make_key(&mut driver, WindowId(1));
         force_appearance(&window, name);
         driver.run_for(QUIET);
-        let accent = NSColor::controlAccentColor()
-            .colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())
-            .expect("an sRGB colour");
-        let accent = [
-            accent.redComponent(),
-            accent.greenComponent(),
-            accent.blueComponent(),
-        ];
         let look = |driver: &MacosTestDriver| ids.map(|id| fill_and_text(driver, id));
         assert!(window.isKeyWindow(), "{name}: the window is key");
 
         let [standard, prominent, delete, delete_all] = look(&driver);
+        let native = fill_and_text_in(&driver, reference);
         assert!(
-            apart(prominent.0, accent) < 0.12,
-            "{name}: filled with {:?}, the accent is {accent:?}",
-            prominent.0
+            apart(prominent.0, native.0) < 0.02 && apart(prominent.1, native.1) < 0.02,
+            "{name}: {prominent:?}, AppKit's own is {native:?}"
         );
         assert!(
-            apart(prominent.1, white) < 0.12,
-            "{name}: the text on the fill is {:?}",
-            prominent.1
+            apart(native.0, standard.0) > 0.2,
+            "{name}: the reference is drawn as a primary button: {native:?}"
         );
         let red = |c: [f64; 3]| c[0] > 0.8 && c[1] < 0.5 && c[2] < 0.5;
         assert!(red(delete.1), "{name}: Delete's text is {:?}", delete.1);

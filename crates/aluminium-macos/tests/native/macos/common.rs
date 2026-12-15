@@ -47,16 +47,47 @@ pub fn driver(app: App) -> MacosTestDriver {
     driver
 }
 
-/// The titles and classes of this app's visible windows. Status items are
-/// windows too ("Item-0", an `NSStatusBarWindow`).
-pub fn visible_windows() -> Vec<String> {
+/// This app's visible windows. Status items are windows too ("Item-0", an
+/// `NSStatusBarWindow`).
+fn shown_windows() -> Vec<Retained<NSWindow>> {
     let mtm = MainThreadMarker::new().expect("main thread");
     NSApplication::sharedApplication(mtm)
         .windows()
         .iter()
         .filter(|w| w.isVisible())
-        .map(|w| format!("{} ({})", w.title(), w.class().name().to_string_lossy()))
         .collect()
+}
+
+fn describe(window: &NSWindow) -> String {
+    let class = window.class().name().to_string_lossy();
+    format!("{} ({class})", window.title())
+}
+
+/// The titles and classes of this app's visible windows.
+pub fn visible_windows() -> Vec<String> {
+    shown_windows().iter().map(|w| describe(w)).collect()
+}
+
+/// The windows tests left on screen, each reported once.
+#[derive(Default)]
+pub struct Leftovers {
+    /// Kept alive, so that no later window has the address of one of them.
+    known: Vec<Retained<NSWindow>>,
+}
+
+impl Leftovers {
+    /// The visible windows that were not there at the last call: what the
+    /// test that just ended left behind.
+    pub fn new_ones(&mut self) -> Vec<String> {
+        let mut new = Vec::new();
+        for window in shown_windows() {
+            if !self.known.iter().any(|w| std::ptr::eq(&**w, &*window)) {
+                new.push(describe(&window));
+                self.known.push(window);
+            }
+        }
+        new
+    }
 }
 
 /// Activate the app and make `window` key, as a user clicking it would.

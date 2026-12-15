@@ -121,11 +121,12 @@ mod macos {
 
         println!("\nrunning {} native tests", selected.len());
         let mut failed = Vec::new();
+        let mut leftovers = common::Leftovers::default();
         for (name, test) in &selected {
             let passed = catch_unwind(AssertUnwindSafe(test)).is_ok();
             // Its driver is gone, and so must everything it put on screen
             // be: the next tests ask AppKit for this app's windows.
-            let left = common::visible_windows();
+            let left = leftovers.new_ones();
             if !left.is_empty() {
                 println!("test {name} left windows on screen: {left:?}");
             }
