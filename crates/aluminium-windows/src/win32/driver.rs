@@ -139,8 +139,11 @@ impl Win32TestDriver {
             driving_pointer: false,
         };
         // Best effort: keyboard focus behaves as for a user when the window
-        // is in the foreground.
-        if let Some(hwnd) = driver.first_window() {
+        // is in the foreground. Not for a background app, whose windows
+        // must never be.
+        let background = driver.session.shared.appliance.services.borrow().policy
+            == aluminium_core::protocol::ActivationPolicy::Prohibited;
+        if let Some(hwnd) = driver.first_window().filter(|_| !background) {
             // SAFETY: hwnd is a live top-level window of this thread.
             unsafe {
                 let _ = SetForegroundWindow(hwnd);

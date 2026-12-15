@@ -219,6 +219,9 @@ struct CallbackData<'a> {
     answer: Option<Answer>,
     /// Timer notifications seen (a key answer is sent on the first).
     ticks: Cell<u32>,
+    /// The key closed nothing and the dialog was destroyed for it: that
+    /// reads as a cancel (`IDCANCEL`), which nobody chose.
+    gave_up: Cell<bool>,
 }
 
 /// Timer ticks (about 200 ms each) after which a key that closed nothing
@@ -273,6 +276,7 @@ unsafe extern "system" fn callback(
                             LPARAM(0xC000_0001u32 as isize),
                         );
                     } else if ticks == KEY_GIVE_UP_TICKS {
+                        data.gave_up.set(true);
                         let _ = DestroyWindow(hwnd);
                     }
                 }
@@ -353,6 +357,7 @@ fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: Option<HWND>) -> Optio
         shared,
         answer,
         ticks: Cell::new(0),
+        gave_up: Cell::new(false),
     };
     let prohibited = shared.appliance.services.borrow().policy == ActivationPolicy::Prohibited;
     let mut config = TASKDIALOGCONFIG {
@@ -421,6 +426,7 @@ fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: Option<HWND>) -> Optio
         }
     }
     match result {
+        Some(_) if data.gave_up.get() => None,
         Some((hr, pressed)) if hr.is_ok() => reported_button(&alert.buttons, pressed),
         _ => None,
     }
