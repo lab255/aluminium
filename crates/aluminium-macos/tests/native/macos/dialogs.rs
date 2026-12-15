@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::{
-    AlertBehavior, AlertButton, AlertStyle, ButtonRole, DialogPresentation, FileDialogOptions, Key, WindowId,
+    AlertBehavior, AlertButton, AlertStyle, ButtonRole, DialogPresentation, FileDialogOptions, Key,
+    WindowId,
 };
 use aluminium_macos::MacosTestDriver;
 
@@ -415,8 +416,8 @@ fn closing_a_window_ends_its_sheet_silently() {
 }
 
 /// A post from a background thread closes the second window while its
-/// app-modal alert runs: the alert's modal loop ends at once (the driver
-/// would otherwise end it only after a second), and nothing is reported.
+/// `BlockApp` alert is up: the alert goes at once (the driver would
+/// otherwise end it only after a second), and nothing is reported.
 fn closing_a_window_ends_its_modal_alert() {
     LOG.with(|l| l.borrow_mut().clear());
     let app = App::new().quit_on_last_window_closed(false).window(
@@ -427,8 +428,7 @@ fn closing_a_window_ends_its_modal_alert() {
                         Button::new("Ask")
                             .on_click(|| {
                                 show_alert(
-                                    AlertOptions::new("Modal")
-                                        .behavior(AlertBehavior::BlockApp),
+                                    AlertOptions::new("Modal").behavior(AlertBehavior::BlockApp),
                                     |choice| log(format!("alert: {choice:?}")),
                                 );
                             })
@@ -459,7 +459,10 @@ fn closing_a_window_ends_its_modal_alert() {
     driver.perform(ask, NativeAction::Click);
     let elapsed = started.elapsed();
     poster.join().expect("poster");
+    let (panel, _) = driver.app_alert().expect("the alert is up");
     driver.pump(SETTLE);
+    assert!(!panel.isVisible(), "the alert outlived its window");
+    assert!(driver.app_alert().is_none());
     assert!(driver.window(WindowId(2)).is_none());
     assert!(
         elapsed < Duration::from_millis(800),
@@ -474,9 +477,9 @@ thread_local! {
 }
 
 /// Work posted from a worker opens a window and an app-modal alert, so the
-/// alert's `runModal` runs inside the posted work. A second post, 250 ms
+/// alert comes up inside the posted work. A second post, 250 ms
 /// later, closes the window: it runs while the alert is still up (posts
-/// are not queued behind the first one's modal loop), long before the
+/// do not wait for the alert), long before the
 /// driver's fallback ends the alert.
 fn posts_keep_running_under_an_alert_that_posted_work_opened() {
     LOG.with(|l| l.borrow_mut().clear());
@@ -498,8 +501,7 @@ fn posts_keep_running_under_an_alert_that_posted_work_opened() {
                 // post produces.
                 let second = open_window(Window::new("Second", || {
                     show_alert(
-                        AlertOptions::new("Waiting for a worker")
-                            .behavior(AlertBehavior::BlockApp),
+                        AlertOptions::new("Waiting for a worker").behavior(AlertBehavior::BlockApp),
                         |choice| {
                             ALERT_DONE_AT.set(Some(Instant::now()));
                             log(format!("alert: {choice:?}"));
@@ -695,10 +697,7 @@ fn escape_without_a_cancel_button_closes_the_alert_with_no_button() {
             .button(AlertButton::new("Erase").role(ButtonRole::Destructive))
     }
     let mut driver = driver(asking(|| {
-        vec![
-            erase(AlertBehavior::Block),
-            erase(AlertBehavior::BlockApp),
-        ]
+        vec![erase(AlertBehavior::Block), erase(AlertBehavior::BlockApp)]
     }));
     super::common::make_key(&mut driver, WindowId(1));
     driver.respond_to_next_alert_with_key(Key::Escape);

@@ -1,0 +1,544 @@
+//! What each `AlertBehavior` blocks, and what each `WindowActivation` does
+//! when a window opens.
+
+use std::cell::{Cell, RefCell};
+use std::time::Duration;
+
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+use aluminium_core::prelude::*;
+use aluminium_core::{
+    show_alert, ActivationPolicy, AlertBehavior, AlertButton, AlertOptions, ButtonRole, Key,
+    WindowActivation, WindowId,
+};
+use aluminium_macos::MacosTestDriver;
+
+use objc2::rc::Retained;
+use objc2::MainThreadMarker;
+use objc2_app_kit::{
+    NSAccessibility, NSApplication, NSApplicationActivationPolicy, NSFloatingWindowLevel, NSWindow,
+};
+use objc2_foundation::NSPoint;
+
+use super::common::{driver, find_text, make_key, SETTLE};
+
+pub const TESTS: &[(&str, fn())] = &[
+    (
+        "alert_behavior::block_blocks_the_alerts_window_and_no_other",
+        block_blocks_the_alerts_window_and_no_other,
+    ),
+    (
+        "alert_behavior::block_app_blocks_an_unrelated_window",
+        block_app_blocks_an_unrelated_window,
+    ),
+    (
+        "alert_behavior::non_blocking_leaves_every_window_usable",
+        non_blocking_leaves_every_window_usable,
+    ),
+    (
+        "alert_behavior::non_blocking_with_no_window_leaves_every_window_usable",
+        non_blocking_with_no_window_leaves_every_window_usable,
+    ),
+    (
+        "alert_behavior::block_app_with_no_window_blocks_every_window",
+        block_app_with_no_window_blocks_every_window,
+    ),
+    (
+        "alert_behavior::an_app_wide_alert_blocks_a_non_blocking_one",
+        an_app_wide_alert_blocks_a_non_blocking_one,
+    ),
+    (
+        "alert_behavior::a_blocking_alert_shows_over_a_non_blocking_one",
+        a_blocking_alert_shows_over_a_non_blocking_one,
+    ),
+    (
+        "alert_behavior::a_non_blocking_alert_goes_with_its_window",
+        a_non_blocking_alert_goes_with_its_window,
+    ),
+    (
+        "alert_behavior::escape_closes_a_non_blocking_alert_without_a_cancel_button",
+        escape_closes_a_non_blocking_alert_without_a_cancel_button,
+    ),
+    (
+        "alert_behavior::window_activation_auto_is_the_policys_rule",
+        window_activation_auto_is_the_policys_rule,
+    ),
+    (
+        "alert_behavior::window_activation_always_activates_for_a_later_window",
+        window_activation_always_activates_for_a_later_window,
+    ),
+    (
+        "alert_behavior::window_activation_never_leaves_the_app_as_it_is",
+        window_activation_never_leaves_the_app_as_it_is,
+    ),
+    (
+        "alert_behavior::window_activation_never_wakes_a_prohibited_app",
+        window_activation_never_wakes_a_prohibited_app,
+    ),
+];
+
+/// How long a minimise animation takes to have begun, if it will.
+const ANIMATION: Duration = Duration::from_millis(600);
+
+thread_local! {
+    static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// The alert the next "Ask" shows.
+    static NEXT: RefCell<Option<AlertOptions>> = const { RefCell::new(None) };
+    static LATER: Cell<u32> = const { Cell::new(0) };
+}
+
+fn log(entry: impl Into<String>) {
+    LOG.with(|l| l.borrow_mut().push(entry.into()));
+}
+
+/// What was logged since the last call.
+fn logged() -> Vec<String> {
+    LOG.with(|l| std::mem::take(&mut *l.borrow_mut()))
+}
+
+fn show_next() {
+    let options = NEXT.with(|n| n.borrow_mut().take()).expect("an alert");
+    let title = options.title.clone();
+    show_alert(options, move |choice| log(format!("{title}: {choice:?}")));
+}
+
+/// Windows "One" and "Two", each with a button that logs its press and one
+/// that asks, and a status item that logs and asks with no window.
+fn two_windows() -> MacosTestDriver {
+    logged();
+    let window = |name: &'static str| {
+        Window::new(name, move || {
+            VStack::new()
+                .child(Button::new(format!("Press {name}")).on_click(move || log(name)))
+                .child(Button::new(format!("Ask {name}")).on_click(show_next))
+                .into()
+        })
+        .size(360.0, 240.0)
+    };
+    let mut driver = driver(
+        App::new()
+            .quit_on_last_window_closed(false)
+            .window(window("One"))
+            .window(window("Two"))
+            .status_item(|| {
+                StatusItem::new("App").menu(
+                    Menu::new("")
+                        .item(MenuItem::new("Log", || log("status")))
+                        .item(MenuItem::new("Ask", show_next)),
+                )
+            }),
+    );
+    make_key(&mut driver, WindowId(1));
+    driver
+}
+
+/// Choose `title` from the status item's menu.
+fn choose(driver: &mut MacosTestDriver, title: &str) {
+    let id = driver.status_item_ids()[0];
+    driver.respond_to_next_status_menu(Some(vec![title.into()]));
+    driver
+        .click_status_item(id, PointerButton::Primary)
+        .expect("the menu opens");
+    driver.pump(SETTLE);
+}
+
+/// Show `title` as `behavior` from window `from` (`None`: from the status
+/// menu, with no window) and leave it up.
+fn hold(driver: &mut MacosTestDriver, from: Option<&str>, title: &str, behavior: AlertBehavior) {
+    NEXT.with(|n| *n.borrow_mut() = Some(AlertOptions::new(title).behavior(behavior)));
+    driver.hold_next_alert();
+    match from {
+        Some(name) => {
+            let ask = find_text(driver, &format!("Ask {name}"));
+            driver.perform(ask, NativeAction::Click);
+        }
+        None => choose(driver, "Ask"),
+    }
+    driver.pump(ANIMATION);
+}
+
+/// Click "Press `name`" with the pointer, through the event queue.
+fn click(driver: &mut MacosTestDriver, name: &str) {
+    let id = WindowId(if name == "One" { 1 } else { 2 });
+    let button = find_text(driver, &format!("Press {name}"));
+    let frame = driver.snapshot(button).expect("snapshot").frame;
+    let (x, y) = (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0);
+    // Refused under a block; what the app saw is the log's to say.
+    let _ = driver.pointer_down(id, x, y, PointerButton::Primary);
+    let _ = driver.pointer_up(id, x, y, PointerButton::Primary);
+    driver.pump(SETTLE);
+}
+
+/// Press it as an assistive app does.
+fn accessibility_press(driver: &mut MacosTestDriver, name: &str) {
+    let button = find_text(driver, &format!("Press {name}"));
+    let view = driver.view(button).expect("its view");
+    view.accessibilityPerformPress();
+    driver.pump(SETTLE);
+}
+
+/// Both windows take a click and an accessibility press.
+fn assert_usable(driver: &mut MacosTestDriver, name: &str) {
+    logged();
+    click(driver, name);
+    accessibility_press(driver, name);
+    assert_eq!(logged(), [name, name], "{name} is usable");
+}
+
+fn assert_blocked(driver: &mut MacosTestDriver, name: &str) {
+    logged();
+    click(driver, name);
+    accessibility_press(driver, name);
+    assert_eq!(logged(), [""; 0], "{name} is blocked");
+}
+
+fn native(driver: &MacosTestDriver, id: u32) -> Retained<NSWindow> {
+    driver.window(WindowId(id)).expect("the window")
+}
+
+/// The alert in `panel` is in front of `window` on screen: it is what the
+/// window server finds at its middle, which is over the window.
+fn is_above(panel: &NSWindow, window: &NSWindow) -> bool {
+    let (over, under) = (panel.frame(), window.frame());
+    let middle = NSPoint::new(
+        over.origin.x + over.size.width / 2.0,
+        over.origin.y + over.size.height / 2.0,
+    );
+    let within = |at: f64, from: f64, size: f64| at > from && at < from + size;
+    assert!(
+        within(middle.x, under.origin.x, under.size.width)
+            && within(middle.y, under.origin.y, under.size.height),
+        "the alert is not over the window, so this would prove nothing"
+    );
+    NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(middle, 0, mtm())
+        == panel.windowNumber()
+}
+
+fn mtm() -> MainThreadMarker {
+    MainThreadMarker::new().expect("main thread")
+}
+
+/// The default, for a window's alert: a sheet, which blocks that window.
+fn block_blocks_the_alerts_window_and_no_other() {
+    assert_eq!(AlertOptions::new("").behavior, AlertBehavior::Block);
+    let mut driver = two_windows();
+    hold(&mut driver, Some("One"), "Alert", AlertBehavior::Block);
+    let sheet = native(&driver, 1).attachedSheet().expect("a sheet");
+    logged();
+    click(&mut driver, "One");
+    assert_eq!(logged(), [""; 0], "its window is blocked");
+    assert_usable(&mut driver, "Two");
+    choose(&mut driver, "Log");
+    assert_eq!(logged(), ["status"]);
+    driver.press_panel_button(&sheet, "OK").expect("the button");
+    driver.pump(ANIMATION);
+    assert_eq!(logged(), ["Alert: Some(0)"]);
+    assert_usable(&mut driver, "One");
+}
+
+/// `BlockApp` from one window blocks the other too; the status menus, which
+/// are the system's, go on working.
+fn block_app_blocks_an_unrelated_window() {
+    let mut driver = two_windows();
+    hold(&mut driver, Some("One"), "Alert", AlertBehavior::BlockApp);
+    let (panel, title) = driver.app_alert().expect("the alert is up");
+    assert_eq!(title, "Alert");
+    assert!(panel.isKeyWindow());
+    let (host, over) = (native(&driver, 1).frame(), panel.frame());
+    let middle = |f: objc2_foundation::NSRect| f.origin.x + f.size.width / 2.0;
+    assert!(
+        (middle(host) - middle(over)).abs() <= 1.0,
+        "over its window"
+    );
+    assert_blocked(&mut driver, "Two");
+    assert_blocked(&mut driver, "One");
+    choose(&mut driver, "Log");
+    assert_eq!(logged(), ["status"]);
+    driver.press_app_alert_button("OK").expect("the button");
+    driver.pump(SETTLE);
+    assert_eq!(logged(), ["Alert: Some(0)"]);
+    assert!(native(&driver, 1).isKeyWindow(), "its window is key again");
+    assert_usable(&mut driver, "Two");
+    assert_usable(&mut driver, "One");
+}
+
+/// `NonBlocking`: both windows work under it, its own included, and it
+/// stays above that window and goes where it goes.
+fn non_blocking_leaves_every_window_usable() {
+    let mut driver = two_windows();
+    hold(
+        &mut driver,
+        Some("One"),
+        "Alert",
+        AlertBehavior::NonBlocking,
+    );
+    let notices = driver.notices();
+    let [(Some(WindowId(1)), panel, title)] = &notices[..] else {
+        panic!("one notice, window 1's: {notices:?}");
+    };
+    assert_eq!(title, "Alert");
+    assert!(driver.app_alert().is_none());
+    let one = native(&driver, 1);
+    assert!(one.attachedSheet().is_none(), "no sheet");
+    assert_usable(&mut driver, "One");
+    assert_usable(&mut driver, "Two");
+    choose(&mut driver, "Log");
+    assert_eq!(logged(), ["status"]);
+    // Used or not, its window stays under it.
+    one.makeKeyAndOrderFront(None);
+    driver.pump(SETTLE);
+    assert!(
+        panel.isVisible() && is_above(panel, &one),
+        "above its window"
+    );
+    let before = panel.frame().origin;
+    let mut to = one.frame().origin;
+    to.x += 30.0;
+    one.setFrameOrigin(to);
+    driver.pump(SETTLE);
+    assert_eq!(panel.frame().origin.x, before.x + 30.0, "moves along");
+
+    driver.press_panel_button(panel, "OK").expect("the button");
+    driver.pump(SETTLE);
+    assert_eq!(logged(), ["Alert: Some(0)"]);
+    assert!(!panel.isVisible() && driver.notices().is_empty());
+}
+
+/// The same with no window: it floats above both.
+fn non_blocking_with_no_window_leaves_every_window_usable() {
+    let mut driver = two_windows();
+    let activations = driver.activations();
+    hold(&mut driver, None, "Alert", AlertBehavior::NonBlocking);
+    assert_eq!(driver.activations(), activations + 1, "the user sees it");
+    let notices = driver.notices();
+    let [(None, panel, _)] = &notices[..] else {
+        panic!("one notice, no window's: {notices:?}");
+    };
+    assert!(panel.isKeyWindow());
+    assert_eq!(panel.level(), NSFloatingWindowLevel);
+    for (id, name) in [(1, "One"), (2, "Two")] {
+        assert_usable(&mut driver, name);
+        let window = native(&driver, id);
+        window.setFrameOrigin(panel.frame().origin);
+        window.makeKeyAndOrderFront(None);
+        driver.pump(SETTLE);
+        assert!(window.isKeyWindow(), "{name} takes the keyboard");
+        assert!(panel.isVisible() && is_above(panel, &window));
+    }
+    choose(&mut driver, "Log");
+    assert_eq!(logged(), ["status"]);
+    driver.press_panel_button(panel, "OK").expect("the button");
+    driver.pump(SETTLE);
+    assert_eq!(logged(), ["Alert: Some(0)"]);
+}
+
+/// With no window, `BlockApp` is what `Block` is.
+fn block_app_with_no_window_blocks_every_window() {
+    for behavior in [AlertBehavior::Block, AlertBehavior::BlockApp] {
+        let mut driver = two_windows();
+        hold(&mut driver, None, "Alert", behavior);
+        assert!(driver.app_alert().is_some());
+        assert_blocked(&mut driver, "One");
+        assert_blocked(&mut driver, "Two");
+        choose(&mut driver, "Log");
+        assert_eq!(logged(), ["status"]);
+        driver.press_app_alert_button("OK").expect("the button");
+        driver.pump(SETTLE);
+        assert_usable(&mut driver, "One");
+    }
+}
+
+/// An alert that blocks the whole app blocks the `NonBlocking` alerts up
+/// already; they go on once it is answered.
+fn an_app_wide_alert_blocks_a_non_blocking_one() {
+    let mut driver = two_windows();
+    hold(
+        &mut driver,
+        Some("One"),
+        "Notice",
+        AlertBehavior::NonBlocking,
+    );
+    hold(&mut driver, Some("Two"), "App", AlertBehavior::BlockApp);
+    let (_, notice, _) = driver.notices().remove(0);
+    logged();
+    driver.press_panel_button(&notice, "OK").expect("there");
+    driver.pump(SETTLE);
+    assert_eq!(logged(), [""; 0], "the notice is blocked");
+    assert!(notice.isVisible());
+    driver.press_app_alert_button("OK").expect("the button");
+    driver.pump(SETTLE);
+    driver.press_panel_button(&notice, "OK").expect("there");
+    driver.pump(SETTLE);
+    assert_eq!(logged(), ["App: Some(0)", "Notice: Some(0)"]);
+}
+
+/// A window's blocking alert does not wait for its `NonBlocking` one, which
+/// can still be answered; a second `NonBlocking` one waits for both.
+fn a_blocking_alert_shows_over_a_non_blocking_one() {
+    let mut driver = two_windows();
+    hold(
+        &mut driver,
+        Some("One"),
+        "First",
+        AlertBehavior::NonBlocking,
+    );
+    hold(&mut driver, Some("One"), "Sheet", AlertBehavior::Block);
+    let one = native(&driver, 1);
+    let sheet = one.attachedSheet().expect("the sheet is up");
+    NEXT.with(|n| {
+        let third = AlertOptions::new("Third").behavior(AlertBehavior::NonBlocking);
+        *n.borrow_mut() = Some(third);
+    });
+    driver.hold_next_alert();
+    let ask = find_text(&driver, "Ask One");
+    driver.perform(ask, NativeAction::Click);
+    driver.pump(SETTLE);
+    let (_, first, _) = driver.notices().remove(0);
+    driver.press_panel_button(&first, "OK").expect("there");
+    driver.pump(SETTLE);
+    assert_eq!(logged(), ["First: Some(0)"]);
+    assert!(driver.notices().is_empty(), "the third waits for the sheet");
+    driver.press_panel_button(&sheet, "OK").expect("there");
+    driver.pump(ANIMATION);
+    assert_eq!(logged(), ["Sheet: Some(0)"]);
+    let notices = driver.notices();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].2, "Third");
+}
+
+/// Closing its window takes it down, unreported.
+fn a_non_blocking_alert_goes_with_its_window() {
+    let mut driver = two_windows();
+    hold(
+        &mut driver,
+        Some("One"),
+        "Alert",
+        AlertBehavior::NonBlocking,
+    );
+    let (_, panel, _) = driver.notices().remove(0);
+    logged();
+    native(&driver, 1).performClose(None);
+    driver.pump(SETTLE);
+    assert!(driver.window(WindowId(1)).is_none(), "the window closed");
+    assert!(!panel.isVisible() && driver.notices().is_empty());
+    assert_eq!(logged(), [""; 0]);
+    assert_usable(&mut driver, "Two");
+}
+
+/// Escape ends it with no button, when the alert is key only.
+fn escape_closes_a_non_blocking_alert_without_a_cancel_button() {
+    let mut driver = two_windows();
+    let options = AlertOptions::new("Alert")
+        .behavior(AlertBehavior::NonBlocking)
+        .button(AlertButton::new("Open").role(ButtonRole::Default));
+    NEXT.with(|n| *n.borrow_mut() = Some(options));
+    driver.respond_to_next_alert_with_key(Key::Escape);
+    let ask = find_text(&driver, "Ask One");
+    driver.perform(ask, NativeAction::Click);
+    driver.pump(ANIMATION);
+    assert_eq!(logged(), ["Alert: None"]);
+    assert!(driver.notices().is_empty());
+}
+
+/// An app of `policy` whose launch window, if any, and the window opened
+/// later by background work ask for `activation`.
+fn opening(
+    policy: ActivationPolicy,
+    launch: bool,
+    activation: WindowActivation,
+) -> (MacosTestDriver, impl Fn(&mut MacosTestDriver)) {
+    let window = move |name: &str| {
+        Window::new(name, || Text::new("hi").into())
+            .size(300.0, 200.0)
+            .activation(activation)
+    };
+    let app = App::new()
+        .activation_policy(policy)
+        .quit_on_last_window_closed(false);
+    let app = if launch {
+        app.window(window("Launch"))
+    } else {
+        app
+    };
+    let mut driver = driver(app);
+    driver.pump(SETTLE);
+    let open = move |driver: &mut MacosTestDriver| {
+        let before = LATER.with(|n| n.replace(n.get() + 1));
+        driver
+            .core()
+            .handle()
+            .run_on_ui(move || {
+                aluminium_core::runtime::open_window(window(&format!("Later {before}")));
+            })
+            .expect("the UI accepts work");
+        driver.pump(SETTLE);
+    };
+    (driver, open)
+}
+
+/// The default: a regular app's launch windows and every window of an
+/// accessory app activate it; a regular app's later ones do not.
+fn window_activation_auto_is_the_policys_rule() {
+    let (mut driver, open) = opening(ActivationPolicy::Regular, true, WindowActivation::Auto);
+    assert_eq!(driver.activations(), 1, "for its launch");
+    open(&mut driver);
+    assert!(native(&driver, 2).isVisible());
+    assert_eq!(driver.activations(), 1, "not for a later window");
+    drop(driver);
+    let (mut driver, open) = opening(ActivationPolicy::Accessory, false, WindowActivation::Auto);
+    open(&mut driver);
+    assert_eq!(driver.activations(), 1, "an accessory app's windows");
+    drop(driver);
+    regular();
+}
+
+/// `Always` activates a regular app for a window opened in the background.
+fn window_activation_always_activates_for_a_later_window() {
+    let (mut driver, open) = opening(ActivationPolicy::Regular, true, WindowActivation::Always);
+    assert_eq!(driver.activations(), 1);
+    open(&mut driver);
+    assert_eq!(driver.activations(), 2, "for the later window");
+    let window = native(&driver, 2);
+    assert!(NSApplication::sharedApplication(mtm()).isActive());
+    assert!(window.isKeyWindow());
+}
+
+/// `Never` shows the windows and activates neither for a launch nor for an
+/// accessory app. A window opened while the app is active is key.
+fn window_activation_never_leaves_the_app_as_it_is() {
+    let (mut driver, open) = opening(ActivationPolicy::Regular, true, WindowActivation::Never);
+    assert!(native(&driver, 1).isVisible(), "shown all the same");
+    assert_eq!(driver.activations(), 0, "not for its launch");
+    open(&mut driver);
+    assert!(native(&driver, 2).isVisible());
+    assert_eq!(driver.activations(), 0);
+    make_key(&mut driver, WindowId(1));
+    open(&mut driver);
+    assert!(native(&driver, 3).isKeyWindow(), "the app was active");
+    drop(driver);
+    let (mut driver, open) = opening(ActivationPolicy::Accessory, false, WindowActivation::Never);
+    open(&mut driver);
+    assert!(native(&driver, 1).isVisible());
+    assert_eq!(driver.activations(), 0, "nor an accessory app's windows");
+    drop(driver);
+    regular();
+}
+
+/// `Always` does not make a background app one that activates.
+fn window_activation_never_wakes_a_prohibited_app() {
+    let (mut driver, open) = opening(
+        ActivationPolicy::Prohibited,
+        false,
+        WindowActivation::Always,
+    );
+    open(&mut driver);
+    assert!(driver.window(WindowId(1)).is_some());
+    assert_eq!(driver.activations(), 0);
+    drop(driver);
+    regular();
+}
+
+/// The process is shared: the next tests' apps are regular ones.
+fn regular() {
+    NSApplication::sharedApplication(mtm())
+        .setActivationPolicy(NSApplicationActivationPolicy::Regular);
+}
