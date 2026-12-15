@@ -67,6 +67,13 @@ mod native {
             "the_ids_agree_where_the_platform_adds_a_widget",
             the_ids_agree_where_the_platform_adds_a_widget,
         ),
+        // `Win32TestDriver` cannot hold an alert yet (the expected failure
+        // `alert-held`).
+        #[cfg(not(target_os = "windows"))]
+        (
+            "a_capture_shows_the_alert_that_is_up",
+            a_capture_shows_the_alert_that_is_up,
+        ),
         #[cfg(target_os = "linux")]
         (
             "the_settings_shortcut_opens_gnomes_dialog_on_both_sides",
@@ -134,6 +141,87 @@ mod native {
                 "Windows alone adds a Settings button to the sidebar, but here the default \
                  platform numbers the widgets {}",
                 if same { "the same" } else { "differently" }
+            ));
+        }
+        Ok(())
+    }
+
+    /// The share of the window's middle that does not have its most common
+    /// colour.
+    #[cfg(not(target_os = "windows"))]
+    fn middle(image: &aluminium_testkit::visual::Image) -> f64 {
+        let mut colours = std::collections::HashMap::new();
+        for y in 0..image.height {
+            for x in image.width * 3 / 10..image.width * 7 / 10 {
+                *colours.entry(image.pixel(x, y)).or_insert(0u32) += 1;
+            }
+        }
+        let all: u32 = colours.values().sum();
+        let most = colours.values().copied().max().unwrap_or(0);
+        1.0 - f64::from(most) / f64::from(all.max(1))
+    }
+
+    /// The platform may draw an alert in a window of its own or inside the
+    /// app's, outside what the app drew (libadwaita's `AdwAlertDialog`):
+    /// either way a capture of the window shows it, as the user sees it.
+    /// The GTK alert scenes were once captured without their alert, and
+    /// passed.
+    #[cfg(not(target_os = "windows"))]
+    fn a_capture_shows_the_alert_that_is_up() -> Result<(), String> {
+        use aluminium_core::components::shell::{Alert, AlertAction};
+        use aluminium_core::WindowId;
+        use aluminium_testkit::{run, AlertResponse, Locator, Scenario};
+        let scenario = Scenario::new("alert", || {
+            App::new().window(
+                Window::new("Main", || {
+                    // The middle of the window stays empty; the lines down
+                    // the left keep the capture from counting as blank.
+                    Column::new()
+                        .padding(16.0)
+                        .gap(4.0)
+                        .children((0..12).map(|_| View::from(Text::new("Left of the middle"))))
+                        .child(
+                            Row::new().child(Button::new("Ask").test_id("ask").on_click(|| {
+                                Alert::new("Discard your changes?")
+                                    .message("This cannot be undone.")
+                                    .action(AlertAction::destructive("Discard"))
+                                    .action(AlertAction::cancel())
+                                    .show();
+                            })),
+                        )
+                        .into()
+                })
+                .size(640.0, 480.0),
+            )
+        });
+        let driver = aluminium_testkit::native::launch_production(scenario.app())?;
+        let mut target = DriverTarget::new(driver, scenario.app());
+        target.settle = std::time::Duration::from_millis(250);
+        target.compare = false;
+        let image = TestDriverExt::capture(&mut target.driver, WindowId(1))?;
+        let see_through = image.pixels.as_chunks::<4>().0.iter().any(|p| p[3] < 255);
+        if see_through {
+            return Err("the capture leaves out the window's background".into());
+        }
+        let before = middle(&image);
+        if before > 0.0 {
+            return Err(format!(
+                "the window's middle is not empty before the alert: {:.2}% is not background",
+                before * 100.0
+            ));
+        }
+        let scenario = scenario
+            .respond_to_next_alert(AlertResponse::Hold)
+            .click(Locator::test_id("ask"))
+            .expect_alert("Discard your changes?");
+        run(&scenario, &mut target).map_err(|e| e.to_string())?;
+        let after = middle(&TestDriverExt::capture(&mut target.driver, WindowId(1))?);
+        // Its text and buttons; a window that is only dimmed has one colour.
+        if after < 0.02 {
+            return Err(format!(
+                "the alert is up, but the capture does not show it: {:.2}% of the window's \
+                 middle is not background",
+                after * 100.0
             ));
         }
         Ok(())

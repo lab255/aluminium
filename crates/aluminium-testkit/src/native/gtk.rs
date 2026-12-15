@@ -729,11 +729,13 @@ impl TestDriverExt for NativeDriver {
         }
     }
 
-    /// The backend driver's capture, or, while it has none, the window
-    /// rendered through a `GtkWidgetPaintable` with its own GSK renderer
-    /// (in process, nothing read back from the screen), at the surface's
-    /// scale, cropped to the root canvas: the window paints its
-    /// own background, so dark windows come out as they appear. The
+    /// The window rendered through a `GtkWidgetPaintable` with its own GSK
+    /// renderer (in process, nothing read back from the screen), at the
+    /// surface's scale, cropped to the root canvas. Not the backend
+    /// driver's capture, which is only what the app drew: transparent where
+    /// the window's background shows (white text on white in a dark
+    /// window), and without an alert libadwaita draws inside the window,
+    /// over that content. The
     /// capture changes no state: focus stays where it is, and the caret,
     /// which blinks, is made transparent by a style provider installed for
     /// the capture only.
@@ -751,21 +753,12 @@ impl TestDriverExt for NativeDriver {
             gtk4::STYLE_PROVIDER_PRIORITY_USER + 1,
         );
         let painted = self.wait_until_painted(native.upcast_ref());
-        // The backend's own capture first (`BackendTestDriver::capture`,
-        // not the driver's inherent `capture`, which returns its own
-        // type); the test kit's paintable only when it has none.
-        let scale = native.scale_factor().max(1) as f32;
-        let image = crate::visual::capture::driver_first(
-            &self.driver,
-            window,
-            scale,
-            "GtkWidgetPaintable",
-            || render(&native),
-        );
+        let image = render(&native);
         gtk4::style_context_remove_provider_for_display(&display, &caret);
         painted?;
         let mut image = image?;
-        // A held alert is a window of its own: draw it centred over this
+        image.source = Some(crate::visual::capture::in_process("GtkWidgetPaintable"));
+        // Without libadwaita a held alert is a window of its own: draw it centred over this
         // one, where a compositing window manager attaches a modal dialog
         // (under Xvfb with none, GTK leaves it at the screen's origin).
         let held: Vec<gtk4::Window> = self
@@ -876,16 +869,30 @@ fn render(native: &gtk4::ApplicationWindow) -> Result<crate::visual::Image, Stri
     let bounds = canvas
         .compute_bounds(native)
         .ok_or("the canvas is not inside its window")?;
-    let scale = native.scale_factor().max(1) as f32;
+    // What the paintable paints at its own size: the window with its frame
+    // (GTK draws one where the display does not composite), which its width
+    // and height leave out.
+    let whole = native
+        .compute_bounds(native)
+        .ok_or("the window has no bounds")?;
+    // Fractional at a fractional output scale, where the widget's factor is
+    // rounded up.
+    let scale = native
+        .surface()
+        .map_or(1.0, |surface| surface.scale() as f32);
     let paintable = gtk4::WidgetPaintable::new(Some(native));
     let snapshot = gtk4::Snapshot::new();
     snapshot.scale(scale, scale);
-    paintable.snapshot(&snapshot, native.width() as f64, native.height() as f64);
+    paintable.snapshot(
+        &snapshot,
+        f64::from(whole.width()),
+        f64::from(whole.height()),
+    );
     let node = snapshot.to_node().ok_or("the window painted nothing")?;
     let renderer = native.renderer().ok_or("the window has no renderer")?;
     let viewport = graphene::Rect::new(
-        bounds.x() * scale,
-        bounds.y() * scale,
+        (bounds.x() - whole.x()) * scale,
+        (bounds.y() - whole.y()) * scale,
         bounds.width() * scale,
         bounds.height() * scale,
     );

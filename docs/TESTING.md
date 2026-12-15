@@ -624,7 +624,10 @@ ALUMINIUM_POLISH=native cargo test -p aluminium-testkit --test polish_native   #
 driver can render it in process, its pixels. The AppKit driver caches the
 content view's display, composited over the window's background colour as
 resolved in its effective appearance (no view draws the backdrop). GTK
-renders the window through a `GtkWidgetPaintable` with its own renderer.
+renders the whole window through a `GtkWidgetPaintable` with its own
+renderer, cropped to the content: its background and the alert libadwaita
+draws inside it are in the picture, which the backend's own capture (what
+the app drew) leaves out.
 Win32 uses `PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT)`. A capture
 changes no state: focus stays where it is and no blur fires; only the
 blinking caret is hidden for the capture (a transparent insertion point on
