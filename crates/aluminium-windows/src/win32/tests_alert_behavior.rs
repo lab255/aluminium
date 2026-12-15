@@ -483,8 +483,8 @@ fn block_refuses_assistive_input_in_its_window() {
         App::new().window(
             Window::new("Form", || {
                 Column::new()
-                    .child(Button::new("Ask").on_click(show_next))
                     .child(Button::new("Press").on_click(|| log("button")))
+                    .child(Button::new("Ask").on_click(show_next))
                     .child(Checkbox::new("Check").on_toggle(|on| log(format!("check {on}"))))
                     .child(
                         TextInput::new()
@@ -507,7 +507,7 @@ fn block_refuses_assistive_input_in_its_window() {
         driver.hwnd(nth(driver, kind, n)).expect("a control").0 as isize
     };
     let controls = [
-        handle(&driver, WidgetKind::Button, 1),
+        handle(&driver, WidgetKind::Button, 0),
         handle(&driver, WidgetKind::Checkbox, 0),
         handle(&driver, WidgetKind::TextInput, 0),
         handle(&driver, WidgetKind::Surface, 0),
