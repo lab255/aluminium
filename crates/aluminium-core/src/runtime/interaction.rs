@@ -29,7 +29,17 @@ pub(super) fn attach(
         focus_handle,
         // Taken by `attach_style_tokens`.
         restyle: _,
+        shown_width,
     } = interaction;
+    {
+        // A reused node may have published to its previous element's.
+        let mut inner = rc.borrow_mut();
+        inner.shown_widths.retain(|(node, _)| *node != key);
+        inner.shown_widths.extend(shown_width.map(|w| (key, w)));
+        if shown_width.is_some() {
+            inner.widths_settled_at = None;
+        }
+    }
     match hidden {
         // A reused node may have been hidden by its previous element.
         None => set_hidden(rc, key, false),

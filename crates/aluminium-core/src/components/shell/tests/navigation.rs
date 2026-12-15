@@ -1096,6 +1096,162 @@ fn a_pane_width_is_of_the_innermost_split() {
     assert_eq!(read.get().expect("built").get(), field.width);
 }
 
+/// Content that keeps its pane wider than its ideal: what the panes read
+/// is what layout gave them, not the ideal widths.
+#[test]
+fn a_pane_kept_wide_by_its_content_knows_it() {
+    use crate::components::shell::use_pane_width;
+    for (name, platform) in PLATFORMS {
+        for caps in CAPS {
+            let read = [signal(None), signal(None)];
+            let app = App::new().window(
+                Window::new("t", move || {
+                    NavigationSplit::new(
+                        || Text::new("sidebar"),
+                        move || {
+                            read[0].set(Some(use_pane_width()));
+                            TextInput::new().width_percent(100.0).test_id("list")
+                        },
+                    )
+                    .detail(move || {
+                        read[1].set(Some(use_pane_width()));
+                        Column::new()
+                            .min_width(400.0)
+                            .child(TextInput::new().width_percent(100.0).test_id("detail"))
+                    })
+                    .into()
+                })
+                .size(800.0, 500.0),
+            );
+            let mut ui = mount(app, platform, caps);
+            for width in [800.0, 760.0, 1200.0] {
+                ui.resize(W, width, 500.0);
+                for (read, id) in read.iter().zip(["list", "detail"]) {
+                    let shown = ui.absolute_frame(ui.find_by_test_id(id).expect(id)).width;
+                    let read = read.get().expect("built").get();
+                    assert!(
+                        (read - shown).abs() <= 1.0,
+                        "{name} {caps:?} at {width}: {id} reads {read}, is {shown}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The sidebar shown over the content at compact width is its own pane.
+#[test]
+fn a_sidebar_over_the_content_knows_its_own_width() {
+    use crate::components::shell::use_pane_width;
+    // Beside room to spare, and in a window narrower than the panel, which
+    // is then narrower than it asks to be.
+    for ((name, platform), window) in PLATFORMS.into_iter().flat_map(|p| [(p, 500.0), (p, 150.0)]) {
+        let read = signal(None);
+        let app = App::new().window(
+            Window::new("t", move || {
+                NavigationSplit::new(
+                    move || {
+                        read.set(Some(use_pane_width()));
+                        TextInput::new().width_percent(100.0).test_id("sidebar")
+                    },
+                    || Text::new("content"),
+                )
+                .into()
+            })
+            .size(window, 500.0),
+        );
+        let mut ui = mount(app, platform, Caps::NoToolbarsOrSplits);
+        ui.click_id(tagged(&ui, tags::SIDEBAR_SHOW)[0]);
+        let shown = ui
+            .widgets
+            .iter()
+            .filter(|(id, w)| w.kind == WidgetKind::TextInput && !ui.is_hidden(**id))
+            .map(|(id, _)| ui.absolute_frame(*id).width)
+            .next()
+            .expect("the sidebar is shown");
+        let read = read.get().expect("built").get();
+        assert!(
+            (read - shown).abs() <= 1.0,
+            "{name} in {window}: {read}, is {shown}"
+        );
+        assert!(read <= window, "{name} in {window}: {read}");
+    }
+}
+
+/// What reads a pane's width is settled in the batch that changes it: one
+/// call leaves the view that fits, and a second has nothing to add.
+#[test]
+fn a_pane_width_settles_in_the_batch_that_changes_it() {
+    use crate::components::shell::use_pane_width;
+    let builds = signal(0u32);
+    let app = App::new().window(
+        Window::new("t", move || {
+            NavigationSplit::new(
+                || Text::new("sidebar"),
+                move || {
+                    let width = use_pane_width();
+                    Dyn::new(move || {
+                        builds.set_untracked(builds.get_untracked() + 1);
+                        match width.get() < 700.0 {
+                            true => Text::new("narrow").into(),
+                            false => Text::new("wide").into(),
+                        }
+                    })
+                },
+            )
+            .into()
+        })
+        .size(1000.0, 500.0),
+    );
+    let mut ui = mount(app, Platform::MacOS, Caps::Full);
+    assert!(ui.has_text("wide"));
+    let split = ui.only(WidgetKind::SplitView);
+    ui.drag_divider(split, 0, 320.0).unwrap();
+    assert!(ui.has_text("narrow"), "after the drag");
+    let before = builds.get_untracked();
+    ui.flush();
+    assert_eq!(builds.get_untracked(), before, "nothing was left to settle");
+}
+
+/// Content that changes its own pane's width by what it reads never
+/// settles: the core lays it out a bounded number of times and stops, and
+/// later calls that change nothing do not start again.
+#[test]
+fn a_pane_whose_content_changes_its_width_does_not_loop() {
+    use crate::components::shell::use_pane_width;
+    let reads = signal(0u32);
+    let app = App::new().window(
+        Window::new("t", move || {
+            NavigationSplit::new(|| Text::new("sidebar"), || Text::new("list"))
+                .detail(move || {
+                    let width = use_pane_width();
+                    Dyn::new(move || {
+                        reads.set_untracked(reads.get_untracked() + 1);
+                        // Wide asks for less, narrow for more.
+                        let min = if width.get() > 450.0 { 100.0 } else { 500.0 };
+                        Column::new()
+                            .min_width(min)
+                            .child(Text::new("detail"))
+                            .into()
+                    })
+                })
+                .into()
+        })
+        .size(800.0, 500.0),
+    );
+    let mut ui = mount(app, Platform::MacOS, Caps::Full);
+    let after_mount = reads.get_untracked();
+    assert!((3..=8).contains(&after_mount), "{after_mount} builds");
+    for _ in 0..3 {
+        ui.flush();
+    }
+    assert_eq!(
+        reads.get_untracked(),
+        after_mount,
+        "an idle core stays idle"
+    );
+}
+
 /// A tab bar is a named choice of one: a radio group of radio buttons, as
 /// the segmented strip is, rather than buttons that do not say they are
 /// alternatives.
@@ -1123,6 +1279,7 @@ fn a_tab_bar_is_a_named_group_of_options() {
                 Some(AccessibilityRole::RadioButton),
                 "{name}"
             );
+            assert!(widget.focusable, "{name}: the keyboard reaches it");
             assert_eq!(widget.chrome.a11y_selected, i == 0, "{name}");
         }
         let group = ui

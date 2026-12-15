@@ -98,6 +98,12 @@ pub(crate) struct CoreInner {
     keyboard_platform: Option<crate::theme::Platform>,
     /// Builder-layer hosts (`Dyn`, keyed lists), by node.
     hosts: HashMap<NodeId, Host>,
+    /// Nodes that publish the width layout gave them
+    /// ([`Interaction::shown_width`](crate::view::Interaction)).
+    shown_widths: Vec<(NodeId, crate::reactive::Signal<f32>)>,
+    /// The layout (`Tree::layouts`) the widths above were last settled
+    /// against.
+    widths_settled_at: Option<u64>,
     /// The next builder-layer node id (in the reserved range).
     next_node: u64,
     handlers: HashMap<WidgetId, Handlers>,
@@ -384,6 +390,8 @@ impl UiCore {
             next_window: 1,
             pending_closes: Vec::new(),
             quit_request_pending: false,
+            shown_widths: Vec::new(),
+            widths_settled_at: None,
             client_quit: None,
             quit_on_last_window_closed: !app.keep_running_without_windows,
             next_close_handler: 1,
@@ -683,9 +691,62 @@ impl UiCore {
         }
     }
 
+    /// Lay out, and publish the widths that changed
+    /// ([`Interaction::shown_width`](crate::view::Interaction)), until what
+    /// reads them leaves the layout as it is, so the batch shows the
+    /// settled state. At most [`WIDTH_PASSES`] times: content that changes
+    /// the width it reads would never settle. It keeps the last width it
+    /// was told until something else changes the layout.
+    fn settle_widths(&self) {
+        for pass in 0..=WIDTH_PASSES {
+            let changed = {
+                let mut inner = self.inner.borrow_mut();
+                if inner.shown_widths.is_empty() || inner.lifecycle != Lifecycle::Running {
+                    return;
+                }
+                inner.tree.relayout_if_dirty();
+                let now = Some(inner.tree.layouts);
+                if std::mem::replace(&mut inner.widths_settled_at, now) == now
+                    || pass == WIDTH_PASSES
+                {
+                    return;
+                }
+                let CoreInner {
+                    shown_widths, tree, ..
+                } = &mut *inner;
+                shown_widths.retain(|(node, _)| tree.key(*node).is_ok());
+                shown_widths
+                    .iter()
+                    .filter_map(|&(node, signal)| Some((signal, tree.laid_out_width(node)?)))
+                    .collect::<Vec<_>>()
+            };
+            let _current_core = context::CurrentCoreGuard::enter(&self.inner);
+            let mut published = false;
+            crate::reactive::batch(|| {
+                for (signal, width) in changed {
+                    // A disposed pane's signal has nothing left to tell.
+                    if signal
+                        .try_get()
+                        .is_some_and(|told| (told - width).abs() > 0.01)
+                    {
+                        published = true;
+                        let _ = signal.try_set(width);
+                    }
+                }
+            });
+            context::release_parked(&self.inner);
+            if !published {
+                return;
+            }
+        }
+    }
+
     /// Relayout if needed and drain pending mutations.
     fn finish(&self) -> Vec<Mutation> {
+        self.settle_widths();
         self.run_owed_completions();
+        // Again for what the completions changed.
+        self.settle_widths();
         self.close_pending_windows();
         let quit_requested = std::mem::take(&mut self.inner.borrow_mut().quit_request_pending);
         if quit_requested && self.inner.borrow().running() {
@@ -742,6 +803,11 @@ impl UiCore {
         inner.tree.pending_focus.clear();
     }
 }
+
+/// How many times one batch lays out again for widths it published
+/// (`UiCore::settle_widths`): a pane's content that changes columns takes
+/// one, a split inside it another.
+const WIDTH_PASSES: usize = 4;
 
 /// Tear the core down, once: at quit, after a contained panic, or when the
 /// last [`UiCore`] clone drops (never on a clone). The core is `Ended`

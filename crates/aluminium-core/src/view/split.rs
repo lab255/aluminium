@@ -28,14 +28,11 @@ pub struct Pane {
 }
 
 impl Pane {
-    /// The size of a pane given none, in points.
-    pub(crate) const DEFAULT_SIZE: f32 = 240.0;
-
     /// A pane showing `content`, 240 points wide, with no limits.
     pub fn new(content: impl Into<View>) -> Self {
         Self {
             content: content.into(),
-            size: Self::DEFAULT_SIZE,
+            size: 240.0,
             min: 0.0,
             max: f32::INFINITY,
             collapsible: false,
@@ -103,45 +100,6 @@ struct PaneState {
     auto: bool,
 }
 
-/// The widths a split view's panes are shown at, shared with what is built
-/// inside them (a `NavigationSplit`'s `use_pane_width`).
-#[derive(Clone)]
-pub(crate) struct SplitWidths {
-    /// Each pane's minimum, maximum and whether it collapses.
-    specs: Rc<[(f32, f32, bool)]>,
-    state: Signal<Vec<PaneState>>,
-}
-
-impl SplitWidths {
-    /// The widths of panes of these ideal sizes and limits, as
-    /// [`Pane::size`] and [`Pane::limits`] take them.
-    pub(crate) fn new(panes: &[(f32, f32, f32, bool)]) -> Self {
-        let state = panes
-            .iter()
-            .map(|&(size, min, max, _)| PaneState {
-                size: size.clamp(min, max.max(min)).round(),
-                collapsed: false,
-                auto: false,
-            })
-            .collect();
-        Self {
-            specs: panes
-                .iter()
-                .map(|&(_, min, max, collapsible)| (min, max.max(min), collapsible))
-                .collect(),
-            state: signal(state),
-        }
-    }
-
-    /// The width pane `index` is shown at in a split view `extent` points
-    /// wide (reactive); 0 while it is collapsed.
-    pub(crate) fn shown(&self, index: usize, extent: f32) -> f32 {
-        let roles = vec![PaneRole::Content; self.specs.len()];
-        let panes = self.state.with(|s| native_panes(&self.specs, &roles, s));
-        crate::protocol::split_shown_sizes(&panes, extent)[index]
-    }
-}
-
 /// Two or three panes side by side with draggable dividers: a sidebar and
 /// content, or a sidebar, content and an inspector.
 ///
@@ -206,12 +164,6 @@ impl SplitView {
     /// pane, with every pane's size and collapsed state.
     pub fn on_change(mut self, f: impl Fn(SplitChange) + 'static) -> Self {
         self.on_change = Some(Rc::new(f));
-        self
-    }
-
-    /// Keep the pane sizes in `widths`, made from the same panes.
-    pub(crate) fn widths(mut self, widths: &SplitWidths) -> Self {
-        self.state = Some(widths.state);
         self
     }
 
