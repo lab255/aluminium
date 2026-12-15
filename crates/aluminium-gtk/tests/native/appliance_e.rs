@@ -163,6 +163,14 @@ pub const CASES: &[Case] = &[
         "log_a_backlog_lets_redraw_priority_work_run_before_it_ends",
         log_a_backlog_lets_redraw_priority_work_run_before_it_ends,
     ),
+    (
+        "log_following_and_trimming_keep_the_horizontal_offset_the_user_chose",
+        log_following_and_trimming_keep_the_horizontal_offset_the_user_chose,
+    ),
+    (
+        "log_a_log_mounted_in_an_open_window_follows_its_held_text",
+        log_a_log_mounted_in_an_open_window_follows_its_held_text,
+    ),
     // Status items.
     (
         "status_the_tray_cases_never_touch_the_desktops_bus",
@@ -2352,4 +2360,71 @@ fn log_a_backlog_lets_redraw_priority_work_run_before_it_ends() {
         "redraw-priority work first ran with {} of {TOTAL} shown",
         seen.get()
     );
+}
+
+/// Following the tail moves the view down only, and a trim while the user
+/// reads further up keeps their column too.
+fn log_following_and_trimming_keep_the_horizontal_offset_the_user_chose() {
+    let mut log = open_log(|h| LogView::new(h).wrap(false).max_lines(100), "");
+    log.append(&long_line().repeat(100));
+    log.driver.pump(SETTLE);
+    let (h, _, _) = log.driver.log_horizontal(log.id).expect("a log");
+    h.set_value(150.0);
+    log.driver.pump(SETTLE);
+    for n in 0..3 {
+        log.append(&long_line());
+        log.driver.pump(SETTLE);
+        assert_eq!(h.value(), 150.0, "append {n} kept the column");
+        assert!(log.counters().at_end, "append {n} followed");
+    }
+    let at = log.middle();
+    log.driver.wheel(W, at, true, 8).expect("wheel");
+    log.driver.pump(SETTLE);
+    assert!(!log.counters().at_end, "scrolled up");
+    log.append(&long_line());
+    log.driver.pump(SETTLE);
+    assert!(!log.counters().at_end, "not pulled back down");
+    assert_eq!(h.value(), 150.0, "the trim kept the column");
+}
+
+/// Text sent before the view is mounted, then the view mounted in a
+/// window that is already open: it opens at the end and follows.
+fn log_a_log_mounted_in_an_open_window_follows_its_held_text() {
+    for wrap in [true, false] {
+        let handle = LogHandle::new();
+        let sender = handle.sender();
+        let show: Rc<Cell<Option<Signal<bool>>>> = Rc::default();
+        let s = show.clone();
+        let app = App::new().window(
+            Window::new("Log", move || {
+                let visible = signal(false);
+                s.set(Some(visible));
+                let h = handle.clone();
+                Column::new()
+                    .child(Dyn::new(move || {
+                        if visible.get() {
+                            LogView::new(&h).wrap(wrap).height(200.0).into()
+                        } else {
+                            Text::new("hidden").into()
+                        }
+                    }))
+                    .into()
+            })
+            .size(400.0, 300.0),
+        );
+        let mut driver = boot(app);
+        sender.append(numbered(0, 100));
+        let visible = show.get().expect("built");
+        ui_now(&mut driver, move || visible.set(true));
+        driver.pump(SETTLE);
+        let id = only(&driver, WidgetKind::LogView);
+        let counters = driver.log_counters(id).expect("a log");
+        assert_eq!(counters.lines, 100);
+        assert!(counters.at_end, "opened at the end (wrap {wrap})");
+        sender.append(numbered(100, 120));
+        driver.pump(SETTLE);
+        let counters = driver.log_counters(id).expect("a log");
+        assert_eq!(counters.lines, 120);
+        assert!(counters.at_end, "and follows (wrap {wrap})");
+    }
 }
