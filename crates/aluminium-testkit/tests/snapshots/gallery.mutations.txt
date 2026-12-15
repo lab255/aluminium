@@ -426,6 +426,7 @@ SetFrame { id: WidgetId(203), frame: Rect { x: 18.0, y: 1093.0, width: 703.0, he
 > SelectionChanged { id: WidgetId(104), index: 2 }
 # step 7: snapshot "controls"
 # step 8: choose menu item ["View", "Dark"] in window 1
+> MenuBarShown { item: MenuItemId(13) }
 > MenuAction { item: MenuItemId(13), window: Some(WindowId(1)) }
 SetWindowAppearance { window: WindowId(1), appearance: Dark }
 SetToolbarItemState { window: WindowId(1), item: ToolbarItemId(2), enabled: true, checked: Some(false) }

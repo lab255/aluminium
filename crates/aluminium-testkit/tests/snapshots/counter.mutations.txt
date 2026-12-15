@@ -31,10 +31,12 @@ SetProp { id: WidgetId(2), prop: Text("1") }
 # step 6: expect Label[0] Text("1")
 # step 7: snapshot "count-1"
 # step 8: choose menu item ["Count", "Increment"] in window 1
+> MenuBarShown { item: MenuItemId(11) }
 > MenuAction { item: MenuItemId(11), window: Some(WindowId(1)) }
 SetProp { id: WidgetId(2), prop: Text("2") }
 # step 9: expect Label[0] Text("2")
 # step 10: choose menu item ["Count", "Reset"] in window 1
+> MenuBarShown { item: MenuItemId(13) }
 > MenuAction { item: MenuItemId(13), window: Some(WindowId(1)) }
 SetProp { id: WidgetId(2), prop: Text("0") }
 SetProp { id: WidgetId(4), prop: Enabled(false) }

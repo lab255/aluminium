@@ -23,7 +23,7 @@ use objc2::{msg_send, MainThreadMarker, Message};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSControl,
     NSControlSize, NSControlStateValueOn, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
-    NSLineBreakMode, NSResponder, NSSearchToolbarItem, NSTextView, NSView, NSWindow,
+    NSLineBreakMode, NSMenu, NSResponder, NSSearchToolbarItem, NSTextView, NSView, NSWindow,
 };
 use objc2_foundation::{
     NSDate, NSDefaultRunLoopMode, NSObjectProtocol, NSRange, NSRunLoop, NSRunLoopCommonModes,
@@ -1060,6 +1060,26 @@ impl MacosTestDriver {
             .context_menu_responses
             .get_or_insert_with(VecDeque::new)
             .push_back(super::context_menu::MenuAnswer::Path(response));
+    }
+
+    /// Apply mutations as the core sends them, from within a menu's or a
+    /// panel's own loop.
+    pub fn applier(&self) -> impl Fn(Vec<Mutation>) + 'static {
+        let shared = self.shared.clone();
+        move |batch| shared.apply(batch)
+    }
+
+    /// Arm the answer to the next context menu the app shows: `act` gives
+    /// it itself, as the user would, through events. It runs in the menu's
+    /// tracking loop, every 50 ms, until it returns `true` or the menu
+    /// closes; the menu stays open until what `act` did closes it.
+    pub fn act_on_next_context_menu(&mut self, act: impl FnMut(&NSMenu) -> bool + 'static) {
+        self.shared
+            .state
+            .borrow_mut()
+            .context_menu_responses
+            .get_or_insert_with(VecDeque::new)
+            .push_back(super::context_menu::MenuAnswer::Act(Box::new(act)));
     }
 
     /// Arm the next context menu to be held: AppKit tracks a menu in a

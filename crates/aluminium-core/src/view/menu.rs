@@ -230,13 +230,17 @@ pub(crate) enum MenuOwner {
 pub(crate) struct RegisteredItem {
     pub owner: MenuOwner,
     pub handler: Option<Rc<dyn Fn()>>,
-    /// Current `(enabled, checked)`, updated by the item's effect.
-    state: Rc<Cell<(bool, Option<bool>)>>,
+    /// Whether the item has been enabled at any time.
+    was_enabled: Rc<Cell<bool>>,
 }
 
 impl RegisteredItem {
-    pub fn enabled(&self) -> bool {
-        self.state.get().0
+    /// Whether a reported choice of the item runs. An open menu is a
+    /// snapshot, so the backend decides by the state the menu opened with,
+    /// and the item may be disabled by now. One that was never enabled
+    /// cannot have been chosen from any menu.
+    pub fn may_run(&self) -> bool {
+        self.was_enabled.get()
     }
 }
 
@@ -272,6 +276,7 @@ fn lower_item(
     ids.set(ids.get() + 1);
     let id = MenuItemId(ids.get());
     let state = Rc::new(Cell::new((true, None)));
+    let was_enabled = Rc::new(Cell::new(false));
     let MenuItem {
         title,
         shortcut,
@@ -300,11 +305,13 @@ fn lower_item(
     };
     if reactive {
         let state = state.clone();
+        let was_enabled = was_enabled.clone();
         let handle = handle.clone();
         let first = Cell::new(true);
         effect(move || {
             let now = read(&enabled, &checked);
             let before = state.replace(now);
+            was_enabled.set(was_enabled.get() || now.0);
             if !first.replace(false) && before != now {
                 handle(&mut |host| {
                     host.emit(Mutation::SetMenuItemState {
@@ -317,6 +324,7 @@ fn lower_item(
         });
     } else {
         state.set(read(&enabled, &checked));
+        was_enabled.set(state.get().0);
     }
     let (enabled, checked) = state.get();
     let mut native = NativeMenuItem::new(id, title);
@@ -335,7 +343,7 @@ fn lower_item(
         RegisteredItem {
             owner,
             handler: if action { on_select } else { None },
-            state,
+            was_enabled,
         },
     ));
     native

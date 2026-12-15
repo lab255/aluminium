@@ -789,6 +789,7 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
         alerts::request(shared, request);
     }
     menu::after_batch(shared);
+    status_item::after_batch(shared);
 }
 
 fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatch) {
@@ -1033,14 +1034,15 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             sheet: false,
         }),
         Mutation::FocusWindow { window } => after.focus_windows.push(window),
-        Mutation::SetMenuBar { menus } => menu::set_bar(shared, menus),
+        update @ Mutation::SetMenuBar { .. } => menu::update_bar(shared, update),
         Mutation::SetMenuItemState {
             item,
             enabled,
             checked,
         } => {
-            menu::set_item_state(shared, item, enabled, checked);
             status_item::set_item_state(shared, item, enabled, checked);
+            menu::set_pending_item_state(shared, item, enabled, checked);
+            menu::update_bar(shared, mutation);
         }
         Mutation::ShowContextMenu {
             id,

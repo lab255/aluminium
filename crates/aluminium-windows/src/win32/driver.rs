@@ -49,10 +49,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MsgWaitForMultipleObjects, PeekMessageW, PostMessageW, PostQuitMessage, SendMessageW,
     SetCursorPos, SetForegroundWindow, WindowFromPoint, BM_CLICK, BM_GETCHECK, BS_DEFPUSHBUTTON,
     BS_PUSHBUTTON, CBN_SELCHANGE, CB_GETCURSEL, CB_SETCURSEL, GA_ROOT, GWL_STYLE, MSG, PM_REMOVE,
-    QS_ALLINPUT, WM_CANCELMODE, WM_COMMAND, WM_DPICHANGED, WM_HSCROLL, WM_IME_COMPOSITION,
-    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    QS_ALLINPUT, WM_CANCELMODE, WM_COMMAND, WM_DPICHANGED, WM_ENTERMENULOOP, WM_EXITMENULOOP,
+    WM_HSCROLL, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
+    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_QUIT,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, HWND_TOPMOST, SC_CLOSE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
@@ -319,19 +319,17 @@ impl Win32TestDriver {
     /// Choose the menu bar item at `path` (the top-level menu's title,
     /// then submenu titles, then the item's) in `window`, as Windows
     /// reports a click on it: the item's `WM_COMMAND` is posted to the
-    /// window whose bar shows it. A disabled item cannot be chosen, so
+    /// window whose bar shows it, as the menu loop ends. A disabled item cannot be chosen, so
     /// nothing is posted for one. Call [`BackendTestDriver::pump`] to
     /// deliver it.
     pub fn choose_menu_item(&mut self, window: WindowId, path: &[&str]) -> Result<(), String> {
         let (hwnd, command) = super::menus::bar_item_command(&self.session.shared, window, path)?;
-        // SAFETY: posting to a live window of this thread.
+        let command = WPARAM(usize::from(command));
+        // SAFETY: messages to a live window of this thread.
         unsafe {
-            PostMessageW(
-                Some(hwnd),
-                WM_COMMAND,
-                WPARAM(usize::from(command)),
-                LPARAM(0),
-            )
+            SendMessageW(hwnd, WM_ENTERMENULOOP, None, None);
+            SendMessageW(hwnd, WM_EXITMENULOOP, None, None);
+            PostMessageW(Some(hwnd), WM_COMMAND, command, LPARAM(0))
         }
         .map_err(|e| e.to_string())
     }
@@ -1835,6 +1833,9 @@ pub(super) fn answer_context_menu(path: Option<Vec<String>>) {
                 std::thread::sleep(Duration::from_millis(30));
             }
             before();
+            if popup_menus().is_empty() {
+                return false; // it took the menu down
+            }
         }
         answer_menu(path.as_deref(), Duration::from_secs(10))
     });
@@ -1959,7 +1960,7 @@ fn answer_menu(path: Option<&[String]>, timeout: Duration) -> bool {
 }
 
 /// The visible popup menu windows (`#32768`) of this process.
-fn popup_menus() -> Vec<HWND> {
+pub(super) fn popup_menus() -> Vec<HWND> {
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetClassNameW, GetWindowThreadProcessId,
     };

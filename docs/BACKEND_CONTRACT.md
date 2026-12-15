@@ -407,7 +407,8 @@ always hold the effective concrete `Rgba`.
   after the requesting mutation batch has fully applied.
   `FileDialogFinished(FileDialogResult)` is its multi-path form; see
   [File dialogs](#file-dialogs).
-* `MenuAction`, `ContextMenuRequested`, `ContextMenuClosed` — see [Menus](#menus).
+* `MenuAction`, `MenuBarShown`, `ContextMenuRequested`, `ContextMenuClosed` —
+  see [Menus](#menus).
 * `AlertCompleted` — see [Alerts](#alerts).
 * `Pointer(PointerEvent)` — see [Pointer events](#pointer-events).
 * `EnvironmentChanged(Environment)` — see [Environment](#environment).
@@ -1102,7 +1103,10 @@ A role item behaves like the platform's own standard item:
   app put them.
 * **Replacement.** A `SetMenuBar` replaces the previous bar entirely.
   Every item id in it is new; the previous bar's ids are dead, and a late
-  `MenuAction` for one is ignored by the core.
+  `MenuAction` for one is ignored by the core. Only the bar the user last
+  opened keeps its handlers: report `MenuBarShown { item }`, with any item
+  of the bar, when the user opens one of its menus, and the core keeps that
+  bar's items until you report another.
 * **Ordering.** The initial bar comes in `init`'s batch after every
   `CreateWindow`. Later bars come in any batch, when a signal the app's
   menu builder read changes.
@@ -1111,10 +1115,51 @@ A role item behaves like the platform's own standard item:
   rebuilding each when it changes. Closing a window does not affect it.
 
 `Mutation::SetMenuItemState { item, enabled, checked }` updates one item of
-the bar or of the context menu on screen, without rebuilding anything. It
-carries the item's full state: apply `enabled` and `checked` as given. An
-unknown `item` (a menu since replaced or closed) is ignored. The core
-sends it when a reactive `enabled` or `checked` value changes.
+the bar, of a status item's menu, or of a context menu not yet on screen,
+without rebuilding anything. It carries the item's full state: apply
+`enabled` and `checked` as given. An unknown `item` (a menu since replaced
+or closed) is ignored. The core sends it when a reactive `enabled` or
+`checked` value changes.
+
+### An open menu is a snapshot
+
+From the moment a menu opens until it has closed and its choice, if any,
+was delivered, nothing in it changes: structure, titles, enabled and
+checked state, key equivalents, handlers. What arrives meanwhile is held,
+and the latest of it is applied once the menu has closed, before it can
+open again. This holds for status menus, context menus and the menu bar,
+submenus included.
+
+* A choice runs the handler the snapshot held if the snapshot showed the
+  item enabled, whatever happened since. A disabled item reports nothing.
+  (The core drops a report of an item that was never enabled.)
+* With no menu open, a shortcut uses the state at the time of the key press.
+* Tie the release to the platform's own end of tracking, and to the
+  teardown of what the menu belongs to, so that no update waits for good.
+* Removing what the menu belongs to is not a change to hold back: a
+  context menu whose widget goes and the menu of a removed status item
+  close at once, and run nothing. Quitting closes any open menu.
+
+`backend::HeldMenuUpdates` keeps the held mutations. How each backend knows:
+
+* **AppKit** holds every menu update from `NSMenuDidBeginTracking` of any
+  menu until `NSMenuDidEndTracking` and the action that follows it: the
+  release waits for the next turn of the run loop.
+* **Win32** holds the bar's from `WM_ENTERMENULOOP` to `WM_EXITMENULOOP`,
+  and applies every change to a bar from a message posted behind the
+  commands already in the queue, so a command always meets the bar it was
+  chosen from. A popup menu (`TrackPopupMenuEx`) is built
+  for each opening.
+* **GTK** holds the bar's while one of its popovers is on screen or a
+  choice from it is yet to be reported. A status
+  menu is drawn by the tray's host, in another process: every change is
+  published as a new layout with new dbusmenu ids, and a click goes by the
+  layout its id came from, however long it takes. A new layout waits
+  between the host's `opened` and `closed`. Not every host sends `closed`,
+  so a choice from that layout or a later `opened` publishes it too.
+  `AboutToShow` does not: GNOME's host sends it right after `opened`, for
+  the same opening. The layout opened last keeps its ids until the next
+  opening.
 
 ### Choosing an item
 
@@ -1123,8 +1168,7 @@ When the user chooses an enabled item whose `action` is `true`, deliver
 the key window at the time of the choice, or `None` when no window of the
 app is key. The core runs the item's handler with `window` as the current
 window (for a context menu item, the widget's window when `window` is
-`None`), so window-scoped calls such as `show_alert` target it. A disabled
-item reports nothing; if a backend reports it anyway the core runs nothing.
+`None`), so window-scoped calls such as `show_alert` target it.
 
 ### Context menus
 
@@ -1173,7 +1217,8 @@ the core retired the menu with the widget. A `ShowContextMenu` for a widget
 that is hidden by the time the batch is applied is not shown and is
 reported with `ContextMenuClosed`; one for an unknown widget is ignored.
 `SetMenuItemState` applies in batch order, so it can update a menu whose
-`ShowContextMenu` came earlier in the same batch, before it is on screen.
+`ShowContextMenu` came earlier in the same batch, before it is on screen;
+once it is, the menu keeps its states.
 
 *If unsupported* (`context_menus: false`): ignore `Prop::ContextMenu` and
 never send `ContextMenuRequested`.
@@ -1514,7 +1559,7 @@ report equal to its current environment. Apps read it with
 
 | Capability | Covers |
 |------------|--------|
-| `menu_bar` | `SetMenuBar`, `SetMenuItemState`, `MenuAction` from the bar, menu shortcuts. |
+| `menu_bar` | `SetMenuBar`, `SetMenuItemState`, `MenuAction` from the bar, `MenuBarShown`, menu shortcuts. |
 | `context_menus` | `Prop::ContextMenu`, `ContextMenuRequested`, `ShowContextMenu`. |
 | `alerts` | `ShowAlert`, `AlertCompleted`. |
 | `windowless_alerts` | `ShowAppAlert`. |
@@ -1868,40 +1913,19 @@ nothing changes below the seam, but the waker must work (see
   optional `Icon` and an optional `NativeMenu`. An item with a menu opens
   it on click and reports choices as `MenuAction`. An item without a menu
   reports `StatusItemClicked { id, button }`. Requires `status_items`.
-* **A status menu that changes while it is open.** Every rebuild sends a
-  whole new `NativeMenu`, whose items have new ids, and one may arrive
-  while the user has the menu open (an app that polls). The user's click
-  must run the item they saw:
+* **A status menu that changes while it is open** is
+  [a snapshot](#an-open-menu-is-a-snapshot), like any other. Every rebuild
+  sends a whole new `NativeMenu`, whose items have new ids:
   * A backend reports the menu it puts on screen with
-    `StatusMenuShown { id, item }`, where `item` is any item of that menu,
-    when the menu opens and again when it updates the open menu in place.
+    `StatusMenuShown { id, item }`, where `item` is any item of that menu.
     The core keeps that menu's items until another menu of the status item
     is reported, however many rebuilds arrive meanwhile. Send any choice
     made in the menu before a later menu's report.
   * The core also keeps the items of the last 32 other menus, for a click
     on its way from a tray host in another process. `MenuAction` with an id
     from a kept menu runs that menu's handler; older ids are ignored.
-  * `SetMenuItemState` for an item of a menu that waits for the open one to
-    close applies to the waiting menu, so it is right when it shows.
   * A choice made in the menu of a status item that was removed meanwhile
     does nothing.
-  * A backend never closes or rebuilds the menu on screen. Either it
-    updates the open menu's items in place when the new menu has the same
-    shape (`NativeMenu::same_shape`: the same entries, submenus and
-    separators in the same order), reporting each item under its new id,
-    or it leaves the menu as it is and shows the new one once it closes.
-  * AppKit updates in place what has the same shape and swaps the rest at
-    `menuDidClose:`. Win32's `TrackPopupMenuEx` shows a snapshot, whose
-    ids it reports; the next opening shows the new menu. On Linux the menu
-    is drawn by the tray's host, in another process, whose clicks may
-    cross an update on the bus: GTK updates in place only a menu whose
-    titles are the same too. Otherwise it holds the new menu between the
-    host's `opened` and `closed` events and exports it, under new dbusmenu
-    ids, once the menu closes. Not every host sends `closed`, so a choice,
-    or the host asking for the menu again (`AboutToShow`), exports it too.
-    `AboutToShow` does not end an opening: GNOME's host sends it right
-    after `opened`, for the same one, and later changes wait all the same.
-    Clicks on the old ids still run the items they stood for.
 * `SetActivationPolicy { policy }` is sent in `init`'s batch when the
   policy is not `Regular`. `Accessory`: no Dock icon and no taskbar
   presence; its windows still open and take focus. `Prohibited`: the same,
@@ -2076,7 +2100,7 @@ nothing; the headless reference records each message in
 
 The headless reference claims all of these except `surface_roles` and
 `icons`. It validates both, but does not claim them, because it draws
-nothing. The wire format is `PROTOCOL_VERSION` 10: version 2 added
+nothing. The wire format is `PROTOCOL_VERSION` 11: version 2 added
 `style` and `subtitle` to `CreateWindow` and `WindowOptions`,
 version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
 colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
@@ -2092,14 +2116,13 @@ version 8 (WS-2 Phase C2) added `Prop::FieldChrome`,
 (WS-10B2) added `Mutation::SetToolbarSearchText`,
 `Mutation::FocusToolbarItem`, the `toolbar_search_control` capability
 and a style's grid floor (`GridFloor`, a form's control column as a
-share of its grid's width), and version 10 added `CreateWindow`'s and
+share of its grid's width), version 10 added `CreateWindow`'s and
 `WindowOptions`' `autosave`, `Mutation::FocusWindow`,
 `Mutation::ShowAppAlert`, `Event::StatusMenuShown`,
 `ActivationPolicy::Prohibited` and the
 `window_focus`, `window_frame_autosave` and `windowless_alerts`
-capabilities. A message with
-any other version is refused with
-a version error.
+capabilities, and version 11 added `Event::MenuBarShown`. A message with
+any other version is refused with a version error.
 
 ## Window backgrounds
 
