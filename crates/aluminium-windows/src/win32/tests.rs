@@ -1643,6 +1643,37 @@ fn pump_returns_by_its_deadline_while_a_slow_timer_keeps_the_queue_busy() {
     assert!(took < Duration::from_secs(2), "pump(200 ms) took {took:?}");
 }
 
+/// `Win32TestDriver::hold_timers`: no tick reaches the app while they are
+/// held, and they tick again after.
+#[test]
+fn the_driver_holds_the_cores_timers() {
+    let _serial = serial();
+    let ticks = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counted = ticks.clone();
+    let mut driver = start(window(move || {
+        let counted = counted.clone();
+        interval(20, move || counted.set(counted.get() + 1)).detach();
+        Column::new().child(Text::new("Ticks")).into()
+    }));
+    let pump_for = |driver: &mut Win32TestDriver, ms, done: &dyn Fn() -> bool| {
+        let until = std::time::Instant::now() + Duration::from_millis(ms);
+        while !done() && std::time::Instant::now() < until {
+            driver.pump(Duration::from_millis(10));
+        }
+        done()
+    };
+    assert!(pump_for(&mut driver, 10_000, &|| ticks.get() > 0), "a tick");
+    driver.hold_timers(true);
+    let held = ticks.get();
+    pump_for(&mut driver, 300, &|| false);
+    assert_eq!(ticks.get(), held, "a held timer ticked");
+    driver.hold_timers(false);
+    assert!(
+        pump_for(&mut driver, 10_000, &|| ticks.get() > held),
+        "a tick after the hold"
+    );
+}
+
 // ---- panics ----------------------------------------------------------------
 
 #[test]

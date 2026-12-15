@@ -298,6 +298,7 @@ impl Session {
             pending: RefCell::new(VecDeque::new()),
             pending_show: RefCell::new(Vec::new()),
             quit: Cell::new(false),
+            timers_held: Cell::new(false),
             panic: RefCell::new(None),
             error: RefCell::new(None),
             wic: RefCell::new(None),

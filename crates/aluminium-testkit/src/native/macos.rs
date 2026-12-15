@@ -234,6 +234,7 @@ pub fn steady_for_capture(native: &mut NativeDriver) -> String {
     let environment = super::steady_environment();
     native.driver.simulate_environment(Some(environment));
     native.held = Some(environment);
+    native.driver.hold_timers(true);
     native.driver.pump(super::STARTUP);
     super::accent_line(accent)
 }
@@ -271,6 +272,10 @@ impl TestDriverExt for NativeDriver {
     /// menu open while a test goes on.
     fn context_menu_items(&self, window: WindowId) -> Option<Option<Vec<String>>> {
         Some(self.driver.held_context_menu_items(window))
+    }
+
+    fn wheel(&mut self, window: WindowId, at: (f32, f32), notches: i32) -> Result<(), String> {
+        self.driver.wheel(window, at, notches)
     }
 
     fn watch_context_menus(&mut self) -> Result<(), String> {
@@ -459,9 +464,13 @@ impl TestDriverExt for NativeDriver {
         }
     }
 
-    /// Run the real event loop for that long, so timers fire on their own.
+    /// Run the real event loop for that long, so timers fire on their own:
+    /// the one time they do in a capture (`steady_for_capture`).
     fn advance(&mut self, ms: u64) {
+        let held = self.driver.timers_held();
+        self.driver.hold_timers(false);
         self.driver.run_for(Duration::from_millis(ms));
+        self.driver.hold_timers(held);
     }
 
     /// Every widget whose `NSView` is in one of `windows`, parented to the

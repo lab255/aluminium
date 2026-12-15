@@ -203,6 +203,7 @@ pub fn steady_for_capture(native: &mut NativeDriver) -> String {
         settings.set_gtk_enable_animations(false);
     }
     native.held = Some(super::steady_environment());
+    native.driver.hold_timers(true);
     native.driver.pump(super::STARTUP);
     format!("{}\n{}", super::accent_line(None), font_line())
 }
@@ -514,6 +515,17 @@ impl TestDriverExt for NativeDriver {
             .collect();
         shown.sort();
         Some(shown.into_iter().map(|(_, title)| title).collect())
+    }
+
+    /// Timers run during it, also in a capture (`steady_for_capture`).
+    fn advance(&mut self, ms: u64) {
+        let held = self.driver.timers_held();
+        self.driver.hold_timers(false);
+        let deadline = std::time::Instant::now() + Duration::from_millis(ms);
+        while std::time::Instant::now() < deadline {
+            self.pump(deadline.saturating_duration_since(std::time::Instant::now()));
+        }
+        self.driver.hold_timers(held);
     }
 
     fn wheel(&mut self, window: WindowId, at: (f32, f32), notches: i32) -> Result<(), String> {

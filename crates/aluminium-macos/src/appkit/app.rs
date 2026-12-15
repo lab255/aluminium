@@ -255,6 +255,9 @@ pub(super) struct State {
     pub(super) stopped: bool,
     pub(super) timers: HashMap<u64, Retained<NSTimer>>,
     pub(super) timer_by_ptr: HashMap<usize, u64>,
+    /// The test driver holds the core's timers (`hold_timers`): what they
+    /// tick meanwhile is dropped.
+    pub(super) timers_held: bool,
     pub(super) appearances: HashMap<WindowId, aluminium_core::Appearance>,
     pub(super) pending_appearances: HashMap<WindowId, aluminium_core::Appearance>,
     /// `ShowAlert`s and `ShowFileDialog`s not yet presented, in order
@@ -466,6 +469,7 @@ impl Shared {
                 stopped: false,
                 timers: HashMap::new(),
                 timer_by_ptr: HashMap::new(),
+                timers_held: false,
                 appearances: HashMap::new(),
                 pending_appearances: HashMap::new(),
                 pending_dialogs: VecDeque::new(),

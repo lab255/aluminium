@@ -255,6 +255,20 @@ impl MacosTestDriver {
         }
     }
 
+    /// Hold the core's timers (`true`), or let them run again: while they
+    /// are held no `Event::Tick` reaches the core, so a toast stays up and
+    /// an app's clock stands still however long a slow machine takes. Ticks
+    /// that fall due meanwhile are dropped, not saved up. The test kit holds
+    /// them for a visual capture.
+    pub fn hold_timers(&mut self, held: bool) {
+        self.shared.state.borrow_mut().timers_held = held;
+    }
+
+    /// Whether [`hold_timers`](Self::hold_timers) holds them.
+    pub fn timers_held(&self) -> bool {
+        self.shared.state.borrow().timers_held
+    }
+
     /// Run the loop for at most `max`, handling every event that arrives.
     /// Returns whether anything happened: an event was handled or the core
     /// received an event.

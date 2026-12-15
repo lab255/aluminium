@@ -55,6 +55,10 @@ pub const TESTS: &[(&str, fn())] = &[
         "pointer::a_press_on_a_view_that_tracks_the_mouse_is_released_in_its_loop",
         a_press_on_a_view_that_tracks_the_mouse_is_released_in_its_loop,
     ),
+    (
+        "pointer::the_wheel_scrolls_the_view_under_the_pointer",
+        the_wheel_scrolls_the_view_under_the_pointer,
+    ),
 ];
 
 thread_local! {
@@ -594,5 +598,70 @@ fn a_press_on_a_view_that_tracks_the_mouse_is_released_in_its_loop() {
         log.iter().any(|e| e.starts_with("pad down"))
             && log.iter().any(|e| e.starts_with("pad up")),
         "the next press: {log:?}"
+    );
+}
+
+/// `MacosTestDriver::wheel`: the scroll view under the pointer scrolls, by
+/// its own handling of the event, down and back up, and no other does.
+fn the_wheel_scrolls_the_view_under_the_pointer() {
+    let rows = || {
+        (0..40).fold(Column::new(), |column, n| {
+            column.child(Text::new(format!("Row {n}")))
+        })
+    };
+    let app = App::new().window(
+        Window::new("Wheel", move || {
+            Column::new()
+                .child(Scroll::new(rows()).height(120.0))
+                .child(Scroll::new(rows()).height(120.0))
+                .child(Text::new("Below"))
+                .into()
+        })
+        .size(300.0, 300.0),
+    );
+    let mut driver = driver(app);
+    let window = WindowId(1);
+    driver.window(window).unwrap().orderFront(None);
+    driver.pump(SETTLE);
+    let scrolls: Vec<WidgetId> = driver
+        .widget_ids()
+        .into_iter()
+        .filter(|&id| {
+            driver
+                .snapshot(id)
+                .is_some_and(|s| s.kind == WidgetKind::Scroll)
+        })
+        .collect();
+    let offsets = |driver: &MacosTestDriver| -> Vec<f64> {
+        scrolls
+            .iter()
+            .map(|&id| {
+                let view = driver.view(id).unwrap();
+                let scroll = view.downcast::<objc2_app_kit::NSScrollView>().unwrap();
+                scroll.documentVisibleRect().origin.y
+            })
+            .collect()
+    };
+    assert_eq!(offsets(&driver), [0.0, 0.0]);
+    let (x, y) = origin(&driver, scrolls[1]);
+    let over = (x + 50.0, y + 60.0);
+    driver.wheel(window, over, -3).unwrap();
+    let down = offsets(&driver);
+    assert_eq!(down[0], 0.0, "not the other one");
+    assert!(down[1] > 20.0, "scrolled down: {down:?}");
+    driver.wheel(window, over, 1).unwrap();
+    let up = offsets(&driver);
+    assert!(
+        0.0 < up[1] && up[1] < down[1],
+        "back up: {up:?} from {down:?}"
+    );
+    driver.wheel(window, over, 20).unwrap();
+    assert_eq!(offsets(&driver), [0.0, 0.0], "to the start and no further");
+    let (x, y) = origin(&driver, find_text(&driver, "Below"));
+    driver.wheel(window, (x + 5.0, y + 5.0), -3).unwrap();
+    assert_eq!(offsets(&driver), [0.0, 0.0], "over neither");
+    assert!(
+        driver.wheel(WindowId(9), over, 1).is_err(),
+        "no such window"
     );
 }

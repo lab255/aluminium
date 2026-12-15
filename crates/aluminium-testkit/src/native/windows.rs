@@ -298,6 +298,7 @@ pub fn steady_for_capture(native: &mut NativeDriver) -> String {
     let environment = super::steady_environment();
     native.driver.simulate_environment(Some(environment));
     native.held = Some(environment);
+    native.driver.hold_timers(true);
     native.driver.pump(super::STARTUP);
     let accent = native.driver.windows().first().and_then(|&window| {
         native
@@ -594,11 +595,15 @@ impl TestDriverExt for NativeDriver {
         }
     }
 
+    /// Timers run during it, also in a capture (`steady_for_capture`).
     fn advance(&mut self, ms: u64) {
+        let held = self.driver.timers_held();
+        self.driver.hold_timers(false);
         let deadline = std::time::Instant::now() + Duration::from_millis(ms);
         while std::time::Instant::now() < deadline {
             self.driver.pump(deadline - std::time::Instant::now());
         }
+        self.driver.hold_timers(held);
     }
 
     /// The backend driver's capture (`BackendTestDriver::capture`), or,
