@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::StatusItemId;
+use aluminium_core::protocol::{StatusItemId, WidgetKind};
 use aluminium_core::{Icon, WindowId};
 use aluminium_macos::MacosTestDriver;
 
@@ -117,6 +117,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "status_item::an_alert_with_no_window_blocks_sheets_and_accessibility_presses",
         an_alert_with_no_window_blocks_sheets_and_accessibility_presses,
+    ),
+    (
+        "status_item::an_alert_with_no_window_blocks_text_and_scrolling",
+        an_alert_with_no_window_blocks_text_and_scrolling,
     ),
     (
         "status_item::dropping_the_driver_takes_down_an_alert_with_no_window",
@@ -1091,6 +1095,149 @@ fn an_alert_with_no_window_blocks_sheets_and_accessibility_presses() {
     check.accessibilityPerformPress();
     click(&mut driver);
     assert_eq!(*log.borrow(), ["press", "check true", "sheet Some(0)"]);
+}
+
+/// Nor does text get into the windows under an alert with no window, by a
+/// drop, dictation or an assistive app, none of which needs the key window
+/// or sends it an event; and they do not scroll.
+fn an_alert_with_no_window_blocks_text_and_scrolling() {
+    use objc2_app_kit::{NSEvent, NSSecureTextField, NSTextField, NSTextInputClient, NSTextView};
+    use objc2_core_graphics::{CGEvent, CGEventField, CGScrollEventUnit};
+    use objc2_foundation::{NSNotificationCenter, NSPoint, NSRange, NSString};
+    /// More than the text area shows.
+    const LINES: &str = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20";
+    let log: Rc<RefCell<Vec<String>>> = Rc::default();
+    let (w, l) = (log.clone(), log.clone());
+    let mut driver = driver(
+        App::new()
+            .window(
+                Window::new("Main", move || {
+                    let (field, area, secret) = (w.clone(), w.clone(), w.clone());
+                    Column::new()
+                        .child(
+                            TextInput::new()
+                                .text(|| "field".into())
+                                .on_input(move |t| field.borrow_mut().push(t.to_string())),
+                        )
+                        .child(
+                            TextArea::new()
+                                .text(|| LINES.into())
+                                .on_input(move |t| area.borrow_mut().push(t.to_string())),
+                        )
+                        .child(
+                            SecureInput::new()
+                                .text(|| "secret".into())
+                                .on_input(move |t| secret.borrow_mut().push(t.to_string())),
+                        )
+                        .into()
+                })
+                .size(400.0, 300.0)
+                .toolbar(move || {
+                    let l = l.clone();
+                    Toolbar::new().item(
+                        ToolbarItem::search("Find").on_change(move |t| l.borrow_mut().push(t)),
+                    )
+                }),
+            )
+            .status_item(about_item),
+    );
+    let main = super::common::make_key(&mut driver, WindowId(1));
+    let of = |driver: &MacosTestDriver, kind| {
+        let id = driver
+            .widget_ids()
+            .into_iter()
+            .find(|id| driver.snapshot(*id).is_some_and(|s| s.kind == kind))
+            .expect("the widget");
+        driver.view(id).expect("a view")
+    };
+    let field = Retained::downcast::<NSTextField>(of(&driver, WidgetKind::TextInput)).unwrap();
+    let secret =
+        Retained::downcast::<NSSecureTextField>(of(&driver, WidgetKind::SecureInput)).unwrap();
+    let area = of(&driver, WidgetKind::TextArea);
+    let scroll = Retained::downcast::<objc2_app_kit::NSScrollView>(area).unwrap();
+    let area = Retained::downcast::<NSTextView>(scroll.documentView().unwrap()).unwrap();
+    let find = {
+        let items = main.toolbar().expect("a toolbar").items();
+        let found = items
+            .iter()
+            .find_map(|item| item.downcast::<objc2_app_kit::NSSearchToolbarItem>().ok());
+        found.expect("the search item").searchField()
+    };
+    main.makeFirstResponder(Some(&field));
+    let editor = Retained::downcast::<NSTextView>(field.currentEditor().unwrap()).unwrap();
+    driver.pump(SETTLE);
+    log.borrow_mut().clear();
+
+    // How a drop or an assistive app edits a text view, and a field set
+    // without one.
+    let edit = |view: &NSTextView| {
+        let text = NSString::from_str("!");
+        // SAFETY: plain text at the end of the view's text.
+        unsafe { view.insertText_replacementRange(&text, NSRange::new(view.string().length(), 0)) };
+    };
+    let set = |field: &NSTextField| {
+        field.setStringValue(&NSString::from_str("set"));
+        // SAFETY: the notification AppKit posts for an edit of the field.
+        unsafe {
+            NSNotificationCenter::defaultCenter().postNotificationName_object(
+                objc2_app_kit::NSControlTextDidChangeNotification,
+                Some(field),
+            )
+        };
+    };
+    let wheel = |driver: &mut MacosTestDriver| {
+        let cg = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, -40, 0, 0);
+        let cg = cg.expect("a scroll event");
+        // The field `-[NSEvent windowNumber]` reads, which has no name.
+        let window = CGEventField(51);
+        CGEvent::set_integer_value_field(Some(&cg), window, main.windowNumber() as i64);
+        // Over the middle of the text area. The window server fills in the
+        // place in the window; no public call does.
+        unsafe extern "C" {
+            fn CGEventSetWindowLocation(event: &CGEvent, at: NSPoint);
+        }
+        let middle = scroll.convertRect_toView(scroll.bounds(), None);
+        let at = NSPoint::new(
+            middle.origin.x + middle.size.width / 2.0,
+            // From the top there.
+            main.frame().size.height - middle.origin.y - middle.size.height / 2.0,
+        );
+        // SAFETY: CoreGraphics' own setter of one field of a live event.
+        unsafe { CGEventSetWindowLocation(&cg, at) };
+        let event = NSEvent::eventWithCGEvent(&cg).expect("an event");
+        assert_eq!(event.windowNumber(), main.windowNumber());
+        NSApplication::sharedApplication(mtm()).postEvent_atStart(&event, false);
+        driver.pump(SETTLE);
+        scroll.contentView().bounds().origin.y > 0.0
+    };
+
+    open_about(&mut driver);
+    edit(&editor);
+    edit(&area);
+    set(&secret);
+    set(&find);
+    driver.pump(SETTLE);
+    assert!(log.borrow().is_empty(), "text got in: {:?}", log.borrow());
+    assert_eq!(field.stringValue().to_string(), "field");
+    assert_eq!(area.string().to_string(), LINES);
+    assert_eq!(secret.stringValue().to_string(), "secret");
+    assert_eq!(find.stringValue().to_string(), "");
+    assert!(!wheel(&mut driver), "the window got the scroll");
+
+    driver.press_app_alert_button("OK").expect("the button");
+    driver.pump(SETTLE);
+    edit(&editor);
+    edit(&area);
+    set(&secret);
+    set(&find);
+    driver.pump(SETTLE);
+    assert_eq!(
+        *log.borrow(),
+        ["field!", &format!("{LINES}!"), "set", "set"]
+    );
+    // Back to the top, where the edit at the end may have left it.
+    scroll.contentView().scrollToPoint(NSPoint::new(0.0, 0.0));
+    assert!(wheel(&mut driver), "scrolling works again");
 }
 
 /// Dropping the driver takes down an alert with no window, which belongs

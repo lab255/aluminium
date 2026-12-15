@@ -11,9 +11,11 @@
 //! ending a modal session. App-modality is ours to enforce. A local event
 //! monitor drops, while the alert is up, mouse presses and keys aimed at
 //! the app's own windows and their sheets (with a beep), and a press there
-//! brings the alert back to the front. What reaches a control without an
-//! event, an accessibility press, is refused where its action arrives
-//! ([`Shared::refuse_under_app_alert`]), the control put back as it was;
+//! brings the alert back to the front; scrolling and gestures there are
+//! dropped silently. What reaches a control without an event is refused
+//! where it arrives ([`Shared::refuse_under_app_alert`]), the control put
+//! back as it was: an accessibility press, text dropped, dictated or set
+//! by an assistive app;
 //! an alert sheet's buttons, whose actions are AppKit's, are disabled
 //! meanwhile. Events for the status bar's windows are not the app's
 //! windows' and pass, so the status menus open and choose as usual. (An
@@ -33,7 +35,7 @@ use std::collections::HashMap;
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 
-use aluminium_core::protocol::{AlertButton, AlertStyle, ButtonRole, Event, WidgetId};
+use aluminium_core::protocol::{AlertButton, AlertStyle, ButtonRole, Event, Prop, WidgetId};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -67,6 +69,8 @@ pub(super) struct AppAlertUp {
     /// The values of the controls a refused action changes, as they were
     /// after the last batch.
     values: HashMap<WidgetId, f64>,
+    /// The same for the text of the text inputs.
+    texts: HashMap<WidgetId, String>,
 }
 
 /// A local event monitor, removed when dropped.
@@ -190,6 +194,7 @@ impl Shared {
             _monitor: monitor,
             sheet_buttons: sheet_buttons.clone(),
             values: HashMap::new(),
+            texts: HashMap::new(),
         });
         drop(st);
         for button in sheet_buttons {
@@ -222,6 +227,23 @@ impl Shared {
                 .iter()
                 .filter_map(|(&id, entry)| Some((id, control_value(&entry.widget)?)))
                 .collect();
+            up.texts = st
+                .widgets
+                .iter()
+                .filter_map(|(&id, entry)| Some((id, super::text::native_text(&entry.widget)?)))
+                .collect();
+        }
+    }
+
+    /// Put the text input `object`, whose edit was refused, back.
+    pub(super) fn restore_text(&self, object: &AnyObject) {
+        let mut st = self.state.borrow_mut();
+        let st = &mut *st;
+        let id = st.widget_by_ptr.get(&(object as *const AnyObject as usize));
+        let Some(id) = id else { return };
+        let text = st.app_alert.as_ref().and_then(|up| up.texts.get(id));
+        if let (Some(text), Some(entry)) = (text, st.widgets.get_mut(id)) {
+            super::text::apply_prop(entry, Prop::Text(text.clone()));
         }
     }
 
@@ -323,9 +345,25 @@ impl Shared {
                 }
                 return std::ptr::null_mut();
             }
+            let moves = matches!(
+                kind,
+                NSEventType::ScrollWheel
+                    | NSEventType::Magnify
+                    | NSEventType::SmartMagnify
+                    | NSEventType::Rotate
+                    | NSEventType::Swipe
+            );
+            if ours && moves {
+                return std::ptr::null_mut();
+            }
             pass
         });
-        let mask = NSEventMask::KeyDown
+        let mask = NSEventMask::ScrollWheel
+            | NSEventMask::Magnify
+            | NSEventMask::SmartMagnify
+            | NSEventMask::Rotate
+            | NSEventMask::Swipe
+            | NSEventMask::KeyDown
             | NSEventMask::LeftMouseDown
             | NSEventMask::RightMouseDown
             | NSEventMask::OtherMouseDown;

@@ -292,6 +292,12 @@ define_class!(
             let Some(object) = notification.object() else {
                 return;
             };
+            // An edit no text view was asked about (a secure field's
+            // editor, an assistive app setting a field's value).
+            if shared.refuse_under_app_alert() {
+                shared.restore_text(&object);
+                return;
+            }
             let event = {
                 let mut st = shared.state.borrow_mut();
                 if st.applying {

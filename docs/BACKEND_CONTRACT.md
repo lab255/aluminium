@@ -1270,10 +1270,12 @@ Rules:
     may do; an app that wants its status menu to stay live does not ask
     for `Modal`.) AppKit shows a `ShowAppAlert` as a floating panel
     outside a modal session for this reason, and refuses itself what is
-    aimed at the app's windows and their sheets: mouse and key events, and
-    accessibility presses on the toolkit's own controls. An accessibility
-    press inside an open or save panel or a web page, which other processes
-    draw, does not pass through the app and is not refused.
+    aimed at the app's windows and their sheets: mouse, key, scroll and
+    gesture events, accessibility presses on the toolkit's own controls,
+    and text dropped, dictated or set by an assistive app. A refused
+    control keeps the value it had. An accessibility press inside an open
+    or save panel or a web page, which other processes draw, does not pass
+    through the app and is not refused.
 * **Completion.** Deliver exactly one `Event::AlertCompleted { id, button }`
   per `ShowAlert`. `button` is `Some(index)` of the chosen button, or `None`
   when the alert closed without one (Escape on an alert with no
