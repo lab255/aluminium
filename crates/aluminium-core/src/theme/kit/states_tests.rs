@@ -129,17 +129,33 @@ fn failures(kit: &DesignKit) -> Vec<String> {
                     check(T::Label, bg, min, &format!("{background:?} {state}"));
                 }
             }
-            // Solid fills: a prominent button, a selected row, a prominent
-            // destructive button (see `controls::button`).
+            // Solid fills: a prominent button, a selected row.
             for (text, fill) in [
                 (T::OnAccent, T::Accent),
                 (T::SelectedLabel, T::SelectedBackground),
-                (T::ControlBackground, T::Danger),
             ] {
                 check(text, c(fill), min, &format!("{fill:?}"));
             }
             // The accent is also a checkbox's and a slider's fill.
             check(T::Accent, window, 3.0, "the window, as a graphic");
+            // A prominent destructive button, which solves its fill further
+            // at high contrast (see `controls::button`).
+            let destructive = theme.components.button.destructive;
+            let label = rgba(destructive.foreground.expect("a kit sets the text"));
+            let mut fill = rgba(destructive.background.expect("a kit sets the fill"));
+            if high {
+                fill = readable(fill, &[label], 7.1);
+            }
+            let ratio = contrast_ratio(label, fill);
+            if ratio < min {
+                failures.push(format!("{}: destructive {ratio:.2}:1", kit.name));
+            }
+            for (name, surface) in &surfaces {
+                let ratio = contrast_ratio(fill, *surface);
+                if ratio < 3.0 {
+                    failures.push(format!("{}: destructive on {name} {ratio:.2}:1", kit.name));
+                }
+            }
             // A state is also one you can see.
             let contrast = |wash| contrast_ratio(composite(wash, window), window);
             let (hover, pressed) = (contrast(c(T::FillHover)), contrast(c(T::FillPressed)));

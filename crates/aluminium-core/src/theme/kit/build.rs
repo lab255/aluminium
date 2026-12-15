@@ -12,7 +12,7 @@ use crate::theme::tokens::{
 use crate::theme::typography::{FontWeight, TypeScale, TypeStyle};
 use crate::theme::{
     Color, ColorToken, Components, ControlStyle, Idiom, LayoutMetrics, Palette, PaletteOverrides,
-    Platform, Theme, WidthRange,
+    Platform, StateStyle, Theme, WidthRange,
 };
 use std::borrow::Cow;
 use std::time::Duration;
@@ -193,14 +193,16 @@ pub(super) fn build(kit: &DesignKit, platform: Platform) -> Theme {
     if kit.fit_hit_target && p.control_height * p.density < min_hit_target {
         p.control_height = min_hit_target / p.density;
     }
-    let (colors, high_contrast) = palette(kit, &p, platform);
+    let (colors, high_contrast, destructive) = palette(kit, &p, platform);
+    let mut components = components();
+    components.button.destructive = destructive;
     Theme {
         name: Cow::Owned(kit.name.clone()),
         colors,
         type_scale: type_scale(kit, &p),
         metrics: metrics(kit, &p),
         motion: motion(&p),
-        components: components(),
+        components,
         control_style: ControlStyle::Themed,
         layout: layout(&p, min_hit_target),
         // A kit changes appearance, not behaviour (DESIGN_SYSTEM.md §2.4).
@@ -359,6 +361,9 @@ impl Colors {
 struct Side {
     std: Colors,
     high: Colors,
+    /// The danger colour before it is solved as text, and the text on it: a
+    /// destructive prominent button's fill and label.
+    danger_fill: (Rgba, Rgba),
 }
 
 /// The strength of the hover and pressed washes, as the ink's alpha. The
@@ -379,7 +384,7 @@ const HIGH_TROUGH: f64 = 0.20;
 /// `color` moved along its lightness until it reaches `min` on every
 /// background. Each step answers the worst background, so a colour that
 /// already passes stays exactly as it is.
-fn readable(color: Rgba, backgrounds: &[Rgba], min: f64) -> Rgba {
+pub(crate) fn readable(color: Rgba, backgrounds: &[Rgba], min: f64) -> Rgba {
     let mut out = color;
     for _ in 0..4 {
         let mut worst = (f64::INFINITY, out);
@@ -670,13 +675,27 @@ fn side(kit: &DesignKit, p: &Params, dark: bool) -> Side {
         high.set(token, color);
     }
 
+    // Against white or the dark surfaces, `status` has already given the
+    // fill 4.5:1, so one of the accent's two label colours reads on it.
+    let danger_fill = (std.get(T::Danger), if dark { ink } else { WHITE });
+
     let raised = raised_surfaces(kit, p, &std, dark);
     solve_states(&mut std, &raised, dark, false);
     solve_states(&mut high, &raised, dark, true);
-    Side { std, high }
+    Side {
+        std,
+        high,
+        danger_fill,
+    }
 }
 
-fn palette(kit: &DesignKit, p: &Params, platform: Platform) -> (Palette, PaletteOverrides) {
+/// The palette, its high-contrast overrides, and a destructive prominent
+/// button's fill and text.
+fn palette(
+    kit: &DesignKit,
+    p: &Params,
+    platform: Platform,
+) -> (Palette, PaletteOverrides, StateStyle) {
     let light = side(kit, p, false);
     let dark = side(kit, p, true);
     let mut palette = presets::macos_palette();
@@ -722,7 +741,12 @@ fn palette(kit: &DesignKit, p: &Params, platform: Platform) -> (Palette, Palette
             high.set(token, color);
         }
     }
-    (palette, high)
+    let (light_fill, light_text) = light.danger_fill;
+    let (dark_fill, dark_text) = dark.danger_fill;
+    let destructive = StateStyle::default()
+        .background(Color::adaptive(light_fill, dark_fill))
+        .foreground(Color::adaptive(light_text, dark_text));
+    (palette, high, destructive)
 }
 
 // ---------------------------------------------------------------------------

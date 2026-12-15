@@ -356,9 +356,13 @@ and dialog levels, at rest, under `FillHover` and under `FillPressed`:
   It would take an edge that only high contrast draws. The row's selected
   state still reaches accessibility, and the row takes the solid accent when
   the list has focus.
-* A status colour is text first. On a prominent destructive button, where
-  `Danger` is the fill, a kit's label is `ControlBackground`, which `Danger`
-  is solved against.
+* A status colour is text: `Danger` is the colour of an error message or a
+  bordered destructive button, not of a solid fill. The one solid status fill
+  is a prominent destructive button, and a kit gives it a red of its own in
+  `components.button.destructive`, with the text on it: white in light
+  appearance, near-black in dark. At high contrast that red moves only until
+  the text reaches 7:1. `with_color(ColorToken::Danger, ..)` replaces the fill
+  too. A platform preset fills the button with its `Danger`.
 
 All of this applies to themes built from a kit, and to what Aluminium draws:
 the themed tier and the composed components. The platform presets are not

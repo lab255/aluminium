@@ -53,6 +53,7 @@
 
 mod build;
 pub(crate) mod color_space;
+pub(crate) use build::readable;
 mod contrast;
 #[cfg(feature = "wire")]
 mod serde_impls;
