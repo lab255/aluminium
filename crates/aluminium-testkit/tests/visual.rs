@@ -429,15 +429,6 @@ fn parent() -> i32 {
     if args.iter().any(|a| a == "--tune") {
         return tune(&actual);
     }
-    // Every scene name, with and without its appearance: what an
-    // expected-failure entry may name.
-    let names: Vec<String> = all
-        .iter()
-        .flat_map(|s| {
-            let base = s.name.rsplit_once('.').map(|(b, _)| b.to_string());
-            [Some(s.name.clone()), base].into_iter().flatten()
-        })
-        .collect();
     let filters: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
     let chosen: Vec<SceneSpec> = all
         .into_iter()
@@ -454,21 +445,27 @@ fn parent() -> i32 {
     let mut results = Vec::new();
     let mut errors = 0;
     // Natively, the scenes this platform cannot capture yet.
-    let (platform, expected) = match (mode, aluminium_testkit::conformance::current_platform()) {
+    let expected = match (mode, aluminium_testkit::conformance::current_platform()) {
         (Mode::Native, Some(platform)) => match visual::expected_failures(platform) {
-            Ok(list) => (platform, list),
+            Ok(list) => list,
             Err(e) => {
                 eprintln!("visual scenes: {e}");
                 return 2;
             }
         },
-        _ => ("", Default::default()),
+        _ => Default::default(),
     };
-    for stale in expected.unknown(&names) {
-        println!(
-            "STALE ENTRY: tests/visual/expected-fail/{platform}.txt lists {stale:?}, \
-             which is no scene"
-        );
+    // Every platform's list, in every run: an entry must not outlive its
+    // scene until that platform's native job next runs.
+    let names = match visual::scenes::names() {
+        Ok(names) => names,
+        Err(e) => {
+            eprintln!("visual scenes: {e}");
+            return 2;
+        }
+    };
+    for problem in visual::list_problems(&names) {
+        println!("EXPECTED-FAILURE LIST: {problem}");
         errors += 1;
     }
     if mode == Mode::Native {
@@ -509,12 +506,14 @@ fn parent() -> i32 {
             }
         };
         if let Some(entry) = entry {
-            println!(
-                "{}: UNEXPECTED PASS: remove it from tests/visual/expected-fail/{platform}.txt \
-                 (it was listed as: {entry})",
-                spec.name
-            );
-            errors += 1;
+            let outcome = Outcome::UnexpectedPass(entry.to_string());
+            println!("{}: {}: {}", spec.name, outcome.label(), outcome.detail());
+            results.push(visual::SceneResult {
+                capture,
+                baseline: None,
+                outcome,
+            });
+            continue;
         }
         // Natively every scene renders: a capture with no pixels is the
         // driver's capture failing, with its reason, never a scene to
@@ -572,10 +571,23 @@ fn parent() -> i32 {
     }
     let failed = results.iter().filter(|r| r.outcome.failed()).count();
     let broken = results.iter().filter(|r| r.outcome.broken()).count();
-    let expected = results
+    let listed: Vec<&visual::SceneResult> = results
         .iter()
         .filter(|r| matches!(r.outcome, Outcome::ExpectedFailure { .. }))
-        .count();
+        .collect();
+    for (owner, _) in expected.by_owner() {
+        let scenes: Vec<&str> = listed
+            .iter()
+            .map(|r| r.capture.name.as_str())
+            .filter(|name| {
+                visual::listed(&expected, name).is_some_and(|e| e.owners.iter().any(|o| o == owner))
+            })
+            .collect();
+        if !scenes.is_empty() {
+            println!("expected failures of {owner}: {}", scenes.join(", "));
+        }
+    }
+    let expected = listed.len();
     println!(
         "visual snapshots: {} scenes, {failed} failed, {broken} not captured or blank, \
          {expected} expected failures (differences are report-only unless \

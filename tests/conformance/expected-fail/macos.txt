@@ -1,5 +1,8 @@
-# Conformance scenarios the macos backend is known to fail, one per line:
-#   <scenario>: step <n> <kind> — <reason>
+# What the macos backend is known to fail: conformance scenarios, one per line:
+#   <scenario>: step <n> <kind> — <reason> (owner WS-<n>[, WS-<m>...])
+# and the native visual scenes it cannot capture yet, in the same form:
+#   visual/<scene>: step <n> <kind> — <reason> (owner WS-<n>)
+# (<scene> with or without its .light/.dark; without, it covers both).
 # <n> is the failing step's index (from 0, as failure messages print it)
 # and <kind> the failure: missing-hook <hook>, missing-readback <field>,
 # mismatch <subject>.<field>[,...] (the subject #<widget id> or
@@ -13,4 +16,4 @@
 # the reference does not follow yet.
 
 # The rebuilt examples (WS-11 Phase B).
-crud-rs: step 36 mismatch #95.enabled — the core leaves an alert with no Default-role button up on Return (HeadlessUi::press_alert_key), but AppKit answers Return (no button has it as key equivalent; the alert's first native button is Cancel; round 1's CI run passed a Return-means-Cancel step) on crud's [Delete (Destructive), Cancel] alert with Cancel, so the alert is gone and Delete… (#95) is enabled again where the reference keeps it disabled; BACKEND_CONTRACT.md "Alerts" does not say what Return does without a Default button (contract gap, owners WS-1 and WS-4, wave 4)
+crud-rs: step 36 mismatch #95.enabled — the core leaves an alert with no Default-role button up on Return (HeadlessUi::press_alert_key), but AppKit answers Return (no button has it as key equivalent; the alert's first native button is Cancel; round 1's CI run passed a Return-means-Cancel step) on crud's [Delete (Destructive), Cancel] alert with Cancel, so the alert is gone and Delete… (#95) is enabled again where the reference keeps it disabled; BACKEND_CONTRACT.md "Alerts" does not say what Return does without a Default button (owner WS-1, WS-4)

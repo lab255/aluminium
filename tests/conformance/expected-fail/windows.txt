@@ -1,5 +1,8 @@
-# Conformance scenarios the windows backend is known to fail, one per line:
-#   <scenario>: step <n> <kind> — <reason>
+# What the windows backend is known to fail: conformance scenarios, one per line:
+#   <scenario>: step <n> <kind> — <reason> (owner WS-<n>[, WS-<m>...])
+# and the native visual scenes it cannot capture yet, in the same form:
+#   visual/<scene>: step <n> <kind> — <reason> (owner WS-<n>)
+# (<scene> with or without its .light/.dark; without, it covers both).
 # <n> is the failing step's index (from 0, as failure messages print it)
 # and <kind> the failure: missing-hook <hook>, missing-readback <field>,
 # mismatch <subject>.<field>[,...] (the subject #<widget id> or
@@ -11,27 +14,27 @@
 #
 # From CI run 48940409824 on #10 (WS-5B), which passes the rest.
 
-button-styles: step 1 mismatch #2.button_style — Win32 has one push button look, so a Plain button stays Bordered (Capabilities report it)
-control-sizes: step 0 mismatch #1.control_size — Win32 common controls have one size, so a Small button stays Regular (Capabilities report it)
-selectable: step 0 mismatch #1.selectable — a Win32 static label cannot select its text, so Selectable stays false (Capabilities report it)
-scale: step 0 mismatch window1.size — the Windows runner's 1024x768 screen caps the window: 640 pt at scale 1.5 needs a 960 px client, and Windows clamps a window to the screen, leaving 499.33 pt (an environment limit; a 1.5 display has the pixels)
+button-styles: step 1 mismatch #2.button_style — Win32 has one push button look, so a Plain button stays Bordered (Capabilities report it) (owner WS-5)
+control-sizes: step 0 mismatch #1.control_size — Win32 common controls have one size, so a Small button stays Regular (Capabilities report it) (owner WS-5)
+selectable: step 0 mismatch #1.selectable — a Win32 static label cannot select its text, so Selectable stays false (Capabilities report it) (owner WS-5)
+scale: step 0 mismatch window1.size — the Windows runner's 1024x768 screen caps the window: 640 pt at scale 1.5 needs a 960 px client, and Windows clamps a window to the screen, leaving 499.33 pt (an environment limit; a 1.5 display has the pixels) (owner WS-7)
 
 # The #12 scenarios (WS-7 Phase C). The test kit forwards WS-1D's unified
 # BackendTestDriver inputs to the methods each backend has
 # (aluminium_testkit::native::hooks); only an input the backend has no
 # method for still fails, until the backend adopts the unified names in
 # wave 4.
-visual-props: step 3 mismatch #1.opacity — the conformance runner's executable declares no Windows 8 manifest, so Win32 has no layered child windows and a surface's opacity stays 1 (Capabilities report surface_opacity false there; an app built from the templates has the manifest)
-crud-rs: step 36 mismatch #95.enabled — the core leaves an alert with no Default-role button up on Return (HeadlessUi::press_alert_key), but Win32 (WS-5D's TaskDialog/in-window alert) answers Return on crud's [Delete (Destructive), Cancel] alert with Cancel, so the alert is gone and Delete… (#95) is enabled again where the reference keeps it disabled; BACKEND_CONTRACT.md "Alerts" does not say what Return does without a Default button (contract gap, owners WS-1 and WS-5, wave 4)
+visual-props: step 3 mismatch #1.opacity — the conformance runner's executable declares no Windows 8 manifest, so Win32 has no layered child windows and a surface's opacity stays 1 (Capabilities report surface_opacity false there; an app built from the templates has the manifest) (owner WS-7)
+crud-rs: step 36 mismatch #95.enabled — the core leaves an alert with no Default-role button up on Return (HeadlessUi::press_alert_key), but Win32 (WS-5D's TaskDialog/in-window alert) answers Return on crud's [Delete (Destructive), Cancel] alert with Cancel, so the alert is gone and Delete… (#95) is enabled again where the reference keeps it disabled; BACKEND_CONTRACT.md "Alerts" does not say what Return does without a Default button (owner WS-1, WS-5)
 
 # The WS-1 Phase D scenarios (WS-7 Phase D). No backend declares the Phase D
 # capabilities or implements the Phase D BackendTestDriver methods yet.
-split-view: step 0 missing-hook drag_split_divider — Win32 does not declare `split_views`, so the core composes the split view from widgets and there is no native divider to drag (owner WS-5, wave 4)
-toolbar: step 0 missing-hook click_toolbar_item — Win32 does not declare `toolbars`, so the core composes the toolbar from widgets and Win32TestDriver has no `click_toolbar_item` (owner WS-5, wave 4)
-reopen: step 0 missing-hook simulate_reopen — Win32 declares `reopen` off: Windows has no Dock icon to click, and a second launch is a separate process the backend does not hand over (WS-5E)
-scroll-to-visible: step 0 missing-readback scrolled_into_view — the test kit cannot tell whether Win32 shows a widget within its scroll view (no `TestDriverExt::scrolled_into_view` for Win32TestDriver: the visible rect of the enclosing scroll view against the widget's frame; owner WS-7, with a scroll-offset readback from WS-5, wave 4)
-alert-held: step 0 missing-hook hold_next_alert — Win32TestDriver answers every alert and has no hook to leave one up unanswered for `expect-alert` and captures (`hold_next_alert`; AppKit holds a sheet, GTK leaves the GtkAlertDialog up; owner WS-5, wave 4)
-context-menu-held: step 0 missing-hook hold_next_context_menu — Win32TestDriver answers every context menu (TrackPopupMenu runs its own modal loop) and has no hook to keep one for `expect-context-menu` and captures (`hold_next_context_menu`; AppKit keeps what the menu showed, GTK leaves the popover up; owner WS-5, wave 4)
+split-view: step 0 missing-hook drag_split_divider — Win32 does not declare `split_views`, so the core composes the split view from widgets and there is no native divider to drag (owner WS-5)
+toolbar: step 0 missing-hook click_toolbar_item — Win32 does not declare `toolbars`, so the core composes the toolbar from widgets and Win32TestDriver has no `click_toolbar_item` (owner WS-5)
+reopen: step 0 missing-hook simulate_reopen — Win32 declares `reopen` off: Windows has no Dock icon to click, and a second launch is a separate process the backend does not hand over (owner WS-5)
+scroll-to-visible: step 0 missing-readback scrolled_into_view — the test kit cannot tell whether Win32 shows a widget within its scroll view (no `TestDriverExt::scrolled_into_view` for Win32TestDriver: the visible rect of the enclosing scroll view against the widget's frame), which needs a scroll-offset readback (owner WS-7, WS-5)
+alert-held: step 0 missing-hook hold_next_alert — Win32TestDriver answers every alert and has no hook to leave one up unanswered for `expect-alert` and captures (`hold_next_alert`; AppKit holds a sheet, GTK leaves the GtkAlertDialog up) (owner WS-5)
+context-menu-held: step 0 missing-hook hold_next_context_menu — Win32TestDriver answers every context menu (TrackPopupMenu runs its own modal loop) and has no hook to keep one for `expect-context-menu` and captures (`hold_next_context_menu`; AppKit keeps what the menu showed, GTK leaves the popover up) (owner WS-5)
 
 # The gallery (WS-11 C1, #54).
-gallery-accessibility: step 0 a11y-mismatch 4e9759bea5179529 — the four themed SegmentedControls on the Controls page are UIA groups, not radio groups with their selection ("Segmented, Rest" … "Segmented, Small" are group, the reference has radio-group); Win32 needs a UIA fragment provider for a themed segmented control (owner WS-5, cc WS-2C)
+gallery-accessibility: step 0 a11y-mismatch 4e9759bea5179529 — the four themed SegmentedControls on the Controls page are UIA groups, not radio groups with their selection ("Segmented, Rest" … "Segmented, Small" are group, the reference has radio-group); Win32 needs a UIA fragment provider for a themed segmented control (owner WS-5, WS-2)

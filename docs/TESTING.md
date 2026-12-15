@@ -299,11 +299,16 @@ platforms legitimately differ about the first responder of a new window.
 Each `a11y` step compares the accessibility trees (below).
 
 **Expected failures.** A scenario a backend cannot pass yet is listed in
-`tests/conformance/expected-fail/<platform>.txt` with the exact failure:
+`tests/conformance/expected-fail/<platform>.txt` with the exact failure and
+its owner, the workstream whose change will remove the line:
 
 ```text
-<scenario>: step <n> <kind> — <reason>
+<scenario>: step <n> <kind> — <reason> (owner WS-<n>[, WS-<m>...])
 ```
+
+The same file lists the native visual scenes the platform cannot capture,
+as `visual/<scene>: …`. A line without a reason or an owner does not parse,
+and a run prints its expected failures by owner.
 
 `<n>` is the failing step's index (from 0, as failure messages print it).
 `<kind>` is the `FailureKind` the runner gives every failure:
@@ -338,8 +343,8 @@ cannot start) fails the run, and so does a pass ("UNEXPECTED PASS: remove
 it from ...") or a line naming no scenario. `other` (a malformed
 accessibility dump, a locator that matches nothing) cannot be listed. Each
 backend's PR deletes its own entries as it implements the features.
-`tests/conformance_targets.rs` checks every list's format and names on
-every OS. In headless mode (the `check` job) the lists do not apply: the
+`tests/conformance_targets.rs` checks every list's format, owners and names
+(scenarios and scenes) on every OS. In headless mode (the `check` job) the lists do not apply: the
 reference must pass every scenario.
 
 Each child runs in its own process group (a job object on Windows), which
@@ -710,20 +715,21 @@ A malformed file, or one naming no example, fails the run; an expectation
 that fails makes the scene `NOT CAPTURED`. The syntax is in
 `visual::scenes`.
 
-**Scenes a platform cannot capture yet** are listed, one per line, in
-`tests/visual/expected-fail/<platform>.txt` (`macos`, `windows`, `linux`;
-`visual::expected_failures`), in the conformance lists' format:
-`<scene>: step <n> <kind> — <reason> (owner WS-n)`. `<scene>` is a scene
+**Scenes a platform cannot capture yet** are listed, one per line, in the
+conformance lists, `tests/conformance/expected-fail/<platform>.txt`
+(`macos`, `windows`, `linux`; `visual::expected_failures`), as
+`visual/<scene>: step <n> <kind> — <reason> (owner WS-n)`. `<scene>` is a scene
 with or without its appearance (`showcase-notes.delete-alert` covers
 `.light` and `.dark`). A native run judges a listed scene by the step its
 process failed at (the child records `step <n> <kind>` beside its capture):
 that failure is `expected failure` in the report and does not fail the job;
 another step or kind is `NOT CAPTURED`, saying how it differs. A listed
-scene that captures is an `UNEXPECTED PASS` and an entry naming no scene a
-`STALE ENTRY`; both fail the job, so the list shrinks as hooks land. An app
+scene that captures is an `UNEXPECTED PASS`, which fails the job, so the
+list shrinks as hooks land; an entry naming no scene fails every visual
+run, headless included, on every OS. An app
 lists its own scenes in the PR that adds them, typically an `alert hold`
 scene on a platform without `hold_next_alert`, or a `toolbar-search` scene
-without `type_in_toolbar_search`. Headless runs ignore the list.
+without `type_in_toolbar_search`. Headless, every scene must capture.
 
 **Adding a scene for an example** is a one-file change: create or edit
 `tests/visual/scenes/<example>.scenes`,

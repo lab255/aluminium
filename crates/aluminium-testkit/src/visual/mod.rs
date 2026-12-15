@@ -71,6 +71,9 @@ pub enum Outcome {
     /// No capture, failing exactly as the platform's list says
     /// ([`expected_failures`]): `failure` is `step <n> <kind>`.
     ExpectedFailure { failure: String, reason: String },
+    /// Listed as a scene the platform cannot capture, but it captured: the
+    /// entry (held here, as written) must be removed. Always a failure.
+    UnexpectedPass(String),
 }
 
 impl Outcome {
@@ -81,7 +84,10 @@ impl Outcome {
             | Outcome::New
             | Outcome::NoPixels(_)
             | Outcome::ExpectedFailure { .. } => false,
-            Outcome::LayoutChanged(_) | Outcome::Blank(_) | Outcome::NotCaptured(_) => true,
+            Outcome::LayoutChanged(_)
+            | Outcome::Blank(_)
+            | Outcome::NotCaptured(_)
+            | Outcome::UnexpectedPass(_) => true,
             Outcome::Pixels(d) => d.failed,
         }
     }
@@ -94,10 +100,14 @@ impl Outcome {
         )
     }
 
-    /// Whether the harness itself failed (no capture, or a blank one):
-    /// fails a run even where comparisons are report-only (D6).
+    /// Whether the harness itself failed (no capture, a blank one, or one
+    /// the expected-failure list says cannot be taken): fails a run even
+    /// where comparisons are report-only (D6).
     pub fn broken(&self) -> bool {
-        matches!(self, Outcome::Blank(_) | Outcome::NotCaptured(_))
+        matches!(
+            self,
+            Outcome::Blank(_) | Outcome::NotCaptured(_) | Outcome::UnexpectedPass(_)
+        )
     }
 
     pub fn label(&self) -> &'static str {
@@ -111,6 +121,7 @@ impl Outcome {
             Outcome::Blank(_) => "BLANK CAPTURE",
             Outcome::NotCaptured(_) => "NOT CAPTURED",
             Outcome::ExpectedFailure { .. } => "expected failure",
+            Outcome::UnexpectedPass(_) => "UNEXPECTED PASS",
         }
     }
 
@@ -121,6 +132,9 @@ impl Outcome {
             Outcome::Pixels(d) => d.summary(),
             Outcome::NoPixels(why) | Outcome::Blank(why) | Outcome::NotCaptured(why) => why.clone(),
             Outcome::ExpectedFailure { failure, reason } => format!("{failure} — {reason}"),
+            Outcome::UnexpectedPass(entry) => {
+                format!("remove it from the expected-failure list (it was listed as: {entry})")
+            }
         }
     }
 }
@@ -150,43 +164,44 @@ impl SceneResult {
     }
 }
 
-/// The checked-in list of native scenes each platform cannot capture yet,
-/// by platform (as [`crate::conformance::PLATFORMS`] names them).
-pub const EXPECTED_FAILURES: [(&str, &str); 3] = [
-    (
-        "macos",
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/visual/expected-fail/macos.txt"
-        )),
-    ),
-    (
-        "windows",
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/visual/expected-fail/windows.txt"
-        )),
-    ),
-    (
-        "linux",
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/visual/expected-fail/linux.txt"
-        )),
-    ),
-];
-
-/// The parsed list of native scenes `platform` cannot capture yet. The
-/// format is the conformance list's
-/// ([`ExpectedFailures`](crate::conformance::ExpectedFailures)), keyed by
-/// scene: a name without its appearance (`.light`, `.dark`) covers both.
+/// The native scenes `platform` cannot capture yet: the `visual/<scene>`
+/// entries of its expected-failure file, the one the conformance scenarios
+/// are listed in (`tests/conformance/expected-fail/<platform>.txt`,
+/// [`ExpectedFailures`](crate::conformance::ExpectedFailures)), by scene. A
+/// name without its appearance (`.light`, `.dark`) covers both.
 pub fn expected_failures(platform: &str) -> Result<crate::conformance::ExpectedFailures, String> {
-    let (_, text) = EXPECTED_FAILURES
-        .iter()
-        .find(|(name, _)| *name == platform)
-        .ok_or_else(|| format!("no visual expected-failure list for {platform:?}"))?;
-    crate::conformance::ExpectedFailures::parse(text)
-        .map_err(|e| format!("tests/visual/expected-fail/{platform}.txt: {e}"))
+    Ok(crate::conformance::platform_list(platform)?.scenes())
+}
+
+/// Every platform's listed scenes that are none of `names` (what an entry
+/// may name: [`scenes::names`]), and every list that does not parse, one
+/// line each. Checked by every run on every OS, headless included, so an
+/// entry cannot outlive its scene.
+pub fn list_problems(names: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for platform in crate::conformance::PLATFORMS {
+        match expected_failures(platform) {
+            Ok(list) => out.extend(unknown_scenes(platform, &list, names)),
+            Err(e) => out.push(e),
+        }
+    }
+    out
+}
+
+fn unknown_scenes(
+    platform: &str,
+    list: &crate::conformance::ExpectedFailures,
+    names: &[String],
+) -> Vec<String> {
+    list.unknown(names)
+        .into_iter()
+        .map(|name| {
+            format!(
+                "tests/conformance/expected-fail/{platform}.txt lists {:?}, which is no scene",
+                format!("{}{name}", crate::conformance::VISUAL_PREFIX)
+            )
+        })
+        .collect()
 }
 
 /// The entry of `list` for the scene `name` (`<example>.<scene>.<appearance>`):
@@ -624,12 +639,40 @@ mod tests {
         );
     }
 
-    /// Every platform's checked-in list parses.
+    /// Every platform's checked-in list parses and names only real scenes.
     #[test]
     fn every_platforms_visual_list_parses() {
-        for platform in crate::conformance::PLATFORMS {
-            expected_failures(platform).unwrap();
-        }
+        assert_eq!(
+            list_problems(&scenes::names().unwrap()),
+            Vec::<String>::new()
+        );
+    }
+
+    /// A scene that does not exist is a problem, whole-name or without its
+    /// appearance; and a listed scene that captured fails any run.
+    #[test]
+    fn an_unknown_scene_and_an_unexpected_pass_fail() {
+        let names = scenes::names().unwrap();
+        let list = crate::conformance::ExpectedFailures::parse(
+            "visual/theme: step 0 expectation — x (owner WS-7)\n\
+             visual/theme.tokens.dark: step 0 expectation — x (owner WS-7)\n\
+             visual/settings.light: step 0 expectation — x (owner WS-7)\n\
+             visual/theme.no-such-scene: step 0 expectation — x (owner WS-7)\n",
+        )
+        .unwrap()
+        .scenes();
+        assert_eq!(
+            unknown_scenes("linux", &list, &names),
+            ["tests/conformance/expected-fail/linux.txt lists \
+              \"visual/theme.no-such-scene\", which is no scene"]
+        );
+        let passed = SceneResult {
+            capture: capture("a", None),
+            baseline: None,
+            outcome: Outcome::UnexpectedPass(list.entries["theme"].to_string()),
+        };
+        assert!(passed.outcome.detail().contains("x (owner WS-7)"));
+        assert!(run_fails(&[passed], 0, false, false));
     }
 
     /// A 10×10 white image with a black bar: not blank.

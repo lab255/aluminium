@@ -139,6 +139,18 @@ pub fn all() -> Result<Vec<Scene>, String> {
     load(&registry_dir(), examples::ALL.iter().map(|e| e.name))
 }
 
+/// Every scene name the visual run knows, which an expected-failure entry
+/// may name: each scene of [`all`] and the polish `settings` scene, with
+/// and without its appearance.
+pub fn names() -> Result<Vec<String>, String> {
+    let mut names = vec!["settings".to_string(), "settings.light".to_string()];
+    for scene in all()? {
+        let name = scene.name();
+        names.extend([format!("{name}.light"), format!("{name}.dark"), name]);
+    }
+    Ok(names)
+}
+
 /// [`all`] over `dir` and the examples named `examples` (package names,
 /// `counter-rs`). An error names the file and line: a malformed file, a
 /// file for no example, a duplicate scene.

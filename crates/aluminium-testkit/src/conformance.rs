@@ -93,18 +93,30 @@ fn plain_gtk() -> bool {
     std::env::var("ALUMINIUM_GTK_ADWAITA").as_deref() == Ok("0")
 }
 
-/// The parsed expected-failure list of `platform` (on Linux with
-/// libadwaita off, with [`PLAIN_GTK_EXPECTED_FAILURES`] added).
-pub fn expected_failures(platform: &str) -> Result<ExpectedFailures, String> {
+/// Everything `platform`'s checked-in file lists, scenarios and native
+/// visual scenes alike ([`VISUAL_PREFIX`]).
+pub(crate) fn platform_list(platform: &str) -> Result<ExpectedFailures, String> {
     let (_, text) = EXPECTED_FAILURES
         .iter()
         .find(|(name, _)| *name == platform)
         .ok_or_else(|| format!("no expected-failure list for {platform:?}"))?;
-    let mut list =
-        ExpectedFailures::parse(text).map_err(|e| format!("expected-fail/{platform}.txt: {e}"))?;
+    ExpectedFailures::parse(text).map_err(|e| format!("expected-fail/{platform}.txt: {e}"))
+}
+
+/// The scenarios `platform` is expected to fail (on Linux with libadwaita
+/// off, with [`PLAIN_GTK_EXPECTED_FAILURES`] added). Its visual scenes are
+/// [`visual::expected_failures`](crate::visual::expected_failures)'s.
+pub fn expected_failures(platform: &str) -> Result<ExpectedFailures, String> {
+    let mut list = platform_list(platform)?.scenarios();
     if platform == "linux" && plain_gtk() {
         let plain = ExpectedFailures::parse(PLAIN_GTK_EXPECTED_FAILURES)
             .map_err(|e| format!("expected-fail/linux-plain-gtk.txt: {e}"))?;
+        if let Some(scene) = plain.clone().scenes().entries.keys().next() {
+            return Err(format!(
+                "expected-fail/linux-plain-gtk.txt: {VISUAL_PREFIX}{scene}: the visual \
+                 scenes run with libadwaita only; list it in linux.txt"
+            ));
+        }
         for (name, entry) in plain.entries {
             if list.entries.insert(name.clone(), entry).is_some() {
                 return Err(format!(
@@ -116,13 +128,18 @@ pub fn expected_failures(platform: &str) -> Result<ExpectedFailures, String> {
     Ok(list)
 }
 
-/// Scenarios a platform is known to fail, each with the exact failure and
-/// the reason.
+/// What the name of a native visual scene starts with in an
+/// expected-failure file: `visual/showcase-notes.search`.
+pub const VISUAL_PREFIX: &str = "visual/";
+
+/// Scenarios and native visual scenes a platform is known to fail, each
+/// with the exact failure, the reason and who owns it.
 ///
 /// The file format: one entry per line,
 ///
 /// ```text
-/// <scenario>: step <n> <kind> — <reason>
+/// <scenario>: step <n> <kind> — <reason> (owner WS-<n>[, WS-<m>...])
+/// visual/<scene>: step <n> <kind> — <reason> (owner WS-<n>[, WS-<m>...])
 /// ```
 ///
 /// where `<n>` is the failing step's index (from 0, as failure messages
@@ -134,8 +151,10 @@ pub fn expected_failures(platform: &str) -> Result<ExpectedFailures, String> {
 /// fingerprint names): failing at another step or with
 /// another kind is an unlisted failure, and a process failure (a crash, a
 /// panic, a hang, a driver that cannot start) always fails the run. Blank
-/// lines and lines starting with `#` are ignored; a reason is required, and
-/// a scenario may be listed once.
+/// lines and lines starting with `#` are ignored; a reason and an owner are
+/// required, and a scenario may be listed once. `<scene>` is a visual
+/// scene's name with or without its appearance
+/// ([`visual::listed`](crate::visual::listed)).
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct ExpectedFailures {
     pub entries: BTreeMap<String, ExpectedFailure>,
@@ -146,7 +165,34 @@ pub struct ExpectedFailures {
 pub struct ExpectedFailure {
     pub step: usize,
     pub kind: FailureKind,
+    /// The reason as written, the owner included.
     pub reason: String,
+    /// The workstreams that own the failure (`WS-5`), from the reason's
+    /// closing `(owner ...)`. Never empty.
+    pub owners: Vec<String>,
+}
+
+/// The owners an entry's reason ends with: `(owner WS-5)` or
+/// `(owner WS-1, WS-5)`, after a reason of its own.
+fn parse_owners(reason: &str) -> Result<Vec<String>, String> {
+    let expected = "every expected failure ends with its owner, `(owner WS-<n>[, WS-<m>...])`";
+    let (why, owners) = reason
+        .strip_suffix(')')
+        .and_then(|r| r.rsplit_once("(owner "))
+        .ok_or(expected)?;
+    if why.trim().is_empty() {
+        return Err("every expected failure needs a reason beside its owner".into());
+    }
+    owners
+        .split(", ")
+        .map(|owner| {
+            let id = owner.strip_prefix("WS-").unwrap_or_default();
+            let ok = id.starts_with(|c: char| c.is_ascii_digit())
+                && id.chars().all(|c| c.is_ascii_alphanumeric());
+            ok.then(|| owner.to_string())
+                .ok_or_else(|| format!("{expected}, not {owner:?}"))
+        })
+        .collect()
 }
 
 impl ExpectedFailure {
@@ -185,6 +231,7 @@ impl ExpectedFailures {
             if reason.is_empty() {
                 return Err(fail("every expected failure needs a reason"));
             }
+            let owners = parse_owners(reason).map_err(|e| fail(&e))?;
             let failure = failure.trim();
             let rest = failure
                 .strip_prefix("step ")
@@ -205,12 +252,44 @@ impl ExpectedFailures {
                 step,
                 kind,
                 reason: reason.to_string(),
+                owners,
             };
             if entries.insert(name.to_string(), entry).is_some() {
                 return Err(fail("scenario listed twice"));
             }
         }
         Ok(ExpectedFailures { entries })
+    }
+
+    /// The entries for conformance scenarios.
+    pub fn scenarios(mut self) -> Self {
+        self.entries
+            .retain(|name, _| !name.starts_with(VISUAL_PREFIX));
+        self
+    }
+
+    /// The entries for native visual scenes, by scene name (without
+    /// [`VISUAL_PREFIX`]).
+    pub fn scenes(self) -> Self {
+        let entries = self.entries.into_iter();
+        ExpectedFailures {
+            entries: entries
+                .filter_map(|(name, entry)| {
+                    Some((name.strip_prefix(VISUAL_PREFIX)?.to_string(), entry))
+                })
+                .collect(),
+        }
+    }
+
+    /// The listed names by owner; one with two owners is under both.
+    pub fn by_owner(&self) -> BTreeMap<&str, Vec<&str>> {
+        let mut out: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (name, entry) in &self.entries {
+            for owner in &entry.owners {
+                out.entry(owner).or_default().push(name);
+            }
+        }
+        out
     }
 
     /// Entries that name no scenario in `names`.
@@ -392,7 +471,21 @@ impl fmt::Display for Verdict {
             } else {
                 format!(", {} stale list entries", self.stale_entries.len())
             }
-        )
+        )?;
+        let expected = ExpectedFailures {
+            entries: self
+                .judgements
+                .iter()
+                .filter_map(|(name, j)| match j {
+                    Judgement::ExpectedFailure { entry, .. } => Some((name.clone(), entry.clone())),
+                    _ => None,
+                })
+                .collect(),
+        };
+        for (owner, names) in expected.by_owner() {
+            writeln!(f, "expected failures of {owner}: {}", names.join(", "))?;
+        }
+        Ok(())
     }
 }
 
@@ -2657,7 +2750,8 @@ mod tests {
         ExpectedFailure {
             step,
             kind: FailureKind::parse(kind).unwrap(),
-            reason: "r".into(),
+            reason: "r (owner WS-7)".into(),
+            owners: vec!["WS-7".into()],
         }
     }
 
@@ -2674,15 +2768,26 @@ mod tests {
     #[test]
     fn list_format() {
         let list = ExpectedFailures::parse(
-            "# c\n\nform: step 3 missing-hook a11y_tree — WS-4 Phase B\n\
-             b: step 0 mismatch #1.frame,#2.text — two fields\n",
+            "# c\n\nform: step 3 missing-hook a11y_tree — no dump (yet) (owner WS-4)\n\
+             b: step 0 mismatch #1.frame,#2.text — two fields (owner WS-1, WS-2C)\n",
         )
         .unwrap();
         assert_eq!(list.entries["form"], {
             let mut e = entry(3, "missing-hook a11y_tree");
-            e.reason = "WS-4 Phase B".into();
+            e.reason = "no dump (yet) (owner WS-4)".into();
+            e.owners = vec!["WS-4".into()];
             e
         });
+        assert_eq!(list.entries["b"].owners, ["WS-1", "WS-2C"]);
+        assert_eq!(
+            list.by_owner(),
+            [
+                ("WS-1", vec!["b"]),
+                ("WS-2C", vec!["b"]),
+                ("WS-4", vec!["form"])
+            ]
+            .into()
+        );
         assert_eq!(
             list.entries["b"].kind.to_string(),
             "mismatch #1.frame,#2.text"
@@ -2705,8 +2810,49 @@ mod tests {
             "form: step 1 mismatch focus-log.text — not an id",
             "a: step 1 expectation — x\na: step 2 expectation — y",
         ] {
-            assert!(ExpectedFailures::parse(bad).is_err(), "{bad:?} parsed");
+            // With an owner, so each is refused for its own fault.
+            let bad: Vec<String> = bad.lines().map(|l| format!("{l} (owner WS-7)")).collect();
+            let bad = bad.join("\n");
+            assert!(ExpectedFailures::parse(&bad).is_err(), "{bad:?} parsed");
         }
+    }
+
+    #[test]
+    fn an_entry_without_an_owner_is_refused() {
+        for (reason, ok) in [
+            ("no dump (owner WS-4)", true),
+            ("no dump (owner WS-4, WS-7)", true),
+            ("no dump", false),
+            ("no dump, WS-4", false),
+            ("no dump (owner)", false),
+            ("no dump (owner )", false),
+            ("no dump (owner WS-)", false),
+            ("no dump (owner somebody)", false),
+            ("no dump (owner WS-4, wave 4)", false),
+            ("no dump (owner WS-4).", false),
+            ("(owner WS-4)", false),
+        ] {
+            let list =
+                ExpectedFailures::parse(&format!("form: step 3 missing-hook a11y_tree — {reason}"));
+            assert_eq!(list.is_ok(), ok, "{reason:?}: {list:?}");
+        }
+        let error = ExpectedFailures::parse("form: step 3 expectation — no dump").unwrap_err();
+        assert!(
+            error.contains("line 1") && error.contains("owner"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn one_file_lists_scenarios_and_visual_scenes() {
+        let list = ExpectedFailures::parse(
+            "form: step 3 expectation — x (owner WS-4)\n\
+             visual/notes.search: step 1 missing-hook type_in_toolbar_search — y (owner WS-6)\n",
+        )
+        .unwrap();
+        let names = |list: ExpectedFailures| list.entries.into_keys().collect::<Vec<_>>();
+        assert_eq!(names(list.clone().scenarios()), ["form"]);
+        assert_eq!(names(list.scenes()), ["notes.search"]);
     }
 
     #[test]
@@ -2821,6 +2967,7 @@ mod tests {
         }
         assert_eq!(v.stale_entries, ["gone"]);
         let text = v.to_string();
+        assert!(text.contains("expected failures of WS-7: b\n"), "{text}");
         assert!(text
             .contains("UNEXPECTED PASS: remove it from tests/conformance/expected-fail/macos.txt"));
         assert!(text.contains("lists \"gone\", which is not a scenario"));
