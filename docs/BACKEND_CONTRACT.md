@@ -156,7 +156,8 @@ debug; ignore in release).
 
 * `CreateWindow` — create the window (initially hidden), honoring `title`,
   content size, and min content size. Show it only after the whole initial
-  batch is applied (so the first paint is fully laid out).
+  batch is applied (so the first paint is fully laid out). `autosave`
+  names the window's saved frame (see [Window frames](#window-frames)).
 * `SetWindowTitle`.
 * `SetWindowBackground { window, background }` — replace the background
   `CreateWindow` gave the window, as if it had been created with this one
@@ -196,7 +197,9 @@ debug; ignore in release).
 * `Quit` — exit the loop after this batch.
 * `SetMenuBar`, `SetMenuItemState`, `ShowContextMenu`, `CloseContextMenu` —
   see [Menus](#menus).
-* `ShowAlert` — see [Alerts](#alerts).
+* `ShowAlert`, `ShowAppAlert` — see [Alerts](#alerts).
+* `FocusWindow { window }` — see
+  [Window focus and activation](#window-focus-and-activation).
 * `Transaction` — see [Transactions](#transactions).
 
 ## Props
@@ -1217,6 +1220,10 @@ empty) and at least one button, in order. Each `AlertButton` has a
 `title` and a `role`:
 
 * `ButtonRole::Default` is the button Return chooses, drawn with emphasis.
+  On an alert with no Default-role button Return does nothing and the
+  alert stays up, on every backend: the platform's own default (the first
+  button on AppKit and Win32, the focused one on GTK) must not take it,
+  not even when it is the Cancel-role button.
 * `ButtonRole::Cancel` is the button Escape chooses: Escape on an alert
   with a Cancel-role button completes it with that button's index, on
   every backend (AppKit's `\e` key equivalent, `TaskDialog`'s or the
@@ -1238,11 +1245,30 @@ Rules:
 * **Ordering.** Present the alert after the batch is fully applied, like
   `ShowFileDialog`. Several alerts may be pending at once: show them one at
   a time per window, in the order of their `ShowAlert`s.
-* **Presentation.** `DialogPresentation::Modal` is an app-modal alert
-  (AppKit `runModal`). `Sheet` attaches it to `window` (AppKit
-  `beginSheetModalForWindow:completionHandler:`, GTK a transient modal
-  dialog, Win32 a dialog owned by the window). A backend without
-  `sheets` presents a `Sheet` as `Modal`.
+* **Modality.** One rule on every backend: an alert blocks the window it
+  is about, and an alert about no window blocks the app's windows.
+  * `Sheet`, the default (`AlertOptions`), attaches the alert to `window`
+    and blocks only that window (AppKit
+    `beginSheetModalForWindow:completionHandler:`, GTK a transient modal
+    dialog, Win32 a dialog owned by the window). A backend without
+    `sheets` presents it as `Modal`.
+  * `Modal`, which an app has to ask for, blocks every window of the app
+    until it is answered (AppKit `runModal`).
+  * `Mutation::ShowAppAlert { id, style, title, message, buttons }` is an
+    alert with no window: what `show_alert` sends when no window is
+    current (a status item's menu, `on_start` or a timer it started). It
+    comes to the front, over every window of the app, and blocks them
+    all, windows opened while it is up included (AppKit also disables the
+    menu bar). Its completion is `AlertCompleted`, as for `ShowAlert`, and
+    it is dropped without a report only when the app quits.
+  * **Status items keep working under an alert**: while a `Sheet` or a
+    `ShowAppAlert` is up their menus open, their items are enabled as the
+    app left them, and a choice is reported. (AppKit runs a `Modal` alert
+    in a modal session, in which the system decides what its status menus
+    may do; an app that wants its status menu to stay live does not ask
+    for `Modal`.) AppKit shows a `ShowAppAlert` as a floating panel
+    outside a modal session for this reason, and drops the input aimed at
+    the app's windows itself.
 * **Completion.** Deliver exactly one `Event::AlertCompleted { id, button }`
   per `ShowAlert`. `button` is `Some(index)` of the chosen button, or `None`
   when the alert closed without one (Escape on an alert with no
@@ -1264,7 +1290,9 @@ once, in the requesting window, and the mutations it causes are part of
 that call's batch. Owed completions run in request order, and each checks
 its window right before it runs: if an earlier completion closed that
 window, the callback is dropped instead. A backend therefore never needs to
-answer an alert it cannot show.
+answer an alert it cannot show. A backend with `alerts` but without
+`windowless_alerts` gets no `ShowAppAlert`: the core completes an alert with
+no window in the same way.
 
 ## File dialogs
 
@@ -1279,7 +1307,8 @@ answer an alert it cannot show.
   (`canChooseDirectories` with `canChooseFiles` off;
   `GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER`; `FOS_PICKFOLDERS`).
   `allowed_extensions` is ignored when it is set.
-* `presentation` — `Modal` or `Sheet` on `window`, as for alerts.
+* `presentation` — `Modal` (the default here) or `Sheet` on `window`, as
+  for alerts.
 
 Save panels ignore `multiple` and `directories`.
 
@@ -1480,6 +1509,7 @@ report equal to its current environment. Apps read it with
 | `menu_bar` | `SetMenuBar`, `SetMenuItemState`, `MenuAction` from the bar, menu shortcuts. |
 | `context_menus` | `Prop::ContextMenu`, `ContextMenuRequested`, `ShowContextMenu`. |
 | `alerts` | `ShowAlert`, `AlertCompleted`. |
+| `windowless_alerts` | `ShowAppAlert`. |
 | `sheets` | `DialogPresentation::Sheet` for alerts and file dialogs. |
 | `file_dialog_multiple`, `file_dialog_directories` | The new `FileDialogOptions` fields and `FileDialogFinished`. |
 | `pointer_events` | `Prop::PointerEvents`, `Event::Pointer`, capture. |
@@ -1783,12 +1813,86 @@ scroll view holding a label.
   optional `Icon` and an optional `NativeMenu`. An item with a menu opens
   it on click and reports choices as `MenuAction`. An item without a menu
   reports `StatusItemClicked { id, button }`. Requires `status_items`.
+* **A status menu that changes while it is open.** Every rebuild sends a
+  whole new `NativeMenu`, whose items have new ids, and one may arrive
+  while the user has the menu open (an app that polls). The user's click
+  must run the item they saw:
+  * The core keeps the items of a status item's last 32 earlier menus, so
+    `MenuAction` with an id from a replaced menu runs that menu's handler.
+    It ignores older ids.
+  * A backend never closes or rebuilds the menu on screen. Either it
+    updates the open menu's items in place when the new menu has the same
+    shape (`NativeMenu::same_shape`: the same entries, submenus and
+    separators in the same order), reporting each item under its new id,
+    or it leaves the menu as it is and shows the new one once it closes.
+  * AppKit updates in place what has the same shape and swaps the rest at
+    `menuDidClose:`. Win32's `TrackPopupMenuEx` shows a snapshot, whose
+    ids it reports; the next opening shows the new menu. On Linux the menu
+    is drawn by the tray's host, in another process, whose clicks may
+    cross an update on the bus: GTK updates in place only a menu whose
+    titles are the same too, and otherwise exports the new menu under new
+    dbusmenu ids (the host decides how to redraw an open menu) and goes on
+    taking clicks on the old ones, for the items they stood for.
 * `SetActivationPolicy { policy }` is sent in `init`'s batch when the
-  policy is `Accessory`: no Dock icon and no taskbar presence. Its windows
-  still open and take focus. Requires `activation_policy`.
+  policy is not `Regular`. `Accessory`: no Dock icon and no taskbar
+  presence; its windows still open and take focus. `Prohibited`: the same,
+  for an app that is never activated (see
+  [Window focus and activation](#window-focus-and-activation)); macOS keeps
+  the windows of such an app off screen. Requires `activation_policy`,
+  which GTK does not have.
 * `Reopen { has_visible_windows }` reports a click on the Dock icon, or the
   app being launched again while it runs (AppKit
   `applicationShouldHandleReopen:hasVisibleWindows:`). Requires `reopen`.
+
+## Window focus and activation
+
+`FocusWindow { window }`, from `WindowHandle::focus()`, brings a window to
+the front, restored if it is minimised, makes it the key window and
+activates the app. Apply it after the batch, once the windows the batch
+created are shown, and before its `Focus` requests; ignore an unknown
+window. Requires `window_focus`: without it the core sends nothing and
+warns once.
+
+Opening a window activates the app according to its policy:
+
+* `Regular`: the app's first window activates it (it was just launched).
+  Later ones open in front of the app's other windows.
+* `Accessory`: showing a window activates the app, once per batch. The app
+  is usually not the active one then: its user clicked in the menu bar or
+  the tray.
+* `Prohibited`: nothing activates the app, neither a window nor
+  `FocusWindow`, which only orders the window above the app's others.
+
+What the platforms allow:
+
+* AppKit activates with `activateIgnoringOtherApps:`. The cooperative
+  `activate` of macOS 14 is declined while another app is active and has
+  not yielded, which is the case of a click on a status item.
+* Win32 calls `SetForegroundWindow`. Windows grants it to an app the user is
+  interacting with (a click on its tray icon, or in one of its windows) and
+  otherwise flashes the window's taskbar button. While an alert has the
+  window disabled, the alert comes to the front instead.
+* GTK calls `gtk_window_present`. The desktop may decline to raise the
+  window and mark it as wanting attention instead. There is no activation
+  policy to apply.
+
+## Window frames
+
+`CreateWindow`'s `autosave`, from `Window::autosave(name)`, names the saved
+frame (size and position) of the window. Requires `window_frame_autosave`.
+
+* With a name, restore the frame saved under it when the window is created,
+  in place of `width` and `height`, and save the frame when the user moves
+  or resizes the window. A restored frame is never smaller than the
+  window's minimum content size. Two open windows should not share a name;
+  the second one is not saved.
+* With an empty name, the default, neither save nor restore anything: the
+  window opens at its requested size. Never derive a name from a
+  `WindowId`: ids follow the order windows open in, so one window would
+  open with the frame of another.
+* AppKit saves with `setFrameAutosaveName:` in the app's user defaults, when
+  it runs the app for real (a test driver must ask for it). Win32 and GTK
+  persist no frames, named or not, and leave the capability off.
 
 ## Quit requests
 
@@ -1877,6 +1981,8 @@ nothing; the headless reference records each message in
 | `log_view` | `WidgetKind::LogView`, `AppendText`, `MaxLines`, `FollowTail`. |
 | `status_items` | `SetStatusItem`, `StatusItemClicked`. |
 | `activation_policy` | `SetActivationPolicy`. |
+| `window_focus` | `FocusWindow`. |
+| `window_frame_autosave` | `CreateWindow`'s `autosave`. |
 | `reopen` | `Event::Reopen`. |
 | `quit_requests` | `Event::QuitRequested`. |
 | `clipboard_write`, `open_url` | `SetClipboardText`, `OpenUrl`. |
@@ -1889,7 +1995,7 @@ nothing; the headless reference records each message in
 
 The headless reference claims all of these except `surface_roles` and
 `icons`. It validates both, but does not claim them, because it draws
-nothing. The wire format is `PROTOCOL_VERSION` 9: version 2 added
+nothing. The wire format is `PROTOCOL_VERSION` 10: version 2 added
 `style` and `subtitle` to `CreateWindow` and `WindowOptions`,
 version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
 colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
@@ -1901,11 +2007,15 @@ capabilities, version 6 (WS-4D2) added `SplitPane.role` and its
 added `Mutation::SetWindowBackground` (see [Window backgrounds](#window-backgrounds)),
 the grid's collapse and behind cells, and `MetricToken::RadiusGroup`,
 version 8 (WS-2 Phase C2) added `Prop::FieldChrome`,
-`Prop::Borderless` and the `borderless_text` capability, and version 9
+`Prop::Borderless` and the `borderless_text` capability, version 9
 (WS-10B2) added `Mutation::SetToolbarSearchText`,
 `Mutation::FocusToolbarItem`, the `toolbar_search_control` capability
 and a style's grid floor (`GridFloor`, a form's control column as a
-share of its grid's width). A message with
+share of its grid's width), and version 10 added `CreateWindow`'s and
+`WindowOptions`' `autosave`, `Mutation::FocusWindow`,
+`Mutation::ShowAppAlert`, `ActivationPolicy::Prohibited` and the
+`window_focus`, `window_frame_autosave` and `windowless_alerts`
+capabilities. A message with
 any other version is refused with
 a version error.
 

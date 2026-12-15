@@ -349,3 +349,84 @@ fn a_windowless_alert_without_the_capability_completes_with_no_button() {
     assert!(ui.alerts.is_empty());
     assert_eq!(*answers.borrow(), [None]);
 }
+
+// ---- the diff an open status menu is updated by ------------------------------
+
+/// The menu of a status item as the core sends it.
+fn sent_menu(menu: impl Fn() -> Menu + 'static) -> NativeMenu {
+    let ui = HeadlessUi::new(
+        App::new()
+            .quit_on_last_window_closed(false)
+            .status_item(move || StatusItem::new("Item").menu(menu())),
+    );
+    ui.status_item("Item").unwrap().1.menu.clone().unwrap()
+}
+
+/// `NativeMenu::same_shape`, by which a backend decides between updating
+/// the menu on screen in place and waiting until it closes: titles, states
+/// and shortcuts may change in place; an entry more, fewer, moved or of
+/// another kind may not, at any depth.
+#[test]
+fn same_shape_separates_in_place_changes_from_structural_ones() {
+    let base = || {
+        Menu::new("")
+            .item(MenuItem::new("Start", || {}))
+            .separator()
+            .submenu(Menu::new("Logs").item(MenuItem::new("Today", || {})))
+            .item(MenuItem::role(MenuRole::Quit))
+    };
+    let shown = sent_menu(base);
+
+    let relabelled = sent_menu(|| {
+        Menu::new("")
+            .item(
+                MenuItem::new("Stop", || {})
+                    .enabled(false)
+                    .checked(true)
+                    .shortcut(Shortcut::primary('s')),
+            )
+            .separator()
+            .submenu(Menu::new("Older logs").item(MenuItem::new("Yesterday", || {})))
+            .item(MenuItem::role(MenuRole::Quit))
+    });
+    assert!(shown.same_shape(&relabelled), "only what the items show");
+    assert!(relabelled.same_shape(&shown));
+
+    let added = sent_menu(move || base().item(MenuItem::new("More", || {})));
+    assert!(!shown.same_shape(&added), "an item more");
+    assert!(!added.same_shape(&shown), "an item fewer");
+
+    let moved = sent_menu(|| {
+        Menu::new("")
+            .separator()
+            .item(MenuItem::new("Start", || {}))
+            .submenu(Menu::new("Logs").item(MenuItem::new("Today", || {})))
+            .item(MenuItem::role(MenuRole::Quit))
+    });
+    assert!(!shown.same_shape(&moved), "entries in another order");
+
+    let nested = sent_menu(|| {
+        Menu::new("")
+            .item(MenuItem::new("Start", || {}))
+            .separator()
+            .submenu(
+                Menu::new("Logs")
+                    .item(MenuItem::new("Today", || {}))
+                    .item(MenuItem::new("All", || {})),
+            )
+            .item(MenuItem::role(MenuRole::Quit))
+    });
+    assert!(!shown.same_shape(&nested), "inside a submenu");
+
+    let role = sent_menu(|| {
+        Menu::new("")
+            .item(MenuItem::new("Start", || {}))
+            .separator()
+            .submenu(Menu::new("Logs").item(MenuItem::new("Today", || {})))
+            .item(MenuItem::new("Quit", || {}))
+    });
+    assert!(
+        !shown.same_shape(&role),
+        "a role item became the app's: it is sent elsewhere"
+    );
+}

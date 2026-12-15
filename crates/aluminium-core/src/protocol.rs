@@ -3816,7 +3816,7 @@ pub enum ActivationPolicy {
     /// `Mutation::FocusWindow` (its windows are ordered front without
     /// taking the foreground from the active app). AppKit:
     /// `NSApplicationActivationPolicyProhibited`, whose windows macOS keeps
-    /// off screen; Win32 and GTK: as
+    /// off screen; Win32: as
     /// `Accessory`, without foreground requests. Appended in protocol
     /// version 10.
     Prohibited,
