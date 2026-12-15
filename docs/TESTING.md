@@ -537,6 +537,31 @@ a timer in a conformance scenario needs a period well above `settle` (50 ms
 by default; the native run uses 250 ms, and `timers` ticks every second
 with 250 ms of slack on each side).
 
+**Waiting in a native test.** `pump(max)` is not a wait: it returns at the
+first moment with nothing to do, and an animation, a sheet going away or a
+page loading has many of those. `max` is only its limit. So:
+
+| To | Use | Not |
+|---|---|---|
+| let what is already queued be handled | `pump(SETTLE)` | |
+| wait for something to happen | `wait_for(&mut driver, "the window closed", \|d\| …)`: ten seconds at most, and it fails by saying what never came (`MacosTestDriver::pump_until` returns a `bool` instead) | a `pump` and an assertion |
+| see that something does *not* happen | `run_for(QUIET)`, which runs its full time, then the assertion | `pump(SETTLE)`, which proves nothing |
+
+`wait_for`, `SETTLE` and `QUIET` are in
+`crates/aluminium-macos/tests/native/macos/common.rs`; `run_for` and
+`pump_until` are `MacosTestDriver`'s.
+
+**Hooks beyond the core trait.** The test kit reaches these through
+`TestDriverExt` or an `Input`; each has a test on its platform that fails if
+it does nothing.
+
+| Hook | AppKit | GTK | Win32 |
+|---|---|---|---|
+| `wheel`: turn the mouse wheel at a point | line-delta scroll events through the window's `sendEvent:` | XTEST buttons 4 and 5 | `WM_MOUSEWHEEL` |
+| `hold_timers(held)`: no `Event::Tick` reaches the core while held; ticks due meanwhile are dropped | yes | yes | yes |
+| typing in the toolbar's search field | `type_in_toolbar_search` | `type_in_toolbar_search` | not needed: the core composes the toolbar, and the step types into its `TextInput` |
+| leave an alert up (`alert hold`) | `hold_next_alert`, sheets only | the dialog is not answered | none yet (a task dialog runs a modal loop inside `pump`) |
+
 `HeadlessDriver` in `src/driver.rs` is the minimal loopback implementation.
 `tests/examples.rs` runs every example scenario through it, and
 `tests/driver.rs` covers the checks above with deliberately faulty drivers.
@@ -657,9 +682,9 @@ the baseline by chance. A scene that is meant to keep moving (a spinner) says
 `continuous-motion` in its scene file; it is then captured as it is, and the
 report's pixel source says `(still changing)`. No scene needs it today. On GTK each capture first
 waits for a frame drawn after its own style change with no layout pending,
-because GTK draws nothing of a widget that waits to be laid out. The core's
-own timers run in real time natively and stand still in the reference, so a
-scene with a toast must be captured within its 5 s.
+because GTK draws nothing of a widget that waits to be laid out. `steady_for_capture` also holds the core's timers (`hold_timers`), so an
+app's clock moves only in a scene's `wait` step, as in the reference: a toast
+stays up however long a slow runner takes.
 
 **Scale.** Hosted runners have 1× displays and a capture renders at the
 window's own backing scale, so every committed baseline is 1×. Real 2×
