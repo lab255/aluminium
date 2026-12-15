@@ -87,6 +87,9 @@ pub(crate) struct TreeWindow {
     pub scale: f32,
     /// Opened by the ops client (it hears the window's events).
     pub client: bool,
+    /// The user may close it (`WindowControls::closable`). A request to
+    /// close one that is not goes no further than the core.
+    pub closable: bool,
 }
 
 /// IME state of one composing text input, from `TextEdit::composing`.
@@ -401,6 +404,8 @@ fn lower_mutation(caps: &crate::protocol::Capabilities, mutation: Mutation) -> O
             mut subtitle,
             mut autosave,
             mut activation,
+            mut controls,
+            mut placement,
         } => {
             if !caps.window_styles {
                 style = crate::protocol::WindowStyle::Plain;
@@ -411,6 +416,12 @@ fn lower_mutation(caps: &crate::protocol::Capabilities, mutation: Mutation) -> O
             }
             if !caps.window_activation {
                 activation = crate::protocol::WindowActivation::Auto;
+            }
+            if !caps.window_controls {
+                controls = crate::protocol::WindowControls::ALL;
+            }
+            if !caps.window_placement {
+                placement = crate::protocol::WindowPlacement::Auto;
             }
             Mutation::CreateWindow {
                 window,
@@ -427,6 +438,8 @@ fn lower_mutation(caps: &crate::protocol::Capabilities, mutation: Mutation) -> O
                 subtitle,
                 autosave,
                 activation,
+                controls,
+                placement,
             }
         }
         other => other,
@@ -1452,6 +1465,13 @@ impl Tree {
         client: bool,
     ) {
         self.used_windows.insert(window);
+        let controls = options.controls.effective();
+        // A window of fixed size has that size for its minimum, so no
+        // backend grows it to a minimum the app never thought about.
+        let (min_width, min_height) = match controls.resizable {
+            true => (options.min_width, options.min_height),
+            false => (options.width, options.height),
+        };
         // Lowered for a backend without `window_styles` in `finish`.
         let (style, subtitle) = (options.style, options.subtitle.clone());
         self.mutations.push(Mutation::CreateWindow {
@@ -1459,8 +1479,8 @@ impl Tree {
             title: options.title.clone(),
             width: options.width,
             height: options.height,
-            min_width: options.min_width,
-            min_height: options.min_height,
+            min_width,
+            min_height,
             titlebar_transparent: options.titlebar_transparent,
             background: options.background,
             movable_by_background: options.movable_by_background,
@@ -1469,6 +1489,8 @@ impl Tree {
             subtitle,
             autosave: options.autosave.clone(),
             activation: options.activation,
+            controls,
+            placement: options.placement,
         });
         self.nodes[root].is_root = true;
         self.windows.push(TreeWindow {
@@ -1478,9 +1500,18 @@ impl Tree {
             last_layout_size: None,
             scale: 1.0,
             client,
+            closable: controls.closable,
         });
         self.attach(root, NativeParent::Window(window), window);
         self.layout_dirty = true;
+    }
+
+    /// Whether the user may close `window` (`WindowControls::closable`).
+    pub(crate) fn user_may_close(&self, window: WindowId) -> bool {
+        self.windows
+            .iter()
+            .find(|w| w.id == window)
+            .is_none_or(|w| w.closable)
     }
 
     /// Remove a window and its root (which should have no children left

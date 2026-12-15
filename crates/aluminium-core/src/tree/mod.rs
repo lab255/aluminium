@@ -56,7 +56,7 @@ mod tests;
 
 use crate::protocol::{
     Appearance, Event, Key, Modifiers, Mutation, Prop, TextMeasurer, WidgetId, WindowActivation,
-    WindowAppearance, WindowBackground, WindowId, WindowStyle,
+    WindowAppearance, WindowBackground, WindowControls, WindowId, WindowPlacement, WindowStyle,
 };
 use crate::style::Style;
 use crate::view::ElementKind;
@@ -320,6 +320,15 @@ pub struct WindowOptions {
     /// [`Window::activation`](crate::app::Window::activation).
     #[cfg_attr(feature = "wire", serde(default))]
     pub activation: WindowActivation,
+    /// What the user may do to the window; see
+    /// [`Window::resizable`](crate::app::Window::resizable) and its
+    /// siblings.
+    #[cfg_attr(feature = "wire", serde(default))]
+    pub controls: WindowControls,
+    /// Where the window opens; see
+    /// [`Window::placement`](crate::app::Window::placement).
+    #[cfg_attr(feature = "wire", serde(default))]
+    pub placement: WindowPlacement,
 }
 
 impl WindowOptions {
@@ -339,6 +348,8 @@ impl WindowOptions {
             subtitle: String::new(),
             autosave: String::new(),
             activation: WindowActivation::Auto,
+            controls: WindowControls::ALL,
+            placement: WindowPlacement::Auto,
         }
     }
 
@@ -366,6 +377,8 @@ impl From<&crate::app::Window> for WindowOptions {
             subtitle: w.subtitle.clone(),
             autosave: w.autosave.clone(),
             activation: w.activation,
+            controls: w.controls,
+            placement: w.placement,
         }
     }
 }

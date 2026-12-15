@@ -21,7 +21,7 @@ use crate::protocol::{
     NativeMenuEntry, NativeMenuItem, NativeParent, PointerButton, PointerEvent, PointerMask,
     PointerPhase, Prop, Rect, Rgba, Shadow, ShapePath, Shortcut, Stroke, TextAlign, TextEdit,
     TextMeasurer, Truncation, WidgetId, WidgetKind, WindowActivation, WindowAppearance,
-    WindowBackground, WindowId,
+    WindowBackground, WindowControls, WindowId, WindowPlacement,
 };
 use crate::protocol::{NativeToolbar, WindowInsets, WindowStyle};
 use crate::runtime::{PanicPolicy, UiCore};
@@ -369,6 +369,14 @@ pub struct FakeWindow {
     pub autosave: String,
     /// The activation override `CreateWindow` gave it.
     pub activation: WindowActivation,
+    /// What the user may do to it, as `CreateWindow` said.
+    pub controls: WindowControls,
+    /// Where `CreateWindow` asked for it.
+    pub placement: WindowPlacement,
+    /// Minimised by the user ([`HeadlessUi::minimize`]).
+    pub minimized: bool,
+    /// Zoomed by the user ([`HeadlessUi::zoom`]).
+    pub zoomed: bool,
     /// The insets last reported with `WindowInsetsChanged`.
     pub insets: WindowInsets,
     /// The toolbar as last set.
@@ -491,6 +499,10 @@ pub fn headless_capabilities() -> Capabilities {
         windowless_alerts: true,
         // Wave 5 B3: recorded (`FakeWindow::activation`).
         window_activation: true,
+        // Wave 5 phase 5b-5: modelled (`HeadlessUi::user_resize` and its
+        // siblings) and recorded (`FakeWindow::placement`).
+        window_controls: true,
+        window_placement: true,
         // WS-9 Phase D: recorded on the `FakeWindow`.
         window_background_updates: true,
         ..Capabilities::default()
@@ -668,6 +680,8 @@ impl HeadlessUi {
                     subtitle,
                     autosave,
                     activation,
+                    controls,
+                    placement,
                     ..
                 } => {
                     assert!(
@@ -703,6 +717,10 @@ impl HeadlessUi {
                             subtitle,
                             autosave,
                             activation,
+                            controls,
+                            placement,
+                            minimized: false,
+                            zoomed: false,
                             insets: WindowInsets::ZERO,
                             toolbar: None,
                             toolbar_search_text: HashMap::new(),
@@ -1459,8 +1477,13 @@ impl HeadlessUi {
         self.event(Event::ValueChanged { id, value });
     }
 
+    /// Simulate the user resizing the window. One of fixed size
+    /// ([`WindowControls::resizable`]) keeps its size and reports nothing.
     pub fn resize(&mut self, window: WindowId, width: f32, height: f32) {
         if let Some(w) = self.windows.get_mut(&window) {
+            if !w.controls.resizable {
+                return;
+            }
             w.width = width;
             w.height = height;
         }
@@ -1471,8 +1494,45 @@ impl HeadlessUi {
         });
     }
 
+    /// Simulate the user closing the window: its close button, Cmd-W,
+    /// Alt-F4. Nothing is reported for a window the user may not close
+    /// ([`WindowControls::closable`]).
     pub fn request_close(&mut self, window: WindowId) {
+        if self
+            .windows
+            .get(&window)
+            .is_some_and(|w| !w.controls.closable)
+        {
+            return;
+        }
         self.event(Event::WindowCloseRequested { window });
+    }
+
+    /// Simulate the user minimising the window. Returns whether it did: not
+    /// where [`WindowControls::minimizable`] is off.
+    pub fn minimize(&mut self, window: WindowId) -> bool {
+        let w = self.windows.get_mut(&window).filter(|w| w.open);
+        match w {
+            Some(w) if w.controls.minimizable => {
+                w.minimized = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Simulate the user zooming or maximising the window, or undoing it.
+    /// Returns whether it did: not where [`WindowControls::zoomable`] is
+    /// off. Headless has no screen, so the window keeps its size.
+    pub fn zoom(&mut self, window: WindowId) -> bool {
+        let w = self.windows.get_mut(&window).filter(|w| w.open);
+        match w {
+            Some(w) if w.controls.zoomable => {
+                w.zoomed = !w.zoomed;
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn hover(&mut self, id: WidgetId, hovered: bool) {
@@ -2378,8 +2438,9 @@ impl HeadlessUi {
     /// Activate an enabled menu item: report `MenuAction` when the app
     /// handles it, otherwise perform its role's standard behaviour. Of the
     /// standard behaviours, headless models those that reach the core
-    /// (Quit and Close Window ask to close windows); the rest act on native
-    /// state headless does not have (the clipboard, window placement).
+    /// (Quit and Close Window ask to close windows) and those a window can
+    /// refuse (Minimise, Zoom); the rest act on native state headless does
+    /// not have (the clipboard, window order).
     fn activate_menu_item(&mut self, item: &NativeMenuItem, window: Option<WindowId>) {
         if item.action {
             self.event(Event::MenuAction {
@@ -2411,6 +2472,16 @@ impl HeadlessUi {
             Some(MenuRole::CloseWindow) => {
                 if let Some(window) = window.filter(|w| self.windows[w].open) {
                     self.request_close(window);
+                }
+            }
+            Some(MenuRole::Minimize) => {
+                if let Some(window) = window {
+                    self.minimize(window);
+                }
+            }
+            Some(MenuRole::Zoom) => {
+                if let Some(window) = window {
+                    self.zoom(window);
                 }
             }
             _ => {}

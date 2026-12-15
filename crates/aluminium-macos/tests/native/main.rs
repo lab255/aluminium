@@ -47,6 +47,7 @@ mod macos {
     mod timer;
     mod web_view;
     mod window;
+    mod window_controls;
 
     use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -86,6 +87,7 @@ mod macos {
         tests.extend_from_slice(timer::TESTS);
         tests.extend_from_slice(web_view::TESTS);
         tests.extend_from_slice(window::TESTS);
+        tests.extend_from_slice(window_controls::TESTS);
         // Last: it runs the real event loop to completion.
         tests.extend_from_slice(lifecycle::TESTS);
         tests

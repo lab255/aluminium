@@ -3,7 +3,8 @@
 use crate::backend::Backend;
 use crate::error::AluError;
 use crate::protocol::{
-    ActivationPolicy, WindowActivation, WindowAppearance, WindowBackground, WindowStyle,
+    ActivationPolicy, WindowActivation, WindowAppearance, WindowBackground, WindowControls,
+    WindowPlacement, WindowStyle,
 };
 use crate::runtime::UiCore;
 use crate::runtime::{UiHandle, WindowHandle};
@@ -42,6 +43,12 @@ pub struct Window {
     /// Whether opening the window activates the app. Set with
     /// [`Window::activation`].
     pub activation: WindowActivation,
+    /// What the user may do to the window. Set with
+    /// [`Window::resizable`], [`Window::minimizable`],
+    /// [`Window::zoomable`] and [`Window::closable`].
+    pub controls: WindowControls,
+    /// Where the window opens. Set with [`Window::placement`].
+    pub placement: WindowPlacement,
     /// Builds the window's toolbar, set with [`Window::toolbar`].
     pub(crate) toolbar: Option<Rc<dyn Fn() -> crate::view::Toolbar>>,
     /// Builds the window's UI. Runs once at startup inside the window's
@@ -65,6 +72,8 @@ impl Window {
             subtitle: String::new(),
             autosave: String::new(),
             activation: WindowActivation::Auto,
+            controls: WindowControls::ALL,
+            placement: WindowPlacement::Auto,
             toolbar: None,
             builder: Rc::new(content),
         }
@@ -140,6 +149,62 @@ impl Window {
         self.activation = activation;
         self
     }
+    /// Whether the user can resize the window (`true`, the default). With
+    /// `false` the window opens at exactly its [`size`](Window::size)
+    /// ([`min_size`](Window::min_size) does not apply), and the user can
+    /// neither change that nor zoom, maximise, tile or snap the window, nor put it in full
+    /// screen. A frame saved under its [`autosave`](Window::autosave) name
+    /// restores only its place.
+    ///
+    /// This, [`minimizable`](Window::minimizable),
+    /// [`zoomable`](Window::zoomable) and [`closable`](Window::closable)
+    /// hold for every way the user has (the title bar, the menus, the
+    /// keyboard, assistive technology), on a backend with
+    /// [`Capabilities::window_controls`](crate::Capabilities::window_controls).
+    pub fn resizable(mut self, on: bool) -> Self {
+        self.controls = self.controls.resizable(on);
+        self
+    }
+
+    /// Whether the user can minimise the window (`true`, the default).
+    pub fn minimizable(mut self, on: bool) -> Self {
+        self.controls = self.controls.minimizable(on);
+        self
+    }
+
+    /// Whether the user can zoom or maximise the window, or put it in full
+    /// screen (`true`, the default, in a resizable window). Tiling or
+    /// snapping it to part of the screen is a resize, and goes with
+    /// [`resizable`](Window::resizable).
+    pub fn zoomable(mut self, on: bool) -> Self {
+        self.controls = self.controls.zoomable(on);
+        self
+    }
+
+    /// Whether the user can close the window (`true`, the default). With
+    /// `false` its close button, Cmd-W, Alt-F4 and the Close menu item do
+    /// nothing, on every backend, and
+    /// [`on_close_requested`](crate::runtime::on_close_requested) is not
+    /// asked. The app still closes it with
+    /// [`WindowHandle::close`](crate::runtime::WindowHandle::close), and it
+    /// does not stand in the way of quitting: a quit asks its
+    /// `on_close_requested` as it asks any window's.
+    pub fn closable(mut self, on: bool) -> Self {
+        self.controls = self.controls.closable(on);
+        self
+    }
+
+    /// Where the window opens, on a backend with
+    /// [`Capabilities::window_placement`](crate::Capabilities::window_placement):
+    /// where the platform puts it ([`WindowPlacement::Auto`], the default),
+    /// centred, or at a place of the app's. A frame restored under the
+    /// window's [`autosave`](Window::autosave) name wins: `placement` is
+    /// for the first time, before the user has put the window anywhere.
+    pub fn placement(mut self, placement: WindowPlacement) -> Self {
+        self.placement = placement;
+        self
+    }
+
     /// The window's toolbar. `build` runs when the window opens, inside an
     /// effect: when a signal it reads changes, the toolbar is rebuilt.
     /// Items' `enabled` and `checked` closures update just their item.

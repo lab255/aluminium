@@ -444,7 +444,12 @@ impl UiCore {
     /// The batch is finished either way: a handler that vetoes the close
     /// may still have done something (opened a save dialog, say).
     fn window_close_requested(&self, window: WindowId) -> Flow {
-        self.request_close(window);
+        // The user may not close it, however the request came about: a
+        // backend without `window_controls` still has its close button.
+        // Quitting does not pass here (`quit_requested`).
+        if self.inner.borrow().tree.user_may_close(window) {
+            self.request_close(window);
+        }
         Flow::Finish
     }
 

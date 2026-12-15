@@ -332,6 +332,29 @@ impl UiCore {
         Self::open_in(&self.inner, &window)
     }
 
+    /// Close `window` for a backend or a test driver that is going away,
+    /// and return the batch: its cleanups run, its widgets and then the
+    /// window go. Nobody is asked: neither its `on_close_requested` nor
+    /// [`WindowControls::closable`](crate::protocol::WindowControls::closable)
+    /// keeps it. Returns nothing for a window that is not open. For a
+    /// user's close, send [`Event::WindowCloseRequested`].
+    pub fn take_down_window(&self, window: WindowId) -> Vec<Mutation> {
+        self.contain(|| {
+            if !self.inner.borrow().running() {
+                return self.quit_batch();
+            }
+            let _dispatch = self.inner.borrow_mut().presentation.enter_dispatch();
+            let _current = CurrentWindowGuard::enter(Some(window));
+            if !self.close_window(window) {
+                // An ops client's window is the tree's alone.
+                let mut inner = self.inner.borrow_mut();
+                let removed = inner.tree.close_window(window);
+                inner.forget(removed);
+            }
+            self.finish()
+        })
+    }
+
     /// Choose whether the app quits when its last open window closes. The
     /// default is `true`.
     pub fn set_quit_on_last_window_closed(&self, quit: bool) {

@@ -217,6 +217,9 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.window_frame_autosave = true;
     capabilities.windowless_alerts = true;
     capabilities.window_activation = true;
+    // Wave 5 phase 5b-5 (`window_controls.rs`).
+    capabilities.window_controls = true;
+    capabilities.window_placement = true;
     capabilities.split_views = true;
     capabilities.icons = true;
     capabilities.font_weights = true;
@@ -639,11 +642,12 @@ impl Shared {
                 st.unshown.retain(|w| *w != id);
                 st.windows
                     .get(&id)
-                    .map(|entry| (entry.window.clone(), entry.requested))
+                    .map(|entry| (entry.window.clone(), entry.requested, entry.placement))
             };
-            let Some((window, requested)) = shown else {
+            let Some((window, requested, placement)) = shown else {
                 continue; // window closed within its creation batch
             };
+            super::window_controls::place(mtm, &window, placement);
             // AppKit focuses the window's first key view as it first
             // becomes key. A window opens with nothing focused (unless a
             // `Focus` request already focused something), so put first
@@ -786,6 +790,8 @@ impl Shared {
                 subtitle,
                 autosave,
                 activation,
+                controls,
+                placement,
                 ..
             } => self.create_window(
                 window,
@@ -800,6 +806,8 @@ impl Shared {
                 &subtitle,
                 &autosave,
                 activation,
+                controls,
+                placement,
             ),
             Mutation::FocusWindow { window } => {
                 let known = self.state.borrow().windows.contains_key(&window);

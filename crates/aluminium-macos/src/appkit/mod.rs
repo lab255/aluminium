@@ -76,6 +76,7 @@ mod wake;
 mod web_view;
 mod widget;
 mod window;
+mod window_controls;
 
 pub use app::MacosBackend;
 pub use driver::MacosTestDriver;

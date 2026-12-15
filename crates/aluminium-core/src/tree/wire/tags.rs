@@ -966,6 +966,8 @@ fn every_variant_encodes_as_its_declaration_index() {
             subtitle: String::new(),
             autosave: String::new(),
             activation: WindowActivation::Auto,
+            controls: WindowControls::ALL,
+            placement: WindowPlacement::Auto,
         },
         Mutation::SetWindowTitle {
             window: WindowId(1),

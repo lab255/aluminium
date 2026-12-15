@@ -162,6 +162,106 @@ pub enum WindowActivation {
     Never,
 }
 
+/// What the user may do to a window: resize, minimise, zoom and close it.
+/// Set with [`Window::resizable`](crate::app::Window::resizable) and its
+/// siblings; everything is on by default. What is off is off by every path:
+/// the window's edges and title-bar buttons, the menus, the keyboard and
+/// assistive technology. The app itself is not bound by it: it can always
+/// close the window. See "Window controls" in `docs/BACKEND_CONTRACT.md`.
+///
+/// ```
+/// use aluminium_core::protocol::WindowControls;
+/// let fixed = WindowControls::ALL.resizable(false);
+/// assert!(!fixed.effective().zoomable, "a window of fixed size cannot be zoomed");
+/// assert!(fixed.closable);
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub struct WindowControls {
+    /// The user can change its size: drag its edges, tile or snap it to
+    /// part of the screen.
+    pub resizable: bool,
+    /// The user can minimise it.
+    pub minimizable: bool,
+    /// The user can zoom or maximise it, or put it in full screen. Never
+    /// on in a window that is not `resizable`, as sent by the core.
+    pub zoomable: bool,
+    /// The user can close it.
+    pub closable: bool,
+}
+
+impl WindowControls {
+    /// Everything on: the default.
+    pub const ALL: Self = Self {
+        resizable: true,
+        minimizable: true,
+        zoomable: true,
+        closable: true,
+    };
+
+    /// Whether the user can resize the window.
+    pub fn resizable(mut self, on: bool) -> Self {
+        self.resizable = on;
+        self
+    }
+
+    /// Whether the user can minimise the window.
+    pub fn minimizable(mut self, on: bool) -> Self {
+        self.minimizable = on;
+        self
+    }
+
+    /// Whether the user can zoom or maximise the window, or put it in full
+    /// screen. Has no effect in a window that is not resizable.
+    pub fn zoomable(mut self, on: bool) -> Self {
+        self.zoomable = on;
+        self
+    }
+
+    /// Whether the user can close the window.
+    pub fn closable(mut self, on: bool) -> Self {
+        self.closable = on;
+        self
+    }
+
+    /// These controls as they apply: a window of fixed size is not
+    /// zoomable, whatever its field says.
+    pub fn effective(self) -> Self {
+        Self {
+            zoomable: self.zoomable && self.resizable,
+            ..self
+        }
+    }
+}
+
+impl Default for WindowControls {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+/// Where a window opens. Set with
+/// [`Window::placement`](crate::app::Window::placement). A frame restored
+/// under the window's `autosave` name comes first: the user put the window
+/// there. See "Window placement" in `docs/BACKEND_CONTRACT.md`.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum WindowPlacement {
+    /// Where the platform puts a new window. The default.
+    #[default]
+    Auto,
+    /// In the middle of the display's work area (the display less its menu
+    /// bar, Dock or taskbar).
+    Centered,
+    /// With its top-left corner, title bar included, `x` points right of
+    /// and `y` points below the top-left corner of the work area of the
+    /// display it opens on. A window that would leave the work area is
+    /// moved back inside it.
+    At { x: f32, y: f32 },
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
@@ -1065,6 +1165,16 @@ pub struct Capabilities {
     /// [`WindowActivation::Auto`] for every window.
     // Appended in protocol version 12.
     pub window_activation: bool,
+    /// Honours `CreateWindow`'s `controls` by every path the user has.
+    /// Without it the core sends [`WindowControls::ALL`], the window keeps
+    /// the platform's buttons, and the core alone refuses a user's close of
+    /// a window that is not closable.
+    // Appended in protocol version 13, as are those below.
+    pub window_controls: bool,
+    /// Honours `CreateWindow`'s `placement`. Without it (a Wayland session,
+    /// whose compositor places windows) the core sends
+    /// [`WindowPlacement::Auto`] for every window.
+    pub window_placement: bool,
 }
 
 /// A settable property of a native widget.
@@ -1425,6 +1535,13 @@ pub enum Mutation {
         /// Whether opening it activates the app, with
         /// `Capabilities::window_activation`.
         activation: WindowActivation,
+        /// What the user may do to the window, with
+        /// `Capabilities::window_controls`. `zoomable` is never on without
+        /// `resizable`. This and `placement` are from protocol version 13.
+        controls: WindowControls,
+        /// Where it opens when no frame is restored under `autosave`, with
+        /// `Capabilities::window_placement`.
+        placement: WindowPlacement,
     },
     SetWindowTitle {
         window: WindowId,

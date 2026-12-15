@@ -55,7 +55,8 @@ pub use protocol::{
     NativeMenuItem, NativeParent, PathCommand, PointerButton, PointerEvent, PointerMask,
     PointerPhase, Prop, Rect, Rgba, Shadow, ShapePath, Shortcut, Size, Stroke, SubmenuRole,
     SystemColor, TextAlign, TextEdit, TextMeasurer, TextStyle, Truncation, WidgetId, WidgetKind,
-    WindowActivation, WindowAppearance, WindowBackground, WindowId,
+    WindowActivation, WindowAppearance, WindowBackground, WindowControls, WindowId,
+    WindowPlacement,
 };
 pub use reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 pub use responsive::{use_breakpoint, use_window_size, Breakpoint};
@@ -280,8 +281,8 @@ pub mod prelude {
         AlertBehavior, AlertButton, AlertOptions, AlertStyle, Appearance, CornerRadii, CursorKind,
         DialogPresentation, Environment, FileDialogOptions, FontFamily, LineCap, LineJoin,
         Material, MenuRole, PointerButton, PointerEvent, PointerMask, PointerPhase, Shadow, Stroke,
-        SystemColor, WindowActivation, WindowAppearance, WindowBackground,
-        TRANSPARENT_TITLEBAR_INSET,
+        SystemColor, WindowActivation, WindowAppearance, WindowBackground, WindowControls,
+        WindowPlacement, TRANSPARENT_TITLEBAR_INSET,
     };
 }
 
