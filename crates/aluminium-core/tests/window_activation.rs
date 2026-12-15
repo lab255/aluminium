@@ -429,6 +429,151 @@ fn a_blocking_alert_does_not_wait_for_a_non_blocking_one() {
     assert!(ui.alerts.is_empty());
 }
 
+/// An app with two windows whose alerts a test asks for by hand: a click on
+/// "Ask 1" or "Ask 2" asks in that window, `app` on with none current (from
+/// a status item's menu).
+struct Asker {
+    ui: HeadlessUi,
+    next: Rc<std::cell::Cell<AlertBehavior>>,
+}
+
+impl Asker {
+    fn new() -> Self {
+        let next = Rc::new(std::cell::Cell::new(AlertBehavior::Block));
+        let window = |n: u32| {
+            let next = next.clone();
+            Window::new(format!("Window {n}"), move || {
+                let next = next.clone();
+                Button::new(format!("Ask {n}"))
+                    .on_click(move || {
+                        show_alert(AlertOptions::new("?").behavior(next.get()), |_| {})
+                    })
+                    .into()
+            })
+        };
+        let (one, two) = (window(1), window(2));
+        let asked = next.clone();
+        let app = App::new().window(one).window(two).status_item(move || {
+            let next = asked.clone();
+            StatusItem::new("Item").menu(Menu::new("").item(MenuItem::new("Ask", move || {
+                show_alert(AlertOptions::new("?").behavior(next.get()), |_| {})
+            })))
+        });
+        Asker {
+            ui: HeadlessUi::new(app),
+            next,
+        }
+    }
+
+    /// Ask in window `n` (0: in none); the alert's id.
+    fn ask(&mut self, n: u32, behavior: AlertBehavior) -> u64 {
+        let before: Vec<u64> = self.ui.alerts.keys().copied().collect();
+        self.next.set(behavior);
+        if n == 0 {
+            let (item, _) = self.ui.status_item("Item").unwrap();
+            self.ui.choose_status_menu_item(item, &["Ask"]).unwrap();
+        } else {
+            self.ui.click(&format!("Ask {n}"));
+        }
+        let mut ids = self.ui.alerts.keys().copied();
+        ids.find(|id| !before.contains(id)).expect("asked")
+    }
+
+    /// The alerts on screen, those that take input, and the windows blocked.
+    fn state(&self) -> (Vec<u64>, Vec<u64>, Vec<u32>) {
+        let mut ids: Vec<u64> = self.ui.alerts.keys().copied().collect();
+        ids.sort();
+        let on = |f: &dyn Fn(u64) -> bool| ids.iter().copied().filter(|id| f(*id)).collect();
+        let shown: Vec<u64> = on(&|id| self.ui.alert_is_on_screen(id));
+        let usable: Vec<u64> = on(&|id| self.ui.alert_takes_input(id));
+        let blocked = |n: &u32| self.ui.alert_blocks_window(WindowId((*n).into()));
+        (shown, usable, [1, 2].into_iter().filter(blocked).collect())
+    }
+}
+
+/// An alert that waits for its turn is not on screen and blocks nothing: a
+/// `BlockApp` behind its window's `Block` leaves the other window usable
+/// until it shows.
+#[test]
+fn a_waiting_alert_blocks_nothing() {
+    use AlertBehavior::{Block, BlockApp};
+    let mut app = Asker::new();
+    let sheet = app.ask(1, Block);
+    let queued = app.ask(1, BlockApp);
+    assert_eq!(app.state(), (vec![sheet], vec![sheet], vec![1]));
+    app.ui.dismiss_alert(sheet);
+    assert_eq!(app.state(), (vec![queued], vec![queued], vec![1, 2]));
+}
+
+/// Nothing new shows under an alert that blocks the whole app, whether it
+/// has a window or not: not another like it, not a notice, not another
+/// window's alert. They come in order once it ends.
+#[test]
+fn an_app_wide_alert_holds_every_other_back() {
+    use AlertBehavior::{Block, BlockApp, NonBlocking};
+    for (first, second) in [
+        ((0, Block), (1, BlockApp)),
+        ((1, BlockApp), (0, Block)),
+        ((1, BlockApp), (2, BlockApp)),
+    ] {
+        let mut app = Asker::new();
+        let name = format!("{first:?} then {second:?}");
+        let up = app.ask(first.0, first.1);
+        let next = app.ask(second.0, second.1);
+        let notice = app.ask(1, NonBlocking);
+        let sheet = app.ask(2, Block);
+        assert_eq!(app.state(), (vec![up], vec![up], vec![1, 2]), "{name}");
+        app.ui.dismiss_alert(up);
+        assert_eq!(app.state(), (vec![next], vec![next], vec![1, 2]), "{name}");
+        app.ui.dismiss_alert(next);
+        let both = vec![notice, sheet];
+        assert_eq!(app.state(), (both.clone(), both, vec![2]), "{name}");
+    }
+}
+
+/// What is on screen already stays there under an alert that blocks the
+/// whole app, and takes no input until that one ends.
+#[test]
+fn an_app_wide_alert_over_others_blocks_them_meanwhile() {
+    use AlertBehavior::{Block, NonBlocking};
+    let mut app = Asker::new();
+    let notice = app.ask(1, NonBlocking);
+    let sheet = app.ask(2, Block);
+    let up = app.ask(0, Block);
+    let all = vec![notice, sheet, up];
+    assert_eq!(app.state(), (all, vec![up], vec![1, 2]));
+    app.ui.dismiss_alert(up);
+    let rest = vec![notice, sheet];
+    assert_eq!(app.state(), (rest.clone(), rest, vec![2]));
+}
+
+/// A notice asked for under a windowless `Block` is not on screen and
+/// cannot be answered.
+#[test]
+#[should_panic(expected = "only the front alert can be answered")]
+fn a_notice_under_a_windowless_block_cannot_be_answered() {
+    let mut app = Asker::new();
+    let up = app.ask(0, AlertBehavior::Block);
+    let notice = app.ask(1, AlertBehavior::NonBlocking);
+    assert_eq!(app.ui.front_alert(WindowId(1)), None, "behind {up}");
+    app.ui.complete_alert(notice, Some(0));
+}
+
+/// An armed answer goes to the alert that takes input, not to an older one
+/// it blocks.
+#[test]
+fn an_armed_answer_goes_to_the_alert_that_takes_input() {
+    let mut app = Asker::new();
+    let sheet = app.ask(1, AlertBehavior::Block);
+    let up = app.ask(0, AlertBehavior::Block);
+    use aluminium_core::inspect::{AlertResponse, BackendTestDriver};
+    let armed = app.ui.respond_to_next_alert(AlertResponse::Dismiss);
+    armed.unwrap();
+    app.ui.pump(std::time::Duration::ZERO);
+    assert!(!app.ui.alerts.contains_key(&up));
+    assert!(app.ui.alerts.contains_key(&sheet));
+}
+
 // ---- activation on open ----------------------------------------------------------
 
 /// `Window::activation` reaches the backend with the window, `Auto` by

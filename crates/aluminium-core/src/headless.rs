@@ -293,6 +293,18 @@ pub struct PendingAlert {
     pub behavior: AlertBehavior,
 }
 
+impl PendingAlert {
+    /// Whether it keeps the user from anything once it is on screen.
+    fn blocks(&self) -> bool {
+        self.behavior != AlertBehavior::NonBlocking
+    }
+
+    /// Whether it blocks every window of the app once it is on screen.
+    fn blocks_app(&self) -> bool {
+        self.blocks() && (self.window.is_none() || self.behavior == AlertBehavior::BlockApp)
+    }
+}
+
 /// The context menu on screen.
 #[derive(Clone, PartialEq, Debug)]
 pub struct ShownContextMenu {
@@ -397,8 +409,10 @@ pub struct HeadlessUi {
     pub menu_bar: Option<Vec<NativeMenu>>,
     /// The context menu on screen.
     pub context_menu: Option<ShownContextMenu>,
-    /// Alerts on screen (or queued), by id.
+    /// Alerts not answered yet, on screen or waiting, by id.
     pub alerts: HashMap<u64, PendingAlert>,
+    /// Those of them on screen ([`HeadlessUi::alert_is_on_screen`]).
+    alerts_shown: HashSet<u64>,
     /// Every menu item id ever sent, to check that none is reused.
     menu_ids_seen: HashSet<MenuItemId>,
     /// Changes applied inside a `Transaction`, in order.
@@ -578,6 +592,7 @@ impl HeadlessUi {
             menu_bar: None,
             context_menu: None,
             alerts: HashMap::new(),
+            alerts_shown: HashSet::new(),
             menu_ids_seen: HashSet::new(),
             animations: Vec::new(),
             environment: Environment::default(),
@@ -1158,6 +1173,7 @@ impl HeadlessUi {
                 .handle_event(Event::WindowAppearanceChanged { window, appearance });
             self.apply(batch);
         }
+        self.present_alerts();
         self.report_insets();
     }
 
@@ -2459,21 +2475,22 @@ impl HeadlessUi {
     /// Complete an alert as the user would: `Some(index)` chooses a
     /// button, `None` closes it without one.
     ///
-    /// Alerts in one window are shown one at a time, in the order they were
-    /// asked for, except that a blocking alert does not wait for a
-    /// [`AlertBehavior::NonBlocking`] one: completing one that is not on
-    /// screen yet ([`HeadlessUi::alert_is_on_screen`]) panics. (Use [`HeadlessUi::deliver`] to model a backend that
-    /// reports out of order.)
+    /// The user can answer only an alert that takes input
+    /// ([`HeadlessUi::alert_takes_input`]): completing one that still waits
+    /// for another, or that an alert blocking the whole app blocks, panics.
+    /// (Use [`HeadlessUi::deliver`] to model a backend that reports out of
+    /// order.)
     pub fn complete_alert(&mut self, id: u64, button: Option<usize>) {
-        let window = self
-            .alerts
-            .get(&id)
-            .unwrap_or_else(|| panic!("no alert {id} on screen"))
-            .window;
-        if !self.alert_is_on_screen(id) {
-            let front = self.front_alert_in(window).expect("an alert in the window");
+        assert!(self.alerts.contains_key(&id), "no alert {id} on screen");
+        if !self.alert_takes_input(id) {
+            let state = match self.alert_is_on_screen(id) {
+                true => "blocked by",
+                false => "queued behind",
+            };
+            let window = self.alerts[&id].window;
+            let front = self.app_alert().or_else(|| self.front_alert_in(window));
             panic!(
-                "alert {id} is queued behind alert {front} in {window:?}; only the front alert can be answered"
+                "alert {id} in {window:?} is {state} alert {front:?}; only the front alert can be answered"
             );
         }
         let alert = self.alerts.remove(&id).expect("alert on screen");
@@ -2534,45 +2551,75 @@ impl HeadlessUi {
     }
 
     /// The front alert on screen in `window`, or, for `None`, among the
-    /// alerts with no window: the earliest blocking one still pending, else
-    /// the earliest [`AlertBehavior::NonBlocking`] one.
+    /// alerts with no window: the blocking one, else the
+    /// [`AlertBehavior::NonBlocking`] one.
     pub fn front_alert_in(&self, window: Option<WindowId>) -> Option<u64> {
         let earliest = |blocking: bool| {
             self.alerts
                 .iter()
-                .filter(|(_, a)| a.window == window)
-                .filter(|(_, a)| (a.behavior != AlertBehavior::NonBlocking) == blocking)
+                .filter(|(id, _)| self.alerts_shown.contains(id))
+                .filter(|(_, a)| a.window == window && a.blocks() == blocking)
                 .map(|(id, _)| *id)
                 .min()
         };
         earliest(true).or_else(|| earliest(false))
     }
 
-    /// Whether alert `id` is on screen rather than waiting for another of
-    /// its window (or of the alerts with no window): a blocking alert waits
-    /// for the blocking ones asked for before it, a
-    /// [`AlertBehavior::NonBlocking`] one for every one before it.
+    /// Whether alert `id` is on screen rather than waiting for its turn
+    /// ("Alerts", `docs/BACKEND_CONTRACT.md`). Nothing new shows while an
+    /// alert that blocks the whole app is up. Otherwise a blocking alert
+    /// waits for the blocking ones of its window before it (or, with no
+    /// window, of those with none), and a [`AlertBehavior::NonBlocking`]
+    /// one for every one before it. One on screen stays there until it is
+    /// answered, blocked meanwhile or not.
     pub fn alert_is_on_screen(&self, id: u64) -> bool {
-        let Some(alert) = self.alerts.get(&id) else {
-            return false;
-        };
-        let blocks = |a: &PendingAlert| a.behavior != AlertBehavior::NonBlocking;
-        !self.alerts.iter().any(|(&other, a)| {
-            other < id && a.window == alert.window && (blocks(a) || !blocks(alert))
-        })
+        self.alerts.contains_key(&id) && self.alerts_shown.contains(&id)
     }
 
-    /// Whether an alert keeps the user from using `window` (the modality
-    /// rule in "Alerts", `docs/BACKEND_CONTRACT.md`): a
+    /// Whether the user can answer alert `id`: it is on screen, and no
+    /// other alert that blocks the whole app is.
+    pub fn alert_takes_input(&self, id: u64) -> bool {
+        self.alert_is_on_screen(id) && self.app_alert().is_none_or(|app| app == id)
+    }
+
+    /// The alert on screen that blocks the whole app; never two.
+    fn app_alert(&self) -> Option<u64> {
+        let mut shown = self.alerts_shown.iter().copied();
+        shown.find(|id| self.alerts.get(id).is_some_and(PendingAlert::blocks_app))
+    }
+
+    /// Show every alert whose turn has come, in the order asked.
+    fn present_alerts(&mut self) {
+        let alerts = &self.alerts;
+        self.alerts_shown.retain(|id| alerts.contains_key(id));
+        while self.app_alert().is_none() {
+            let waits = |id: u64, alert: &PendingAlert| {
+                self.alerts.iter().any(|(&other, a)| {
+                    other < id && a.window == alert.window && (a.blocks() || !alert.blocks())
+                })
+            };
+            let ready = self
+                .alerts
+                .iter()
+                .filter(|(id, a)| !self.alerts_shown.contains(id) && !waits(**id, a))
+                .map(|(id, _)| *id)
+                .min();
+            let Some(id) = ready else { break };
+            self.alerts_shown.insert(id);
+        }
+    }
+
+    /// Whether an alert on screen keeps the user from using `window` (the
+    /// modality rule in "Alerts", `docs/BACKEND_CONTRACT.md`): an
     /// [`AlertBehavior::Block`] alert of that window or of none, or a
-    /// [`AlertBehavior::BlockApp`] alert of any. Headless still delivers
-    /// whatever a test sends; this is what a backend would refuse.
+    /// [`AlertBehavior::BlockApp`] alert of any. One that still waits
+    /// blocks nothing. Headless still delivers whatever a test sends; this
+    /// is what a backend would refuse.
     pub fn alert_blocks_window(&self, window: WindowId) -> bool {
-        self.alerts.values().any(|a| match a.behavior {
-            AlertBehavior::Block => a.window.is_none_or(|w| w == window),
-            AlertBehavior::BlockApp => true,
-            AlertBehavior::NonBlocking => false,
-        })
+        self.alerts_shown
+            .iter()
+            .filter_map(|id| self.alerts.get(id))
+            .any(|a| a.blocks_app() || (a.blocks() && a.window == Some(window)))
     }
 
     /// Whether an alert keeps the user from opening the app's status-item

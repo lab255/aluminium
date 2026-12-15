@@ -17,7 +17,7 @@
 //! brings the alert back to the front; scrolling, gestures and pointer moves
 //! there are dropped silently, and a surface's hover is reported once the
 //! alert is gone, if it changed. What reaches a control without an event is refused
-//! where it arrives ([`Shared::refuse_under_app_alert`]), the control put
+//! where it arrives ([`Shared::refuse_input`]), the control put
 //! back as it was: an accessibility press, text dropped, dictated or set
 //! by an assistive app;
 //! an alert sheet's buttons and the windows' title-bar buttons, whose
@@ -32,6 +32,10 @@
 //! closes it with no button; Return with no Default-role button does
 //! nothing. App alerts show one at a time, in order, and not while an
 //! app-modal file panel runs; nothing else is presented while one is up.
+//!
+//! **Sheets.** AppKit drops the events for a window with a sheet, but an
+//! accessibility press, or text an assistive app sets, still reaches its
+//! controls. They are refused in the same place, for that window only.
 //!
 //! **Notices.** A `NonBlocking` alert is the same panel without the
 //! blocking. With a window it is that window's child, which keeps it above
@@ -58,15 +62,15 @@ use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy,
     NSApplicationDidBecomeActiveNotification, NSApplicationDidResignActiveNotification, NSButton,
     NSEvent, NSEventMask, NSEventType, NSFloatingWindowLevel, NSModalPanelWindowLevel,
-    NSModalResponse, NSModalResponseAbort, NSNormalWindowLevel, NSPanel, NSWindow, NSWindowButton,
-    NSWindowOrderingMode,
+    NSModalResponse, NSModalResponseAbort, NSNormalWindowLevel, NSPanel, NSView, NSWindow,
+    NSWindowButton, NSWindowOrderingMode,
 };
 use objc2_foundation::{
     NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint, NSRunLoop, NSRunLoopCommonModes,
     NSTimer,
 };
 
-use super::app::Shared;
+use super::app::{Shared, State};
 use super::delegate::AluDelegate;
 use super::dialog::{answer_dialog, DialogHost};
 use super::widget::NativeWidget;
@@ -153,11 +157,33 @@ pub(super) struct AppAlertUp {
     /// The windows' title-bar buttons, disabled meanwhile, and whether each
     /// was enabled.
     title_buttons: Vec<(Retained<NSButton>, bool)>,
-    /// The values of the controls a refused action changes, as they were
-    /// after the last batch.
+}
+
+/// The controls of the blocked windows as they were after the last batch:
+/// what a refused action restores.
+#[derive(Default)]
+pub(super) struct BlockedValues {
     values: HashMap<WidgetId, f64>,
-    /// The same for the text of the text inputs.
     texts: HashMap<WidgetId, String>,
+}
+
+impl State {
+    /// Whether an alert blocks `window`, or the toolkit window it is a
+    /// child of (a popover's is): one for the whole app, or a sheet on it.
+    fn blocks(&self, window: Option<Retained<NSWindow>>) -> bool {
+        if self.app_alert.is_some() || self.sheets_up.is_empty() {
+            return self.app_alert.is_some();
+        }
+        let mut next = window;
+        while let Some(window) = next {
+            let ptr = Retained::as_ptr(&window) as usize;
+            if let Some(id) = self.window_by_ptr.get(&ptr) {
+                return self.sheets_up.contains_key(id);
+            }
+            next = window.parentWindow();
+        }
+        false
+    }
 }
 
 /// A local event monitor, removed when dropped.
@@ -500,8 +526,6 @@ impl Shared {
             _monitor: monitor,
             sheet_buttons: sheet_buttons.clone(),
             title_buttons: Vec::new(),
-            values: HashMap::new(),
-            texts: HashMap::new(),
         });
         drop(st);
         for button in sheet_buttons {
@@ -537,13 +561,13 @@ impl Shared {
         }
     }
 
-    /// Whether an action from one of the app's windows must be refused,
-    /// because an app alert is up (it beeps then). Actions of the batch
-    /// being applied are not the user's.
-    pub(super) fn refuse_under_app_alert(&self) -> bool {
+    /// Whether an action in `window` must be refused, because an alert
+    /// blocks it (it beeps then). Actions of the batch being applied are
+    /// not the user's.
+    pub(super) fn refuse_input(&self, window: Option<Retained<NSWindow>>) -> bool {
         let refused = {
             let st = self.state.borrow();
-            st.app_alert.is_some() && !st.applying
+            !st.applying && st.blocks(window)
         };
         if refused {
             objc2_app_kit::NSBeep();
@@ -551,22 +575,36 @@ impl Shared {
         refused
     }
 
-    /// After a batch under an app alert: what a refused action restores.
+    /// [`refuse_input`](Self::refuse_input) for the view `sender`'s window.
+    pub(super) fn refuse_action(&self, sender: &AnyObject) -> bool {
+        let view = sender.downcast_ref::<NSView>();
+        self.refuse_input(view.and_then(|view| view.window()))
+    }
+
+    /// Whether an alert blocks `window`, so its hover changes wait.
+    pub(super) fn is_blocked(&self, window: Option<Retained<NSWindow>>) -> bool {
+        self.state.borrow().blocks(window)
+    }
+
+    /// As an alert goes up and after each batch under it: what a refused
+    /// action restores.
     pub(super) fn remember_control_values(&self) {
         let mut st = self.state.borrow_mut();
-        let st = &mut *st;
-        if let Some(up) = &mut st.app_alert {
-            up.values = st
-                .widgets
-                .iter()
-                .filter_map(|(&id, entry)| Some((id, control_value(&entry.widget)?)))
-                .collect();
-            up.texts = st
-                .widgets
-                .iter()
-                .filter_map(|(&id, entry)| Some((id, super::text::native_text(&entry.widget)?)))
-                .collect();
+        let mut blocked = BlockedValues::default();
+        if st.app_alert.is_some() || !st.sheets_up.is_empty() {
+            for (&id, entry) in &st.widgets {
+                if !st.blocks(entry.view().window()) {
+                    continue;
+                }
+                if let Some(value) = control_value(&entry.widget) {
+                    blocked.values.insert(id, value);
+                }
+                if let Some(text) = super::text::native_text(&entry.widget) {
+                    blocked.texts.insert(id, text);
+                }
+            }
         }
+        st.blocked_values = blocked;
     }
 
     /// Put the text input `object`, whose edit was refused, back.
@@ -575,7 +613,7 @@ impl Shared {
         let st = &mut *st;
         let id = st.widget_by_ptr.get(&(object as *const AnyObject as usize));
         let Some(id) = id else { return };
-        let text = st.app_alert.as_ref().and_then(|up| up.texts.get(id));
+        let text = st.blocked_values.texts.get(id);
         if let (Some(text), Some(entry)) = (text, st.widgets.get_mut(id)) {
             super::text::apply_prop(entry, Prop::Text(text.clone()));
         }
@@ -586,7 +624,7 @@ impl Shared {
         let st = self.state.borrow();
         let id = st.widget_by_ptr.get(&(sender as *const AnyObject as usize));
         let found = id.and_then(|id| {
-            let value = *st.app_alert.as_ref()?.values.get(id)?;
+            let value = *st.blocked_values.values.get(id)?;
             Some((st.widgets.get(id)?, value))
         });
         let Some((entry, value)) = found else {
@@ -764,9 +802,9 @@ impl Shared {
         .map(EventMonitor)
     }
 
-    /// After an app alert: the hover changes it kept from the surfaces.
-    /// Another alert may be up already; then they wait for that one.
-    fn report_hovers(&self) {
+    /// After an alert that blocked: the hover changes it kept from the
+    /// surfaces. Another may be up already; then they wait for that one.
+    pub(super) fn report_hovers(&self) {
         let surfaces: Vec<_> = {
             let st = self.state.borrow();
             let surfaces = st.widgets.values().filter_map(|entry| match &entry.widget {
@@ -777,6 +815,15 @@ impl Shared {
         };
         for surface in surfaces {
             surface.report_hover();
+        }
+    }
+
+    /// Windows were shown or asked to the front: an app alert keeps the
+    /// keyboard, so the next key is its answer, not a blocked window's.
+    pub(super) fn keep_alert_key(&self) {
+        let alert = self.app_alert().map(|(window, _)| window);
+        if let Some(alert) = alert.filter(|window| !window.isKeyWindow()) {
+            alert.makeKeyAndOrderFront(None);
         }
     }
 

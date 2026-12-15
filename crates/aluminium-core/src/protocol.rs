@@ -1687,10 +1687,11 @@ pub enum Mutation {
         window: WindowId,
     },
     /// After the batch is applied, present an alert that belongs to no
-    /// window, then report exactly one `AlertCompleted { id }`. It is
-    /// app-modal (the app's windows take no input until it is answered)
-    /// but leaves status-item menus working. `buttons` is never empty.
-    /// Presented in turn with the app-modal alerts, one at a time. Needs
+    /// window, then report exactly one `AlertCompleted { id }`. `behavior`
+    /// says what it blocks: every window of the app (`Block` and
+    /// `BlockApp`; those show one at a time in the app) or nothing
+    /// (`NonBlocking`). Status-item menus keep working under each.
+    /// `buttons` is never empty. Needs
     /// `Capabilities::windowless_alerts`. Destructure with `..`: fields
     /// may be added. Appended in protocol version 10.
     ShowAppAlert {

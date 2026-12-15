@@ -54,7 +54,7 @@ define_class!(
             let Some(shared) = self.ivars().shared.upgrade() else {
                 return;
             };
-            if shared.refuse_under_app_alert() {
+            if shared.refuse_action(sender) {
                 shared.restore_control_value(sender);
                 return;
             }
@@ -144,7 +144,7 @@ define_class!(
                 (id, index, *selected, buttons.clone())
             };
             let (id, index, selected, buttons) = picked;
-            if shared.refuse_under_app_alert() {
+            if shared.refuse_action(sender) {
                 super::choice::reflect_radio_selection(&buttons, selected);
                 return;
             }
@@ -175,7 +175,7 @@ define_class!(
             let Some(shared) = self.ivars().shared.upgrade() else {
                 return;
             };
-            let refused = shared.refuse_under_app_alert();
+            let refused = shared.refuse_action(sender);
             let stepped = {
                 let st = shared.state.borrow();
                 if st.applying {
@@ -317,7 +317,7 @@ define_class!(
             };
             // An edit no text view was asked about (a secure field's
             // editor, an assistive app setting a field's value).
-            if shared.refuse_under_app_alert() {
+            if shared.refuse_action(&object) {
                 shared.restore_text(&object);
                 return;
             }
@@ -558,7 +558,7 @@ define_class!(
             let Some(window) = id else {
                 return false.into();
             };
-            if shared.refuse_under_app_alert() {
+            if shared.refuse_input(Some(sender.retain())) {
                 return false.into();
             }
             // Closing drops the controller's reference to the window; keep

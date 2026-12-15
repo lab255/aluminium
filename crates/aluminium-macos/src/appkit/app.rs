@@ -268,6 +268,9 @@ pub(super) struct State {
     pub(super) modal_up: Option<super::dialog::ModalUp>,
     /// The alert on screen that blocks the whole app (`app_alert.rs`).
     pub(super) app_alert: Option<super::app_alert::AppAlertUp>,
+    /// The blocked windows' controls, to put back what a refused action
+    /// changed (`app_alert.rs`).
+    pub(super) blocked_values: super::app_alert::BlockedValues,
     /// The `NonBlocking` alerts on screen (`app_alert.rs`).
     pub(super) notices: Vec<super::app_alert::Notice>,
     /// The test driver's armed answers to the next alerts (`None` outside
@@ -477,6 +480,7 @@ impl Shared {
                 sheets_up: HashMap::new(),
                 modal_up: None,
                 app_alert: None,
+                blocked_values: Default::default(),
                 notices: Vec::new(),
                 alert_responses: options.test_driver.then(VecDeque::new),
                 alert_reports: 0,
@@ -648,6 +652,7 @@ impl Shared {
             if unfocused {
                 window.makeFirstResponder(None);
             }
+            self.keep_alert_key();
             {
                 let mut st = self.state.borrow_mut();
                 st.focus_syncing = false;
@@ -757,6 +762,7 @@ impl Shared {
             activate(&app);
             window.makeKeyAndOrderFront(None);
         }
+        self.keep_alert_key();
     }
 
     fn apply_mutation(self: &Rc<Self>, mutation: Mutation) {

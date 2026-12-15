@@ -1107,17 +1107,22 @@ fn an_alert_with_no_window_blocks_sheets_and_accessibility_presses() {
     );
     assert!(driver.attached_sheet(WindowId(1)).is_some(), "still up");
 
-    // Answered, it blocks nothing any more.
+    // Answered, it blocks nothing any more; the sheet still does.
     driver.press_app_alert_button("OK").expect("the button");
     driver.run_for(SETTLE);
     press.accessibilityPerformPress();
     check.accessibilityPerformPress();
+    driver.run_for(SETTLE);
+    assert!(log.borrow().is_empty(), "the sheet blocks its window");
     click(&mut driver);
     // Reported once AppKit has taken the sheet away.
     wait_for(&mut driver, "the sheet's answer", |_| {
-        log.borrow().len() >= 3
+        !log.borrow().is_empty()
     });
-    assert_eq!(*log.borrow(), ["press", "check true", "sheet Some(0)"]);
+    press.accessibilityPerformPress();
+    check.accessibilityPerformPress();
+    wait_for(&mut driver, "the presses", |_| log.borrow().len() >= 3);
+    assert_eq!(*log.borrow(), ["sheet Some(0)", "press", "check true"]);
 }
 
 /// Nor do the windows under an alert with no window follow the pointer. A

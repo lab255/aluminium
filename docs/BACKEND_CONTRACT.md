@@ -1300,6 +1300,14 @@ Rules:
   its window, and until nothing blocks the whole app. (Win32 runs an alert
   that blocks in a modal loop, and shows those one at a time in the whole
   app.)
+* **One app-wide block at a time.** Alerts that block the whole app, a
+  window's `BlockApp` or any blocking one with no window, show one at a time
+  across the app. While one is up nothing else is presented, and it always
+  takes input: no other block, and no window opened meanwhile, may disable
+  it. It may come up over another window's `Block` alert, or over a
+  `NonBlocking` one; those stay on screen and refuse input until it ends.
+* **Waiting is not blocking.** An alert that waits for its turn is not on
+  screen, blocks nothing and cannot be answered.
 * **What it blocks** (`AlertBehavior`). One rule on every backend, for an
   alert with a window (`ShowAlert`) and for one with none (`ShowAppAlert`,
   which `show_alert` sends when no window is current: from a status item's

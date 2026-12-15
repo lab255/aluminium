@@ -110,10 +110,13 @@ The callback runs exactly once, with the index of the chosen button in the
 order given, or `None` if the alert closed without one (also on a backend
 that cannot show alerts, after the current handler returns). An alert with
 no buttons gets a single default "OK". Several alerts in a window are shown
-one at a time, in order. Like the file dialogs, `show_alert` must
-be called while building a window or handling one of its events (a menu
-item's handler counts: it runs in the key window) and panics otherwise. If the
-window closes first, the callback is dropped without running.
+one at a time, in order. `show_alert` must be called while the app
+runs (from a window's content, a handler, an effect, a timer or `on_start`) and
+panics otherwise. While a window is being built, or
+handles one of its events (a menu item's handler counts: it runs in the key
+window), the alert belongs to that window; from a status item's menu,
+`on_start` or a timer it started it belongs to none. If its window closes
+first, the callback is dropped without running.
 
 By default an alert blocks what it is about: its window, or, when it was
 asked for with no window current (from a status item's menu, say), all of

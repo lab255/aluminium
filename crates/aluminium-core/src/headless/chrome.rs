@@ -427,11 +427,12 @@ impl HeadlessUi {
         }
     }
 
-    /// The earliest alert that is in front in its window.
+    /// The earliest alert that is in front in its window and takes input.
     fn oldest_front_alert(&self) -> Option<u64> {
         let mut ids: Vec<u64> = self.alerts.keys().copied().collect();
         ids.sort();
         ids.into_iter()
+            .filter(|&id| self.alert_takes_input(id))
             .find(|&id| self.front_alert_in(self.alerts[&id].window) == Some(id))
     }
 

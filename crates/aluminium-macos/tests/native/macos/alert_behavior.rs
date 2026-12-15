@@ -9,7 +9,7 @@ use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::{
     choose_files, show_alert, ActivationPolicy, AlertBehavior, AlertButton, AlertOptions,
-    ButtonRole, DialogPresentation, FileDialogOptions, Key, WindowActivation, WindowId,
+    ButtonRole, DialogPresentation, FileDialogOptions, Key, WidgetKind, WindowActivation, WindowId,
 };
 use aluminium_macos::MacosTestDriver;
 
@@ -18,9 +18,13 @@ use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSAccessibility, NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy,
-    NSFloatingWindowLevel, NSNormalWindowLevel, NSRunningApplication, NSWindow,
+    NSButton, NSControlStateValueOff, NSControlTextDidChangeNotification, NSEvent,
+    NSEventModifierFlags, NSEventType, NSFloatingWindowLevel, NSNormalWindowLevel,
+    NSRunningApplication, NSSearchToolbarItem, NSSlider, NSTextField, NSWindow,
 };
-use objc2_foundation::{NSPoint, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer};
+use objc2_foundation::{
+    NSNotificationCenter, NSPoint, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer,
+};
 
 use super::common::{driver, find_text, make_key, wait_for, SETTLE};
 
@@ -28,6 +32,18 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "alert_behavior::block_blocks_the_alerts_window_and_no_other",
         block_blocks_the_alerts_window_and_no_other,
+    ),
+    (
+        "alert_behavior::block_refuses_assistive_input_in_its_window",
+        block_refuses_assistive_input_in_its_window,
+    ),
+    (
+        "alert_behavior::a_window_opened_under_an_app_alert_leaves_it_the_keyboard",
+        a_window_opened_under_an_app_alert_leaves_it_the_keyboard,
+    ),
+    (
+        "alert_behavior::app_wide_alerts_take_turns",
+        app_wide_alerts_take_turns,
     ),
     (
         "alert_behavior::block_app_blocks_an_unrelated_window",
@@ -92,6 +108,8 @@ thread_local! {
     /// The alert the next "Ask" shows.
     static NEXT: RefCell<Option<AlertOptions>> = const { RefCell::new(None) };
     static LATER: Cell<u32> = const { Cell::new(0) };
+    /// Set to have the window that polls show the next alert.
+    static ASK: Cell<bool> = const { Cell::new(false) };
 }
 
 fn log(entry: impl Into<String>) {
@@ -134,6 +152,7 @@ fn two_windows() -> MacosTestDriver {
                 .child(Button::new(format!("Press {name}")).on_click(move || log(name)))
                 .child(Button::new(format!("Ask {name}")).on_click(show_next))
                 .child(Button::new(format!("Open {name}")).on_click(show_panel))
+                .child(Button::new(format!("Poll {name}")).on_click(poll))
                 .into()
         })
         .size(360.0, 240.0)
@@ -155,6 +174,26 @@ fn two_windows() -> MacosTestDriver {
     driver
 }
 
+/// Have window "One" show the next alert from its timer, as an app's
+/// background work does: no user can press a button in it while it is
+/// blocked. "Poll One" was pressed before.
+fn ask_from_inside(driver: &mut MacosTestDriver) {
+    ASK.with(|a| a.set(true));
+    driver.pump_until(Duration::from_secs(10), |_| !ASK.with(|a| a.get()));
+    assert!(!ASK.with(|a| a.get()), "the timer asked");
+    driver.run_for(SETTLE);
+}
+
+/// Start the timer [`ask_from_inside`] needs.
+fn poll() {
+    let timer = interval(20, || {
+        if ASK.with(|a| a.replace(false)) {
+            show_next();
+        }
+    });
+    std::mem::forget(timer); // it stops when the window closes
+}
+
 /// Choose `title` from the status item's menu.
 fn choose(driver: &mut MacosTestDriver, title: &str) {
     let id = driver.status_item_ids()[0];
@@ -172,7 +211,7 @@ fn hold(driver: &mut MacosTestDriver, from: Option<&str>, title: &str, behavior:
     driver.hold_next_alert();
     match from {
         Some(name) => {
-            let ask = find_text(driver, &format!("Ask {name}"));
+            let ask = find_text(driver, format!("Ask {name}").trim_end());
             driver.perform(ask, NativeAction::Click);
         }
         None => choose(driver, "Ask"),
@@ -252,15 +291,182 @@ fn block_blocks_the_alerts_window_and_no_other() {
     let mut driver = two_windows();
     hold(&mut driver, Some("One"), "Alert", AlertBehavior::Block);
     let sheet = native(&driver, 1).attachedSheet().expect("a sheet");
-    logged();
-    click(&mut driver, "One");
-    assert_eq!(logged(), [""; 0], "its window is blocked");
+    assert_blocked(&mut driver, "One");
     assert_usable(&mut driver, "Two");
     choose(&mut driver, "Log");
     expect_log(&mut driver, &["status"]);
     driver.press_panel_button(&sheet, "OK").expect("the button");
     expect_log(&mut driver, &["Alert: Some(0)"]);
     assert_usable(&mut driver, "One");
+}
+
+/// What reaches the controls of a sheet's window without an event is
+/// refused, each control keeping its value: presses and steps from an
+/// assistive app, and text it sets.
+fn block_refuses_assistive_input_in_its_window() {
+    logged();
+    let mut driver = driver(
+        App::new().window(
+            Window::new("Form", || {
+                VStack::new()
+                    .child(Button::new("Ask").on_click(show_next))
+                    .child(Checkbox::new("Check").on_toggle(|on| log(format!("check {on}"))))
+                    .child(
+                        Slider::new(0.0, 10.0)
+                            .value(|| 5.0)
+                            .on_change(|v| log(format!("slider {v}"))),
+                    )
+                    .child(
+                        TextInput::new()
+                            .text(|| "field".into())
+                            .on_input(|t| log(format!("text {t}"))),
+                    )
+                    .child(
+                        SecureInput::new()
+                            .text(|| "secret".into())
+                            .on_input(|t| log(format!("secure {t}"))),
+                    )
+                    .child(
+                        Surface::new()
+                            .on_click(|| log("surface"))
+                            .child(Text::new("surface")),
+                    )
+                    .into()
+            })
+            .size(400.0, 360.0)
+            .toolbar(|| {
+                Toolbar::new()
+                    .item(ToolbarItem::search("Find").on_change(|t| log(format!("find {t}"))))
+            }),
+        ),
+    );
+    let window = make_key(&mut driver, WindowId(1));
+    let of = |driver: &MacosTestDriver, kind| {
+        let mut ids = driver.widget_ids().into_iter();
+        let id = ids.find(|id| driver.snapshot(*id).is_some_and(|s| s.kind == kind));
+        driver.view(id.expect("the widget")).expect("a view")
+    };
+    let check = of(&driver, WidgetKind::Checkbox)
+        .downcast::<NSButton>()
+        .unwrap();
+    let slider = of(&driver, WidgetKind::Slider)
+        .downcast::<NSSlider>()
+        .unwrap();
+    let field = of(&driver, WidgetKind::TextInput)
+        .downcast::<NSTextField>()
+        .unwrap();
+    let secret = of(&driver, WidgetKind::SecureInput)
+        .downcast::<NSTextField>()
+        .unwrap();
+    let surface = of(&driver, WidgetKind::Surface);
+    let find = {
+        let items = window.toolbar().expect("a toolbar").items().to_vec();
+        let mut items = items.into_iter();
+        let item = items.find_map(|item| item.downcast::<NSSearchToolbarItem>().ok());
+        Retained::into_super(item.expect("the search item").searchField())
+    };
+    let set = |field: &NSTextField| {
+        field.setStringValue(&NSString::from_str("set"));
+        // SAFETY: the notification AppKit posts for an edit of the field.
+        unsafe {
+            NSNotificationCenter::defaultCenter()
+                .postNotificationName_object(NSControlTextDidChangeNotification, Some(field))
+        };
+    };
+    let act = |driver: &mut MacosTestDriver| {
+        logged();
+        check.accessibilityPerformPress();
+        slider.accessibilityPerformIncrement();
+        set(&field);
+        set(&secret);
+        surface.accessibilityPerformPress();
+        set(&find);
+        driver.run_for(SETTLE);
+        logged()
+    };
+    hold(&mut driver, Some(""), "Alert", AlertBehavior::Block);
+    assert_eq!(act(&mut driver), [""; 0], "refused");
+    assert_eq!(check.state(), NSControlStateValueOff);
+    assert_eq!(slider.doubleValue(), 5.0);
+    assert_eq!(field.stringValue().to_string(), "field");
+    assert_eq!(secret.stringValue().to_string(), "secret");
+    assert_eq!(find.stringValue().to_string(), "");
+    let sheet = window.attachedSheet().expect("the sheet");
+    driver.press_panel_button(&sheet, "OK").expect("the button");
+    expect_log(&mut driver, &["Alert: Some(0)"]);
+    let through = act(&mut driver);
+    assert_eq!(through.len(), 6, "usable again: {through:?}");
+}
+
+/// A window opened while an alert blocks the app does not take the key
+/// from it: the first Return is the alert's answer.
+fn a_window_opened_under_an_app_alert_leaves_it_the_keyboard() {
+    for (from, behavior) in [
+        (Some("One"), AlertBehavior::BlockApp),
+        (None, AlertBehavior::Block),
+    ] {
+        let mut driver = two_windows();
+        hold(&mut driver, from, "Alert", behavior);
+        let (panel, _) = driver.app_alert().expect("the alert is up");
+        let open = || {
+            let window = Window::new("Later", || Text::new("hi").into()).size(300.0, 200.0);
+            aluminium_core::runtime::open_window(window);
+        };
+        driver.core().handle().run_on_ui(open).expect("it opens");
+        wait_for(&mut driver, "the window", |driver| {
+            driver.window(WindowId(3)).is_some_and(|w| w.isVisible())
+        });
+        driver.run_for(SETTLE);
+        assert!(panel.isKeyWindow(), "{from:?}: the alert keeps the key");
+        logged();
+        let app = NSApplication::sharedApplication(mtm());
+        let key = app.keyWindow().expect("a key window");
+        let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown, NSPoint::ZERO, NSEventModifierFlags::empty(), 0.0, key.windowNumber(), None,
+            &NSString::from_str("\r"), &NSString::from_str("\r"), false, 36,
+        );
+        app.postEvent_atStart(&event.expect("an event"), false);
+        expect_log(&mut driver, &["Alert: Some(0)"]);
+    }
+}
+
+/// Alerts that block the whole app show one at a time, from a window or
+/// from none, and the one up takes its answer, whatever opens meanwhile.
+fn app_wide_alerts_take_turns() {
+    for (first, second) in [
+        ((Some("One"), AlertBehavior::BlockApp), None),
+        ((None, AlertBehavior::Block), Some("One")),
+    ] {
+        let mut driver = two_windows();
+        let poll = find_text(&driver, "Poll One");
+        driver.perform(poll, NativeAction::Click);
+        hold(&mut driver, first.0, "First", first.1);
+        // The second, from inside the app: every window is blocked.
+        let options = AlertOptions::new("Second").behavior(AlertBehavior::BlockApp);
+        NEXT.with(|n| *n.borrow_mut() = Some(options));
+        driver.hold_next_alert();
+        match second {
+            None => choose(&mut driver, "Ask"),
+            Some(_) => ask_from_inside(&mut driver),
+        }
+        let up = |driver: &MacosTestDriver| driver.app_alert().map(|(_, title)| title);
+        let owner = |driver: &MacosTestDriver| driver.alert_titles(WindowId(1));
+        assert_eq!(up(&driver).as_deref(), Some("First"));
+        logged();
+        driver.press_app_alert_button("OK").expect("it answers");
+        expect_log(&mut driver, &["First: Some(0)"]);
+        wait_for(&mut driver, "the second", |driver| {
+            up(driver).as_deref() == Some("Second")
+        });
+        let of_one = if second.is_some() {
+            vec!["Second"]
+        } else {
+            vec![]
+        };
+        assert_eq!(owner(&driver), of_one);
+        driver.press_app_alert_button("OK").expect("it answers");
+        expect_log(&mut driver, &["Second: Some(0)"]);
+    }
 }
 
 /// `BlockApp` from one window blocks the other too; the status menus, which
@@ -466,6 +672,8 @@ fn a_modal_file_panel_blocks_a_non_blocking_alert() {
 /// can still be answered; a second `NonBlocking` one waits for both.
 fn a_blocking_alert_shows_over_a_non_blocking_one() {
     let mut driver = two_windows();
+    let poll = find_text(&driver, "Poll One");
+    driver.perform(poll, NativeAction::Click);
     hold(
         &mut driver,
         Some("One"),
@@ -480,9 +688,7 @@ fn a_blocking_alert_shows_over_a_non_blocking_one() {
         *n.borrow_mut() = Some(third);
     });
     driver.hold_next_alert();
-    let ask = find_text(&driver, "Ask One");
-    driver.perform(ask, NativeAction::Click);
-    driver.run_for(SETTLE);
+    ask_from_inside(&mut driver);
     let (_, first, _) = driver.notices().remove(0);
     driver.press_panel_button(&first, "OK").expect("there");
     expect_log(&mut driver, &["First: Some(0)"]);

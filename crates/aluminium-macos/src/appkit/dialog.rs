@@ -721,9 +721,11 @@ impl Shared {
                         st.sheets_up.remove(&window);
                     }
                 }
+                shared.remember_control_values();
                 if ended.get() || shared.state.borrow().quit {
                     return;
                 }
+                shared.report_hovers();
                 shared.dispatch(finish(response).event());
             });
         });
@@ -769,6 +771,7 @@ impl Shared {
             },
         );
         drop(st);
+        self.remember_control_values();
         match &built.dialog {
             Dialog::Alert(alert) => {
                 alert.beginSheetModalForWindow_completionHandler(&built.host, Some(&handler))
