@@ -2475,7 +2475,7 @@ impl HeadlessUi {
         if !self.alert_is_on_screen(id) {
             let front = self.front_alert_in(window).expect("an alert in the window");
             panic!(
-                "alert {id} is queued behind alert {front} in {window:?}; only an alert on screen can be answered"
+                "alert {id} is queued behind alert {front} in {window:?}; only the front alert can be answered"
             );
         }
         let alert = self.alerts.remove(&id).expect("alert on screen");

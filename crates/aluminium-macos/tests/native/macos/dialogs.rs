@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::{
-    AlertButton, AlertStyle, ButtonRole, DialogPresentation, FileDialogOptions, Key, WindowId,
+    AlertBehavior, AlertButton, AlertStyle, ButtonRole, DialogPresentation, FileDialogOptions, Key, WindowId,
 };
 use aluminium_macos::MacosTestDriver;
 
@@ -103,11 +103,11 @@ fn pump_for(driver: &mut MacosTestDriver, n: usize) {
     driver.pump(SETTLE);
 }
 
-fn delete_alert(presentation: DialogPresentation) -> AlertOptions {
+fn delete_alert(behavior: AlertBehavior) -> AlertOptions {
     AlertOptions::new("Delete the draft?")
         .message("You can't undo this.")
         .style(AlertStyle::Warning)
-        .presentation(presentation)
+        .behavior(behavior)
         .button(AlertButton::new("Delete").role(ButtonRole::Destructive))
         .button(AlertButton::new("Cancel").role(ButtonRole::Cancel))
         .button(AlertButton::new("Keep").role(ButtonRole::Default))
@@ -115,7 +115,7 @@ fn delete_alert(presentation: DialogPresentation) -> AlertOptions {
 
 fn no_default() -> AlertOptions {
     AlertOptions::new("Discard changes?")
-        .presentation(DialogPresentation::Modal)
+        .behavior(AlertBehavior::BlockApp)
         .button(AlertButton::new("Discard").role(ButtonRole::Destructive))
         .button(AlertButton::new("Never mind").role(ButtonRole::Cancel))
 }
@@ -148,7 +148,7 @@ fn ask(driver: &mut MacosTestDriver) {
 /// the cancel button; the destructive button is styled so. The reported
 /// index is into the buttons as the app gave them.
 fn an_alert_lays_out_its_buttons_natively_and_reports_the_sent_index() {
-    let mut driver = driver(asking(|| vec![delete_alert(DialogPresentation::Modal)]));
+    let mut driver = driver(asking(|| vec![delete_alert(AlertBehavior::BlockApp)]));
     driver.respond_to_next_alert(Some(0));
     ask(&mut driver);
     pump_for(&mut driver, 1);
@@ -172,9 +172,9 @@ fn an_alert_lays_out_its_buttons_natively_and_reports_the_sent_index() {
 fn return_and_escape_choose_the_default_and_cancel_buttons() {
     let mut driver = driver(asking(|| {
         vec![
-            delete_alert(DialogPresentation::Modal),
-            delete_alert(DialogPresentation::Sheet),
-            delete_alert(DialogPresentation::Modal),
+            delete_alert(AlertBehavior::BlockApp),
+            delete_alert(AlertBehavior::Block),
+            delete_alert(AlertBehavior::BlockApp),
             no_default(),
             no_default(),
         ]
@@ -203,7 +203,7 @@ fn return_and_escape_choose_the_default_and_cancel_buttons() {
 /// once it is the window's attached sheet), and returns at once: the
 /// answer comes from its completion handler.
 fn a_sheet_alert_attaches_to_its_window() {
-    let mut driver = driver(asking(|| vec![delete_alert(DialogPresentation::Sheet)]));
+    let mut driver = driver(asking(|| vec![delete_alert(AlertBehavior::Block)]));
     driver.respond_to_next_alert(Some(2));
     ask(&mut driver);
     assert!(logged().is_empty(), "a sheet does not block");
@@ -264,9 +264,9 @@ fn a_shell_alerts_cancel_action_keeps_escape() {
 fn an_alert_ended_without_a_button_reports_none() {
     let mut driver = driver(asking(|| {
         vec![
-            delete_alert(DialogPresentation::Modal),
+            delete_alert(AlertBehavior::BlockApp),
             AlertOptions::new("Saved.").button(AlertButton::new("OK")),
-            delete_alert(DialogPresentation::Sheet),
+            delete_alert(AlertBehavior::Block),
         ]
     }));
     driver.respond_to_next_alert(None);
@@ -288,11 +288,11 @@ fn sheets_on_one_window_show_one_at_a_time_in_order() {
     let mut driver = driver(asking(|| {
         vec![
             AlertOptions::new("First")
-                .presentation(DialogPresentation::Sheet)
+                .behavior(AlertBehavior::Block)
                 .button(AlertButton::new("A"))
                 .button(AlertButton::new("B")),
             AlertOptions::new("Second")
-                .presentation(DialogPresentation::Sheet)
+                .behavior(AlertBehavior::Block)
                 .button(AlertButton::new("C"))
                 .button(AlertButton::new("D")),
         ]
@@ -326,14 +326,14 @@ fn a_sheet_waits_for_its_windows_app_modal_alert() {
             Button::new("Ask")
                 .on_click(|| {
                     show_alert(
-                        AlertOptions::new("Modal").presentation(DialogPresentation::Modal),
+                        AlertOptions::new("Modal").behavior(AlertBehavior::BlockApp),
                         |_| log("modal done"),
                     );
                     let ticker = aluminium_core::interval(150, || {
                         if let Some(ticker) = TICKER.with(|t| t.borrow_mut().take()) {
                             ticker.cancel();
                             show_alert(
-                                AlertOptions::new("Sheet").presentation(DialogPresentation::Sheet),
+                                AlertOptions::new("Sheet").behavior(AlertBehavior::Block),
                                 |_| log("sheet done"),
                             );
                         }
@@ -374,7 +374,7 @@ fn closing_a_window_ends_its_sheet_silently() {
                                 for n in 0..2 {
                                     show_alert(
                                         AlertOptions::new(format!("Sheet {n}"))
-                                            .presentation(DialogPresentation::Sheet),
+                                            .behavior(AlertBehavior::Block),
                                         move |choice| log(format!("alert {n}: {choice:?}")),
                                     );
                                 }
@@ -428,7 +428,7 @@ fn closing_a_window_ends_its_modal_alert() {
                             .on_click(|| {
                                 show_alert(
                                     AlertOptions::new("Modal")
-                                        .presentation(DialogPresentation::Modal),
+                                        .behavior(AlertBehavior::BlockApp),
                                     |choice| log(format!("alert: {choice:?}")),
                                 );
                             })
@@ -499,7 +499,7 @@ fn posts_keep_running_under_an_alert_that_posted_work_opened() {
                 let second = open_window(Window::new("Second", || {
                     show_alert(
                         AlertOptions::new("Waiting for a worker")
-                            .presentation(DialogPresentation::Modal),
+                            .behavior(AlertBehavior::BlockApp),
                         |choice| {
                             ALERT_DONE_AT.set(Some(Instant::now()));
                             log(format!("alert: {choice:?}"));
@@ -689,15 +689,15 @@ fn a_save_panel_returns_the_path_it_was_given() {
 /// Escape closes an alert that has no Cancel-role button, with no button
 /// reported: a sheet and an app-modal one alike.
 fn escape_without_a_cancel_button_closes_the_alert_with_no_button() {
-    fn erase(presentation: DialogPresentation) -> AlertOptions {
+    fn erase(behavior: AlertBehavior) -> AlertOptions {
         AlertOptions::new("Erase everything?")
-            .presentation(presentation)
+            .behavior(behavior)
             .button(AlertButton::new("Erase").role(ButtonRole::Destructive))
     }
     let mut driver = driver(asking(|| {
         vec![
-            erase(DialogPresentation::Sheet),
-            erase(DialogPresentation::Modal),
+            erase(AlertBehavior::Block),
+            erase(AlertBehavior::BlockApp),
         ]
     }));
     super::common::make_key(&mut driver, WindowId(1));

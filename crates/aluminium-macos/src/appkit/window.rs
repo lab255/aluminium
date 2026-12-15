@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use aluminium_core::protocol::{Event, WindowId, WindowInsets, WindowStyle};
+use aluminium_core::protocol::{Event, WindowActivation, WindowId, WindowInsets, WindowStyle};
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -41,6 +41,8 @@ pub(super) struct WindowEntry {
     pub(super) sidebar: Option<super::sidebar::SidebarHost>,
     /// The name its frame is saved under; empty when it is not saved.
     pub(super) autosave: String,
+    /// Whether opening it activates the app.
+    pub(super) activation: WindowActivation,
 }
 
 impl Shared {
@@ -124,6 +126,7 @@ impl Shared {
         window_style: WindowStyle,
         subtitle: &str,
         autosave_name: &str,
+        activation: WindowActivation,
     ) {
         let (mtm, delegate, autosave, cascade_from) = {
             let st = self.state.borrow();
@@ -249,6 +252,7 @@ impl Shared {
                 content_size: size,
                 toolbar: None,
                 sidebar: None,
+                activation,
                 autosave: if autosave {
                     autosave_name.to_string()
                 } else {

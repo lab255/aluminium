@@ -962,10 +962,8 @@ impl MacosTestDriver {
     }
 
     /// Arm the next alert to stay up, unanswered, so a test can read it
-    /// back (`alert_titles`) and capture it. A sheet can be held, and
-    /// an alert with no window (a panel that does not block the run loop);
-    /// an app-modal alert of a window would block it, so it is ended with
-    /// no button. A held sheet ends when its window closes.
+    /// back (`alert_titles`) and capture it, or use the app under it. A
+    /// held alert ends when its window closes, or with the driver.
     pub fn hold_next_alert(&mut self) {
         self.shared
             .state
@@ -1391,7 +1389,7 @@ impl Drop for MacosTestDriver {
         // An alert with no window belongs to none of them; nor do those
         // queued behind it.
         self.shared.state.borrow_mut().pending_dialogs.clear();
-        self.shared.close_app_alert_silently();
+        self.shared.close_panels_silently();
         self.shared.stop_all_timers();
         if self.appearance_simulated {
             NSApplication::sharedApplication(self.mtm).setAppearance(None);

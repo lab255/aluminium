@@ -1,12 +1,15 @@
-//! Alerts with no window: `ShowAppAlert` (wave 5 B2; "Alerts" in
-//! `docs/BACKEND_CONTRACT.md`).
+//! Alerts in panels of their own: those that block the whole app and those
+//! that block nothing ("Alerts" in `docs/BACKEND_CONTRACT.md`).
 //!
-//! An alert asked for with no window current (a status menu's handler, a
-//! poller's timer) is app-modal, but must leave the app's status-item
-//! menus working. `runModal` cannot do that: in its modal session the
-//! status bar's menus do not open. So the alert is an `NSAlert` laid out
+//! **App alerts.** An alert asked for with no window current (a status
+//! menu's handler, a poller's timer) blocks every window, as does a
+//! window's `BlockApp` alert, but must leave the app's status-item menus
+//! working. `runModal` cannot do that: in its modal session the status
+//! bar's menus do not open (and an accessibility press still works the
+//! windows under it). So the alert is an `NSAlert` laid out
 //! and shown as an ordinary panel, above the app's windows
-//! (`NSModalPanelWindowLevel`), key, with the app activated (not a
+//! (`NSModalPanelWindowLevel`), key, over its window if it has one, else
+//! with the app activated (not a
 //! `Prohibited` one), and its buttons sent to a target of ours instead of
 //! ending a modal session. App-modality is ours to enforce. A local event
 //! monitor drops, while the alert is up, mouse presses and keys aimed at
@@ -28,7 +31,15 @@
 //! the Cancel-role button). Escape on an alert with no Cancel-role button
 //! closes it with no button; Return with no Default-role button does
 //! nothing. App alerts show one at a time, in order, and not while an
-//! app-modal `ShowAlert` runs; nothing else is presented while one is up.
+//! app-modal file panel runs; nothing else is presented while one is up.
+//!
+//! **Notices.** A `NonBlocking` alert is the same panel without the
+//! blocking. With a window it is that window's child, which keeps it above
+//! the window and moves it along, and takes the keyboard only from its
+//! window; without one it floats above the app's windows, with the app
+//! activated. An app alert or an app-modal file panel blocks the notices
+//! too.
+//!
 //! The test driver answers one through the same armed answers as any
 //! alert, and can hold one up.
 
@@ -36,25 +47,76 @@ use std::collections::HashMap;
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 
-use aluminium_core::protocol::{AlertButton, AlertStyle, ButtonRole, Event, Prop, WidgetId};
+use aluminium_core::protocol::{
+    AlertButton, AlertStyle, ButtonRole, Event, Prop, WidgetId, WindowId,
+};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSButton,
-    NSEvent, NSEventMask, NSEventType, NSModalPanelWindowLevel, NSModalResponse,
-    NSModalResponseAbort, NSWindow, NSWindowButton,
+    NSEvent, NSEventMask, NSEventType, NSFloatingWindowLevel, NSModalPanelWindowLevel,
+    NSModalResponse, NSModalResponseAbort, NSPanel, NSWindow, NSWindowButton, NSWindowOrderingMode,
 };
-use objc2_foundation::{NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSTimer};
+use objc2_foundation::{
+    NSObject, NSObjectProtocol, NSPoint, NSRunLoop, NSRunLoopCommonModes, NSTimer,
+};
 
 use super::app::Shared;
 use super::dialog::{answer_dialog, DialogHost};
 use super::widget::NativeWidget;
 
+/// An alert to present in a panel of its own.
+pub(super) struct PanelAlert {
+    pub(super) id: u64,
+    /// Its window; `None` for a `ShowAppAlert`.
+    pub(super) owner: Option<WindowId>,
+    pub(super) style: AlertStyle,
+    pub(super) title: String,
+    pub(super) message: String,
+    pub(super) buttons: Vec<AlertButton>,
+}
+
+/// A `NonBlocking` alert on screen.
+pub(super) struct Notice {
+    id: u64,
+    pub(super) owner: Option<WindowId>,
+    window: Retained<NSWindow>,
+    /// Kept alive while it shows, as for an app alert.
+    alert: Retained<NSAlert>,
+    _target: Retained<AppAlertTarget>,
+    order: Vec<usize>,
+    pub(super) title: String,
+    answer: Option<Retained<NSTimer>>,
+    _escape: Option<EventMonitor>,
+}
+
+impl Notice {
+    /// Whether the test driver's armed answer is still to come.
+    pub(super) fn armed(&self) -> bool {
+        self.answer.is_some()
+    }
+
+    /// Stop answering and take the panel down.
+    fn take_down(self) {
+        if let Some(timer) = &self.answer {
+            timer.invalidate();
+        }
+        let host = self.window.parentWindow();
+        if let Some(host) = &host {
+            host.removeChildWindow(&self.window);
+        }
+        hide(&self.window, host);
+    }
+}
+
 /// The app alert on screen.
 pub(super) struct AppAlertUp {
     id: u64,
+    pub(super) owner: Option<WindowId>,
+    /// The owner's native window, which gets the keyboard back.
+    host: Option<Retained<NSWindow>>,
     pub(super) window: Retained<NSWindow>,
     /// Kept alive while it shows (the panel does not retain its alert).
     _alert: Retained<NSAlert>,
@@ -65,7 +127,8 @@ pub(super) struct AppAlertUp {
     pub(super) title: String,
     answer: Option<Retained<NSTimer>>,
     _monitor: Option<EventMonitor>,
-    /// The buttons of the alert sheets under it, disabled meanwhile.
+    /// The buttons of the alert sheets and notices under it, disabled
+    /// meanwhile.
     sheet_buttons: Vec<Retained<NSButton>>,
     /// The windows' title-bar buttons, disabled meanwhile, and whether each
     /// was enabled.
@@ -97,6 +160,8 @@ impl AppAlertUp {
 
 pub(super) struct TargetIvars {
     shared: Weak<Shared>,
+    /// The alert's id.
+    id: u64,
 }
 
 define_class!(
@@ -106,7 +171,7 @@ define_class!(
     #[thread_kind = MainThreadOnly]
     #[name = "AluminiumAppAlertTarget"]
     #[ivars = TargetIvars]
-    /// The target of an app alert's buttons.
+    /// The target of the buttons of an alert in a panel of its own.
     pub(super) struct AppAlertTarget;
 
     // SAFETY: `NSObjectProtocol` has no safety requirements.
@@ -119,33 +184,38 @@ define_class!(
             if let Some(shared) = self.ivars().shared.upgrade() {
                 // `addButtonWithTitle:` tags the buttons with their
                 // responses, from `NSAlertFirstButtonReturn` on.
-                shared.end_app_alert(sender.tag());
+                shared.panel_button(self.ivars().id, sender.tag());
             }
         }
     }
 );
 
 impl AppAlertTarget {
-    fn new(mtm: MainThreadMarker, shared: Weak<Shared>) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(TargetIvars { shared });
+    fn new(mtm: MainThreadMarker, shared: Weak<Shared>, id: u64) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(TargetIvars { shared, id });
         // SAFETY: `NSObject`'s `init` on an allocated instance with ivars.
         unsafe { msg_send![super(this), init] }
     }
 }
 
 impl Shared {
-    /// Present a `ShowAppAlert` (see the module docs).
-    pub(super) fn present_app_alert(
+    /// The native window of `owner`: `Some(None)` for no owner, `None`
+    /// when it is not open any more.
+    fn host_of(&self, owner: Option<WindowId>) -> Option<Option<Retained<NSWindow>>> {
+        match owner {
+            Some(id) => self.native_window(id).map(Some),
+            None => Some(None),
+        }
+    }
+
+    /// Send the buttons of `alert` to a target of ours, for alert `id`.
+    fn retarget(
         self: &Rc<Self>,
+        alert: &NSAlert,
+        mtm: MainThreadMarker,
         id: u64,
-        style: AlertStyle,
-        title: &str,
-        message: &str,
-        buttons: &[AlertButton],
-    ) {
-        let mtm = self.state.borrow().mtm;
-        let (alert, order, answer) = self.build_alert(mtm, style, title, message, buttons, true);
-        let target = AppAlertTarget::new(mtm, Rc::downgrade(self));
+    ) -> Retained<AppAlertTarget> {
+        let target = AppAlertTarget::new(mtm, Rc::downgrade(self), id);
         for button in alert.buttons().iter() {
             let target: &AnyObject = &target;
             // SAFETY: `aluAppAlertButton:` is a one-argument action on the
@@ -156,13 +226,193 @@ impl Shared {
             }
         }
         alert.layout();
-        let window = alert.window();
-        window.setLevel(NSModalPanelWindowLevel);
-        window.center();
+        target
+    }
+
+    /// Activate the app for an alert with no window (not a `Prohibited`
+    /// one).
+    fn activate_for_alert(&self, mtm: MainThreadMarker) {
         let app = NSApplication::sharedApplication(mtm);
         if app.activationPolicy() != NSApplicationActivationPolicy::Prohibited {
             self.state.borrow_mut().activations += 1;
             super::app::activate(&app);
+        }
+    }
+
+    /// Present a `NonBlocking` alert (see the module docs).
+    pub(super) fn present_notice(self: &Rc<Self>, request: PanelAlert) {
+        let Some(host) = self.host_of(request.owner) else {
+            return; // its window closed
+        };
+        let PanelAlert {
+            id,
+            owner,
+            style,
+            title,
+            message,
+            buttons,
+        } = request;
+        let mtm = self.state.borrow().mtm;
+        let (alert, order, answer) = self.build_alert(mtm, style, &title, &message, &buttons);
+        let target = self.retarget(&alert, mtm, id);
+        let window = alert.window();
+        if let Some(panel) = window.downcast_ref::<NSPanel>() {
+            // An app-modal file panel blocks it, and leaving the app does
+            // not hide it.
+            panel.setWorksWhenModal(false);
+        }
+        window.setHidesOnDeactivate(false);
+        match &host {
+            Some(host) => {
+                center_over(&window, host);
+                // SAFETY: both are live windows, and the panel is taken
+                // out again before it goes (`Notice::take_down`).
+                unsafe { host.addChildWindow_ordered(&window, NSWindowOrderingMode::Above) };
+                // Only its own window's keys are its to take: the user may
+                // be typing in another.
+                if host.isKeyWindow() {
+                    window.makeKeyWindow();
+                }
+            }
+            None => {
+                window.setLevel(NSFloatingWindowLevel);
+                window.center();
+                self.activate_for_alert(mtm);
+                window.makeKeyAndOrderFront(None);
+            }
+        }
+        let weak = Rc::downgrade(self);
+        let end: Rc<dyn Fn(NSModalResponse)> = Rc::new(move |response| {
+            if let Some(shared) = weak.upgrade() {
+                shared.end_notice(id, response);
+            }
+        });
+        let escapes = !buttons.iter().any(|b| b.role == ButtonRole::Cancel);
+        let escape = escapes
+            .then(|| {
+                let end = end.clone();
+                self.escape_monitor(&window, move || end(NSModalResponseAbort))
+            })
+            .flatten();
+        let answer =
+            answer.map(|answer| answer_dialog(window.clone(), DialogHost::App(end), answer));
+        let mut st = self.state.borrow_mut();
+        if st.test_driver {
+            st.presented_dialogs.push((title.clone(), false));
+        }
+        st.notices.push(Notice {
+            id,
+            owner,
+            window,
+            alert,
+            _target: target,
+            order,
+            title,
+            answer,
+            _escape: escape,
+        });
+    }
+
+    /// Notice `id` ended with `response`: take it down and report it.
+    fn end_notice(self: &Rc<Self>, id: u64, response: NSModalResponse) {
+        let notice = {
+            let mut st = self.state.borrow_mut();
+            let index = st.notices.iter().position(|up| up.id == id);
+            index.map(|index| st.notices.remove(index))
+        };
+        let Some(notice) = notice else { return };
+        let button = chosen(response, &notice.order);
+        notice.take_down();
+        report_when_idle(
+            Rc::downgrade(self),
+            Some(Event::AlertCompleted { id, button }),
+        );
+    }
+
+    /// A button of alert `id` was pressed. One of a notice is refused while
+    /// the whole app is blocked.
+    fn panel_button(self: &Rc<Self>, id: u64, response: NSModalResponse) {
+        let (app_alert, blocked) = {
+            let st = self.state.borrow();
+            (
+                st.app_alert.as_ref().is_some_and(|up| up.id == id),
+                st.app_alert.is_some() || st.modal_up.is_some(),
+            )
+        };
+        if app_alert {
+            self.end_app_alert(response);
+        } else if blocked {
+            objc2_app_kit::NSBeep();
+        } else {
+            self.end_notice(id, response);
+        }
+    }
+
+    /// Whether `window` is a notice's panel.
+    pub(super) fn is_notice(&self, window: &NSWindow) -> bool {
+        let st = self.state.borrow();
+        st.notices
+            .iter()
+            .any(|up| std::ptr::eq(Retained::as_ptr(&up.window), window))
+    }
+
+    /// The notices on screen, for the test driver.
+    pub(super) fn notices(&self) -> Vec<(Option<WindowId>, Retained<NSWindow>, String)> {
+        let st = self.state.borrow();
+        st.notices
+            .iter()
+            .map(|up| (up.owner, up.window.clone(), up.title.clone()))
+            .collect()
+    }
+
+    /// Window `id` is closing: its alerts in panels go, unreported.
+    pub(super) fn close_panels_of(self: &Rc<Self>, id: WindowId) {
+        let (app_alert, notices) = {
+            let mut st = self.state.borrow_mut();
+            let app_alert = match &st.app_alert {
+                Some(up) if up.owner == Some(id) => st.app_alert.take(),
+                _ => None,
+            };
+            let (closing, kept) = std::mem::take(&mut st.notices)
+                .into_iter()
+                .partition::<Vec<_>, _>(|up| up.owner == Some(id));
+            st.notices = kept;
+            (app_alert, closing)
+        };
+        for notice in notices {
+            notice.take_down();
+        }
+        if let Some(up) = app_alert {
+            take_down(up);
+            // The hover changes it kept from the other windows.
+            report_when_idle(Rc::downgrade(self), None);
+        }
+    }
+
+    /// Present an alert that blocks the whole app (see the module docs).
+    pub(super) fn present_app_alert(self: &Rc<Self>, request: PanelAlert) {
+        let Some(host) = self.host_of(request.owner) else {
+            return; // its window closed
+        };
+        let PanelAlert {
+            id,
+            owner,
+            style,
+            title,
+            message,
+            buttons,
+        } = request;
+        let mtm = self.state.borrow().mtm;
+        let (alert, order, answer) = self.build_alert(mtm, style, &title, &message, &buttons);
+        let target = self.retarget(&alert, mtm, id);
+        let window = alert.window();
+        window.setLevel(NSModalPanelWindowLevel);
+        match &host {
+            Some(host) => center_over(&window, host),
+            None => {
+                window.center();
+                self.activate_for_alert(mtm);
+            }
         }
         window.makeKeyAndOrderFront(None);
         let cancellable = buttons.iter().any(|b| b.role == ButtonRole::Cancel);
@@ -178,22 +428,24 @@ impl Shared {
         });
         let mut st = self.state.borrow_mut();
         if st.test_driver {
-            st.presented_dialogs.push((title.to_string(), false));
+            st.presented_dialogs.push((title.clone(), false));
         }
         let sheet_buttons: Vec<_> = st
             .sheets_up
             .values()
-            .flat_map(|up| up.buttons.iter())
+            .flat_map(|up| up.buttons.clone())
+            .chain(st.notices.iter().flat_map(|up| up.alert.buttons().to_vec()))
             .filter(|button| button.isEnabled())
-            .cloned()
             .collect();
         st.app_alert = Some(AppAlertUp {
             id,
+            owner,
+            host,
             window,
             _alert: alert,
             _target: target,
             order,
-            title: title.to_string(),
+            title,
             answer,
             _monitor: monitor,
             sheet_buttons: sheet_buttons.clone(),
@@ -309,17 +561,25 @@ impl Shared {
         let Some(up) = self.state.borrow_mut().app_alert.take() else {
             return;
         };
-        let button = usize::try_from(response - NSAlertFirstButtonReturn)
-            .ok()
-            .and_then(|native| up.order.get(native).copied());
+        let button = chosen(response, &up.order);
         let id = up.id;
         take_down(up);
-        report_when_idle(Rc::downgrade(self), Event::AlertCompleted { id, button });
+        report_when_idle(
+            Rc::downgrade(self),
+            Some(Event::AlertCompleted { id, button }),
+        );
     }
 
-    /// Take the app alert down without reporting it (the app quit).
-    pub(super) fn close_app_alert_silently(&self) {
-        let up = self.state.borrow_mut().app_alert.take();
+    /// Take the app alert and the notices down without reporting them (the
+    /// app quit).
+    pub(super) fn close_panels_silently(&self) {
+        let (up, notices) = {
+            let mut st = self.state.borrow_mut();
+            (st.app_alert.take(), std::mem::take(&mut st.notices))
+        };
+        for notice in notices {
+            notice.take_down();
+        }
         if let Some(up) = up {
             take_down(up);
         }
@@ -407,12 +667,12 @@ impl Shared {
             .map(EventMonitor)
     }
 
-    /// Whether `window` is one of the app's, or a sheet or child window of
-    /// one.
+    /// Whether `window` is one of the app's or a notice, or a sheet or
+    /// child window of one.
     fn is_of_our_window(&self, mut window: Option<Retained<NSWindow>>) -> bool {
         while let Some(w) = window {
             let ptr = Retained::as_ptr(&w) as usize;
-            if self.state.borrow().window_by_ptr.contains_key(&ptr) {
+            if self.state.borrow().window_by_ptr.contains_key(&ptr) || self.is_notice(&w) {
                 return true;
             }
             window = w.sheetParent().or_else(|| w.parentWindow());
@@ -482,12 +742,13 @@ impl Shared {
 
 /// Dispatch `event` from a zero-delay timer in the common modes, again
 /// until no batch is being applied (`Shared::dispatch` drops events then),
-/// unless the app has quit.
-fn report_when_idle(shared: Weak<Shared>, event: Event) {
+/// unless the app has quit. With no event, only the hover changes an app
+/// alert kept back.
+fn report_when_idle(shared: Weak<Shared>, event: Option<Event>) {
     if let Some(shared) = shared.upgrade() {
         shared.state.borrow_mut().alert_reports += 1;
     }
-    let event = std::cell::RefCell::new(Some(event));
+    let event = std::cell::RefCell::new(event);
     let block = RcBlock::new(move |timer: NonNull<NSTimer>| {
         let Some(shared) = shared.upgrade() else {
             // SAFETY: the timer is alive while its block runs.
@@ -505,8 +766,11 @@ fn report_when_idle(shared: Weak<Shared>, event: Event) {
         unsafe { timer.as_ref() }.invalidate();
         shared.state.borrow_mut().alert_reports -= 1;
         let event = event.borrow_mut().take();
-        if let (Some(event), false) = (event, quit) {
-            shared.report_hovers();
+        if quit {
+            return;
+        }
+        shared.report_hovers();
+        if let Some(event) = event {
             shared.dispatch(event);
         }
     });
@@ -529,7 +793,41 @@ fn take_down(up: AppAlertUp) {
     for (button, enabled) in &up.title_buttons {
         button.setEnabled(*enabled);
     }
-    up.window.orderOut(None);
+    hide(&up.window, up.host.clone());
+}
+
+/// Hide an alert's panel; `host`, if it has one, gets the keyboard back
+/// when the panel had it.
+fn hide(panel: &NSWindow, host: Option<Retained<NSWindow>>) {
+    let had_keys = panel.isKeyWindow();
+    panel.orderOut(None);
+    if let Some(host) = host.filter(|host| had_keys && host.isVisible()) {
+        host.makeKeyWindow();
+    }
+}
+
+/// The index into the buttons as sent that `response` stands for, with
+/// the native buttons in `order`; `None` for no button.
+fn chosen(response: NSModalResponse, order: &[usize]) -> Option<usize> {
+    let native = usize::try_from(response - NSAlertFirstButtonReturn).ok()?;
+    order.get(native).copied()
+}
+
+/// Put `panel` over the middle of `host`, on the host's screen.
+fn center_over(panel: &NSWindow, host: &NSWindow) {
+    let (over, size) = (host.frame(), panel.frame().size);
+    let mut origin = NSPoint::new(
+        over.origin.x + (over.size.width - size.width) / 2.0,
+        over.origin.y + (over.size.height - size.height) / 2.0,
+    );
+    if let Some(screen) = host.screen() {
+        let area = screen.visibleFrame();
+        let within =
+            |at: f64, size: f64, start: f64, room: f64| at.min(start + room - size).max(start);
+        origin.x = within(origin.x, size.width, area.origin.x, area.size.width);
+        origin.y = within(origin.y, size.height, area.origin.y, area.size.height);
+    }
+    panel.setFrameOrigin(origin);
 }
 
 /// The value a user's action changes on a control before it is reported.
