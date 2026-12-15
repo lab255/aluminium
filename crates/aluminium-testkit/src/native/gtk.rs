@@ -746,7 +746,7 @@ impl TestDriverExt for NativeDriver {
     /// The window rendered through a `GtkWidgetPaintable` with its own GSK
     /// renderer (in process, nothing read back from the screen), at the
     /// surface's scale, cropped to the part of the root canvas the window
-    /// shows ([`visible_content`]). Not the backend
+    /// shows (`visible_content`). Not the backend
     /// driver's capture, which is only what the app drew: transparent where
     /// the window's background shows (white text on white in a dark
     /// window), and without an alert libadwaita draws inside the window,
