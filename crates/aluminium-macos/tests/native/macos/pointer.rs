@@ -15,7 +15,7 @@ use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{NSCursor, NSWindow, NSWindowStyleMask};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
-use super::common::{driver, find_text, make_key, SETTLE};
+use super::common::{driver, find_text, make_key, wait_for, QUIET, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
@@ -223,7 +223,7 @@ fn hover_moves_go_to_the_widget_under_the_pointer() {
     driver
         .pointer_move(WindowId(1), tx + 5.0, ty + 5.0)
         .unwrap();
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     assert_eq!(take_log(), ["pad move 150,70"]);
 }
 
@@ -248,7 +248,7 @@ fn the_secondary_button_and_click_counts_are_reported() {
     driver
         .pointer_up(w, x + 160.0, y + 80.0, PointerButton::Secondary)
         .unwrap();
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     assert_eq!(
         take_log(),
         ["pad down secondary 150,80", "pad up secondary 160,80"]
@@ -266,7 +266,7 @@ fn the_secondary_button_and_click_counts_are_reported() {
     driver
         .pointer_up(w, x + 150.0, y + 80.0, PointerButton::Primary)
         .unwrap();
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     assert_eq!(
         take_log(),
         ["pad down primary 150,80 x2", "pad up primary 150,80 x2"]
@@ -319,7 +319,7 @@ fn presses_go_through_labels_and_plain_surfaces_but_not_controls() {
     driver
         .pointer_up(w, bx + 5.0, by + 5.0, PointerButton::Primary)
         .unwrap();
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     assert!(
         take_log().iter().all(|e| !e.starts_with("pad")),
         "the button's press reached the pad"
@@ -352,12 +352,14 @@ fn losing_key_status_cancels_the_capture() {
     // SAFETY: the window is closed below, before it is released.
     unsafe { other.setReleasedWhenClosed(false) };
     other.makeKeyAndOrderFront(None);
-    driver.pump(SETTLE);
+    wait_for(&mut driver, "the window lost key status", |_| {
+        !window.isKeyWindow()
+    });
     assert!(!window.isKeyWindow());
     driver
         .pointer_up(w, x + 60.0, y + 55.0, PointerButton::Primary)
         .unwrap();
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     other.close();
     assert_eq!(
         take_log(),

@@ -16,7 +16,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSPoint, NSRange, NSString};
 
-use super::common::{driver, find_text, make_key, only, SETTLE};
+use super::common::{driver, find_text, make_key, only, QUIET, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
@@ -130,7 +130,7 @@ fn press(
 ) {
     let mtm = MainThreadMarker::new().expect("main thread");
     NSApplication::sharedApplication(mtm).sendEvent(&key(window, characters, key_code, flags));
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
 }
 
 const PLAIN: NSEventModifierFlags = NSEventModifierFlags::empty();

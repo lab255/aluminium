@@ -22,7 +22,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSPoint, NSRect};
 
-use super::common::{driver, find_text, make_key, only, SETTLE};
+use super::common::{driver, find_text, make_key, only, QUIET, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
@@ -183,13 +183,10 @@ fn in_window(view: &NSView) -> NSRect {
 }
 
 /// Pump until `done` (AppKit's collapse animation runs longer under load),
-/// for at most three seconds.
+/// for at most ten seconds, then give whatever comes after it the time to come.
 fn settle_until(driver: &mut MacosTestDriver, mut done: impl FnMut() -> bool) {
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while !done() && std::time::Instant::now() < until {
-        driver.pump(std::time::Duration::from_millis(50));
-    }
-    driver.pump(SETTLE);
+    driver.pump_until(std::time::Duration::from_secs(10), |_| done());
+    driver.run_for(QUIET);
 }
 
 fn item_view(item: &NSSplitViewItem) -> Retained<NSView> {
@@ -321,7 +318,7 @@ fn the_hosted_sidebar_reports_drags_and_the_toggle_and_follows_the_core() {
     // re-lays out its items as the sidebar goes, and AppKit's collapse
     // animation finishes, setting the item collapsed, a while after the
     // frames stop moving; a toggle before that is undone.)
-    driver.pump(std::time::Duration::from_millis(1500));
+    driver.run_for(std::time::Duration::from_millis(1500));
     driver.click_toolbar_item(window, toggle).unwrap();
     settle_until(&mut driver, || {
         !items[0].isCollapsed()
@@ -669,7 +666,7 @@ fn a_window_resize_is_neither_reported_nor_saved() {
         let controller = controller(&driver);
         let split = only(&driver, WidgetKind::SplitView);
         driver.drag_split_divider(split, 0, 300.0).unwrap();
-        driver.pump(SETTLE);
+        driver.run_for(QUIET);
         let last = take_changes().pop().expect("the drag is reported");
         assert_eq!(last.sizes[0], 300.0);
 
@@ -767,7 +764,7 @@ fn the_driver_says_when_a_hosted_divider_does_not_move() {
     let controller = controller(&driver);
     let split = only(&driver, WidgetKind::SplitView);
     let moved = driver.drag_split_divider(split, 0, 300.0);
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     assert!(moved.is_err(), "a divider that cannot move: {moved:?}");
     assert_eq!(slot(&controller, 0).size.width, 220.0);
     assert!(take_changes().is_empty());
@@ -952,7 +949,7 @@ fn a_window_resize_keeps_three_panes_dividers() {
     take_changes();
 
     driver.resize_window(window, 602.0, 500.0).unwrap();
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     assert_eq!(
         widths(),
         vec![200.0, 200.0, 200.0],

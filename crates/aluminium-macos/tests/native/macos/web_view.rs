@@ -339,7 +339,7 @@ impl Page {
         let y = frame.y + y.parse::<f32>().expect("y");
         let (driver, window) = (&mut self.driver, self.window);
         driver.pointer_move(window, x, y).expect("hover");
-        driver.pump(Duration::from_millis(50));
+        driver.run_for(Duration::from_millis(50));
         driver
             .pointer_down(window, x, y, PointerButton::Primary)
             .expect("press");
@@ -354,7 +354,7 @@ impl Page {
 
     /// Pump for `time`, for "nothing else happens" checks.
     fn settle(&mut self, time: Duration) {
-        self.driver.pump(time);
+        self.driver.run_for(time);
     }
 }
 
@@ -369,7 +369,7 @@ fn bring_to_front(driver: &mut MacosTestDriver, window: WindowId) {
         .window(window)
         .expect("window")
         .makeKeyAndOrderFront(None);
-    driver.pump(Duration::from_millis(50));
+    driver.run_for(Duration::from_millis(50));
 }
 
 fn a_web_view_loads_its_url_and_reports_the_navigation_and_title() {
@@ -596,7 +596,7 @@ fn a_web_view_is_a_web_area_to_accessibility() {
 fn typing_reaches_a_field_in_the_page() {
     let mut p = open(None);
     p.click_until("field", |p| p.js("document.activeElement.id") == "field");
-    p.driver.pump(Duration::from_millis(200));
+    p.driver.run_for(Duration::from_millis(200));
     for c in ['h', 'i'] {
         p.driver
             .key_press(

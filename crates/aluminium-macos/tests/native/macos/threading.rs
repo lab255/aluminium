@@ -16,7 +16,7 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationTerminateReply};
 use objc2_foundation::NSString;
 
-use super::common::{driver, only};
+use super::common::{driver, only, wait_for, QUIET};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
@@ -247,6 +247,7 @@ fn a_background_thread_opens_a_window_while_none_is_open() {
         native_titles(d).iter().any(|t| t == "Reopened")
     });
     assert!(opened, "windows: {:?}", native_titles(&driver));
+    driver.run_for(QUIET);
 }
 
 /// The app activates once, as its first window is shown (started from a
@@ -275,6 +276,7 @@ fn the_app_activates_once_for_its_first_window() {
         native_titles(d).iter().any(|t| t == "Later")
     });
     assert!(opened, "windows: {:?}", native_titles(&driver));
+    driver.run_for(QUIET);
     assert_eq!(driver.activations(), 1, "a later window activated again");
 }
 
@@ -286,7 +288,7 @@ fn the_app_activates_once_for_its_first_window() {
 /// part of its launch, and an app that wants to come forward calls `focus()`.
 fn a_windowless_app_starts_idle_and_opens_a_window_from_a_background_thread() {
     let mut driver = driver(App::new());
-    driver.pump(Duration::from_millis(200));
+    driver.run_for(QUIET);
     assert!(!driver.is_quit(), "a windowless app quit at startup");
     assert!(
         native_titles(&driver).is_empty(),
@@ -310,6 +312,7 @@ fn a_windowless_app_starts_idle_and_opens_a_window_from_a_background_thread() {
         native_titles(d).iter().any(|t| t == "Companion")
     });
     assert!(opened, "windows: {:?}", native_titles(&driver));
+    driver.run_for(QUIET);
     assert_eq!(
         driver.activations(),
         0,
@@ -334,7 +337,7 @@ fn native_titles(_driver: &MacosTestDriver) -> Vec<String> {
 fn close_through_the_window(driver: &mut MacosTestDriver, window: WindowId) {
     let native = driver.window(window).expect("window");
     native.performClose(None);
-    driver.pump(Duration::from_millis(200));
+    wait_for(driver, "the window closed", |d| d.window(window).is_none());
 }
 
 /// With the quit-on-last-window policy off, closing the last window leaves
@@ -416,7 +419,9 @@ fn with_no_windows_the_quit_item_quits() {
         .expect("a Quit item");
     let index = app_menu.indexOfItem(&quit);
     app_menu.performActionForItemAtIndex(index);
-    driver.pump(Duration::from_millis(200));
+    wait_for(&mut driver, "Quit with no windows quit the core", |d| {
+        d.is_quit()
+    });
     assert!(driver.is_quit(), "Quit with no windows quit the core");
 }
 
