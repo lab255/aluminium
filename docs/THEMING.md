@@ -305,7 +305,8 @@ high-contrast layer is generated the same way at the stricter thresholds,
 and holds only the tokens that differ. Every label token (the tertiary
 label and placeholder included), `Link` and `AccentText` reaches 4.5:1 on
 every background a label sits on: window, control, elevated, group and
-sidebar. As a result, a kit with parameters in range and a seed accent
+sidebar. (The [next section](#text-in-every-state) adds hover, press and
+selection.) As a result, a kit with parameters in range and a seed accent
 builds a theme with no contrast failures, and passes the testkit's layout
 `contrast` check, which holds every enabled label to body-text contrast. A kit
 with `Accent::System` is checked against the platform's reference accent
@@ -313,6 +314,46 @@ with white text on it, and can fail: the protocol has no system colour for
 text on the accent yet, so on a platform whose accent is light (Windows'
 high-contrast themes, 1.46:1) `validate()` reports the pair. Kits never
 claim native exceptions.
+
+### Text in every state
+
+A hovered, pressed or selected part draws a wash over its surface, and text
+that passes at rest can fail on it. So a kit solves its text against those
+surfaces too. On the five backgrounds and the fills of the raised, overlay
+and dialog levels, at rest, under `FillHover` and under `FillPressed`:
+
+| Token | Also solved on | Standard | High |
+|---|---|---|---|
+| `SecondaryLabel` | the same surfaces under an accent tint (a soft selection) | 4.5:1 | 7:1 |
+| `AccentText`, `Link` | | 4.5:1 | 7:1 |
+| `Danger`, `Warning`, `Success`, `Info` | their own `…Background`, in the same three states | 4.5:1 | 7:1 |
+| `OnAccent` on `Accent`, `SelectedLabel` on `SelectedBackground` | solid fills, with no wash over them | 4.5:1 | 7:1 |
+
+* `TertiaryLabel` and `Placeholder` are solved at rest only: they are for
+  disabled text and for hints in an empty field. Do not put them on a part
+  that takes a hover or pressed wash.
+* The accent tint is at most 12% of `Accent` in light appearance and 16% in
+  dark, and weaker (down to 6%) where the text would otherwise move far from
+  its resting colour. There is no token for it. If you draw your own, 6% is
+  the strength every kit is tested at. `AccentText` is not solved on a tint.
+* The washes have the same strength at both contrasts: `FillHover` 5% (6% in
+  dark) and `FillPressed` 8% (10%). A stronger wash at high contrast would
+  take back the contrast the person asked for. The empty track of a kit's
+  slider, progress bar and switch is therefore filled with `Separator`, which
+  does get stronger.
+* At high contrast the accent moves and its label stays. The exception is a
+  dark label on a light accent in light appearance, where a 7:1 accent would
+  fall below 3:1 against the window. There the label turns white and the
+  accent darkens.
+* A status colour is text first. On a prominent destructive button, where
+  `Danger` is the fill, a kit's label is `ControlBackground`, which `Danger`
+  is solved against.
+
+All of this applies to themes built from a kit, and to what Aluminium draws:
+the themed tier and the composed components. The platform presets are not
+changed by it, and a native control draws its own hover, press and selection
+in any theme. With `Accent::System` the platform also decides the accent,
+its label, `Link` and `AccentText`, at either contrast.
 
 The built theme's `layout.min_hit_target` is the platform's minimum
 (20pt on macOS, 32 on Windows, 34 on GNOME), never the kit's own smallest

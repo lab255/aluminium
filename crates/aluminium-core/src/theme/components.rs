@@ -1,7 +1,8 @@
 //! Component styles for the themed tier: per-control, per-state tables
 //! written against the theme's tokens.
 //!
-//! [`Components::standard`] is the one table every built-in theme uses.
+//! [`Components::standard`] is the one table every built-in theme uses
+//! (a design kit fills the slider, progress and switch tracks differently).
 //! It refers to colour and metric tokens, never copied values, so a theme
 //! (or a design kit) only has to produce tokens: editing a palette or a
 //! metric restyles every control and container that refers to it.

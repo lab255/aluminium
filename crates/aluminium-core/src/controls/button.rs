@@ -147,6 +147,13 @@ fn build(props: ButtonProps, on_click: Option<Rc<dyn Fn()>>, common: Common) -> 
                 let danger = Some(ColorToken::Danger.into());
                 if variant == ButtonStyle::Prominent {
                     style.rest.background = danger;
+                    // A kit solves its danger colour to read on its control
+                    // background, so the reverse reads too, at either
+                    // contrast; the text on the accent need not. A platform
+                    // preset keeps the platform's white.
+                    if t.native_palette.is_none() {
+                        style.rest.foreground = Some(ColorToken::ControlBackground.into());
+                    }
                 } else {
                     style.rest.foreground = danger;
                 }

@@ -29,9 +29,13 @@
 //!    [`TypeScale`], [`ThemeMetrics`], [`LayoutMetrics`], [`Elevations`]
 //!    and [`Motion`]. Every text colour is chosen by contrast against the
 //!    background it sits on, so `on_accent` is white or near-black as the
-//!    accent requires, never assumed.
+//!    accent requires, never assumed. Secondary, accent, link and status
+//!    text is then solved again under the hover and pressed washes, so it
+//!    reads in every state: 4.5:1, or 7:1 at high contrast.
 //! 3. **Component styles.** The same token-written [`Components`] table
-//!    every preset uses, so a kit only has to produce tokens.
+//!    every preset uses, so a kit only has to produce tokens. One
+//!    difference: a kit's slider, progress and switch tracks are filled
+//!    with the separator colour.
 //!
 //! A kit changes appearance, not behaviour: the built theme's [`Idiom`] is
 //! the platform's (`DESIGN_SYSTEM.md` §2.4), and its control tier is
@@ -53,6 +57,8 @@ mod contrast;
 #[cfg(feature = "wire")]
 mod serde_impls;
 
+#[cfg(test)]
+mod states_tests;
 #[cfg(test)]
 mod tests;
 

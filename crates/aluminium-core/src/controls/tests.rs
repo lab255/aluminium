@@ -1103,6 +1103,50 @@ fn a_destructive_themed_button_is_drawn_in_the_danger_colour() {
     assert_ne!(keep, delete);
 }
 
+/// A prominent destructive button's text reads on its fill in every kit, at
+/// both contrasts: it takes the kit's control background, which the danger
+/// colour is solved against, not the text on the accent (near-black on a
+/// light accent). A platform preset keeps the platform's text on accent.
+#[test]
+fn a_prominent_destructive_buttons_text_reads_on_its_fill() {
+    use crate::protocol::{ButtonRole, ButtonStyle, Rgba};
+    use crate::theme::kit::color_space::contrast_ratio;
+    use crate::theme::kit::DesignKit;
+    use crate::theme::{Contrast, Theme};
+    let text_and_fill = |theme: Theme| {
+        let ui = ui(move || {
+            ThemeScope::new(
+                theme.clone(),
+                Button::new("Delete")
+                    .button_style(ButtonStyle::Prominent)
+                    .role(ButtonRole::Destructive)
+                    .test_id("delete")
+                    .control_style(ControlStyle::Themed),
+            )
+            .into()
+        });
+        let text = ui.widget(ui.find_by_text("Delete").unwrap()).text_color;
+        let fill = ui.widget(ui.find_by_test_id("delete").unwrap()).background;
+        (text.expect("a colour"), fill.expect("a fill"))
+    };
+    for kit in [
+        DesignKit::aluminium(),
+        DesignKit::fluent(),
+        DesignKit::graphite(),
+        DesignKit::sorbet(),
+        DesignKit::paper(),
+    ] {
+        for (contrast, min) in [(Contrast::Standard, 4.5), (Contrast::High, 7.0)] {
+            let (text, fill) = text_and_fill(kit.clone().contrast(contrast).build());
+            let ratio = contrast_ratio(text, fill);
+            assert!(ratio >= min, "{} {contrast:?}: {ratio:.2}:1", kit.name);
+        }
+    }
+    // Fluent's control background is translucent, so this tells the two apart.
+    let (text, _) = text_and_fill(Theme::fluent());
+    assert_eq!(text, Rgba::rgb(255, 255, 255));
+}
+
 /// A radio row shows hover under the pointer.
 #[test]
 fn a_themed_radio_row_shows_hover() {
