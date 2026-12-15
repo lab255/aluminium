@@ -250,6 +250,57 @@ fn earlier_status_menus_keep_their_handlers_for_a_bounded_number_of_rebuilds() {
     assert_eq!(*ran.borrow(), [0, 1]);
 }
 
+/// The menu on screen never expires: its items run after any number of
+/// rebuilds. Once another menu is shown it goes by age like the rest, so
+/// what is kept stays bounded.
+#[test]
+fn the_menu_on_screen_keeps_its_handlers_however_often_it_is_rebuilt() {
+    let polls = signal(0u32);
+    let ran: Rc<RefCell<Vec<u32>>> = Rc::default();
+    // Dropped with its menu's handlers.
+    let kept = Rc::new(());
+    let (log, k) = (ran.clone(), kept.clone());
+    let mut ui = HeadlessUi::new(App::new().quit_on_last_window_closed(false).status_item(
+        move || {
+            let n = polls.get();
+            let (log, k) = (log.clone(), k.clone());
+            StatusItem::new("Poller").menu(Menu::new("").item(MenuItem::new("Poll", move || {
+                let _ = &k;
+                log.borrow_mut().push(n)
+            })))
+        },
+    ));
+    let (id, item) = ui.status_item("Poller").unwrap();
+    let poll = |ui: &HeadlessUi| {
+        let menu = ui.chrome.status_items[&id].menu.clone().unwrap();
+        find_item(&menu, "Poll").unwrap().id
+    };
+    let choose = |ui: &mut HeadlessUi, item| ui.deliver(Event::MenuAction { item, window: None });
+    let seen = find_item(item.menu.as_ref().unwrap(), "Poll").unwrap().id;
+    ui.deliver(Event::StatusMenuShown { id, item: seen });
+    for n in 1..=100 {
+        polls.set(n);
+        ui.flush();
+    }
+    choose(&mut ui, seen);
+    assert_eq!(*ran.borrow(), [0], "the command on screen ran");
+    let handlers = Rc::strong_count(&kept);
+    assert!(
+        handlers < 40,
+        "only the shown menu is kept beyond the last 32: {handlers}"
+    );
+
+    let next = poll(&ui);
+    ui.deliver(Event::StatusMenuShown { id, item: next });
+    polls.set(101);
+    ui.flush();
+    choose(&mut ui, seen);
+    assert_eq!(*ran.borrow(), [0], "the menu shown before is gone");
+    choose(&mut ui, next);
+    assert_eq!(*ran.borrow(), [0, 100]);
+    assert!(Rc::strong_count(&kept) <= handlers);
+}
+
 // ---- alert modality --------------------------------------------------------------
 
 fn two_window_app(options: impl Fn() -> AlertOptions + 'static) -> HeadlessUi {

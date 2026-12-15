@@ -205,6 +205,7 @@ fn index_event(value: &Event) -> u8 {
         Event::StatusItemClicked { .. } => 33,
         Event::Reopen { .. } => 34,
         Event::QuitRequested => 35,
+        Event::StatusMenuShown { .. } => 36,
     }
 }
 
@@ -1212,8 +1213,12 @@ fn every_variant_encodes_as_its_declaration_index() {
             has_visible_windows: false,
         },
         Event::QuitRequested,
+        Event::StatusMenuShown {
+            id: StatusItemId(1),
+            item: MenuItemId(1),
+        },
     ];
-    assert_eq!(samples.len(), 36, "one sample per variant of Event");
+    assert_eq!(samples.len(), 37, "one sample per variant of Event");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_event(value) as usize,

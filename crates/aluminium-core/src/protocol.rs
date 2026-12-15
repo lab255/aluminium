@@ -1878,6 +1878,15 @@ pub enum Event {
     /// running without windows; a batch without `Quit` means the app
     /// refused. See "Termination" in the contract.
     QuitRequested,
+    /// The menu of status item `id` came on screen; `item` is any item of
+    /// it. The core keeps the handlers of that menu's items, however many
+    /// newer menus it sends, until it hears that another is shown. Also
+    /// reported when a menu on screen is updated in place, since its items
+    /// then have new ids. Not needed for a menu without items.
+    StatusMenuShown {
+        id: StatusItemId,
+        item: MenuItemId,
+    },
 }
 
 /// Font parameters that affect text measurement.
