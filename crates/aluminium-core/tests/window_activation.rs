@@ -665,3 +665,37 @@ fn a_windowless_alert_without_the_capability_completes_with_no_button() {
     assert!(ui.alerts.is_empty());
     assert_eq!(*answers.borrow(), [None]);
 }
+
+/// Nothing activates a `Prohibited` app, also where the backend cannot be
+/// told the policy (GTK): no window asks for the foreground, whatever its
+/// own `activation` says, and `focus()` sends nothing.
+#[test]
+fn a_prohibited_app_never_asks_for_the_foreground() {
+    let sent = |policy, knows_policy| {
+        let mut caps = headless_capabilities();
+        caps.activation_policy = knows_policy;
+        let window = |title: &str| {
+            Window::new(title, || Text::new("hi").into()).activation(WindowActivation::Always)
+        };
+        let later = Rc::new(RefCell::new(Some(window("Later"))));
+        let first = Window::new("First", move || {
+            let later = later.clone();
+            Button::new("Open")
+                .on_click(move || open_window(later.borrow_mut().take().unwrap()).focus())
+                .into()
+        })
+        .activation(WindowActivation::Always);
+        let app = App::new().activation_policy(policy).window(first);
+        let mut ui = HeadlessUi::with_capabilities(app, caps);
+        ui.click("Open");
+        let activations = [1, 2].map(|id| ui.windows[&WindowId(id)].activation);
+        (activations, ui.chrome.focus_requests.len())
+    };
+    use WindowActivation::{Always, Never};
+    let policy = ActivationPolicy::Prohibited;
+    assert_eq!(sent(policy, false), ([Never, Never], 0));
+    // This backend keeps the promise itself.
+    assert_eq!(sent(policy, true), ([Always, Always], 1));
+    let policy = ActivationPolicy::Regular;
+    assert_eq!(sent(policy, false), ([Always, Always], 1));
+}

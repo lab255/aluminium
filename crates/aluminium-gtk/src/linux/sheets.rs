@@ -19,6 +19,10 @@
 //!   window, which they block themselves, and take no grab: an app-modal
 //!   one makes every other window insensitive the same way (its own
 //!   window is left alone; it would make the dialog insensitive too).
+//!
+//! All of this stops the pointer and the keyboard. What assistive
+//! technology does reaches a control directly: see `refuse`, which asks
+//! [`Sheets::blocks`].
 
 use super::Shared;
 use gtk4::prelude::*;
@@ -31,6 +35,9 @@ pub(crate) struct Sheets {
     app_modal: usize,
     /// The windows showing an app-modal in-window dialog, once per dialog.
     in_window: Vec<gtk4::Window>,
+    /// The windows showing an in-window dialog that blocks only them, once
+    /// per dialog.
+    inside: Vec<gtk4::Window>,
     /// The windows blocked for them, each with its sensitivity before the
     /// block, which is what unblocking gives back.
     blocked: Vec<(gtk4::Window, bool)>,
@@ -49,7 +56,15 @@ impl Sheets {
     /// Whether a dialog blocks `window`, or the whole app.
     pub(crate) fn blocks(&self, window: Option<&gtk4::Window>) -> bool {
         let sheet = |g: &SheetGroup| Some(&g.owner) == window;
-        self.app_modal > 0 || !self.in_window.is_empty() || self.groups.iter().any(sheet)
+        self.app_modal > 0
+            || !self.in_window.is_empty()
+            || self.groups.iter().any(sheet)
+            || self.inside.iter().any(|owner| Some(owner) == window)
+    }
+
+    /// Whether a dialog blocks anything.
+    pub(crate) fn any(&self) -> bool {
+        self.blocks(None) || !self.groups.is_empty() || !self.inside.is_empty()
     }
 }
 
@@ -157,6 +172,26 @@ pub(crate) fn end_modal_in(shared: &Shared, owner: &gtk4::Window) {
     sync(shared);
 }
 
+/// A dialog drawn inside `owner`, which it blocks, goes up. Pair with
+/// [`end_in`].
+#[cfg(feature = "libadwaita")]
+pub(crate) fn begin_in(shared: &Shared, owner: &gtk4::Window) {
+    shared.sheets.borrow_mut().inside.push(owner.clone());
+    sync(shared);
+}
+
+/// A dialog drawn inside `owner` ended.
+#[cfg(feature = "libadwaita")]
+pub(crate) fn end_in(shared: &Shared, owner: &gtk4::Window) {
+    {
+        let mut sheets = shared.sheets.borrow_mut();
+        if let Some(index) = sheets.inside.iter().position(|w| w == owner) {
+            sheets.inside.remove(index);
+        }
+    }
+    sync(shared);
+}
+
 /// Windows were presented: an app-modal dialog drawn inside a window
 /// blocks those too (a timer or a worker may open one while it is up).
 pub(crate) fn windows_presented(shared: &Shared) {
@@ -208,4 +243,5 @@ fn sync(shared: &Shared) {
     for window in block {
         window.set_sensitive(false);
     }
+    super::refuse::sync(shared);
 }

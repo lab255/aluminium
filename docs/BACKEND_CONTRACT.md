@@ -2015,7 +2015,9 @@ rule for one window. Requires `window_activation`: without it the core sends
   `Accessory` app either. It still opens in front and focused when the app
   is the active one already.
 
-Nothing overrides `Prohibited`. When one batch opens several windows, one
+Nothing overrides `Prohibited`. A backend without `activation_policy` (GTK)
+never hears of it, so the core keeps the promise there: it sends `Never` for
+every window, and no `FocusWindow`. When one batch opens several windows, one
 that activates the app is enough.
 
 What the platforms allow:

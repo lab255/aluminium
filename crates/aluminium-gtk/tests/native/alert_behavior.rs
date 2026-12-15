@@ -2,10 +2,10 @@
 //! whether a new window asks for the focus (`WindowActivation`), through
 //! real X input. What the blocking behaviours block is in `review_c`.
 
-use crate::harness::Case;
+use crate::harness::{self, Case};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{AlertBehavior, WindowActivation};
+use aluminium_core::protocol::{ActivationPolicy, AlertBehavior, WidgetKind, WindowActivation};
 use aluminium_core::{AlertOptions, HeuristicMeasurer, WidgetId, WindowId};
 use aluminium_gtk::GtkTestDriver;
 use gtk4::prelude::*;
@@ -37,6 +37,19 @@ pub const CASES: &[Case] = &[
         "window_activation_tells_the_window_manager",
         window_activation_tells_the_window_manager,
     ),
+    (
+        "a_prohibited_app_never_asks_for_the_foreground",
+        a_prohibited_app_never_asks_for_the_foreground,
+    ),
+    (
+        "a_blocked_window_refuses_assistive_input",
+        a_blocked_window_refuses_assistive_input,
+    ),
+    (
+        "an_app_wide_alert_refuses_assistive_answers_to_others",
+        an_app_wide_alert_refuses_assistive_answers_to_others,
+    ),
+    ("app_wide_alerts_take_turns", app_wide_alerts_take_turns),
 ];
 
 const SETTLE: Duration = Duration::from_millis(400);
@@ -315,4 +328,312 @@ fn window_activation_tells_the_window_manager() {
         assert_eq!(driver.activations(), asked, "{activation:?}");
     }
     assert!(driver.window(WindowId(4)).expect("the last").is_active());
+}
+
+/// Nothing overrides `Prohibited`: no window asks for the foreground, not
+/// by `Always` and not by `focus()`.
+fn a_prohibited_app_never_asks_for_the_foreground() {
+    fn window(title: &str) -> Window {
+        Window::new(title, || Text::new("hi").into())
+            .size(300.0, 200.0)
+            .activation(WindowActivation::Always)
+    }
+    let app = App::new().activation_policy(ActivationPolicy::Prohibited);
+    let mut driver = boot(app.window(window("First")));
+    assert_eq!(driver.window_user_time(ONE), Some(0));
+    let ui = driver.core().handle();
+    ui.run_on_ui(|| open_window(window("Later")).focus())
+        .unwrap();
+    driver.pump(SETTLE);
+    assert!(driver.window(TWO).expect("Later").is_visible());
+    assert_eq!(driver.activations(), 0);
+}
+
+/// One control of each kind, each logging what the user does to it, with
+/// the button that asks; and window "Two", which asks too.
+fn form() -> GtkTestDriver {
+    logged();
+    let ask = |name: &str| {
+        Button::new(format!("Ask {name}")).on_click(|| {
+            show(NEXT.with(|n| n.borrow_mut().take()).expect("an alert"));
+        })
+    };
+    let one = Window::new("One", move || {
+        Column::new()
+            .child(Button::new("Press").on_click(|| log("press")))
+            .child(ask("One"))
+            .child(Checkbox::new("Check").on_toggle(|on| log(format!("check {on}"))))
+            .child(Switch::new().on_toggle(|on| log(format!("switch {on}"))))
+            .child(Slider::new(0.0, 10.0).on_change(|v| log(format!("slider {v}"))))
+            .child(NumberInput::new(0.0, 10.0).on_change(|v| log(format!("number {v}"))))
+            .child(
+                TextInput::new()
+                    .text(|| "field".into())
+                    .on_input(|t| log(format!("field {t}"))),
+            )
+            .child(
+                TextArea::new()
+                    .text(|| "area".into())
+                    .on_input(|t| log(format!("area {t}"))),
+            )
+            .child(Select::new(["Pear", "Plum"]).on_select(|i| log(format!("select {i}"))))
+            .child(RadioGroup::new(["Small", "Large"]).on_select(|i| log(format!("radio {i}"))))
+            .child(
+                Surface::new()
+                    .a11y_label("Card")
+                    .on_click(|| log("card"))
+                    .child(Text::new("card")),
+            )
+            .into()
+    })
+    .size(460.0, 720.0)
+    .toolbar(|| {
+        Toolbar::new().item(
+            ToolbarItem::button("Pin")
+                .checked(|| false)
+                .on_action(|| log("pin")),
+        )
+    });
+    let two = Window::new("Two", move || ask("Two").into()).size(400.0, 440.0);
+    boot(App::new().window(one).window(two))
+}
+
+/// The only widget of `kind`.
+fn only(driver: &GtkTestDriver, kind: WidgetKind) -> WidgetId {
+    let mut found = driver.widgets().into_iter().filter(|(_, k)| *k == kind);
+    found.next().expect("one of them").0
+}
+
+/// Everything assistive technology can do to window One.
+fn assistive_input(driver: &mut GtkTestDriver) {
+    use WidgetKind as K;
+    let act = |driver: &mut GtkTestDriver, id| {
+        driver.a11y_do_action(id, 0).expect("AT-SPI");
+    };
+    let press = find_text(driver, "Press");
+    act(driver, press);
+    for kind in [K::Switch, K::Surface] {
+        let id = only(driver, kind);
+        act(driver, id);
+    }
+    for (kind, value) in [(K::Slider, 7.0), (K::NumberInput, 3.0)] {
+        let id = only(driver, kind);
+        driver.a11y_set_value(id, value).expect("AT-SPI");
+    }
+    for (kind, text) in [(K::TextInput, "spoken"), (K::TextArea, "dictated")] {
+        let id = only(driver, kind);
+        driver.a11y_set_text(id, text).expect("AT-SPI");
+    }
+    driver.a11y_press_named("Pin").expect("a toolbar button");
+    // GTK offers no action on these yet: what one would do.
+    let check = driver.native_widget(only(driver, K::Checkbox));
+    let check = check.and_downcast::<gtk4::CheckButton>();
+    check.expect("a check button").activate();
+    let rows = driver.native_widget(only(driver, K::RadioGroup));
+    let large = rows.and_then(|rows| rows.last_child());
+    large.expect("its second row").activate();
+    drop_down(driver).set_selected(1);
+    driver.pump(SETTLE);
+}
+
+fn drop_down(driver: &GtkTestDriver) -> gtk4::DropDown {
+    let native = driver.native_widget(only(driver, WidgetKind::Select));
+    native.and_downcast().expect("a drop-down")
+}
+
+/// What window One's controls hold.
+fn values(driver: &GtkTestDriver) -> Vec<String> {
+    use WidgetKind as K;
+    let kinds = [
+        K::Checkbox,
+        K::Switch,
+        K::Slider,
+        K::NumberInput,
+        K::TextInput,
+        K::TextArea,
+        K::Select,
+        K::RadioGroup,
+    ];
+    kinds
+        .iter()
+        .map(|kind| {
+            let s = driver.snapshot(only(driver, *kind)).expect("a snapshot");
+            let text = s.text.filter(|_| *kind != K::Checkbox);
+            format!("{:?} {:?} {:?} {text:?}", s.checked, s.value, s.selected)
+        })
+        .collect()
+}
+
+/// AT-SPI acts on the widget itself, past the grab and libadwaita's
+/// overlay: the backend refuses it in a window an alert blocks, whatever
+/// blocks it. The control keeps its value, the app hears nothing, and the
+/// window is not drawn disabled.
+fn a_blocked_window_refuses_assistive_input() {
+    if !harness::accessibility_bus_available() {
+        return;
+    }
+    type Show = fn(&mut GtkTestDriver);
+    let blocks: [(&str, Show); 3] = [
+        ("the window's", |driver| {
+            ask(driver, "One", "Alert", AlertBehavior::Block)
+        }),
+        ("another window's, app-wide", |driver| {
+            ask(driver, "Two", "Alert", AlertBehavior::BlockApp)
+        }),
+        ("none's", |driver| {
+            let ui = driver.core().handle();
+            ui.run_on_ui(|| show(AlertOptions::new("Alert"))).unwrap();
+            driver.pump(SETTLE);
+        }),
+    ];
+    for (whose, show) in blocks {
+        println!("    {whose}");
+        let mut driver = form();
+        let before = values(&driver);
+        show(&mut driver);
+        assert!(alert(&driver, "Alert").is_some(), "{whose}");
+        let one = driver.window(ONE).expect("One");
+        let looks_disabled = !one.is_sensitive();
+        assistive_input(&mut driver);
+        assert_eq!(values(&driver), before, "{whose}");
+        // The list does not stay open over the alert, nor the window close.
+        drop_down(&driver).activate();
+        one.close();
+        driver.pump(SETTLE);
+        let list = drop_down(&driver).last_child().expect("its list");
+        assert!(!list.is_visible(), "{whose}");
+        assert_eq!(logged(), [""; 0], "{whose}");
+        // Only an alert inside another window makes this one insensitive.
+        let inside_two = driver
+            .alert_window(alert(&driver, "Alert").unwrap())
+            .is_none()
+            && whose.starts_with("another");
+        assert_eq!(looks_disabled, inside_two, "{whose}");
+
+        answer(&mut driver, "Alert");
+        assert_eq!(logged(), ["Alert: Some(0)"], "{whose}");
+        assert_eq!(values(&driver), before, "{whose}");
+        assistive_input(&mut driver);
+        let mut now = logged();
+        now.sort();
+        assert_eq!(
+            now,
+            [
+                // GTK deletes the old text, then inserts the new.
+                "area ",
+                "area dictated",
+                "card",
+                "check true",
+                "field ",
+                "field spoken",
+                "number 3",
+                "pin",
+                "press",
+                "radio 1",
+                "select 1",
+                "slider 7",
+                "switch true"
+            ],
+            "{whose}, answered"
+        );
+    }
+}
+
+/// An alert that is up under one that blocks the whole app takes no
+/// assistive press either, a notice and a window's own alert alike.
+fn an_app_wide_alert_refuses_assistive_answers_to_others() {
+    if !harness::accessibility_bus_available() {
+        return;
+    }
+    let named = |title: &str, button: &str, behavior| {
+        let options = AlertOptions::new(title).behavior(behavior);
+        options.button(AlertButton::new(button))
+    };
+    let mut driver = two_windows();
+    for (from, title, button, behavior) in [
+        ("One", "Notice", "Noted", AlertBehavior::NonBlocking),
+        ("Two", "Sheet", "Agreed", AlertBehavior::Block),
+    ] {
+        NEXT.with(|n| *n.borrow_mut() = Some(named(title, button, behavior)));
+        let from = find_text(&driver, &format!("Ask {from}"));
+        driver.perform(from, NativeAction::Click);
+        driver.pump(SETTLE);
+    }
+    let app = named("App", "Done", AlertBehavior::Block);
+    let ui = driver.core().handle();
+    ui.run_on_ui(move || show(app)).unwrap();
+    driver.pump(SETTLE);
+    for button in ["Noted", "Agreed"] {
+        driver.a11y_press_named(button).expect("the button");
+    }
+    driver.pump(SETTLE);
+    assert_eq!(logged(), [""; 0]);
+    assert_eq!(driver.alerts().len(), 3);
+    for (button, says) in [
+        ("Done", "App: Some(0)"),
+        ("Noted", "Notice: Some(0)"),
+        ("Agreed", "Sheet: Some(0)"),
+    ] {
+        driver.a11y_press_named(button).expect("the button");
+        driver.pump(SETTLE);
+        assert_eq!(logged(), [says]);
+    }
+}
+
+/// Alerts that block the whole app show one at a time, from a window or
+/// from none, and the one up takes its answer, also after a window opened
+/// under it.
+fn app_wide_alerts_take_turns() {
+    thread_local! {
+        static ASK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    let app_wide = |title: &str| AlertOptions::new(title).behavior(AlertBehavior::BlockApp);
+    for windowed_first in [true, false] {
+        logged();
+        // Asks from window One's own timer: its button is blocked.
+        let one = Window::new("One", move || {
+            let timer = interval(20, move || {
+                if ASK.take() {
+                    show(app_wide("Windowed"));
+                }
+            });
+            std::mem::forget(timer);
+            Text::new("one").into()
+        });
+        let mut driver = boot(App::new().window(one.size(400.0, 440.0)));
+        let request = |driver: &mut GtkTestDriver, windowed: bool| {
+            match windowed {
+                true => ASK.set(true),
+                false => {
+                    let ui = driver.core().handle();
+                    ui.run_on_ui(|| show(AlertOptions::new("None"))).unwrap();
+                }
+            }
+            driver.pump(SETTLE);
+        };
+        request(&mut driver, windowed_first);
+        request(&mut driver, !windowed_first);
+        let (first, second) = match windowed_first {
+            true => ("Windowed", "None"),
+            false => ("None", "Windowed"),
+        };
+        for (title, waiting) in [(first, Some(second)), (second, None)] {
+            assert_eq!(driver.alerts().len(), 1, "one at a time");
+            let ui = driver.core().handle();
+            ui.run_on_ui(|| {
+                open_window(Window::new("Later", || Text::new("hi").into()).size(200.0, 160.0));
+            })
+            .unwrap();
+            driver.pump(SETTLE);
+            let id = alert(&driver, title).unwrap_or_else(|| panic!("{title} is up"));
+            if let Some(waiting) = waiting {
+                assert!(alert(&driver, waiting).is_none(), "{waiting} waits");
+            }
+            let widget = driver.alert_widget(id).expect("its widget");
+            assert!(widget.is_sensitive(), "{title} takes input");
+            answer(&mut driver, title);
+            assert_eq!(logged(), [format!("{title}: Some(0)")]);
+        }
+        assert!(driver.alerts().is_empty());
+    }
 }

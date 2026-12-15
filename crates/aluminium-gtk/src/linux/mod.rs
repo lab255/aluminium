@@ -80,6 +80,7 @@ mod number;
 mod palette;
 mod pointer;
 mod props;
+mod refuse;
 mod scroll;
 mod services;
 mod shape;
@@ -179,6 +180,9 @@ pub(crate) struct Shared {
     alerts: RefCell<alerts::Alerts>,
     /// Sheet groups, and what app-modal dialogs block.
     sheets: RefCell<sheets::Sheets>,
+    /// What the controls of blocked windows held before the block, or were
+    /// given by the app since (see `refuse`).
+    blocked_values: RefCell<HashMap<WidgetId, Prop>>,
     /// The environment last reported to the core.
     environment: Cell<aluminium_core::protocol::Environment>,
     /// The transaction in force while a batch is applied.
@@ -539,6 +543,7 @@ impl Shared {
             menus: RefCell::new(menu::Menus::default()),
             alerts: RefCell::new(alerts::Alerts::default()),
             sheets: RefCell::new(sheets::Sheets::default()),
+            blocked_values: RefCell::default(),
             environment: Cell::new(aluminium_core::protocol::Environment::default()),
             after_batch: RefCell::new(Vec::new()),
             transaction: Cell::new(None),
@@ -690,9 +695,10 @@ pub(crate) fn run(core: UiCore, application_id: Option<&str>) -> Result<(), AluE
 
 /// Translate one backend event into a core round-trip. Every GTK signal
 /// handler funnels through here; the `suppress` check drops programmatic
-/// echoes emitted while a batch is being applied.
+/// echoes emitted while a batch is being applied, and `refuse` the input of
+/// a window under an alert.
 pub(crate) fn dispatch(shared: &Rc<Shared>, event: Event) {
-    if shared.suppress.get() {
+    if shared.suppress.get() || refuse::refuses(shared, &event) {
         return;
     }
     if let Some(log) = shared.event_log.borrow_mut().as_mut() {
@@ -736,6 +742,9 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
     shared.css.flush();
     keys::refresh_defaults(shared);
     shared.suppress.set(false);
+    if shared.sheets.borrow().any() {
+        refuse::sync(shared);
+    }
 
     run_after_batch(shared);
     // Exactly one completion per request, even when its window closed.

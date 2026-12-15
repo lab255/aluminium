@@ -281,6 +281,22 @@ impl GtkTestDriver {
         a11y::atspi::do_action(&self.shared, id, index)
     }
 
+    /// Set `id`'s value over AT-SPI, as a screen reader does.
+    pub fn a11y_set_value(&mut self, id: WidgetId, value: f64) -> Result<(), String> {
+        a11y::atspi::set_value(&self.shared, id, value)
+    }
+
+    /// Replace `id`'s text over AT-SPI, as a screen reader does.
+    pub fn a11y_set_text(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
+        a11y::atspi::set_text(&self.shared, id, text)
+    }
+
+    /// Perform over AT-SPI the first action of the object named `name`, in
+    /// any window of the app, its dialogs included.
+    pub fn a11y_press_named(&mut self, name: &str) -> Result<(), String> {
+        a11y::atspi::press_named(name)
+    }
+
     /// The layout metrics this backend gives the core.
     pub fn layout_metrics(&self) -> aluminium_core::theme::LayoutMetrics {
         use aluminium_core::metrics::PlatformMetrics;

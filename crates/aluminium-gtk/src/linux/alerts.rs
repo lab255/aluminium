@@ -29,9 +29,13 @@
 //!   visible.
 //! * **Order.** Alerts are presented after the batch that asked, one at a
 //!   time per window, in the order asked; the next is presented when the
-//!   one before it completes. A blocking one does not wait for a notice. A
-//!   notice waits for what blocks its window or the whole app, file panels
-//!   included: GTK would put it under that block.
+//!   one before it completes. While one that blocks the whole app is up,
+//!   nothing else is: a second would disable the first, or cover it. A
+//!   blocking one does not wait for a notice. A notice waits for what
+//!   blocks its window or the whole app, file panels included: GTK would
+//!   put it under that block.
+//! * **Under an app-wide one.** An alert that is up keeps its place and its
+//!   look; its buttons do nothing until that one ends ([`hold_buttons`]).
 //! * **Completion.** Exactly one `AlertCompleted` per alert, unless its
 //!   window closes first: then it is taken down (or dropped from the
 //!   queue) and nothing is reported.
@@ -82,6 +86,8 @@ pub(crate) struct ShownAlert {
     #[cfg(feature = "libadwaita")]
     pub adw_dialog: Option<libadwaita::AlertDialog>,
     modality: Modality,
+    /// Its buttons do nothing for now ([`hold_buttons`]).
+    held: bool,
 }
 
 impl Alerts {
@@ -110,15 +116,38 @@ enum Modality {
     Sheet(gtk4::Window),
     /// `GtkAlertDialog`, app-modal: GTK's grab.
     AppModal,
-    /// Drawn inside its window, which it blocks itself.
+    /// Drawn inside this window, which it blocks itself.
     #[cfg(feature = "libadwaita")]
-    InWindow,
+    InWindow(gtk4::Window),
     /// Drawn inside this window, app-modal: the others are made insensitive.
     #[cfg(feature = "libadwaita")]
     InWindowAppModal(gtk4::Window),
 }
 
 impl ShownAlert {
+    fn blocks(&self) -> bool {
+        !matches!(self.modality, Modality::None)
+    }
+
+    /// Whether it blocks the whole app.
+    fn blocks_app(&self) -> bool {
+        match self.modality {
+            Modality::AppModal => true,
+            #[cfg(feature = "libadwaita")]
+            Modality::InWindowAppModal(_) => true,
+            _ => false,
+        }
+    }
+
+    /// What holds its buttons: its own window, or libadwaita's dialog.
+    fn root(&self) -> Option<gtk4::Widget> {
+        #[cfg(feature = "libadwaita")]
+        if let Some(dialog) = &self.adw_dialog {
+            return Some(dialog.clone().upcast());
+        }
+        self.dialog.clone().map(|dialog| dialog.upcast())
+    }
+
     /// The alert is over: it no longer blocks.
     fn end_modality(&self, shared: &Shared) {
         match &self.modality {
@@ -129,7 +158,7 @@ impl ShownAlert {
             }
             Modality::AppModal => super::sheets::end_modal(shared),
             #[cfg(feature = "libadwaita")]
-            Modality::InWindow => {}
+            Modality::InWindow(owner) => super::sheets::end_in(shared, owner),
             #[cfg(feature = "libadwaita")]
             Modality::InWindowAppModal(owner) => super::sheets::end_modal_in(shared, owner),
         }
@@ -143,12 +172,11 @@ pub(crate) struct Alerts {
     queued: VecDeque<AlertRequest>,
 }
 
-/// `ShowAlert`, after its batch: queue it for its window, and present it
-/// if nothing is on screen there.
+/// `ShowAlert`, after its batch: queue it, and present it if its turn has
+/// come.
 pub(super) fn request(shared: &Rc<Shared>, request: AlertRequest) {
-    let window = request.window;
     shared.alerts.borrow_mut().queued.push_back(request);
-    pump_window(shared, window);
+    pump_all(shared);
 }
 
 /// Return does nothing in an alert with no `Default` button: GTK would
@@ -328,6 +356,7 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
         #[cfg(feature = "libadwaita")]
         adw_dialog: None,
         modality,
+        held: false,
     });
 }
 
@@ -352,7 +381,8 @@ fn present_adw(
     sheet: bool,
 ) {
     let modality = if sheet {
-        Modality::InWindow
+        super::sheets::begin_in(shared, parent);
+        Modality::InWindow(parent.clone())
     } else {
         super::sheets::begin_modal_in(shared, parent);
         Modality::InWindowAppModal(parent.clone())
@@ -376,6 +406,7 @@ fn present_adw(
         dialog: None,
         adw_dialog: Some(dialog),
         modality,
+        held: false,
     });
 }
 
@@ -505,55 +536,68 @@ fn choose_adw(
         });
 }
 
-/// The one place that presents: the queued alerts of `window` (`None`:
-/// those with no window) whose turn it is. A completion handler that asks
-/// for another alert while one waits gets it queued behind, never shown
-/// alongside.
-fn pump_window(shared: &Rc<Shared>, window: Option<WindowId>) {
-    while let Some(request) = next(shared, window) {
+/// The one place that presents: every queued alert whose turn has come, in
+/// the order asked. Called when one is asked for and when something that
+/// blocked has ended. A completion handler that asks for another alert
+/// while one waits gets it queued behind, never shown alongside.
+pub(super) fn pump_all(shared: &Rc<Shared>) {
+    while let Some(request) = next(shared) {
         present(shared, request);
     }
 }
 
-/// The oldest queued alert of `window` that can show now: a blocking one
-/// when no blocking one is up there, a notice when nothing is, none is
-/// queued before it and nothing blocks the window.
-fn next(shared: &Shared, window: Option<WindowId>) -> Option<AlertRequest> {
-    let blocked = {
-        let state = shared.state.borrow();
-        let entry = window.and_then(|window| state.windows.get(&window));
-        let native = entry.map(|entry| entry.window.clone().upcast::<gtk4::Window>());
-        shared.sheets.borrow().blocks(native.as_ref())
+/// The oldest queued alert that can show now: none while one that blocks
+/// the whole app is up. A blocking one waits for the blocking ones of its
+/// window (or of none) before it; a notice for every one before it, and
+/// until nothing blocks its window.
+fn next(shared: &Shared) -> Option<AlertRequest> {
+    if shared
+        .alerts
+        .borrow()
+        .shown
+        .iter()
+        .any(ShownAlert::blocks_app)
+    {
+        return None;
+    }
+    let waits = |index: usize| {
+        let alerts = shared.alerts.borrow();
+        let alert = &alerts.queued[index];
+        let after = |window, blocks| window == alert.window && (blocks || !alert.blocks());
+        let blocked = || {
+            let state = shared.state.borrow();
+            let entry = alert.window.and_then(|window| state.windows.get(&window));
+            let native = entry.map(|entry| entry.window.clone().upcast::<gtk4::Window>());
+            shared.sheets.borrow().blocks(native.as_ref())
+        };
+        alerts.shown.iter().any(|a| after(a.window, a.blocks()))
+            || alerts
+                .queued
+                .range(..index)
+                .any(|a| after(a.window, a.blocks()))
+            || (!alert.blocks() && blocked())
     };
-    let mut alerts = shared.alerts.borrow_mut();
-    let up = |blocking: bool| {
-        alerts
-            .shown
-            .iter()
-            .any(|a| a.window == window && matches!(a.modality, Modality::None) != blocking)
-    };
-    let (blocking_up, notice_up) = (up(true), up(false));
-    let mut queued = (0..alerts.queued.len()).filter(|&i| alerts.queued[i].window == window);
-    let first = queued.clone().next()?;
-    let blocking = queued.find(|&i| alerts.queued[i].blocks());
-    let index = match blocking {
-        Some(index) if !blocking_up => index,
-        _ if alerts.queued[first].blocks() || blocking_up || notice_up || blocked => return None,
-        _ => first,
-    };
-    alerts.queued.remove(index)
+    let count = shared.alerts.borrow().queued.len();
+    let index = (0..count).find(|&index| !waits(index))?;
+    shared.alerts.borrow_mut().queued.remove(index)
 }
 
-/// Something that blocked has ended: present what waited for it.
-pub(super) fn pump_all(shared: &Rc<Shared>) {
-    let mut windows: Vec<Option<WindowId>> = Vec::new();
-    for alert in &shared.alerts.borrow().queued {
-        if !windows.contains(&alert.window) {
-            windows.push(alert.window);
-        }
-    }
-    for window in windows {
-        pump_window(shared, window);
+/// Hold the buttons of every alert up that does not block the whole app
+/// (`held`: something does), or let them work again.
+pub(super) fn hold_buttons(shared: &Shared, held: bool) {
+    let changed: Vec<gtk4::Widget> = {
+        let mut alerts = shared.alerts.borrow_mut();
+        let others = alerts.shown.iter_mut();
+        let changed = others.filter(|alert| !alert.blocks_app() && alert.held != held);
+        changed
+            .filter_map(|alert| {
+                alert.held = held;
+                alert.root()
+            })
+            .collect()
+    };
+    for root in changed {
+        super::refuse::hold(&root, held);
     }
 }
 

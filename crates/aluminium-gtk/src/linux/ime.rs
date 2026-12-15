@@ -186,6 +186,11 @@ pub(super) fn hold_text(shared: &Shared, id: WidgetId) -> bool {
     }
 }
 
+/// Whether a composition is open on input `id`.
+pub(super) fn composing(shared: &Shared, id: WidgetId) -> bool {
+    shared.compositions.borrow().contains_key(&id)
+}
+
 /// Forget an input's composition when the input is destroyed.
 pub(super) fn forget(shared: &Shared, id: WidgetId) {
     shared.compositions.borrow_mut().remove(&id);

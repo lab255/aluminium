@@ -517,6 +517,7 @@ fn block_refuses_assistive_input_in_its_window() {
         let up = probe.wait(|s| s.alerts.borrow().dialog.is_some());
         std::thread::sleep(Duration::from_millis(300));
         assistive_input(controls);
+        default_actions(controls);
         std::thread::sleep(Duration::from_millis(300));
         let under = probe.ask(|_| logged());
         let _ = probe.ask(|s| cancel(s.alerts.borrow().dialog));
@@ -535,6 +536,38 @@ fn block_refuses_assistive_input_in_its_window() {
         &mut driver,
         &["button", "check true", "text set", "surface"],
     );
+    let helper = std::thread::spawn(move || default_actions(controls));
+    pump_until_joined(&mut driver, helper);
+    expect_log(&mut driver, &["button", "check false", "surface"]);
+}
+
+/// The older way (MSAA), which does not ask whether the window is enabled:
+/// the default action of the button, the checkbox and the surface.
+fn default_actions([button, check, _, surface]: [isize; 4]) {
+    use windows::core::Interface;
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::{AccessibleObjectFromWindow, IAccessible};
+    use windows::Win32::UI::WindowsAndMessaging::OBJID_CLIENT;
+    // SAFETY: COM on this thread, which has no windows, and calls on a live
+    // object, released before the end.
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).unwrap();
+        for control in [button, check, surface] {
+            let mut object: Option<IAccessible> = None;
+            AccessibleObjectFromWindow(
+                HWND(control as *mut _),
+                OBJID_CLIENT.0 as u32,
+                &IAccessible::IID,
+                &mut object as *mut _ as *mut _,
+            )
+            .expect("its accessible object");
+            // Windows may refuse it itself.
+            let _ = object.unwrap().accDoDefaultAction(&VARIANT::from(0));
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        CoUninitialize();
+    }
 }
 
 /// Invoke the button and the surface, toggle the checkbox and set the text,

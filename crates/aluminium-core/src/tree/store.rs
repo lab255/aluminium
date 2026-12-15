@@ -152,6 +152,10 @@ pub(crate) struct Tree {
     /// a client's numeric weight or line height is lowered without
     /// `font_weights` or `line_height`.
     pub capabilities: crate::protocol::Capabilities,
+    /// The app's policy is `ActivationPolicy::Prohibited`, and the backend
+    /// has no `activation_policy` to keep it by: what would activate the app
+    /// is lowered in `finish`.
+    pub never_activated: bool,
     /// Client node ids that were removed; ids are never reused.
     pub retired: HashSet<NodeId>,
     pub mutations: Vec<Mutation>,
@@ -337,6 +341,24 @@ fn lower_prop(caps: &crate::protocol::Capabilities, prop: Prop) -> Option<Prop> 
     }
 }
 
+/// `mutation` as a backend that does not know the app is
+/// [`ActivationPolicy::Prohibited`](crate::protocol::ActivationPolicy::Prohibited)
+/// receives it: no window asks for the foreground, whatever its own
+/// `activation` says, and none is focused, which would activate the app.
+fn without_activation(
+    caps: &crate::protocol::Capabilities,
+    mut mutation: Mutation,
+) -> Option<Mutation> {
+    match &mut mutation {
+        Mutation::FocusWindow { .. } => return None,
+        Mutation::CreateWindow { activation, .. } if caps.window_activation => {
+            *activation = crate::protocol::WindowActivation::Never;
+        }
+        _ => {}
+    }
+    Some(mutation)
+}
+
 /// `mutation` as a backend with `caps` receives it (see [`lower_prop`]);
 /// without `window_styles` a window opens `Plain` with no subtitle, and
 /// without `window_frame_autosave` with no autosave name.
@@ -436,6 +458,7 @@ impl Tree {
             windows: Vec::new(),
             used_windows: HashSet::new(),
             capabilities: crate::protocol::Capabilities::default(),
+            never_activated: false,
             retired: HashSet::new(),
             mutations: Vec::new(),
             pending_creates: HashMap::new(),
@@ -1480,9 +1503,14 @@ impl Tree {
         }
         self.pending_creates.clear();
         let caps = self.capabilities;
+        let never_activated = self.never_activated;
         std::mem::take(&mut self.mutations)
             .into_iter()
             .filter_map(|m| lower_mutation(&caps, m))
+            .filter_map(|m| match never_activated {
+                true => without_activation(&caps, m),
+                false => Some(m),
+            })
             .collect()
     }
 
