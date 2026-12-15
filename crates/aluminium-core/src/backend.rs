@@ -1,6 +1,7 @@
 //! The backend trait implemented by each platform crate.
 
 use crate::error::AluError;
+use crate::protocol::Mutation;
 use crate::runtime::UiCore;
 
 /// A platform backend: owns the native event loop and applies mutation
@@ -17,6 +18,41 @@ pub trait Backend {
     ///    [`UiCore::handle_event`], and applying the returned mutations —
     ///    until a `Mutation::Quit` is applied.
     fn run(self, core: UiCore) -> Result<(), AluError>;
+}
+
+/// The menu updates (`SetMenuBar`, `SetStatusItem`, `SetMenuItemState`) a
+/// backend holds while a menu is open: an open menu is a snapshot (see
+/// "Menus" in the contract). It applies them, in order, once the menu has
+/// closed and its choice was reported.
+#[derive(Default, Debug)]
+pub struct HeldMenuUpdates(Vec<Mutation>);
+
+impl HeldMenuUpdates {
+    /// Hold `update` after those held so far, dropping the one it
+    /// supersedes: only the latest bar, status item or item state matters.
+    pub fn hold(&mut self, update: Mutation) {
+        self.0.retain(|held| match (held, &update) {
+            (Mutation::SetMenuBar { .. }, Mutation::SetMenuBar { .. }) => false,
+            (Mutation::SetStatusItem { id: a, .. }, Mutation::SetStatusItem { id: b, .. }) => {
+                a != b
+            }
+            (
+                Mutation::SetMenuItemState { item: a, .. },
+                Mutation::SetMenuItemState { item: b, .. },
+            ) => a != b,
+            _ => true,
+        });
+        self.0.push(update);
+    }
+
+    /// What was held, oldest first; nothing is held any more.
+    pub fn take(&mut self) -> Vec<Mutation> {
+        std::mem::take(&mut self.0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }
 
 /// Report a protocol value a backend does not handle.
@@ -81,8 +117,37 @@ fn first_unhandled_report(
 
 #[cfg(test)]
 mod tests {
-    use super::first_unhandled_report;
-    use crate::protocol::{Prop, WidgetId};
+    use super::{first_unhandled_report, HeldMenuUpdates};
+    use crate::protocol::{MenuItemId, Mutation, Prop, StatusItemId, WidgetId};
+
+    #[test]
+    fn held_menu_updates_keep_the_latest_of_each_in_order() {
+        let state = |item, enabled| Mutation::SetMenuItemState {
+            item: MenuItemId(item),
+            enabled,
+            checked: None,
+        };
+        let status = |id| Mutation::SetStatusItem {
+            id: StatusItemId(id),
+            item: None,
+        };
+        let bar = || Mutation::SetMenuBar { menus: None };
+        let mut held = HeldMenuUpdates::default();
+        for update in [
+            state(1, false),
+            bar(),
+            status(1),
+            state(2, false),
+            bar(),
+            status(2),
+            state(1, true),
+        ] {
+            held.hold(update);
+        }
+        let expected = [status(1), state(2, false), bar(), status(2), state(1, true)];
+        assert_eq!(held.take(), expected);
+        assert!(held.is_empty());
+    }
 
     #[test]
     fn unhandled_reports_each_variant_once_regardless_of_payload() {

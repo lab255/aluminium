@@ -1883,11 +1883,17 @@ pub enum Event {
     QuitRequested,
     /// The menu of status item `id` came on screen; `item` is any item of
     /// it. The core keeps the handlers of that menu's items, however many
-    /// newer menus it sends, until it hears that another is shown. Also
-    /// reported when a menu on screen is updated in place, since its items
-    /// then have new ids. Not needed for a menu without items.
+    /// newer menus it sends, until it hears that another is shown. Not
+    /// needed for a menu without items.
     StatusMenuShown {
         id: StatusItemId,
+        item: MenuItemId,
+    },
+    /// The user opened a menu of the app's menu bar; `item` is any item of
+    /// the bar. The core keeps the handlers of that bar's items, whatever
+    /// bars it sends, until another bar is shown. Not needed for a bar
+    /// without items.
+    MenuBarShown {
         item: MenuItemId,
     },
 }

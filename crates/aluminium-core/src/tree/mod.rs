@@ -116,7 +116,7 @@ pub(crate) use store::{TextOutcome, Tree};
 /// window), `ActivationPolicy::Prohibited`, and the capabilities
 /// `window_focus`, `window_frame_autosave` and `windowless_alerts` are
 /// new.
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 11;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust

@@ -23,7 +23,7 @@ use objc2::{msg_send, MainThreadMarker, Message};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSControl,
     NSControlSize, NSControlStateValueOn, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
-    NSLineBreakMode, NSResponder, NSSearchToolbarItem, NSTextView, NSView, NSWindow,
+    NSLineBreakMode, NSMenu, NSResponder, NSSearchToolbarItem, NSTextView, NSView, NSWindow,
 };
 use objc2_foundation::{
     NSDate, NSDefaultRunLoopMode, NSObjectProtocol, NSRange, NSRunLoop, NSRunLoopCommonModes,
@@ -1058,7 +1058,7 @@ impl MacosTestDriver {
     /// it itself, as the user would, through events. It runs in the menu's
     /// tracking loop, every 50 ms, until it returns `true` or the menu
     /// closes; the menu stays open until what `act` did closes it.
-    pub fn act_on_next_context_menu(&mut self, act: impl FnMut() -> bool + 'static) {
+    pub fn act_on_next_context_menu(&mut self, act: impl FnMut(&NSMenu) -> bool + 'static) {
         self.shared
             .state
             .borrow_mut()
