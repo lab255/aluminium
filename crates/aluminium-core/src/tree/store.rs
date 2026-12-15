@@ -376,6 +376,7 @@ fn lower_mutation(caps: &crate::protocol::Capabilities, mutation: Mutation) -> O
             mut style,
             mut subtitle,
             mut autosave,
+            mut activation,
         } => {
             if !caps.window_styles {
                 style = crate::protocol::WindowStyle::Plain;
@@ -383,6 +384,9 @@ fn lower_mutation(caps: &crate::protocol::Capabilities, mutation: Mutation) -> O
             }
             if !caps.window_frame_autosave {
                 autosave = String::new();
+            }
+            if !caps.window_activation {
+                activation = crate::protocol::WindowActivation::Auto;
             }
             Mutation::CreateWindow {
                 window,
@@ -398,6 +402,7 @@ fn lower_mutation(caps: &crate::protocol::Capabilities, mutation: Mutation) -> O
                 style,
                 subtitle,
                 autosave,
+                activation,
             }
         }
         other => other,
@@ -1435,6 +1440,7 @@ impl Tree {
             style,
             subtitle,
             autosave: options.autosave.clone(),
+            activation: options.activation,
         });
         self.nodes[root].is_root = true;
         self.windows.push(TreeWindow {

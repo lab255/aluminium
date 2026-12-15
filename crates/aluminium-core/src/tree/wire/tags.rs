@@ -531,6 +531,22 @@ fn index_alert_style(value: &AlertStyle) -> u8 {
     }
 }
 
+fn index_alert_behavior(value: &AlertBehavior) -> u8 {
+    match value {
+        AlertBehavior::Block => 0,
+        AlertBehavior::BlockApp => 1,
+        AlertBehavior::NonBlocking => 2,
+    }
+}
+
+fn index_window_activation(value: &WindowActivation) -> u8 {
+    match value {
+        WindowActivation::Auto => 0,
+        WindowActivation::Always => 1,
+        WindowActivation::Never => 2,
+    }
+}
+
 fn index_dialog_presentation(value: &DialogPresentation) -> u8 {
     match value {
         DialogPresentation::Modal => 0,
@@ -948,6 +964,7 @@ fn every_variant_encodes_as_its_declaration_index() {
             style: WindowStyle::Plain,
             subtitle: String::new(),
             autosave: String::new(),
+            activation: WindowActivation::Auto,
         },
         Mutation::SetWindowTitle {
             window: WindowId(1),
@@ -1019,7 +1036,7 @@ fn every_variant_encodes_as_its_declaration_index() {
             title: String::new(),
             message: String::new(),
             buttons: Vec::new(),
-            presentation: DialogPresentation::Modal,
+            behavior: AlertBehavior::Block,
         },
         Mutation::Transaction {
             duration_ms: 1,
@@ -1090,6 +1107,7 @@ fn every_variant_encodes_as_its_declaration_index() {
             title: String::new(),
             message: String::new(),
             buttons: Vec::new(),
+            behavior: AlertBehavior::Block,
         },
     ];
     assert_eq!(samples.len(), 38, "one sample per variant of Mutation");
@@ -1768,6 +1786,46 @@ fn every_variant_encodes_as_its_declaration_index() {
             tag(value),
             index_alert_style(value),
             "AlertStyle tag of {value:?}"
+        );
+    }
+    let samples: Vec<AlertBehavior> = vec![
+        AlertBehavior::Block,
+        AlertBehavior::BlockApp,
+        AlertBehavior::NonBlocking,
+    ];
+    assert_eq!(samples.len(), 3, "one sample per variant of AlertBehavior");
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_alert_behavior(value) as usize,
+            i,
+            "AlertBehavior samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_alert_behavior(value),
+            "AlertBehavior tag of {value:?}"
+        );
+    }
+    let samples: Vec<WindowActivation> = vec![
+        WindowActivation::Auto,
+        WindowActivation::Always,
+        WindowActivation::Never,
+    ];
+    assert_eq!(
+        samples.len(),
+        3,
+        "one sample per variant of WindowActivation"
+    );
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_window_activation(value) as usize,
+            i,
+            "WindowActivation samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_window_activation(value),
+            "WindowActivation tag of {value:?}"
         );
     }
     let samples: Vec<DialogPresentation> =

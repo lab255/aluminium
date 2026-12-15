@@ -14,14 +14,14 @@ use crate::backend::Backend;
 use crate::error::AluError;
 use crate::inspect::{NativeAction, WidgetSnapshot};
 use crate::protocol::{
-    AccessibilityRole, AlertButton, AlertStyle, AnimationCurve, Appearance, ButtonRole,
-    ButtonStyle, Capabilities, ControlSize, CornerRadii, CursorKind, DialogPresentation,
-    Environment, Event, FileDialogKind, FileDialogOptions, FileDialogResult, FontFamily,
-    HeuristicMeasurer, ImageFit, Key, Material, MenuItemId, MenuRole, Modifiers, Mutation,
-    NativeMenu, NativeMenuEntry, NativeMenuItem, NativeParent, PointerButton, PointerEvent,
-    PointerMask, PointerPhase, Prop, Rect, Rgba, Shadow, ShapePath, Shortcut, Stroke, TextAlign,
-    TextEdit, TextMeasurer, Truncation, WidgetId, WidgetKind, WindowAppearance, WindowBackground,
-    WindowId,
+    AccessibilityRole, AlertBehavior, AlertButton, AlertStyle, AnimationCurve, Appearance,
+    ButtonRole, ButtonStyle, Capabilities, ControlSize, CornerRadii, CursorKind, Environment,
+    Event, FileDialogKind, FileDialogOptions, FileDialogResult, FontFamily, HeuristicMeasurer,
+    ImageFit, Key, Material, MenuItemId, MenuRole, Modifiers, Mutation, NativeMenu,
+    NativeMenuEntry, NativeMenuItem, NativeParent, PointerButton, PointerEvent, PointerMask,
+    PointerPhase, Prop, Rect, Rgba, Shadow, ShapePath, Shortcut, Stroke, TextAlign, TextEdit,
+    TextMeasurer, Truncation, WidgetId, WidgetKind, WindowActivation, WindowAppearance,
+    WindowBackground, WindowId,
 };
 use crate::protocol::{NativeToolbar, WindowInsets, WindowStyle};
 use crate::runtime::{PanicPolicy, UiCore};
@@ -284,14 +284,13 @@ pub struct PendingFileDialog {
 /// An alert the core asked for and the test has not completed yet.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct PendingAlert {
-    /// `None` for an alert with no window (`ShowAppAlert`), which is
-    /// app-modal.
+    /// `None` for an alert with no window (`ShowAppAlert`).
     pub window: Option<WindowId>,
     pub style: AlertStyle,
     pub title: String,
     pub message: String,
     pub buttons: Vec<AlertButton>,
-    pub presentation: DialogPresentation,
+    pub behavior: AlertBehavior,
 }
 
 /// The context menu on screen.
@@ -356,6 +355,8 @@ pub struct FakeWindow {
     pub subtitle: String,
     /// The frame autosave name `CreateWindow` gave it; empty for none.
     pub autosave: String,
+    /// The activation override `CreateWindow` gave it.
+    pub activation: WindowActivation,
     /// The insets last reported with `WindowInsetsChanged`.
     pub insets: WindowInsets,
     /// The toolbar as last set.
@@ -474,6 +475,8 @@ pub fn headless_capabilities() -> Capabilities {
         window_focus: true,
         window_frame_autosave: true,
         windowless_alerts: true,
+        // Wave 5 B3: recorded (`FakeWindow::activation`).
+        window_activation: true,
         // WS-9 Phase D: recorded on the `FakeWindow`.
         window_background_updates: true,
         ..Capabilities::default()
@@ -649,6 +652,7 @@ impl HeadlessUi {
                     style,
                     subtitle,
                     autosave,
+                    activation,
                     ..
                 } => {
                     assert!(
@@ -683,6 +687,7 @@ impl HeadlessUi {
                             style,
                             subtitle,
                             autosave,
+                            activation,
                             insets: WindowInsets::ZERO,
                             toolbar: None,
                             toolbar_search_text: HashMap::new(),
@@ -906,7 +911,7 @@ impl HeadlessUi {
                     title,
                     message,
                     buttons,
-                    presentation,
+                    behavior,
                 } => {
                     assert!(
                         self.windows.get(&window).is_some_and(|w| w.open),
@@ -925,7 +930,7 @@ impl HeadlessUi {
                             title,
                             message,
                             buttons,
-                            presentation,
+                            behavior,
                         },
                     );
                 }
@@ -935,6 +940,7 @@ impl HeadlessUi {
                     title,
                     message,
                     buttons,
+                    behavior,
                 } => {
                     assert!(
                         self.core.capabilities().windowless_alerts,
@@ -953,7 +959,7 @@ impl HeadlessUi {
                             title,
                             message,
                             buttons,
-                            presentation: DialogPresentation::Modal,
+                            behavior,
                         },
                     );
                 }
@@ -2456,8 +2462,9 @@ impl HeadlessUi {
     /// button, `None` closes it without one.
     ///
     /// Alerts in one window are shown one at a time, in the order they were
-    /// asked for, so only the front one can be answered: completing a later
-    /// one panics. (Use [`HeadlessUi::deliver`] to model a backend that
+    /// asked for, except that a blocking alert does not wait for a
+    /// [`AlertBehavior::NonBlocking`] one: completing one that is not on
+    /// screen yet ([`HeadlessUi::alert_is_on_screen`]) panics. (Use [`HeadlessUi::deliver`] to model a backend that
     /// reports out of order.)
     pub fn complete_alert(&mut self, id: u64, button: Option<usize>) {
         let window = self
@@ -2465,11 +2472,12 @@ impl HeadlessUi {
             .get(&id)
             .unwrap_or_else(|| panic!("no alert {id} on screen"))
             .window;
-        let front = self.front_alert_in(window).expect("an alert in the window");
-        assert_eq!(
-            front, id,
-            "alert {id} is queued behind alert {front} in {window:?}; only the front alert can be answered"
-        );
+        if !self.alert_is_on_screen(id) {
+            let front = self.front_alert_in(window).expect("an alert in the window");
+            panic!(
+                "alert {id} is queued behind alert {front} in {window:?}; only an alert on screen can be answered"
+            );
+        }
         let alert = self.alerts.remove(&id).expect("alert on screen");
         assert!(
             button.is_none_or(|b| b < alert.buttons.len()),
@@ -2521,39 +2529,59 @@ impl HeadlessUi {
         self.press_alert_key(id, Key::Escape);
     }
 
-    /// The alert on screen in `window`: the earliest still pending there.
+    /// The front alert on screen in `window` (see
+    /// [`HeadlessUi::front_alert_in`]).
     pub fn front_alert(&self, window: WindowId) -> Option<u64> {
         self.front_alert_in(Some(window))
     }
 
-    /// The earliest alert pending in `window`, or, for `None`, the
-    /// earliest alert with no window.
+    /// The front alert on screen in `window`, or, for `None`, among the
+    /// alerts with no window: the earliest blocking one still pending, else
+    /// the earliest [`AlertBehavior::NonBlocking`] one.
     pub fn front_alert_in(&self, window: Option<WindowId>) -> Option<u64> {
-        self.alerts
-            .iter()
-            .filter(|(_, a)| a.window == window)
-            .map(|(id, _)| *id)
-            .min()
+        let earliest = |blocking: bool| {
+            self.alerts
+                .iter()
+                .filter(|(_, a)| a.window == window)
+                .filter(|(_, a)| (a.behavior != AlertBehavior::NonBlocking) == blocking)
+                .map(|(id, _)| *id)
+                .min()
+        };
+        earliest(true).or_else(|| earliest(false))
+    }
+
+    /// Whether alert `id` is on screen rather than waiting for another of
+    /// its window (or of the alerts with no window): a blocking alert waits
+    /// for the blocking ones asked for before it, a
+    /// [`AlertBehavior::NonBlocking`] one for every one before it.
+    pub fn alert_is_on_screen(&self, id: u64) -> bool {
+        let Some(alert) = self.alerts.get(&id) else {
+            return false;
+        };
+        let blocks = |a: &PendingAlert| a.behavior != AlertBehavior::NonBlocking;
+        !self.alerts.iter().any(|(&other, a)| {
+            other < id && a.window == alert.window && (blocks(a) || !blocks(alert))
+        })
     }
 
     /// Whether an alert keeps the user from using `window` (the modality
-    /// rule in "Alerts", `docs/BACKEND_CONTRACT.md`): an alert of that
-    /// window, a [`DialogPresentation::Modal`] alert of any window, or an
-    /// alert with no window. A `Sheet` alert blocks only its own window.
-    /// Headless still delivers whatever a test sends; this is what a
-    /// backend would refuse.
+    /// rule in "Alerts", `docs/BACKEND_CONTRACT.md`): a
+    /// [`AlertBehavior::Block`] alert of that window or of none, or a
+    /// [`AlertBehavior::BlockApp`] alert of any. Headless still delivers
+    /// whatever a test sends; this is what a backend would refuse.
     pub fn alert_blocks_window(&self, window: WindowId) -> bool {
-        self.alerts.values().any(|a| {
-            a.window == Some(window)
-                || a.window.is_none()
-                || a.presentation == DialogPresentation::Modal
+        self.alerts.values().any(|a| match a.behavior {
+            AlertBehavior::Block => a.window.is_none_or(|w| w == window),
+            AlertBehavior::BlockApp => true,
+            AlertBehavior::NonBlocking => false,
         })
     }
 
     /// Whether an alert keeps the user from opening the app's status-item
-    /// menus: never, on every backend, whatever alerts are up (the
-    /// modality rule in "Alerts", `docs/BACKEND_CONTRACT.md`). Here so
-    /// the rule has a reference to test against.
+    /// menus: never, whatever alerts are up (the modality rule in
+    /// "Alerts", `docs/BACKEND_CONTRACT.md`, with AppKit's exception for a
+    /// window's [`AlertBehavior::BlockApp`] alert). Here so the rule has a
+    /// reference to test against.
     pub fn alert_blocks_status_menus(&self) -> bool {
         false
     }

@@ -5,9 +5,7 @@
 
 use super::tags;
 use crate::components::content::{slot_tagged, Slot};
-use crate::protocol::{
-    AlertButton, AlertOptions, AlertStyle, ButtonRole, DialogPresentation, Prop,
-};
+use crate::protocol::{AlertBehavior, AlertButton, AlertOptions, AlertStyle, ButtonRole, Prop};
 use crate::style::{Align, Justify};
 use crate::theme::{use_theme, ColorToken, Idiom, Platform, Space, TextRole};
 use crate::view::{
@@ -183,6 +181,8 @@ pub struct AlertProps {
     /// The title of a "Don't ask again" checkbox (`NSAlert`'s suppression
     /// button), if the alert has one.
     pub suppression: Option<String>,
+    /// What the alert blocks until it is answered.
+    pub behavior: AlertBehavior,
 }
 
 /// A native alert with actions by role (on the platform's own alert:
@@ -245,6 +245,14 @@ impl Alert {
         self
     }
 
+    /// What the alert blocks until it is answered: its window by default.
+    /// An alert with a [`suppression`](Alert::suppression) checkbox is
+    /// drawn inside its window and always blocks just that.
+    pub fn behavior(mut self, behavior: AlertBehavior) -> Self {
+        self.props.behavior = behavior;
+        self
+    }
+
     pub fn on_choose(mut self, f: impl Fn(Option<usize>) + 'static) -> Self {
         self.on_choose = Some(Rc::new(f));
         self
@@ -280,10 +288,7 @@ impl Alert {
         let order = alert_order(idiom, &roles);
         let mut options = AlertOptions::new(self.props.title.clone())
             .style(self.props.style)
-            .presentation(match idiom.platform {
-                Platform::MacOS => DialogPresentation::Sheet,
-                _ => DialogPresentation::Modal,
-            });
+            .behavior(self.props.behavior);
         if let Some(message) = &self.props.message {
             options = options.message(message.clone());
         }

@@ -141,6 +141,27 @@ pub enum WindowBackground {
     Glass,
 }
 
+/// Whether opening a window activates the app: brings it forward, taking
+/// the keyboard from the app the user is in. Set with
+/// [`Window::activation`](crate::app::Window::activation). See "Window focus
+/// and activation" in `docs/BACKEND_CONTRACT.md`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum WindowActivation {
+    /// The windows of the app's launch activate it, and every window of an
+    /// [`ActivationPolicy::Accessory`] app. A window a regular app opens
+    /// later does not: it may come from background work. The default.
+    #[default]
+    Auto,
+    /// Opening the window activates the app, within what the platform
+    /// allows. An [`ActivationPolicy::Prohibited`] app is never activated.
+    Always,
+    /// Opening the window never activates the app. It still opens in front
+    /// and focused when the app is already the active one.
+    Never,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
@@ -910,8 +931,8 @@ pub struct Capabilities {
     /// Presents `Mutation::ShowAlert` natively (otherwise every alert
     /// completes at once with no button).
     pub alerts: bool,
-    /// Presents `DialogPresentation::Sheet` alerts and file panels as sheets
-    /// on their window.
+    /// Presents `AlertBehavior::Block` alerts and
+    /// `DialogPresentation::Sheet` file panels as sheets on their window.
     pub sheets: bool,
     /// Honours `FileDialogOptions::multiple`.
     pub file_dialog_multiple: bool,
@@ -1040,6 +1061,10 @@ pub struct Capabilities {
     /// Without it the core completes such an alert at once with no
     /// button, as for an app without `alerts`.
     pub windowless_alerts: bool,
+    /// Honours `CreateWindow`'s `activation`. Without it the core sends
+    /// [`WindowActivation::Auto`] for every window.
+    // Appended in protocol version 11.
+    pub window_activation: bool,
 }
 
 /// A settable property of a native widget.
@@ -1397,6 +1422,9 @@ pub enum Mutation {
         /// window opens at `width` and `height` and nothing is saved.
         /// Appended in protocol version 10.
         autosave: String,
+        /// Whether opening it activates the app, with
+        /// `Capabilities::window_activation`.
+        activation: WindowActivation,
     },
     SetWindowTitle {
         window: WindowId,
@@ -1522,7 +1550,7 @@ pub enum Mutation {
         title: String,
         message: String,
         buttons: Vec<AlertButton>,
-        presentation: DialogPresentation,
+        behavior: AlertBehavior,
     },
     /// Animate: the frame and animatable prop changes after this mutation
     /// in the same batch, up to the next `Transaction`, move to their new
@@ -1671,6 +1699,7 @@ pub enum Mutation {
         title: String,
         message: String,
         buttons: Vec<AlertButton>,
+        behavior: AlertBehavior,
     },
 }
 
@@ -2439,18 +2468,38 @@ impl AlertButton {
     }
 }
 
-/// Where a dialog appears.
+/// What an alert keeps the user from using until it is answered, set with
+/// [`AlertOptions::behavior`]. See "Alerts" in `docs/BACKEND_CONTRACT.md`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum AlertBehavior {
+    /// Blocks what the alert is about: its window, or every window of the
+    /// app for an alert with no window. The app's status-item menus keep
+    /// working. The default.
+    #[default]
+    Block,
+    /// Blocks every window of the app, also when the alert belongs to one
+    /// of them.
+    BlockApp,
+    /// Blocks nothing. The alert stays above its window (or above the
+    /// app's windows) until it is answered, while the user goes on
+    /// working. An alert that blocks does not wait for it.
+    NonBlocking,
+}
+
+/// Where a file dialog appears.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[non_exhaustive]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub enum DialogPresentation {
     /// App-modal, centred on its window: every window of the app is
-    /// blocked until it is answered. The default for file dialogs.
+    /// blocked until it is answered. The default.
     #[default]
     Modal,
     /// Attached to its window and modal to that window only (an AppKit
     /// sheet; a dialog owned by the window that disables just it on
-    /// Windows and GTK). The default for alerts ([`AlertOptions`]).
+    /// Windows and GTK).
     /// [`Capabilities::sheets`] says whether it is drawn attached to the
     /// window (AppKit) or as a dialog over it.
     Sheet,
@@ -2460,11 +2509,12 @@ pub enum DialogPresentation {
 /// into a [`Mutation::ShowAlert`], or a [`Mutation::ShowAppAlert`] when
 /// there is no window.
 ///
-/// The default presentation is [`DialogPresentation::Sheet`]: an alert
-/// with a window is modal to that window only (see "Alerts" in
-/// `docs/BACKEND_CONTRACT.md`). Choose [`DialogPresentation::Modal`] to
-/// block the whole app.
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// The default [`behavior`](AlertOptions::behavior) is
+/// [`AlertBehavior::Block`]: an alert blocks what it is about, its window
+/// or, with no window, the app's windows. Choose
+/// [`AlertBehavior::BlockApp`] to block the whole app from a window's
+/// alert, [`AlertBehavior::NonBlocking`] to block nothing.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
 #[non_exhaustive]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct AlertOptions {
@@ -2475,20 +2525,8 @@ pub struct AlertOptions {
     /// In display order. Empty means a single "OK" button with the
     /// `Default` role.
     pub buttons: Vec<AlertButton>,
-    /// Ignored for an alert with no window, which is always app-modal.
-    pub presentation: DialogPresentation,
-}
-
-impl Default for AlertOptions {
-    fn default() -> Self {
-        Self {
-            style: AlertStyle::default(),
-            title: String::new(),
-            message: String::new(),
-            buttons: Vec::new(),
-            presentation: DialogPresentation::Sheet,
-        }
-    }
+    /// What the alert blocks until it is answered.
+    pub behavior: AlertBehavior,
 }
 
 impl AlertOptions {
@@ -2515,8 +2553,10 @@ impl AlertOptions {
         self
     }
 
-    pub fn presentation(mut self, presentation: DialogPresentation) -> Self {
-        self.presentation = presentation;
+    /// What the alert blocks until it is answered
+    /// ([`AlertBehavior::Block`] by default).
+    pub fn behavior(mut self, behavior: AlertBehavior) -> Self {
+        self.behavior = behavior;
         self
     }
 }

@@ -199,16 +199,16 @@ fn a_second_default_or_cancel_action_becomes_an_alternate() {
 }
 
 #[test]
-fn an_alert_is_a_sheet_on_macos_only() {
-    use crate::protocol::DialogPresentation;
+fn an_alert_blocks_its_window_on_every_platform_unless_told_otherwise() {
+    use crate::protocol::AlertBehavior;
     for (_, platform) in PLATFORMS {
-        let (options, _) = save_alert().options(&Idiom::for_platform(platform));
-        let want = if platform == Platform::MacOS {
-            DialogPresentation::Sheet
-        } else {
-            DialogPresentation::Modal
-        };
-        assert_eq!(options.presentation, want, "{platform:?}");
+        let idiom = Idiom::for_platform(platform);
+        let (options, _) = save_alert().options(&idiom);
+        assert_eq!(options.behavior, AlertBehavior::Block, "{platform:?}");
+        for behavior in [AlertBehavior::BlockApp, AlertBehavior::NonBlocking] {
+            let (options, _) = save_alert().behavior(behavior).options(&idiom);
+            assert_eq!(options.behavior, behavior, "{platform:?}");
+        }
     }
 }
 

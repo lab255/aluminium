@@ -5,8 +5,8 @@
 use aluminium_core::headless::{headless_capabilities, HeadlessUi};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
-    ActivationPolicy, AlertButton, AlertOptions, ButtonRole, DialogPresentation, Event, NativeMenu,
-    NativeMenuEntry, NativeMenuItem, WindowId,
+    ActivationPolicy, AlertBehavior, AlertButton, AlertOptions, ButtonRole, Event, NativeMenu,
+    NativeMenuEntry, NativeMenuItem, WindowActivation, WindowId,
 };
 use aluminium_core::runtime::{open_window, WindowHandle};
 use aluminium_core::{show_alert, StatusItem};
@@ -325,22 +325,142 @@ fn an_alert_in_a_window_blocks_only_that_window_by_default() {
     ui.click("Ask");
     let (_, alert) = ui.only_alert();
     assert_eq!(alert.window, Some(WindowId(1)));
-    assert_eq!(alert.presentation, DialogPresentation::Sheet);
+    assert_eq!(alert.behavior, AlertBehavior::Block);
     assert!(ui.alert_blocks_window(WindowId(1)));
     assert!(!ui.alert_blocks_window(WindowId(2)));
     assert!(!ui.alert_blocks_status_menus());
 }
 
-/// `DialogPresentation::Modal` opts into blocking every window, still not
+/// `AlertBehavior::BlockApp` opts into blocking every window, still not
 /// the status menus.
 #[test]
-fn a_modal_alert_blocks_every_window_but_not_the_status_menus() {
+fn a_block_app_alert_blocks_every_window_but_not_the_status_menus() {
     let mut ui =
-        two_window_app(|| AlertOptions::new("Quit now?").presentation(DialogPresentation::Modal));
+        two_window_app(|| AlertOptions::new("Quit now?").behavior(AlertBehavior::BlockApp));
     ui.click("Ask");
+    assert_eq!(ui.only_alert().1.window, Some(WindowId(1)));
     assert!(ui.alert_blocks_window(WindowId(1)));
     assert!(ui.alert_blocks_window(WindowId(2)));
     assert!(!ui.alert_blocks_status_menus());
+}
+
+/// `AlertBehavior::NonBlocking` leaves every window usable, its own too,
+/// and still answers.
+#[test]
+fn a_non_blocking_alert_blocks_no_window() {
+    let mut ui = two_window_app(|| {
+        AlertOptions::new("Update available").behavior(AlertBehavior::NonBlocking)
+    });
+    ui.click("Ask");
+    let (id, alert) = ui.only_alert();
+    assert_eq!(alert.window, Some(WindowId(1)));
+    assert!(!ui.alert_blocks_window(WindowId(1)));
+    assert!(!ui.alert_blocks_window(WindowId(2)));
+    ui.press_alert_key(id, Key::Enter);
+    assert!(ui.alerts.is_empty());
+}
+
+/// Each behaviour for an alert with no window: the default and `BlockApp`
+/// block every window, `NonBlocking` none.
+#[test]
+fn a_windowless_alert_takes_each_behavior() {
+    for (behavior, blocks) in [
+        (None, true),
+        (Some(AlertBehavior::Block), true),
+        (Some(AlertBehavior::BlockApp), true),
+        (Some(AlertBehavior::NonBlocking), false),
+    ] {
+        let ui = HeadlessUi::new(
+            App::new()
+                .window(Window::new("Machines", || Text::new("list").into()))
+                .on_start(move |_| {
+                    let mut options = AlertOptions::new("Stop the appliance?");
+                    if let Some(behavior) = behavior {
+                        options = options.behavior(behavior);
+                    }
+                    show_alert(options, |_| {});
+                }),
+        );
+        let (_, alert) = ui.only_alert();
+        assert_eq!(alert.window, None, "{behavior:?}");
+        assert_eq!(alert.behavior, behavior.unwrap_or_default());
+        assert_eq!(ui.alert_blocks_window(WindowId(1)), blocks, "{behavior:?}");
+        assert!(!ui.alert_blocks_status_menus());
+    }
+}
+
+/// A blocking alert does not wait behind a `NonBlocking` one the user left
+/// open; a `NonBlocking` one waits for every alert before it.
+#[test]
+fn a_blocking_alert_does_not_wait_for_a_non_blocking_one() {
+    let next = Rc::new(RefCell::new(
+        [
+            AlertBehavior::NonBlocking,
+            AlertBehavior::NonBlocking,
+            AlertBehavior::Block,
+            AlertBehavior::Block,
+        ]
+        .into_iter(),
+    ));
+    let mut ui = two_window_app(move || {
+        AlertOptions::new("Note").behavior(next.borrow_mut().next().unwrap())
+    });
+    for _ in 0..4 {
+        ui.click("Ask");
+    }
+    let on_screen = |ui: &HeadlessUi| -> Vec<u64> {
+        let mut ids: Vec<u64> = ui.alerts.keys().copied().collect();
+        ids.retain(|id| ui.alert_is_on_screen(*id));
+        ids.sort();
+        ids
+    };
+    assert_eq!(on_screen(&ui), [1, 3], "the first notice and the question");
+    assert_eq!(
+        ui.front_alert(WindowId(1)),
+        Some(3),
+        "the question is in front"
+    );
+    ui.dismiss_alert(1);
+    assert_eq!(on_screen(&ui), [2, 3]);
+    ui.dismiss_alert(3);
+    assert_eq!(on_screen(&ui), [2, 4]);
+    ui.dismiss_alert(4);
+    ui.dismiss_alert(2);
+    assert!(ui.alerts.is_empty());
+}
+
+// ---- activation on open ----------------------------------------------------------
+
+/// `Window::activation` reaches the backend with the window, `Auto` by
+/// default; a backend that cannot honour it gets `Auto`.
+#[test]
+fn a_windows_activation_override_reaches_the_backend_that_honours_it() {
+    let app = || {
+        App::new()
+            .window(Window::new("Auto", || Text::new("a").into()))
+            .window(
+                Window::new("Always", || Text::new("b").into())
+                    .activation(WindowActivation::Always),
+            )
+            .window(
+                Window::new("Never", || Text::new("c").into()).activation(WindowActivation::Never),
+            )
+    };
+    let sent = |ui: &HeadlessUi| [1, 2, 3].map(|id| ui.windows[&WindowId(id)].activation);
+    assert_eq!(
+        sent(&HeadlessUi::new(app())),
+        [
+            WindowActivation::Auto,
+            WindowActivation::Always,
+            WindowActivation::Never
+        ]
+    );
+    let mut caps = headless_capabilities();
+    caps.window_activation = false;
+    assert_eq!(
+        sent(&HeadlessUi::with_capabilities(app(), caps)),
+        [WindowActivation::Auto; 3]
+    );
 }
 
 fn windowless_alert_app(answers: Rc<RefCell<Vec<Option<usize>>>>) -> App {
