@@ -108,6 +108,44 @@ pub(super) fn dump(shared: &Shared, value_of: ValueOf<'_>) -> windows::core::Res
     Ok(out)
 }
 
+/// The title a task dialog shows: the text of its main instruction.
+pub(super) fn main_instruction(dialog: HWND) -> Result<String, String> {
+    // Declared first, so dropped after every interface below.
+    let _com = ComGuard::init();
+    let failed = |e: windows::core::Error| e.to_string();
+    // SAFETY: standard in-process activation of a system COM class, then
+    // plain COM calls on it and on a live window of this process.
+    let (walker, root) = unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(failed)?;
+        let root = automation.ElementFromHandle(dialog).map_err(failed)?;
+        (automation.RawViewWalker().map_err(failed)?, root)
+    };
+    let mut seen = Vec::new();
+    let mut next = vec![root];
+    while let Some(element) = next.pop() {
+        // SAFETY: plain COM property reads and tree steps; no element where
+        // the tree ends.
+        unsafe {
+            let id = element
+                .CurrentAutomationId()
+                .unwrap_or_default()
+                .to_string();
+            let name = element.CurrentName().unwrap_or_default().to_string();
+            if id == "MainInstruction" {
+                return Ok(name);
+            }
+            seen.push(format!("{id}={name:?}"));
+            let mut child = walker.GetFirstChildElement(&element).ok();
+            while let Some(c) = child {
+                child = walker.GetNextSiblingElement(&c).ok();
+                next.push(c);
+            }
+        }
+    }
+    Err(format!("no main instruction among {}", seen.join(", ")))
+}
+
 struct Dumper<'a> {
     shared: &'a Shared,
     walker: IUIAutomationTreeWalker,
