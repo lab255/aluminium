@@ -43,6 +43,8 @@ pub struct GtkTestDriver {
     /// the pointer was before; un-hovering (or dropping the driver) moves
     /// it back.
     hover_return: Option<(WidgetId, Option<(i32, i32)>)>,
+    /// Overlay scroll bars are hidden while the timers are held.
+    pub(super) bars_hidden: Option<super::driver_e::ScrollBarsHidden>,
 }
 
 impl GtkTestDriver {
@@ -81,6 +83,7 @@ impl GtkTestDriver {
             shared,
             a11y_recorder: None,
             hover_return: None,
+            bars_hidden: None,
         })
     }
 

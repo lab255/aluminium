@@ -70,8 +70,8 @@ pub const CASES: &[Case] = &[
         holding_timers_holds_the_marquee,
     ),
     (
-        "holding_timers_leaves_fading_scroll_bars_out_of_a_capture",
-        holding_timers_leaves_fading_scroll_bars_out_of_a_capture,
+        "holding_timers_hides_overlay_scroll_bars",
+        holding_timers_hides_overlay_scroll_bars,
     ),
     (
         "indeterminate_and_window_scale_read_back",
@@ -797,9 +797,9 @@ fn holding_timers_holds_the_marquee() {
 }
 
 /// GTK shows an overlay scroll bar when its content changes and fades it out
-/// a second later: with the timers held a capture is the same before and
-/// after, and the window itself still shows the bar.
-fn holding_timers_leaves_fading_scroll_bars_out_of_a_capture() {
+/// a second later, so a picture depends on when it is taken: with the timers
+/// held the bar is hidden, and let go it is back.
+fn holding_timers_hides_overlay_scroll_bars() {
     let mut driver = boot(
         App::new().window(
             Window::new("Long", || {
@@ -832,9 +832,17 @@ fn holding_timers_leaves_fading_scroll_bars_out_of_a_capture() {
         driver.pump(Duration::from_millis(20));
     }
     driver.hold_timers(true);
-    assert!(blank(&strip(&driver)), "held, it is left out");
+    driver.pump(SETTLE);
+    assert!(blank(&strip(&driver)), "held, it is hidden");
     driver.hold_timers(false);
-    assert!(!blank(&strip(&driver)), "the window still shows it");
+    driver
+        .wheel(MAIN, (100.0, 100.0), false, 1)
+        .expect("a wheel");
+    let until = Instant::now() + Duration::from_secs(5);
+    while blank(&strip(&driver)) {
+        assert!(Instant::now() < until, "let go, it shows again");
+        driver.pump(Duration::from_millis(20));
+    }
 }
 
 /// `indeterminate` reads the progress bar (pulsing or not), following the

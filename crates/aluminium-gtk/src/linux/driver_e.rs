@@ -19,6 +19,26 @@ use std::time::{Duration, Instant};
 /// How long a D-Bus round trip or a page script may take.
 const ROUND_TRIP: Duration = Duration::from_secs(5);
 
+/// A style on the display that hides overlay scroll bars, until dropped.
+pub(super) struct ScrollBarsHidden(gtk4::gdk::Display, gtk4::CssProvider);
+
+impl ScrollBarsHidden {
+    fn new() -> Option<Self> {
+        let display = gtk4::gdk::Display::default()?;
+        let css = gtk4::CssProvider::new();
+        css.load_from_string("scrollbar.overlay-indicator { opacity: 0; transition: none; }");
+        let priority = gtk4::STYLE_PROVIDER_PRIORITY_USER + 1;
+        gtk4::style_context_add_provider_for_display(&display, &css, priority);
+        Some(Self(display, css))
+    }
+}
+
+impl Drop for ScrollBarsHidden {
+    fn drop(&mut self) {
+        gtk4::style_context_remove_provider_for_display(&self.0, &self.1);
+    }
+}
+
 /// What a log view did, for tests that check only appended text is ever
 /// inserted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -242,11 +262,18 @@ impl GtkTestDriver {
     /// are held no `Event::Tick` reaches the core, so a toast stays up and
     /// an app's clock stands still however long a slow machine takes. Ticks
     /// that fall due meanwhile are dropped, not saved up. An indeterminate
-    /// progress bar's marquee stands still too, and a capture leaves out
-    /// the overlay scroll bars GTK fades in and out. The test kit holds them for
+    /// progress bar's marquee stands still too, and overlay scroll bars
+    /// are hidden, as they are at rest: GTK shows one for a second after
+    /// its content changes and fades it out. (Shown from the next frame:
+    /// pump before a capture.) The test kit holds them for
     /// a visual capture.
     pub fn hold_timers(&mut self, held: bool) {
         self.shared.timers_held.set(held);
+        if !held {
+            self.bars_hidden = None;
+        } else if self.bars_hidden.is_none() {
+            self.bars_hidden = ScrollBarsHidden::new();
+        }
     }
 
     /// Whether [`hold_timers`](Self::hold_timers) holds them.
