@@ -259,6 +259,7 @@ fn an_app_modal_alert_gives_back_a_windows_own_insensitivity() {
                         .on_click(|| {
                             show_alert(
                                 AlertOptions::new("Global alert")
+                                    .presentation(DialogPresentation::Modal)
                                     .button(AlertButton::new("Modal choice")),
                                 |_| {},
                             );
@@ -279,7 +280,7 @@ fn an_app_modal_alert_gives_back_a_windows_own_insensitivity() {
     driver.pump(SETTLE);
     let alerts = driver.alerts();
     assert_eq!(alerts.len(), 2, "{alerts:?}");
-    let modal = alerts.iter().find(|a| a.1 != MAIN).unwrap().0;
+    let modal = alerts.iter().find(|a| a.1 != Some(MAIN)).unwrap().0;
     assert!(!owner.is_sensitive());
     driver.respond_to_alert(modal, Some(0)).unwrap();
     assert!(
@@ -296,7 +297,12 @@ fn an_app_modal_alert_gives_back_a_windows_own_insensitivity() {
     let button = find_text(&driver, "Show modal").unwrap();
     driver.perform(button, NativeAction::Click);
     driver.pump(SETTLE);
-    let modal = driver.alerts().iter().find(|a| a.1 != MAIN).unwrap().0;
+    let modal = driver
+        .alerts()
+        .iter()
+        .find(|a| a.1 != Some(MAIN))
+        .unwrap()
+        .0;
     assert!(!owner.is_sensitive(), "blocked while the modal alert is up");
     driver.respond_to_alert(modal, Some(0)).unwrap();
     assert!(pump_until(&mut driver, Duration::from_secs(2), |d| d

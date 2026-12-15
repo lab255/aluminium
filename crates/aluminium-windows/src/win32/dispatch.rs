@@ -5,13 +5,17 @@ use std::ffi::c_void;
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    Event, Mutation, Size, WindowAppearance, WindowBackground, WindowId, WindowStyle,
+    ActivationPolicy, DialogPresentation, Event, Mutation, Size, WindowAppearance,
+    WindowBackground, WindowId, WindowStyle,
 };
 use aluminium_core::AluError;
 
 use super::appearance::{apply_backdrop, update_window, Palette};
 use super::dialogs;
-use super::focus::{apply_focus_request, next_focus_event, request_focus};
+use super::focus::{
+    apply_focus_request, apply_window_focus_requests, bring_to_front, next_focus_event,
+    request_focus,
+};
 use super::frames::{apply_frame, apply_scroll_content, flush_frames};
 use super::menus;
 use super::order::place;
@@ -30,7 +34,8 @@ use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetClientRect, KillTimer, SetTimer, SetWindowPos, ShowWindow,
     CW_USEDEFAULT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOW,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW,
+    SW_SHOWNA, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT,
+    WS_OVERLAPPEDWINDOW,
 };
 
 // ---------------------------------------------------------------------------
@@ -215,6 +220,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
             Mutation::CloseWindow { window } => close_window(shared, window),
             Mutation::Quit => {
                 shared.quit.set(true);
+                super::alerts::close_app_alert(shared);
                 let ids = shared
                     .state
                     .borrow()
@@ -271,7 +277,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 shared,
                 super::alerts::PendingAlert {
                     id,
-                    window,
+                    window: Some(window),
                     style,
                     title,
                     message,
@@ -279,6 +285,28 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                     presentation,
                 },
             ),
+            Mutation::ShowAppAlert {
+                id,
+                style,
+                title,
+                message,
+                buttons,
+                ..
+            } => super::alerts::request(
+                shared,
+                super::alerts::PendingAlert {
+                    id,
+                    window: None,
+                    style,
+                    title,
+                    message,
+                    buttons,
+                    presentation: DialogPresentation::Modal,
+                },
+            ),
+            Mutation::FocusWindow { window } => {
+                shared.window_focus_requests.borrow_mut().push(window)
+            }
             Mutation::SetMenuBar { menus, .. } => menus::set_menu_bar(shared, menus),
             Mutation::SetMenuItemState {
                 item,
@@ -335,6 +363,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
     // A window created by this batch is shown (and activated) afterwards,
     // which would undo a focus set now: `show_created_windows` applies it.
     if shared.pending_show.borrow().is_empty() {
+        apply_window_focus_requests(shared);
         apply_focus_request(shared);
     }
     Ok(())
@@ -545,10 +574,22 @@ pub(super) fn show_created_windows(shared: &Rc<Shared>) {
                 None => continue, // closed within its creating batch
             }
         };
+        // A background app's windows show without activating; an accessory
+        // app is not the active one when its tray menu opens a window, so
+        // it asks for the foreground.
+        let policy = shared.appliance.services.borrow().policy;
+        let show = match policy {
+            ActivationPolicy::Prohibited => SW_SHOWNA,
+            _ => SW_SHOW,
+        };
         // SAFETY: hwnd is a live window created by the batch.
         unsafe {
-            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = ShowWindow(hwnd, show);
             let _ = UpdateWindow(hwnd);
+        }
+        super::alerts::window_shown(shared, hwnd);
+        if policy == ActivationPolicy::Accessory {
+            bring_to_front(shared, hwnd);
         }
         let mut rect = RECT::default();
         // SAFETY: rect is valid for writes.
@@ -570,7 +611,8 @@ pub(super) fn show_created_windows(shared: &Rc<Shared>) {
             );
         }
     }
-    // The batch's focus request, now that its windows are shown.
+    // The batch's focus requests, now that its windows are shown.
+    apply_window_focus_requests(shared);
     apply_focus_request(shared);
 }
 

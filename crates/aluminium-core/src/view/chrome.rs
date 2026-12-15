@@ -14,12 +14,12 @@ use super::presentation::{HostHandle, PresentationHost};
 use super::value::{IntoReactive, Reactive};
 use super::{Button, Column, Divider, Dyn, ElementBuilder, Row, Spacer, TextInput, View};
 use crate::protocol::{
-    Icon, Mutation, NativeStatusItem, NativeToolbar, NativeToolbarItem, PointerButton,
+    Icon, MenuItemId, Mutation, NativeStatusItem, NativeToolbar, NativeToolbarItem, PointerButton,
     StatusItemId, ToolbarItemId, ToolbarPlacement, WindowId, WindowInsets,
 };
 use crate::reactive::{batch, create_scope, dispose_scope, effect, on_cleanup, Scope, Signal};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 // ---------------------------------------------------------------------------
@@ -273,6 +273,11 @@ pub(crate) struct ChromeState {
     toolbar_items: HashMap<ToolbarItemId, ToolbarEntry>,
     next_status_item: u64,
     status_items: HashMap<StatusItemId, StatusEntry>,
+    /// An item of the menu each status item last showed the user
+    /// (`Event::StatusMenuShown`).
+    shown_status_menus: HashMap<StatusItemId, MenuItemId>,
+    /// How many batches were finished.
+    pub(crate) batches: u64,
     reopen: Option<Rc<dyn Fn(bool)>>,
     /// Capabilities already warned about.
     warned: HashSet<&'static str>,
@@ -291,10 +296,19 @@ impl ChromeState {
             toolbar_items: std::mem::take(&mut self.toolbar_items),
             next_status_item: self.next_status_item,
             status_items: std::mem::take(&mut self.status_items),
+            shown_status_menus: std::mem::take(&mut self.shown_status_menus),
+            batches: self.batches,
             reopen: self.reopen.take(),
             warned: self.warned.clone(),
             overlay_layers: std::mem::take(&mut self.overlay_layers),
             overlays: std::mem::take(&mut self.overlays),
+        }
+    }
+
+    /// The menu with `item` is the one the user sees on status item `id`.
+    pub(crate) fn status_menu_shown(&mut self, id: StatusItemId, item: MenuItemId) {
+        if self.status_items.contains_key(&id) {
+            self.shown_status_menus.insert(id, item);
         }
     }
 
@@ -951,9 +965,33 @@ fn fallback_item(item: ToolbarItem, subtle: bool) -> View {
 // ---------------------------------------------------------------------------
 // Status items, activation policy, reopen
 
+/// A status menu that was sent: the scope and the item ids of its build,
+/// and the batch it was sent in.
+type StatusMenuGeneration = (Scope, Vec<MenuItemId>, u64);
+
+/// How many earlier menus of a status item, besides the one the user was
+/// last shown, keep their items' handlers after a rebuild (see
+/// [`install_status_items`]).
+pub(crate) const RETAINED_STATUS_MENUS: usize = 32;
+
 /// Install the app's status items in the app scope: each builder runs in an
 /// effect and its item is sent with `SetStatusItem`, reusing its id on a
 /// rebuild. Its menu's items are registered like the menu bar's.
+///
+/// A rebuilt menu's items have new ids, as every menu's do, but the items
+/// of the menus it replaces stay registered, handlers and all, for the
+/// last [`RETAINED_STATUS_MENUS`] menus: a backend that keeps an open menu
+/// on screen until it closes (the contract asks it to) reports a choice
+/// from it by the old id, and the core runs the item the user saw. The
+/// oldest menu's items go, and its scope is disposed, once that many newer
+/// ones have been sent.
+///
+/// The menu the backend last reported as shown (`StatusMenuShown`) does not
+/// go by age: it is kept until another is shown, so the command the user
+/// looks at works however long the menu stays open. The others are kept for
+/// choices on their way from a tray host in another process. No menu goes
+/// in the batch that sends it: the backend may put it on screen, and report
+/// so, only after applying that.
 pub(crate) fn install_status_items(
     handle: HostHandle,
     app_scope: Scope,
@@ -985,14 +1023,13 @@ pub(crate) fn install_status_items(
                 return;
             };
             let handle = handle.clone();
-            let current: Rc<RefCell<Option<Scope>>> = Rc::new(RefCell::new(None));
+            // The menus sent so far, oldest first: each one's scope and
+            // item ids. The last is the current one.
+            let generations: Rc<RefCell<VecDeque<StatusMenuGeneration>>> =
+                Rc::new(RefCell::new(VecDeque::new()));
             effect(move || {
-                if let Some(old) = current.borrow_mut().take() {
-                    dispose_scope(old);
-                }
                 let mut ids = None;
                 handle(&mut |host| {
-                    host.presentation().unregister(MenuOwner::Status(id));
                     ids = Some(host.presentation().item_ids());
                 });
                 let Some(ids) = ids else {
@@ -1013,10 +1050,44 @@ pub(crate) fn install_status_items(
                     native.menu = menu;
                     (native, item.on_click, items)
                 });
-                *current.borrow_mut() = Some(scope);
+                let item_ids: Vec<MenuItemId> = items.iter().map(|(id, _)| *id).collect();
+                let (mut shown, mut batch) = (None, 0);
+                handle(&mut |host| {
+                    batch = host.presentation().chrome.batches;
+                    shown = host
+                        .presentation()
+                        .chrome
+                        .shown_status_menus
+                        .get(&id)
+                        .copied();
+                });
+                let expired = {
+                    let mut generations = generations.borrow_mut();
+                    // Before the new menu is added: it is the current one.
+                    let by_age: Vec<usize> = (0..generations.len())
+                        .filter(|&i| !shown.is_some_and(|item| generations[i].1.contains(&item)))
+                        .collect();
+                    let excess = by_age.len().saturating_sub(RETAINED_STATUS_MENUS);
+                    // Backwards, so the indexes left stay right.
+                    let expired: Vec<_> = by_age[..excess]
+                        .iter()
+                        .rev()
+                        .filter(|&&i| generations[i].2 != batch)
+                        .copied()
+                        .collect();
+                    let expired: Vec<_> = expired
+                        .into_iter()
+                        .filter_map(|i| generations.remove(i))
+                        .collect();
+                    generations.push_back((scope, item_ids, batch));
+                    expired
+                };
                 let mut on_click = Some(on_click);
                 handle(&mut |host| {
                     let state = host.presentation();
+                    for (_, ids, _) in &expired {
+                        state.unregister_items(ids);
+                    }
                     state.menu_items.extend(items.drain(..));
                     let old = state.chrome.status_items.insert(
                         id,
@@ -1030,6 +1101,9 @@ pub(crate) fn install_status_items(
                         item: Some(native.clone()),
                     });
                 });
+                for (scope, ..) in expired {
+                    dispose_scope(scope);
+                }
             });
         }
     });

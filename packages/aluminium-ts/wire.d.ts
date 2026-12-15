@@ -755,6 +755,7 @@ export interface WindowOptions {
   appearance: WindowAppearance;
   style: WindowStyle;
   subtitle: string;
+  autosave: string;
 }
 
 export type WindowStyle =

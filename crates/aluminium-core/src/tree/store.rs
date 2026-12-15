@@ -338,7 +338,8 @@ fn lower_prop(caps: &crate::protocol::Capabilities, prop: Prop) -> Option<Prop> 
 }
 
 /// `mutation` as a backend with `caps` receives it (see [`lower_prop`]);
-/// without `window_styles` a window opens `Plain` with no subtitle.
+/// without `window_styles` a window opens `Plain` with no subtitle, and
+/// without `window_frame_autosave` with no autosave name.
 fn lower_mutation(caps: &crate::protocol::Capabilities, mutation: Mutation) -> Option<Mutation> {
     Some(match mutation {
         Mutation::SetProp { id, prop } => Mutation::SetProp {
@@ -372,11 +373,17 @@ fn lower_mutation(caps: &crate::protocol::Capabilities, mutation: Mutation) -> O
             background,
             movable_by_background,
             appearance,
-            style,
-            subtitle,
-        } if !caps.window_styles
-            && (style != crate::protocol::WindowStyle::Plain || !subtitle.is_empty()) =>
-        {
+            mut style,
+            mut subtitle,
+            mut autosave,
+        } => {
+            if !caps.window_styles {
+                style = crate::protocol::WindowStyle::Plain;
+                subtitle = String::new();
+            }
+            if !caps.window_frame_autosave {
+                autosave = String::new();
+            }
             Mutation::CreateWindow {
                 window,
                 title,
@@ -388,8 +395,9 @@ fn lower_mutation(caps: &crate::protocol::Capabilities, mutation: Mutation) -> O
                 background,
                 movable_by_background,
                 appearance,
-                style: crate::protocol::WindowStyle::Plain,
-                subtitle: String::new(),
+                style,
+                subtitle,
+                autosave,
             }
         }
         other => other,
@@ -1426,6 +1434,7 @@ impl Tree {
             appearance: options.appearance,
             style,
             subtitle,
+            autosave: options.autosave.clone(),
         });
         self.nodes[root].is_root = true;
         self.windows.push(TreeWindow {

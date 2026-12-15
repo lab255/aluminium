@@ -561,8 +561,8 @@ pub(super) fn remove_all(shared: &Shared) {
 
 /// `SetMenuItemState` for an item of a status menu: the stored menu is
 /// updated, so the next time it opens the item shows its new state. (A
-/// status menu is built afresh at each opening; one open now is modal and
-/// the core cannot run until it closes.)
+/// status menu is built afresh at each opening; one open now stays as the
+/// user sees it, while its loop goes on delivering the core's work.)
 pub(super) fn set_item_state(
     shared: &Shared,
     item: MenuItemId,
@@ -618,13 +618,27 @@ fn clicked(shared: &Rc<Shared>, icon_id: u32, button: PointerButton, at: Option<
         return;
     }
     match menu {
-        Some(menu) if button != PointerButton::Middle => show_menu(shared, owner, menu, at),
+        Some(menu) if button != PointerButton::Middle => show_menu(shared, owner, id, menu, at),
         Some(_) => {}
         None => dispatch_event(shared, Event::StatusItemClicked { id, button }),
     }
 }
 
-fn show_menu(shared: &Rc<Shared>, owner: HWND, menu: NativeMenu, at: Option<POINT>) {
+fn show_menu(
+    shared: &Rc<Shared>,
+    owner: HWND,
+    id: StatusItemId,
+    menu: NativeMenu,
+    at: Option<POINT>,
+) {
+    // The core keeps the commands of the menu on screen, however often the
+    // menu's own loop delivers a new one.
+    if let Some(item) = menu.items().first().map(|item| item.id) {
+        dispatch_event(shared, Event::StatusMenuShown { id, item });
+        if shared.quit.get() {
+            return;
+        }
+    }
     let mut commands = CommandIds::starting_at(STATUS_FIRST_COMMAND);
     // SAFETY: plain menu creation; destroyed below.
     let Ok(hmenu) = (unsafe { CreatePopupMenu() }) else {
@@ -666,7 +680,15 @@ fn show_menu(shared: &Rc<Shared>, owner: HWND, menu: NativeMenu, at: Option<POIN
         let _ = DestroyMenu(hmenu);
         command.0
     };
-    shared.appliance.tray.borrow_mut().menu_open = false;
+    let still_there = {
+        let mut tray = shared.appliance.tray.borrow_mut();
+        tray.menu_open = false;
+        tray.items.contains_key(&id)
+    };
+    if !still_there {
+        // Removed while its menu was open: its commands went with it.
+        return;
+    }
     let chosen = u16::try_from(command)
         .ok()
         .and_then(|c| commands.item(c))
@@ -710,6 +732,15 @@ pub(super) fn readback(shared: &Shared, id: StatusItemId) -> Option<(String, boo
     // SAFETY: data identifies one of our icons, unchanged.
     let live = entry.added && unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool();
     Some((tip, !entry.hicon.0.is_null(), live))
+}
+
+/// The titles of item `id`'s stored menu: the one its next opening shows.
+#[cfg(test)]
+pub(super) fn menu_titles(shared: &Shared, id: StatusItemId) -> Vec<String> {
+    let tray = shared.appliance.tray.borrow();
+    let menu = tray.items.get(&id).and_then(|e| e.item.menu.as_ref());
+    menu.map(|m| m.items().iter().map(|item| item.title.clone()).collect())
+        .unwrap_or_default()
 }
 
 /// Whether the shell has icon `icon_id` of `owner` (a no-change

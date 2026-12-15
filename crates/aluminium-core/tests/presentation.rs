@@ -51,11 +51,13 @@ fn an_alerts_completion_reaches_its_callback_exactly_once() {
     });
     ui.click("Ask");
     let (id, alert) = ui.only_alert();
-    assert_eq!(alert.window, WindowId(1));
+    assert_eq!(alert.window, Some(WindowId(1)));
     assert_eq!(alert.title, "Delete the file?");
     assert_eq!(alert.message, "This cannot be undone.");
     assert_eq!(alert.style, AlertStyle::Warning);
-    assert_eq!(alert.presentation, DialogPresentation::Modal);
+    // An alert with a window is modal to that window only by default
+    // (wave 5 B2's modality rule).
+    assert_eq!(alert.presentation, DialogPresentation::Sheet);
     let titles: Vec<&str> = alert.buttons.iter().map(|b| b.title.as_str()).collect();
     assert_eq!(titles, ["Delete", "Cancel"]);
     assert_eq!(alert.buttons[0].role, ButtonRole::Destructive);
@@ -214,7 +216,7 @@ fn closing_an_alerts_window_first_drops_the_callback_without_a_panic() {
     });
     ui.click("Ask");
     let (id, alert) = ui.only_alert();
-    assert_eq!(alert.window, WindowId(2));
+    assert_eq!(alert.window, Some(WindowId(2)));
     assert_eq!(alert.presentation, DialogPresentation::Sheet);
     assert!(
         held.borrow().upgrade().is_some(),

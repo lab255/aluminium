@@ -784,7 +784,7 @@ fn an_alert_shows_its_buttons_and_reports_the_choice_once() {
     let alerts = driver.alerts();
     assert_eq!(alerts.len(), 1, "{alerts:?}");
     let (id, window, titles) = alerts[0].clone();
-    assert_eq!(window, MAIN);
+    assert_eq!(window, Some(MAIN));
     assert_eq!(titles, ["Cancel", "Delete", "Keep"], "GNOME's order");
     let main = driver.window(MAIN).map(|w| w.upcast::<gtk4::Widget>());
     if GtkTestDriver::uses_libadwaita() {

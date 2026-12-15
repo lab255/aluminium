@@ -82,6 +82,13 @@ pub(crate) fn declared(alerts: bool, surface_opacity: bool, web_view: bool) -> C
     c.open_url = true;
     c.activation_policy = true;
     c.quit_requests = true;
+    // `SetForegroundWindow`, within what Windows allows the app.
+    c.window_focus = true;
+    // An alert with no owner, over every window of the app.
+    c.windowless_alerts = alerts;
+    // Off: windows open at their `size`, placed by Windows; no frame is
+    // saved (the contract's "Window frames").
+    c.window_frame_autosave = false;
     // Off: Windows has no Dock icon to click, and a second launch is a
     // second process the backend does not hand over to the first.
     c.reopen = false;

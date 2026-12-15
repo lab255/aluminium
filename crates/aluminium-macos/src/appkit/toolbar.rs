@@ -278,6 +278,13 @@ impl ToolbarDelegate {
         if !item.enabled {
             return;
         }
+        let shared = self.ivars().shared.upgrade();
+        if shared.is_some_and(|shared| shared.refuse_under_app_alert()) {
+            if let Some(checked) = item.checked {
+                self.show_checked(id, checked);
+            }
+            return;
+        }
         if item.placement == ToolbarPlacement::Navigation && item.icon == Some(Icon::Sidebar) {
             if let Some(host) = self
                 .ivars()
@@ -305,6 +312,12 @@ impl ToolbarDelegate {
     /// Report a search field's text when it differs from the last report.
     fn search_edited(&self, id: ToolbarItemId, text: &str) {
         if self.ivars().quiet.get() || self.model_item(id).is_none_or(|i| !i.enabled) {
+            return;
+        }
+        let shared = self.ivars().shared.upgrade();
+        if shared.is_some_and(|shared| shared.refuse_under_app_alert()) {
+            let last = self.ivars().search_text.borrow().get(&id.0).cloned();
+            self.set_search_text(id, &last.unwrap_or_default());
             return;
         }
         let changed = self

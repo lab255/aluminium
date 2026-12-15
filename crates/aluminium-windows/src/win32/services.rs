@@ -272,7 +272,9 @@ pub(super) fn window_created(shared: &Shared, hwnd: HWND) {
 
 fn apply_policy(shared: &Shared, hwnd: HWND, policy: ActivationPolicy, reshow: bool) {
     let owner = match policy {
-        ActivationPolicy::Accessory => shared.state.borrow().broadcast_hwnd,
+        ActivationPolicy::Accessory | ActivationPolicy::Prohibited => {
+            shared.state.borrow().broadcast_hwnd
+        }
         _ => HWND::default(),
     };
     // SAFETY: plain window-manager calls on a live window of this

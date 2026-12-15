@@ -34,6 +34,9 @@ pub struct Window {
     pub style: WindowStyle,
     /// A secondary title line; empty for none.
     pub subtitle: String,
+    /// The name the window's frame is saved under; empty for none. Set
+    /// with [`Window::autosave`].
+    pub autosave: String,
     /// Builds the window's toolbar, set with [`Window::toolbar`].
     pub(crate) toolbar: Option<Rc<dyn Fn() -> crate::view::Toolbar>>,
     /// Builds the window's UI. Runs once at startup inside the window's
@@ -55,6 +58,7 @@ impl Window {
             appearance: WindowAppearance::System,
             style: WindowStyle::Plain,
             subtitle: String::new(),
+            autosave: String::new(),
             toolbar: None,
             builder: Rc::new(content),
         }
@@ -100,6 +104,22 @@ impl Window {
     /// subtitle). Platforms without one leave it out.
     pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
         self.subtitle = subtitle.into();
+        self
+    }
+    /// Save the window's frame (its size and place) under `name` when the
+    /// user moves or resizes it, and open it there the next time a window
+    /// with that name opens, on a backend with
+    /// [`Capabilities::window_frame_autosave`](crate::Capabilities::window_frame_autosave)
+    /// (macOS; Windows and GTK keep no frames). `name` must be stable
+    /// across launches and unique among the app's windows: a fixed string
+    /// per kind of window (`"console"`, `"settings"`), not anything that
+    /// depends on the order windows open in.
+    ///
+    /// Without a name (the default) nothing is saved or restored: the
+    /// window always opens at its [`size`](Window::size). A restored frame
+    /// still respects [`min_size`](Window::min_size).
+    pub fn autosave(mut self, name: impl Into<String>) -> Self {
+        self.autosave = name.into();
         self
     }
     /// The window's toolbar. `build` runs when the window opens, inside an

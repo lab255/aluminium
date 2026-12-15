@@ -547,6 +547,22 @@ define_class!(
     unsafe impl NSObjectProtocol for AluTextView {}
 
     impl AluTextView {
+        // Asked before every edit of the user's, typed or not: a drop,
+        // dictation or an assistive app's edit needs no key window.
+        // SAFETY: overrides the NSTextView method with the same signature.
+        #[unsafe(method(shouldChangeTextInRange:replacementString:))]
+        fn should_change_text(&self, range: NSRange, replacement: Option<&NSString>) -> bool {
+            let refused = self
+                .ivars()
+                .shared
+                .upgrade()
+                .is_some_and(|shared| shared.refuse_under_app_alert());
+            // SAFETY: the superclass implementation, same arguments.
+            !refused && unsafe {
+                msg_send![super(self), shouldChangeTextInRange: range, replacementString: replacement]
+            }
+        }
+
         // SAFETY: overrides the NSTextInputClient method with the same
         // signature.
         #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]

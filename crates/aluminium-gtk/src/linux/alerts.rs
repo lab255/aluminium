@@ -8,10 +8,15 @@
 //!   warn), a `GtkAlertDialog` as without libadwaita.
 //!   Without, a modal `GtkAlertDialog` transient for its window: a `Modal`
 //!   alert blocks every window, sheets included; a `Sheet` only its window.
+//!   An alert with no window (`ShowAppAlert`) is a modal `GtkAlertDialog`
+//!   of its own, with no parent, over every window of the app. A status
+//!   item's menu is drawn by its host, another process, and its clicks
+//!   arrive over D-Bus: no alert holds them up.
 //! * **Buttons.** Shown in GNOME's order: the `Cancel` button first, the
 //!   `Default` button last (drawn emphasised; Return chooses it), the
 //!   others between in their given order. The reported index is always
-//!   into the buttons as sent. Escape, and closing the dialog, choose the
+//!   into the buttons as sent. With no `Default` button Return does
+//!   nothing. Escape, and closing the dialog, choose the
 //!   `Cancel` button when there is one, otherwise complete with no button.
 //!   libadwaita draws a `Destructive` button with its destructive
 //!   appearance and the `Default` button as suggested; GTK's alert dialog
@@ -36,7 +41,8 @@ use std::rc::Rc;
 /// A `ShowAlert`.
 pub(crate) struct AlertRequest {
     pub id: u64,
-    pub window: WindowId,
+    /// `None` for `ShowAppAlert`: over the whole app.
+    pub window: Option<WindowId>,
     pub style: AlertStyle,
     pub title: String,
     pub message: String,
@@ -48,7 +54,7 @@ pub(crate) struct AlertRequest {
 /// The alert on screen in a window.
 pub(crate) struct ShownAlert {
     pub id: u64,
-    pub window: WindowId,
+    pub window: Option<WindowId>,
     pub cancellable: gio::Cancellable,
     /// Indices into the buttons as sent, in their order on screen.
     pub order: Vec<usize>,
@@ -72,7 +78,7 @@ impl Alerts {
         {
             self.shown
                 .iter()
-                .any(|a| a.window == window && a.adw_dialog.is_some())
+                .any(|a| a.window == Some(window) && a.adw_dialog.is_some())
         }
         #[cfg(not(feature = "libadwaita"))]
         {
@@ -128,6 +134,26 @@ pub(super) fn request(shared: &Rc<Shared>, request: AlertRequest) {
     pump_window(shared, window);
 }
 
+/// Return does nothing in an alert with no `Default` button: GTK would
+/// activate the focused one, which the user never chose as the answer.
+/// Space still presses the focused button, and Escape answers.
+fn ignore_return(dialog: &gtk4::Widget) {
+    let keys = gtk4::EventControllerKey::new();
+    keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    keys.connect_key_pressed(|_, key, _, _| {
+        let enter = matches!(
+            key,
+            gtk4::gdk::Key::Return | gtk4::gdk::Key::KP_Enter | gtk4::gdk::Key::ISO_Enter
+        );
+        if enter {
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    });
+    dialog.add_controller(keys);
+}
+
 /// The on-screen order of `buttons`: Cancel first, Default last.
 fn screen_order(buttons: &[AlertButton]) -> Vec<usize> {
     let rank = |role: ButtonRole| match role {
@@ -150,16 +176,16 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
         buttons,
         sheet,
     } = request;
-    let parent = shared
-        .state
-        .borrow()
-        .windows
-        .get(&window)
-        .map(|w| w.window.clone());
-    let Some(parent) = parent else {
+    let parent: Option<gtk4::Window> = window.and_then(|window| {
+        let state = shared.state.borrow();
+        let entry = state.windows.get(&window)?;
+        Some(entry.window.clone().upcast())
+    });
+    if window.is_some() && parent.is_none() {
         // The window closed since: nothing is owed.
         return;
-    };
+    }
+    let has_default = buttons.iter().any(|b| b.role == ButtonRole::Default);
     match style {
         AlertStyle::Informational | AlertStyle::Warning | AlertStyle::Critical => {}
         other => aluminium_core::unhandled!("gtk", "AlertStyle", &other),
@@ -167,16 +193,18 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
     let order = screen_order(&buttons);
     let titles: Vec<String> = order.iter().map(|&i| buttons[i].title.clone()).collect();
     #[cfg(feature = "libadwaita")]
-    if super::adw::enabled() {
-        let parent: gtk4::Window = parent.clone().upcast();
+    if let Some(parent) = parent.as_ref().filter(|_| super::adw::enabled()) {
         let build = || build_dialog(&title, &message, &buttons, &order, &titles);
-        if fits_inside(build, &parent) {
+        if fits_inside(build, parent) {
             let dialog = build();
+            if !has_default {
+                ignore_return(dialog.upcast_ref());
+            }
             present_adw(
                 shared,
                 id,
                 window,
-                &parent,
+                parent,
                 dialog,
                 order,
                 titles,
@@ -205,7 +233,7 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
     dialog.set_default_button(position(ButtonRole::Default).unwrap_or(-1));
 
     // A sheet blocks only its window; a `Modal` alert, every window.
-    let sheet: Option<gtk4::Window> = sheet.then(|| parent.clone().upcast());
+    let sheet: Option<gtk4::Window> = parent.clone().filter(|_| sheet);
     match &sheet {
         Some(owner) => super::sheets::begin(shared, owner),
         None => super::sheets::begin_modal(shared),
@@ -223,7 +251,7 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
     // one until the main loop's next turn.
     let keep: Rc<RefCell<Option<gtk4::Window>>> = Rc::default();
     let kept = keep.clone();
-    dialog.choose(Some(&parent), Some(&cancellable), move |result| {
+    dialog.choose(parent.as_ref(), Some(&cancellable), move |result| {
         if let Some(window) = kept.borrow_mut().take() {
             glib::idle_add_local_once(move || drop(window));
         }
@@ -251,7 +279,10 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
     let dialog_window = gtk4::Window::list_toplevels()
         .into_iter()
         .filter_map(|w| w.downcast::<gtk4::Window>().ok())
-        .find(|w| !before.contains(w) && w.transient_for().as_ref() == Some(parent.upcast_ref()));
+        .find(|w| !before.contains(w) && w.transient_for() == parent);
+    if let (Some(dialog), false) = (&dialog_window, has_default) {
+        ignore_return(dialog.upcast_ref());
+    }
     *keep.borrow_mut() = dialog_window.clone();
     if let (Some(owner), Some(dialog)) = (&sheet, &dialog_window) {
         super::sheets::add_panel(shared, owner, dialog);
@@ -285,7 +316,7 @@ fn response_id(position: usize) -> String {
 fn present_adw(
     shared: &Rc<Shared>,
     id: u64,
-    window: WindowId,
+    window: Option<WindowId>,
     parent: &gtk4::Window,
     dialog: libadwaita::AlertDialog,
     order: Vec<usize>,
@@ -417,7 +448,7 @@ fn fits_inside(build: impl Fn() -> libadwaita::AlertDialog, parent: &gtk4::Windo
 fn choose_adw(
     shared: &Rc<Shared>,
     id: u64,
-    window: WindowId,
+    window: Option<WindowId>,
     parent: &gtk4::Widget,
     dialog: &libadwaita::AlertDialog,
     order: &[usize],
@@ -452,7 +483,7 @@ fn choose_adw(
 /// The one place that presents: `window`'s oldest queued alert, unless
 /// one is on screen there. A completion handler that asks for another
 /// alert while one waits gets it queued behind, never shown alongside.
-fn pump_window(shared: &Rc<Shared>, window: WindowId) {
+fn pump_window(shared: &Rc<Shared>, window: Option<WindowId>) {
     let queued = {
         let mut alerts = shared.alerts.borrow_mut();
         if alerts.shown.iter().any(|a| a.window == window) {
@@ -471,9 +502,11 @@ fn pump_window(shared: &Rc<Shared>, window: WindowId) {
 pub(super) fn close_window(shared: &Shared, window: WindowId) {
     let shown: Vec<ShownAlert> = {
         let mut alerts = shared.alerts.borrow_mut();
-        alerts.queued.retain(|a| a.window != window);
-        let (closing, kept): (Vec<_>, Vec<_>) =
-            alerts.shown.drain(..).partition(|a| a.window == window);
+        alerts.queued.retain(|a| a.window != Some(window));
+        let (closing, kept): (Vec<_>, Vec<_>) = alerts
+            .shown
+            .drain(..)
+            .partition(|a| a.window == Some(window));
         alerts.shown = kept;
         closing
     };

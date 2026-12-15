@@ -193,8 +193,44 @@ pub const CASES: &[Case] = &[
         status_the_menu_is_exported_and_reports_its_choice,
     ),
     (
-        "status_a_click_on_an_entry_of_a_replaced_menu_runs_nothing",
-        status_a_click_on_an_entry_of_a_replaced_menu_runs_nothing,
+        "status_a_click_on_an_entry_of_a_replaced_menu_runs_the_one_the_user_saw",
+        status_a_click_on_an_entry_of_a_replaced_menu_runs_the_one_the_user_saw,
+    ),
+    (
+        "status_a_rebuild_that_reads_the_same_updates_the_menu_in_place",
+        status_a_rebuild_that_reads_the_same_updates_the_menu_in_place,
+    ),
+    (
+        "status_a_new_menu_waits_while_the_host_shows_the_old_one",
+        status_a_new_menu_waits_while_the_host_shows_the_old_one,
+    ),
+    (
+        "status_a_host_that_never_says_closed_still_gets_the_new_menu",
+        status_a_host_that_never_says_closed_still_gets_the_new_menu,
+    ),
+    (
+        "status_gnomes_host_keeps_the_menu_it_shows",
+        status_gnomes_host_keeps_the_menu_it_shows,
+    ),
+    (
+        "status_a_host_that_asks_before_it_opens_keeps_the_menu_it_shows",
+        status_a_host_that_asks_before_it_opens_keeps_the_menu_it_shows,
+    ),
+    (
+        "status_a_menu_held_open_through_many_rebuilds_runs_the_item_seen",
+        status_a_menu_held_open_through_many_rebuilds_runs_the_item_seen,
+    ),
+    (
+        "alert_escape_without_a_cancel_button_reports_no_button",
+        alert_escape_without_a_cancel_button_reports_no_button,
+    ),
+    (
+        "status_the_menu_works_while_an_alert_with_no_window_is_up",
+        status_the_menu_works_while_an_alert_with_no_window_is_up,
+    ),
+    (
+        "window_focus_presents_the_window",
+        window_focus_presents_the_window,
     ),
     (
         "status_a_disabled_menu_item_cannot_be_chosen_until_enabled",
@@ -1591,11 +1627,11 @@ fn status_the_menu_is_exported_and_reports_its_choice() {
         .any(|e| matches!(e, Event::MenuAction { window: None, .. })));
 }
 
-/// A host's click in flight when the menu was rebuilt names an entry of
-/// the old layout: its id is retired, so it runs nothing (never the new
-/// entry that would have taken the number), and the new entry has an id
-/// of its own that does run it.
-fn status_a_click_on_an_entry_of_a_replaced_menu_runs_nothing() {
+/// A host's click in flight when the menu was rebuilt, or made in a menu
+/// the host still shows, names an entry of the old layout: it runs the
+/// entry the user saw (never the new entry that took its place), and the
+/// new entry has an id of its own that runs it.
+fn status_a_click_on_an_entry_of_a_replaced_menu_runs_the_one_the_user_saw() {
     let _watcher = Watcher::start();
     let swap = signal(false);
     let (first, second) = (Rc::new(Cell::new(0u32)), Rc::new(Cell::new(0u32)));
@@ -1640,11 +1676,454 @@ fn status_a_click_on_an_entry_of_a_replaced_menu_runs_nothing() {
     click(&mut driver, old);
     assert_eq!(
         (first.get(), second.get()),
-        (0, 0),
-        "the retired id ran nothing"
+        (1, 0),
+        "the old id runs the old entry"
     );
     click(&mut driver, new);
-    assert_eq!(second.get(), 1, "the new id runs the new entry");
+    assert_eq!(
+        (first.get(), second.get()),
+        (1, 1),
+        "the new id runs the new entry"
+    );
+}
+
+/// A rebuild that only changes the items' states (a poll that refreshes
+/// them) keeps the entries' ids and the layout's revision, so a host that
+/// has the menu open does not build it again; the states change and a
+/// click runs the newest handler.
+fn status_a_rebuild_that_reads_the_same_updates_the_menu_in_place() {
+    let _watcher = Watcher::start();
+    let poll = signal(0u32);
+    let ran = Rc::new(Cell::new(None::<u32>));
+    let r = ran.clone();
+    let mut driver = boot(status_app(move || {
+        let (n, r) = (poll.get(), r.clone());
+        StatusItem::new("Tray").menu(
+            Menu::new("Tray")
+                .item(MenuItem::new("Stop", move || r.set(Some(n))).enabled(n > 0))
+                .item(MenuItem::new("Start at login", || {}).checked(n > 0)),
+        )
+    }));
+    let layout = |driver: &mut GtkTestDriver| {
+        driver
+            .call_status_item(
+                ITEM,
+                "/MenuBar",
+                "com.canonical.dbusmenu",
+                "GetLayout",
+                Some((0i32, -1i32, Vec::<String>::new()).to_variant()),
+            )
+            .expect("GetLayout")
+    };
+    let before = layout(&mut driver);
+    let stop = find_label(&before.child_value(1), "Stop").expect("Stop");
+    ui_now(&mut driver, move || poll.set(1));
+    driver.pump(SETTLE);
+    let after = layout(&mut driver);
+    assert_eq!(
+        after.child_value(0).get::<u32>(),
+        before.child_value(0).get::<u32>(),
+        "the layout was replaced"
+    );
+    assert_eq!(find_label(&after.child_value(1), "Stop"), Some(stop));
+    driver
+        .choose_status_menu_item(ITEM, "Stop")
+        .expect("choose");
+    assert_eq!(ran.get(), Some(1), "enabled, with the newest handler");
+}
+
+/// Call a method of the item's exported menu.
+fn call_menu(driver: &mut GtkTestDriver, method: &str, args: glib::Variant) -> glib::Variant {
+    let reply = driver
+        .call_status_item(
+            ITEM,
+            "/MenuBar",
+            "com.canonical.dbusmenu",
+            method,
+            Some(args),
+        )
+        .expect(method);
+    driver.pump(SETTLE);
+    reply
+}
+
+/// What a host does with the menu: `opened` and `closed` on the root, or
+/// `clicked` on an entry.
+fn menu_event(driver: &mut GtkTestDriver, id: i32, event: &str) {
+    call_menu(
+        driver,
+        "Event",
+        (id, event, 0i32.to_variant(), 0u32).to_variant(),
+    );
+}
+
+fn menu_layout(driver: &mut GtkTestDriver) -> glib::Variant {
+    call_menu(
+        driver,
+        "GetLayout",
+        (0i32, -1i32, Vec::<String>::new()).to_variant(),
+    )
+}
+
+/// The id of the entry labelled `label` in the exported menu.
+fn entry(driver: &mut GtkTestDriver, label: &str) -> Option<i32> {
+    find_label(&menu_layout(driver).child_value(1), label)
+}
+
+/// A tray whose menu has "Stage <n>", and whose later stages have a "Stop"
+/// enabled by `ready`.
+fn staged(stage: Signal<u32>, ready: Signal<bool>, ran: Rc<RefCell<Vec<String>>>) -> GtkTestDriver {
+    boot(status_app(move || {
+        let n = stage.get();
+        let (a, b) = (ran.clone(), ran.clone());
+        let mut menu = Menu::new("Tray").item(MenuItem::new(format!("Stage {n}"), move || {
+            a.borrow_mut().push(format!("stage {n}"))
+        }));
+        if n > 0 {
+            menu = menu.item(
+                MenuItem::new("Stop", move || b.borrow_mut().push("stop".into()))
+                    .enabled(move || ready.get()),
+            );
+        }
+        StatusItem::new("Tray").menu(menu)
+    }))
+}
+
+/// Between the host's `opened` and `closed` the exported layout does not
+/// change, so the host has no cause to rebuild the menu under the pointer.
+/// The new one, with the state changes that arrived meanwhile, is published
+/// on `closed`.
+fn status_a_new_menu_waits_while_the_host_shows_the_old_one() {
+    let _watcher = Watcher::start();
+    let (stage, ready) = (signal(0u32), signal(false));
+    let ran: Rc<RefCell<Vec<String>>> = Rc::default();
+    let mut driver = staged(stage, ready, ran.clone());
+    let before = menu_layout(&mut driver);
+    menu_event(&mut driver, 0, "opened");
+    ui_now(&mut driver, move || stage.set(1));
+    ui_now(&mut driver, move || ready.set(true));
+    driver.pump(SETTLE);
+    assert_eq!(
+        menu_layout(&mut driver).child_value(0).get::<u32>(),
+        before.child_value(0).get::<u32>(),
+        "the layout changed while the host showed it"
+    );
+    assert_eq!(entry(&mut driver, "Stop"), None);
+    menu_event(&mut driver, 0, "closed");
+    let after = menu_layout(&mut driver);
+    assert!(
+        after.child_value(0).get::<u32>() > before.child_value(0).get::<u32>(),
+        "a new revision"
+    );
+    let stop = entry(&mut driver, "Stop").expect("the new menu");
+    menu_event(&mut driver, stop, "clicked");
+    assert_eq!(*ran.borrow(), ["stop"], "it took the state change too");
+}
+
+/// Not every host sends `closed`. The new menu is published all the same
+/// once an item is chosen, when the menu is about to show, and when it
+/// opens again.
+fn status_a_host_that_never_says_closed_still_gets_the_new_menu() {
+    let _watcher = Watcher::start();
+    let (stage, ready) = (signal(0u32), signal(true));
+    let ran: Rc<RefCell<Vec<String>>> = Rc::default();
+    let mut driver = staged(stage, ready, ran.clone());
+    let open_and_change = |driver: &mut GtkTestDriver, n: u32| {
+        menu_event(driver, 0, "opened");
+        ui_now(driver, move || stage.set(n));
+        driver.pump(SETTLE);
+        assert_eq!(entry(driver, &format!("Stage {n}")), None, "held");
+    };
+    open_and_change(&mut driver, 1);
+    let seen = entry(&mut driver, "Stage 0").expect("the menu on screen");
+    menu_event(&mut driver, seen, "clicked");
+    assert_eq!(*ran.borrow(), ["stage 0"], "the item on screen ran");
+    assert!(entry(&mut driver, "Stage 1").is_some(), "after a choice");
+
+    open_and_change(&mut driver, 2);
+    let reply = call_menu(&mut driver, "AboutToShow", (0i32,).to_variant());
+    assert_eq!(
+        reply.child_value(0).get::<bool>(),
+        Some(true),
+        "update needed"
+    );
+    assert!(entry(&mut driver, "Stage 2").is_some(), "about to show");
+
+    open_and_change(&mut driver, 3);
+    menu_event(&mut driver, 0, "opened");
+    assert!(entry(&mut driver, "Stage 3").is_some(), "opened again");
+}
+
+/// The calls GNOME's AppIndicator extension makes, in its order
+/// (`dbusMenu.js` `attachToMenu` and `_onMenuOpenStateChanged`): one
+/// `AboutToShow` when it attaches to the menu, long before it opens, then
+/// `opened` and `AboutToShow` for each opening.
+fn status_gnomes_host_keeps_the_menu_it_shows() {
+    opening_sequence(&["opened", "AboutToShow"], true);
+}
+
+/// A host that asks before it opens the menu.
+fn status_a_host_that_asks_before_it_opens_keeps_the_menu_it_shows() {
+    opening_sequence(&["AboutToShow", "opened"], false);
+}
+
+/// Open the menu with the calls `opening`; while it shows, rebuilds change
+/// nothing the host sees and the click runs the entry on screen. The next
+/// opening, with no `closed` in between, shows the newest menu, which is
+/// kept just the same.
+fn opening_sequence(opening: &[&str], attaches: bool) {
+    let _watcher = Watcher::start();
+    let (stage, ready) = (signal(0u32), signal(true));
+    let ran: Rc<RefCell<Vec<String>>> = Rc::default();
+    let mut driver = staged(stage, ready, ran.clone());
+    let about_to_show = |driver: &mut GtkTestDriver| {
+        call_menu(driver, "AboutToShow", (0i32,).to_variant());
+    };
+    let open = |driver: &mut GtkTestDriver| {
+        for call in opening {
+            match *call {
+                "AboutToShow" => about_to_show(driver),
+                event => menu_event(driver, 0, event),
+            }
+        }
+    };
+    let revision = |driver: &mut GtkTestDriver| menu_layout(driver).child_value(0).get::<u32>();
+    if attaches {
+        about_to_show(&mut driver);
+    }
+    // Opened, changed more often than anything is kept for, chosen from.
+    // Then opened and dismissed without a word, and opened again.
+    let mut expected = Vec::new();
+    let mut last = 0;
+    for chosen in [true, false, true, false, false, true] {
+        open(&mut driver);
+        let label = format!("Stage {last}");
+        let seen = entry(&mut driver, &label).expect("this opening shows the newest menu");
+        let before = revision(&mut driver);
+        for _ in 0..40 {
+            last += 1;
+            let n = last;
+            ui_now(&mut driver, move || stage.set(n));
+        }
+        driver.pump(SETTLE);
+        assert_eq!(
+            revision(&mut driver),
+            before,
+            "the layout changed under the pointer ({opening:?}, {label})"
+        );
+        if chosen {
+            menu_event(&mut driver, seen, "clicked");
+            expected.push(label.to_lowercase());
+        }
+        assert_eq!(*ran.borrow(), expected, "{opening:?}");
+    }
+}
+
+/// The displayed command never expires, however many menus the app makes
+/// while the host shows it.
+fn status_a_menu_held_open_through_many_rebuilds_runs_the_item_seen() {
+    let _watcher = Watcher::start();
+    let (stage, ready) = (signal(0u32), signal(true));
+    let ran: Rc<RefCell<Vec<String>>> = Rc::default();
+    let mut driver = staged(stage, ready, ran.clone());
+    let seen = entry(&mut driver, "Stage 0").expect("the menu");
+    menu_event(&mut driver, 0, "opened");
+    for n in 1..=50 {
+        ui_now(&mut driver, move || stage.set(n));
+    }
+    menu_event(&mut driver, seen, "clicked");
+    assert_eq!(*ran.borrow(), ["stage 0"]);
+}
+
+/// Escape closes an alert that has no Cancel-role button and reports no
+/// button: in its window, over the app, and with no window.
+fn alert_escape_without_a_cancel_button_reports_no_button() {
+    use aluminium_core::{AlertButton, AlertOptions, ButtonRole, DialogPresentation};
+    let answers: Rc<RefCell<Vec<Option<usize>>>> = Rc::default();
+    let (a, b) = (answers.clone(), answers.clone());
+    let ask = |answers: &Rc<RefCell<Vec<Option<usize>>>>, presentation| {
+        let answers = answers.clone();
+        aluminium_core::show_alert(
+            AlertOptions::new("Erase?")
+                .presentation(presentation)
+                .button(AlertButton::new("Erase").role(ButtonRole::Destructive)),
+            move |button| answers.borrow_mut().push(button),
+        );
+    };
+    let mut driver = boot(
+        App::new()
+            .window(
+                Window::new("Main", move || {
+                    let (sheet, modal) = (a.clone(), a.clone());
+                    Column::new()
+                        .child(
+                            Button::new("Sheet")
+                                .on_click(move || ask(&sheet, DialogPresentation::Sheet)),
+                        )
+                        .child(
+                            Button::new("Modal")
+                                .on_click(move || ask(&modal, DialogPresentation::Modal)),
+                        )
+                        .into()
+                })
+                .size(640.0, 480.0),
+            )
+            .on_start(move |_| ask(&b, DialogPresentation::Sheet)),
+    );
+    let escape = |driver: &mut GtkTestDriver, n: usize| {
+        driver.pump(SETTLE);
+        let alerts = driver.alerts();
+        let [(id, ..)] = &alerts[..] else {
+            panic!("one alert: {alerts:?}");
+        };
+        driver
+            .press_alert_key(*id, aluminium_core::Key::Escape)
+            .expect("Escape");
+        driver.pump(SETTLE);
+        assert!(driver.alerts().is_empty(), "Escape left the alert up");
+        assert_eq!(*answers.borrow(), vec![None; n]);
+    };
+    escape(&mut driver, 1);
+    for (n, title) in [(2, "Sheet"), (3, "Modal")] {
+        let button = driver
+            .widgets()
+            .into_iter()
+            .map(|(id, _)| id)
+            .find(|id| {
+                driver
+                    .snapshot(*id)
+                    .is_some_and(|s| s.text.as_deref() == Some(title))
+            })
+            .expect("the button");
+        driver.perform(button, NativeAction::Click);
+        escape(&mut driver, n);
+    }
+}
+
+/// An alert with no window, asked for from the status menu, blocks the
+/// app's window but not the status menu: its clicks arrive and run with
+/// the alert up. The answer reaches the app.
+fn status_the_menu_works_while_an_alert_with_no_window_is_up() {
+    let _watcher = Watcher::start();
+    let copied = Rc::new(Cell::new(0));
+    let answers: Rc<RefCell<Vec<Option<usize>>>> = Rc::default();
+    let (c, a) = (copied.clone(), answers.clone());
+    let mut driver = boot(status_app(move || {
+        let (c, a) = (c.clone(), a.clone());
+        StatusItem::new("Appliance").menu(
+            Menu::new("Tray")
+                .item(MenuItem::new("Stop…", move || {
+                    let a = a.clone();
+                    aluminium_core::show_alert(
+                        aluminium_core::AlertOptions::new("Stop the appliance?")
+                            .button(
+                                aluminium_core::AlertButton::new("Stop")
+                                    .role(aluminium_core::ButtonRole::Destructive),
+                            )
+                            .button(
+                                aluminium_core::AlertButton::new("Cancel")
+                                    .role(aluminium_core::ButtonRole::Cancel),
+                            ),
+                        move |button| a.borrow_mut().push(button),
+                    );
+                }))
+                .item(MenuItem::new("Copy URL", move || c.set(c.get() + 1))),
+        )
+    }));
+    driver
+        .choose_status_menu_item(ITEM, "Stop…")
+        .expect("choose");
+    driver.pump(SETTLE);
+    let alerts = driver.alerts();
+    assert_eq!(alerts.len(), 1, "the alert is up");
+    let (id, window, _) = &alerts[0];
+    assert_eq!(*window, None);
+    let dialog = driver.alert_window(*id).expect("a window of its own");
+    assert!(dialog.is_visible() && dialog.is_modal());
+    assert!(dialog.transient_for().is_none());
+
+    driver
+        .choose_status_menu_item(ITEM, "Copy URL")
+        .expect("choose");
+    assert_eq!(copied.get(), 1, "the status menu's choice ran");
+    assert_eq!(driver.alerts().len(), 1, "the alert is still up");
+
+    // Return presses nothing (there is no default button); a click does.
+    driver
+        .press_alert_key(*id, aluminium_core::Key::Enter)
+        .expect("Return");
+    driver.pump(SETTLE);
+    assert_eq!(driver.alerts().len(), 1, "Return answered the alert");
+    driver.respond_to_alert(*id, Some(0)).expect("the button");
+    driver.pump(SETTLE);
+    assert!(driver.alerts().is_empty());
+    assert_eq!(*answers.borrow(), [Some(0)]);
+}
+
+/// `WindowHandle::focus` presents the window: it becomes the active one,
+/// over another window of the app.
+fn window_focus_presents_the_window() {
+    let handles: Rc<RefCell<Vec<aluminium_core::runtime::WindowHandle>>> = Rc::default();
+    let (h, opened) = (handles.clone(), handles.clone());
+    let mut driver = boot(
+        App::new()
+            .window(
+                Window::new("Main", move || {
+                    let h = h.clone();
+                    Button::new("Show first")
+                        .on_click(move || h.borrow()[0].focus())
+                        .into()
+                })
+                .size(240.0, 120.0),
+            )
+            .on_start(move |start| {
+                for title in ["First", "Second"] {
+                    opened.borrow_mut().push(start.open_window(
+                        Window::new(title, || Text::new("hi").into()).size(240.0, 120.0),
+                    ));
+                }
+            }),
+    );
+    driver.pump(SETTLE);
+    let titled = |driver: &GtkTestDriver, title: &str| {
+        (1..=3)
+            .map(WindowId)
+            .filter_map(|id| Some((id, driver.window(id)?)))
+            .find(|(_, w)| w.title().as_deref() == Some(title))
+            .expect("the window")
+    };
+    let (_, first) = titled(&driver, "First");
+    let (second_id, second) = titled(&driver, "Second");
+    let button = driver
+        .widgets()
+        .into_iter()
+        .map(|(id, _)| id)
+        .find(|id| {
+            driver
+                .snapshot(*id)
+                .is_some_and(|s| s.text.as_deref() == Some("Show first"))
+        })
+        .expect("the button");
+    assert!(!first.is_active(), "another window is in front");
+    // A real click, which GTK remembers as the user's last input.
+    driver.activate_window(WindowId(1));
+    driver.pointer_move(button, 8.0, 8.0).expect("the pointer");
+    for pressed in [true, false] {
+        driver.pointer_button(1, pressed).expect("the button");
+    }
+    driver.pump(SETTLE);
+    assert!(first.is_active(), "focus() presented the window");
+
+    // With no input behind it, as from the status menu, and after the user
+    // went to another window: the click above is then older than the last
+    // focus change, and a request dated with it would be ignored.
+    driver.activate_window(second_id);
+    driver.pump(SETTLE);
+    assert!(second.is_active() && !first.is_active());
+    handles.borrow()[0].focus();
+    driver.flush();
+    driver.pump(SETTLE);
+    assert!(first.is_active(), "focus() without input did");
 }
 
 fn status_a_disabled_menu_item_cannot_be_chosen_until_enabled() {

@@ -82,6 +82,43 @@ impl WindowHandle {
         }
     }
 
+    /// Bring the window to the front, make it the key (focused) window and
+    /// activate the app, for a window the user asked for: a status-item
+    /// menu's "Show Window", say. A minimised window is restored first.
+    /// Activation takes the foreground from the active app, also for an
+    /// [`ActivationPolicy::Accessory`](crate::protocol::ActivationPolicy::Accessory)
+    /// app, within what the platform allows (Windows refuses the
+    /// foreground to an app the user is not interacting with, and flashes
+    /// its taskbar button instead); an
+    /// [`ActivationPolicy::Prohibited`](crate::protocol::ActivationPolicy::Prohibited)
+    /// app is never activated.
+    ///
+    /// Applied when the current event (or flush) finishes, after the
+    /// windows it opened are shown, so `open_window(w).focus()` works. Does
+    /// nothing once the window has closed. Needs
+    /// [`Capabilities::window_focus`](crate::Capabilities::window_focus);
+    /// without it the core warns once and does nothing.
+    pub fn focus(&self) {
+        let Some(core) = self.core.upgrade() else {
+            return;
+        };
+        let mut inner = core.borrow_mut();
+        let open = inner.running()
+            && inner.windows.iter().any(|w| w.id == self.id && w.open)
+            && !inner.pending_closes.contains(&self.id);
+        if !open {
+            return;
+        }
+        let supported = inner.capabilities.window_focus;
+        if crate::view::chrome::require(&mut *inner, supported, "window_focus", "focusing a window")
+        {
+            inner
+                .tree
+                .mutations
+                .push(Mutation::FocusWindow { window: self.id });
+        }
+    }
+
     /// Change the window's title (from an event handler, effect or timer).
     /// Does nothing once the window has closed. While a page shown in the
     /// window titles it (where the idiom puts a page's title in the title

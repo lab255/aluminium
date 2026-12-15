@@ -163,6 +163,7 @@ impl Shared {
         let native = match policy {
             ActivationPolicy::Regular => NSApplicationActivationPolicy::Regular,
             ActivationPolicy::Accessory => NSApplicationActivationPolicy::Accessory,
+            ActivationPolicy::Prohibited => NSApplicationActivationPolicy::Prohibited,
             other => {
                 aluminium_core::unhandled!("appkit", "ActivationPolicy", &other);
                 return;

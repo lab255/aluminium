@@ -350,8 +350,9 @@ impl GtkTestDriver {
 
     // ---- alerts -----------------------------------------------------------
 
-    /// The alerts on screen: id, window and button titles in screen order.
-    pub fn alerts(&self) -> Vec<(u64, WindowId, Vec<String>)> {
+    /// The alerts on screen: id, window (`None` for an alert with no
+    /// window) and button titles in screen order.
+    pub fn alerts(&self) -> Vec<(u64, Option<WindowId>, Vec<String>)> {
         self.shared
             .alerts
             .borrow()
@@ -441,6 +442,17 @@ impl GtkTestDriver {
                 Ok(())
             }
         }
+    }
+
+    /// Press `key` in alert `id` with a real key event, as the user would.
+    /// A key that answers nothing leaves it up.
+    pub fn press_alert_key(&mut self, id: u64, key: Key) -> Result<(), String> {
+        let dialog = self
+            .alert_widget(id)
+            .ok_or_else(|| format!("alert {id} is not on screen"))?;
+        real_pointer(&dialog).ok_or("the display takes no injected input")?;
+        key_press_on(&dialog, key, Modifiers::NONE);
+        Ok(())
     }
 
     // ---- file dialogs -----------------------------------------------------

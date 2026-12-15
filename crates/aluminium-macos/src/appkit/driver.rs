@@ -882,9 +882,9 @@ impl MacosTestDriver {
 
 /// The environment.
 impl MacosTestDriver {
-    /// How many times the app activated itself for a shown window (see
-    /// the backend's first-window activation): 0 before any window is
-    /// shown, then 1.
+    /// How many times the app activated itself: for shown windows (a
+    /// regular app for its launch windows only, an accessory app for each batch
+    /// that shows one) and for `WindowHandle::focus`.
     pub fn activations(&self) -> u32 {
         self.shared.state.borrow().activations
     }
@@ -941,13 +941,16 @@ impl MacosTestDriver {
             .alert_responses
             .get_or_insert_with(VecDeque::new)
             .push_back(answer);
+        self.shared.answer_unanswered_sheet();
     }
 
     /// Arm the answer to the next alert as a key pressed in it: a key-down
     /// event delivered to the alert's window once it is on screen, through
     /// `NSApplication::sendEvent`. Return chooses the default button and
-    /// Escape the cancel button; a key no button answers leaves the alert
-    /// up, so arm only keys that end it.
+    /// Escape the cancel button. A key no button answers (Return with no
+    /// default button) leaves a sheet up, and the next answer armed goes to
+    /// it; an app-modal alert, which blocks the run loop, or an app alert
+    /// is then ended with no button.
     pub fn respond_to_next_alert_with_key(&mut self, key: Key) {
         self.shared
             .state
@@ -955,13 +958,14 @@ impl MacosTestDriver {
             .alert_responses
             .get_or_insert_with(VecDeque::new)
             .push_back(super::dialog::AlertAnswer::Key(key));
+        self.shared.answer_unanswered_sheet();
     }
 
     /// Arm the next alert to stay up, unanswered, so a test can read it
-    /// back (`alert_titles`) and capture it. Only a sheet can be held (the
-    /// shell presents its alerts as sheets on macOS); an app-modal alert
-    /// would block the run loop, so it is ended with no button. A held
-    /// sheet ends when its window closes.
+    /// back (`alert_titles`) and capture it. A sheet can be held, and
+    /// an alert with no window (a panel that does not block the run loop);
+    /// an app-modal alert of a window would block it, so it is ended with
+    /// no button. A held sheet ends when its window closes.
     pub fn hold_next_alert(&mut self) {
         self.shared
             .state
@@ -1384,6 +1388,10 @@ impl Drop for MacosTestDriver {
                 self.shared.dispatch(Event::WindowCloseRequested { window });
             }
         }
+        // An alert with no window belongs to none of them; nor do those
+        // queued behind it.
+        self.shared.state.borrow_mut().pending_dialogs.clear();
+        self.shared.close_app_alert_silently();
         self.shared.stop_all_timers();
         if self.appearance_simulated {
             NSApplication::sharedApplication(self.mtm).setAppearance(None);
@@ -1446,6 +1454,9 @@ fn ns_frame(view: &NSView) -> Rect {
     )
 }
 
+/// How long `pump` waits for an armed dialog answer to be reported.
+const DIALOG_ANSWER_LIMIT: Duration = Duration::from_secs(5);
+
 impl BackendTestDriver for MacosTestDriver {
     /// Run the event loop until a slice of it passes with no event handled
     /// and no event sent to the core, or until `max` has elapsed.
@@ -1477,6 +1488,12 @@ impl BackendTestDriver for MacosTestDriver {
             if now >= deadline || !self.pump_slice(deadline - now) {
                 break;
             }
+        }
+        // An armed dialog answer still on its way (a sheet comes in and
+        // goes away over a few hundred milliseconds) is not idle.
+        let limit = Instant::now() + DIALOG_ANSWER_LIMIT;
+        while self.shared.dialog_answer_in_flight() && Instant::now() < limit {
+            self.pump_slice(Duration::from_millis(20));
         }
     }
 

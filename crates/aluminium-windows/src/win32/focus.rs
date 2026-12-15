@@ -32,7 +32,7 @@
 
 use std::rc::Rc;
 
-use aluminium_core::protocol::{Event, WidgetId, WidgetKind};
+use aluminium_core::protocol::{ActivationPolicy, Event, WidgetId, WidgetKind};
 
 use super::state::{Shared, State};
 use super::util::key;
@@ -41,7 +41,11 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetActiveWindow, GetFocus, IsWindowEnabled, SetActiveWindow, SetFocus,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetParent, IsWindowVisible, GA_ROOT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetAncestor, GetLastActivePopup, GetParent, IsIconic, IsWindowVisible, SetForegroundWindow,
+    SetWindowPos, ShowWindow, GA_ROOT, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SW_RESTORE, SW_SHOWNOACTIVATE,
+};
 
 /// Whether a widget of `kind` takes keyboard focus at all (when enabled
 /// and visible). A surface does only with `Focusable(true)`.
@@ -212,5 +216,66 @@ pub(super) fn apply_focus_request(shared: &Rc<Shared>) {
             let _ = SetActiveWindow(root);
         }
         let _ = SetFocus(Some(hwnd));
+    }
+}
+
+/// `FocusWindow`, once the batch's windows are shown: bring each window to
+/// the front with the keyboard, restored if it is minimised. A background
+/// (`Prohibited`) app's window only comes to the top of the app's own
+/// windows, without the foreground.
+pub(super) fn apply_window_focus_requests(shared: &Rc<Shared>) {
+    let requests = shared.window_focus_requests.take();
+    for id in requests {
+        let Some(hwnd) = shared.state.borrow().windows.get(&id.0).map(|w| w.hwnd) else {
+            continue; // closed in the same batch
+        };
+        let prohibited = shared.appliance.services.borrow().policy == ActivationPolicy::Prohibited;
+        // SAFETY: plain calls on a live window of this thread.
+        unsafe {
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(
+                    hwnd,
+                    if prohibited {
+                        SW_SHOWNOACTIVATE
+                    } else {
+                        SW_RESTORE
+                    },
+                );
+            }
+            if prohibited {
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOP),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+                continue;
+            }
+        }
+        bring_to_front(shared, hwnd);
+    }
+}
+
+/// Make `hwnd` the foreground window, or, while an alert or dialog has it
+/// disabled, the one the user has to answer. Windows grants this to an app
+/// the user is interacting with (a tray click, a key, a click in one of
+/// its windows); otherwise it flashes the window's taskbar button instead
+/// (`SetForegroundWindow`'s documented rule), which is left so.
+pub(super) fn bring_to_front(shared: &Shared, hwnd: HWND) {
+    // SAFETY: plain calls on live windows of this thread.
+    unsafe {
+        let target = if IsWindowEnabled(hwnd).as_bool() {
+            hwnd
+        } else {
+            let popup = GetLastActivePopup(hwnd);
+            match shared.alerts.borrow().dialog {
+                Some(alert) if popup == hwnd => alert,
+                _ => popup,
+            }
+        };
+        let _ = SetForegroundWindow(target);
     }
 }

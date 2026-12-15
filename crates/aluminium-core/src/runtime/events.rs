@@ -139,6 +139,7 @@ impl UiCore {
             Event::EnvironmentChanged(_)
             | Event::Wake
             | Event::StatusItemClicked { .. }
+            | Event::StatusMenuShown { .. }
             | Event::Reopen { .. }
             | Event::QuitRequested => None,
             // A timer ticks in the window that was current when it was
@@ -237,6 +238,14 @@ impl UiCore {
             }
             Event::StatusItemClicked { id, button } => {
                 chrome::status_item_clicked(&super::context::host_handle(&self.inner), id, button);
+                Flow::Finish
+            }
+            Event::StatusMenuShown { id, item } => {
+                self.inner
+                    .borrow_mut()
+                    .presentation
+                    .chrome
+                    .status_menu_shown(id, item);
                 Flow::Finish
             }
             Event::Reopen {
