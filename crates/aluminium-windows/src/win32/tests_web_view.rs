@@ -21,7 +21,7 @@ use aluminium_core::protocol::{
 };
 
 use super::driver::Win32TestDriver;
-use super::tests::{nth, serial, start};
+use super::tests::{native, nth, serial, start};
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -296,6 +296,26 @@ fn a_web_view_loads_its_url_and_reports_the_navigation_and_title() {
         p.seen.titles.borrow()
     );
     assert_eq!(p.js("typeof window.aluminium.postMessage"), "function");
+}
+
+/// A wait that runs out says so, and how far WebView2 had come.
+#[test]
+fn a_wait_for_a_page_that_runs_out_says_how_far_it_had_come() {
+    if !runtime() {
+        return;
+    }
+    let _serial = serial();
+    let window = Window::new("Web", || WebView::new(|| "about:blank".to_string()).into());
+    // Not `start`, which pumps: no answer of WebView2's may have arrived.
+    let app = native(App::new().window(window.size(320.0, 240.0)));
+    let mut driver = Win32TestDriver::new(app).expect("start the Win32 backend");
+    let id = nth(&driver, WidgetKind::WebView, 0);
+    let error = driver.wait_for_web_page(id, Duration::ZERO).unwrap_err();
+    assert!(
+        error.contains("no page after") && error.contains("WebView2 is still"),
+        "{error}"
+    );
+    assert_eq!(driver.wait_for_web_page(id, WAIT), Ok(()));
 }
 
 #[test]

@@ -150,6 +150,15 @@ pub(super) struct WebViews {
     next_new_window: u64,
     /// The test driver logs what each page received (`page_messages`).
     pub(super) log_received: bool,
+    /// The last thing WebView2 refused, for the test driver: a view it
+    /// happened to never gets a page.
+    trouble: Option<String>,
+}
+
+/// Print what WebView2 refused, and keep it for the test driver.
+fn trouble(shared: &Shared, what: String) {
+    eprintln!("aluminium-windows: {what}");
+    shared.appliance.web.borrow_mut().trouble = Some(what);
 }
 
 #[derive(Default)]
@@ -567,7 +576,7 @@ fn ensure_environment(shared: &Rc<Shared>) {
         )
     };
     if let Err(e) = started {
-        eprintln!("aluminium-windows: WebView2 is unavailable: {e}");
+        trouble(shared, format!("WebView2 is unavailable: {e}"));
         shared.appliance.web.borrow_mut().env = Env::Failed;
     }
 }
@@ -580,7 +589,8 @@ fn environment_ready(
     let env = match (result, env) {
         (Ok(()), Some(env)) => env,
         (result, _) => {
-            eprintln!("aluminium-windows: the WebView2 environment failed: {result:?}");
+            let what = format!("the WebView2 environment failed: {result:?}");
+            trouble(shared, what);
             shared.appliance.web.borrow_mut().env = Env::Failed;
             return;
         }
@@ -629,7 +639,8 @@ fn create_controller(shared: &Rc<Shared>, id: WidgetId, env: &ICoreWebView2Envir
     ));
     // SAFETY: host is a live window of this thread.
     if let Err(e) = unsafe { env.CreateCoreWebView2Controller(host, &handler) } {
-        eprintln!("aluminium-windows: WebView2 controller creation failed: {e}");
+        let what = format!("WebView2 controller creation failed: {e}");
+        trouble(shared, what);
     }
 }
 
@@ -651,7 +662,7 @@ fn controller_ready(
     controller: Option<ICoreWebView2Controller>,
 ) {
     let Some(controller) = controller.filter(|_| result.is_ok()) else {
-        eprintln!("aluminium-windows: WebView2 controller failed: {result:?}");
+        trouble(shared, format!("WebView2 controller failed: {result:?}"));
         return;
     };
     let host = match shared.appliance.web.borrow().views.get(&id.0) {
@@ -664,8 +675,12 @@ fn controller_ready(
         }
     };
     // SAFETY: a controller of this thread.
-    let Ok(webview) = (unsafe { controller.CoreWebView2() }) else {
-        return;
+    let webview = match unsafe { controller.CoreWebView2() } {
+        Ok(webview) => webview,
+        Err(e) => {
+            trouble(shared, format!("the WebView2 controller has no page: {e}"));
+            return;
+        }
     };
     let weak = Rc::downgrade(shared);
     // SAFETY (block): COM calls on objects of this thread; the handlers
@@ -1362,6 +1377,28 @@ pub(super) fn is_idle(shared: &Shared, id: WidgetId) -> bool {
         .views
         .get(&id.0)
         .is_some_and(|v| !v.loading() && (v.has_page || v.failed))
+}
+
+/// What WebView2 refused, if it did: then a page may never come.
+pub(super) fn refusal(shared: &Shared) -> Option<String> {
+    shared.appliance.web.borrow().trouble.clone()
+}
+
+/// How far widget `id`'s first page has come.
+pub(super) fn stage(shared: &Shared, id: WidgetId) -> &'static str {
+    let web = shared.appliance.web.borrow();
+    match (&web.env, web.views.get(&id.0)) {
+        (_, None) => "there is no such web view",
+        (Env::None, _) => "WebView2 was not started",
+        (Env::Creating, _) => "WebView2 is still starting its environment",
+        (Env::Failed, _) => "WebView2's environment failed",
+        (Env::Ready(_), Some(v)) if v.controller.is_none() => {
+            "WebView2 is still making the view's controller"
+        }
+        (_, Some(v)) if !v.started => "WebView2 is still installing the page API",
+        (_, Some(v)) if v.loading() => "the page is still loading",
+        (_, Some(_)) => "the page has loaded",
+    }
 }
 
 /// The URL widget `id` shows, as WebView2 reports it.

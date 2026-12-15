@@ -26,9 +26,7 @@ use std::time::{Duration, Instant};
 
 use aluminium_core::protocol::{ActivationPolicy, Event, WindowId};
 
-use super::alerts::{
-    self, alert_message, click, Answer, Answering, Content, DialogKeys, PendingAlert,
-};
+use super::alerts::{alert_message, click, Answering, Content, DialogKeys, PendingAlert};
 use super::comctl::VisualStyles;
 use super::dispatch::dispatch_event;
 use super::state::Shared;
@@ -59,6 +57,8 @@ pub(super) struct Notice {
     window: Option<WindowId>,
     link: Arc<Link>,
     thread: JoinHandle<()>,
+    /// A test driver holds it ([`Answering::holds`]).
+    held: bool,
 }
 
 /// What a notice's thread and the UI thread share. Neither calls into the
@@ -71,6 +71,9 @@ struct Link(Mutex<LinkState>);
 struct LinkState {
     /// The dialog's window once it exists, else 0.
     dialog: isize,
+    /// The dialog's loop has gone idle once: all of it is there. Before
+    /// that, another thread can find it half built.
+    shown: bool,
     /// Something blocks the whole app.
     blocked: bool,
     /// Taken down: whatever it reports is not the user's answer.
@@ -106,6 +109,17 @@ impl Notice {
     pub(super) fn window(&self) -> Option<WindowId> {
         self.window
     }
+
+    /// Its task dialog, once all of it is there and until it closes.
+    pub(super) fn shown_dialog(&self) -> Option<HWND> {
+        let state = self.link.get();
+        hwnd(state.dialog).filter(|_| state.shown)
+    }
+
+    pub(super) fn held_and_opening(&self) -> bool {
+        let state = self.link.get();
+        self.held && !state.shown && !state.done
+    }
 }
 
 /// Whether an answer is yet to be reported.
@@ -121,7 +135,8 @@ pub(super) fn show(shared: &Rc<Shared>, alert: PendingAlert, owner: Option<HWND>
     // SAFETY: a plain query.
     let front = unsafe { GetForegroundWindow() };
     let quiet = prohibited || owner.is_some_and(|owner| owner != front);
-    let answer = alerts::armed_answer(shared, &alert.buttons);
+    let answering = Answering::armed(shared, &alert.buttons, false);
+    let held = answering.holds();
     let link = Arc::new(Link::default());
     // Handles are not Send; the thread only passes them on.
     let owner = owner.map_or(0, |h| h.0 as isize);
@@ -130,7 +145,7 @@ pub(super) fn show(shared: &Rc<Shared>, alert: PendingAlert, owner: Option<HWND>
     let of_thread = link.clone();
     let run = move || {
         let button = run(
-            &content, &of_thread, hinstance, owner, quiet, prohibited, answer,
+            &content, &of_thread, hinstance, owner, quiet, prohibited, answering,
         );
         {
             let mut state = of_thread.lock();
@@ -152,6 +167,7 @@ pub(super) fn show(shared: &Rc<Shared>, alert: PendingAlert, owner: Option<HWND>
             window: alert.window,
             link,
             thread,
+            held,
         }),
         // No thread, no dialog: it completes with no button.
         Err(_) => dispatch_event(
@@ -280,7 +296,7 @@ fn run(
     owner: isize,
     quiet: bool,
     prohibited: bool,
-    answer: Option<Answer>,
+    answering: Answering,
 ) -> Option<usize> {
     if link.get().cancelled {
         return None;
@@ -295,7 +311,7 @@ fn run(
         link,
         owner: hwnd(owner),
         prohibited,
-        answering: Answering::new(answer),
+        answering,
     };
     let flags = TDF_ALLOW_DIALOG_CANCELLATION.0
         | TDF_CALLBACK_TIMER.0
@@ -385,6 +401,7 @@ fn created(data: &CallbackData, dialog: HWND) {
 /// About every 200 ms.
 fn tick(data: &CallbackData, dialog: HWND) {
     QUIET.set(false);
+    data.link.lock().shown = true;
     if data.owner.is_none() {
         stay_above_the_app(data, dialog);
     }

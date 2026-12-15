@@ -39,7 +39,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use aluminium_core::protocol::{
     ActivationPolicy, AlertBehavior, AlertButton, AlertStyle, ButtonRole, Event, WindowId,
@@ -100,6 +100,8 @@ pub(super) struct AlertState {
     pub(super) notices: Vec<notices::Notice>,
     /// Threads of notices taken down, as far as they still run.
     pub(super) closing: Vec<std::thread::JoinHandle<()>>,
+    /// A test driver's alerts on screen, oldest first.
+    standing: Vec<Arc<Standing>>,
     /// The alert on screen has no window.
     app_alert: bool,
     /// The last alert closed because its armed key closed nothing.
@@ -276,77 +278,229 @@ pub(super) fn reported_button(buttons: &[AlertButton], pressed: i32) -> Option<u
 
 /// A test driver's armed answer, as the callback carries it out.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Answer {
+enum Answer {
     /// Click the button with this id.
     Click(i32),
     /// Press this key in the dialog, as the user would.
     Key(u16),
+    /// Leave it up for the next answer.
+    Hold,
+}
+
+/// An alert a test driver answers, as the driver sees it: whether it is up
+/// and waits for an answer, and that answer once armed. The dialog's thread
+/// has the other end, which for a `NonBlocking` alert is not the UI thread.
+pub(super) struct Standing {
+    buttons: usize,
+    state: Mutex<StandingState>,
+}
+
+#[derive(Default, Clone, Copy)]
+struct StandingState {
+    /// Held, or a key was pressed that closed nothing.
+    waiting: bool,
+    answer: Option<Answer>,
+    closed: bool,
+}
+
+impl Standing {
+    fn lock(&self) -> MutexGuard<'_, StandingState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Give it `armed`, if it waits for an answer.
+    fn offer(&self, armed: ArmedAlert) -> bool {
+        let mut state = self.lock();
+        let takes = state.waiting && !state.closed && state.answer.is_none();
+        if takes {
+            state.answer = Some(armed.answer(self.buttons));
+        }
+        takes
+    }
 }
 
 /// How a test driver's armed answer is carried out on a task dialog, by the
 /// dialog's own callback: for an alert that blocks (below) and for a
 /// `NonBlocking` one (`notices.rs`).
 ///
-/// This is the place for an answer that leaves the alert up, to be read or
-/// captured: an [`ArmedAlert`] and an [`Answer`] for it, which
-/// [`created`](Self::created) leaves alone and [`tick`](Self::tick) ends.
-/// `pump` runs inside the loop of an alert that blocks, and does not return
-/// before it closes, so what a test does meanwhile has to be called from
-/// `tick`. `needs_timer` must say yes for the hold too, or a blocking
-/// alert's dialog sends no `TDN_TIMER`. A `NonBlocking` alert's `tick` runs
-/// on that dialog's own thread, not the UI thread: what it calls there must
-/// go through a `UiHandle`.
-#[derive(Default)]
+/// A held alert stays up until an answer reaches it through its
+/// [`Standing`]. So does one whose key closed nothing (Return with no
+/// default button), as for a user, who can still press something else.
+/// `pump` runs inside the loop of an alert that blocks, so [`tick`](Self::tick)
+/// leaves that loop to let the test go on (`driver_fiber.rs`). A
+/// `NonBlocking` alert has a thread of its own and stops nothing.
 pub(super) struct Answering {
-    answer: Option<Answer>,
-    /// Timer notifications seen (a key answer is sent on the first).
-    ticks: Cell<u32>,
-    /// The key closed nothing and the dialog was destroyed for it: that
-    /// reads as a cancel (`IDCANCEL`), which nobody chose.
+    /// `None` outside a test driver: the user answers.
+    standing: Option<Arc<Standing>>,
+    /// What `created` or the next tick carries out.
+    next: Cell<Option<Answer>>,
+    /// The last tick pressed a key.
+    pressed: Cell<bool>,
+    /// The dialog's loop holds the test up.
+    blocks: bool,
+    /// Ticks an alert has waited in a loop the test cannot leave.
+    stuck: Cell<u32>,
+    /// The dialog was destroyed for that: it reads as a cancel
+    /// (`IDCANCEL`), which nobody chose.
     gave_up: Cell<bool>,
 }
 
 impl Answering {
-    pub(super) fn new(answer: Option<Answer>) -> Answering {
-        Answering {
-            answer,
-            ..Answering::default()
+    /// The test driver's armed answer to the alert about to open, a cancel
+    /// when none is armed.
+    pub(super) fn armed(shared: &Shared, buttons: &[AlertButton], blocks: bool) -> Answering {
+        let armed = shared
+            .alert_responses
+            .borrow_mut()
+            .as_mut()
+            .map(|armed| armed.pop_front());
+        let answer = armed.map(|armed| match armed {
+            Some(armed) => armed.answer(buttons.len()),
+            None => Answer::Click(IDCANCEL.0),
+        });
+        let standing = answer.map(|answer| {
+            Arc::new(Standing {
+                buttons: buttons.len(),
+                state: Mutex::new(StandingState {
+                    waiting: answer == Answer::Hold,
+                    ..StandingState::default()
+                }),
+            })
+        });
+        if let Some(standing) = &standing {
+            let standings = &mut shared.alerts.borrow_mut().standing;
+            standings.retain(|s| !s.lock().closed);
+            standings.push(standing.clone());
         }
+        Answering {
+            standing,
+            next: Cell::new(answer),
+            pressed: Cell::new(false),
+            blocks,
+            stuck: Cell::new(0),
+            gave_up: Cell::new(false),
+        }
+    }
+
+    /// A test driver leaves it up for a later answer.
+    pub(super) fn holds(&self) -> bool {
+        self.next.get() == Some(Answer::Hold)
     }
 
     /// Whether the dialog must send `TDN_TIMER`.
     fn needs_timer(&self) -> bool {
-        matches!(self.answer, Some(Answer::Key(_)))
+        matches!(self.next.get(), Some(Answer::Key(_) | Answer::Hold))
     }
 
     /// `TDN_CREATED`.
     pub(super) fn created(&self, dialog: HWND) {
-        if let Some(Answer::Click(button)) = self.answer {
+        if let Some(Answer::Click(button)) = self.next.get() {
+            self.next.set(None);
             click(dialog, button);
         }
     }
 
-    /// `TDN_TIMER`, about every 200 ms.
+    /// `TDN_TIMER`, about every 200 ms. Windows sends it once the dialog's
+    /// loop has nothing else to do.
     pub(super) fn tick(&self, dialog: HWND) {
-        let Some(Answer::Key(vk)) = self.answer else {
+        let Some(standing) = &self.standing else {
             return;
         };
-        let ticks = self.ticks.get() + 1;
-        self.ticks.set(ticks);
-        if ticks == 1 {
-            type_key(dialog, vk);
-        } else if ticks == KEY_GIVE_UP_TICKS {
-            self.gave_up.set(true);
-            // SAFETY: the live dialog of this thread.
-            unsafe {
-                let _ = DestroyWindow(dialog);
+        if self.pressed.take() {
+            standing.lock().waiting = true; // the key closed nothing
+        }
+        let idle = {
+            let state = standing.lock();
+            state.waiting && state.answer.is_none()
+        };
+        if idle && self.blocks {
+            if super::driver_fiber::can_yield() {
+                super::driver_fiber::yield_to_test();
+            } else if self.stuck.replace(self.stuck.get() + 1) + 1 == GIVE_UP_TICKS {
+                self.gave_up.set(true);
+                // SAFETY: the live dialog of this thread.
+                unsafe {
+                    let _ = DestroyWindow(dialog);
+                }
+                return;
             }
+        }
+        let offered = {
+            let mut state = standing.lock();
+            let answer = state.answer.take();
+            state.waiting &= matches!(answer, None | Some(Answer::Hold));
+            answer
+        };
+        match offered.or(self.next.take()) {
+            Some(Answer::Click(button)) => click(dialog, button),
+            Some(Answer::Key(vk)) => {
+                self.pressed.set(true);
+                type_key(dialog, vk);
+            }
+            Some(Answer::Hold) | None => {}
         }
     }
 
     pub(super) fn gave_up(&self) -> bool {
         self.gave_up.get()
     }
+}
+
+impl Drop for Answering {
+    fn drop(&mut self) {
+        if let Some(standing) = &self.standing {
+            standing.lock().closed = true;
+        }
+    }
+}
+
+/// The alerts up that wait for an answer take the armed ones, oldest
+/// first; what is left is for the next alerts.
+pub(super) fn offer_answers(shared: &Shared) {
+    let standings = shared.alerts.borrow().standing.clone();
+    let mut responses = shared.alert_responses.borrow_mut();
+    let Some(responses) = responses.as_mut() else {
+        return;
+    };
+    for standing in standings {
+        match responses.front() {
+            Some(armed) if standing.offer(*armed) => {
+                responses.pop_front();
+            }
+            Some(_) => {}
+            None => return,
+        }
+    }
+}
+
+/// Whether an armed answer may leave the next alert up.
+pub(super) fn may_hold(shared: &Shared) -> bool {
+    let responses = shared.alert_responses.borrow();
+    responses.iter().flatten().any(|armed| match armed {
+        ArmedAlert::Hold | ArmedAlert::Return => true,
+        // They close it.
+        ArmedAlert::Button(_) | ArmedAlert::Escape => false,
+    })
+}
+
+/// Whether a held alert with a thread of its own is still opening there.
+pub(super) fn held_one_is_opening(shared: &Shared) -> bool {
+    let alerts = shared.alerts.borrow();
+    alerts.notices.iter().any(|n| n.held_and_opening())
+}
+
+/// The dialogs on screen for `window`'s alerts, front first.
+pub(super) fn dialogs_of(shared: &Shared, window: WindowId) -> Vec<HWND> {
+    let alerts = shared.alerts.borrow();
+    let blocking = alerts
+        .dialog
+        .filter(|_| alerts.showing == Some(Some(window)));
+    let notices = alerts.notices.iter().rev();
+    let notices = notices.filter(|n| n.window() == Some(window));
+    blocking
+        .into_iter()
+        .chain(notices.filter_map(|n| n.shown_dialog()))
+        .collect()
 }
 
 /// Press the button with this id, through the dialog's own loop: the same
@@ -369,10 +523,10 @@ struct CallbackData<'a> {
     answering: Answering,
 }
 
-/// Timer ticks (about 200 ms each) after which a key that closed nothing
-/// gives up: the dialog is destroyed and reports no button, so a test
+/// Timer ticks (about 200 ms each) after which an alert left up in a loop
+/// the test cannot leave is destroyed and reports no button, so a test
 /// fails rather than hangs.
-const KEY_GIVE_UP_TICKS: u32 = 25;
+const GIVE_UP_TICKS: u32 = 25;
 
 unsafe extern "system" fn callback(
     hwnd: HWND,
@@ -412,21 +566,25 @@ pub(super) enum ArmedAlert {
     Return,
     /// Press Escape: the Cancel-role button, else close with no button.
     Escape,
+    /// Leave it up, unanswered, for the next answer armed.
+    Hold,
 }
 
-/// The test driver's armed answer to the next alert, a cancel when none is
-/// armed; `None` outside a test driver. Return and Escape are typed into
-/// the dialog, so the dialog's own default and cancel handling answers.
-pub(super) fn armed_answer(shared: &Shared, buttons: &[AlertButton]) -> Option<Answer> {
-    let mut responses = shared.alert_responses.borrow_mut();
-    responses.as_mut().map(|armed| match armed.pop_front() {
-        Some(ArmedAlert::Button(index)) if index < buttons.len() => {
-            Answer::Click(FIRST_BUTTON + index as i32)
+impl ArmedAlert {
+    /// For an alert with this many buttons: one it does not have cancels.
+    /// Return and Escape are typed into the dialog, so the dialog's own
+    /// default and cancel handling answers.
+    fn answer(self, buttons: usize) -> Answer {
+        match self {
+            ArmedAlert::Button(index) if index < buttons => {
+                Answer::Click(FIRST_BUTTON + index as i32)
+            }
+            ArmedAlert::Button(_) => Answer::Click(IDCANCEL.0),
+            ArmedAlert::Return => Answer::Key(VK_RETURN.0),
+            ArmedAlert::Escape => Answer::Key(VK_ESCAPE.0),
+            ArmedAlert::Hold => Answer::Hold,
         }
-        Some(ArmedAlert::Return) => Answer::Key(VK_RETURN.0),
-        Some(ArmedAlert::Escape) => Answer::Key(VK_ESCAPE.0),
-        _ => Answer::Click(IDCANCEL.0),
-    })
+    }
 }
 
 /// Type `vk` into `dialog`, a dialog of this thread: its focused control
@@ -565,7 +723,7 @@ fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: Option<HWND>) -> Optio
     let content = Content::new(alert, owner);
     let data = CallbackData {
         shared,
-        answering: Answering::new(armed_answer(shared, &alert.buttons)),
+        answering: Answering::armed(shared, &alert.buttons, true),
     };
     let prohibited = shared.appliance.services.borrow().policy == ActivationPolicy::Prohibited;
     let flags = TDF_ALLOW_DIALOG_CANCELLATION.0
