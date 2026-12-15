@@ -1272,9 +1272,10 @@ impl MacosTestDriver {
         })
     }
 
-    /// A button's style, from how it is drawn: bordered with an accent
-    /// bezel is `Prominent`, bordered `Bordered`, borderless with a tint
-    /// (the link colour) `Link`, borderless `Plain`.
+    /// A button's style, from how it is drawn: bordered with a tinted
+    /// bezel is `Prominent`, bordered `Bordered` (a destructive
+    /// button's faint red too), borderless with a tint (the link colour)
+    /// `Link`, borderless `Plain`.
     pub fn button_style(&self, id: WidgetId) -> Option<ButtonStyle> {
         self.with_entry(id, |entry| {
             let NativeWidget::Button(button) = &entry.widget else {
@@ -1282,14 +1283,17 @@ impl MacosTestDriver {
             };
             let tinted = button.respondsToSelector(objc2::sel!(contentTintColor))
                 && button.contentTintColor().is_some();
-            Some(
-                match (button.isBordered(), button.bezelColor().is_some(), tinted) {
-                    (true, true, _) => ButtonStyle::Prominent,
-                    (true, false, _) => ButtonStyle::Bordered,
-                    (false, _, true) => ButtonStyle::Link,
-                    (false, _, false) => ButtonStyle::Plain,
-                },
-            )
+            // macOS 26: a secondary tint is a destructive button's, at any
+            // other the fill is that of a primary action.
+            let faint = button.respondsToSelector(objc2::sel!(tintProminence))
+                && button.tintProminence() == objc2_app_kit::NSTintProminence::Secondary;
+            let filled = button.bezelColor().is_some() && !faint;
+            Some(match (button.isBordered(), filled, tinted) {
+                (true, true, _) => ButtonStyle::Prominent,
+                (true, false, _) => ButtonStyle::Bordered,
+                (false, _, true) => ButtonStyle::Link,
+                (false, _, false) => ButtonStyle::Plain,
+            })
         })
     }
 }

@@ -1664,7 +1664,17 @@ fn surface_roles_paint_appkits_own_looks() {
     assert_eq!(layer.borderWidth(), 1.0);
     let fill = layer.backgroundColor().expect("a fill");
     let alpha = objc2_core_graphics::CGColor::alpha(Some(&fill));
-    assert!(alpha > 0.0, "the group is filled");
+    // AppKit's fill for a group box, a faint tint over the window's colour,
+    // not the opaque control background of systems that lack it.
+    let expected = objc2_app_kit::NSColor::quaternarySystemFillColor()
+        .colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace())
+        .unwrap()
+        .alphaComponent();
+    assert!(expected > 0.0 && expected < 0.5);
+    assert!(
+        (alpha - expected).abs() < 0.01,
+        "the group's fill has alpha {alpha}, the system's {expected}"
+    );
 
     // The app's background wins over the role's fill; the radius is the
     // role's.
