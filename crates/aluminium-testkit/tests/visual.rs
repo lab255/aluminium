@@ -18,10 +18,12 @@
 //! | `ALUMINIUM_VISUAL` | `native` (needs a display), `headless` (the default: layouts only, compared with `baselines/headless-<os>/`) or `off` |
 //! | `ALUMINIUM_RUNNER_IMAGE` | the native baseline directory's name (CI: the pinned image) |
 //! | `ALUMINIUM_VISUAL_REPORT` | where the report goes (default `target/visual-report`) |
-//! | `ALUMINIUM_VISUAL_GATE` | `1`: exit 1 when a scene fails or has no baseline, or no scene was compared with a baseline (wave 3 is report-only, so CI leaves it unset) |
-//! | `ALUMINIUM_BLESS` | `1`: write every capture as the new baseline |
+//! | `ALUMINIUM_VISUAL_GATE` | `1`: exit 1 when a scene differs or has no baseline, or no scene was compared with one; `0`: report differences only. Unset, headless runs gate and native ones do not |
+//! | `ALUMINIUM_BLESS` | `1`: write every capture as the new baseline (and, in a full headless run, delete the baselines of no scene) |
 //!
-//! Arguments filter scenes by substring; `--list` lists them; `--tune` runs
+//! Arguments filter scenes by substring; `--list` lists them; `--repeat N`
+//! captures them N times headless and fails unless every run's layouts are
+//! identical; `--tune` runs
 //! the tolerance calibration (an unchanged scene captured ten times must
 //! pass against its first capture; a one-point padding change must fail on
 //! both layout and pixels).
@@ -386,11 +388,32 @@ fn target_dir() -> PathBuf {
 }
 
 fn parent() -> i32 {
-    let args: Vec<String> = std::env::args()
+    let mut args: Vec<String> = std::env::args()
         .skip(1)
-        .filter(|a| !a.starts_with("--") || a == "--list" || a == "--tune")
+        .filter(|a| !a.starts_with("--") || ["--list", "--tune", "--repeat"].contains(&a.as_str()))
         .collect();
+    let repeat = match args.iter().position(|a| a == "--repeat") {
+        None => None,
+        Some(at) => match args.get(at + 1).and_then(|n| n.parse::<usize>().ok()) {
+            Some(n) if n >= 2 => {
+                args.drain(at..at + 2);
+                Some(n)
+            }
+            _ => {
+                eprintln!("visual snapshots: --repeat needs a number of runs, 2 or more");
+                return 2;
+            }
+        },
+    };
     let mode = mode();
+    let gate = std::env::var("ALUMINIUM_VISUAL_GATE").ok();
+    let gate = match visual::gates(mode == Mode::Headless, gate.as_deref()) {
+        Ok(gate) => gate,
+        Err(e) => {
+            eprintln!("visual snapshots: {e}");
+            return 2;
+        }
+    };
     let all = match scenes() {
         Ok(all) => all,
         Err(e) => {
@@ -429,11 +452,19 @@ fn parent() -> i32 {
     if args.iter().any(|a| a == "--tune") {
         return tune(&actual);
     }
+    let every_name: Vec<String> = all.iter().map(|s| s.name.clone()).collect();
     let filters: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
     let chosen: Vec<SceneSpec> = all
         .into_iter()
         .filter(|s| filters.is_empty() || filters.iter().any(|f| s.name.contains(f.as_str())))
         .collect();
+    if let Some(runs) = repeat {
+        if mode != Mode::Headless {
+            eprintln!("visual snapshots: --repeat compares headless layouts; natively use --tune");
+            return 2;
+        }
+        return repeated(&chosen, &actual, runs);
+    }
     println!(
         "visual snapshots ({:?}) on {image}: {} scenes",
         mode,
@@ -467,6 +498,24 @@ fn parent() -> i32 {
     for problem in visual::list_problems(&names) {
         println!("EXPECTED-FAILURE LIST: {problem}");
         errors += 1;
+    }
+    // A baseline nothing compares any more would look like coverage.
+    if mode == Mode::Headless && filters.is_empty() {
+        for file in visual::orphans(&baselines, &every_name) {
+            let path = baselines.join(&file);
+            if bless {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => println!("{file}: deleted, the baseline of no scene"),
+                    Err(e) => {
+                        println!("{file}: could not delete: {e}");
+                        errors += 1;
+                    }
+                }
+            } else {
+                println!("{file}: ORPHAN BASELINE: {} is no scene's", path.display());
+                errors += usize::from(gate);
+            }
+        }
     }
     if mode == Mode::Native {
         match native_tree_probe(&actual) {
@@ -590,13 +639,59 @@ fn parent() -> i32 {
     let expected = listed.len();
     println!(
         "visual snapshots: {} scenes, {failed} failed, {broken} not captured or blank, \
-         {expected} expected failures (differences are report-only unless \
-         ALUMINIUM_VISUAL_GATE=1)",
-        results.len()
+         {expected} expected failures (differences {})",
+        results.len(),
+        if gate {
+            "fail this run"
+        } else {
+            "are report-only: ALUMINIUM_VISUAL_GATE=1 fails on them"
+        }
     );
-    let gate = std::env::var("ALUMINIUM_VISUAL_GATE").as_deref() == Ok("1");
-    // Differences are report-only unless gating; see `visual::run_fails`.
-    i32::from(visual::run_fails(&results, errors, bless, gate))
+    let fails = visual::run_fails(&results, errors, bless, gate);
+    let differs = |r: &visual::SceneResult| r.outcome.failed() || r.outcome == Outcome::New;
+    if fails && mode == Mode::Headless && results.iter().any(differs) {
+        println!(
+            "If the change is meant, re-bless every platform's baselines and have the diff \
+             approved: docs/TESTING.md, \"Re-blessing the headless baselines\"."
+        );
+    }
+    i32::from(fails)
+}
+
+/// Capture `scenes` headless `runs` times; every run's layouts must be the
+/// first run's, byte for byte.
+fn repeated(scenes: &[SceneSpec], actual: &Path, runs: usize) -> i32 {
+    let mut first: Vec<String> = Vec::new();
+    let mut different = 0;
+    for run in 0..runs {
+        for (index, spec) in scenes.iter().enumerate() {
+            let layout = match spawn(&spec.name, actual) {
+                Ok(()) => read_capture(actual, &spec.name).map(|c| c.layout),
+                Err(e) => {
+                    println!("run {run}: {}: not captured: {e}", spec.name);
+                    return 1;
+                }
+            };
+            let Some(layout) = layout else {
+                println!("run {run}: {}: the child wrote nothing", spec.name);
+                return 1;
+            };
+            match first.get(index) {
+                None => first.push(layout),
+                Some(expected) if *expected != layout => {
+                    println!("run {run}: {}: differs from run 0", spec.name);
+                    different += 1;
+                }
+                Some(_) => {}
+            }
+        }
+        println!("run {run}: {} scenes captured", scenes.len());
+    }
+    println!(
+        "visual repeat: {runs} runs of {} scenes, {different} layouts differ from the first run",
+        scenes.len()
+    );
+    i32::from(different > 0 || scenes.is_empty())
 }
 
 fn first_line(text: &str) -> &str {

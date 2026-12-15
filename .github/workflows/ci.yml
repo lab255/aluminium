@@ -2,8 +2,9 @@ name: CI
 
 # Layout (docs/TESTING.md has the full picture):
 #
-#   check (3 OS)  fmt, clippy, rustdoc, build, tests (golden snapshots and the
-#                 reconciler oracle included), headless example smoke (Rust;
+#   check (3 OS)  fmt, clippy, rustdoc, build, tests (golden snapshots, the
+#                 headless visual layouts and the reconciler oracle included;
+#                 all blocking), headless example smoke (Rust;
 #                 TypeScript on QuickJS, Node and Bun), prebuilt Node/Bun
 #                 libraries staged and uploaded as prebuilt-<os>
 #   native (3 OS) native example runs with the ALUMINIUM_SMOKE_MS self-quit
@@ -232,7 +233,9 @@ jobs:
           done
 
       # The Test step ran the visual snapshots headless: every scene's
-      # layout against tests/visual/baselines/headless-<os>/. The report
+      # layout against tests/visual/baselines/headless-<os>/, failing on any
+      # difference. tests/visual/bless-headless.sh takes new baselines from
+      # these reports (docs/TESTING.md, "Re-blessing"). The report
       # goes up on every run, so every pull request has one, whether or
       # not the native jobs run.
       - name: Upload the headless visual report

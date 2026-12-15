@@ -13,7 +13,7 @@ how to extend it. The plan behind it is section 3.5 of
 | 1. Native conformance | The same scenarios against each real backend through its `BackendTestDriver`, compared with headless after every step | `aluminium-testkit` (`conformance`, `native`, `tests/conformance.rs`) | runs on all three OSes; per-platform expected failures in `tests/conformance/expected-fail/` |
 | 2. Accessibility snapshots | Platform accessibility tree compared with the headless tree | `aluminium-testkit` (`a11y`) | format, comparison and scenarios exist; each backend's driver dump arrives with its Phase B |
 | 2+. Polish assertions | Spacing on the scale, margins, form columns, leading edges, clipped text, hit targets, pixel grid, button order, contrast, under each platform preset | `aluminium-testkit` (`polish`, `tests/polish.rs`, `tests/polish_native.rs`) | blocking: headless under every preset, and on layouts read back natively on all three OSes |
-| 3. Visual snapshots | Layout, then pixels, against baselines per runner image | `aluminium-testkit` (`visual`, `tests/visual.rs`), `tests/visual/baselines/` | report-only in wave 3 (D6); native captures on all three OSes |
+| 3. Visual snapshots | Layout, then pixels, against baselines per runner image | `aluminium-testkit` (`visual`, `tests/visual.rs`), `tests/visual/baselines/` | headless layouts gate on all three OSes; native captures are report-only (D6) |
 | — Benchmarks | Reconcile and layout of a 1,000-row list | `aluminium-testkit/benches/list.rs` | blocking above +50% against the base branch |
 
 Native smoke runs (every example started on the real backend and closed by
@@ -187,7 +187,8 @@ rule (§4.0). Suppose your change alters them or adds an example:
 1. Run the bless command locally and review the diff.
 2. List the affected files under "Cross-workstream requests" in your PR.
 
-WS-7 then commits them, or the owner approves committing them in your PR.
+WS-7 then commits them, or the coordinator approves committing them in
+your PR.
 Nothing else in the test kit changes for a new example.
 
 ### The reconciler oracle
@@ -654,11 +655,13 @@ scene. `<image>` is `ALUMINIUM_RUNNER_IMAGE` (CI: the pinned matrix image)
 natively, and `headless-<os>` without a display (layouts only; the default
 metrics follow the compiled platform). Every requested scene has a row in
 the report; one whose process failed or wrote nothing is `NOT CAPTURED`.
-Wave 3 is report-only for differences (decision D6): layout and pixel
-differences fail the run only with `ALUMINIUM_VISUAL_GATE=1`, which also
-fails a scene with no baseline (`new` is not a pass) and a run in which no
-scene was compared with a baseline. The harness's own failures always fail
-it: a scene not captured, a capture that is blank or has no layout (checked
+A **headless** run gates: a layout that differs from its baseline, a scene
+with no baseline (`new` is not a pass), a baseline of no scene (`ORPHAN
+BASELINE`) and a run in which nothing was compared all fail it, so
+`cargo test` fails on each of the three `check` jobs. A **native** run
+reports differences without failing (decision D6). `ALUMINIUM_VISUAL_GATE`
+overrides either: `1` fails on differences, `0` only reports them
+(`visual::gates`). The harness's own failures always fail the run: a scene not captured, a capture that is blank or has no layout (checked
 before any baseline is looked up, `visual::capture_problem`), a blank
 baseline, a baseline or report that could not be written, and a run that
 compared no scene (`visual::run_fails`). Natively, the run starts with a
@@ -673,7 +676,35 @@ ALUMINIUM_VISUAL=native cargo test -p aluminium-testkit --test visual   # needs 
 ALUMINIUM_VISUAL=native ALUMINIUM_RUNNER_IMAGE=macos-26 ALUMINIUM_BLESS=1 \
   cargo test -p aluminium-testkit --test visual                     # write baselines
 ALUMINIUM_VISUAL=native cargo test -p aluminium-testkit --test visual -- --tune
+cargo test -p aluminium-testkit --test visual -- --repeat 10        # ten identical headless runs
 ```
+
+#### Re-blessing the headless baselines
+
+`tests/visual/baselines/headless-{macos,linux,windows}/` hold one layout per
+scene. They depend only on the OS compiled for, never on the machine, so a
+difference is always a change in the code: `--repeat N` checks that (it
+captures every scene N times and fails unless all runs are identical). Each
+OS has its own baselines, and only that OS can produce them, so a change
+made on one machine takes the other two from CI:
+
+1. Push. Each `check` job fails on the differences, lists them in its log
+   and uploads its captures as `visual-headless-<image>`, whether it passed
+   or not.
+2. `tests/visual/bless-headless.sh <run id>` downloads the three reports and
+   makes each platform's baselines exactly that run's captures, deleting
+   those of scenes that no longer exist. It changes nothing if a report is
+   missing or a scene was not captured. (For the OS you are on,
+   `ALUMINIUM_BLESS=1 cargo test -p aluminium-testkit --test visual` does the
+   same locally.)
+3. Review `git diff tests/visual/baselines`. A pull request's CI tests it
+   merged with `main`, so merge `main` first if the diff shows changes that
+   are not yours.
+4. List every changed file, or group of files with one cause, with a
+   one-line reason in the pull request. **The coordinator approves the
+   list**; nobody approves their own. Native goldens (`macos-26`,
+   `ubuntu-26.04`, `windows-2025`) are approved the same way, with the images
+   attached.
 
 On macOS the native run must be one unsandboxed command (AppKit needs
 the window server).

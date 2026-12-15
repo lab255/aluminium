@@ -252,9 +252,44 @@ pub fn uncaptured(
     }
 }
 
-/// Whether a visual run fails. Layout and pixel differences are
-/// report-only in wave 3 (D6) unless `gate`. The harness's own failures
-/// always fail: a scene with no capture or a blank one ([`Outcome::broken`]),
+/// Whether a run fails on differences: `value` (`ALUMINIUM_VISUAL_GATE`)
+/// when it says so (`1` or `0`), else headless runs do and native ones do
+/// not. Headless layouts are deterministic, so any difference is a change;
+/// native pixels are report-only (D6).
+pub fn gates(headless: bool, value: Option<&str>) -> Result<bool, String> {
+    match value {
+        None | Some("") => Ok(headless),
+        Some("1") => Ok(true),
+        Some("0") => Ok(false),
+        Some(other) => Err(format!(
+            "ALUMINIUM_VISUAL_GATE={other:?}: use 1 (differences fail) or 0 (report-only)"
+        )),
+    }
+}
+
+/// The baseline files in `dir` of no scene in `scenes` (full names,
+/// `counter.light`): a renamed or removed scene's, which nothing compares
+/// any more. Sorted; empty if `dir` does not exist.
+pub fn orphans(dir: &Path, scenes: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|file| !file.starts_with('.'))
+        .filter(|file| {
+            let scene = [".layout.txt", ".png"]
+                .iter()
+                .find_map(|ext| file.strip_suffix(ext));
+            !scene.is_some_and(|scene| scenes.iter().any(|s| s == scene))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// Whether a visual run fails. Layout and pixel differences fail it only
+/// when it `gate`s ([`gates`]). The harness's own failures always do: a scene with no capture or a blank one ([`Outcome::broken`]),
 /// `errors` (a baseline or report that could not be written), and a run
 /// that compared nothing. A gated run also fails on a scene with no
 /// baseline ([`Outcome::New`] is not a pass) and when no scene was
@@ -264,6 +299,7 @@ pub fn run_fails(results: &[SceneResult], errors: usize, bless: bool, gate: bool
         || errors > 0
         || (results.is_empty() && !bless)
         || (gate
+            && !bless
             && (results
                 .iter()
                 .any(|r| r.outcome.failed() || r.outcome == Outcome::New)
@@ -675,6 +711,43 @@ mod tests {
         assert!(run_fails(&[passed], 0, false, false));
     }
 
+    #[test]
+    fn headless_runs_gate_and_native_ones_report_unless_told() {
+        for (headless, value, gate) in [
+            (true, None, true),
+            (true, Some(""), true),
+            (true, Some("0"), false),
+            (false, None, false),
+            (false, Some("0"), false),
+            (false, Some("1"), true),
+        ] {
+            assert_eq!(gates(headless, value), Ok(gate), "{headless} {value:?}");
+        }
+        assert!(gates(true, Some("no")).is_err());
+    }
+
+    #[test]
+    fn a_baseline_of_no_scene_is_an_orphan() {
+        let dir = std::env::temp_dir().join(format!("alu-visual-orphans-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let scenes = ["a.light".to_string(), "a.dark".to_string()];
+        assert_eq!(orphans(&dir, &scenes), Vec::<String>::new());
+        std::fs::create_dir_all(&dir).unwrap();
+        for file in [
+            "a.light.layout.txt",
+            "a.light.png",
+            "a.gone.light.layout.txt",
+            "notes.md",
+        ] {
+            std::fs::write(dir.join(file), "").unwrap();
+        }
+        assert_eq!(
+            orphans(&dir, &scenes),
+            ["a.gone.light.layout.txt", "notes.md"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A 10×10 white image with a black bar: not blank.
     #[test]
     fn a_run_fails_on_missing_or_blank_scenes_and_on_nothing_compared() {
@@ -695,6 +768,9 @@ mod tests {
         assert!(run_fails(&[changed], 0, false, true));
         // A scene that produced no capture fails even when not gating.
         assert!(run_fails(&[pass.clone(), missing], 0, false, false));
+        // Blessing compares nothing on purpose, gated or not.
+        assert!(!run_fails(&[], 0, true, true));
+        assert!(run_fails(&[], 1, true, true));
         // So does a run that compared nothing, and a harness error.
         assert!(run_fails(&[], 0, false, false));
         assert!(run_fails(std::slice::from_ref(&pass), 1, false, false));
