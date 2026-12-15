@@ -1429,14 +1429,20 @@ fn status_the_tray_cases_never_touch_the_desktops_bus() {
         .expect("its address");
     let address = address.trim().to_owned();
     let desktop = Watcher::start_on(Some(address.clone()));
+    let runtime = std::env::temp_dir().join(format!("aluminium-tray-{}", std::process::id()));
+    std::fs::create_dir_all(&runtime).expect("a runtime directory");
     let output = std::process::Command::new(std::env::current_exe().expect("this binary"))
         .args([
             "status_without_a_host_status_items_are_off_and_nothing_is_exported",
             "status_an_item_registers_with_the_watcher_and_shows_its_title_tooltip_and_icon",
         ])
         .env("DBUS_SESSION_BUS_ADDRESS", &address)
+        // The accessibility bus its bus starts keeps its socket here: in
+        // this run's directory it would replace this run's, and remove it.
+        .env("XDG_RUNTIME_DIR", &runtime)
         .output()
         .expect("the child run");
+    let _ = std::fs::remove_dir_all(&runtime);
     let owner_alive = {
         let bus = gio::DBusConnection::for_address_sync(
             &address,

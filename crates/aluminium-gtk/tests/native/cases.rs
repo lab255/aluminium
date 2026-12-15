@@ -1361,7 +1361,7 @@ fn file_dialog_is_cancelled_when_its_window_closes() {
     assert_eq!(driver.open_file_dialogs(), 1);
     assert_eq!(visible_panels(), 1, "the panel is on screen");
     driver.clear_events();
-    driver.request_close(WindowId(1));
+    driver.close_as_the_app(WindowId(1));
     driver.pump(SETTLE);
     assert!(driver.window(WindowId(1)).is_none(), "window 1 closed");
     assert!(driver.window(WindowId(2)).is_some(), "window 2 stays");

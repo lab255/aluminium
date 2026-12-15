@@ -932,7 +932,7 @@ fn closing_a_window_cancels_its_open_panel() {
         "the panel opened"
     );
     driver.clear_events();
-    driver.request_close(MAIN);
+    driver.close_as_the_app(MAIN);
     assert!(
         pump_until(&mut driver, Duration::from_secs(3), |d| {
             d.open_file_dialogs() == 0 && d.file_chooser_windows().is_empty()

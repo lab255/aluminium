@@ -704,6 +704,16 @@ impl GtkTestDriver {
         self.shared.quit.get()
     }
 
+    /// Close `window` as the app does it (`WindowHandle::close`), which works
+    /// while an alert or a panel blocks it: [`request_close`] does not.
+    ///
+    /// [`request_close`]: Self::request_close
+    pub fn close_as_the_app(&mut self, window: WindowId) {
+        let close = Event::WindowCloseRequested { window };
+        let batch = self.shared.core.handle_event(close);
+        super::apply(&self.shared, batch);
+    }
+
     /// Ask to close a window the way the window manager does: through
     /// `close-request`.
     pub fn request_close(&mut self, window: WindowId) {

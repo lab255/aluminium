@@ -486,7 +486,7 @@ impl Asker {
         let on = |f: &dyn Fn(u64) -> bool| ids.iter().copied().filter(|id| f(*id)).collect();
         let shown: Vec<u64> = on(&|id| self.ui.alert_is_on_screen(id));
         let usable: Vec<u64> = on(&|id| self.ui.alert_takes_input(id));
-        let blocked = |n: &u32| self.ui.alert_blocks_window(WindowId((*n).into()));
+        let blocked = |n: &u32| self.ui.alert_blocks_window(WindowId(*n));
         (shown, usable, [1, 2].into_iter().filter(blocked).collect())
     }
 }
