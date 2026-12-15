@@ -19,8 +19,13 @@ use aluminium_macos::MacosTestDriver;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, Message};
 use objc2_app_kit::{NSAccessibility, NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
-use objc2_app_kit::{NSEventTrackingRunLoopMode, NSMenu, NSMenuItem, NSScreen, NSStatusItem};
-use objc2_foundation::{NSPoint, NSProcessInfo, NSRunLoop, NSString, NSTimer};
+use objc2_app_kit::{
+    NSEventTrackingRunLoopMode, NSMenu, NSMenuDidBeginTrackingNotification, NSMenuItem, NSScreen,
+    NSStatusItem,
+};
+use objc2_foundation::{
+    NSNotification, NSNotificationCenter, NSPoint, NSProcessInfo, NSRunLoop, NSString, NSTimer,
+};
 
 use super::common::{driver, make_key, only, wait_for, SETTLE};
 
@@ -141,6 +146,11 @@ fn press_command_k() {
     }
 }
 
+fn macos_major() -> isize {
+    let version = NSProcessInfo::processInfo().operatingSystemVersion();
+    version.majorVersion
+}
+
 /// Where the pointer was, and is again once dropped. Before macOS 27 an
 /// open menu asks where the pointer is rather than where the event says it
 /// was, so there the tests move it.
@@ -148,8 +158,7 @@ struct Pointer(Option<NSPoint>);
 
 impl Pointer {
     fn keep() -> Self {
-        let version = NSProcessInfo::processInfo().operatingSystemVersion();
-        Pointer((version.majorVersion < 27).then(NSEvent::mouseLocation))
+        Pointer((macos_major() < 27).then(NSEvent::mouseLocation))
     }
 
     /// Move the pointer to `point` of the screen, its origin at the bottom.
@@ -659,6 +668,18 @@ fn a_click_queued_behind_the_choice_opens_the_updated_menu() {
     let set = driver.core().handle().setter(&count);
     let seen: Rc<RefCell<Option<String>>> = Rc::default();
     let (titles, opened) = (seen.clone(), again.clone());
+    let openings = Rc::new(Cell::new(0));
+    let opening = openings.clone();
+    let count_it = block2::RcBlock::new(move |_: NonNull<NSNotification>| {
+        opening.set(opening.get() + 1);
+    });
+    let center = NSNotificationCenter::defaultCenter();
+    // SAFETY: the name is AppKit's immutable constant; the block takes the
+    // notification, and runs on this thread, which posts it.
+    let observer = unsafe {
+        let name = Some(NSMenuDidBeginTrackingNotification);
+        center.addObserverForName_object_queue_usingBlock(name, None, None, &count_it)
+    };
     while_open(&mut driver, move |menu, n| match n {
         4 => set.set(1),
         CHOICE => {
@@ -681,7 +702,13 @@ fn a_click_queued_behind_the_choice_opens_the_updated_menu() {
         _ => {}
     });
     driver.pump(SETTLE);
-    if again.get() {
+    // Before macOS 27 the system passes on clicks in the menu bar itself,
+    // and a queued event opens no status menu.
+    // SAFETY: the observer the centre returned.
+    unsafe { center.removeObserver((*observer).as_ref()) };
+    let opened_again = openings.get() == 2;
+    assert!(opened_again || !again.get() || macos_major() < 27);
+    if opened_again {
         assert_eq!(seen.borrow().as_deref(), Some("Item 1"));
     }
 }
