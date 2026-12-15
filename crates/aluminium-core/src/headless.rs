@@ -2224,8 +2224,14 @@ impl HeadlessUi {
                 _ => return expect(&[K::Slider, K::NumberInput]),
             },
             NativeAction::Step(up) => {
-                expect(&[K::NumberInput])?;
-                self.spin(id, *up);
+                expect(&[K::NumberInput, K::Slider])?;
+                match kind {
+                    K::Slider if self.widgets[&id].step <= 0.0 => {
+                        return Err(format!("slider {id} has no step of its own"));
+                    }
+                    K::Slider => self.step_slider(id, *up),
+                    _ => self.spin(id, *up),
+                }
             }
             NativeAction::Select(index) => {
                 expect(&[K::Select, K::RadioGroup])?;

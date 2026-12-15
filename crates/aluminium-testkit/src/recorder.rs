@@ -18,8 +18,9 @@ use aluminium_core::headless::headless_capabilities;
 use aluminium_core::headless::HEADLESS_TITLEBAR_INSETS;
 use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
 use aluminium_core::protocol::{
-    split_pane_offsets_in, split_shown_sizes, NativeStatusItem, NativeToolbar, SplitPane,
-    StatusItemId, ToolbarItemId, ToolbarItemKind, SPLIT_DIVIDER_THICKNESS,
+    next_step, snap_to_step, split_pane_offsets_in, split_shown_sizes, NativeStatusItem,
+    NativeToolbar, SplitPane, StatusItemId, ToolbarItemId, ToolbarItemKind,
+    SPLIT_DIVIDER_THICKNESS,
 };
 use aluminium_core::{
     App, Appearance, ButtonRole, Environment, Event, FileDialogResult, HeuristicMeasurer, Key,
@@ -125,6 +126,8 @@ pub struct MirrorWindow {
     /// title bar for a full-size-content window, when the core was told
     /// the backend reports insets).
     pub insets: WindowInsets,
+    /// Whether the user may resize it.
+    pub resizable: bool,
 }
 
 /// A validating model of the native tree, built only from mutations.
@@ -159,6 +162,9 @@ pub struct Mirror {
     pub alerts: BTreeMap<u64, (Option<WindowId>, Vec<ButtonRole>)>,
     /// Windows the core asked to bring forward (`FocusWindow`), in order.
     pub window_focus_requests: Vec<WindowId>,
+    /// Whether each alert's "Don't ask again" checkbox is checked, by id, of
+    /// those that have one.
+    pub alert_suppressed: BTreeMap<u64, bool>,
     /// Each alert's title, by id, while it is in [`Mirror::alerts`].
     pub alert_titles: BTreeMap<u64, String>,
     /// The widget holding the pointer capture.
@@ -230,6 +236,7 @@ impl Mirror {
                     height,
                     appearance,
                     style,
+                    controls,
                     ..
                 } => {
                     assert!(
@@ -247,6 +254,7 @@ impl Mirror {
                             appearance: *appearance,
                             effective,
                             insets: WindowInsets::ZERO,
+                            resizable: controls.resizable,
                         },
                     );
                     reports.push((*window, effective));
@@ -289,7 +297,11 @@ impl Mirror {
                         value: 0.0,
                         min: 0.0,
                         max: 1.0,
-                        step: 1.0,
+                        // A slider has steps only once told of them.
+                        step: match kind {
+                            WidgetKind::Slider => 0.0,
+                            _ => 1.0,
+                        },
                         enabled: true,
                         items: Vec::new(),
                         selected: 0,
@@ -471,9 +483,13 @@ impl Mirror {
                     window,
                     buttons,
                     title,
+                    suppression,
                     ..
                 } => {
                     self.alert_titles.insert(*id, title.clone());
+                    if let Some(checkbox) = suppression {
+                        self.alert_suppressed.insert(*id, checkbox.checked);
+                    }
                     assert!(
                         self.windows.get(window).is_some_and(|w| w.open),
                         "contract: ShowAlert {id} for a window that is not open: {window:?}"
@@ -493,9 +509,16 @@ impl Mirror {
                     );
                 }
                 Mutation::ShowAppAlert {
-                    id, buttons, title, ..
+                    id,
+                    buttons,
+                    title,
+                    suppression,
+                    ..
                 } => {
                     self.alert_titles.insert(*id, title.clone());
+                    if let Some(checkbox) = suppression {
+                        self.alert_suppressed.insert(*id, checkbox.checked);
+                    }
                     assert!(
                         !buttons.is_empty(),
                         "contract: ShowAppAlert {id} without buttons"
@@ -597,6 +620,15 @@ impl Mirror {
                     }
                 },
                 Mutation::SetActivationPolicy { .. } => {}
+                Mutation::SetStandardMenuBar { .. } => {}
+                Mutation::ReloadWebView { id } => {
+                    let w = self.widget_mut(*id, "ReloadWebView");
+                    assert_eq!(
+                        w.kind,
+                        WidgetKind::WebView,
+                        "contract: ReloadWebView for {id}, which is not a web view"
+                    );
+                }
                 Mutation::SetClipboardText { text } => self.clipboard = Some(text.clone()),
                 Mutation::OpenUrl { url } => {
                     assert!(!url.is_empty(), "contract: OpenUrl without a URL");
@@ -1157,7 +1189,13 @@ impl RecordingTarget {
                 match self.armed.answer_alert(id, &roles)? {
                     Some(button) => {
                         self.mirror.alerts.remove(&id);
-                        self.event(Event::AlertCompleted { id, button });
+                        let suppressed =
+                            self.mirror.alert_suppressed.remove(&id).unwrap_or_default();
+                        self.event(Event::AlertCompleted {
+                            id,
+                            button,
+                            suppressed,
+                        });
                     }
                     // Left up: it waits for the next armed answer.
                     None => return Ok(()),
@@ -2081,8 +2119,11 @@ impl ScenarioTarget for RecordingTarget {
             },
             NativeAction::SetValue(value) => match w.kind {
                 K::Slider => {
-                    w.value = *value;
-                    Some(Event::ValueChanged { id, value: *value })
+                    w.value = match w.step > 0.0 {
+                        true => snap_to_step(*value, w.min, w.max, w.step),
+                        false => *value,
+                    };
+                    Some(Event::ValueChanged { id, value: w.value })
                 }
                 K::NumberInput => {
                     w.value = value.clamp(w.min, w.max);
@@ -2095,6 +2136,14 @@ impl ScenarioTarget for RecordingTarget {
                 K::NumberInput => {
                     let delta = if *up { w.step } else { -w.step };
                     let value = (w.value + delta).clamp(w.min, w.max);
+                    (value != w.value).then(|| {
+                        w.value = value;
+                        Event::ValueChanged { id, value }
+                    })
+                }
+                // With a step of its own; else the amount is the platform's.
+                K::Slider if w.step > 0.0 => {
+                    let value = next_step(w.value, w.min, w.max, w.step, *up);
                     (value != w.value).then(|| {
                         w.value = value;
                         Event::ValueChanged { id, value }
@@ -2340,6 +2389,8 @@ impl ScenarioTarget for RecordingTarget {
             .get_mut(&window)
             .ok_or_else(|| format!("no window {}", window.0))?;
         let event = match action {
+            // The user cannot resize a window that is not resizable.
+            WindowAction::Resize { .. } if !w.resizable => return self.answer_pending(),
             WindowAction::Resize { width, height } => {
                 w.width = *width;
                 w.height = *height;

@@ -29,6 +29,14 @@
 //! load the app started with `Url` is on its way, that means the page it
 //! loads (WebKit's `WKNavigation` for it), never the page being left.
 //!
+//! **Failures.** A main-frame load that fails reports `WebViewLoadFailed`
+//! with the reason its `NSError` gives ([`failure_reason`]); not one WebKit
+//! or the app stopped. When the web content process ends (a crash, or the
+//! system taking its memory back), the view loads the page it was at again,
+//! at most `Prop::MaxRestarts` times in a row, and then stays blank and
+//! reports `ProcessEnded`. `ReloadWebView` loads the page shown again, or
+//! the one that failed.
+//!
 //! **What the page received (test driver only).** Under the test driver
 //! a second script message handler, `aluminiumReceived`, is installed: the
 //! delivery script reports each message to it as the page's bridge takes
@@ -38,15 +46,19 @@
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
 
-use aluminium_core::protocol::{Event, NavigationKind, NavigationRequest, Prop, WidgetId};
+use aluminium_core::protocol::{
+    Event, NavigationKind, NavigationRequest, Prop, WebViewFailure, WebViewFailureReason, WidgetId,
+    DEFAULT_WEB_VIEW_RESTARTS,
+};
 use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_foundation::{
-    NSKeyValueObservingOptions, NSObject, NSObjectNSKeyValueObserverRegistration, NSObjectProtocol,
-    NSRect, NSString, NSURLRequest, NSURL,
+    NSError, NSKeyValueObservingOptions, NSObject, NSObjectNSKeyValueObserverRegistration,
+    NSObjectProtocol, NSRect, NSString, NSURLErrorFailingURLErrorKey, NSURLRequest, NSURL,
 };
 use objc2_web_kit::{
     WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
@@ -121,7 +133,19 @@ pub(super) struct WebView {
     title: String,
     /// The URL the app set last.
     pub(super) url: String,
+    /// The URL of the last load that failed, or of the page whose process
+    /// ended for good, until a page commits: what a reload loads.
+    failed: Option<String>,
+    /// `Prop::MaxRestarts`.
+    max_restarts: u32,
+    /// How often in a row the page was loaded again after its process
+    /// ended, and when last.
+    restarts: u32,
+    last_restart: Option<Instant>,
 }
+
+/// How long without the process ending makes the next end the first again.
+const CALM: Duration = Duration::from_secs(60);
 
 pub(super) struct DelegateIvars {
     shared: Weak<Shared>,
@@ -172,6 +196,7 @@ define_class!(
                 web.provisional = false;
                 web.loaded = false;
                 web.document_ready = false;
+                web.failed = None;
             });
             // SAFETY: a plain property read on the main thread.
             let url = unsafe { web_view.URL() }
@@ -193,9 +218,11 @@ define_class!(
             &self,
             _web_view: &WKWebView,
             navigation: Option<&WKNavigation>,
-            _error: &objc2_foundation::NSError,
+            error: &NSError,
         ) {
+            let failure = self.failure(error);
             self.document_finished(navigation);
+            self.report(failure);
         }
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
@@ -203,8 +230,12 @@ define_class!(
             &self,
             _web_view: &WKWebView,
             navigation: Option<&WKNavigation>,
-            _error: &objc2_foundation::NSError,
+            error: &NSError,
         ) {
+            let failure = self.failure(error);
+            if let Some(failure) = &failure {
+                self.with_web(|web| web.failed = Some(failure.url.clone()));
+            }
             // The page shown before is still shown. Unless another load
             // is starting (a newer `Url` cancels the one before it), the
             // messages that waited go to it if it had loaded; with no
@@ -235,6 +266,22 @@ define_class!(
                 for message in queued {
                     deliver(&view, &message);
                 }
+            }
+            self.report(failure);
+        }
+
+        #[unsafe(method(webViewWebContentProcessDidTerminate:))]
+        fn process_ended(&self, _web_view: &WKWebView) {
+            let lost = self.with_web(WebView::process_ended).flatten();
+            if let Some(url) = lost {
+                self.report(Some(
+                    WebViewFailure::new(
+                        self.ivars().id,
+                        url,
+                        WebViewFailureReason::ProcessEnded,
+                    )
+                    .detail("the web content process ended"),
+                ));
             }
         }
     }
@@ -316,6 +363,34 @@ define_class!(
 );
 
 impl WebDelegate {
+    /// What to tell the app of `error`; `None` for a load that was stopped:
+    /// by a newer one, a refusal, or WebKit handing it to something else.
+    fn failure(&self, error: &NSError) -> Option<WebViewFailure> {
+        let (domain, code) = (error.domain().to_string(), error.code());
+        let reason = failure_reason(&domain, code)?;
+        // SAFETY: Foundation's immutable constant.
+        let key = unsafe { NSURLErrorFailingURLErrorKey };
+        let url = error
+            .userInfo()
+            .objectForKey(key)
+            .and_then(|url| url.downcast::<NSURL>().ok())
+            .and_then(|url| url.absoluteString())
+            .map(|url| url.to_string())
+            .or_else(|| self.with_web(|web| web.url.clone()))
+            .unwrap_or_default();
+        let words = error.localizedDescription();
+        Some(
+            WebViewFailure::new(self.ivars().id, url, reason)
+                .detail(format!("{words} ({domain} {code})")),
+        )
+    }
+
+    fn report(&self, failure: Option<WebViewFailure>) {
+        if let Some(failure) = failure {
+            self.dispatch(|_| Event::WebViewLoadFailed(failure));
+        }
+    }
+
     /// The committed page finished (or failed) loading: deliver what
     /// waited for it, unless a newer load is already starting over it.
     fn document_finished(&self, navigation: Option<&WKNavigation>) {
@@ -428,6 +503,10 @@ pub(super) fn create_web_view(
         test_driver,
         title: String::new(),
         url: String::new(),
+        failed: None,
+        max_restarts: DEFAULT_WEB_VIEW_RESTARTS,
+        restarts: 0,
+        last_restart: None,
     }))
 }
 
@@ -435,8 +514,23 @@ impl WebView {
     /// Load the app's `Url`.
     fn load(&mut self, url: &str) {
         self.url = url.to_string();
+        self.restarts = 0;
+        self.open(url);
+    }
+
+    /// Load `url` without asking the core.
+    fn open(&mut self, url: &str) {
         let Some(ns) = super::services::ns_url(url) else {
             eprintln!("aluminium-macos: WebView: not a URL: {url:?}");
+            self.failed = Some(url.to_string());
+            // A batch is being applied: the report waits for its end.
+            let DelegateIvars { shared, id } = self.delegate.ivars();
+            super::app_alert::report_when_idle(
+                shared.clone(),
+                Some(Event::WebViewLoadFailed(
+                    WebViewFailure::new(*id, url, WebViewFailureReason::Other).detail("not a URL"),
+                )),
+            );
             return;
         };
         self.expected.push_back(url_string(&ns));
@@ -444,6 +538,59 @@ impl WebView {
         // waits for the new page's `didFinish`, as the contract has it.
         self.loaded = false;
         self.target = self.start(&ns);
+    }
+
+    /// The process showing the page ended: load the page again, or, when
+    /// that was done often enough, stay blank; then the page's URL.
+    fn process_ended(&mut self) -> Option<String> {
+        // A load of the app's that was on its way is what it wants now.
+        let url = match &self.target {
+            Some(_) => self.url.clone(),
+            // SAFETY: a plain property read on the main thread.
+            None => unsafe { self.view.URL() }
+                .map(|url| url_string(&url))
+                .filter(|url| !url.is_empty())
+                .unwrap_or_else(|| self.url.clone()),
+        };
+        self.provisional = false;
+        self.loaded = false;
+        self.document_ready = false;
+        self.target = None;
+        if self.last_restart.is_some_and(|at| at.elapsed() > CALM) {
+            self.restarts = 0;
+        }
+        if self.restarts < self.max_restarts {
+            self.restarts += 1;
+            self.last_restart = Some(Instant::now());
+            eprintln!("aluminium-macos: WebView: the page's process ended; loading it again");
+            self.open(&url);
+            return None;
+        }
+        self.expected.clear();
+        // For a page that is gone; never a later one's.
+        self.queued.clear();
+        self.failed = Some(url.clone());
+        Some(url)
+    }
+
+    /// `ReloadWebView`: the page shown, or the one wanted in its place.
+    fn reload(&mut self) {
+        self.restarts = 0;
+        let shown = self.target.is_none() && self.failed.is_none();
+        // SAFETY: a plain property read on the main thread.
+        let url = unsafe { self.view.URL() }.filter(|_| shown);
+        match url {
+            Some(url) => {
+                self.expected.push_back(url_string(&url));
+                self.loaded = false;
+                // SAFETY: as above.
+                self.target = unsafe { self.view.reload() };
+            }
+            None => {
+                let url = self.failed.take().unwrap_or_else(|| self.url.clone());
+                self.open(&url);
+            }
+        }
     }
 
     /// Whether `navigation` is the one queued messages wait for: the
@@ -518,6 +665,28 @@ fn deliver(view: &WKWebView, message: &str) {
     // SAFETY: evaluating a script on the main thread, with no completion
     // handler.
     unsafe { view.evaluateJavaScript_completionHandler(&NSString::from_str(&script), None) };
+}
+
+/// What an `NSError` of a failed load is to the app; `None` for a load that
+/// was stopped and has not failed.
+fn failure_reason(domain: &str, code: isize) -> Option<WebViewFailureReason> {
+    use WebViewFailureReason as R;
+    // The codes are Foundation's `NSURLError...` (`NSURLError.h`) and
+    // WebKit's `WKErrorDomain` predecessors (`WebKitErrors.h`).
+    Some(match (domain, code) {
+        ("NSURLErrorDomain", -999) => return None, // cancelled
+        // Interrupted by a policy change (a refusal, a download), or
+        // handled by a plug-in.
+        ("WebKitErrorDomain", 102 | 204) => return None,
+        ("NSURLErrorDomain", -1003 | -1006) => R::HostNotFound,
+        ("NSURLErrorDomain", -1001) => R::TimedOut,
+        // Cannot connect, connection lost, not connected, roaming off,
+        // call active, data not allowed.
+        ("NSURLErrorDomain", -1004 | -1005 | -1009 | -1018 | -1019 | -1020) => R::Unreachable,
+        // No secure connection, and the certificate errors after it.
+        ("NSURLErrorDomain", -1206..=-1200) => R::Certificate,
+        _ => R::Other,
+    })
 }
 
 /// `url`'s absolute string.
@@ -595,8 +764,13 @@ pub(super) fn js_string(text: &str) -> String {
 
 /// Apply a prop that concerns web views.
 pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
-    if let (NativeWidget::WebView(web), Prop::Url(url)) = (&mut entry.widget, prop) {
-        web.load(&url);
+    let NativeWidget::WebView(web) = &mut entry.widget else {
+        return;
+    };
+    match prop {
+        Prop::Url(url) => web.load(&url),
+        Prop::MaxRestarts(max) => web.max_restarts = max,
+        _ => {}
     }
 }
 
@@ -741,6 +915,18 @@ impl Shared {
             } else {
                 WKNavigationActionPolicy::Cancel
             },));
+        }
+    }
+
+    /// `ReloadWebView`.
+    pub(super) fn reload_web_view(&self, id: WidgetId) {
+        let mut st = self.state.borrow_mut();
+        match st.widgets.get_mut(&id).map(|e| &mut e.widget) {
+            Some(NativeWidget::WebView(web)) => web.reload(),
+            _ => {
+                drop(st);
+                super::violation(format_args!("ReloadWebView for non-web-view {id}"));
+            }
         }
     }
 

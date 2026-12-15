@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    Capabilities, Event, MenuItemId, Mutation, NativeMenu, TextMeasurer, WidgetId,
+    Capabilities, Event, MenuItemId, Mutation, NativeMenu, StandardMenuBar, TextMeasurer, WidgetId,
     WindowActivation, WindowId,
 };
 use aluminium_core::{AluError, Backend, UiCore};
@@ -221,6 +221,9 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.window_controls = true;
     capabilities.window_placement = true;
     capabilities.alert_suppression = true;
+    capabilities.web_view_failures = true;
+    capabilities.standard_menu_bar = true;
+    capabilities.slider_step = true;
     capabilities.split_views = true;
     capabilities.icons = true;
     capabilities.font_weights = true;
@@ -323,6 +326,8 @@ pub(super) struct State {
     /// The app's menu bar model, for keyboard dispatch; `None` while the
     /// standard bar is installed.
     pub(super) menu_bar: Option<Vec<NativeMenu>>,
+    /// Whether menus and items of AppKit's own are added (`menu.rs`).
+    pub(super) standard_menu_bar: StandardMenuBar,
     /// The context menu waiting for its batch to finish, the one on
     /// screen, and whether its tracking loop is running (see
     /// `context_menu.rs`).
@@ -505,6 +510,7 @@ impl Shared {
                 menu_items: HashMap::new(),
                 menu_item_by_ptr: HashMap::new(),
                 menu_bar: None,
+                standard_menu_bar: StandardMenuBar::Auto,
                 context_pending: None,
                 context_shown: None,
                 context_tracking: false,
@@ -1065,7 +1071,12 @@ impl Shared {
             | Mutation::SetActivationPolicy { .. }
             | Mutation::AppendText { .. }
             | Mutation::DecideNavigation { .. }
-            | Mutation::PostWebMessage { .. }) => self.apply_service_mutation(mutation),
+            | Mutation::PostWebMessage { .. }
+            | Mutation::ReloadWebView { .. }) => self.apply_service_mutation(mutation),
+            Mutation::SetStandardMenuBar { bar } => {
+                self.state.borrow_mut().standard_menu_bar = bar;
+                self.set_menu_bar(None);
+            }
             other => aluminium_core::unhandled!("appkit", "Mutation", &other),
         }
     }

@@ -856,7 +856,7 @@ impl Shared {
 /// until no batch is being applied (`Shared::dispatch` drops events then),
 /// unless the app has quit. With no event, only the hover changes an app
 /// alert kept back.
-fn report_when_idle(shared: Weak<Shared>, event: Option<Event>) {
+pub(super) fn report_when_idle(shared: Weak<Shared>, event: Option<Event>) {
     if let Some(shared) = shared.upgrade() {
         shared.state.borrow_mut().alert_reports += 1;
     }
