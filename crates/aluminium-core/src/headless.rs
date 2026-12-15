@@ -2579,8 +2579,7 @@ impl HeadlessUi {
 
     /// Whether an alert keeps the user from opening the app's status-item
     /// menus: never, whatever alerts are up (the modality rule in
-    /// "Alerts", `docs/BACKEND_CONTRACT.md`, with AppKit's exception for a
-    /// window's [`AlertBehavior::BlockApp`] alert). Here so the rule has a
+    /// "Alerts", `docs/BACKEND_CONTRACT.md`). Here so the rule has a
     /// reference to test against.
     pub fn alert_blocks_status_menus(&self) -> bool {
         false

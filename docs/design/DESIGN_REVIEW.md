@@ -352,6 +352,10 @@ Added for wave 4b:
 14. **Also read** `docs/design/WAVE4B.md`: §1 and §2 for WS-9 Phase D, §3 for WS-11 Phase C, §4 for anyone in wave 4a.
 15. **Recalled values are confirmed, not trusted.** A platform value in `WAVE4B.md` §2 marked *confirm* is implemented as written and listed in the PR with what it was checked against (a backend metric test, a measurement, or a side-by-side capture). If the check disagrees, the measured value wins and the PR says so.
 
+Added for wave 5 (owner's decision, 2026-12-15):
+
+16. **Sane defaults, with an explicit typed override.** Every behaviour the toolkit chooses for the app has a default that is right for most apps, and a typed way for the app to choose otherwise (an enum or a builder method, not a string or an environment variable). A default holds fully: in every window, by mouse, keyboard and accessibility, on every backend. A platform that cannot honour an override says so through `Capabilities`, with a documented fallback. A phase that adds or changes a behaviour without an override adds one, or lists the gap in its PR. `AlertBehavior` and `WindowActivation` are the pattern.
+
 ### Ownership map
 
 | Area | Wave 0 | Wave 1 | Wave 2 | Wave 3+ |

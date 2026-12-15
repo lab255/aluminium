@@ -861,7 +861,8 @@ added to them without breaking backends:
   `Appearance`, `Material`, `ImageFit`, `FontFamily`, `FileDialogKind`,
   `ControlSize`, `ButtonStyle`, `ButtonRole`, `Truncation`,
   `AccessibilityRole`, `Key`, `MenuRole`, `SubmenuRole`, `NativeMenuEntry`,
-  `AlertStyle`, `DialogPresentation`, `PointerPhase`, `PointerButton`,
+  `AlertStyle`, `AlertBehavior`, `DialogPresentation`, `WindowActivation`,
+  `PointerPhase`, `PointerButton`,
   `CursorKind`, `PathCommand`, `FillRule`, `LineCap`, `LineJoin` and
   `AnimationCurve`;
 * structs: `Capabilities`, `FileDialogOptions`, `TextEdit`, `Shortcut`,
@@ -1232,10 +1233,12 @@ goes through the core, never around it:
 
 ## Alerts
 
-`Capabilities::alerts`; `Capabilities::sheets` for sheet presentation.
+`Capabilities::alerts`, and `Capabilities::windowless_alerts` for alerts with
+no window. `Capabilities::sheets` says whether a blocking alert is drawn
+attached to its window.
 
 `Mutation::ShowAlert { id, window, style, title, message, buttons,
-presentation }` asks for a standard alert with a title, a message (possibly
+behavior }` asks for a standard alert with a title, a message (possibly
 empty) and at least one button, in order. Each `AlertButton` has a
 `title` and a `role`:
 
@@ -1265,38 +1268,68 @@ Rules:
 
 * **Ordering.** Present the alert after the batch is fully applied, like
   `ShowFileDialog`. Several alerts may be pending at once: show them one at
-  a time per window, in the order of their `ShowAlert`s.
-* **Modality.** One rule on every backend: an alert blocks the window it
-  is about, and an alert about no window blocks the app's windows.
-  * `Sheet`, the default (`AlertOptions`), attaches the alert to `window`
-    and blocks only that window (AppKit
-    `beginSheetModalForWindow:completionHandler:`, GTK a transient modal
-    dialog, Win32 a dialog owned by the window). A backend without
-    `sheets` presents it as `Modal`.
-  * `Modal`, which an app has to ask for, blocks every window of the app
-    until it is answered, windows opened while it is up included (AppKit
-    `runModal`).
-  * `Mutation::ShowAppAlert { id, style, title, message, buttons }` is an
-    alert with no window: what `show_alert` sends when no window is
-    current (a status item's menu, `on_start` or a timer it started). It
-    comes to the front, over every window of the app, and blocks them
-    all, windows opened while it is up included (AppKit also disables the
-    menu bar). Its completion is `AlertCompleted`, as for `ShowAlert`, and
-    it is dropped without a report only when the app quits.
-  * **Status items keep working under an alert**: while a `Sheet` or a
-    `ShowAppAlert` is up their menus open, their items are enabled as the
-    app left them, and a choice is reported. (AppKit runs a `Modal` alert
-    in a modal session, in which the system decides what its status menus
-    may do; an app that wants its status menu to stay live does not ask
-    for `Modal`.) AppKit shows a `ShowAppAlert` as a floating panel
-    outside a modal session for this reason, and refuses itself what is
-    aimed at the app's windows and their sheets: mouse, key, scroll and
-    gesture events, pointer moves, accessibility presses on the toolkit's
-    own controls and on the title-bar buttons, and text dropped, dictated
-    or set by an assistive app. A refused control keeps the value it had,
-    and a surface's hover is reported after the alert, if it changed. An accessibility press inside an open
-    or save panel or a web page, which other processes draw, does not pass
-    through the app and is not refused.
+  a time per window (and one at a time among those with no window), in the
+  order they were sent. An alert that blocks does not wait for a
+  `NonBlocking` one. A `NonBlocking` one waits for every earlier alert of
+  its window, and until nothing blocks the whole app. (Win32 runs an alert
+  that blocks in a modal loop, and shows those one at a time in the whole
+  app.)
+* **What it blocks** (`AlertBehavior`). One rule on every backend, for an
+  alert with a window (`ShowAlert`) and for one with none (`ShowAppAlert`,
+  which `show_alert` sends when no window is current: from a status item's
+  menu, `on_start`, or a timer it started).
+
+  | | with a window | with none |
+  |---|---|---|
+  | `Block`, the default | that window, and no other | every window of the app |
+  | `BlockApp` | every window of the app | the same |
+  | `NonBlocking` | nothing | nothing |
+
+  * A window opened while something blocks every window is blocked too,
+    until the last such block ends. The same holds under an app-modal file
+    dialog.
+  * A window that is not blocked works as if there were no alert, by
+    keyboard and for assistive apps too.
+  * **Status items keep working** under every behaviour, `BlockApp`
+    included: their menus open, their items are enabled as the app left
+    them, and a choice is reported. They are the app's way out, and drawn by
+    the system on every platform.
+  * An alert with no window comes to the front, with the app activated as
+    far as the platform and the activation policy allow. It is dropped
+    without a report only when the app quits.
+  * A `NonBlocking` alert stays above its window, or with none above the
+    app's windows, until it is answered, and never above another app's
+    window the user went to. It takes the keyboard from its own window only:
+    if the user is in another window when it opens, they stay there. (GTK
+    leaves that to the window manager.) What blocks the whole app blocks it
+    too: it stays up and refuses input meanwhile.
+
+  How the backends do it:
+
+  * **AppKit.** `Block` with a window is a sheet
+    (`beginSheetModalForWindow:completionHandler:`). The others are a panel
+    of their own outside a modal session, because `runModal` stops the
+    status bar's menus. For the two that block the app, the backend itself
+    refuses what is aimed at the app's windows and their sheets: mouse,
+    key, scroll and gesture events, pointer moves, accessibility presses on
+    the toolkit's own controls and on the title-bar buttons, and text
+    dropped, dictated or set by an assistive app. It also disables the menu
+    bar. A refused control keeps the value it had, and a surface's hover is
+    reported after the alert, if it changed. An accessibility press inside
+    an open or save panel or a web page, which other processes draw, does
+    not pass through the app and is not refused. A `NonBlocking` alert is a
+    child window of its window, or floats.
+  * **Win32.** A task dialog owned by its window, which it disables.
+    `BlockApp` disables the others as well. Its loop would not run the
+    contract's key dispatch for the windows left usable, so the backend
+    routes their keys itself. A `NonBlocking` one runs on a thread of its
+    own: owned by its window, which stays enabled, or with none topmost
+    while the app is in the foreground.
+  * **GTK.** With libadwaita a blocking alert with a window is drawn inside
+    it, otherwise it is a modal dialog transient for it. `BlockApp` also
+    makes the other windows insensitive, or is modal for all of them. A
+    `NonBlocking` one is a dialog that is not modal, transient for its
+    window or, with none, for whichever of the app's windows is active.
 * **Completion.** Deliver exactly one `Event::AlertCompleted { id, button }`
   per `ShowAlert`. `button` is `Some(index)` of the chosen button, or `None`
   when the alert closed without one (Escape on an alert with no
@@ -1538,7 +1571,8 @@ report equal to its current environment. Apps read it with
 | `context_menus` | `Prop::ContextMenu`, `ContextMenuRequested`, `ShowContextMenu`. |
 | `alerts` | `ShowAlert`, `AlertCompleted`. |
 | `windowless_alerts` | `ShowAppAlert`. |
-| `sheets` | `DialogPresentation::Sheet` for alerts and file dialogs. |
+| `sheets` | `AlertBehavior::Block` alerts with a window and `DialogPresentation::Sheet` file dialogs are drawn attached to the window. |
+| `window_activation` | `CreateWindow`'s `activation`. |
 | `file_dialog_multiple`, `file_dialog_directories` | The new `FileDialogOptions` fields and `FileDialogFinished`. |
 | `pointer_events` | `Prop::PointerEvents`, `Event::Pointer`, capture. |
 | `cursors` | `Prop::Cursor`. |
@@ -1964,6 +1998,19 @@ Opening a window activates the app according to its policy:
 A `FocusWindow` applies after every window of its batch is shown: with A and
 B opened together and A focused, A ends up the key window.
 
+`CreateWindow`'s `activation`, from `Window::activation(…)`, overrides the
+rule for one window. Requires `window_activation`: without it the core sends
+`Auto` for every window.
+
+* `Auto`, the default, is the rule above.
+* `Always`: opening the window activates the app, as `FocusWindow` would.
+* `Never`: opening it does not activate the app, at launch or in an
+  `Accessory` app either. It still opens in front and focused when the app
+  is the active one already.
+
+Nothing overrides `Prohibited`. When one batch opens several windows, one
+that activates the app is enough.
+
 What the platforms allow:
 
 * AppKit activates with `activateIgnoringOtherApps:`. The cooperative
@@ -1976,12 +2023,17 @@ What the platforms allow:
   `SetForegroundWindow`. Windows grants it to an app the user is
   interacting with (a click on its tray icon, or in one of its windows) and
   otherwise flashes the window's taskbar button. While an alert has the
-  window disabled, the alert comes to the front instead.
+  window disabled, the alert comes to the front instead. `Always` calls it
+  too; `Never` shows the window with `SW_SHOWNA` while the app is not in
+  the foreground.
 * GTK presents the window, on X11 dated with the server's current time: GTK
   would date it with the last input it saw, and a choice from the status
   menu, which comes over D-Bus, is not one. The desktop may decline to
   raise the window and mark it as wanting attention instead. There is no
-  activation policy to apply.
+  activation policy to apply. On X11, `Always` asks for the focus in the
+  same way, and `Never`, in an app that is not the active one, opens the
+  window with a user time of 0, which tells the window manager not to focus
+  it. On Wayland the compositor decides alone: `window_activation` is off.
 
 ## Window frames
 
@@ -2118,12 +2170,15 @@ version 8 (WS-2 Phase C2) added `Prop::FieldChrome`,
 (WS-10B2) added `Mutation::SetToolbarSearchText`,
 `Mutation::FocusToolbarItem`, the `toolbar_search_control` capability
 and a style's grid floor (`GridFloor`, a form's control column as a
-share of its grid's width), and version 10 added `CreateWindow`'s and
+share of its grid's width), version 10 added `CreateWindow`'s and
 `WindowOptions`' `autosave`, `Mutation::FocusWindow`,
 `Mutation::ShowAppAlert`, `Event::StatusMenuShown`,
 `ActivationPolicy::Prohibited` and the
 `window_focus`, `window_frame_autosave` and `windowless_alerts`
-capabilities. A message with
+capabilities, and version 11 replaced the `presentation` of `ShowAlert` with
+`AlertBehavior`, which `ShowAppAlert` has too, and added `CreateWindow`'s
+and `WindowOptions`' `activation` and the `window_activation` capability. A
+message with
 any other version is refused with
 a version error.
 

@@ -114,7 +114,18 @@ one at a time, in order. Like the file dialogs, `show_alert` must
 be called while building a window or handling one of its events (a menu
 item's handler counts: it runs in the key window) and panics otherwise. If the
 window closes first, the callback is dropped without running.
-`.presentation(DialogPresentation::Sheet)` attaches the alert to the window.
+
+By default an alert blocks what it is about: its window, or, when it was
+asked for with no window current (from a status item's menu, say), all of
+the app's windows. `.behavior(…)` chooses otherwise:
+
+| `AlertBehavior` | The user cannot use |
+|---|---|
+| `Block` (default) | the alert's window; with no window, every window |
+| `BlockApp` | every window of the app |
+| `NonBlocking` | nothing is blocked; the alert stays above its window, or above the app's windows, until it is answered |
+
+Status item menus keep working under all three.
 
 ## Menus
 
