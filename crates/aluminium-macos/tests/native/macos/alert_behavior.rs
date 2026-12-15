@@ -444,7 +444,9 @@ fn a_modal_file_panel_blocks_a_non_blocking_alert() {
         {
             // SAFETY: the timer is alive while its block runs.
             unsafe { timer.as_ref() }.invalidate();
-            press.accessibilityPerformPress();
+            // AppKit refuses an accessibility press here by itself.
+            // SAFETY: a button's own click, on the main thread.
+            unsafe { press.performClick(None) };
             log("pressed");
         }
     });
