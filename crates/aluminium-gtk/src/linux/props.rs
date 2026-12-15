@@ -602,12 +602,10 @@ fn apply_enabled(entry: &WidgetEntry, enabled: bool) {
             view.set_editable(enabled);
             view.set_can_focus(enabled);
             view.set_cursor_visible(enabled);
-            // The view stays sensitive, so GTK would still report it
-            // enabled to assistive technology.
-            view.update_state(&[gtk4::accessible::State::Disabled(!enabled)]);
         }
         _ => {}
     }
+    super::a11y::sync_disabled(&entry.native.root());
 }
 
 /// The CSS classes `ControlSize` selects (`css::BASE_RULES` styles them).
@@ -1014,6 +1012,7 @@ fn rebuild_radio_rows(
     entry.font_applied = None;
     refresh_font(shared, entry);
     native::place_radio_rows(shared, entry);
+    super::a11y::sync_disabled(&entry.native.root());
 }
 
 /// Apply the widget's [`FontState`](super::font::FontState) if it changed:

@@ -238,6 +238,11 @@ pub(super) fn create(
     if kind == WidgetKind::Shape {
         super::a11y::sync_hidden(&mut entry);
     }
+    // Created inside a disabled surface.
+    let root = entry.native.root();
+    if !root.is_sensitive() {
+        super::a11y::sync_disabled(&root);
+    }
     shared.state.borrow_mut().widgets.insert(id, entry);
 }
 

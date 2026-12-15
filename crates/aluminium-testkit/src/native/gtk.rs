@@ -547,6 +547,28 @@ impl TestDriverExt for NativeDriver {
             .wheel(window, at, notches > 0, notches.unsigned_abs())
     }
 
+    /// Whether the widget's allocation overlaps what each scroll view
+    /// around it shows (the scrolled window's own rectangle, which clips
+    /// it at the current offset).
+    fn scrolled_into_view(&self, id: WidgetId) -> Option<bool> {
+        let widget = self.driver.native_widget(id)?;
+        let scroll_type = gtk4::ScrolledWindow::static_type();
+        let mut above = widget.parent();
+        while let Some(scroll) = above.and_then(|w| w.ancestor(scroll_type)) {
+            let frame = widget.compute_bounds(&scroll)?;
+            let (width, height) = (scroll.width() as f32, scroll.height() as f32);
+            let shown = frame.x() < width
+                && frame.x() + frame.width() > 0.0
+                && frame.y() < height
+                && frame.y() + frame.height() > 0.0;
+            if !shown {
+                return Some(false);
+            }
+            above = scroll.parent();
+        }
+        Some(true)
+    }
+
     fn watch_context_menus(&mut self) -> Result<(), String> {
         self.opened_menu = None;
         Ok(())

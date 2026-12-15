@@ -560,6 +560,11 @@ fn split_view_dividers_drag_clamp_and_collapse_as_headless_does() {
     );
     let hit = dividers[0].expect("a divider");
     assert_eq!(hit.x + hit.width / 2.0, 200.5, "centred on the line");
+    // Assistive technology finds the panes' widgets under the split view.
+    let tree = driver.a11y_tree().expect("AT-SPI tree");
+    assert_eq!(tree, headless.a11y_tree());
+    assert!(tree.contains("  split-group"), "{tree}");
+    assert!(tree.contains("    text \"Sidebar\""), "{tree}");
     // A real drag reports as it goes; where it ends is the headless
     // reference's answer for the same position.
     let mut ends = Vec::new();
@@ -586,6 +591,9 @@ fn split_view_dividers_drag_clamp_and_collapse_as_headless_does() {
     assert_eq!(panes[1], Some(Rect::new(0.0, 0.0, 600.0, 300.0)));
     let side_widget = driver.native_widget(side).unwrap();
     assert!(!side_widget.is_mapped(), "its widgets are hidden with it");
+    let tree = driver.a11y_tree().expect("AT-SPI tree");
+    assert_eq!(tree, headless.a11y_tree());
+    assert!(!tree.contains("Sidebar"), "{tree}");
     // Out again, then the window shrinks below the panes' sizes: shown
     // shrunk, nothing reported.
     driver.drag_split_divider(split, 0, 300.0).unwrap();

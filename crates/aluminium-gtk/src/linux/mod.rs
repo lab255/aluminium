@@ -331,6 +331,9 @@ pub(crate) struct ControlState {
     pub(crate) indeterminate: bool,
     pub(crate) items: Vec<String>,
     pub(crate) selected: usize,
+    /// Whether the choice is in the accessible description (see
+    /// `a11y::sync_selected`), so nothing else's is reset.
+    described: bool,
 }
 
 /// What this backend supports beyond the base protocol.
