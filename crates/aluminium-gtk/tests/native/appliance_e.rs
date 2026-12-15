@@ -26,6 +26,8 @@ use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const CASES: &[Case] = &[
@@ -162,6 +164,10 @@ pub const CASES: &[Case] = &[
     (
         "log_a_backlog_lets_redraw_priority_work_run_before_it_ends",
         log_a_backlog_lets_redraw_priority_work_run_before_it_ends,
+    ),
+    (
+        "log_a_steady_producer_lets_the_window_draw",
+        log_a_steady_producer_lets_the_window_draw,
     ),
     (
         "log_following_and_trimming_keep_the_horizontal_offset_the_user_chose",
@@ -3000,6 +3006,56 @@ fn log_a_backlog_lets_redraw_priority_work_run_before_it_ends() {
         "redraw-priority work first ran with {} of {TOTAL} shown",
         seen.get()
     );
+}
+
+/// A producer that always has a little more to say (each post appends a
+/// line, well under the log's batch, and posts the next) keeps a wake
+/// pending for good. The window is still drawn, every few wakes.
+fn log_a_steady_producer_lets_the_window_draw() {
+    let mut log = open_log(LogView::new, "");
+    log.driver.pump(SETTLE);
+    let widget = log.driver.native_widget(log.id).expect("a log");
+    let frames = Rc::new(Cell::new(0u32));
+    let f = frames.clone();
+    widget
+        .frame_clock()
+        .expect("a realized window")
+        .connect_after_paint(move |_| f.set(f.get() + 1));
+    let (wakes, stop) = (
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    struct Producer {
+        handle: aluminium_core::UiHandle,
+        sender: aluminium_core::view::LogSender,
+        wakes: Arc<AtomicUsize>,
+        stop: Arc<AtomicBool>,
+    }
+    fn produce(p: Producer) {
+        if p.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        p.wakes.fetch_add(1, Ordering::SeqCst);
+        p.sender.append("a line of output\n");
+        let handle = p.handle.clone();
+        let _ = handle.run_on_ui(move || produce(p));
+    }
+    let producer = Producer {
+        handle: log.driver.core().handle(),
+        sender: log.handle.sender(),
+        wakes: wakes.clone(),
+        stop: stop.clone(),
+    };
+    std::thread::spawn(move || produce(producer))
+        .join()
+        .unwrap();
+    log.driver.pump(Duration::from_secs(1));
+    let (drawn, posts) = (frames.get(), wakes.load(Ordering::SeqCst));
+    stop.store(true, Ordering::SeqCst);
+    log.driver.pump(SETTLE);
+    println!("{drawn} frames in {posts} posts");
+    assert!(posts > 100, "the producer kept producing: {posts}");
+    assert!(drawn >= 10, "{drawn} frames drawn in 1 s of {posts} posts");
 }
 
 /// Following the tail moves the view down only, and a trim while the user

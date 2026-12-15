@@ -16,6 +16,12 @@
 //! A burst of posts schedules one source: a flag set by the waker and
 //! cleared just before the source delivers, so work posted while the core
 //! drains (or a drain that spent its budget and rewakes) schedules the next.
+//!
+//! Wakes run ahead of redraw, so posts are not starved by a window that
+//! draws all the time. A producer that always has more to say (a
+//! `LogSender`, a `SignalSetter` set in a loop) would then starve the
+//! redraw, so every [`WAKES_AHEAD_OF_REDRAW`]th wake waits its turn behind
+//! it.
 
 use super::{dispatch, Shared};
 use aluminium_core::protocol::Event;
@@ -23,9 +29,21 @@ use gtk4::glib;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+
+/// How many wakes in a row run ahead of redraw before one lets a frame that
+/// is due be drawn (and GTK's other idle work run) first.
+///
+/// Not a setting: whatever its value, a lone wake is delayed by no more
+/// than one frame's drawing, and a busy producer loses none of its posts.
+/// What an app would tune is how much work one wake does, which is its
+/// own (the core bounds how many posts a wake drains).
+const WAKES_AHEAD_OF_REDRAW: u32 = 4;
+
+/// Behind GDK's layout and redraw, level with GTK's and GLib's idle work,
+/// so neither shuts the other out.
+const BEHIND_REDRAW: glib::Priority = glib::Priority::DEFAULT_IDLE;
 
 thread_local! {
     /// Live backends on this (the UI) thread, by instance id.
@@ -43,18 +61,24 @@ pub(super) fn install(shared: &Rc<Shared>) -> u64 {
     });
     TARGETS.with(|targets| targets.borrow_mut().insert(id, Rc::downgrade(shared)));
     let scheduled = Arc::new(AtomicBool::new(false));
+    let wakes = AtomicU32::new(0);
     shared.core.set_waker(move || {
         if scheduled.swap(true, Ordering::AcqRel) {
             return;
         }
         let scheduled = scheduled.clone();
-        // `timeout_add_once` (unlike its `_local` form) is `Send`: it may be
+        let turn = wakes.fetch_add(1, Ordering::Relaxed) % WAKES_AHEAD_OF_REDRAW;
+        let priority = if turn == WAKES_AHEAD_OF_REDRAW - 1 {
+            BEHIND_REDRAW
+        } else {
+            glib::Priority::DEFAULT
+        };
+        // `idle_add_full` (unlike its `_local` form) is `Send`: it may be
         // called from any thread and attaches to the default main context.
-        // A zero timeout runs at default priority, ahead of idle work, so
-        // posts are not starved by redraws.
-        glib::timeout_add_once(Duration::ZERO, move || {
+        glib::idle_add_full(priority, move || {
             scheduled.store(false, Ordering::Release);
             fire(id);
+            glib::ControlFlow::Break
         });
     });
     id

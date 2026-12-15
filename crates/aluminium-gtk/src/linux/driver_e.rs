@@ -241,8 +241,9 @@ impl GtkTestDriver {
     /// Hold the core's timers (`true`), or let them run again: while they
     /// are held no `Event::Tick` reaches the core, so a toast stays up and
     /// an app's clock stands still however long a slow machine takes. Ticks
-    /// that fall due meanwhile are dropped, not saved up. The test kit holds
-    /// them for a visual capture.
+    /// that fall due meanwhile are dropped, not saved up. An indeterminate
+    /// progress bar's marquee stands still too. The test kit holds them for
+    /// a visual capture.
     pub fn hold_timers(&mut self, held: bool) {
         self.shared.timers_held.set(held);
     }

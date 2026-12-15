@@ -11,7 +11,7 @@ use aluminium_gtk::GtkTestDriver;
 use gtk4::prelude::*;
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SETTLE: Duration = Duration::from_millis(400);
 const MAIN: WindowId = WindowId(1);
@@ -64,6 +64,10 @@ pub const CASES: &[Case] = &[
     (
         "a_reorder_moves_the_window_default_widget",
         a_reorder_moves_the_window_default_widget,
+    ),
+    (
+        "holding_timers_holds_the_marquee",
+        holding_timers_holds_the_marquee,
     ),
     (
         "indeterminate_and_window_scale_read_back",
@@ -741,6 +745,51 @@ fn a_reorder_moves_the_window_default_widget() {
     driver.clear_events();
     press(&mut driver, Key::Enter, Modifiers::NONE);
     assert_eq!(clicks(&driver), [b_id]);
+}
+
+/// While the driver holds timers (the test kit does for a capture), an
+/// indeterminate bar's marquee stands still, wherever a slow machine got
+/// to; let go, it moves again.
+fn holding_timers_holds_the_marquee() {
+    let mut driver = GtkTestDriver::with_measurer(
+        App::new().window(
+            Window::new("Busy", || {
+                Column::new()
+                    .padding(12.0)
+                    .child(ProgressBar::new().indeterminate(|| true).width(200.0))
+                    .into()
+            })
+            .size(240.0, 60.0),
+        ),
+        HeuristicMeasurer,
+    )
+    .expect("GTK driver");
+    driver.hold_timers(true);
+    driver.pump(SETTLE);
+    let pixels = |driver: &GtkTestDriver| {
+        let c = driver.capture(MAIN).expect("a capture");
+        (0..c.width)
+            .map(|x| c.pixel(x, c.height / 2).map(|p| (p.r, p.g, p.b, p.a)))
+            .chain((0..c.height).map(|y| c.pixel(c.width / 2, y).map(|p| (p.r, p.g, p.b, p.a))))
+            .collect::<Vec<_>>()
+    };
+    let run = |driver: &mut GtkTestDriver, ms: u64| {
+        let until = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < until {
+            driver.pump(Duration::from_millis(50));
+        }
+    };
+    let held = pixels(&driver);
+    run(&mut driver, 450);
+    assert!(held == pixels(&driver), "held, the marquee stands still");
+    driver.hold_timers(false);
+    // GTK paces the marquee by the gap between the last two pulses, so it
+    // sets off slowly after the pause.
+    let moved = (0..20).any(|_| {
+        run(&mut driver, 150);
+        held != pixels(&driver)
+    });
+    assert!(moved, "let go, it moves");
 }
 
 /// `indeterminate` reads the progress bar (pulsing or not), following the

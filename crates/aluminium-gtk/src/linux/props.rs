@@ -353,10 +353,15 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                         // keep it moving from a timer.
                         bar.pulse();
                         let bar = bar.clone();
+                        let weak = Rc::downgrade(shared);
                         *pulse = Some(glib::timeout_add_local(
                             Duration::from_millis(100),
                             move || {
-                                bar.pulse();
+                                // Held for a capture: the marquee stays
+                                // where the first pulse put it.
+                                if !weak.upgrade().is_some_and(|s| s.timers_held.get()) {
+                                    bar.pulse();
+                                }
                                 glib::ControlFlow::Continue
                             },
                         ));
