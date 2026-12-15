@@ -7,10 +7,14 @@ use aluminium_core::headless::HeadlessUi;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::theme::ControlStyle;
-use aluminium_core::{AccessibilityRole, HeuristicMeasurer, WidgetId, WidgetKind};
+use aluminium_core::{
+    AccessibilityRole, Appearance, HeuristicMeasurer, WidgetId, WidgetKind, WindowId,
+};
 use aluminium_gtk::GtkTestDriver;
+use gtk4::prelude::*;
 use std::time::Duration;
 
+const MAIN: WindowId = WindowId(1);
 const SETTLE: Duration = Duration::from_millis(400);
 
 pub const CASES: &[Case] = &[
@@ -21,6 +25,14 @@ pub const CASES: &[Case] = &[
     (
         "themed_surfaces_report_selected_and_disabled",
         themed_surfaces_report_selected_and_disabled,
+    ),
+    (
+        "a_disabled_themed_control_refuses_every_input",
+        a_disabled_themed_control_refuses_every_input,
+    ),
+    (
+        "a_disabled_themed_control_is_dimmed_once",
+        a_disabled_themed_control_is_dimmed_once,
     ),
     (
         "every_disabled_control_says_so",
@@ -97,6 +109,143 @@ fn themed_surfaces_report_selected_and_disabled() {
 
 fn tree(driver: &GtkTestDriver) -> String {
     driver.a11y_tree().expect("AT-SPI tree")
+}
+
+/// A disabled themed control takes nothing: no real click, no key, no
+/// accessibility action, and no keyboard focus. The same control enabled
+/// takes each of them (so the test reaches it).
+fn a_disabled_themed_control_refuses_every_input() {
+    if !harness::accessibility_bus_available() {
+        return;
+    }
+    thread_local! {
+        static PRESSES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    let presses = || PRESSES.with(|p| p.take());
+    for enabled in [true, false] {
+        presses();
+        let mut driver = boot(App::new().window(Window::new("Disabled", move || {
+            let pressed = || PRESSES.with(|p| p.set(p.get() + 1));
+            ThemeScope::control_style(
+                ControlStyle::Themed,
+                Column::new()
+                    .padding(16.0)
+                    .gap(8.0)
+                    .child(Button::new("Press").enabled(enabled).on_click(pressed))
+                    .child(
+                        Checkbox::new("Check")
+                            .enabled(enabled)
+                            .on_toggle(move |_| pressed()),
+                    )
+                    .child(Switch::new().enabled(enabled).on_toggle(move |_| pressed())),
+            )
+            .into()
+        })));
+        let controls: Vec<WidgetId> = driver
+            .widgets()
+            .into_iter()
+            .filter(|(id, kind)| {
+                let role = driver.snapshot(*id).and_then(|s| s.a11y_role);
+                *kind == WidgetKind::Surface
+                    && matches!(role.as_deref(), Some("Button" | "Checkbox" | "Switch"))
+            })
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(controls.len(), 3, "{:?}", driver.widgets());
+        for id in controls {
+            let what = format!("{:?}, enabled: {enabled}", driver.snapshot(id));
+            let want = u32::from(enabled);
+            let frame = driver.snapshot(id).expect("a snapshot").frame;
+            driver
+                .pointer_move(id, frame.width / 2.0, frame.height / 2.0)
+                .expect("a pointer");
+            driver.pointer_button(1, true).expect("a press");
+            driver.pointer_button(1, false).expect("a release");
+            driver.pump(SETTLE);
+            assert_eq!(presses(), want, "a click on {what}");
+
+            let widget = driver.native_widget(id).expect("native");
+            assert_eq!(widget.grab_focus(), enabled, "focus on {what}");
+            driver.pump(SETTLE);
+            driver.key_press(MAIN, Key::Space, Modifiers::default());
+            driver.pump(SETTLE);
+            assert_eq!(presses(), want, "Space on {what}");
+
+            let offered = driver.a11y_actions(id);
+            for index in 0..2 {
+                let _ = driver.a11y_do_action(id, index);
+            }
+            driver.pump(SETTLE);
+            assert_eq!(presses(), want, "{offered:?} on {what}");
+            // GTK counts a disabled widget's actions but offers none.
+            assert_eq!(offered.is_ok(), enabled, "{offered:?} on {what}");
+        }
+    }
+}
+
+/// A disabled themed control looks as the theme says: GTK does not fade
+/// its text once more. The label of a disabled themed check box is painted
+/// in the same colour as plain text in the theme's disabled colour.
+fn a_disabled_themed_control_is_dimmed_once() {
+    use aluminium_core::theme::ColorToken;
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        let mut driver = boot(App::new().window(Window::new("Dimmed", || {
+            let content = Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Checkbox::new("Label").enabled(false))
+                .child(Text::new("Label").color(ColorToken::TertiaryLabel));
+            Surface::new()
+                .background(ColorToken::WindowBackground)
+                .child(ThemeScope::control_style(ControlStyle::Themed, content))
+                .into()
+        })));
+        driver.simulate_system_appearance(Some(appearance));
+        driver.pump(SETTLE);
+        let capture = driver.capture(MAIN).expect("a capture");
+        let background = capture.pixel(2, 2).expect("a pixel");
+        // The pixel furthest from the background: inside a stroke.
+        let ink = |id: WidgetId| {
+            let native = driver.native_widget(id).expect("native");
+            // The outermost canvas, which the capture is of.
+            let mut canvas = native.clone();
+            while let Some(up) = canvas
+                .parent()
+                .filter(|w| w.type_().name() == "AluminiumCanvas")
+            {
+                canvas = up;
+            }
+            let at = native
+                .compute_point(&canvas, &gtk4::graphene::Point::zero())
+                .expect("in the window");
+            let origin = (at.x() as i32, at.y() as i32);
+            let size = (native.width(), native.height());
+            let mut furthest = 0;
+            for y in origin.1..origin.1 + size.1 {
+                for x in origin.0..origin.0 + size.0 {
+                    if let Some(p) = capture.pixel(x as usize, y as usize) {
+                        furthest = furthest.max(p.r.abs_diff(background.r));
+                    }
+                }
+            }
+            furthest
+        };
+        let labels: Vec<u8> = driver
+            .widgets()
+            .into_iter()
+            .filter(|(_, kind)| *kind == WidgetKind::Label)
+            .map(|(id, _)| ink(id))
+            .collect();
+        let [control, plain] = labels[..] else {
+            panic!("{labels:?}");
+        };
+        assert!(plain > 30, "{appearance:?}: the text is painted: {plain}");
+        assert!(
+            control.abs_diff(plain) <= 3,
+            "{appearance:?}: the control's text is {control} off the background, the theme's \
+             disabled text {plain}"
+        );
+    }
 }
 
 /// A control that is insensitive through the widget around it (a switch or

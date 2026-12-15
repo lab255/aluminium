@@ -115,6 +115,12 @@ impl Metrics {
         }))
     }
 
+    /// Whether these are GTK's own sizes, so the core lays controls out by
+    /// the insets measured here.
+    pub(crate) fn are_measured(&self) -> bool {
+        !matches!(*self.0, Table::CoreDefault)
+    }
+
     /// Every measured entry, for tests and diagnostics.
     pub(crate) fn table(&self) -> Vec<(WidgetKind, ControlSize, ControlMetrics)> {
         match &*self.0 {

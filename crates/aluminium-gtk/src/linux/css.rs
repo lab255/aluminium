@@ -56,6 +56,10 @@ checkbutton.alu-size-large check, .alu-size-large checkbutton radio {
    borderless entry takes the theme's own `.flat` class.) */
 textview.alu-plain, textview.alu-plain > text { background: none; }
 
+/* A disabled surface is a themed control, and the core paints its text and
+   icons in the theme's disabled colours. GTK would fade them again. */
+alu-canvas:disabled > label, alu-canvas:disabled > picture { opacity: 1; filter: none; }
+
 /* A focusable surface draws the platform focus ring while it has keyboard
    focus. */
 alu-canvas.alu-focusable:focus-visible {

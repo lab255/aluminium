@@ -810,7 +810,11 @@ impl BackendTestDriver for GtkTestDriver {
         // disabled, though it takes no input (see `try_perform`).
         snapshot.enabled = root.get_sensitive();
         snapshot.hidden = hidden_in_window(&root);
-        snapshot.alignment_rect = super::edges::visible_rect(&entry.native, frame);
+        // With the core's default metrics (a substituted measurer) nothing
+        // is laid out by GTK's edges, so they say nothing about the layout.
+        if self.shared.metrics.are_measured() {
+            snapshot.alignment_rect = super::edges::visible_rect(&entry.native, frame);
+        }
         snapshot.focused = focus::current(&self.shared) == Some(id);
         snapshot.a11y_role = Some(format!("{:?}", a11y::node(&entry.native).accessible_role()));
         snapshot.a11y_label = entry.state.a11y_label.clone().or_else(|| {
