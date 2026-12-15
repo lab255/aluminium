@@ -333,11 +333,14 @@ fn native_titles(_driver: &MacosTestDriver) -> Vec<String> {
 }
 
 /// Close a window as the user does, through its close button's path
-/// (`performClose:` asks the window delegate, which asks the core).
+/// (`performClose:` asks the window delegate, which asks the core), then
+/// watch a while, so that a quit the close should not have caused has had
+/// its time before the caller looks.
 fn close_through_the_window(driver: &mut MacosTestDriver, window: WindowId) {
     let native = driver.window(window).expect("window");
     native.performClose(None);
     wait_for(driver, "the window closed", |d| d.window(window).is_none());
+    driver.run_for(QUIET);
 }
 
 /// With the quit-on-last-window policy off, closing the last window leaves

@@ -671,7 +671,7 @@ fn a_window_resize_is_neither_reported_nor_saved() {
         assert_eq!(last.sizes[0], 300.0);
 
         driver.resize_window(window, 420.0, 500.0).unwrap();
-        driver.pump(SETTLE);
+        driver.run_for(QUIET);
         assert!(
             slot(&controller, 0).size.width < 300.0,
             "squeezed to fit: {:?}",
@@ -682,6 +682,7 @@ fn a_window_resize_is_neither_reported_nor_saved() {
 
         driver.resize_window(window, 800.0, 500.0).unwrap();
         settle_until(&mut driver, || slot(&controller, 0).size.width == 300.0);
+        driver.run_for(QUIET);
         assert_eq!(slot(&controller, 0).size.width, 300.0, "back as it grows");
         let changes = take_changes();
         assert!(changes.is_empty(), "the growth is reported: {changes:?}");

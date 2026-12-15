@@ -348,6 +348,7 @@ fn with_no_windows_menu_items_still_run() {
     wait_for(&mut driver, "the window closed", |d| {
         d.window(WindowId(1)).is_none()
     });
+    driver.run_for(QUIET);
     assert!(driver.window(WindowId(1)).is_none());
     assert!(!driver.is_quit());
     driver
