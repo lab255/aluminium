@@ -9,6 +9,8 @@
 # The minimum size: the sidebar collapses and the note list is the window.
 scene compact
   resize 400 480
+  expect-at-most 420 480
+  expect-hidden "Library"
   expect-shown "Release notes"
 
 # Delete (the Delete key) asks first; the suppression checkbox makes it an
@@ -33,27 +35,34 @@ scene delete-toast
   key Delete
   click "Delete"
   expect-shown "Note moved to Trash"
+  expect-absent "Design review"
 
 # The toolbar's search field searches every folder.
 scene search
   toolbar-search "Search" "release"
   expect-shown "Search Results"
+  expect-shown "Release notes"
+  expect-absent "Design review"
 
 scene search-empty
   toolbar-search "Search" "zzz"
   expect-shown "No Results for “zzz”"
+  expect-absent "Release notes"
 
 # A folder is chosen and no note in it.
 scene no-selection
   click-row "Recipes"
   expect-shown "No Note Selected"
+  expect-shown "Sourdough"
+  expect-absent "Release notes"
 
 scene context-menu
   context-menu label "Release notes" hold
+  expect-shown "7 December 2026"
   expect-context-menu "Share" "Move to Folder…" "Delete"
 
 # The Settings window (a dialog in the main window under GNOME).
 scene settings
   capture-newest-window
   key primary+,
-  expect-shown "Confirm before deleting"
+  expect-captured "Confirm before deleting"

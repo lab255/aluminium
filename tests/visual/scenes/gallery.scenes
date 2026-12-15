@@ -97,6 +97,8 @@ scene compact
   focus label "Components"
   key l
   resize 480 400
+  expect-at-most 480 400
+  expect-hidden "Components"
   expect-shown "Single selection"
 
 # The platform's own alert, left up for the capture.
@@ -117,4 +119,5 @@ scene dialogs-alert-destructive
 # The toolbar's search field filters the sidebar.
 scene search
   toolbar-search "Search" "li"
+  expect-shown "Lists"
   expect-absent "Forms"

@@ -61,4 +61,6 @@ scene search
 # checked absent either.
 scene compact
   resize 420 480
+  expect-at-most 420 480
+  expect-hidden "Advanced"
   expect-shown "Language"

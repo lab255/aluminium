@@ -46,6 +46,9 @@
 //! | `capture-newest-window` | not a step: the capture is of the window opened last and still open, not of the main window (a Settings window, which GNOME shows as a dialog in the main window instead) |
 //! | `wait MS` | let MS milliseconds pass |
 //! | `expect-shown "text"` | fail unless some widget shows exactly this text |
+//! | `expect-hidden "text"` | fail unless widgets show exactly this text and all of them are hidden (the rows of a collapsed sidebar, which stay mounted) |
+//! | `expect-captured "text"` | fail unless the window the capture takes shows exactly this text: says which window that is, where `expect-shown` accepts any |
+//! | `expect-at-most W H` | fail unless the content of the window the capture takes is at most W×H points |
 //! | `expect-alert "Title"` | fail unless the window shows an alert with this title (an alert is no widget: hold it with `alert hold`) |
 //! | `expect-context-menu "Item" …` | fail unless the window shows a context menu with exactly these top-level items (a submenu as `"Title ▸"`; hold it with `context-menu L hold`) |
 //! | `expect-absent L` | fail if L matches anything |
@@ -105,6 +108,9 @@ pub enum SceneStep {
     /// Capture the window opened last ([`Scenario::capture_newest_window`]).
     CaptureNewestWindow,
     ExpectShown(String),
+    ExpectHidden(String),
+    ExpectCaptured(String),
+    ExpectAtMost(f32, f32),
     ExpectAlert(String),
     ExpectContextMenu(Vec<String>),
     ExpectAbsent(Locator),
@@ -374,6 +380,9 @@ pub fn apply(mut s: Scenario, steps: &[SceneStep]) -> Scenario {
             SceneStep::ContinuousMotion => s.continuous_motion(),
             SceneStep::CaptureNewestWindow => s.capture_newest_window(),
             SceneStep::ExpectShown(text) => s.expect_shown(&text),
+            SceneStep::ExpectHidden(text) => s.expect_hidden_text(&text),
+            SceneStep::ExpectCaptured(text) => s.expect_captured(&text),
+            SceneStep::ExpectAtMost(w, h) => s.expect_captured_at_most(w, h),
             SceneStep::ExpectAlert(title) => s.expect_alert(&title),
             SceneStep::ExpectContextMenu(items) => {
                 let items: Vec<&str> = items.iter().map(String::as_str).collect();
@@ -626,6 +635,10 @@ fn step(verb: &str, args: &[Word]) -> Result<SceneStep, String> {
             })?)),
             _ => return Err("`alert` takes a button index, dismiss or hold".into()),
         },
+        "expect-at-most" => match args {
+            [w, h] => SceneStep::ExpectAtMost(number(&w.text)? as f32, number(&h.text)? as f32),
+            _ => return Err("`expect-at-most` takes a width and a height".into()),
+        },
         "resize" => match args {
             [w, h] => SceneStep::Resize(number(&w.text)? as f32, number(&h.text)? as f32),
             _ => return Err("`resize` takes a width and a height".into()),
@@ -653,6 +666,14 @@ fn step(verb: &str, args: &[Word]) -> Result<SceneStep, String> {
         "expect-shown" => match args {
             [w] if w.quoted => SceneStep::ExpectShown(w.text.clone()),
             _ => return Err("`expect-shown` takes a quoted string".into()),
+        },
+        "expect-hidden" => match args {
+            [w] if w.quoted => SceneStep::ExpectHidden(w.text.clone()),
+            _ => return Err("`expect-hidden` takes a quoted string".into()),
+        },
+        "expect-captured" => match args {
+            [w] if w.quoted => SceneStep::ExpectCaptured(w.text.clone()),
+            _ => return Err("`expect-captured` takes a quoted string".into()),
         },
         "expect-alert" => match args {
             [w] if w.quoted => SceneStep::ExpectAlert(w.text.clone()),
