@@ -107,8 +107,16 @@ fn show_next() {
     show_alert(options, move |choice| log(format!("{title}: {choice:?}")));
 }
 
-/// Windows "One" and "Two", each with a button that logs its press and one
-/// that asks, and a status item that logs and asks with no window.
+/// An app-modal open panel.
+fn show_panel() {
+    choose_files(
+        FileDialogOptions::new("Open").presentation(DialogPresentation::Modal),
+        |_| log("panel done"),
+    );
+}
+
+/// Windows "One" and "Two", each with a button that logs its press, one
+/// that asks and one that opens a file panel, and a status item that logs and asks with no window.
 fn two_windows() -> MacosTestDriver {
     logged();
     let window = |name: &'static str| {
@@ -116,6 +124,7 @@ fn two_windows() -> MacosTestDriver {
             VStack::new()
                 .child(Button::new(format!("Press {name}")).on_click(move || log(name)))
                 .child(Button::new(format!("Ask {name}")).on_click(show_next))
+                .child(Button::new(format!("Open {name}")).on_click(show_panel))
                 .into()
         })
         .size(360.0, 240.0)
@@ -408,16 +417,8 @@ fn a_modal_file_panel_blocks_a_non_blocking_alert() {
     let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(0.005, true, &block) };
     // SAFETY: the run loop mode is a constant AppKit provides.
     unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
-    driver
-        .core()
-        .handle()
-        .run_on_ui(|| {
-            choose_files(
-                FileDialogOptions::new("Open").presentation(DialogPresentation::Modal),
-                |_| log("panel done"),
-            )
-        })
-        .expect("the UI accepts work");
+    let open = find_text(&driver, "Open Two");
+    driver.perform(open, NativeAction::Click);
     driver.pump(ANIMATION);
     assert_eq!(logged(), ["pressed", "panel done"]);
     assert!(notice.isVisible(), "still up");
