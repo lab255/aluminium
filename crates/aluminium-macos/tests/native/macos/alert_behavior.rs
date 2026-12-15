@@ -8,7 +8,7 @@ use std::time::Duration;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::{
-    show_alert, , ActivationPolicy, AlertBehavior, AlertButton, AlertOptions,
+    choose_files, show_alert, ActivationPolicy, AlertBehavior, AlertButton, AlertOptions,
     ButtonRole, DialogPresentation, FileDialogOptions, Key, WindowActivation, WindowId,
 };
 use aluminium_macos::MacosTestDriver;
@@ -412,7 +412,7 @@ fn a_modal_file_panel_blocks_a_non_blocking_alert() {
         .core()
         .handle()
         .run_on_ui(|| {
-            (
+            choose_files(
                 FileDialogOptions::new("Open").presentation(DialogPresentation::Modal),
                 |_| log("panel done"),
             )
