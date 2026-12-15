@@ -17,7 +17,8 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSAccessibility, NSApplication, NSApplicationActivationPolicy, NSFloatingWindowLevel, NSWindow,
+    NSAccessibility, NSApplication, NSApplicationActivationPolicy, NSFloatingWindowLevel,
+    NSNormalWindowLevel, NSWindow,
 };
 use objc2_foundation::{NSPoint, NSRunLoop, NSRunLoopCommonModes, NSTimer};
 
@@ -39,6 +40,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "alert_behavior::non_blocking_with_no_window_leaves_every_window_usable",
         non_blocking_with_no_window_leaves_every_window_usable,
+    ),
+    (
+        "alert_behavior::a_non_blocking_alert_floats_while_the_app_is_active",
+        a_non_blocking_alert_floats_while_the_app_is_active,
     ),
     (
         "alert_behavior::block_app_with_no_window_blocks_every_window",
@@ -348,6 +353,28 @@ fn non_blocking_with_no_window_leaves_every_window_usable() {
     expect_log(&mut driver, &["status"]);
     driver.press_panel_button(panel, "OK").expect("the button");
     expect_log(&mut driver, &["Alert: Some(0)"]);
+}
+
+/// It floats above the app's windows, not above other apps': while another
+/// app is active it is an ordinary window.
+fn a_non_blocking_alert_floats_while_the_app_is_active() {
+    let mut driver = two_windows();
+    hold(&mut driver, None, "Alert", AlertBehavior::NonBlocking);
+    let (_, panel, _) = driver.notices().remove(0);
+    let app = NSApplication::sharedApplication(mtm());
+    wait_for(&mut driver, "the app is active", |_| app.isActive());
+    assert_eq!(panel.level(), NSFloatingWindowLevel);
+    app.deactivate();
+    wait_for(&mut driver, "another app is active", |_| !app.isActive());
+    driver.run_for(SETTLE);
+    assert_eq!(panel.level(), NSNormalWindowLevel);
+    assert!(panel.isVisible(), "still there to find");
+    assert!(is_above(&panel, &native(&driver, 1)) && is_above(&panel, &native(&driver, 2)));
+    #[allow(deprecated)] // the cooperative form asks the active app
+    app.activateIgnoringOtherApps(true);
+    wait_for(&mut driver, "the app is active again", |_| app.isActive());
+    driver.run_for(SETTLE);
+    assert_eq!(panel.level(), NSFloatingWindowLevel);
 }
 
 /// With no window, `BlockApp` is what `Block` is.

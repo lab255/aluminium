@@ -548,6 +548,7 @@ impl Shared {
         if shared.metrics.is_some() || !shared.text_measurers.is_empty() {
             observe_system_fonts(&delegate);
             super::menu_tracking::observe(&delegate);
+            super::app_alert::observe_active(&delegate);
         }
 
         let batch = shared.core.init();

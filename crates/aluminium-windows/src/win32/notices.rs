@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use aluminium_core::protocol::{ActivationPolicy, Event, WindowId};
 
 use super::alerts::{
-    self, alert_message, Answer, Content, DialogKeys, PendingAlert, KEY_GIVE_UP_TICKS,
+    self, alert_message, click, Answer, Answering, Content, DialogKeys, PendingAlert,
 };
 use super::comctl::VisualStyles;
 use super::dispatch::dispatch_event;
@@ -41,12 +41,12 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::Controls::{
     TASKDIALOG_NOTIFICATIONS, TDF_ALLOW_DIALOG_CANCELLATION, TDF_CALLBACK_TIMER,
-    TDF_NO_SET_FOREGROUND, TDM_CLICK_BUTTON, TDN_BUTTON_CLICKED, TDN_CREATED, TDN_DESTROYED,
-    TDN_DIALOG_CONSTRUCTED, TDN_TIMER,
+    TDF_NO_SET_FOREGROUND, TDN_BUTTON_CLICKED, TDN_CREATED, TDN_DESTROYED, TDN_DIALOG_CONSTRUCTED,
+    TDN_TIMER,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DestroyWindow, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+    CallNextHookEx, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, PeekMessageW, PostMessageW, SetWindowLongPtrW, SetWindowPos,
     SetWindowsHookExW, ShowWindowAsync, UnhookWindowsHookEx, GWLP_HWNDPARENT, GWL_EXSTYLE,
     HCBT_ACTIVATE, HCBT_SETFOCUS, HHOOK, HWND_NOTOPMOST, HWND_TOPMOST, IDCANCEL, MSG, PM_NOREMOVE,
@@ -260,19 +260,6 @@ fn take_down(shared: &Shared, which: impl Fn(&Notice) -> bool) {
     }
 }
 
-/// Press the button with this id, through the dialog's own loop.
-fn click(dialog: HWND, button: i32) {
-    // SAFETY: a post, which accepts any handle.
-    unsafe {
-        let _ = PostMessageW(
-            Some(dialog),
-            TDM_CLICK_BUTTON.0 as u32,
-            WPARAM(button as usize),
-            LPARAM(0),
-        );
-    }
-}
-
 // ---------------------------------------------------------------------------
 // On the notice's thread
 // ---------------------------------------------------------------------------
@@ -282,9 +269,7 @@ struct CallbackData<'a> {
     link: &'a Link,
     owner: Option<HWND>,
     prohibited: bool,
-    answer: Option<Answer>,
-    ticks: Cell<u32>,
-    gave_up: Cell<bool>,
+    answering: Answering,
 }
 
 /// Run the dialog on this thread; the button it reports.
@@ -310,9 +295,7 @@ fn run(
         link,
         owner: hwnd(owner),
         prohibited,
-        answer,
-        ticks: Cell::new(0),
-        gave_up: Cell::new(false),
+        answering: Answering::new(answer),
     };
     let flags = TDF_ALLOW_DIALOG_CANCELLATION.0
         | TDF_CALLBACK_TIMER.0
@@ -324,7 +307,7 @@ fn run(
         callback,
         &data as *const CallbackData as isize,
     );
-    if data.gave_up.get() {
+    if data.answering.gave_up() {
         return None;
     }
     pressed.and_then(|pressed| content.reported(pressed))
@@ -393,8 +376,8 @@ fn created(data: &CallbackData, dialog: HWND) {
     }
     if data.link.get().cancelled {
         click(dialog, IDCANCEL.0);
-    } else if let Some(Answer::Click(button)) = data.answer {
-        click(dialog, button);
+    } else {
+        data.answering.created(dialog);
     }
 }
 
@@ -404,19 +387,7 @@ fn tick(data: &CallbackData, dialog: HWND) {
     if data.owner.is_none() {
         stay_above_the_app(data, dialog);
     }
-    if let Some(Answer::Key(vk)) = data.answer {
-        let ticks = data.ticks.get() + 1;
-        data.ticks.set(ticks);
-        if ticks == 1 {
-            alerts::type_key(dialog, vk);
-        } else if ticks == KEY_GIVE_UP_TICKS {
-            data.gave_up.set(true);
-            // SAFETY: this thread's own window.
-            unsafe {
-                let _ = DestroyWindow(dialog);
-            }
-        }
-    }
+    data.answering.tick(dialog);
 }
 
 /// Centre `dialog` on `owner`, within its monitor's work area.

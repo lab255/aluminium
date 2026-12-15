@@ -283,9 +283,18 @@ pub(super) enum Answer {
     Key(u16),
 }
 
-/// What the task dialog's callback needs.
-struct CallbackData<'a> {
-    shared: &'a Shared,
+/// How a test driver's armed answer is carried out on a task dialog, by the
+/// dialog's own callback: for an alert that blocks (below) and for a
+/// `NonBlocking` one (`notices.rs`).
+///
+/// This is the place for an answer that leaves the alert up, to be read or
+/// captured: an [`ArmedAlert`] and an [`Answer`] for it, which
+/// [`created`](Self::created) leaves alone and [`tick`](Self::tick) ends.
+/// `pump` runs inside the loop of an alert that blocks, and does not return
+/// before it closes, so what a test does meanwhile has to be called from
+/// `tick`.
+#[derive(Default)]
+pub(super) struct Answering {
     answer: Option<Answer>,
     /// Timer notifications seen (a key answer is sent on the first).
     ticks: Cell<u32>,
@@ -294,10 +303,73 @@ struct CallbackData<'a> {
     gave_up: Cell<bool>,
 }
 
+impl Answering {
+    pub(super) fn new(answer: Option<Answer>) -> Answering {
+        Answering {
+            answer,
+            ..Answering::default()
+        }
+    }
+
+    /// Whether the dialog must send `TDN_TIMER`.
+    fn needs_timer(&self) -> bool {
+        matches!(self.answer, Some(Answer::Key(_)))
+    }
+
+    /// `TDN_CREATED`.
+    pub(super) fn created(&self, dialog: HWND) {
+        if let Some(Answer::Click(button)) = self.answer {
+            click(dialog, button);
+        }
+    }
+
+    /// `TDN_TIMER`, about every 200 ms.
+    pub(super) fn tick(&self, dialog: HWND) {
+        let Some(Answer::Key(vk)) = self.answer else {
+            return;
+        };
+        let ticks = self.ticks.get() + 1;
+        self.ticks.set(ticks);
+        if ticks == 1 {
+            type_key(dialog, vk);
+        } else if ticks == KEY_GIVE_UP_TICKS {
+            self.gave_up.set(true);
+            // SAFETY: the live dialog of this thread.
+            unsafe {
+                let _ = DestroyWindow(dialog);
+            }
+        }
+    }
+
+    pub(super) fn gave_up(&self) -> bool {
+        self.gave_up.get()
+    }
+}
+
+/// Press the button with this id, through the dialog's own loop: the same
+/// as a click.
+pub(super) fn click(dialog: HWND, button: i32) {
+    // SAFETY: a post, which accepts any handle.
+    unsafe {
+        let _ = PostMessageW(
+            Some(dialog),
+            TDM_CLICK_BUTTON.0 as u32,
+            WPARAM(button as usize),
+            LPARAM(0),
+        );
+    }
+}
+
+/// What the task dialog's callback needs.
+struct CallbackData<'a> {
+    shared: &'a Shared,
+    answering: Answering,
+}
+
 /// Timer ticks (about 200 ms each) after which a key that closed nothing
 /// gives up: the dialog is destroyed and reports no button, so a test
 /// fails rather than hangs.
-pub(super) const KEY_GIVE_UP_TICKS: u32 = 25;
+const KEY_GIVE_UP_TICKS: u32 = 25;
 
 unsafe extern "system" fn callback(
     hwnd: HWND,
@@ -315,32 +387,9 @@ unsafe extern "system" fn callback(
             if let Ok(mut alerts) = data.shared.alerts.try_borrow_mut() {
                 alerts.dialog = Some(hwnd);
             }
-            if let Some(Answer::Click(button)) = data.answer {
-                // SAFETY: a message to the live dialog of this thread,
-                // handled by its own loop: the same as a click.
-                unsafe {
-                    let _ = PostMessageW(
-                        Some(hwnd),
-                        TDM_CLICK_BUTTON.0 as u32,
-                        WPARAM(button as usize),
-                        LPARAM(0),
-                    );
-                }
-            }
+            data.answering.created(hwnd);
         } else if msg == TDN_TIMER {
-            if let Some(Answer::Key(vk)) = data.answer {
-                let ticks = data.ticks.get() + 1;
-                data.ticks.set(ticks);
-                if ticks == 1 {
-                    type_key(hwnd, vk);
-                } else if ticks == KEY_GIVE_UP_TICKS {
-                    data.gave_up.set(true);
-                    // SAFETY: the live dialog of this thread.
-                    unsafe {
-                        let _ = DestroyWindow(hwnd);
-                    }
-                }
-            }
+            data.answering.tick(hwnd);
         } else if msg == TDN_DESTROYED {
             if let Ok(mut alerts) = data.shared.alerts.try_borrow_mut() {
                 alerts.dialog = None;
@@ -510,18 +559,14 @@ impl Content {
 /// reported button.
 fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: Option<HWND>) -> Option<usize> {
     let content = Content::new(alert, owner);
-    let answer = armed_answer(shared, &alert.buttons);
-    let keyed = matches!(answer, Some(Answer::Key(_)));
     let data = CallbackData {
         shared,
-        answer,
-        ticks: Cell::new(0),
-        gave_up: Cell::new(false),
+        answering: Answering::new(armed_answer(shared, &alert.buttons)),
     };
     let prohibited = shared.appliance.services.borrow().policy == ActivationPolicy::Prohibited;
     let flags = TDF_ALLOW_DIALOG_CANCELLATION.0
         | TDF_POSITION_RELATIVE_TO_WINDOW.0
-        | if keyed { TDF_CALLBACK_TIMER.0 } else { 0 }
+        | if data.answering.needs_timer() { TDF_CALLBACK_TIMER.0 } else { 0 }
         // A background app never takes the foreground.
         | if prohibited { TDF_NO_SET_FOREGROUND.0 } else { 0 };
     // SAFETY: plain queries.
@@ -559,7 +604,7 @@ fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: Option<HWND>) -> Optio
         alerts.app_alert = false;
         #[cfg(test)]
         {
-            alerts.gave_up = data.gave_up.get();
+            alerts.gave_up = data.answering.gave_up();
         }
     }
     if let Some(owner) = owner.filter(|_| !owner_was_enabled) {
@@ -579,7 +624,7 @@ fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: Option<HWND>) -> Optio
         }
     }
     pressed
-        .filter(|_| !data.gave_up.get())
+        .filter(|_| !data.answering.gave_up())
         .and_then(|pressed| content.reported(pressed))
 }
 

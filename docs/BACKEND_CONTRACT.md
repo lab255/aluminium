@@ -1149,7 +1149,8 @@ submenus included.
 * **Win32** holds the bar's from `WM_ENTERMENULOOP` to `WM_EXITMENULOOP`,
   and applies every change to a bar from a message posted behind the
   commands already in the queue, so a command always meets the bar it was
-  chosen from. A popup menu (`TrackPopupMenuEx`) is built
+  chosen from. What changes while that message is on its way goes with it.
+  A popup menu (`TrackPopupMenuEx`) is built
   for each opening.
 * **GTK** holds the bar's while one of its popovers is on screen or a
   choice from it is yet to be reported. A status

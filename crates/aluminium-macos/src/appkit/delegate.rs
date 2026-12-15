@@ -274,6 +274,13 @@ define_class!(
         // Quit menu item: ask the core to close every window; it responds
         // with `CloseWindow`s and a final `Quit`.
         // SAFETY: signature matches a standard `-(void)action:(id)sender`.
+        #[unsafe(method(aluActiveChanged:))]
+        fn alu_active_changed(&self, _notification: &NSNotification) {
+            if let Some(shared) = self.ivars().shared.upgrade() {
+                shared.level_notices();
+            }
+        }
+
         #[unsafe(method(aluQuit:))]
         fn alu_quit(&self, _sender: &AnyObject) {
             let Some(shared) = self.ivars().shared.upgrade() else {

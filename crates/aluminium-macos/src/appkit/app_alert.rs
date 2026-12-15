@@ -37,7 +37,7 @@
 //! blocking. With a window it is that window's child, which keeps it above
 //! the window and moves it along, and takes the keyboard only from its
 //! window; without one it floats above the app's windows, with the app
-//! activated. An app alert or an app-modal file panel blocks the notices
+//! activated, and is an ordinary window while another app is active. An app alert or an app-modal file panel blocks the notices
 //! too.
 //!
 //! The test driver answers one through the same armed answers as any
@@ -55,15 +55,19 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSButton,
+    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy,
+    NSApplicationDidBecomeActiveNotification, NSApplicationDidResignActiveNotification, NSButton,
     NSEvent, NSEventMask, NSEventType, NSFloatingWindowLevel, NSModalPanelWindowLevel,
-    NSModalResponse, NSModalResponseAbort, NSPanel, NSWindow, NSWindowButton, NSWindowOrderingMode,
+    NSModalResponse, NSModalResponseAbort, NSNormalWindowLevel, NSPanel, NSWindow, NSWindowButton,
+    NSWindowOrderingMode,
 };
 use objc2_foundation::{
-    NSObject, NSObjectProtocol, NSPoint, NSRunLoop, NSRunLoopCommonModes, NSTimer,
+    NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint, NSRunLoop, NSRunLoopCommonModes,
+    NSTimer,
 };
 
 use super::app::Shared;
+use super::delegate::AluDelegate;
 use super::dialog::{answer_dialog, DialogHost};
 use super::widget::NativeWidget;
 
@@ -76,6 +80,22 @@ pub(super) struct PanelAlert {
     pub(super) title: String,
     pub(super) message: String,
     pub(super) buttons: Vec<AlertButton>,
+}
+
+/// Float the notice `panel` while the app is active. While it is not, the
+/// panel is an ordinary window in front of the app's others.
+fn level_notice(panel: &NSWindow, mtm: MainThreadMarker) {
+    let app = NSApplication::sharedApplication(mtm);
+    if app.isActive() {
+        panel.setLevel(NSFloatingWindowLevel);
+        return;
+    }
+    panel.setLevel(NSNormalWindowLevel);
+    let windows = app.orderedWindows();
+    let front = windows.iter().find(|w| w.isVisible() && **w != *panel);
+    if let Some(front) = front {
+        panel.orderWindow_relativeTo(NSWindowOrderingMode::Above, front.windowNumber());
+    }
 }
 
 /// A `NonBlocking` alert on screen.
@@ -198,7 +218,44 @@ impl AppAlertTarget {
     }
 }
 
+/// Have the delegate told when the app becomes active and stops being it.
+pub(super) fn observe_active(delegate: &AluDelegate) {
+    let center = NSNotificationCenter::defaultCenter();
+    // SAFETY: the selector is defined on `AluDelegate` and takes the
+    // notification; the centre drops the observer when it deallocates, and
+    // the names are AppKit's immutable constants.
+    unsafe {
+        for name in [
+            NSApplicationDidBecomeActiveNotification,
+            NSApplicationDidResignActiveNotification,
+        ] {
+            center.addObserver_selector_name_object(
+                delegate,
+                sel!(aluActiveChanged:),
+                Some(name),
+                None,
+            );
+        }
+    }
+}
+
 impl Shared {
+    /// The app became active, or stopped being it: the notices with no
+    /// window are above its windows, not above those of other apps.
+    pub(super) fn level_notices(&self) {
+        let (mtm, panels) = {
+            let st = self.state.borrow();
+            let panels = st.notices.iter().filter(|up| up.owner.is_none());
+            (
+                st.mtm,
+                panels.map(|up| up.window.clone()).collect::<Vec<_>>(),
+            )
+        };
+        for panel in panels {
+            level_notice(&panel, mtm);
+        }
+    }
+
     /// The native window of `owner`: `Some(None)` for no owner, `None`
     /// when it is not open any more.
     fn host_of(&self, owner: Option<WindowId>) -> Option<Option<Retained<NSWindow>>> {
@@ -275,10 +332,10 @@ impl Shared {
                 }
             }
             None => {
-                window.setLevel(NSFloatingWindowLevel);
                 window.center();
                 self.activate_for_alert(mtm);
                 window.makeKeyAndOrderFront(None);
+                level_notice(&window, mtm);
             }
         }
         let weak = Rc::downgrade(self);

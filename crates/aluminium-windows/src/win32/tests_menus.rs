@@ -223,6 +223,35 @@ fn a_control_notification_ahead_of_a_bar_choice_changes_nothing() {
     assert_eq!(first_menu(&driver, WindowId(1)), ["Start"]);
 }
 
+/// An app that changes its bar at every turn of the loop does not put the
+/// change off for as long as it keeps going.
+#[test]
+fn a_bar_that_changes_at_every_turn_still_changes() {
+    let _serial = serial();
+    let n = signal(0u32);
+    let mut driver = start(
+        App::new()
+            .window(Window::new("Menus", || Text::new("menus").into()).size(360.0, 220.0))
+            .menu_bar(move || {
+                let item = MenuItem::new(format!("Run {}", n.get()), || {});
+                MenuBar::new().menu(Menu::new("Server").item(item))
+            }),
+    );
+    let set = driver.core().handle().setter(&n);
+    let mut bars = first_menu(&driver, WindowId(1));
+    for i in 1..=100 {
+        set.set(i);
+        // One message.
+        driver.pump(std::time::Duration::ZERO);
+        bars.extend(first_menu(&driver, WindowId(1)));
+    }
+    bars.dedup();
+    assert!(bars.len() > 10, "the bars on screen: {bars:?}");
+    driver.pump(SETTLE);
+    assert_eq!(first_menu(&driver, WindowId(1)), ["Run 100"]);
+    assert!(driver.take_error().is_none());
+}
+
 /// Open the first menu of window 1's bar for real, run `meanwhile` on
 /// another thread once it is on screen, then choose its item `title` with
 /// the keyboard.
