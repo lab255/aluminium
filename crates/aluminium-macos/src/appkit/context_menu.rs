@@ -81,6 +81,9 @@ pub(super) enum MenuAnswer {
     /// items and an image of its window) once it is on screen, then
     /// dismisses it ([`HeldMenu`]).
     Hold,
+    /// The test answers the menu itself: run this in its tracking loop,
+    /// every 50 ms, until it returns `true` or the menu closes.
+    Act(Box<dyn FnMut() -> bool>),
 }
 
 /// A held context menu as it was on screen (see [`MenuAnswer::Hold`]),
@@ -415,6 +418,7 @@ impl Shared {
         let timer = answer.map(|answer| match answer {
             MenuAnswer::Path(path) => answer_context_menu(menu.clone(), path),
             MenuAnswer::Hold => hold_context_menu(Rc::downgrade(self), menu.clone(), window),
+            MenuAnswer::Act(act) => act_on_context_menu(act),
         });
         menu.popUpMenuPositioningItem_atLocation_inView(None, view_point(&view, x, y), Some(&view));
         if let Some(timer) = timer {
@@ -455,6 +459,24 @@ fn answer_context_menu(menu: Retained<NSMenu>, path: Option<Vec<String>>) -> Ret
     .copy();
     // SAFETY: the block takes the timer, as the API requires.
     let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(0.05, false, &answer) };
+    // SAFETY: the mode is an immutable NSString constant exported by
+    // Foundation; the common modes include menu tracking.
+    unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+    timer
+}
+
+/// A timer that runs `act` in the menu's tracking loop for the test driver
+/// ([`MenuAnswer::Act`]).
+fn act_on_context_menu(act: Box<dyn FnMut() -> bool>) -> Retained<NSTimer> {
+    let act = std::cell::RefCell::new(act);
+    let step = block2::RcBlock::new(move |timer: NonNull<NSTimer>| {
+        if act.borrow_mut()() {
+            // SAFETY: the timer is alive while its block runs.
+            unsafe { timer.as_ref() }.invalidate();
+        }
+    });
+    // SAFETY: the block takes the timer, as the API requires.
+    let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(0.05, true, &step) };
     // SAFETY: the mode is an immutable NSString constant exported by
     // Foundation; the common modes include menu tracking.
     unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };

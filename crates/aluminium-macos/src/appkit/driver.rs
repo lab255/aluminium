@@ -1054,6 +1054,19 @@ impl MacosTestDriver {
             .push_back(super::context_menu::MenuAnswer::Path(response));
     }
 
+    /// Arm the answer to the next context menu the app shows: `act` gives
+    /// it itself, as the user would, through events. It runs in the menu's
+    /// tracking loop, every 50 ms, until it returns `true` or the menu
+    /// closes; the menu stays open until what `act` did closes it.
+    pub fn act_on_next_context_menu(&mut self, act: impl FnMut() -> bool + 'static) {
+        self.shared
+            .state
+            .borrow_mut()
+            .context_menu_responses
+            .get_or_insert_with(VecDeque::new)
+            .push_back(super::context_menu::MenuAnswer::Act(Box::new(act)));
+    }
+
     /// Arm the next context menu to be held: AppKit tracks a menu in a
     /// loop of its own, so the driver keeps what it shows once it is on
     /// screen (its items and an image of its window) and then dismisses
