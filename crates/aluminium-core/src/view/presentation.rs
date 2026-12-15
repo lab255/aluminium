@@ -308,7 +308,8 @@ pub(crate) fn install_menu_bar(handle: HostHandle, builder: Rc<dyn Fn() -> MenuB
     let context = crate::runtime::core_context();
     run_in_scope(app_scope, || {
         // The bars kept: each one's scope and item ids.
-        let bars: Rc<RefCell<Vec<(Scope, Vec<MenuItemId>)>>> = Rc::default();
+        type Bar = (Scope, Vec<MenuItemId>);
+        let bars: Rc<RefCell<Vec<Bar>>> = Rc::default();
         effect(move || {
             let mut shown = None;
             handle(&mut |host| shown = host.presentation().shown_bar);

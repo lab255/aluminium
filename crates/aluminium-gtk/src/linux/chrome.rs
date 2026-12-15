@@ -503,6 +503,7 @@ pub(crate) fn set_toolbar(shared: &Rc<Shared>, window: WindowId, toolbar: Option
     chrome.items.replace(built);
     chrome.sync_primary_menu();
     drop(state);
+    super::menu::watch_bar(shared, window);
     after_layout(shared, window);
 }
 

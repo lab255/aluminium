@@ -41,6 +41,10 @@ pub const CASES: &[Case] = &[
         a_menu_item_disabled_after_the_choice_still_runs,
     ),
     (
+        "an_open_bar_menu_is_a_snapshot",
+        an_open_bar_menu_is_a_snapshot,
+    ),
+    (
         "menu_item_state_follows_the_app",
         menu_item_state_follows_the_app,
     ),
@@ -564,6 +568,62 @@ fn a_menu_item_disabled_after_the_choice_still_runs() {
     driver.flush();
     driver.pump(SETTLE);
     assert_eq!(*log.borrow(), ["save", "rename"]);
+}
+
+/// While a menu of the bar is open the app rebuilds the bar and disables
+/// the item: nothing on screen changes, and the choice runs the handler of
+/// the item the user sees. Closed, the bar is the newest.
+fn an_open_bar_menu_is_a_snapshot() {
+    let log = log();
+    let (n, on) = (signal(0u32), signal(true));
+    let l = log.clone();
+    let mut driver = boot(
+        App::new()
+            .window(Window::new("Menus", || Text::new("x").into()).size(400.0, 240.0))
+            .menu_bar(move || {
+                let title = format!("Run {}", n.get());
+                let run = MenuItem::new(title.clone(), push(&l, &title)).enabled(on);
+                MenuBar::new().menu(Menu::new("File").item(run))
+            }),
+    );
+    let window = driver.window(MAIN).expect("the window");
+    let open = |driver: &mut GtkTestDriver| {
+        driver.choose_menu_item(MAIN, &["File"]).expect("File");
+        driver.pump(SETTLE);
+        let popovers = descendants(window.upcast_ref()).into_iter();
+        let mut shown = popovers.filter_map(|w| w.downcast::<gtk4::PopoverMenu>().ok());
+        shown.find(|p| p.is_mapped()).expect("the open menu")
+    };
+    let popover = open(&mut driver);
+    for i in 1..=40 {
+        n.set(i);
+        driver.flush();
+    }
+    on.set(false);
+    driver.flush();
+    driver.pump(SETTLE);
+    assert!(popover.is_mapped(), "the open menu was taken down");
+    assert_eq!(driver.menu_bar_lines(MAIN).unwrap(), ["File", "  Run 0"]);
+    // As GTK does with a click on the item.
+    let chosen = (1..200).filter(|id| {
+        let action = format!("alu.item-{id}");
+        gtk4::prelude::WidgetExt::activate_action(&window, &action, None).is_ok()
+    });
+    assert_eq!(chosen.count(), 1);
+    popover.popdown();
+    driver.pump(SETTLE);
+    assert_eq!(*log.borrow(), ["Run 0"]);
+    assert_eq!(driver.menu_bar_lines(MAIN).unwrap(), ["File", "  Run 40"]);
+    assert_eq!(
+        driver.menu_item_state(MAIN, &["File", "Run 40"]),
+        Some((false, None))
+    );
+
+    // A window that goes with its menu open holds nothing back.
+    open(&mut driver);
+    n.set(41);
+    driver.flush();
+    assert_eq!(driver.menu_bar_lines(MAIN).unwrap(), ["File", "  Run 40"]);
 }
 
 fn menu_item_state_follows_the_app() {
