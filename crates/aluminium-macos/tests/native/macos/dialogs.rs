@@ -73,6 +73,10 @@ pub const TESTS: &[(&str, fn())] = &[
         "dialogs::a_shell_alerts_cancel_action_keeps_escape",
         a_shell_alerts_cancel_action_keeps_escape,
     ),
+    (
+        "dialogs::escape_without_a_cancel_button_closes_the_alert_with_no_button",
+        escape_without_a_cancel_button_closes_the_alert_with_no_button,
+    ),
 ];
 
 thread_local! {
@@ -680,4 +684,34 @@ fn a_save_panel_returns_the_path_it_was_given() {
         .collect();
     let expected = target.display().to_string();
     assert_eq!(resolved, [expected.as_str(), expected.as_str(), ""]);
+}
+
+/// Escape closes an alert that has no Cancel-role button, with no button
+/// reported: a sheet and an app-modal one alike.
+fn escape_without_a_cancel_button_closes_the_alert_with_no_button() {
+    fn erase(presentation: DialogPresentation) -> AlertOptions {
+        AlertOptions::new("Erase everything?")
+            .presentation(presentation)
+            .button(AlertButton::new("Erase").role(ButtonRole::Destructive))
+    }
+    let mut driver = driver(asking(|| {
+        vec![
+            erase(DialogPresentation::Sheet),
+            erase(DialogPresentation::Modal),
+        ]
+    }));
+    super::common::make_key(&mut driver, WindowId(1));
+    driver.respond_to_next_alert_with_key(Key::Escape);
+    driver.respond_to_next_alert_with_key(Key::Escape);
+    let started = Instant::now();
+    ask(&mut driver);
+    pump_for(&mut driver, 2);
+    let mut answers = logged();
+    answers.sort();
+    assert_eq!(answers, ["alert 0: None", "alert 1: None"]);
+    // The driver ends an app-modal alert a key left up after a second.
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "the key did not answer"
+    );
 }

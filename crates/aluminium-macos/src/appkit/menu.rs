@@ -648,11 +648,14 @@ impl Shared {
     }
 
     /// `SetMenuItemState`: apply `enabled` and `checked` to a registered
-    /// item; an unknown id (a menu since replaced or closed) is ignored.
+    /// item, or to one of a status menu waiting for the open one to close;
+    /// an unknown id (a menu since replaced or closed) is ignored.
     pub(super) fn set_menu_item_state(&self, id: MenuItemId, enabled: bool, checked: Option<bool>) {
         let item = {
             let mut st = self.state.borrow_mut();
             let Some(entry) = st.menu_items.get_mut(&id) else {
+                drop(st);
+                self.set_pending_status_item_state(id, enabled, checked);
                 return;
             };
             entry.model.enabled = enabled;

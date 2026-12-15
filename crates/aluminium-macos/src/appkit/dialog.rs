@@ -29,6 +29,7 @@ use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 
+use super::app_alert::EventMonitor;
 use aluminium_core::protocol::{
     AlertButton, AlertStyle, ButtonRole, DialogPresentation, Event, FileDialogKind,
     FileDialogOptions, FileDialogResult, Key, Modifiers, WindowId,
@@ -105,6 +106,9 @@ pub(super) struct SheetUp {
     unanswered: Rc<Cell<bool>>,
     host: Retained<NSWindow>,
     answerer: Option<Answerer>,
+    /// An alert's buttons (an app alert over the sheet disables them).
+    pub(super) buttons: Vec<Retained<NSButton>>,
+    _escape: Option<EventMonitor>,
 }
 
 /// The app-modal dialog running, if any.
@@ -158,6 +162,8 @@ struct Built {
     answer: Option<Answer>,
     /// For an alert: how to carry out an answer armed later.
     answerer: Option<Answerer>,
+    /// An alert with no Cancel-role button: Escape ends it with none.
+    escapes: bool,
 }
 
 /// Turns an armed answer into the action on one alert's native buttons.
@@ -396,6 +402,7 @@ impl Shared {
                     finish,
                     answer,
                     answerer: Some(answerer),
+                    escapes: !has_cancel(&buttons),
                 })
             }
             DialogRequest::File {
@@ -480,6 +487,7 @@ impl Shared {
                     finish,
                     answer,
                     answerer: None,
+                    escapes: false,
                 })
             }
             // Presented by `present_app_alert`, never built here.
@@ -626,6 +634,12 @@ impl Shared {
             .answer
             .clone()
             .map(|answer| answer_dialog(built.dialog.window(), DialogHost::Modal, answer));
+        let mtm = self.state.borrow().mtm;
+        let _escape = built.escapes.then(|| {
+            self.escape_monitor(&built.dialog.window(), move || {
+                NSApplication::sharedApplication(mtm).stopModalWithCode(NSModalResponseAbort)
+            })
+        });
         let response = match &built.dialog {
             Dialog::Alert(alert) => alert.runModal(),
             Dialog::Panel(panel) => panel.runModal(),
@@ -709,6 +723,16 @@ impl Shared {
                 answer,
             )
         });
+        let buttons = match &built.dialog {
+            Dialog::Alert(alert) => alert.buttons().to_vec(),
+            Dialog::Panel(_) => Vec::new(),
+        };
+        let escape = built.escapes.then(|| {
+            let (host, sheet) = (built.host.clone(), sheet.clone());
+            self.escape_monitor(&sheet.clone(), move || {
+                host.endSheet_returnCode(&sheet, NSModalResponseAbort)
+            })
+        });
         let mut st = self.state.borrow_mut();
         if st.test_driver {
             let over = built.host.attachedSheet().is_some()
@@ -727,6 +751,8 @@ impl Shared {
                 unanswered,
                 host: built.host.clone(),
                 answerer: built.answerer.clone(),
+                buttons,
+                _escape: escape.flatten(),
             },
         );
         drop(st);
@@ -930,6 +956,9 @@ pub(super) fn answer_dialog(
                 end(NSModalResponseAbort);
             }
             return;
+        }
+        if matches!(&answer, Answer::Click(button) if !button.isEnabled()) {
+            return; // an app alert is over it: once that is answered
         }
         if !matches!(answer, Answer::Key(_)) {
             // A key answer may take several ticks; it stays armed.

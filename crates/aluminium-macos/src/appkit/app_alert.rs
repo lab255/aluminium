@@ -8,11 +8,17 @@
 //! and shown as an ordinary panel, above the app's windows
 //! (`NSModalPanelWindowLevel`), key, with the app activated (not a
 //! `Prohibited` one), and its buttons sent to a target of ours instead of
-//! ending a modal session. App-modality is a local event monitor: while
-//! the alert is up, mouse presses and keys aimed at the app's own windows
-//! are dropped (with a beep), and a press there brings the alert back to
-//! the front. Events for the status bar's windows are not the app's
-//! windows' and pass, so the status menus open and choose as usual.
+//! ending a modal session. App-modality is ours to enforce. A local event
+//! monitor drops, while the alert is up, mouse presses and keys aimed at
+//! the app's own windows and their sheets (with a beep), and a press there
+//! brings the alert back to the front. What reaches a control without an
+//! event, an accessibility press, is refused where its action arrives
+//! ([`Shared::refuse_under_app_alert`]), the control put back as it was;
+//! an alert sheet's buttons, whose actions are AppKit's, are disabled
+//! meanwhile. Events for the status bar's windows are not the app's
+//! windows' and pass, so the status menus open and choose as usual. (An
+//! open or save panel and a web page live in other processes: events to
+//! them are dropped, an accessibility press inside them is not seen.)
 //!
 //! The buttons are those `ShowAlert` builds (`Shared::build_alert`): the
 //! same order and key equivalents (Return the Default-role button, Escape
@@ -23,10 +29,11 @@
 //! The test driver answers one through the same armed answers as any
 //! alert, and can hold one up.
 
+use std::collections::HashMap;
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 
-use aluminium_core::protocol::{AlertButton, AlertStyle, ButtonRole, Event};
+use aluminium_core::protocol::{AlertButton, AlertStyle, ButtonRole, Event, WidgetId};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -40,6 +47,7 @@ use objc2_foundation::{NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonMod
 
 use super::app::Shared;
 use super::dialog::{answer_dialog, DialogHost};
+use super::widget::NativeWidget;
 
 /// The app alert on screen.
 pub(super) struct AppAlertUp {
@@ -53,7 +61,23 @@ pub(super) struct AppAlertUp {
     order: Vec<usize>,
     pub(super) title: String,
     answer: Option<Retained<NSTimer>>,
-    monitor: Option<Retained<AnyObject>>,
+    _monitor: Option<EventMonitor>,
+    /// The buttons of the alert sheets under it, disabled meanwhile.
+    sheet_buttons: Vec<Retained<NSButton>>,
+    /// The values of the controls a refused action changes, as they were
+    /// after the last batch.
+    values: HashMap<WidgetId, f64>,
+}
+
+/// A local event monitor, removed when dropped.
+pub(super) struct EventMonitor(Retained<AnyObject>);
+
+impl Drop for EventMonitor {
+    fn drop(&mut self) {
+        // SAFETY: the monitor `addLocalMonitorForEventsMatchingMask:`
+        // returned, removed once.
+        unsafe { NSEvent::removeMonitor(&self.0) };
+    }
 }
 
 impl AppAlertUp {
@@ -148,6 +172,13 @@ impl Shared {
         if st.test_driver {
             st.presented_dialogs.push((title.to_string(), false));
         }
+        let sheet_buttons: Vec<_> = st
+            .sheets_up
+            .values()
+            .flat_map(|up| up.buttons.iter())
+            .filter(|button| button.isEnabled())
+            .cloned()
+            .collect();
         st.app_alert = Some(AppAlertUp {
             id,
             window,
@@ -156,8 +187,63 @@ impl Shared {
             order,
             title: title.to_string(),
             answer,
-            monitor,
+            _monitor: monitor,
+            sheet_buttons: sheet_buttons.clone(),
+            values: HashMap::new(),
         });
+        drop(st);
+        for button in sheet_buttons {
+            button.setEnabled(false);
+        }
+        self.remember_control_values();
+    }
+
+    /// Whether an action from one of the app's windows must be refused,
+    /// because an app alert is up (it beeps then). Actions of the batch
+    /// being applied are not the user's.
+    pub(super) fn refuse_under_app_alert(&self) -> bool {
+        let refused = {
+            let st = self.state.borrow();
+            st.app_alert.is_some() && !st.applying
+        };
+        if refused {
+            objc2_app_kit::NSBeep();
+        }
+        refused
+    }
+
+    /// After a batch under an app alert: what a refused action restores.
+    pub(super) fn remember_control_values(&self) {
+        let mut st = self.state.borrow_mut();
+        let st = &mut *st;
+        if let Some(up) = &mut st.app_alert {
+            up.values = st
+                .widgets
+                .iter()
+                .filter_map(|(&id, entry)| Some((id, control_value(&entry.widget)?)))
+                .collect();
+        }
+    }
+
+    /// Put the control `sender`, whose action was refused, back.
+    pub(super) fn restore_control_value(&self, sender: &AnyObject) {
+        let st = self.state.borrow();
+        let id = st.widget_by_ptr.get(&(sender as *const AnyObject as usize));
+        let found = id.and_then(|id| {
+            let value = *st.app_alert.as_ref()?.values.get(id)?;
+            Some((st.widgets.get(id)?, value))
+        });
+        let Some((entry, value)) = found else {
+            return;
+        };
+        // Plain setters, which send no action.
+        match &entry.widget {
+            NativeWidget::Checkbox(button) => button.setState(value as isize),
+            NativeWidget::Switch(switch) => switch.setState(value as isize),
+            NativeWidget::Slider(slider) => slider.setDoubleValue(value),
+            NativeWidget::Select(popup) => popup.selectItemAtIndex(value as isize),
+            _ => {}
+        }
     }
 
     /// The app alert ended with `response` (a button's, or
@@ -191,7 +277,7 @@ impl Shared {
         self: &Rc<Self>,
         alert_window: &NSWindow,
         cancellable: bool,
-    ) -> Option<Retained<AnyObject>> {
+    ) -> Option<EventMonitor> {
         let weak = Rc::downgrade(self);
         let alert_ptr = alert_window as *const NSWindow as usize;
         let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
@@ -216,11 +302,7 @@ impl Shared {
                 }
                 return pass;
             }
-            let ours = shared
-                .state
-                .borrow()
-                .window_by_ptr
-                .contains_key(&window_ptr);
+            let ours = shared.is_of_our_window(window);
             let input = matches!(
                 kind,
                 NSEventType::LeftMouseDown
@@ -250,6 +332,54 @@ impl Shared {
         // SAFETY: the block returns the event it was given or null, as the
         // API requires; the monitor is removed when the alert ends.
         unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &block) }
+            .map(EventMonitor)
+    }
+
+    /// Whether `window` is one of the app's, or a sheet or child window of
+    /// one.
+    fn is_of_our_window(&self, mut window: Option<Retained<NSWindow>>) -> bool {
+        while let Some(w) = window {
+            let ptr = Retained::as_ptr(&w) as usize;
+            if self.state.borrow().window_by_ptr.contains_key(&ptr) {
+                return true;
+            }
+            window = w.sheetParent().or_else(|| w.parentWindow());
+        }
+        false
+    }
+
+    /// Escape on an alert with no Cancel-role button, as a sheet or
+    /// app-modal, ends it with no button: no button has the key, and AppKit
+    /// ignores it then. Not under an app alert, which has the keys.
+    pub(super) fn escape_monitor(
+        self: &Rc<Self>,
+        alert_window: &NSWindow,
+        end: impl Fn() + 'static,
+    ) -> Option<EventMonitor> {
+        let weak = Rc::downgrade(self);
+        let alert_ptr = alert_window as *const NSWindow as usize;
+        let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+            let pass = event.as_ptr();
+            let Some(shared) = weak.upgrade() else {
+                return pass;
+            };
+            // SAFETY: AppKit passes a valid event for the call.
+            let event = unsafe { event.as_ref() };
+            let mtm = shared.state.borrow().mtm;
+            let here = event
+                .window(mtm)
+                .is_some_and(|w| Retained::as_ptr(&w) as usize == alert_ptr);
+            if !here || event.keyCode() != 53 || shared.state.borrow().app_alert.is_some() {
+                return pass;
+            }
+            end();
+            std::ptr::null_mut()
+        });
+        // SAFETY: as for the app alert's monitor.
+        unsafe {
+            NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &block)
+        }
+        .map(EventMonitor)
     }
 
     /// The app alert's window and title, for the test driver.
@@ -304,10 +434,19 @@ fn take_down(up: AppAlertUp) {
     if let Some(timer) = &up.answer {
         timer.invalidate();
     }
-    if let Some(monitor) = &up.monitor {
-        // SAFETY: the monitor `addLocalMonitorForEventsMatchingMask:`
-        // returned, removed once.
-        unsafe { NSEvent::removeMonitor(monitor) };
+    for button in &up.sheet_buttons {
+        button.setEnabled(true);
     }
     up.window.orderOut(None);
+}
+
+/// The value a user's action changes on a control before it is reported.
+fn control_value(widget: &NativeWidget) -> Option<f64> {
+    Some(match widget {
+        NativeWidget::Checkbox(button) => button.state() as f64,
+        NativeWidget::Switch(switch) => switch.state() as f64,
+        NativeWidget::Slider(slider) => slider.doubleValue(),
+        NativeWidget::Select(popup) => popup.indexOfSelectedItem() as f64,
+        _ => return None,
+    })
 }

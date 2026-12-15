@@ -39,6 +39,8 @@ pub(super) struct WindowEntry {
     pub(super) toolbar: Option<super::toolbar::Toolbar>,
     /// The sidebar layout hosting the root's split view (`sidebar.rs`).
     pub(super) sidebar: Option<super::sidebar::SidebarHost>,
+    /// The name its frame is saved under; empty when it is not saved.
+    pub(super) autosave: String,
 }
 
 impl Shared {
@@ -195,13 +197,22 @@ impl Shared {
         // Only a window the app named is saved and restored, under the
         // app's name for it: never by open order, which varies (a menu-bar
         // app opens its windows in any order). Unnamed, `size` always wins.
-        let restored = autosave && !autosave_name.is_empty() && {
+        // A name another open window has is that window's: this one opens
+        // as if unnamed (AppKit does not always refuse the name).
+        let autosave = autosave
+            && !autosave_name.is_empty()
+            && !self
+                .state
+                .borrow()
+                .windows
+                .values()
+                .any(|entry| entry.autosave == autosave_name);
+        let restored = autosave && {
             let name = NSString::from_str(autosave_name);
-            // Naming the frame restores a saved one when it exists (and
-            // fails, saving nothing, when another open window has the
-            // name); the explicit `setFrameUsingName:` reports whether it
-            // restored. Any size change is reported to the core after the
-            // window shows.
+            // Naming the frame restores a saved one when it exists; the
+            // explicit `setFrameUsingName:` reports whether it restored.
+            // Any size change is reported to the core after the window
+            // shows.
             window.setFrameAutosaveName(&name) && window.setFrameUsingName(&name)
         };
         if restored {
@@ -238,6 +249,11 @@ impl Shared {
                 content_size: size,
                 toolbar: None,
                 sidebar: None,
+                autosave: if autosave {
+                    autosave_name.to_string()
+                } else {
+                    String::new()
+                },
             },
         );
         // Shown after the whole batch so the first paint is fully laid out.

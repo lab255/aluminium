@@ -39,6 +39,10 @@ pub const TESTS: &[(&str, fn())] = &[
         "window::frames_land_on_the_backing_stores_pixel_grid",
         frames_land_on_the_backing_stores_pixel_grid,
     ),
+    (
+        "window::a_second_window_with_a_name_in_use_is_not_saved",
+        a_second_window_with_a_name_in_use_is_not_saved,
+    ),
 ];
 
 fn two_windows() -> App {
@@ -349,4 +353,51 @@ fn frames_land_on_the_backing_stores_pixel_grid() {
     assert_eq!(driver.reported_scale(WindowId(1)), scale);
     let half_points = edges_on_grid(&driver, scale);
     assert_eq!(half_points > 0, scale == 2.0, "back on the {scale}x grid");
+}
+
+/// Two open windows with one name: it is the first one's. The second opens
+/// at its own size and saves nothing; the name is free again once the
+/// first has closed.
+fn a_second_window_with_a_name_in_use_is_not_saved() {
+    let _saved = SavedFrames::cleared(&["b2-test-shared"]);
+    let app = |titles: &'static [(&'static str, f32)]| {
+        App::new()
+            .quit_on_last_window_closed(false)
+            .on_start(move |start| {
+                for &(title, width) in titles {
+                    start.open_window(
+                        Window::new(title, || Text::new("hi").into())
+                            .size(width, 200.0)
+                            .autosave("b2-test-shared"),
+                    );
+                }
+            })
+    };
+    let resize = |driver: &MacosTestDriver, title: &str, width: f64| {
+        let window = window_titled(driver, title);
+        let screen = window.screen().expect("a screen").visibleFrame();
+        let content = NSRect::new(
+            NSPoint::new(screen.origin.x + 30.0, screen.origin.y + 50.0),
+            NSSize::new(width, 200.0),
+        );
+        window.setFrame_display(window.frameRectForContentRect(content), true);
+    };
+    {
+        let mut first = MacosTestDriver::with_frame_autosave(app(&[("A", 400.0), ("B", 380.0)]))
+            .expect("driver");
+        first.pump(SETTLE);
+        resize(&first, "A", 510.0);
+        resize(&first, "B", 666.0);
+        first.pump(SETTLE);
+        assert_eq!(
+            window_titled(&first, "B").frameAutosaveName().to_string(),
+            ""
+        );
+    }
+    let mut second =
+        MacosTestDriver::with_frame_autosave(app(&[("A", 400.0), ("B", 380.0)])).expect("driver");
+    second.pump(SETTLE);
+    assert_eq!(content_size_of(&second, "A").0, 510.0, "A's own frame");
+    assert_eq!(content_size_of(&second, "B").0, 380.0, "B's size");
+    drop(second);
 }

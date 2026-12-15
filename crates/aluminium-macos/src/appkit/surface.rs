@@ -1160,6 +1160,9 @@ impl SurfaceView {
             return;
         }
         if let Some(shared) = self.ivars().shared.upgrade() {
+            if shared.refuse_under_app_alert() {
+                return;
+            }
             shared.dispatch(Event::Clicked {
                 id: self.ivars().id,
             });

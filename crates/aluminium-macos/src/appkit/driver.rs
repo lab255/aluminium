@@ -883,7 +883,7 @@ impl MacosTestDriver {
 /// The environment.
 impl MacosTestDriver {
     /// How many times the app activated itself: for shown windows (a
-    /// regular app for its first only, an accessory app for each batch
+    /// regular app for its launch windows only, an accessory app for each batch
     /// that shows one) and for `WindowHandle::focus`.
     pub fn activations(&self) -> u32 {
         self.shared.state.borrow().activations
@@ -1388,6 +1388,10 @@ impl Drop for MacosTestDriver {
                 self.shared.dispatch(Event::WindowCloseRequested { window });
             }
         }
+        // An alert with no window belongs to none of them; nor do those
+        // queued behind it.
+        self.shared.state.borrow_mut().pending_dialogs.clear();
+        self.shared.close_app_alert_silently();
         self.shared.stop_all_timers();
         if self.appearance_simulated {
             NSApplication::sharedApplication(self.mtm).setAppearance(None);

@@ -278,6 +278,13 @@ impl ToolbarDelegate {
         if !item.enabled {
             return;
         }
+        let shared = self.ivars().shared.upgrade();
+        if shared.is_some_and(|shared| shared.refuse_under_app_alert()) {
+            if let Some(checked) = item.checked {
+                self.show_checked(id, checked);
+            }
+            return;
+        }
         if item.placement == ToolbarPlacement::Navigation && item.icon == Some(Icon::Sidebar) {
             if let Some(host) = self
                 .ivars()

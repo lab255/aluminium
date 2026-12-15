@@ -106,6 +106,30 @@ pub const TESTS: &[(&str, fn())] = &[
         "status_item::open_url_is_recorded_not_opened_and_resolves_a_handler",
         open_url_is_recorded_not_opened_and_resolves_a_handler,
     ),
+    (
+        "status_item::a_menu_held_open_through_many_rebuilds_runs_the_item_seen",
+        a_menu_held_open_through_many_rebuilds_runs_the_item_seen,
+    ),
+    (
+        "status_item::a_menu_waiting_for_the_open_one_takes_state_changes",
+        a_menu_waiting_for_the_open_one_takes_state_changes,
+    ),
+    (
+        "status_item::an_alert_with_no_window_blocks_sheets_and_accessibility_presses",
+        an_alert_with_no_window_blocks_sheets_and_accessibility_presses,
+    ),
+    (
+        "status_item::dropping_the_driver_takes_down_an_alert_with_no_window",
+        dropping_the_driver_takes_down_an_alert_with_no_window,
+    ),
+    (
+        "status_item::focus_holds_when_its_window_opens_with_others",
+        focus_holds_when_its_window_opens_with_others,
+    ),
+    (
+        "status_item::a_regular_app_activates_for_its_launch_and_focus_only",
+        a_regular_app_activates_for_its_launch_and_focus_only,
+    ),
 ];
 
 fn mtm() -> MainThreadMarker {
@@ -862,4 +886,316 @@ fn an_alert_with_no_window_blocks_the_windows_and_the_menu_bar() {
         .choose_menu_item(&["Appliance", "Deploy"])
         .expect("the menu bar works again");
     assert_eq!(commands.get(), 2);
+}
+
+/// The displayed command never expires: the menu stays open through more
+/// rebuilds than the core keeps menus for, each of another shape (they
+/// wait) after one of the same (applied in place, with new ids), and the
+/// item the user sees still runs.
+fn a_menu_held_open_through_many_rebuilds_runs_the_item_seen() {
+    const REBUILDS: usize = 50;
+    let stage = signal(0usize);
+    let ran: Rc<RefCell<Vec<usize>>> = Rc::default();
+    let builds = Rc::new(Cell::new(0));
+    let (log, b) = (ran.clone(), builds.clone());
+    let mut driver = driver(app_with(move || {
+        let n = stage.get();
+        b.set(b.get() + 1);
+        let log = log.clone();
+        let mut menu =
+            Menu::new("").item(MenuItem::new("Restart", move || log.borrow_mut().push(n)));
+        // The first update keeps the shape; the rest alternate two others.
+        for extra in 0..if n < 2 { 0 } else { 1 + n % 2 } {
+            menu = menu.item(MenuItem::new(format!("Extra {extra}"), || {}));
+        }
+        StatusItem::new("Appliance").menu(menu)
+    }));
+    let (id, _) = only_item(&driver);
+    let set = driver.core().handle().setter(&stage);
+    driver.respond_to_next_status_menu_after(Some(vec!["Restart".into()]), move || {
+        // One at a time, each applied by the menu's tracking loop before
+        // the next, as a poller's are.
+        for n in 1..=REBUILDS {
+            set.set(n);
+            let soon = NSDate::dateWithTimeIntervalSinceNow(0.01);
+            // SAFETY: the mode is AppKit's immutable constant.
+            NSRunLoop::currentRunLoop()
+                .runMode_beforeDate(unsafe { objc2_app_kit::NSEventTrackingRunLoopMode }, &soon);
+        }
+    });
+    driver
+        .click_status_item(id, PointerButton::Primary)
+        .expect("the menu opens");
+    driver.pump(SETTLE);
+    assert_eq!(builds.get(), REBUILDS + 1, "every update rebuilt the menu");
+    assert_eq!(*ran.borrow(), [1], "the item on screen ran");
+}
+
+/// A menu that waits for the open one to close takes the state changes
+/// that arrive meanwhile: reopened, it shows them.
+fn a_menu_waiting_for_the_open_one_takes_state_changes() {
+    let stage = signal(0usize);
+    let ready = signal(false);
+    let ran = Rc::new(Cell::new(0));
+    let r = ran.clone();
+    let mut driver = driver(app_with(move || {
+        let r = r.clone();
+        let mut menu = Menu::new("").item(MenuItem::new("Logs", || {}));
+        if stage.get() > 0 {
+            menu = menu.item(
+                MenuItem::new("Stop", move || r.set(r.get() + 1))
+                    .enabled(move || ready.get())
+                    .checked(move || ready.get()),
+            );
+        }
+        StatusItem::new("Appliance").menu(menu)
+    }));
+    let (id, _) = only_item(&driver);
+    let handle = driver.core().handle();
+    let (add, enable) = (handle.setter(&stage), handle.setter(&ready));
+    driver.respond_to_next_status_menu_after(None, move || {
+        add.set(1);
+        enable.set(true);
+    });
+    driver
+        .click_status_item(id, PointerButton::Primary)
+        .expect("the menu opens");
+    driver.pump(SETTLE);
+    let stop = driver
+        .status_item_menu(id)
+        .and_then(|menu| menu.itemAtIndex(1))
+        .expect("the new menu arrived");
+    assert_eq!(stop.title().to_string(), "Stop");
+    assert_eq!(stop.state(), objc2_app_kit::NSControlStateValueOn);
+    driver.respond_to_next_status_menu(Some(vec!["Stop".into()]));
+    driver
+        .click_status_item(id, PointerButton::Primary)
+        .expect("the menu opens");
+    driver.pump(SETTLE);
+    assert_eq!(ran.get(), 1, "the enabled item can be chosen");
+}
+
+/// A status item whose "About…" shows an alert with no window.
+fn about_item() -> StatusItem {
+    StatusItem::new("Appliance").menu(Menu::new("").item(MenuItem::new("About…", || {
+        aluminium_core::show_alert(aluminium_core::AlertOptions::new("About"), |_| {});
+    })))
+}
+
+/// Choose "About…" and leave its alert up.
+fn open_about(driver: &mut MacosTestDriver) -> Retained<objc2_app_kit::NSWindow> {
+    let (id, _) = only_item(driver);
+    driver.hold_next_alert();
+    driver.respond_to_next_status_menu(Some(vec!["About…".into()]));
+    driver
+        .click_status_item(id, PointerButton::Primary)
+        .expect("the menu opens");
+    driver.pump(SETTLE);
+    driver.app_alert().expect("the alert is up").0
+}
+
+/// An alert with no window also blocks a sheet that was up before it, and
+/// what reaches the windows' controls without an event: an accessibility
+/// press. A refused press leaves a toggle as it was.
+fn an_alert_with_no_window_blocks_sheets_and_accessibility_presses() {
+    use objc2_app_kit::{NSAccessibility, NSButton, NSEvent, NSEventModifierFlags, NSEventType};
+    use objc2_foundation::NSPoint;
+    let log: Rc<RefCell<Vec<String>>> = Rc::default();
+    let l = log.clone();
+    let mut driver = driver(
+        App::new()
+            .window(
+                Window::new("Main", move || {
+                    let (ask, press, check) = (l.clone(), l.clone(), l.clone());
+                    Column::new()
+                        .child(Button::new("Ask").on_click(move || {
+                            let ask = ask.clone();
+                            aluminium_core::show_alert(
+                                aluminium_core::AlertOptions::new("Sheet"),
+                                move |button| ask.borrow_mut().push(format!("sheet {button:?}")),
+                            );
+                        }))
+                        .child(
+                            Button::new("Press")
+                                .on_click(move || press.borrow_mut().push("press".into())),
+                        )
+                        .child(
+                            Checkbox::new("Check").on_toggle(move |on| {
+                                check.borrow_mut().push(format!("check {on}"))
+                            }),
+                        )
+                        .into()
+                })
+                .size(400.0, 300.0),
+            )
+            .status_item(about_item),
+    );
+    super::common::make_key(&mut driver, WindowId(1));
+    let native = |driver: &MacosTestDriver, text: &str| {
+        let id = find_text(driver, text);
+        Retained::downcast::<NSButton>(driver.view(id).expect("a view")).expect("a button")
+    };
+    let (press, check) = (native(&driver, "Press"), native(&driver, "Check"));
+    driver.hold_next_alert();
+    driver.perform(find_text(&driver, "Ask"), NativeAction::Click);
+    driver.pump(SETTLE);
+    let sheet = driver.attached_sheet(WindowId(1)).expect("the sheet");
+    let ok = driver
+        .last_alert()
+        .expect("its alert")
+        .buttons()
+        .objectAtIndex(0);
+
+    open_about(&mut driver);
+    press.accessibilityPerformPress();
+    check.accessibilityPerformPress();
+    driver.pump(SETTLE);
+    assert!(
+        log.borrow().is_empty(),
+        "a press went through: {:?}",
+        log.borrow()
+    );
+    assert_eq!(
+        check.state(),
+        objc2_app_kit::NSControlStateValueOff,
+        "still off"
+    );
+
+    // A click on the sheet's button, delivered as the system's are.
+    let click = |driver: &mut MacosTestDriver| {
+        let size = ok.bounds().size;
+        let at = ok.convertPoint_toView(NSPoint::new(size.width / 2.0, size.height / 2.0), None);
+        for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
+            let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind, at, NSEventModifierFlags::empty(), 0.0, sheet.windowNumber(), None, 0, 1, 1.0,
+            )
+            .expect("an event");
+            NSApplication::sharedApplication(mtm()).postEvent_atStart(&event, false);
+        }
+        driver.pump(std::time::Duration::from_millis(600));
+    };
+    click(&mut driver);
+    ok.accessibilityPerformPress();
+    driver.pump(SETTLE);
+    assert!(
+        log.borrow().is_empty(),
+        "the sheet answered: {:?}",
+        log.borrow()
+    );
+    assert!(driver.attached_sheet(WindowId(1)).is_some(), "still up");
+
+    // Answered, it blocks nothing any more.
+    driver.press_app_alert_button("OK").expect("the button");
+    driver.pump(SETTLE);
+    press.accessibilityPerformPress();
+    check.accessibilityPerformPress();
+    click(&mut driver);
+    assert_eq!(*log.borrow(), ["press", "check true", "sheet Some(0)"]);
+}
+
+/// Dropping the driver takes down an alert with no window, which belongs
+/// to none of the windows it closes, and does not show the one queued
+/// behind it.
+fn dropping_the_driver_takes_down_an_alert_with_no_window() {
+    let mut driver = driver(
+        App::new()
+            .quit_on_last_window_closed(false)
+            .window(Window::new("Main", || Text::new("main").into()))
+            .status_item(|| {
+                StatusItem::new("Appliance").menu(Menu::new("").item(MenuItem::new(
+                    "About…",
+                    || {
+                        for title in ["About", "Queued"] {
+                            aluminium_core::show_alert(
+                                aluminium_core::AlertOptions::new(title),
+                                |_| {},
+                            );
+                        }
+                    },
+                )))
+            }),
+    );
+    let alert = open_about(&mut driver);
+    assert!(alert.isVisible());
+    let visible = || {
+        NSApplication::sharedApplication(mtm())
+            .windows()
+            .iter()
+            .filter(|w| w.isVisible())
+            .filter(|w| w.class().name().to_string_lossy().contains("AlertPanel"))
+            .count()
+    };
+    assert_eq!(visible(), 1);
+    drop(driver);
+    assert!(!alert.isVisible(), "the alert outlived the driver");
+    assert_eq!(visible(), 0, "no other alert came up");
+}
+
+/// `focus()` for the first of two windows opened together holds: it is key
+/// once both are shown, not the one shown last.
+fn focus_holds_when_its_window_opens_with_others() {
+    let mut driver = driver(App::new().on_start(|start| {
+        let a = start.open_window(Window::new("A", || Text::new("a").into()).size(300.0, 200.0));
+        start.open_window(Window::new("B", || Text::new("b").into()).size(300.0, 200.0));
+        a.focus();
+    }));
+    driver.pump(SETTLE);
+    let key = |id| driver.window(WindowId(id)).expect("a window").isKeyWindow();
+    assert!(key(1), "A, which asked for the focus, is key");
+    assert!(!key(2));
+}
+
+/// A regular app activates for the windows of its launch. A window opened
+/// later, by background work, does not take the user from another app:
+/// not when it is the first either. `focus()` does.
+fn a_regular_app_activates_for_its_launch_and_focus_only() {
+    let app = |launch_window: bool| {
+        let go = signal(0u32);
+        let app = App::new()
+            .quit_on_last_window_closed(false)
+            .status_item(move || {
+                // Background work: an effect the test's post runs.
+                let n = go.get();
+                if n > 0 {
+                    let window = aluminium_core::runtime::open_window(Window::new(
+                        format!("Later {n}"),
+                        || Text::new("later").into(),
+                    ));
+                    if n == 2 {
+                        window.focus();
+                    }
+                }
+                StatusItem::new("App")
+            });
+        let app = if launch_window {
+            app.window(Window::new("Main", || Text::new("main").into()))
+        } else {
+            app
+        };
+        (app, go)
+    };
+    for launch_window in [true, false] {
+        let (app, go) = app(launch_window);
+        let mut driver = driver(app);
+        driver.pump(SETTLE);
+        let launch = u32::from(launch_window);
+        assert_eq!(driver.activations(), launch, "for its launch");
+        let set = driver.core().handle().setter(&go);
+        set.set(1);
+        driver.pump(SETTLE);
+        assert!(
+            driver
+                .window(WindowId(launch + 1))
+                .is_some_and(|w| w.isVisible()),
+            "the later window is shown"
+        );
+        assert_eq!(
+            driver.activations(),
+            launch,
+            "a later window took the focus"
+        );
+        set.set(2);
+        driver.pump(SETTLE);
+        assert_eq!(driver.activations(), launch + 1, "focus() activates");
+    }
 }

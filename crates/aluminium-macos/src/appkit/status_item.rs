@@ -28,7 +28,9 @@
 //! menu is open, waits until it closes (`menuDidClose:`); meanwhile the
 //! open menu keeps its items and ids, and a click reports the item the
 //! user saw, which the core still knows (it keeps earlier status menus'
-//! handlers). The items of the menu a rebuild replaced stay registered
+//! handlers, and the one on screen, which `StatusMenuShown` names, for as
+//! long as it is). `SetMenuItemState` for the waiting menu goes to its
+//! model. The items of the menu a rebuild replaced stay registered
 //! until the next rebuild, so a choice AppKit sends after
 //! `menuDidClose:` still resolves.
 
@@ -37,8 +39,8 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{
-    Event, Icon, MenuItemId, NativeMenu, NativeMenuEntry, NativeStatusItem, PointerButton,
-    StatusItemId,
+    Event, Icon, MenuItemId, NativeMenu, NativeMenuEntry, NativeMenuItem, NativeStatusItem,
+    PointerButton, StatusItemId,
 };
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -76,6 +78,9 @@ pub(super) struct StatusEntry {
 #[derive(Default)]
 pub(super) struct StatusItems {
     pub(super) items: HashMap<StatusItemId, StatusEntry>,
+    /// Open menus updated in place by the batch being applied: their items
+    /// have new ids, reported after it.
+    updated_open: Vec<StatusItemId>,
 }
 
 impl StatusItems {
@@ -150,6 +155,9 @@ define_class!(
         #[unsafe(method(menuWillOpen:))]
         fn menu_will_open(&self, _menu: &NSMenu) {
             self.ivars().tracking.set(true);
+            if let Some(shared) = self.ivars().shared.upgrade() {
+                shared.report_shown_status_menu(self.ivars().id);
+            }
         }
 
         #[unsafe(method(menuDidClose:))]
@@ -285,6 +293,48 @@ impl Shared {
         );
     }
 
+    /// Tell the core which menu item `id` has on screen.
+    fn report_shown_status_menu(self: &Rc<Self>, id: StatusItemId) {
+        let item = self
+            .services
+            .borrow()
+            .status_items
+            .items
+            .get(&id)
+            .and_then(|e| e.menu_items.first().copied());
+        if let Some(item) = item {
+            self.dispatch(Event::StatusMenuShown { id, item });
+        }
+    }
+
+    /// After a batch: report the open menus it updated in place.
+    pub(super) fn report_shown_status_menus(self: &Rc<Self>) {
+        let updated = std::mem::take(&mut self.services.borrow_mut().status_items.updated_open);
+        for id in updated {
+            self.report_shown_status_menu(id);
+        }
+    }
+
+    /// `SetMenuItemState` for an item of a menu that waits for the open
+    /// one to close.
+    pub(super) fn set_pending_status_item_state(
+        &self,
+        id: MenuItemId,
+        enabled: bool,
+        checked: Option<bool>,
+    ) {
+        let mut services = self.services.borrow_mut();
+        for entry in services.status_items.items.values_mut() {
+            if let Some(menu) = entry.pending.as_mut().and_then(|m| m.menu.as_mut()) {
+                if let Some(item) = find_item_mut(menu, id) {
+                    item.enabled = enabled;
+                    item.checked = checked;
+                    return;
+                }
+            }
+        }
+    }
+
     /// The menu of item `id` closed: apply the model that waited for it.
     fn apply_pending_status_item(self: &Rc<Self>, id: StatusItemId) {
         let pending = {
@@ -350,11 +400,18 @@ impl Shared {
         let ids = built.iter().map(|e| e.model.id).collect();
         self.register_menu_items(built);
         let menu = self.status_menu(id);
+        let mut open = false;
         let mut services = self.services.borrow_mut();
         if let Some(entry) = services.status_items.items.get_mut(&id) {
             entry.menu_items = ids;
             entry.model = model;
             entry.pending = None;
+            if entry.target.ivars().tracking.get() {
+                open = true;
+            }
+        }
+        if open {
+            services.status_items.updated_open.push(id);
         }
         drop(services);
         if let Some(menu) = menu {
@@ -498,6 +555,15 @@ fn template_image(icon: Icon, description: &str) -> Option<Retained<NSImage>> {
         image.setAccessibilityDescription(Some(&NSString::from_str(description)));
     }
     Some(image)
+}
+
+/// The item `id` of `menu` or its submenus.
+fn find_item_mut(menu: &mut NativeMenu, id: MenuItemId) -> Option<&mut NativeMenuItem> {
+    menu.entries.iter_mut().find_map(|entry| match entry {
+        NativeMenuEntry::Item(item) if item.id == id => Some(item),
+        NativeMenuEntry::Submenu(sub) => find_item_mut(sub, id),
+        _ => None,
+    })
 }
 
 /// Retitle the submenus of `native` (showing `shown`) as `new` titles

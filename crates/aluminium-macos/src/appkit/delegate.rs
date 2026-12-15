@@ -54,6 +54,10 @@ define_class!(
             let Some(shared) = self.ivars().shared.upgrade() else {
                 return;
             };
+            if shared.refuse_under_app_alert() {
+                shared.restore_control_value(sender);
+                return;
+            }
             let event = {
                 let st = shared.state.borrow();
                 if st.applying {
@@ -124,7 +128,7 @@ define_class!(
                     return;
                 };
                 let Some(WidgetEntry {
-                    widget: NativeWidget::RadioGroup { buttons, .. },
+                    widget: NativeWidget::RadioGroup { buttons, selected, .. },
                     ..
                 }) = st.widgets.get(&id)
                 else {
@@ -137,9 +141,13 @@ define_class!(
                 else {
                     return;
                 };
-                (id, index, buttons.clone())
+                (id, index, *selected, buttons.clone())
             };
-            let (id, index, buttons) = picked;
+            let (id, index, selected, buttons) = picked;
+            if shared.refuse_under_app_alert() {
+                super::choice::reflect_radio_selection(&buttons, selected);
+                return;
+            }
             // Owner-managed selection: record and reflect the pick
             // explicitly rather than relying on AppKit's same-superview
             // auto-grouping. Programmatic `setState` fires no actions.
@@ -167,6 +175,7 @@ define_class!(
             let Some(shared) = self.ivars().shared.upgrade() else {
                 return;
             };
+            let refused = shared.refuse_under_app_alert();
             let stepped = {
                 let st = shared.state.borrow();
                 if st.applying {
@@ -185,6 +194,10 @@ define_class!(
                 };
                 let new = stepper.doubleValue();
                 if new == *value {
+                    return;
+                }
+                if refused {
+                    stepper.setDoubleValue(*value);
                     return;
                 }
                 (id, new)
@@ -516,6 +529,9 @@ define_class!(
             let Some(window) = id else {
                 return false.into();
             };
+            if shared.refuse_under_app_alert() {
+                return false.into();
+            }
             // Closing drops the controller's reference to the window; keep
             // it alive until AppKit is done with it.
             let _alive = sender.retain();

@@ -285,18 +285,22 @@ pub(super) struct State {
     /// How many app-modal dialogs' loops are running (see
     /// `stop_event_loop`).
     pub(super) modal_depth: u32,
-    /// Built for the test driver (`LaunchOptions::test_driver`).
     /// How many times the app activated itself: for a window being shown
-    /// (a regular app for its first, an accessory app for every batch
+    /// (a regular app for its launch windows, an accessory app for every batch
     /// that shows one) and for `FocusWindow`. Never with the
     /// `Prohibited` policy.
     pub(super) activations: u32,
-    /// Whether a window has been shown (a regular app activates for its
-    /// first only).
-    pub(super) shown_a_window: bool,
+    /// The app is launching, until its first batch (the initial windows
+    /// and those `on_start` opened) is applied: only a window shown then
+    /// activates a regular app.
+    pub(super) launching: bool,
     /// `FocusWindow` requests of the batch being applied, in order:
     /// applied after its windows are shown.
     pub(super) window_focus_requests: Vec<WindowId>,
+    /// Windows a batch created and has not shown yet. A batch applied
+    /// meanwhile (a reply to a report) leaves their focus requests to it.
+    pub(super) unshown: Vec<WindowId>,
+    /// Built for the test driver (`LaunchOptions::test_driver`).
     pub(super) test_driver: bool,
     /// Every menu item built from a model (the app's bar and the context
     /// menu), by id and by native pointer (see `menu.rs`).
@@ -477,8 +481,9 @@ impl Shared {
                 modal_depth: 0,
                 test_driver: options.test_driver,
                 activations: 0,
-                shown_a_window: false,
+                launching: true,
                 window_focus_requests: Vec::new(),
+                unshown: Vec::new(),
                 menu_items: HashMap::new(),
                 menu_item_by_ptr: HashMap::new(),
                 menu_bar: None,
@@ -542,6 +547,7 @@ impl Shared {
         shared.start_environment();
 
         shared.report_all_appearances();
+        shared.state.borrow_mut().launching = false;
         shared
     }
 
@@ -577,12 +583,15 @@ impl Shared {
         for mutation in batch {
             self.apply_mutation(mutation);
         }
-        let (pending, appearances, quit, mtm) = {
+        let (pending, mut focus_requests, appearances, quit, mtm) = {
             let mut st = self.state.borrow_mut();
             st.applying = false;
             st.transaction = None;
+            let pending = std::mem::take(&mut st.pending_show);
+            st.unshown.extend(&pending);
             (
-                std::mem::take(&mut st.pending_show),
+                pending,
+                std::mem::take(&mut st.window_focus_requests),
                 std::mem::take(&mut st.pending_appearances),
                 st.quit,
                 st.mtm,
@@ -609,7 +618,8 @@ impl Shared {
         }
         for id in pending {
             let shown = {
-                let st = self.state.borrow();
+                let mut st = self.state.borrow_mut();
+                st.unshown.retain(|w| *w != id);
                 st.windows
                     .get(&id)
                     .map(|entry| (entry.window.clone(), entry.requested))
@@ -647,7 +657,9 @@ impl Shared {
                 });
             }
         }
-        self.apply_window_focus_requests();
+        // With those a nested batch left to this one.
+        focus_requests.append(&mut self.state.borrow_mut().window_focus_requests);
+        self.apply_window_focus_requests(focus_requests);
         if shown_any || std::mem::take(&mut self.state.borrow_mut().scale_dirty) {
             self.report_scales();
         }
@@ -655,6 +667,8 @@ impl Shared {
         self.report_restored_splits();
         self.refresh_toolbar_tracking();
         self.report_chrome();
+        self.report_shown_status_menus();
+        self.remember_control_values();
         let quit = quit || self.run_dialogs();
         if quit {
             self.stop_all_timers();
@@ -675,18 +689,18 @@ impl Shared {
     /// borrow and the AppKit work happens after it is released.
     /// Activate the app as it shows windows. Launched from a terminal (or
     /// `cargo run`), a regular app would otherwise open behind it,
-    /// inactive: it activates for its first window, once. An accessory
+    /// inactive: it activates for the windows of its launch. A window it
+    /// opens later, maybe from background work, does not take the user
+    /// from the app they are in: `FocusWindow` does that. An accessory
     /// (menu-bar) app opens windows on the user's request, from its status
     /// menu, which does not activate it: it activates for every batch that
-    /// shows a window, or the window would land behind the active app. An
-    /// app started with no windows is not activated until it opens one,
-    /// and a `Prohibited` (background) app never is.
+    /// shows a window, or the window would land behind the active app. A
+    /// `Prohibited` (background) app never is.
     fn activate_for_shown_windows(&self) {
         let app = NSApplication::sharedApplication(self.state.borrow().mtm);
-        let first = !std::mem::replace(&mut self.state.borrow_mut().shown_a_window, true);
         let policy = app.activationPolicy();
         let activate_now = if policy == NSApplicationActivationPolicy::Regular {
-            first
+            self.state.borrow().launching
         } else {
             policy == NSApplicationActivationPolicy::Accessory
         };
@@ -699,12 +713,16 @@ impl Shared {
     /// `FocusWindow`, after the batch's windows are shown: restore the
     /// window if it is minimised, activate the app (not a `Prohibited`
     /// one, whose window is only ordered front) and make the window key.
-    fn apply_window_focus_requests(&self) {
-        let (requests, mtm) = {
-            let mut st = self.state.borrow_mut();
-            (std::mem::take(&mut st.window_focus_requests), st.mtm)
-        };
+    fn apply_window_focus_requests(&self, requests: Vec<WindowId>) {
+        let mtm = self.state.borrow().mtm;
         for id in requests {
+            {
+                let mut st = self.state.borrow_mut();
+                if st.unshown.contains(&id) {
+                    st.window_focus_requests.push(id);
+                    continue;
+                }
+            }
             let Some(window) = self.native_window(id) else {
                 continue; // closed in the same batch
             };
