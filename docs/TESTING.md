@@ -638,11 +638,11 @@ Win32). The layout is read after the capture, from the same settled state
 (the `capture-keeps-focus` conformance scenario checks both).
 
 One thing in a capture is not what a user sees: **the glass of an AppKit
-alert is replaced by an opaque background**, the parent window's. Cached
+alert or context menu is replaced by an opaque background**, the parent window's. Cached
 into a bitmap it is no glass anyway: macOS 26 gives opaque white, in a dark
-appearance too, where the alert's text is white. So the `NSGlassView` is
-hidden for the capture and shown again after it, and the alert's text and
-buttons stand on the window's background colour. The edge and the tint of
+appearance too, where the text on it is white. So the `NSGlassView` is
+hidden for the capture and shown again after it, and the
+text and buttons stand on the window's background colour. The edge and the tint of
 the glass are not in the picture, and so not tested.
 
 Captures are
