@@ -1773,7 +1773,34 @@ scroll view holding a label.
   (`0`: no limit). The view must stay responsive at 10,000 lines.
 * `Prop::FollowTail(true)` scrolls to the end after an append, unless the
   user has scrolled up. Scrolling back to the end resumes following.
+* `Prop::Wrap(true)` (the core's default) wraps long lines at the view's
+  width, with no horizontal scrolling. `Prop::Wrap(false)` keeps each
+  line on one line: the view is as wide as its longest line and scrolls
+  sideways, with a horizontal scroller (AppKit: a text container that
+  does not track the view's width; Win32: an `EDIT` without word wrap,
+  `ES_AUTOHSCROLL` and `WS_HSCROLL`; GTK: `GTK_WRAP_NONE` in a scrolled
+  window with an automatic horizontal policy). The core sends it with
+  `Create`. Win32 cannot change an `EDIT`'s wrapping once it exists, so
+  it takes the value from `Create`; later changes are ignored there.
+* `Prop::Text(text)` replaces everything the log shows (an empty text
+  clears it: `LogHandle::clear`, `LogSender::clear`).
 * The accessibility role is `Log`.
+
+**Appending from other threads.** A `LogSender` (`LogHandle::sender`) is
+the `Send + Sync + Clone` way to append from a worker thread. Its text
+goes into a queue shared by the log's senders, and the first append into
+an empty queue posts one drain through the `UiHandle` (the queue and
+waker `SignalSetter` uses). The drain runs on the UI thread, in a batch
+like an event handler's, and appends everything queued in one
+`AppendText` (after a `SetProp` of `Text("")` if a sender cleared the log),
+trimmed to the cap first. So a backend sees ordinary appends; nothing
+changes below the seam. Text from one sender arrives in the order it was
+sent; text from different senders interleaves in the order the appends
+were made, and `append_many` lands its lines together. Appends made on
+the UI thread with `LogHandle::append` go out at once, ahead of queued
+sender text. A sender never keeps its log alive: the log lives while a
+`LogHandle` or a built `LogView` holds it, and once it is gone, queued
+text is dropped and sending does nothing.
 
 ## Status items, activation policy and Reopen
 

@@ -5,7 +5,7 @@ use super::{
 };
 use crate::protocol::{NavigationRequest, Prop};
 use crate::reactive::{signal, Signal};
-use crate::runtime::FocusHandle;
+use crate::runtime::{FocusHandle, UiHandle};
 #[allow(unused_imports)]
 use crate::style::{Align, Dim, Style};
 use std::cell::RefCell;
@@ -121,9 +121,14 @@ impl From<WebView> for View {
 // ---------------------------------------------------------------------------
 // Log view
 
+mod log_sender;
+pub use log_sender::LogSender;
+
 #[derive(Default)]
 struct LogState {
     focus: FocusHandle,
+    /// Shared with the log's [`LogSender`]s, once one is made.
+    inbox: std::cell::OnceCell<std::sync::Arc<log_sender::Inbox>>,
     /// Text appended before the log view was built.
     pending: RefCell<String>,
     /// The composed fallback's text, on a backend without log views.
@@ -133,14 +138,78 @@ struct LogState {
     cap: std::cell::Cell<u32>,
 }
 
-/// Appends to a [`LogView`]. Cheap to clone; keep one where the output is
-/// produced.
+impl Drop for LogState {
+    fn drop(&mut self) {
+        if let Some(inbox) = self.inbox.get() {
+            inbox.close();
+        }
+    }
+}
+
+/// Appends to a [`LogView`] on the UI thread. Cheap to clone; keep one
+/// where the output is produced. For output produced on other threads,
+/// make a [`LogSender`] with [`sender`](Self::sender).
 #[derive(Clone, Default)]
 pub struct LogHandle(Rc<LogState>);
 
 impl LogHandle {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A [`LogSender`] for this log, to append from any thread, through
+    /// the core current on this thread (call it while building a window or
+    /// handling an event). All of a log's senders share one queue.
+    ///
+    /// # Panics
+    ///
+    /// If no core is current; [`try_sender`](Self::try_sender) returns
+    /// `None` instead, and [`sender_for`](Self::sender_for) works anywhere
+    /// on the UI thread.
+    pub fn sender(&self) -> LogSender {
+        self.try_sender().expect(
+            "LogHandle::sender() needs a current core: call it while building a window or \
+             handling an event, or use LogHandle::sender_for",
+        )
+    }
+
+    /// [`sender`](Self::sender), or `None` when no core is current on this
+    /// thread.
+    pub fn try_sender(&self) -> Option<LogSender> {
+        crate::runtime::ui_handle().map(|handle| self.sender_for(&handle))
+    }
+
+    /// A [`LogSender`] for this log through `handle`'s core. Call it on
+    /// that core's UI thread, where the log lives (a `LogHandle` cannot
+    /// leave the thread that made it); the sender's text is appended
+    /// there, and nowhere else.
+    pub fn sender_for(&self, handle: &UiHandle) -> LogSender {
+        LogSender::new(handle.clone(), log_sender::inbox(&self.0))
+    }
+
+    /// Empty the log, and drop text its senders queued that has not been
+    /// appended yet.
+    pub fn clear(&self) {
+        if let Some(inbox) = self.0.inbox.get() {
+            inbox.discard();
+        }
+        self.clear_shown();
+    }
+
+    /// Empty what the log shows (and what it keeps for its next view).
+    fn clear_shown(&self) {
+        self.0.pending.borrow_mut().clear();
+        let fallback = *self.0.fallback.borrow();
+        if let Some((sig, _)) = fallback {
+            if sig.try_set(String::new()).is_ok() {
+                return;
+            }
+            *self.0.fallback.borrow_mut() = None;
+        }
+        self.0.focus.emit(|id| crate::protocol::Mutation::SetProp {
+            id,
+            prop: Prop::Text(String::new()),
+        });
     }
 
     /// Append `text` (include the `\n`s). Only the new text is sent, so a
@@ -199,6 +268,42 @@ fn trim_to_lines(text: &mut String, max: u32) {
 /// lines. With [`follow_tail`](Self::follow_tail) the newest line stays in
 /// view unless the user scrolls up.
 ///
+/// Long lines wrap unless [`wrap(false)`](Self::wrap) keeps each on one
+/// line and scrolls sideways.
+///
+/// Output produced on another thread (a child process's pipe, a PTY, a
+/// build) goes through a [`LogSender`]: make it on the UI thread with
+/// [`LogHandle::sender`] and move it to the worker. Its lines are
+/// appended in the order it sent them, in one append per drain of the UI
+/// thread's work.
+///
+/// ```no_run
+/// use aluminium_core::prelude::*;
+/// use std::io::{BufRead, BufReader};
+///
+/// fn console() -> Window {
+///     Window::new("Console", || {
+///         let log = LogHandle::new();
+///         let sender = log.sender(); // on the UI thread, while building
+///         std::thread::spawn(move || {
+///             let child = std::process::Command::new("ping")
+///                 .args(["-c", "5", "localhost"])
+///                 .stdout(std::process::Stdio::piped())
+///                 .spawn()
+///                 .expect("ping");
+///             for line in BufReader::new(child.stdout.unwrap()).lines() {
+///                 // Stop once the window (and so the log) is gone.
+///                 if !sender.is_alive() {
+///                     break;
+///                 }
+///                 sender.append_line(line.unwrap_or_default());
+///             }
+///         });
+///         LogView::new(&log).max_lines(5_000).wrap(false).into()
+///     })
+/// }
+/// ```
+///
 /// On a backend without
 /// [`Capabilities::log_view`](crate::Capabilities::log_view) it is composed
 /// from a scrolling monospaced label, which resends its text on each
@@ -208,6 +313,7 @@ pub struct LogView {
     handle: LogHandle,
     max_lines: u32,
     follow_tail: bool,
+    wrap: bool,
     native: bool,
 }
 
@@ -223,6 +329,7 @@ impl LogView {
             handle: handle.clone(),
             max_lines: 0,
             follow_tail: true,
+            wrap: true,
             native,
         }
     }
@@ -238,6 +345,14 @@ impl LogView {
         self.follow_tail = follow;
         self
     }
+
+    /// Wrap long lines at the view's width (`true`, the default), or keep
+    /// each line on one line and scroll sideways (`false`), as a terminal
+    /// or a build log usually wants. Decided when the view is built.
+    pub fn wrap(mut self, wrap: bool) -> Self {
+        self.wrap = wrap;
+        self
+    }
 }
 element_builder!(LogView);
 style_methods!(LogView);
@@ -249,25 +364,32 @@ impl From<LogView> for View {
             handle,
             max_lines,
             follow_tail,
+            wrap,
             native,
         } = log;
         let mut initial = std::mem::take(&mut *handle.0.pending.borrow_mut());
         trim_to_lines(&mut initial, max_lines);
         handle.0.cap.set(max_lines);
+        if let Some(inbox) = handle.0.inbox.get() {
+            inbox.set_cap(max_lines);
+        }
+        // The view's scope keeps the log alive, so its senders work for as
+        // long as the view is built, whether or not the app kept a handle.
+        let keep = handle.clone();
+        crate::reactive::on_cleanup(move || drop(keep));
         if !native {
             let text = signal(initial);
             *handle.0.fallback.borrow_mut() = Some((text, max_lines));
-            let mut scroll = Scroll::new(
-                Text::dynamic(move || text.get())
-                    .font_family(crate::protocol::FontFamily::Mono)
-                    .wrap(),
-            );
+            let label =
+                Text::dynamic(move || text.get()).font_family(crate::protocol::FontFamily::Mono);
+            let mut scroll = Scroll::new(if wrap { label.wrap() } else { label });
             scroll.el_mut().style = el.style;
             return scroll.into();
         }
         el.push_static_prop(Prop::Text(initial));
         el.push_static_prop(Prop::MaxLines(max_lines));
         el.push_static_prop(Prop::FollowTail(follow_tail));
+        el.push_static_prop(Prop::Wrap(wrap));
         View {
             node: ViewNode::Element(Box::new(el)),
         }
