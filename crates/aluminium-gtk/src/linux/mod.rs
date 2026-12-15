@@ -146,6 +146,9 @@ pub(crate) struct Shared {
     /// (from a report's own batch) leaves the work to the running loop.
     syncing_appearance: Cell<bool>,
     quit: Cell<bool>,
+    /// The test driver holds the core's timers (`hold_timers`): what they
+    /// tick meanwhile is dropped.
+    timers_held: Cell<bool>,
     /// Every event delivered to the core, when the test driver asks.
     event_log: RefCell<Option<Vec<Event>>>,
     frame_check: Rc<check::FrameCheck>,
@@ -525,6 +528,7 @@ impl Shared {
             override_seq: Cell::new(0),
             syncing_appearance: Cell::new(false),
             quit: Cell::new(false),
+            timers_held: Cell::new(false),
             event_log: RefCell::new(None),
             dialog_script: RefCell::new(None),
             compositions: RefCell::new(HashMap::new()),
@@ -997,7 +1001,9 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
                 let Some(shared) = weak.upgrade() else {
                     return glib::ControlFlow::Break;
                 };
-                dispatch(&shared, Event::Tick { id });
+                if !shared.timers_held.get() {
+                    dispatch(&shared, Event::Tick { id });
+                }
                 glib::ControlFlow::Continue
             });
             shared.state.borrow_mut().timers.insert(id, source);

@@ -537,6 +537,31 @@ a timer in a conformance scenario needs a period well above `settle` (50 ms
 by default; the native run uses 250 ms, and `timers` ticks every second
 with 250 ms of slack on each side).
 
+**Waiting in a native test.** `pump(max)` is not a wait: it returns at the
+first moment with nothing to do, and an animation, a sheet going away or a
+page loading has many of those. `max` is only its limit. So:
+
+| To | Use | Not |
+|---|---|---|
+| let what is already queued be handled | `pump(SETTLE)` | |
+| wait for something to happen | `wait_for(&mut driver, "the window closed", \|d\| …)`: ten seconds at most, and it fails by saying what never came (`MacosTestDriver::pump_until` returns a `bool` instead) | a `pump` and an assertion |
+| see that something does *not* happen | `run_for(QUIET)`, which runs its full time, then the assertion | `pump(SETTLE)`, which proves nothing |
+
+`wait_for`, `SETTLE` and `QUIET` are in
+`crates/aluminium-macos/tests/native/macos/common.rs`; `run_for` and
+`pump_until` are `MacosTestDriver`'s.
+
+**Hooks beyond the core trait.** The test kit reaches these through
+`TestDriverExt` or an `Input`; each has a test on its platform that fails if
+it does nothing.
+
+| Hook | AppKit | GTK | Win32 |
+|---|---|---|---|
+| `wheel`: turn the mouse wheel at a point | line-delta scroll events through the window's `sendEvent:` | XTEST buttons 4 and 5 | `WM_MOUSEWHEEL` |
+| `hold_timers(held)`: no `Event::Tick` reaches the core while held; ticks due meanwhile are dropped, and the native timers keep their schedule | yes | yes | yes |
+| typing in the toolbar's search field | `type_in_toolbar_search` | `type_in_toolbar_search` | not needed: the core composes the toolbar, and the step types into its `TextInput` |
+| leave an alert up (`alert hold`) | `hold_next_alert`, sheets only | the dialog is not answered | none yet (a task dialog runs a modal loop inside `pump`) |
+
 `HeadlessDriver` in `src/driver.rs` is the minimal loopback implementation.
 `tests/examples.rs` runs every example scenario through it, and
 `tests/driver.rs` covers the checks above with deliberately faulty drivers.
@@ -599,13 +624,28 @@ ALUMINIUM_POLISH=native cargo test -p aluminium-testkit --test polish_native   #
 driver can render it in process, its pixels. The AppKit driver caches the
 content view's display, composited over the window's background colour as
 resolved in its effective appearance (no view draws the backdrop). GTK
-renders the window through a `GtkWidgetPaintable` with its own renderer.
+renders the whole window through a `GtkWidgetPaintable` with its own
+renderer, cropped to the part of the content the window shows: its
+background and the alert libadwaita draws inside it are in the picture,
+which the backend's own capture (what the app drew) leaves out. A held
+context menu, or an alert with a window of its own, is drawn over it at the
+capture's scale, the menu where GTK placed it.
 Win32 uses `PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT)`. A capture
 changes no state: focus stays where it is and no blur fires; only the
 blinking caret is hidden for the capture (a transparent insertion point on
 AppKit, a `caret-color: transparent` style provider on GTK, `HideCaret` on
 Win32). The layout is read after the capture, from the same settled state
-(the `capture-keeps-focus` conformance scenario checks both). Captures are
+(the `capture-keeps-focus` conformance scenario checks both).
+
+One thing in a capture is not what a user sees: **the glass of an AppKit
+alert or context menu is replaced by an opaque background**, the parent window's. Cached
+into a bitmap it is no glass anyway: macOS 26 gives opaque white, in a dark
+appearance too, where the text on it is white. So the `NSGlassView` is
+hidden for the capture and shown again after it, and the
+text and buttons stand on the window's background colour. The edge and the tint of
+the glass are not in the picture, and so not tested.
+
+Captures are
 taken at the runner's own backing scale, which the PNG records: a
 simulated `Step::Scale` relays out the core but cannot make a 1× display
 render 2× pixels.
@@ -621,7 +661,7 @@ is made deterministic (§9.2):
   default window background and a material surface with its own
   background, with no effect view (a test-only flag, read when the window
   or material is made). GTK and Win32 draw no material.
-- **Reduced motion.** `native::steady_for_capture` holds the environment
+- **Reduced motion.** `native::launch_for_capture` holds the environment
   at reduced motion, normal contrast and no accent override through the
   driver's `simulate_environment` (AppKit, Win32), or turns
   `gtk-enable-animations` off (GTK).
@@ -657,9 +697,21 @@ the baseline by chance. A scene that is meant to keep moving (a spinner) says
 `continuous-motion` in its scene file; it is then captured as it is, and the
 report's pixel source says `(still changing)`. No scene needs it today. On GTK each capture first
 waits for a frame drawn after its own style change with no layout pending,
-because GTK draws nothing of a widget that waits to be laid out. The core's
-own timers run in real time natively and stand still in the reference, so a
-scene with a toast must be captured within its 5 s.
+because GTK draws nothing of a widget that waits to be laid out.
+
+**Timers in a capture.** `launch_for_capture` holds the core's timers
+(`hold_timers`) from before the app first runs, and only a scene's `wait`
+step lets them tick: a toast stays up however long a slow runner takes. It
+is not a frozen clock. The hold drops the ticks that fall due; the native
+timers keep their schedule. So a timer whose tick was dropped ticks a whole
+period later, if it may by then, and in a `wait 250` a timer of 1,000 ms fires if it was started
+750 ms of real time before, which the reference, with its virtual time,
+does not do. A scene that needs a timer's effect should `wait` well past
+it.
+
+**Appearance.** A dark scene turns dark before its first step, so whatever
+the steps open is drawn dark: AppKit keeps the picture of a context menu
+from its opening.
 
 **Scale.** Hosted runners have 1× displays and a capture renders at the
 window's own backing scale, so every committed baseline is 1×. Real 2×
@@ -747,7 +799,9 @@ or harness change). Each `scene <name>` block (lower-case letters, digits,
 `+`: `key primary+shift+f`, where `primary` is ⌘ on macOS and Ctrl
 elsewhere), `menu "View" "Toggle Sidebar"` (a menu bar item by its path),
 `toolbar-search "text"` (the toolbar's search field; `toolbar-search
-"Placeholder" "text"` picks one), `context-menu L "Item" …` (L's context
+"Placeholder" "text"` picks one, and is the form to use: on a platform
+without native toolbars only its placeholder tells the composed toolbar's
+field from the window's others), `context-menu L "Item" …` (L's context
 menu, or its row's, and the item by its path; no path dismisses it;
 `context-menu L hold` keeps it for `expect-context-menu` and the capture:
 GTK leaves the popover up; AppKit, whose menus track in a loop of their
@@ -760,9 +814,15 @@ shell's alerts are sheets, drawn over the window without the window
 server's shadow; an app-modal alert cannot be held), `resize W H`, `wait MS`,
 `continuous-motion` (no step: the scene never comes to rest; before the first
 `scene` line it declares this of the initial window),
+`capture-newest-window` (no step: the capture is of the window opened last
+and still open, such as a Settings window, not of the main window),
 `expect-shown "text"`, `expect-alert "Title"`, `expect-context-menu
 "Item" …` (a held menu's top-level items, a submenu as `"Title ▸"`),
-`expect-absent L`. `select` chooses from the platform's own
+`expect-absent L`, `expect-hidden "text"` (there, but hidden: a collapsed
+sidebar's), `expect-captured "text"` (shown in the window the capture takes,
+not only in some window), `expect-at-most W H` (that window's content size).
+Expect what makes the scene the one its name says, so a step that did nothing
+is a failure and not a capture of the wrong state. `select` chooses from the platform's own
 pop-up or from a drop-down Aluminium draws (a themed `Select`): there it
 presses the pointer at the control's centre, in window coordinates, and
 chooses from the menu that opens. It fails unless the platform opened a menu
@@ -771,7 +831,9 @@ on that press with the reference's items in the reference's order
 item. A locator `L` is `"text"`,
 `placeholder "text"`, `id name` (a `.test_id()`), `label "name"` (the
 accessible name, `.a11y_label()`), `role default` /
-`role cancel` / `role destructive` (a dialog's button by its role) or
+`role cancel` / `role destructive` (a dialog's button by its role; a button
+Aluminium draws itself, as on Windows, carries no destructive role, so press
+that one by its text) or
 `Kind#n` (`Button#3`).
 A malformed file, or one naming no example, fails the run; an expectation
 that fails makes the scene `NOT CAPTURED`. The syntax is in

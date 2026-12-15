@@ -238,6 +238,20 @@ impl GtkTestDriver {
         }
     }
 
+    /// Hold the core's timers (`true`), or let them run again: while they
+    /// are held no `Event::Tick` reaches the core, so a toast stays up and
+    /// an app's clock stands still however long a slow machine takes. Ticks
+    /// that fall due meanwhile are dropped, not saved up. The test kit holds
+    /// them for a visual capture.
+    pub fn hold_timers(&mut self, held: bool) {
+        self.shared.timers_held.set(held);
+    }
+
+    /// Whether [`hold_timers`](Self::hold_timers) holds them.
+    pub fn timers_held(&self) -> bool {
+        self.shared.timers_held.get()
+    }
+
     /// Turn the real mouse wheel `clicks` notches (`up`, or down) with the
     /// pointer at `(x, y)` in `window`'s content: XTEST buttons 4 and 5,
     /// which GTK delivers as scroll events to the widget under it.

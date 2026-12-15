@@ -19,6 +19,11 @@ use objc2_foundation::NSString;
 /// How long a test lets the loop settle after an action.
 pub const SETTLE: Duration = Duration::from_millis(200);
 
+/// How long a test watches for something that must not happen:
+/// `run_for(QUIET)`, then check. `pump(SETTLE)` proves nothing there, as it
+/// returns at the first moment with nothing to do.
+pub const QUIET: Duration = Duration::from_millis(200);
+
 /// Run the loop until `done` holds, and fail, saying `what` never came,
 /// after ten seconds. For anything that takes AppKit time, such as a sheet
 /// going away: `pump(max)` is no wait for `max`, it returns at the first

@@ -7,21 +7,6 @@
 #
 # Panes are chosen with their View menu commands (View ▸ Accounts, ⌘3),
 # not by the sidebar rows' text: a native sidebar row is not a button.
-#
-# Scenes that cannot be captured natively yet are kept here as comments
-# (the scene's steps, then why). Restore each when its owner fixes it.
-#
-# TODO(WS-7, WS-5): advanced-reset-alert (`menu "View" "Advanced"`, `type
-#   id advanced.server-url "not a url"`, `type id advanced.port "99999"`,
-#   `alert hold`, `click "Reset All Settings…"`, `expect-alert "Reset all
-#   settings?"`): not captured on any of the three native backends; no
-#   driver holds the alert up for the capture. Headless, the alert is
-#   covered by examples/showcase-settings/tests/behaviour.rs.
-# TODO(WS-5, WS-6): search (`toolbar-search "notif"`, `expect-shown
-#   "Notifications"`, `expect-absent "Advanced"`): not captured on Win32,
-#   which has no toolbars; no type_in_toolbar_search on the AppKit and GTK
-#   drivers either. Headless, the filter is covered by
-#   examples/showcase-settings/tests/behaviour.rs.
 
 scene general
   expect-shown "Language"
@@ -54,6 +39,21 @@ scene advanced-errors
   expect-shown "Enter a URL that starts with https://"
   expect-shown "Enter a port between 1 and 65535."
 
+# The platform's own alert, left up for the capture.
+scene advanced-reset-alert
+  menu "View" "Advanced"
+  type id advanced.server-url "not a url"
+  type id advanced.port "99999"
+  alert hold
+  click "Reset All Settings…"
+  expect-alert "Reset all settings?"
+
+# The toolbar's search field filters the sidebar's panes.
+scene search
+  toolbar-search "Search" "notif"
+  expect-shown "Notifications"
+  expect-absent "Advanced"
+
 # Compact: the sidebar collapses and the General pane keeps the window.
 # The toggle that brings the sidebar back is the shell toolbar's Show
 # Sidebar item (WS-10B2), not an in-content button, and a scene cannot
@@ -61,4 +61,6 @@ scene advanced-errors
 # checked absent either.
 scene compact
   resize 420 480
+  expect-at-most 420 480
+  expect-hidden "Advanced"
   expect-shown "Language"

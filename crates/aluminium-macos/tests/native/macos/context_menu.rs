@@ -11,7 +11,7 @@ use aluminium_macos::MacosTestDriver;
 
 use objc2_app_kit::NSMenu;
 
-use super::common::{driver, find_text, make_key, only, SETTLE};
+use super::common::{driver, find_text, make_key, only, QUIET, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
@@ -155,7 +155,7 @@ fn dismissing_the_menu_runs_nothing() {
     let row = row(&driver);
     driver.respond_to_next_context_menu(None);
     driver.context_click(row, 4.0, 4.0, false).expect("click");
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     assert!(driver.last_context_menu().is_some());
     assert_eq!(logged(), ["built 1"]);
 }
@@ -168,7 +168,7 @@ fn a_disabled_item_cannot_be_chosen() {
     let row = row(&driver);
     driver.respond_to_next_context_menu(Some(vec!["Archive".into()]));
     driver.context_click(row, 4.0, 4.0, false).expect("click");
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     let menu = driver.last_context_menu().expect("a menu was shown");
     let archive = menu.itemWithTitle(&objc2_foundation::NSString::from_str("Archive"));
     assert!(!archive.expect("Archive").isEnabled());
@@ -182,7 +182,7 @@ fn a_widget_without_a_menu_shows_none() {
     let label = find_text(&driver, "No menu");
     driver.respond_to_next_context_menu(Some(vec!["Open".into()]));
     driver.context_click(label, 2.0, 2.0, false).expect("click");
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     assert!(driver.last_context_menu().is_none());
     assert!(logged().is_empty());
 }

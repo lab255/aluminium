@@ -171,6 +171,25 @@ impl GtkTestDriver {
         Ok(())
     }
 
+    /// Give `window`'s X11 window this size, whatever the content needs, as
+    /// a tiling window manager may (X11 only): GTK then shows only part of
+    /// the content. Pump afterwards, and ask again with another size if the
+    /// window did not change: GTK first goes back to its own minimum.
+    pub fn squeeze_window(
+        &mut self,
+        window: WindowId,
+        width: u32,
+        height: u32,
+    ) -> Result<(), String> {
+        let window = self.window(window).ok_or("no such window")?;
+        let pointer =
+            real_pointer(window.upcast_ref()).ok_or("the display takes no injected input")?;
+        let surface = window.surface().ok_or("the window has no surface")?;
+        let xid = super::xtest::xid(&surface).ok_or("not an X11 window")?;
+        pointer.resize_window(xid, width, height);
+        Ok(())
+    }
+
     /// The visible windows of GTK's own file choosers (no portal), with
     /// their titles.
     pub fn file_chooser_windows(&self) -> Vec<gtk4::Window> {

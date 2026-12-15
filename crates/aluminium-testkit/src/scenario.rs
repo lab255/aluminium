@@ -518,6 +518,18 @@ pub enum Step {
     /// label with the text, such as a list's unused empty slot, does not
     /// count.
     ExpectShown(String),
+    /// Expect widgets showing exactly this text to exist, and every one of
+    /// them to be hidden (its own state, or an ancestor's): a collapsed
+    /// sidebar, say, whose rows stay mounted.
+    ExpectHiddenText(String),
+    /// Expect a visible widget showing exactly this text in the window a
+    /// [`Step::Capture`] of this scenario would take
+    /// ([`Scenario::capture_newest_window`]).
+    ExpectCaptured(String),
+    /// Expect the window a [`Step::Capture`] of this scenario would take to
+    /// have a content size of at most this. Not exactly: a platform does not
+    /// make a window narrower than its content, which its font decides.
+    ExpectCapturedAtMost { width: f32, height: f32 },
 }
 
 /// A pointer press: WS-1D's `inspect::PointerPress`, mirrored until that
@@ -701,6 +713,14 @@ impl fmt::Display for Step {
             Step::ExpectShown(text) => {
                 write!(f, "expect {text:?} {:?}", Expect::Text(text.clone()))
             }
+            Step::ExpectHiddenText(text) => write!(f, "expect {text:?} hidden"),
+            Step::ExpectCaptured(text) => write!(f, "expect {text:?} in the captured window"),
+            Step::ExpectCapturedAtMost { width, height } => {
+                write!(
+                    f,
+                    "expect the captured window to be at most {width}x{height}"
+                )
+            }
         }
     }
 }
@@ -716,6 +736,7 @@ pub struct Scenario {
     capabilities: Option<aluminium_core::Capabilities>,
     /// Whether the windows it captures come to rest.
     motion: Motion,
+    newest_window: bool,
 }
 
 /// Whether a window a scenario captures comes to rest
@@ -742,6 +763,7 @@ impl Scenario {
             steps: Vec::new(),
             capabilities: None,
             motion: Motion::ComesToRest,
+            newest_window: false,
         }
     }
 
@@ -750,6 +772,15 @@ impl Scenario {
     /// ([`Motion::Continuous`]).
     pub fn continuous_motion(mut self) -> Self {
         self.motion = Motion::Continuous;
+        self
+    }
+
+    /// Declare that [`capture`](Self::capture) takes the window opened last
+    /// of those still open, rather than the main window: a Settings window,
+    /// say, which is one on macOS and Windows and a dialog in the main
+    /// window under GNOME.
+    pub fn capture_newest_window(mut self) -> Self {
+        self.newest_window = true;
         self
     }
 
@@ -863,6 +894,28 @@ impl Scenario {
     /// ([`Step::ExpectShown`]).
     pub fn expect_shown(self, text: &str) -> Self {
         self.step(Step::ExpectShown(text.to_string()))
+    }
+
+    /// [`Step::ExpectHiddenText`].
+    pub fn expect_hidden_text(self, text: &str) -> Self {
+        self.step(Step::ExpectHiddenText(text.to_string()))
+    }
+
+    /// [`Step::ExpectCaptured`].
+    pub fn expect_captured(self, text: &str) -> Self {
+        self.step(Step::ExpectCaptured(text.to_string()))
+    }
+
+    /// [`Step::ExpectCapturedAtMost`].
+    pub fn expect_captured_at_most(self, width: f32, height: f32) -> Self {
+        self.step(Step::ExpectCapturedAtMost { width, height })
+    }
+
+    /// The window a capture of `window` takes: that one, or the one opened
+    /// last and still open ([`capture_newest_window`](Self::capture_newest_window)).
+    fn captured_window(&self, tree: &Tree, window: WindowId) -> WindowId {
+        let newest = tree.windows.iter().filter(|w| w.open).map(|w| w.id).max();
+        newest.filter(|_| self.newest_window).unwrap_or(window)
     }
 
     pub fn expect_absent(self, target: impl Into<Locator>) -> Self {
@@ -2055,14 +2108,7 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
             })(),
             Step::ExpectShown(text) => {
                 let tree = target.tree();
-                let showing: Vec<WidgetId> = tree
-                    .nodes
-                    .iter()
-                    .filter(|n| {
-                        n.state.as_ref().and_then(|s| s.text.as_deref()) == Some(text.as_str())
-                    })
-                    .map(|n| n.id)
-                    .collect();
+                let showing = tree.showing(text);
                 if showing.is_empty() {
                     Err(format!(
                         "no widget matches {}",
@@ -2224,8 +2270,57 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
             Step::A11y { name } => target.a11y().map(|dump| {
                 report.a11y.push((name.clone(), dump));
             }),
+            Step::ExpectHiddenText(text) => {
+                let tree = target.tree();
+                let showing = tree.showing(text);
+                let visible: Vec<_> = showing
+                    .iter()
+                    .filter(|id| !tree.effectively_hidden(**id))
+                    .collect();
+                if showing.is_empty() {
+                    Err(format!(
+                        "no widget matches {}",
+                        Locator::text(text.as_str())
+                    ))
+                } else if !visible.is_empty() {
+                    Err(format!(
+                        "expected {text:?} hidden, but it shows: {visible:?}"
+                    ))
+                } else {
+                    Ok(())
+                }
+            }
+            Step::ExpectCaptured(text) => {
+                let tree = target.tree();
+                let window = scenario.captured_window(&tree, MAIN_WINDOW);
+                let shown = tree
+                    .showing(text)
+                    .into_iter()
+                    .any(|id| !tree.effectively_hidden(id) && tree.window_of(id) == Some(window));
+                if shown {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "window {}, which the capture takes, does not show {text:?}",
+                        window.0
+                    ))
+                }
+            }
+            Step::ExpectCapturedAtMost { width, height } => {
+                let tree = target.tree();
+                let window = scenario.captured_window(&tree, MAIN_WINDOW);
+                match tree.windows.iter().find(|w| w.id == window) {
+                    None => Err(format!("there is no window {} to capture", window.0)),
+                    Some(w) if w.width > width + 0.5 || w.height > height + 0.5 => Err(format!(
+                        "window {}, which the capture takes, is {}x{}, more than {width}x{height}",
+                        window.0, w.width, w.height
+                    )),
+                    Some(_) => Ok(()),
+                }
+            }
             Step::Capture { name, window } => {
                 let tree = target.tree();
+                let window = &scenario.captured_window(&tree, *window);
                 match tree.windows.iter().find(|w| w.id == *window) {
                     None => Err(format!("there is no window {} to capture", window.0)),
                     Some(w) if !w.verified => Err(format!(

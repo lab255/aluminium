@@ -170,7 +170,22 @@ pub fn launch(app: App) -> Result<NativeDriver, String> {
 /// runs for a user. Its frames differ from the headless reference's, so a
 /// target over it does not compare against a shadow (visual snapshots).
 pub fn launch_production(app: App) -> Result<NativeDriver, String> {
-    let driver = GtkTestDriver::new(app).map_err(|e| e.to_string())?;
+    start_production(app, false)
+}
+
+/// [`launch_production`], made steady for a visual capture
+/// (`steady_for_capture`), with the lines recorded with each capture. The
+/// core's timers are held from before the app first runs, so none has
+/// ticked when the scene starts.
+pub fn launch_for_capture(app: App) -> Result<(NativeDriver, String), String> {
+    let mut native = start_production(app, true)?;
+    let lines = steady_for_capture(&mut native);
+    Ok((native, lines))
+}
+
+fn start_production(app: App, hold_timers: bool) -> Result<NativeDriver, String> {
+    let mut driver = GtkTestDriver::new(app).map_err(|e| e.to_string())?;
+    driver.hold_timers(hold_timers);
     Ok(started(driver))
 }
 
@@ -198,7 +213,7 @@ fn started(mut driver: GtkTestDriver) -> NativeDriver {
 /// with each capture: the accent (not reported) and the font GTK draws
 /// text with (`font_line`), so a runner without the expected font shows
 /// up as a layout difference.
-pub fn steady_for_capture(native: &mut NativeDriver) -> String {
+fn steady_for_capture(native: &mut NativeDriver) -> String {
     if let Some(settings) = gtk4::Settings::default() {
         settings.set_gtk_enable_animations(false);
     }
@@ -516,6 +531,17 @@ impl TestDriverExt for NativeDriver {
         Some(shown.into_iter().map(|(_, title)| title).collect())
     }
 
+    /// Timers run during it, also in a capture (`steady_for_capture`).
+    fn advance(&mut self, ms: u64) {
+        let held = self.driver.timers_held();
+        self.driver.hold_timers(false);
+        let deadline = std::time::Instant::now() + Duration::from_millis(ms);
+        while std::time::Instant::now() < deadline {
+            self.pump(deadline.saturating_duration_since(std::time::Instant::now()));
+        }
+        self.driver.hold_timers(held);
+    }
+
     fn wheel(&mut self, window: WindowId, at: (f32, f32), notches: i32) -> Result<(), String> {
         self.driver
             .wheel(window, at, notches > 0, notches.unsigned_abs())
@@ -717,11 +743,15 @@ impl TestDriverExt for NativeDriver {
         }
     }
 
-    /// The backend driver's capture, or, while it has none, the window
-    /// rendered through a `GtkWidgetPaintable` with its own GSK renderer
-    /// (in process, nothing read back from the screen), at the surface's
-    /// scale, cropped to the root canvas: the window paints its
-    /// own background, so dark windows come out as they appear. The
+    /// The window rendered through a `GtkWidgetPaintable` with its own GSK
+    /// renderer (in process, nothing read back from the screen), at the
+    /// surface's scale, cropped to the part of the root canvas the window
+    /// shows (`visible_content`). Not the backend
+    /// driver's capture, which is only what the app drew: transparent where
+    /// the window's background shows (white text on white in a dark
+    /// window), and without an alert libadwaita draws inside the window,
+    /// over that content. A held popover or dialog has a surface of its
+    /// own and is drawn over, at the same scale. The
     /// capture changes no state: focus stays where it is, and the caret,
     /// which blinks, is made transparent by a style provider installed for
     /// the capture only.
@@ -739,23 +769,24 @@ impl TestDriverExt for NativeDriver {
             gtk4::STYLE_PROVIDER_PRIORITY_USER + 1,
         );
         let painted = self.wait_until_painted(native.upcast_ref());
-        // The backend's own capture first (`BackendTestDriver::capture`,
-        // not the driver's inherent `capture`, which returns its own
-        // type); the test kit's paintable only when it has none.
-        let scale = native.scale_factor().max(1) as f32;
-        let image = crate::visual::capture::driver_first(
-            &self.driver,
-            window,
-            scale,
-            "GtkWidgetPaintable",
-            || render(&native),
-        );
+        // Once it has painted: a layout still pending would move the content.
+        let visible = visible_content(&native);
+        let scale = native
+            .surface()
+            .map_or(1.0, |surface| surface.scale() as f32);
+        let image = visible
+            .as_ref()
+            .map_err(String::clone)
+            .and_then(|visible| paint(native.upcast_ref(), visible, scale));
         gtk4::style_context_remove_provider_for_display(&display, &caret);
         painted?;
         let mut image = image?;
-        // A held alert is a window of its own: draw it centred over this
-        // one, where a compositing window manager attaches a modal dialog
-        // (under Xvfb with none, GTK leaves it at the screen's origin).
+        image.source = Some(crate::visual::capture::in_process("GtkWidgetPaintable"));
+        let visible = visible?;
+        // Without libadwaita a held alert is a window of its own: draw it
+        // centred over this one, where a compositing window manager attaches
+        // a modal dialog (under Xvfb with none, GTK leaves it at the screen's
+        // origin).
         let held: Vec<gtk4::Window> = self
             .driver
             .alerts()
@@ -763,26 +794,27 @@ impl TestDriverExt for NativeDriver {
             .filter(|(_, w, _)| *w == Some(window))
             .filter_map(|(id, _, _)| self.driver.alert_window(id))
             .collect();
-        // A held context menu is a popover with its own surface: draw it
-        // at the point it opens from, below and after it.
-        if let (Some(Some(_)), Some(popover), Some((x, y))) = (
+        // A held context menu is a popover: draw it where GTK put it, below
+        // its point or, near an edge of the screen, elsewhere.
+        if let (Some(Some(_)), Some(popover)) = (
             self.context_menu_items(window),
             self.driver.context_menu_popover(),
-            self.driver.context_menu_point(),
         ) {
-            use gtk4::prelude::Cast as _;
             self.wait_until_painted(popover.upcast_ref())?;
-            let top = render_widget(popover.upcast_ref())?;
-            let scale = f64::from(image.scale);
-            image.draw_over(
-                &top,
-                (f64::from(x) * scale).round() as i64,
-                (f64::from(y) * scale).round() as i64,
+            let own = own_bounds(popover.upcast_ref())?;
+            let top = paint(popover.upcast_ref(), &own, scale)?;
+            let at = popup_origin(&popover, &native)?;
+            let (x, y) = placed(
+                (at.0 + f64::from(own.x()), at.1 + f64::from(own.y())),
+                (f64::from(visible.x()), f64::from(visible.y())),
+                f64::from(scale),
             );
+            image.draw_over(&top, x, y);
         }
         for dialog in held {
             self.wait_until_painted(dialog.upcast_ref())?;
-            let top = render_window(&dialog)?;
+            let own = own_bounds(dialog.upcast_ref())?;
+            let top = paint(dialog.upcast_ref(), &own, scale)?;
             let x = (i64::from(image.width) - i64::from(top.width)) / 2;
             let y = (i64::from(image.height) - i64::from(top.height)) / 2;
             image.draw_over(&top, x, y);
@@ -854,28 +886,109 @@ fn paints(widget: &gtk4::Widget) -> bool {
     snapshot.to_node().is_some()
 }
 
-/// The window rendered in process (see [`GtkDriver`]'s `capture`).
-fn render(native: &gtk4::ApplicationWindow) -> Result<crate::visual::Image, String> {
-    use gtk4::{gdk, graphene};
+/// What `widget` paints, in its own coordinates: a window's or a popover's
+/// frame included (GTK draws a window's where the display does not
+/// composite), which its width and height leave out.
+fn own_bounds(widget: &gtk4::Widget) -> Result<gtk4::graphene::Rect, String> {
+    widget
+        .compute_bounds(widget)
+        .ok_or_else(|| "the widget has no bounds".into())
+}
+
+/// The part of the window's root canvas that the window shows, in the
+/// window's coordinates. A window smaller than its content (a tiling window
+/// manager minds no minimum) still gives the canvas the size it needs, over
+/// the window's edges, and nothing is painted there.
+fn visible_content(native: &gtk4::ApplicationWindow) -> Result<gtk4::graphene::Rect, String> {
+    use gtk4::graphene;
     let canvas = native
         .child()
         .and_then(|child| find_by_type(&child, CANVAS_TYPE).or(Some(child)))
         .ok_or("the window has no content")?;
-    let bounds = canvas
+    let mut visible = canvas
         .compute_bounds(native)
         .ok_or("the canvas is not inside its window")?;
-    let scale = native.scale_factor().max(1) as f32;
-    let paintable = gtk4::WidgetPaintable::new(Some(native));
+    let mut clips = vec![graphene::Rect::new(
+        0.0,
+        0.0,
+        native.width() as f32,
+        native.height() as f32,
+    )];
+    let mut above = canvas.parent();
+    while let Some(widget) = above.filter(|w| w != native) {
+        if widget.overflow() == gtk4::Overflow::Hidden {
+            clips.extend(widget.compute_bounds(native));
+        }
+        above = widget.parent();
+    }
+    for clip in clips {
+        visible = visible
+            .intersection(&clip)
+            .ok_or("the window shows none of its content")?;
+    }
+    Ok(visible)
+}
+
+/// Where `popover`'s own coordinates start in `window`'s, as GTK placed it.
+fn popup_origin(
+    popover: &gtk4::PopoverMenu,
+    window: &gtk4::ApplicationWindow,
+) -> Result<(f64, f64), String> {
+    let popup = popover
+        .surface()
+        .and_downcast::<gtk4::gdk::Popup>()
+        .ok_or("the popover has no popup surface")?;
+    // Each widget's place in its own surface: its shadow comes before it.
+    let (inner, outer) = (popover.surface_transform(), window.surface_transform());
+    Ok((
+        f64::from(popup.position_x()) + inner.0 - outer.0,
+        f64::from(popup.position_y()) + inner.1 - outer.1,
+    ))
+}
+
+/// The device pixel at which something at `at` goes in a picture that
+/// starts at `origin` (both in points) and has `scale` pixels per point.
+fn placed(at: (f64, f64), origin: (f64, f64), scale: f64) -> (i64, i64) {
+    (
+        ((at.0 - origin.0) * scale).round() as i64,
+        ((at.1 - origin.1) * scale).round() as i64,
+    )
+}
+
+/// The pixels `points` take at `scale`.
+fn device_size(points: (f32, f32), scale: f32) -> (f32, f32) {
+    (
+        (points.0 * scale).round().max(1.0),
+        (points.1 * scale).round().max(1.0),
+    )
+}
+
+/// The part `area` of a window, dialog or popover (in its own coordinates),
+/// rendered in process by its own renderer at `scale` pixels per point. For
+/// one drawn over another that is the other's scale, not its own: a widget
+/// knows only a whole number, 2 on a display at 1.25.
+fn paint(
+    widget: &gtk4::Widget,
+    area: &gtk4::graphene::Rect,
+    scale: f32,
+) -> Result<crate::visual::Image, String> {
+    use gtk4::{gdk, graphene};
+    let own = own_bounds(widget)?;
+    let paintable = gtk4::WidgetPaintable::new(Some(widget));
     let snapshot = gtk4::Snapshot::new();
     snapshot.scale(scale, scale);
-    paintable.snapshot(&snapshot, native.width() as f64, native.height() as f64);
+    paintable.snapshot(&snapshot, f64::from(own.width()), f64::from(own.height()));
     let node = snapshot.to_node().ok_or("the window painted nothing")?;
-    let renderer = native.renderer().ok_or("the window has no renderer")?;
+    let renderer = widget
+        .native()
+        .and_then(|n| n.renderer())
+        .ok_or("the window has no renderer")?;
+    let (width, height) = device_size((area.width(), area.height()), scale);
     let viewport = graphene::Rect::new(
-        bounds.x() * scale,
-        bounds.y() * scale,
-        bounds.width() * scale,
-        bounds.height() * scale,
+        ((area.x() - own.x()) * scale).round(),
+        ((area.y() - own.y()) * scale).round(),
+        width,
+        height,
     );
     let texture: gdk::Texture = renderer.render_texture(&node, Some(&viewport));
     image_of_texture(&texture, scale)
@@ -903,32 +1016,6 @@ fn menu_items(lines: &[String]) -> Vec<String> {
         });
     }
     out
-}
-
-/// A whole toplevel `window` (an alert's dialog) rendered in process.
-fn render_window(window: &gtk4::Window) -> Result<crate::visual::Image, String> {
-    use gtk4::prelude::Cast as _;
-    render_widget(window.upcast_ref())
-}
-
-/// A widget with its own surface (a dialog, a popover) rendered in process,
-/// at its own size.
-fn render_widget(widget: &gtk4::Widget) -> Result<crate::visual::Image, String> {
-    use gtk4::{gdk, graphene};
-    let scale = widget.scale_factor().max(1) as f32;
-    let (w, h) = (widget.width() as f32, widget.height() as f32);
-    let paintable = gtk4::WidgetPaintable::new(Some(widget));
-    let snapshot = gtk4::Snapshot::new();
-    snapshot.scale(scale, scale);
-    paintable.snapshot(&snapshot, w as f64, h as f64);
-    let node = snapshot.to_node().ok_or("the surface painted nothing")?;
-    let renderer = widget
-        .native()
-        .and_then(|n| n.renderer())
-        .ok_or("the surface has no renderer")?;
-    let viewport = graphene::Rect::new(0.0, 0.0, w * scale, h * scale);
-    let texture: gdk::Texture = renderer.render_texture(&node, Some(&viewport));
-    image_of_texture(&texture, scale)
 }
 
 /// A texture's pixels, un-premultiplied (GDK_MEMORY_DEFAULT: B, G, R, A).
@@ -984,6 +1071,21 @@ fn find_by_type(widget: &gtk4::Widget, type_name: &str) -> Option<gtk4::Widget> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On a display at 1.25 a popover is drawn over the capture at 1.25, not
+    /// at the 2 its widget reports, and where GTK put it: CI's displays are
+    /// all at 1.
+    #[test]
+    fn an_overlay_takes_the_captures_scale_and_its_own_place() {
+        assert_eq!(device_size((172.0, 92.0), 1.25), (215.0, 115.0));
+        assert_eq!(device_size((172.0, 92.0), 1.0), (172.0, 92.0));
+        // At (100, 60) in the window, whose content starts at (12, 48).
+        assert_eq!(placed((100.0, 60.0), (12.0, 48.0), 1.25), (110, 15));
+        // Content that runs over the window's edge starts at the edge.
+        assert_eq!(placed((100.0, 60.0), (0.0, 0.0), 1.25), (125, 75));
+        // Moved up and left of the content by a screen edge.
+        assert_eq!(placed((4.0, 40.0), (12.0, 48.0), 2.0), (-16, -16));
+    }
 
     /// Shortcuts and separators dropped, submenus marked, nested items
     /// left out: the reference's list.

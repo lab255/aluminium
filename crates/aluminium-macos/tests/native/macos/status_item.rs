@@ -15,7 +15,7 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSPasteboard, NSStatusItem};
 use objc2_foundation::{NSDate, NSRunLoop};
 
-use super::common::{driver, find_text, wait_for, SETTLE};
+use super::common::{driver, find_text, wait_for, QUIET, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
@@ -300,7 +300,7 @@ fn a_disabled_status_menu_item_cannot_be_chosen() {
     driver
         .click_status_item(id, PointerButton::Primary)
         .expect("the menu opens");
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     assert_eq!(pinged.get(), 0, "a disabled item is not chosen");
 
     // `SetMenuItemState` reaches the status menu's item.

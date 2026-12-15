@@ -377,6 +377,9 @@ pub(super) struct Shared {
     /// first layout) has been applied — for every batch, not just `init`.
     pub(super) pending_show: RefCell<Vec<(WindowId, WindowActivation)>>,
     pub(super) quit: Cell<bool>,
+    /// The test driver holds the core's timers (`hold_timers`): what they
+    /// tick meanwhile is dropped.
+    pub(super) timers_held: Cell<bool>,
     /// The first panic caught in one of this session's window or subclass
     /// procedures, until its loop (or the test driver) takes it. Per
     /// session, so another session on the thread neither consumes it nor

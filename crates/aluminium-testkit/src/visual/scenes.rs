@@ -43,8 +43,12 @@
 //! | `alert N` / `alert dismiss` / `alert hold` | answer the next alert with its button N (from 0, as the app lists them), close it, or leave it up unanswered (so a later `expect-alert` and the capture see it); give it before the step that opens the alert |
 //! | `resize W H` | resize the window's content to W×H points |
 //! | `continuous-motion` | not a step: the scene shows something that never stops (a spinner), so it is captured in motion; without it, a window that does not come to rest is `NOT CAPTURED`. Before the first `scene` line it declares this of the example's initial window |
+//! | `capture-newest-window` | not a step: the capture is of the window opened last and still open, not of the main window (a Settings window, which GNOME shows as a dialog in the main window instead) |
 //! | `wait MS` | let MS milliseconds pass |
 //! | `expect-shown "text"` | fail unless some widget shows exactly this text |
+//! | `expect-hidden "text"` | fail unless widgets show exactly this text and all of them are hidden (the rows of a collapsed sidebar, which stay mounted) |
+//! | `expect-captured "text"` | fail unless the window the capture takes shows exactly this text: says which window that is, where `expect-shown` accepts any |
+//! | `expect-at-most W H` | fail unless the content of the window the capture takes is at most W×H points |
 //! | `expect-alert "Title"` | fail unless the window shows an alert with this title (an alert is no widget: hold it with `alert hold`) |
 //! | `expect-context-menu "Item" …` | fail unless the window shows a context menu with exactly these top-level items (a submenu as `"Title ▸"`; hold it with `context-menu L hold`) |
 //! | `expect-absent L` | fail if L matches anything |
@@ -101,7 +105,12 @@ pub enum SceneStep {
     Wait(u64),
     /// The scene never comes to rest ([`Scenario::continuous_motion`]).
     ContinuousMotion,
+    /// Capture the window opened last ([`Scenario::capture_newest_window`]).
+    CaptureNewestWindow,
     ExpectShown(String),
+    ExpectHidden(String),
+    ExpectCaptured(String),
+    ExpectAtMost(f32, f32),
     ExpectAlert(String),
     ExpectContextMenu(Vec<String>),
     ExpectAbsent(Locator),
@@ -369,7 +378,11 @@ pub fn apply(mut s: Scenario, steps: &[SceneStep]) -> Scenario {
             ),
             SceneStep::Wait(ms) => s.wait(ms),
             SceneStep::ContinuousMotion => s.continuous_motion(),
+            SceneStep::CaptureNewestWindow => s.capture_newest_window(),
             SceneStep::ExpectShown(text) => s.expect_shown(&text),
+            SceneStep::ExpectHidden(text) => s.expect_hidden_text(&text),
+            SceneStep::ExpectCaptured(text) => s.expect_captured(&text),
+            SceneStep::ExpectAtMost(w, h) => s.expect_captured_at_most(w, h),
             SceneStep::ExpectAlert(title) => s.expect_alert(&title),
             SceneStep::ExpectContextMenu(items) => {
                 let items: Vec<&str> = items.iter().map(String::as_str).collect();
@@ -622,6 +635,10 @@ fn step(verb: &str, args: &[Word]) -> Result<SceneStep, String> {
             })?)),
             _ => return Err("`alert` takes a button index, dismiss or hold".into()),
         },
+        "expect-at-most" => match args {
+            [w, h] => SceneStep::ExpectAtMost(number(&w.text)? as f32, number(&h.text)? as f32),
+            _ => return Err("`expect-at-most` takes a width and a height".into()),
+        },
         "resize" => match args {
             [w, h] => SceneStep::Resize(number(&w.text)? as f32, number(&h.text)? as f32),
             _ => return Err("`resize` takes a width and a height".into()),
@@ -634,6 +651,10 @@ fn step(verb: &str, args: &[Word]) -> Result<SceneStep, String> {
             none(args)?;
             SceneStep::ContinuousMotion
         }
+        "capture-newest-window" => {
+            none(args)?;
+            SceneStep::CaptureNewestWindow
+        }
         "wait" => match args {
             [ms] => SceneStep::Wait(
                 ms.text
@@ -645,6 +666,14 @@ fn step(verb: &str, args: &[Word]) -> Result<SceneStep, String> {
         "expect-shown" => match args {
             [w] if w.quoted => SceneStep::ExpectShown(w.text.clone()),
             _ => return Err("`expect-shown` takes a quoted string".into()),
+        },
+        "expect-hidden" => match args {
+            [w] if w.quoted => SceneStep::ExpectHidden(w.text.clone()),
+            _ => return Err("`expect-hidden` takes a quoted string".into()),
+        },
+        "expect-captured" => match args {
+            [w] if w.quoted => SceneStep::ExpectCaptured(w.text.clone()),
+            _ => return Err("`expect-captured` takes a quoted string".into()),
         },
         "expect-alert" => match args {
             [w] if w.quoted => SceneStep::ExpectAlert(w.text.clone()),
@@ -967,6 +996,52 @@ mod tests {
         let error = parse("wait 1\n").unwrap_err();
         assert!(error.contains("before any `scene"), "{error}");
         assert!(parse("scene b\n  continuous-motion 2\n").is_err());
+    }
+
+    /// `capture-newest-window` captures the window the scene opened; without
+    /// it, or once that window is closed, the main one.
+    #[test]
+    fn a_scene_captures_the_window_it_opened() {
+        use crate::{run, HeadlessTarget};
+        use aluminium_core::prelude::*;
+        use aluminium_core::runtime::{open_window, WindowHandle};
+        use std::{cell::RefCell, rc::Rc};
+        fn app() -> App {
+            App::new().window(Window::new("Main", || {
+                Button::new("Open")
+                    .on_click(|| {
+                        let opened: Rc<RefCell<Option<WindowHandle>>> = Rc::default();
+                        let handle = opened.clone();
+                        let window = Window::new("Second", move || {
+                            let handle = handle.clone();
+                            Button::new("Close")
+                                .on_click(move || {
+                                    if let Some(window) = handle.borrow().as_ref() {
+                                        window.close();
+                                    }
+                                })
+                                .into()
+                        });
+                        *opened.borrow_mut() = Some(open_window(window));
+                    })
+                    .into()
+            }))
+        }
+        let layout = |text: &str| {
+            let steps = parse(text).unwrap();
+            let scenario = apply(Scenario::new("s", app), &steps[0].1).capture("s");
+            let report = run(&scenario, &mut HeadlessTarget::new(app())).unwrap();
+            report.captures[0].layout.clone()
+        };
+        let second = layout("scene s\n  capture-newest-window\n  click \"Open\"\n");
+        assert!(second.contains("Second"), "{second}");
+        for text in [
+            "scene s\n  click \"Open\"\n",
+            "scene s\n  capture-newest-window\n  click \"Open\"\n  click \"Close\"\n",
+        ] {
+            let main = layout(text);
+            assert!(main.contains("Main"), "{main}");
+        }
     }
 
     /// `alert hold` leaves the next alert up for `expect-alert` and the
