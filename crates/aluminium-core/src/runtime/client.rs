@@ -152,24 +152,12 @@ impl UiCore {
         if !self.inner.borrow().presentation.is_outermost_dispatch() {
             return false;
         }
-        self.inner.borrow_mut().turn += 1;
         let ran = self.drain_messages();
         // The client answered a quit's close requests from its sink, which
         // posts: once those posts have run, a window still open refused.
         let mut inner = self.inner.borrow_mut();
         if inner.running() && !inner.shared.has_pending() {
             inner.settle_client_quit(true);
-        }
-        // Posted after the drain, so each wakes the backend and runs in a
-        // later turn, behind whatever else is waiting. A core that has quit
-        // refuses them, which drops them.
-        let next = std::mem::take(&mut inner.next_turn);
-        drop(inner);
-        if !next.is_empty() {
-            let handle = self.handle();
-            for f in next {
-                let _ = handle.run_on_ui(f);
-            }
         }
         ran
     }

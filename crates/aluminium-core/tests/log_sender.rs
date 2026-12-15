@@ -4,6 +4,7 @@
 
 mod common;
 use aluminium_core::headless::headless_capabilities;
+use aluminium_core::runtime::PanicPolicy;
 use aluminium_core::view::{LogHandle, LogSender, LogView};
 use common::*;
 use std::cell::RefCell;
@@ -237,18 +238,17 @@ fn log_text(ui: &HeadlessUi) -> &str {
     &ui.widgets[&ui.only(WidgetKind::LogView)].text
 }
 
-/// Flush until nothing is waiting; returns what each turn appended.
-fn drain_all(ui: &mut HeadlessUi) -> Vec<String> {
-    let mut sent = Vec::new();
-    loop {
-        let batch = ui.core().flush();
-        sent.extend(appends(&batch));
-        ui.apply_mutations(batch);
-        if !ui.core().has_posted_work() {
-            return sent;
-        }
-    }
+/// Run posted work and log timers until there are none.
+fn drain_all(ui: &mut HeadlessUi) {
+    ui.run_until_idle(std::time::Duration::from_secs(60))
+        .unwrap();
 }
+
+/// Many batches' worth of numbered lines, and one batch's most bytes.
+fn backlog() -> String {
+    (0..100_000).map(|i| format!("line {i:06} é\n")).collect()
+}
+const BATCH: usize = 256 * 1024;
 
 // ---- mounting and unmounting (coordinator ruling on #80) --------------------
 
@@ -299,7 +299,7 @@ fn closing_the_window_silences_senders_of_a_kept_handle() {
 }
 
 #[test]
-fn text_sent_before_the_first_mount_is_held_to_its_newest_mebibyte() {
+fn text_sent_before_the_first_mount_shows_its_newest_lines() {
     const HELD: usize = 1024 * 1024;
     let handle = LogHandle::new();
     let sender = handle.sender();
@@ -311,7 +311,7 @@ fn text_sent_before_the_first_mount_is_held_to_its_newest_mebibyte() {
     drain_all(&mut ui);
     let text = log_text(&ui);
     assert!(
-        text.len() <= HELD && text.len() > HELD - 12,
+        (HELD / 2 - 12..=HELD).contains(&text.len()),
         "{}",
         text.len()
     );
@@ -443,61 +443,215 @@ fn many_sends_before_a_drain_cause_one_wake() {
 }
 
 #[test]
-fn a_flood_is_spread_over_turns_and_other_work_runs_between() {
-    const TURN: usize = 256 * 1024;
+fn a_backlog_is_appended_one_batch_per_frame_on_one_timer() {
     let slot = Slot::default();
     let mut ui = log_app(slot.clone(), 0);
     let sender = slot.borrow().clone().unwrap();
-    let text: String = (0..100_000).map(|i| format!("line {i:06} é\n")).collect();
+    let text = backlog();
     sender.append(text.as_str());
-    let other = signal(0);
-    let set_other = ui.core().handle().setter(&other);
-    set_other.set(1);
-
-    let first = ui.core().flush();
-    let sent = appends(&first);
-    assert_eq!(sent.len(), 1, "one append per turn");
-    assert!(sent[0].len() <= TURN && sent[0].ends_with('\n'));
-    assert_eq!(other.get(), 1, "other posted work ran in the same turn");
-    assert!(ui.core().has_posted_work(), "the rest asked for a turn");
-    ui.apply_mutations(first);
-    // Sent meanwhile: after the backlog.
+    ui.flush();
+    let (mut shown, mut frames) = (log_text(&ui).len(), 0);
+    assert!(0 < shown && shown <= BATCH && log_text(&ui).ends_with('\n'));
+    // Sent meanwhile: after the backlog, and without more batches.
     sender.append_line("last");
-    let rest = drain_all(&mut ui);
-    assert!(rest.len() >= text.len() / TURN);
-    assert!(rest.iter().all(|t| t.len() <= TURN));
+    while ui.has_timers() {
+        assert_eq!(ui.next_timer_due(), Some(16), "one batch per frame");
+        ui.flush();
+        assert_eq!(log_text(&ui).len(), shown, "only the timer appends");
+        ui.advance_timers(16);
+        assert!(log_text(&ui).len() - shown <= BATCH);
+        (shown, frames) = (log_text(&ui).len(), frames + 1);
+    }
+    assert_eq!(frames, text.len() / BATCH, "every frame had a batch");
     assert_eq!(log_text(&ui), text + "last\n");
+    // Drained: later sends are posted again, with no timer.
+    sender.append_line("later");
+    ui.flush();
+    assert!(log_text(&ui).ends_with("last\nlater\n") && !ui.has_timers());
 }
 
 #[test]
-fn a_flood_without_line_breaks_is_split_between_characters() {
+fn a_backlog_without_line_breaks_is_split_between_characters() {
     let slot = Slot::default();
     let mut ui = log_app(slot.clone(), 0);
     let sender = slot.borrow().clone().unwrap();
     let text = "€".repeat(300_000);
     sender.append(text.as_str());
-    assert!(drain_all(&mut ui).len() > 1);
+    ui.flush();
+    assert!(log_text(&ui).len() <= BATCH);
+    drain_all(&mut ui);
     assert_eq!(log_text(&ui), text);
 }
 
 #[test]
-fn a_log_takes_one_batch_per_turn_however_it_is_sent() {
-    // Posted work that sends again runs in the same drain of the queue; its
-    // text waits for the next turn.
-    let slot = Slot::default();
-    let mut ui = log_app(slot.clone(), 0);
-    let sender = slot.borrow().clone().unwrap();
-    sender.append_line("one");
-    let s = sender.clone();
-    ui.core()
-        .handle()
-        .run_on_ui(move || s.append_line("two"))
-        .unwrap();
-    let first = ui.core().flush();
-    assert_eq!(appends(&first), ["one\n"]);
-    ui.apply_mutations(first);
+fn a_backend_without_timers_takes_a_backlog_at_once() {
+    let handle = LogHandle::new();
+    let h = handle.clone();
+    let mut caps = headless_capabilities();
+    caps.timers = false;
+    let mut ui = HeadlessUi::with_capabilities(
+        App::new().window(Window::new("Log", move || LogView::new(&h).into())),
+        caps,
+    );
+    handle.sender().append(backlog());
+    ui.flush();
+    assert_eq!(log_text(&ui), backlog());
+    assert!(!ui.has_timers());
+}
+
+#[test]
+fn destroying_the_view_mid_backlog_stops_its_timer() {
+    let handle = LogHandle::new();
+    let show = signal(true);
+    let mut ui = toggled(&handle, show);
+    let sender = handle.sender();
+    sender.append(backlog());
+    ui.flush();
+    assert!(ui.has_timers());
+    show.set(false);
+    ui.flush();
+    assert!(!ui.has_timers(), "stopped with the widget");
+    show.set(true);
+    ui.flush();
+    assert_eq!(log_text(&ui), "", "the rest is not replayed");
+    sender.append_line("again");
     drain_all(&mut ui);
-    assert_eq!(log_text(&ui), "one\ntwo\n");
+    assert_eq!(log_text(&ui), "again\n");
+}
+
+#[test]
+fn another_handle_on_the_widget_mid_backlog_stops_its_timer() {
+    let first = LogHandle::new();
+    let second = LogHandle::new();
+    let use_second = signal(false);
+    let (a, b) = (first.clone(), second.clone());
+    let mut ui = app(move || {
+        let (a, b) = (a.clone(), b.clone());
+        Dyn::new(move || LogView::new(if use_second.get() { &b } else { &a }).into()).into()
+    });
+    let log = ui.only(WidgetKind::LogView);
+    first.sender().append(backlog());
+    ui.flush();
+    assert!(ui.has_timers());
+    use_second.set(true);
+    ui.flush();
+    assert_eq!(ui.only(WidgetKind::LogView), log, "the widget was reused");
+    assert!(!ui.has_timers());
+    assert!(!first.sender().is_alive() && second.sender().is_alive());
+}
+
+// ---- panics between batches --------------------------------------------------
+
+/// A core with a log mid-backlog, where a closure posted behind the first
+/// batch panicked.
+fn panic_behind_a_batch(policy: PanicPolicy) -> (UiCore, LogHandle, Vec<Mutation>) {
+    let handle = LogHandle::new();
+    let h = handle.clone();
+    let core = UiCore::new(App::new().window(Window::new("Log", move || LogView::new(&h).into())));
+    core.set_capabilities(headless_capabilities());
+    core.set_panic_policy(policy);
+    core.init();
+    handle.sender().append(backlog());
+    core.handle()
+        .run_on_ui(|| panic!("between batches"))
+        .unwrap();
+    let batch = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| core.flush()));
+    let batch = match policy {
+        PanicPolicy::Unwind => {
+            assert!(batch.is_err());
+            assert!(core.has_posted_work(), "asks for the turn it lost");
+            core.wake()
+        }
+        _ => batch.expect("contained"),
+    };
+    (core, handle, batch)
+}
+
+#[test]
+fn a_panic_between_batches_under_unwind_strands_nothing() {
+    let (core, handle, mut batch) = panic_behind_a_batch(PanicPolicy::Unwind);
+    handle.sender().append_line("sent later");
+    let mut shown = String::new();
+    let mut timer = None;
+    for _ in 0..100 {
+        for m in &batch {
+            match m {
+                Mutation::AppendText { text, .. } => shown.push_str(text),
+                Mutation::StartTimer { id, .. } => {
+                    assert!(timer.replace(*id).is_none(), "one timer");
+                }
+                Mutation::StopTimer { id } => assert_eq!(timer.take(), Some(*id)),
+                _ => {}
+            }
+        }
+        let Some(id) = timer else { break };
+        batch = core.handle_event(Event::Tick { id });
+    }
+    assert_eq!(timer, None, "the timer stopped");
+    assert_eq!(shown, backlog() + "sent later\n");
+}
+
+#[test]
+fn a_panic_between_batches_under_quit_ends_the_senders() {
+    let (core, handle, batch) = panic_behind_a_batch(PanicPolicy::Quit);
+    assert_eq!(batch, [Mutation::Quit]);
+    assert!(core.take_panic().is_some());
+    let sender = handle.sender();
+    assert!(!sender.is_alive());
+    sender.append_line("late");
+    assert!(!core.has_posted_work());
+    assert!(core.flush().is_empty());
+}
+
+// ---- several cores, reused widgets --------------------------------------------
+
+#[test]
+fn closing_an_older_cores_window_leaves_a_newer_mount_alone() {
+    let handle = LogHandle::new();
+    let mut first = toggled(&handle, signal(true));
+    let sender = handle.sender();
+    sender.append(backlog());
+    first.flush();
+    assert!(first.has_timers());
+    let mut second = toggled(&handle, signal(true));
+    assert_eq!(
+        first.only(WidgetKind::LogView),
+        second.only(WidgetKind::LogView),
+        "the same id in both cores"
+    );
+    first.flush();
+    assert!(!first.has_timers(), "the first mount's timer stopped");
+    first.request_close(WindowId(1));
+    assert!(sender.is_alive());
+    sender.append_line("still here");
+    drain_all(&mut second);
+    assert_eq!(log_text(&second), "still here\n");
+}
+
+/// A widget showing `shown`, rebound to a new handle holding trimmed text:
+/// where that text starts.
+fn rebound(shown: &str) -> String {
+    let first = LogHandle::new();
+    let second = LogHandle::new();
+    let held = second.sender();
+    held.append("cut\n".to_string() + &"x\n".repeat(600_000));
+    let use_second = signal(false);
+    let (a, b) = (first.clone(), second.clone());
+    let mut ui = app(move || {
+        let (a, b) = (a.clone(), b.clone());
+        Dyn::new(move || LogView::new(if use_second.get() { &b } else { &a }).into()).into()
+    });
+    first.append(shown);
+    ui.flush();
+    use_second.set(true);
+    drain_all(&mut ui);
+    log_text(&ui)[..shown.len() + 3].to_owned()
+}
+
+#[test]
+fn a_reused_widget_gets_a_line_break_only_after_an_unfinished_line() {
+    assert_eq!(rebound("complete\n"), "complete\nx\nx");
+    assert_eq!(rebound("partial"), "partial\nx\n");
 }
 
 #[test]

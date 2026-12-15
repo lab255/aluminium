@@ -1799,13 +1799,16 @@ nothing changes below the seam, but the waker must work (see
   sender text.
 * *Batching.* The first append into an idle queue posts one drain through
   the core's `UiHandle`, so many sends before a drain cause one wake and
-  one `AppendText`. A log takes at most 256 KiB per turn (one drain of the
-  core's posted work), split after a line where there is one; the rest is
-  posted again for a later turn, so other work and input run in between.
+  one `AppendText`. A log takes at most 256 KiB at a time, split after a
+  line where there is one. The rest of a backlog follows at one batch per
+  frame on a timer (`StartTimer`, one per log, stopped when the backlog is
+  gone or the widget is), so input and redraw run in between; text sent
+  meanwhile joins the end. Without `timers` it is all applied at once.
 * *The cap* applies to the queue too. When it drops queued text, what is
   left starts a new line, and never continues the log's unfinished one.
 * *Lifetime.* The mounted widget owns the receiving end. Before the first
-  mount, sent text is held for it: the newest 1 MiB, within the cap. Once
+  mount, sent text is held for it in at most 1 MiB of memory; past that
+  the oldest goes, down to the newest 512 KiB. Once
   the widget is destroyed, queued text is dropped and later text ignored,
   even if the app keeps the `LogHandle`; nothing is replayed. Mounting the
   same handle in a new view makes its existing senders deliver again, from

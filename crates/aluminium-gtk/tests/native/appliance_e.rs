@@ -159,6 +159,10 @@ pub const CASES: &[Case] = &[
         "log_by_default_a_long_line_wraps_at_the_views_width",
         log_by_default_a_long_line_wraps_at_the_views_width,
     ),
+    (
+        "log_a_backlog_lets_redraw_priority_work_run_before_it_ends",
+        log_a_backlog_lets_redraw_priority_work_run_before_it_ends,
+    ),
     // Status items.
     (
         "status_the_tray_cases_never_touch_the_desktops_bus",
@@ -2308,5 +2312,44 @@ fn log_by_default_a_long_line_wraps_at_the_views_width() {
         "{} wide in a {} viewport",
         h.upper(),
         h.page_size()
+    );
+}
+
+/// GDK redraws at a lower priority than the core's wakes and timers, so a
+/// backlog applied back to back would freeze the window until its end.
+fn log_a_backlog_lets_redraw_priority_work_run_before_it_ends() {
+    const TOTAL: usize = 4 * 1024 * 1024;
+    let mut log = open_log(LogView::new, "");
+    let view = log
+        .driver
+        .native_widget(log.id)
+        .and_then(|w| gtk4::prelude::WidgetExt::first_child(&w))
+        .and_then(|w| w.downcast::<gtk4::TextView>().ok())
+        .expect("a text view");
+    let sender = log.handle.sender();
+    std::thread::spawn(move || sender.append("0123456789abcde\n".repeat(TOTAL / 16)))
+        .join()
+        .unwrap();
+    // What the log showed the first time this ran after a batch.
+    let seen = Rc::new(Cell::new(0));
+    let s = seen.clone();
+    let redraw = gtk4::glib::Priority::from(gtk4::gdk::PRIORITY_REDRAW as i32);
+    gtk4::glib::idle_add_local_full(redraw, move || {
+        s.set(view.buffer().char_count() as usize);
+        if s.get() > 0 {
+            gtk4::glib::ControlFlow::Break
+        } else {
+            gtk4::glib::ControlFlow::Continue
+        }
+    });
+    let id = log.id;
+    let done = pump_until(&mut log.driver, Duration::from_secs(20), |d| {
+        d.log_counters(id).expect("a log").inserted == TOTAL
+    });
+    assert!(done, "{} of {TOTAL} arrived", log.counters().inserted);
+    assert!(
+        (1..TOTAL).contains(&seen.get()),
+        "redraw-priority work first ran with {} of {TOTAL} shown",
+        seen.get()
     );
 }

@@ -80,8 +80,8 @@ pub const TESTS: &[(&str, fn())] = &[
         a_sender_on_worker_threads_appends_through_the_waker,
     ),
     (
-        "log_view::a_flood_from_a_sender_arrives_over_several_wakes",
-        a_flood_from_a_sender_arrives_over_several_wakes,
+        "log_view::a_flood_from_a_sender_arrives_over_several_batches",
+        a_flood_from_a_sender_arrives_over_several_batches,
     ),
 ];
 
@@ -476,7 +476,7 @@ fn a_sender_on_worker_threads_appends_through_the_waker() {
     let (mut driver, action, log, id) = setup(|h| LogView::new(h).max_lines(500));
     let slot: Rc<RefCell<Option<aluminium_core::view::LogSender>>> = Rc::default();
     let (s, h) = (slot.clone(), log.clone());
-    // A sender needs a current core: make it in an event handler.
+    // Made in an event handler, as an app would.
     run(&mut driver, &action, move || {
         *s.borrow_mut() = Some(h.sender())
     });
@@ -506,9 +506,9 @@ fn a_sender_on_worker_threads_appends_through_the_waker() {
     assert_eq!(driver.log_at_end(id), Some(true), "followed the tail");
 }
 
-/// More than one turn takes: each remainder has to wake the run loop
-/// again, with no other event to carry it.
-fn a_flood_from_a_sender_arrives_over_several_wakes() {
+/// More than one batch: the log's timer brings the rest, with no other
+/// event to carry it.
+fn a_flood_from_a_sender_arrives_over_several_batches() {
     let (mut driver, _action, log, id) = setup(LogView::new);
     let before = driver.log_stats(id).expect("log view");
     let sender = log.sender();
@@ -523,5 +523,5 @@ fn a_flood_from_a_sender_arrives_over_several_wakes() {
     }
     assert_eq!(driver.log_text(id).as_deref(), Some(text.as_str()));
     let edits = driver.log_stats(id).expect("log view").edits - before.edits;
-    assert!(edits >= 4, "one edit per turn, not {edits}");
+    assert!(edits >= 4, "one edit per batch, not {edits}");
 }

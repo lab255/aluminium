@@ -7,7 +7,8 @@
 //! mounting core's [`UiHandle`] (the queue and waker a
 //! [`SignalSetter`](crate::SignalSetter) uses); appends that arrive before
 //! that drain runs only add to the inbox. A drain appends at most
-//! [`DRAIN_BYTES`] and leaves the rest to a later turn of the event loop.
+//! [`DRAIN_BYTES`]; a timer of the core's, one per log, appends the rest at
+//! one batch per frame, so input and redraw get their turns.
 //!
 //! **Who owns what.** The [`Receiver`] is the UI side. The log's
 //! [`FocusHandle`] holds it, and the mounted widget holds that handle, so
@@ -20,8 +21,10 @@
 use super::trim_to_lines;
 use crate::protocol::{Mutation, Prop};
 use crate::reactive::{flush_queued, Signal};
-use crate::runtime::{current_turn, run_next_turn};
-use crate::runtime::{FocusHandle, MountObserver, UiHandle, WeakFocusHandle};
+use crate::runtime::{
+    register_timer, with_current_host, FocusHandle, MountObserver, TimerRegistration, UiHandle,
+    WeakFocusHandle,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt;
@@ -29,17 +32,22 @@ use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-/// The most text one log takes in one turn of the event loop. A native
-/// text view lays this out in a few milliseconds.
+/// The most text one log takes at a time. A native text view lays this out
+/// in a few milliseconds.
 const DRAIN_BYTES: usize = 256 * 1024;
 
-/// The most text held for a log that has not been mounted yet.
+/// How often a log with a backlog takes a batch: about once per frame.
+const FRAME_MS: u64 = 16;
+
+/// The most memory text takes for a log that has not been mounted yet.
+/// Text beyond it leaves the newest half, so that dropping old text costs
+/// little per append.
 const HELD_BYTES: usize = 1024 * 1024;
 
 /// Whether a log's widget can take text.
 #[derive(Default)]
 enum Phase {
-    /// Never mounted: hold the newest [`HELD_BYTES`].
+    /// Never mounted: hold the newest text, in [`HELD_BYTES`].
     #[default]
     Waiting,
     /// Mounted in this core: queue, and post drains to it.
@@ -53,10 +61,8 @@ struct Pending {
     phase: Phase,
     /// Counts mounts; see the module docs.
     epoch: u64,
-    /// This epoch's drain is posted and has not finished.
+    /// This epoch's drain is posted, or its timer runs.
     scheduled: bool,
-    /// The turn of the last drain, to run one per turn.
-    last_turn: Option<u64>,
     /// A `clear` came first: empty the log before appending the text.
     clear: bool,
     /// Text was dropped from the front, so the rest does not continue the
@@ -101,26 +107,46 @@ impl Pending {
         }
     }
 
-    /// Hold the text to [`HELD_BYTES`], from the start of a line if there
-    /// is one.
-    fn trim_bytes(&mut self) {
-        if self.text.len() - self.taken <= HELD_BYTES {
-            return;
-        }
-        self.compact();
-        let mut from = self.text.len() - HELD_BYTES;
-        while !self.text.is_char_boundary(from) {
-            from += 1;
-        }
-        if self.text.as_bytes()[from - 1] != b'\n' {
-            match self.text[from..].find('\n') {
-                Some(lf) if from + lf + 1 < self.text.len() => from += lf + 1,
-                _ => {}
+    /// Add `parts` within [`HELD_BYTES`] of storage, dropping the oldest
+    /// text, to the start of a line if there is one.
+    fn hold(&mut self, parts: &[&str]) {
+        let len = self.text.len();
+        let total = len + parts.iter().map(|p| p.len()).sum::<usize>();
+        if total <= HELD_BYTES {
+            if total > self.text.capacity() {
+                let grown = total.max(2 * len).min(HELD_BYTES);
+                self.text.reserve_exact(grown - len);
             }
+            for part in parts {
+                self.text.push_str(part);
+                self.newlines += newlines(part);
+            }
+        } else {
+            // Copied, never trimmed in place: that would keep the storage.
+            let old = std::mem::take(&mut self.text);
+            let mut skip = total - HELD_BYTES / 2;
+            let mut at_line_start = false;
+            self.text = String::with_capacity(HELD_BYTES / 2);
+            for piece in std::iter::once(old.as_str()).chain(parts.iter().copied()) {
+                let from = (skip.min(piece.len())..)
+                    .find(|&i| piece.is_char_boundary(i))
+                    .unwrap_or(piece.len());
+                if from > 0 {
+                    at_line_start = piece[..from].ends_with('\n');
+                }
+                self.text.push_str(&piece[from..]);
+                skip = skip.saturating_sub(piece.len());
+            }
+            if !at_line_start {
+                if let Some(lf) = self.text.find('\n') {
+                    if lf + 1 < self.text.len() {
+                        self.text.drain(..=lf);
+                    }
+                }
+            }
+            self.cut = true;
+            self.newlines = newlines(&self.text);
         }
-        self.text.drain(..from);
-        self.cut = true;
-        self.newlines = newlines(&self.text);
     }
 
     /// Take up to [`DRAIN_BYTES`], ending after a line if one ends there.
@@ -207,9 +233,9 @@ fn post(drain: Option<(UiHandle, Drain)>) {
     }
 }
 
-/// A posted drain. Dropped before it ran (its core refused it, or ended
-/// with it queued), it closes the inbox it belongs to: that mount will
-/// never show anything again.
+/// A posted drain, then owned by the timer that finishes it. Dropped before
+/// it is done (its core refused it, or ended), it closes the inbox it
+/// belongs to: that mount will never show anything again.
 struct Drain {
     inbox: Arc<Inbox>,
     epoch: u64,
@@ -230,30 +256,55 @@ impl Drop for Drain {
 }
 
 impl Drain {
-    /// On the UI thread: append what the senders queued.
+    /// On the UI thread, posted: append what the senders queued, or the
+    /// first batch of it, leaving the rest to a timer.
     fn run(mut self) {
+        if !self.step() {
+            self.done = true;
+            return;
+        }
+        if !with_current_host(|host, _, _| host.capabilities().timers).unwrap_or(false) {
+            while self.step() {}
+            self.done = true;
+            return;
+        }
+        let Some((_, receiver)) = target(&self.inbox) else {
+            return;
+        };
+        let ui = match &self.inbox.lock().phase {
+            Phase::Mounted(ui) => Some(ui.clone()),
+            _ => None,
+        };
+        let owner = Rc::downgrade(&receiver);
+        let timer = register_timer(FRAME_MS, move || {
+            if !self.done && !self.step() {
+                self.done = true;
+                if let Some(receiver) = owner.upgrade() {
+                    receiver.stop_timer();
+                }
+            }
+        });
+        // Refused by a core that is quitting: that dropped the drain.
+        if let Ok(timer) = timer {
+            *receiver.timer.borrow_mut() = Some(timer);
+            // The timer starts with this batch's mutations. If a panic
+            // discards the batch, this wakes the backend to send them.
+            if let Some(ui) = ui {
+                let _ = ui.run_on_ui(|| {});
+            }
+        }
+    }
+
+    /// Append one batch. Returns whether there is more.
+    fn step(&self) -> bool {
         // Effects already queued run first, as before any append: they may
         // unmount or clear the log.
         flush_queued();
-        let target = RECEIVERS.with(|r| {
-            let receivers = r.borrow();
-            let (focus, receiver) = receivers.get(&self.inbox.id)?;
-            Some((focus.upgrade()?, receiver.upgrade()?))
-        });
-        let turn = current_turn();
         let (clear, cut, text, more) = {
             let mut pending = self.inbox.lock();
             if pending.epoch != self.epoch {
-                self.done = true;
-                return;
+                return false;
             }
-            if turn.is_some() && pending.last_turn == turn {
-                // Posted by a send that came after this turn's drain.
-                drop(pending);
-                run_next_turn(move || self.run());
-                return;
-            }
-            pending.last_turn = turn;
             pending.trim_lines();
             let clear = std::mem::take(&mut pending.clear);
             let cut = std::mem::take(&mut pending.cut);
@@ -261,7 +312,7 @@ impl Drain {
             pending.scheduled = pending.has_work();
             (clear, cut, text, pending.scheduled)
         };
-        if let Some((focus, receiver)) = target {
+        if let Some((focus, receiver)) = target(&self.inbox) {
             if clear {
                 receiver.clear_shown(&focus);
             }
@@ -269,16 +320,17 @@ impl Drain {
                 receiver.deliver(&focus, cut, text);
             }
         }
-        self.done = true;
-        if more {
-            let next = Drain {
-                inbox: self.inbox.clone(),
-                epoch: self.epoch,
-                done: false,
-            };
-            run_next_turn(move || next.run());
-        }
+        more
     }
+}
+
+/// The mounted log `inbox` delivers to, on its UI thread.
+fn target(inbox: &Inbox) -> Option<(FocusHandle, Rc<Receiver>)> {
+    RECEIVERS.with(|r| {
+        let receivers = r.borrow();
+        let (focus, receiver) = receivers.get(&inbox.id)?;
+        Some((focus.upgrade()?, receiver.upgrade()?))
+    })
 }
 
 thread_local! {
@@ -302,8 +354,10 @@ pub(super) struct Receiver {
     cap: Cell<u32>,
     /// The log's last line has no LF yet.
     open: Cell<bool>,
-    /// The same, for the text the last view was built with.
-    built_open: Cell<bool>,
+    /// The same, for the text the last view was built with, if any.
+    built_open: Cell<Option<bool>>,
+    /// Appends a backlog (see [`Drain::run`]).
+    timer: RefCell<Option<TimerRegistration>>,
 }
 
 fn is_open(text: &str) -> bool {
@@ -321,7 +375,8 @@ impl Receiver {
             fallback: RefCell::default(),
             cap: Cell::new(0),
             open: Cell::new(false),
-            built_open: Cell::new(false),
+            built_open: Cell::new(None),
+            timer: RefCell::default(),
         })
     }
 
@@ -339,10 +394,18 @@ impl Receiver {
     pub(super) fn built(&self, cap: u32, initial: &str) {
         self.cap.set(cap);
         self.inbox.lock().cap = cap;
-        self.built_open.set(is_open(initial));
+        self.built_open
+            .set((!initial.is_empty()).then(|| is_open(initial)));
         // A rebuild that keeps the widget appends `initial` to it.
         if !initial.is_empty() {
             self.open.set(is_open(initial));
+        }
+    }
+
+    fn stop_timer(&self) {
+        let timer = self.timer.borrow_mut().take();
+        if let Some(timer) = timer {
+            timer.cancel();
         }
     }
 
@@ -416,40 +479,45 @@ impl Receiver {
 }
 
 impl MountObserver for Receiver {
-    fn mounted(&self, handle: &FocusHandle, ui: UiHandle, reused: bool) {
-        // A reused widget may show another log's unfinished line.
-        self.open.set(reused || self.built_open.get());
+    fn mounted(&self, handle: &FocusHandle, ui: UiHandle, previous: Option<Rc<dyn MountObserver>>) {
+        // A reused widget keeps its text, and has the view's added.
+        let shown = previous.is_some_and(|previous| previous.ends_mid_line());
+        self.open.set(self.built_open.get().unwrap_or(shown));
         RECEIVERS.with(|r| {
             r.borrow_mut()
                 .insert(self.inbox.id, (handle.downgrade(), self.me.clone()))
         });
         let drain = {
             let mut pending = self.inbox.lock();
-            if matches!(pending.phase, Phase::Waiting) {
-                pending.trim_bytes();
-            } else {
+            if !matches!(pending.phase, Phase::Waiting) {
                 // Sent to the view before this one.
                 pending.empty();
             }
             pending.phase = Phase::Mounted(ui);
             pending.epoch += 1;
             pending.scheduled = false;
-            pending.last_turn = None;
             self.inbox.schedule(&mut pending)
         };
+        // Of a mount this one replaced, perhaps in another core.
+        self.stop_timer();
         post(drain);
     }
 
-    fn unmounted(&self) {
+    fn unmounted(&self) -> Option<u64> {
         let _ = RECEIVERS.try_with(|r| r.borrow_mut().remove(&self.inbox.id));
         self.inbox.close();
+        self.timer.borrow_mut().take().map(|timer| timer.id)
+    }
+
+    fn ends_mid_line(&self) -> bool {
+        self.open.get()
     }
 }
 
 /// Neither a handle nor a view of the log is left.
 impl Drop for Receiver {
     fn drop(&mut self) {
-        self.unmounted();
+        let _ = self.unmounted();
     }
 }
 
@@ -461,16 +529,17 @@ impl Drop for Receiver {
 /// thread appends what is queued the next time it drains its work (a
 /// backend does this when its waker fires), batched like an event handler.
 /// Many appends before a drain cost one wake and one append. A log takes at
-/// most 256 KiB per turn of the event loop, and the rest in later turns, so
-/// a flood leaves the UI responsive. Text from one sender arrives in the
+/// most 256 KiB at a time and the rest at one such batch per frame, so a
+/// backlog leaves the UI responsive. Text from one sender arrives in the
 /// order it was sent; text from different senders interleaves in the order
 /// the appends were made. The log's line cap and follow-tail apply as to
 /// any append; under a cap, the queue keeps at most about twice the cap.
 ///
 /// **What a sender's text needs is a mounted view:**
 ///
-/// * Before the log's view is first mounted, text is held for it: the
-///   newest 1 MiB, and no more than the view's line cap.
+/// * Before the log's view is first mounted, text is held for it in at most
+///   1 MiB of memory. Beyond that the oldest goes, down to the newest
+///   512 KiB. The view's line cap applies too.
 /// * While the view is mounted, text is delivered.
 /// * Once the view is destroyed (its window closed, or a rebuild removed
 ///   it), text is dropped, queued text included, even if the app keeps the
@@ -577,16 +646,17 @@ impl LogSender {
             if matches!(pending.phase, Phase::Gone) {
                 return;
             }
-            for part in parts {
-                pending.text.push_str(part);
-                pending.newlines += newlines(part);
+            if matches!(pending.phase, Phase::Waiting) {
+                pending.hold(parts);
+            } else {
+                for part in parts {
+                    pending.text.push_str(part);
+                    pending.newlines += newlines(part);
+                }
             }
             // Twice the limit before trimming, so it costs little per send.
             if pending.newlines / 2 > pending.cap as usize {
                 pending.trim_lines();
-            }
-            if matches!(pending.phase, Phase::Waiting) && pending.text.len() > 2 * HELD_BYTES {
-                pending.trim_bytes();
             }
             self.inbox.schedule(&mut pending)
         };
@@ -642,6 +712,22 @@ mod tests {
     }
 
     #[test]
+    fn a_panic_between_batches_releases_the_backlog_when_the_core_ends() {
+        let log = LogHandle::new();
+        let core = showing(&log);
+        core.set_capabilities(crate::headless::headless_capabilities());
+        let sender = log.sender();
+        sender.append("x".repeat(4 * DRAIN_BYTES));
+        core.handle().run_on_ui(|| panic!("between")).unwrap();
+        assert_eq!(core.flush(), [Mutation::Quit]);
+        // The ended core is still held.
+        assert_eq!(held(&sender), (0, false));
+        sender.append("x".repeat(100_000));
+        assert_eq!(held(&sender), (0, false));
+        drop(core);
+    }
+
+    #[test]
     fn destroying_the_view_releases_the_text() {
         let log = LogHandle::new();
         let core = showing(&log);
@@ -666,5 +752,40 @@ mod tests {
         assert!(sender.is_alive(), "the old drain closed the new mount");
         second.flush();
         assert_eq!(held(&sender), (0, false), "delivered");
+    }
+
+    #[test]
+    fn text_held_before_the_first_mount_takes_bounded_memory() {
+        let bounded = |sender: &LogSender, at_least: usize| {
+            let pending = sender.inbox.lock();
+            let (len, capacity) = (pending.text.len(), pending.text.capacity());
+            assert!(capacity <= HELD_BYTES, "{capacity} bytes of storage");
+            assert!(len >= at_least, "{len} bytes held");
+        };
+        // One append past the bound, and one far past it.
+        for size in [HELD_BYTES * 3 / 2, 32 * HELD_BYTES] {
+            let log = LogHandle::new();
+            let sender = log.sender();
+            sender.append("é".repeat(size / 2) + "end");
+            bounded(&sender, HELD_BYTES / 2 - 2);
+            assert!(sender.inbox.lock().text.ends_with("end"));
+        }
+        // Many small ones, checked all along.
+        let log = LogHandle::new();
+        let sender = log.sender();
+        for i in 0..40_000 {
+            sender.append_line(format!("line {i:06} {}", "x".repeat(100)));
+            bounded(&sender, if i > 10_000 { HELD_BYTES / 2 - 120 } else { 0 });
+        }
+        {
+            let pending = sender.inbox.lock();
+            assert_eq!(pending.newlines, newlines(&pending.text));
+        }
+        // Up to the bound, nothing is dropped.
+        let log = LogHandle::new();
+        let sender = log.sender();
+        sender.append("a".repeat(HELD_BYTES - 1));
+        sender.append("b");
+        bounded(&sender, HELD_BYTES);
     }
 }

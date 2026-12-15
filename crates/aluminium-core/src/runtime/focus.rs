@@ -54,12 +54,20 @@ struct FocusSlot {
 /// Follows the widget a [`FocusHandle`] is bound to (a log view's
 /// receiver).
 pub(crate) trait MountObserver {
-    /// `handle` was bound to a widget of `ui`'s core. `reused`: the widget
-    /// already existed, and shows what its previous handle gave it.
-    fn mounted(&self, handle: &FocusHandle, ui: super::UiHandle, reused: bool);
-    /// The widget was destroyed, or took another handle. The core may be
-    /// borrowed: do not call into it, or run app code.
-    fn unmounted(&self);
+    /// `handle` was bound to a widget of `ui`'s core. `previous`: what the
+    /// widget's previous handle told, when the widget already existed.
+    fn mounted(
+        &self,
+        handle: &FocusHandle,
+        ui: super::UiHandle,
+        previous: Option<Rc<dyn MountObserver>>,
+    );
+    /// The widget was destroyed, or took another handle. Returns a timer of
+    /// the widget's core to stop. That core may be borrowed: do not call
+    /// into it, or run app code.
+    fn unmounted(&self) -> Option<u64>;
+    /// Whether the widget's text ends in an unfinished line.
+    fn ends_mid_line(&self) -> bool;
 }
 
 /// A [`FocusHandle`] that does not keep its binding alive.
@@ -213,12 +221,17 @@ pub(super) fn bind(core: &Rc<RefCell<CoreInner>>, id: WidgetId, handle: Option<F
         Some(h) => core.borrow_mut().focus_handles.insert(id, h.clone()),
         None => core.borrow_mut().focus_handles.remove(&id),
     };
-    let reused = previous.is_some();
+    let mut told = None;
     if let Some(previous) = previous {
         if handle.as_ref().is_some_and(|h| h.same(&previous)) {
             return;
         }
-        unbind(&previous, id);
+        told = previous.slot.observer.borrow().clone();
+        let timer = unbind(&previous, id, core.as_ptr());
+        if timer.is_some() {
+            core.borrow_mut().stop_timer(timer);
+            super::context::release_parked(core);
+        }
         // The widget outlives the build that bound `previous`: its
         // component state carries over to the new handle.
         let state = previous.slot.carry.borrow_mut().take();
@@ -236,20 +249,29 @@ pub(super) fn bind(core: &Rc<RefCell<CoreInner>>, id: WidgetId, handle: Option<F
         let observer = handle.slot.observer.borrow().clone();
         if let Some(observer) = observer {
             let shared = core.borrow().shared.clone();
-            observer.mounted(&handle, super::UiHandle { shared }, reused);
+            observer.mounted(&handle, super::UiHandle { shared }, told);
         }
     }
 }
 
-/// Detach `handle` from `id` (the widget is going away or rebinding).
-pub(super) fn unbind(handle: &FocusHandle, id: WidgetId) {
+/// Detach `handle` from widget `id` of `core` (the widget is going away or
+/// rebinding). Does nothing if the handle is bound elsewhere by now: to
+/// another widget, or to one of another core, whose ids may be the same.
+/// `core` is only compared, as it may be borrowed. Returns a timer of that
+/// core for the caller to stop.
+pub(super) fn unbind(handle: &FocusHandle, id: WidgetId, core: *const CoreInner) -> Option<u64> {
     let mut target = handle.slot.target.borrow_mut();
-    if target.as_ref().is_some_and(|(bound, _)| *bound == id) {
-        *target = None;
-        drop(target);
-        let observer = handle.slot.observer.borrow().clone();
-        if let Some(observer) = observer {
-            observer.unmounted();
-        }
+    let bound = target.as_ref().is_some_and(|(bound, owner)| {
+        *bound == id
+            && owner
+                .upgrade()
+                .is_some_and(|owner| std::ptr::eq(owner.as_ptr(), core))
+    });
+    if !bound {
+        return None;
     }
+    *target = None;
+    drop(target);
+    let observer = handle.slot.observer.borrow().clone();
+    observer.and_then(|observer| observer.unmounted())
 }
