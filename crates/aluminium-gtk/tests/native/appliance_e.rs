@@ -197,8 +197,12 @@ pub const CASES: &[Case] = &[
         status_a_click_on_an_entry_of_a_replaced_menu_runs_the_one_the_user_saw,
     ),
     (
-        "status_a_rebuild_that_reads_the_same_updates_the_menu_in_place",
-        status_a_rebuild_that_reads_the_same_updates_the_menu_in_place,
+        "status_a_rebuild_that_reads_the_same_leaves_the_open_menu_alone",
+        status_a_rebuild_that_reads_the_same_leaves_the_open_menu_alone,
+    ),
+    (
+        "status_a_click_on_its_way_runs_the_entry_as_the_user_saw_it",
+        status_a_click_on_its_way_runs_the_entry_as_the_user_saw_it,
     ),
     (
         "status_a_new_menu_waits_while_the_host_shows_the_old_one",
@@ -1687,11 +1691,44 @@ fn status_a_click_on_an_entry_of_a_replaced_menu_runs_the_one_the_user_saw() {
     );
 }
 
+/// A click names an entry by its id, and reaches the app some time after
+/// the user made it. The app has rebuilt the menu meanwhile, to one that
+/// reads the same, or disabled the entry: the click runs what the entry
+/// stood for when the user saw it.
+fn status_a_click_on_its_way_runs_the_entry_as_the_user_saw_it() {
+    let _watcher = Watcher::start();
+    let (poll, on) = (signal(0u32), signal(true));
+    let ran: Rc<RefCell<Vec<u32>>> = Rc::default();
+    let r = ran.clone();
+    let mut driver = boot(status_app(move || {
+        let (n, r) = (poll.get(), r.clone());
+        let stop = MenuItem::new("Stop", move || r.borrow_mut().push(n));
+        let never = MenuItem::new("Never", || panic!("a disabled entry ran")).enabled(false);
+        StatusItem::new("Tray").menu(Menu::new("Tray").item(stop.enabled(on)).item(never))
+    }));
+    let seen = entry(&mut driver, "Stop").expect("Stop");
+    ui_now(&mut driver, move || poll.set(1));
+    menu_event(&mut driver, seen, "clicked");
+    assert_eq!(*ran.borrow(), [0], "the entry the user saw");
+    let new = entry(&mut driver, "Stop").expect("Stop");
+    assert_ne!(new, seen, "the new entry has an id of its own");
+    menu_event(&mut driver, 0, "opened");
+    ui_now(&mut driver, move || on.set(false));
+    menu_event(&mut driver, new, "clicked");
+    assert_eq!(*ran.borrow(), [0, 1], "it was enabled when clicked");
+    let never = entry(&mut driver, "Never").expect("Never");
+    menu_event(&mut driver, never, "clicked");
+    // Long after, the host shows it disabled: a click is no choice.
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    menu_event(&mut driver, new, "clicked");
+    assert_eq!(*ran.borrow(), [0, 1]);
+}
+
 /// A rebuild that only changes the items' states (a poll that refreshes
-/// them) keeps the entries' ids and the layout's revision, so a host that
-/// has the menu open does not build it again; the states change and a
-/// click runs the newest handler.
-fn status_a_rebuild_that_reads_the_same_updates_the_menu_in_place() {
+/// them) keeps the entries' ids and the layout's revision while the host
+/// shows the menu, so it does not build it again; once the menu closes,
+/// the states change and a click runs the newest handler.
+fn status_a_rebuild_that_reads_the_same_leaves_the_open_menu_alone() {
     let _watcher = Watcher::start();
     let poll = signal(0u32);
     let ran = Rc::new(Cell::new(None::<u32>));
@@ -1717,6 +1754,7 @@ fn status_a_rebuild_that_reads_the_same_updates_the_menu_in_place() {
     };
     let before = layout(&mut driver);
     let stop = find_label(&before.child_value(1), "Stop").expect("Stop");
+    menu_event(&mut driver, 0, "opened");
     ui_now(&mut driver, move || poll.set(1));
     driver.pump(SETTLE);
     let after = layout(&mut driver);
@@ -1726,6 +1764,7 @@ fn status_a_rebuild_that_reads_the_same_updates_the_menu_in_place() {
         "the layout was replaced"
     );
     assert_eq!(find_label(&after.child_value(1), "Stop"), Some(stop));
+    menu_event(&mut driver, 0, "closed");
     driver
         .choose_status_menu_item(ITEM, "Stop")
         .expect("choose");

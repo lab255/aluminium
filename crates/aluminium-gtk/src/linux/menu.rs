@@ -87,9 +87,9 @@ pub(crate) struct Context {
     popover: gtk4::PopoverMenu,
     actions: gio::SimpleActionGroup,
     items: RefCell<HashMap<MenuItemId, NativeMenuItem>>,
-    /// The item chosen, set by its action before the popover reports
-    /// `closed`.
-    chosen: Cell<Option<MenuItemId>>,
+    /// The item chosen, as it was then, set by its action before the
+    /// popover reports `closed`.
+    chosen: RefCell<Option<NativeMenuItem>>,
     /// Closed by the backend for the core (retired, replaced, its widget
     /// destroyed): report nothing.
     retired: Cell<bool>,
@@ -322,9 +322,12 @@ pub(super) fn install_bar(shared: &Rc<Shared>, window: WindowId) {
         let item = current.get(&item.id).unwrap_or(item);
         let weak = weak.clone();
         menu.actions.add_action(&action(item, move |id| {
-            if let Some(shared) = weak.upgrade() {
+            let Some(shared) = weak.upgrade() else { return };
+            // The item as it is now, when the user chooses it.
+            let item = shared.menus.borrow().bar_items.get(&id).cloned();
+            if let Some(item) = item {
                 // After the menu has closed, from the loop.
-                glib::idle_add_local_once(move || choose_bar_item(&shared, id, Some(window)));
+                glib::idle_add_local_once(move || choose_bar_item(&shared, &item, window));
             }
         }));
     }
@@ -343,17 +346,13 @@ pub(super) fn install_bar(shared: &Rc<Shared>, window: WindowId) {
     }
 }
 
-/// The user chose bar item `id` (from `window`'s bar, or by its shortcut
-/// there): report it or perform its role. An item replaced since, or now
-/// disabled, does nothing.
-fn choose_bar_item(shared: &Rc<Shared>, id: MenuItemId, window: Option<WindowId>) {
-    let item = shared.menus.borrow().bar_items.get(&id).cloned();
-    let Some(item) = item.filter(|item| item.enabled) else {
-        return;
-    };
+/// The user chose `item` from `window`'s bar: report it or perform its
+/// role. GTK activates only an enabled item, so one disabled since runs;
+/// the core drops one of a bar replaced since.
+fn choose_bar_item(shared: &Rc<Shared>, item: &NativeMenuItem, window: WindowId) {
     // The key window: the one whose bar was used, if it is still open.
-    let window = window.filter(|w| shared.state.borrow().windows.contains_key(w));
-    activate(shared, &item, window);
+    let window = Some(window).filter(|w| shared.state.borrow().windows.contains_key(w));
+    activate(shared, item, window);
 }
 
 /// Report an app item, or perform a role item natively.
@@ -700,7 +699,7 @@ fn present_context(shared: &Rc<Shared>, pending: PendingContext) {
         popover: popover.clone(),
         actions: actions.clone(),
         items: RefCell::new(items.iter().map(|i| (i.id, i.clone())).collect()),
-        chosen: Cell::new(None),
+        chosen: RefCell::new(None),
         retired: Cell::new(false),
         ended: Cell::new(false),
     });
@@ -708,7 +707,8 @@ fn present_context(shared: &Rc<Shared>, pending: PendingContext) {
         let weak = Rc::downgrade(&context);
         actions.add_action(&action(item, move |id| {
             if let Some(context) = weak.upgrade() {
-                context.chosen.set(Some(id));
+                let item = context.items.borrow().get(&id).cloned();
+                context.chosen.replace(item);
             }
         }));
     }
@@ -758,11 +758,7 @@ fn finish(shared: &Rc<Shared>, context: &Rc<Context>) {
     if context.ended.replace(true) || context.retired.get() {
         return;
     }
-    let chosen = context
-        .chosen
-        .get()
-        .and_then(|id| context.items.borrow().get(&id).cloned())
-        .filter(|item| item.enabled);
+    let chosen = context.chosen.take();
     let window = Some(context.window).filter(|w| shared.state.borrow().windows.contains_key(w));
     match chosen {
         Some(item) if item.action => activate(shared, &item, window),

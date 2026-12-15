@@ -37,6 +37,10 @@ pub const CASES: &[Case] = &[
         choosing_a_menu_bar_item_runs_its_handler,
     ),
     (
+        "a_menu_item_disabled_after_the_choice_still_runs",
+        a_menu_item_disabled_after_the_choice_still_runs,
+    ),
+    (
         "menu_item_state_follows_the_app",
         menu_item_state_follows_the_app,
     ),
@@ -492,6 +496,74 @@ fn choosing_a_menu_bar_item_runs_its_handler() {
         .unwrap();
     driver.pump(SETTLE);
     assert_eq!(*log.borrow(), ["save", "pdf"]);
+}
+
+/// The choice of a bar or context menu item is reported from the loop, once
+/// the menu has closed. An item the app disables in between was enabled
+/// when the user chose it: it runs.
+fn a_menu_item_disabled_after_the_choice_still_runs() {
+    let log = log();
+    let on = signal(true);
+    let (bar, context) = (log.clone(), log.clone());
+    let mut driver = boot(
+        App::new()
+            .window(
+                Window::new("Menus", move || {
+                    let l = context.clone();
+                    Surface::new()
+                        .height(60.0)
+                        .context_menu(move || {
+                            Menu::new("")
+                                .item(MenuItem::new("Rename", push(&l, "rename")).enabled(on))
+                        })
+                        .into()
+                })
+                .size(400.0, 240.0),
+            )
+            .menu_bar(move || {
+                MenuBar::new().menu(
+                    Menu::new("File").item(MenuItem::new("Save", push(&bar, "save")).enabled(on)),
+                )
+            }),
+    );
+    // What GTK does with a click on the item in `group`: activates its
+    // action (ids are small, and only one is in the group).
+    let choose = |from: &gtk4::Widget, group: &str| {
+        let ids = 1..50;
+        let chosen = ids.filter(|id| {
+            from.activate_action(&format!("{group}.item-{id}"), None)
+                .is_ok()
+        });
+        assert_eq!(chosen.count(), 1, "one item in {group}");
+    };
+    let window = driver.window(MAIN).expect("the window");
+    choose(window.upcast_ref(), "alu");
+    on.set(false);
+    driver.flush();
+    driver.pump(SETTLE);
+    assert_eq!(*log.borrow(), ["save"]);
+
+    on.set(true);
+    driver.flush();
+    let surface = driver
+        .widgets()
+        .into_iter()
+        .find(|(_, kind)| *kind == aluminium_core::protocol::WidgetKind::Surface)
+        .expect("the surface")
+        .0;
+    driver.secondary_click(surface).unwrap();
+    driver.pump(SETTLE);
+    let popover = descendants(window.upcast_ref())
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk4::PopoverMenu>().ok())
+        .find(|p| p.is_mapped())
+        .expect("the context menu");
+    choose(popover.upcast_ref(), "ctx");
+    popover.popdown();
+    on.set(false);
+    driver.flush();
+    driver.pump(SETTLE);
+    assert_eq!(*log.borrow(), ["save", "rename"]);
 }
 
 fn menu_item_state_follows_the_app() {
