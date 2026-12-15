@@ -1773,6 +1773,9 @@ scroll view holding a label.
   (`0`: no limit). The view must stay responsive at 10,000 lines.
 * `Prop::FollowTail(true)` scrolls to the end after an append, unless the
   user has scrolled up. Scrolling back to the end resumes following.
+  Following moves the view down only: it keeps the user's horizontal
+  scroll position. `AppendText` can arrive before the widget's first
+  `SetFrame`; a log not laid out yet counts as at its end.
 * `Prop::Wrap(true)` (the core's default) wraps long lines at the view's
   width, with no horizontal scrolling. `Prop::Wrap(false)` keeps each
   line on one line: the view is as wide as its longest line and scrolls

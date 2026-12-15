@@ -631,6 +631,11 @@ impl LogSender {
     /// the log was dropped without ever being mounted. It turns true again
     /// if the app mounts the same handle in a new view, so a worker whose
     /// log may come back should keep going rather than stop on false.
+    ///
+    /// It is a snapshot to poll, not a shutdown signal: a worker blocked
+    /// reading a silent pipe never gets to ask. Stop what the worker waits
+    /// on from [`on_cleanup`](crate::on_cleanup) instead, as the
+    /// [`LogView`](super::LogView) example does.
     pub fn is_alive(&self) -> bool {
         match &self.inbox.lock().phase {
             Phase::Waiting => true,

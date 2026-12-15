@@ -276,8 +276,12 @@ impl LogView {
         buffer.delete(&mut start, &mut cut);
         self.state.trimmed.set(self.state.trimmed.get() + excess);
         if keep {
+            // Down only: `scroll_to_mark` would also go to the line's
+            // start, losing the column the user scrolled to.
+            let line = buffer.iter_at_mark(&self.reading);
+            let (top, _) = self.view.line_yrange(&line);
             self.state.moving.set(true);
-            self.view.scroll_to_mark(&self.reading, 0.0, true, 0.0, 0.0);
+            self.scrolled.vadjustment().set_value(f64::from(top));
             self.state.moving.set(false);
         }
     }
