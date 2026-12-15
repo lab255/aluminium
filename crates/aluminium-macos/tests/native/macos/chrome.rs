@@ -662,9 +662,8 @@ impl Drop for RevealAlways {
 /// Whatever the app or the user focuses while a toolbar search field
 /// widens keeps the focus; with no such choice the field has it, and a
 /// choice of the field itself counts too. `beginSearchInteraction`, which
-/// a field that is not on screen needs (macOS 26 can show its item as a
-/// button), focuses the field once more when its animation ends, so every
-/// case runs with it too.
+/// a field that is not in the window needs, focuses the field once more
+/// when its animation ends, so every case runs with it too.
 fn a_later_focus_choice_wins_over_a_toolbar_search_reveal() {
     type Choice = fn(&mut MacosTestDriver, WidgetId);
     let focus: Choice = |driver, body| driver.perform(body, NativeAction::Focus);

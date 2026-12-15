@@ -768,9 +768,9 @@ impl ToolbarDelegate {
     /// The field becomes its window's first responder, as
     /// `Mutation::Focus` does for a widget, and AppKit widens an item it
     /// had squeezed. Only a field that is in no window needs
-    /// `beginSearchInteraction` to bring it on screen: macOS 26 shows an
-    /// item as its search button in a narrow toolbar. (For an item in the
-    /// overflow menu it does nothing.) It is used only in the key window,
+    /// `beginSearchInteraction` to bring it on screen, as for an item that
+    /// AppKit shows as a search button. (For one in the overflow menu it
+    /// does nothing on macOS 26 and 27.) It is used only in the key window,
     /// as it makes its window key, and focus never activates. It is not
     /// used otherwise because it focuses the field again when its animation
     /// ends, about 0.2 s later; [`ToolbarSearchField`] stops that from
