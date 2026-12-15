@@ -9,6 +9,7 @@
 use std::cell::{Cell, RefCell};
 use std::ptr::NonNull;
 use std::rc::Rc;
+use std::time::Duration;
 
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
@@ -753,13 +754,25 @@ fn a_click_queued_behind_the_choice_opens_the_updated_menu() {
         Menu::new("").item(MenuItem::new(title, move || {
             let item = item.borrow();
             let item = item.as_ref().expect("the status item");
+            // The release of the click that opened the menu, without which
+            // AppKit ignores the press, as no user's.
+            click_the_status_item(item, NSEventType::LeftMouseUp);
             reopen.set(click_the_status_item(item, NSEventType::LeftMouseDown));
         }))
     }));
     *status.borrow_mut() = driver.status_item(only_item(&driver));
+    // The system places the item in its own time, or never.
+    driver.pump_until(Duration::from_secs(2), |_| {
+        let item = status.borrow();
+        let button = item.as_ref().and_then(|item| item.button(mtm()));
+        let window = button.and_then(|button| button.window());
+        window.is_some_and(|window| window.frame().size.height > 0.0)
+    });
     let set = driver.core().handle().setter(&count);
     let seen: Rc<RefCell<Option<String>>> = Rc::default();
     let (titles, opened) = (seen.clone(), again.clone());
+    let done = Rc::new(Cell::new(false));
+    let finished = done.clone();
     let openings = Rc::new(Cell::new(0));
     let opening = openings.clone();
     let count_it = block2::RcBlock::new(move |_: NonNull<NSNotification>| {
@@ -778,17 +791,20 @@ fn a_click_queued_behind_the_choice_opens_the_updated_menu() {
             first(menu).accessibilityPerformPress();
             let (titles, opened) = (titles.clone(), opened.clone());
             let (old, status) = (menu.retain(), status.clone());
+            let finished = finished.clone();
             // Set by the choice: the next menu tracked is the reopened one.
+            // Any later one closes too, so that none stays on screen.
             while_tracking(move |_| {
                 if opened.get() {
                     let new = status.borrow().as_ref().and_then(|item| item.menu(mtm()));
                     let new = new.expect("the new menu");
                     // What is on screen, of the two: the first to open.
                     let on_screen = if is_open(&old) { &old } else { &new };
-                    titles.borrow_mut().replace(title(&first(on_screen)));
+                    let title = title(&first(on_screen));
+                    titles.borrow_mut().get_or_insert(title);
                     on_screen.cancelTracking();
                 }
-                opened.get()
+                finished.get()
             });
         }
         _ => {}
@@ -798,12 +814,13 @@ fn a_click_queued_behind_the_choice_opens_the_updated_menu() {
     // and a queued event opens no status menu. Later it does, in its own
     // time: `pump` returns as soon as nothing happens.
     if again.get() && macos_major() >= 27 {
-        wait_for(&mut driver, "the second opening", |_| openings.get() == 2);
+        wait_for(&mut driver, "the second opening", |_| openings.get() >= 2);
         driver.pump(SETTLE);
     }
+    done.set(true);
     // SAFETY: the observer the centre returned.
     unsafe { center.removeObserver((*observer).as_ref()) };
-    let opened_again = openings.get() == 2;
+    let opened_again = openings.get() >= 2;
     assert!(opened_again || !again.get() || macos_major() < 27);
     if opened_again {
         assert_eq!(seen.borrow().as_deref(), Some("Item 1"));
