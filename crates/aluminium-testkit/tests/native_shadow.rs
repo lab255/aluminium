@@ -59,7 +59,7 @@ mod native {
         NavigationSplit, Settings, SettingsPane, Sidebar, SidebarItem, SidebarSection,
     };
     use aluminium_core::prelude::*;
-    use aluminium_testkit::{DriverTarget, TestDriverExt};
+    use aluminium_testkit::{DriverTarget, HeadlessTarget, TestDriverExt};
 
     type CaseFn = fn() -> Result<(), String>;
     pub const CASES: &[(&str, CaseFn)] = &[
@@ -123,15 +123,17 @@ mod native {
                  reference {reference:?}"
             ));
         }
-        let settings = target
-            .shadow
-            .ui
-            .widgets
-            .values()
-            .any(|w| w.kind == aluminium_core::WidgetKind::Button && w.text == "Settings");
-        if settings != cfg!(target_os = "windows") {
+        // The case is only a test of that where the platform does add a
+        // widget: there, a reference left on the core's default platform
+        // numbers them otherwise. (The button is a drawn one on Windows, so
+        // it is told by its effect on the ids, not by a widget kind.)
+        let default = HeadlessTarget::new(app());
+        let same = native == default.ui.core().document_order();
+        if same == cfg!(target_os = "windows") {
             return Err(format!(
-                "the sidebar's Settings button is Windows' alone, but here it is {settings}"
+                "Windows alone adds a Settings button to the sidebar, but here the default \
+                 platform numbers the widgets {}",
+                if same { "the same" } else { "differently" }
             ));
         }
         Ok(())
