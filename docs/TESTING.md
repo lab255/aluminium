@@ -13,7 +13,7 @@ how to extend it. The plan behind it is section 3.5 of
 | 1. Native conformance | The same scenarios against each real backend through its `BackendTestDriver`, compared with headless after every step | `aluminium-testkit` (`conformance`, `native`, `tests/conformance.rs`) | runs on all three OSes; per-platform expected failures in `tests/conformance/expected-fail/` |
 | 2. Accessibility snapshots | Platform accessibility tree compared with the headless tree | `aluminium-testkit` (`a11y`) | format, comparison and scenarios exist; each backend's driver dump arrives with its Phase B |
 | 2+. Polish assertions | Spacing on the scale, margins, form columns, leading edges, clipped text, hit targets, pixel grid, button order, contrast, under each platform preset | `aluminium-testkit` (`polish`, `tests/polish.rs`, `tests/polish_native.rs`) | blocking: headless under every preset, and on layouts read back natively on all three OSes |
-| 3. Visual snapshots | Layout, then pixels, against baselines per runner image | `aluminium-testkit` (`visual`, `tests/visual.rs`), `tests/visual/baselines/` | report-only in wave 3 (D6); native captures on all three OSes |
+| 3. Visual snapshots | Layout, then pixels, against baselines per runner image | `aluminium-testkit` (`visual`, `tests/visual.rs`), `tests/visual/baselines/` | headless layouts gate on all three OSes; native captures are report-only (D6) |
 | — Benchmarks | Reconcile and layout of a 1,000-row list | `aluminium-testkit/benches/list.rs` | blocking above +50% against the base branch |
 
 Native smoke runs (every example started on the real backend and closed by
@@ -187,7 +187,8 @@ rule (§4.0). Suppose your change alters them or adds an example:
 1. Run the bless command locally and review the diff.
 2. List the affected files under "Cross-workstream requests" in your PR.
 
-WS-7 then commits them, or the owner approves committing them in your PR.
+WS-7 then commits them, or the coordinator approves committing them in
+your PR.
 Nothing else in the test kit changes for a new example.
 
 ### The reconciler oracle
@@ -299,11 +300,16 @@ platforms legitimately differ about the first responder of a new window.
 Each `a11y` step compares the accessibility trees (below).
 
 **Expected failures.** A scenario a backend cannot pass yet is listed in
-`tests/conformance/expected-fail/<platform>.txt` with the exact failure:
+`tests/conformance/expected-fail/<platform>.txt` with the exact failure and
+its owner, the workstream whose change will remove the line:
 
 ```text
-<scenario>: step <n> <kind> — <reason>
+<scenario>: step <n> <kind> — <reason> (owner WS-<n>[, WS-<m>...])
 ```
+
+The same file lists the native visual scenes the platform cannot capture,
+as `visual/<scene>: …`. A line without a reason or an owner does not parse,
+and a run prints its expected failures by owner.
 
 `<n>` is the failing step's index (from 0, as failure messages print it).
 `<kind>` is the `FailureKind` the runner gives every failure:
@@ -338,8 +344,8 @@ cannot start) fails the run, and so does a pass ("UNEXPECTED PASS: remove
 it from ...") or a line naming no scenario. `other` (a malformed
 accessibility dump, a locator that matches nothing) cannot be listed. Each
 backend's PR deletes its own entries as it implements the features.
-`tests/conformance_targets.rs` checks every list's format and names on
-every OS. In headless mode (the `check` job) the lists do not apply: the
+`tests/conformance_targets.rs` checks every list's format, owners and names
+(scenarios and scenes) on every OS. In headless mode (the `check` job) the lists do not apply: the
 reference must pass every scenario.
 
 Each child runs in its own process group (a job object on Windows), which
@@ -639,6 +645,22 @@ every example's scenes (below) and the polish settings scene. It compares each w
    pixels. §9.2 sets the region threshold in device pixels, so it is the
    same at every scale.
 
+**When a capture is taken.** Never after a fixed time alone.
+On macOS (`TestDriverExt::controls_animate`) `DriverTarget::capture` waits
+until the window is at rest: four frames in a row, 25 ms apart, with the same
+pixels. An AppKit switch slides for 0.8 s after a click and reports no
+animation, so only its picture tells; GTK's and Win32's animations are off
+in a capture. A window
+that still changes after 120 frames has no capture: the scene is `NOT
+CAPTURED`, which fails the run, because whichever frame came last could equal
+the baseline by chance. A scene that is meant to keep moving (a spinner) says
+`continuous-motion` in its scene file; it is then captured as it is, and the
+report's pixel source says `(still changing)`. No scene needs it today. On GTK each capture first
+waits for a frame drawn after its own style change with no layout pending,
+because GTK draws nothing of a widget that waits to be laid out. The core's
+own timers run in real time natively and stand still in the reference, so a
+scene with a toast must be captured within its 5 s.
+
 **Scale.** Hosted runners have 1× displays and a capture renders at the
 window's own backing scale, so every committed baseline is 1×. Real 2×
 captures (a 2× display or a forced backing scale) are deferred to wave 5;
@@ -649,11 +671,13 @@ scene. `<image>` is `ALUMINIUM_RUNNER_IMAGE` (CI: the pinned matrix image)
 natively, and `headless-<os>` without a display (layouts only; the default
 metrics follow the compiled platform). Every requested scene has a row in
 the report; one whose process failed or wrote nothing is `NOT CAPTURED`.
-Wave 3 is report-only for differences (decision D6): layout and pixel
-differences fail the run only with `ALUMINIUM_VISUAL_GATE=1`, which also
-fails a scene with no baseline (`new` is not a pass) and a run in which no
-scene was compared with a baseline. The harness's own failures always fail
-it: a scene not captured, a capture that is blank or has no layout (checked
+A **headless** run gates: a layout that differs from its baseline, a scene
+with no baseline (`new` is not a pass), a baseline of no scene (`ORPHAN
+BASELINE`) and a run in which nothing was compared all fail it, so
+`cargo test` fails on each of the three `check` jobs. A **native** run
+reports differences without failing (decision D6). `ALUMINIUM_VISUAL_GATE`
+overrides either: `1` fails on differences, `0` only reports them
+(`visual::gates`). The harness's own failures always fail the run: a scene not captured, a capture that is blank or has no layout (checked
 before any baseline is looked up, `visual::capture_problem`), a blank
 baseline, a baseline or report that could not be written, and a run that
 compared no scene (`visual::run_fails`). Natively, the run starts with a
@@ -668,7 +692,42 @@ ALUMINIUM_VISUAL=native cargo test -p aluminium-testkit --test visual   # needs 
 ALUMINIUM_VISUAL=native ALUMINIUM_RUNNER_IMAGE=macos-26 ALUMINIUM_BLESS=1 \
   cargo test -p aluminium-testkit --test visual                     # write baselines
 ALUMINIUM_VISUAL=native cargo test -p aluminium-testkit --test visual -- --tune
+cargo test -p aluminium-testkit --test visual -- --repeat 10        # ten identical headless runs
 ```
+
+#### Re-blessing the headless baselines
+
+`tests/visual/baselines/headless-{macos,linux,windows}/` hold one layout per
+scene. They depend only on the OS compiled for, never on the machine, so a
+difference is always a change in the code: `--repeat N` checks that (it
+captures every scene N times, each run into a directory of its own, and fails
+unless all runs are identical and complete). The directories hold layouts
+only: an image there is an `ORPHAN BASELINE` too. Each
+OS has its own baselines, and only that OS can produce them, so a change
+made on one machine takes the other two from CI:
+
+1. Push. Each `check` job fails on the differences, lists them in its log
+   and uploads its captures as `visual-headless-<image>`, whether it passed
+   or not.
+2. `tests/visual/bless-headless.sh <run id>` downloads the three reports and
+   makes each platform's baselines exactly that run's captures, deleting
+   those of scenes that no longer exist. First it checks each report's
+   `manifest.txt` (`visual::manifest`), and it changes nothing unless the run
+   captured `HEAD` (`--revision <commit>` names another commit), the three
+   list the same scenes, and every scene was captured. A run that is red only
+   because its baselines differ passes these checks. `--only <scene>`
+   (repeatable; without its appearance, both) takes the scenes it names and
+   deletes nothing. (For the OS you are on,
+   `ALUMINIUM_BLESS=1 cargo test -p aluminium-testkit --test visual` does the
+   same locally.)
+3. Review `git diff tests/visual/baselines`. A pull request's CI tests it
+   merged with `main`, so merge `main` first if the diff shows changes that
+   are not yours.
+4. List every changed file, or group of files with one cause, with a
+   one-line reason in the pull request. **The coordinator approves the
+   list**; nobody approves their own. Native goldens (`macos-26`,
+   `ubuntu-26.04`, `windows-2025`) are approved the same way, with the images
+   attached.
 
 On macOS the native run must be one unsandboxed command (AppKit needs
 the window server).
@@ -699,9 +758,17 @@ given before the step that opens it; `hold` leaves it up for
 `expect-alert "Title"` and the capture: natively on macOS, where the
 shell's alerts are sheets, drawn over the window without the window
 server's shadow; an app-modal alert cannot be held), `resize W H`, `wait MS`,
+`continuous-motion` (no step: the scene never comes to rest; before the first
+`scene` line it declares this of the initial window),
 `expect-shown "text"`, `expect-alert "Title"`, `expect-context-menu
 "Item" …` (a held menu's top-level items, a submenu as `"Title ▸"`),
-`expect-absent L`. A locator `L` is `"text"`,
+`expect-absent L`. `select` chooses from the platform's own
+pop-up or from a drop-down Aluminium draws (a themed `Select`): there it
+presses the pointer at the control's centre, in window coordinates, and
+chooses from the menu that opens. It fails unless the platform opened a menu
+on that press with the reference's items in the reference's order
+(`TestDriverExt::opened_context_menu`), and unless the control then shows the
+item. A locator `L` is `"text"`,
 `placeholder "text"`, `id name` (a `.test_id()`), `label "name"` (the
 accessible name, `.a11y_label()`), `role default` /
 `role cancel` / `role destructive` (a dialog's button by its role) or
@@ -710,20 +777,21 @@ A malformed file, or one naming no example, fails the run; an expectation
 that fails makes the scene `NOT CAPTURED`. The syntax is in
 `visual::scenes`.
 
-**Scenes a platform cannot capture yet** are listed, one per line, in
-`tests/visual/expected-fail/<platform>.txt` (`macos`, `windows`, `linux`;
-`visual::expected_failures`), in the conformance lists' format:
-`<scene>: step <n> <kind> — <reason> (owner WS-n)`. `<scene>` is a scene
+**Scenes a platform cannot capture yet** are listed, one per line, in the
+conformance lists, `tests/conformance/expected-fail/<platform>.txt`
+(`macos`, `windows`, `linux`; `visual::expected_failures`), as
+`visual/<scene>: step <n> <kind> — <reason> (owner WS-n)`. `<scene>` is a scene
 with or without its appearance (`showcase-notes.delete-alert` covers
 `.light` and `.dark`). A native run judges a listed scene by the step its
 process failed at (the child records `step <n> <kind>` beside its capture):
 that failure is `expected failure` in the report and does not fail the job;
 another step or kind is `NOT CAPTURED`, saying how it differs. A listed
-scene that captures is an `UNEXPECTED PASS` and an entry naming no scene a
-`STALE ENTRY`; both fail the job, so the list shrinks as hooks land. An app
+scene that captures is an `UNEXPECTED PASS`, which fails the job, so the
+list shrinks as hooks land; an entry naming no scene fails every visual
+run, headless included, on every OS. An app
 lists its own scenes in the PR that adds them, typically an `alert hold`
 scene on a platform without `hold_next_alert`, or a `toolbar-search` scene
-without `type_in_toolbar_search`. Headless runs ignore the list.
+without `type_in_toolbar_search`. Headless, every scene must capture.
 
 **Adding a scene for an example** is a one-file change: create or edit
 `tests/visual/scenes/<example>.scenes`,

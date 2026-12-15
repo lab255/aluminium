@@ -8,12 +8,16 @@ in [`docs/TESTING.md`](../../docs/TESTING.md#native-conformance).
 
 ## `expected-fail/<platform>.txt`
 
-The scenarios a backend is known to fail, one per line, with the exact
-failure:
+The scenarios a backend is known to fail and the native visual scenes it
+cannot capture yet, one per line, with the exact failure and the owner:
 
 ```text
-<scenario>: step <n> <kind> — <reason>
+<scenario>: step <n> <kind> — <reason> (owner WS-<n>[, WS-<m>...])
+visual/<scene>: step <n> <kind> — <reason> (owner WS-<n>[, WS-<m>...])
 ```
+
+`<scene>` is a scene of `tests/visual.rs` with or without its appearance:
+`visual/showcase-notes.delete-alert` covers `.light` and `.dark`.
 
 `<n>` is the failing step's index, from 0, as the failure message prints
 it; `<kind>` is `missing-hook <hook>`, `missing-readback <field>`,
@@ -31,11 +35,14 @@ as the failure prints it; quote them in the reason) or `refused` (see `docs/TEST
   change makes a scenario pass, delete its line in the same PR; when it
   makes it fail later or differently, update the line.
 * An unlisted scenario that fails fails CI.
-* A line naming no scenario fails CI, on every OS.
+* A line naming no scenario or scene, or one without a reason or an owner,
+  fails CI, on every OS.
 
-Name the owner in the reason (for example "WS-5 Phase B"), and say what is
-missing: a driver hook (see `aluminium_testkit::native::hooks`) or a
-backend feature.
+The line ends with the owner (`(owner WS-5)`, or `(owner WS-1, WS-5)`): the
+workstream whose change will remove it. A run prints its expected failures
+by owner. Say in the reason what is missing: a driver hook (see
+`aluminium_testkit::native::hooks`), a backend feature or a limit of the
+run's environment.
 
 Each backend's PR edits only its own platform's file.
 

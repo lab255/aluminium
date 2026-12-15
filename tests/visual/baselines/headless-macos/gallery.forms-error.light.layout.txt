@@ -73,7 +73,7 @@ window 1 "Forms" 960x640
       TextInput #239 "not-an-email" [374,327 333x24]
       Label #240 "Enter a valid email address." [32,353 675x16]
       Label #241 "Enter a valid email address." [20,294 0x0] hidden
-      Label #242 "The address is checked as you type." [20,383 228x16]
+      Label #242 "The address is checked as you type." [32,383 228x16]
       Label #243 "Columns" [18,407 416x19]
       Surface #244 [20,432 412x115]
       Surface #245 [20,414 0x0] hidden

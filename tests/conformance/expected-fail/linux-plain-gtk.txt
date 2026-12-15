@@ -1,6 +1,6 @@
 # Conformance scenarios the GTK backend fails only with libadwaita off
 # (ALUMINIUM_GTK_ADWAITA=0, decision D1), added to linux.txt for that run
 # (aluminium_testkit::conformance::expected_failures). Same format as
-# linux.txt; a scenario may not be in both. Remove an entry in the PR that
+# linux.txt (conformance scenarios only, owner included); a scenario may not be in both. Remove an entry in the PR that
 # makes the scenario pass with libadwaita off.
 

@@ -113,6 +113,9 @@ const RESIZE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The GTK driver, with window actions through the `GtkWindow`.
 pub struct NativeDriver {
     pub driver: GtkTestDriver,
+    /// The environment [`steady_for_capture`] holds the app in, for the
+    /// shadow.
+    held: Option<aluminium_core::Environment>,
     /// Cancels armed through the emulation of
     /// `respond_to_next_file_dialog(None)` (see
     /// [`NativeDriver::emulate_file_dialog_response`]).
@@ -131,6 +134,9 @@ pub struct NativeDriver {
     /// Alerts a key left up (Return with no default button): each waits
     /// for the next armed answer rather than being dismissed.
     kept_alerts: HashSet<u64>,
+    /// The items of the last context menu that was answered, since
+    /// [`TestDriverExt::watch_context_menus`].
+    opened_menu: Option<Vec<String>>,
 }
 
 /// An armed context menu answer.
@@ -173,6 +179,7 @@ fn started(mut driver: GtkTestDriver) -> NativeDriver {
     driver.pump(super::STARTUP);
     NativeDriver {
         driver,
+        held: None,
         armed_cancels: 0,
         emulating: false,
         context_answers: VecDeque::new(),
@@ -180,6 +187,7 @@ fn started(mut driver: GtkTestDriver) -> NativeDriver {
         answered_menus: HashSet::new(),
         answered_alerts: HashSet::new(),
         kept_alerts: HashSet::new(),
+        opened_menu: None,
     }
 }
 
@@ -194,6 +202,7 @@ pub fn steady_for_capture(native: &mut NativeDriver) -> String {
     if let Some(settings) = gtk4::Settings::default() {
         settings.set_gtk_enable_animations(false);
     }
+    native.held = Some(super::steady_environment());
     native.driver.pump(super::STARTUP);
     format!("{}\n{}", super::accent_line(None), font_line())
 }
@@ -358,6 +367,8 @@ impl NativeDriver {
                     .front()
                     .cloned()
                     .unwrap_or(ContextAnswer::Respond(None));
+                // Read while it is open: answering closes it.
+                let items = menu_items(&self.driver.context_menu_lines());
                 let done = match &answer {
                     // Held: counted as answered, and left up.
                     ContextAnswer::Hold => Ok(()),
@@ -370,6 +381,7 @@ impl NativeDriver {
                 if done.is_ok() {
                     self.context_answers.pop_front();
                     self.answered_menus.insert(opening);
+                    self.opened_menu = Some(items);
                     self.driver.pump(Duration::from_millis(50));
                 }
             }
@@ -469,14 +481,6 @@ impl TestDriverExt for NativeDriver {
         self.driver.try_perform(id, action)
     }
 
-    /// GNOME, where the backend's core runs on GTK's measured metrics
-    /// ([`launch_production`]); the core's defaults under [`launch`].
-    fn shadow_platform(&self) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
-        let metrics = self.driver.core().metrics();
-        (metrics.platform() == aluminium_core::Platform::Linux)
-            .then(|| (metrics.platform(), metrics.layout_metrics()))
-    }
-
     /// The context menu on screen in `window`: its top-level items, a
     /// submenu's title followed by ` ▸` (`GtkTestDriver::context_menu_lines`,
     /// without shortcuts).
@@ -512,12 +516,23 @@ impl TestDriverExt for NativeDriver {
         Some(shown.into_iter().map(|(_, title)| title).collect())
     }
 
-    /// The table the backend's core lays out with (`UiCore::metrics`).
-    fn installed_layout_metrics(
-        &self,
-    ) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
-        let metrics = self.driver.core().metrics();
-        Some((metrics.platform(), metrics.layout_metrics()))
+    fn wheel(&mut self, window: WindowId, at: (f32, f32), notches: i32) -> Result<(), String> {
+        self.driver
+            .wheel(window, at, notches > 0, notches.unsigned_abs())
+    }
+
+    fn watch_context_menus(&mut self) -> Result<(), String> {
+        self.opened_menu = None;
+        Ok(())
+    }
+
+    fn opened_context_menu(&mut self) -> Result<Option<Vec<String>>, String> {
+        Ok(self.opened_menu.clone())
+    }
+
+    /// The metrics the backend's core lays out with (`UiCore::metrics`).
+    fn installed_metrics(&self) -> Option<std::rc::Rc<dyn aluminium_core::PlatformMetrics>> {
+        Some(self.driver.core().metrics())
     }
 
     /// GTK maps the widget's allocation origin (`compute_point`, which
@@ -598,16 +613,13 @@ impl TestDriverExt for NativeDriver {
         Some(self.driver.core().capabilities())
     }
 
-    /// Every widget the driver's core holds, in its own numbering.
-    fn core_widgets(&self) -> Option<std::collections::BTreeSet<aluminium_core::WidgetId>> {
-        Some(
-            self.driver
-                .core()
-                .document_order()
-                .into_iter()
-                .flat_map(|(_, ids)| ids)
-                .collect(),
-        )
+    fn held_environment(&self) -> Option<aluminium_core::Environment> {
+        self.held
+    }
+
+    /// The widgets the driver's core holds, in its own numbering.
+    fn core_order(&self) -> Option<crate::driver::CoreOrder> {
+        Some(self.driver.core().document_order())
     }
 
     /// Every widget whose GTK widget is in one of `windows`, parented to
@@ -726,7 +738,7 @@ impl TestDriverExt for NativeDriver {
             &caret,
             gtk4::STYLE_PROVIDER_PRIORITY_USER + 1,
         );
-        self.driver.pump(Duration::from_millis(20));
+        let painted = self.wait_until_painted(native.upcast_ref());
         // The backend's own capture first (`BackendTestDriver::capture`,
         // not the driver's inherent `capture`, which returns its own
         // type); the test kit's paintable only when it has none.
@@ -739,6 +751,7 @@ impl TestDriverExt for NativeDriver {
             || render(&native),
         );
         gtk4::style_context_remove_provider_for_display(&display, &caret);
+        painted?;
         let mut image = image?;
         // A held alert is a window of its own: draw it centred over this
         // one, where a compositing window manager attaches a modal dialog
@@ -758,6 +771,7 @@ impl TestDriverExt for NativeDriver {
             self.driver.context_menu_point(),
         ) {
             use gtk4::prelude::Cast as _;
+            self.wait_until_painted(popover.upcast_ref())?;
             let top = render_widget(popover.upcast_ref())?;
             let scale = f64::from(image.scale);
             image.draw_over(
@@ -767,6 +781,7 @@ impl TestDriverExt for NativeDriver {
             );
         }
         for dialog in held {
+            self.wait_until_painted(dialog.upcast_ref())?;
             let top = render_window(&dialog)?;
             let x = (i64::from(image.width) - i64::from(top.width)) / 2;
             let y = (i64::from(image.height) - i64::from(top.height)) / 2;
@@ -776,6 +791,67 @@ impl TestDriverExt for NativeDriver {
     }
 
     hooked_methods!(driver, before_input = adapt_input);
+}
+
+/// How long a window may take to paint a frame: far more than a loaded
+/// machine needs, so running out means it never will.
+const PAINT_TIMEOUT: Duration = Duration::from_secs(10);
+
+impl NativeDriver {
+    /// Pump until `widget`'s window has painted a frame that began after now
+    /// (with whatever was changed just before, styles included) and nothing
+    /// in it waits to be laid out again.
+    ///
+    /// GTK draws nothing of a widget whose allocation is pending
+    /// (`gtk_widget_snapshot` returns early), and any queued resize marks
+    /// the window's own. A capture after a fixed time therefore came out
+    /// empty ("the window painted nothing") whenever a slow frame left a
+    /// resize queued (#80's first run, `gallery.feedback-toast.dark`).
+    fn wait_until_painted(&mut self, widget: &gtk4::Widget) -> Result<(), String> {
+        use std::{cell::Cell, rc::Rc};
+        let clock = widget
+            .frame_clock()
+            .ok_or("the window has no frame clock: it is not realized")?;
+        let frame = Rc::new(Cell::new(false));
+        let seen = frame.clone();
+        let handler = clock.connect_after_paint(move |_| seen.set(true));
+        widget.queue_draw();
+        let deadline = Instant::now() + PAINT_TIMEOUT;
+        let painted = loop {
+            if frame.get() && paints(widget) {
+                break true;
+            }
+            if Instant::now() >= deadline {
+                break false;
+            }
+            self.driver.pump(Duration::from_millis(5));
+        };
+        clock.disconnect(handler);
+        if painted {
+            return Ok(());
+        }
+        Err(format!(
+            "the window painted nothing for {} s ({}, mapped: {})",
+            PAINT_TIMEOUT.as_secs(),
+            if frame.get() {
+                "its layout stayed pending"
+            } else {
+                "no frame was drawn"
+            },
+            widget.is_mapped()
+        ))
+    }
+}
+
+/// Whether `widget` draws anything now: not while its layout is pending.
+fn paints(widget: &gtk4::Widget) -> bool {
+    let snapshot = gtk4::Snapshot::new();
+    gtk4::WidgetPaintable::new(Some(widget)).snapshot(
+        &snapshot,
+        f64::from(widget.width()),
+        f64::from(widget.height()),
+    );
+    snapshot.to_node().is_some()
 }
 
 /// The window rendered in process (see [`GtkDriver`]'s `capture`).
