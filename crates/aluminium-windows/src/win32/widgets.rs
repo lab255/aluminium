@@ -269,6 +269,7 @@ pub(super) fn create_widget(
                 parent,
                 window,
                 frame: Rect::default(),
+                selection: -1,
                 font_size: shared.body_size,
                 weight: 400,
                 color: None,
@@ -877,7 +878,10 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             }
         }
         Prop::Items(items) => match kind {
-            K::Select => apply_select_items(hwnd, &items),
+            K::Select => {
+                apply_select_items(hwnd, &items);
+                note_selection(shared, id);
+            }
             K::RadioGroup => apply_radio_items(shared, id, items),
             _ => {}
         },
@@ -893,6 +897,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                         SendMessageW(hwnd, CB_SETCURSEL, Some(WPARAM(sel)), None);
                     }
                 }
+                note_selection(shared, id);
             }
             K::RadioGroup => {
                 let picked = {
@@ -1594,6 +1599,15 @@ pub(super) fn apply_select_items(hwnd: HWND, items: &[String]) {
             };
             SendMessageW(hwnd, CB_SETCURSEL, Some(WPARAM(sel)), None);
         }
+    }
+}
+
+/// Note what the combo box of `id` has chosen (`WidgetData::selection`).
+pub(super) fn note_selection(shared: &Shared, id: WidgetId) {
+    let mut state = shared.state.borrow_mut();
+    if let Some(w) = state.widgets.get_mut(&id.0) {
+        // SAFETY: plain query on a live combobox.
+        w.selection = unsafe { SendMessageW(w.hwnd, CB_GETCURSEL, None, None) }.0;
     }
 }
 

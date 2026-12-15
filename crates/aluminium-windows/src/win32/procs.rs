@@ -28,7 +28,8 @@ use super::util::{
     colorref, hiword_l, hiword_w, key, loword_l, loword_w, signed_x, signed_y, wheel_delta,
 };
 use super::widgets::{
-    apply_font, check_radio_rows, commit_number_edit, get_window_text, spin_number,
+    apply_font, check_radio_rows, commit_number_edit, get_window_text, note_selection, spin_number,
+    update_trackbar_pos,
 };
 use super::{DEFAULT_WHEEL_LINES, SLIDER_TICKS, TBM_GETPOS};
 use crate::logic::{to_pt, to_px};
@@ -39,7 +40,7 @@ use windows::Win32::Graphics::Gdi::{
     InvalidateRect, SetBkColor, SetBkMode, SetTextColor, COLOR_BTNFACE, HBRUSH, HDC, PAINTSTRUCT,
     TRANSPARENT,
 };
-use windows::Win32::UI::Controls::{NMHDR, NMUPDOWN, UDN_DELTAPOS};
+use windows::Win32::UI::Controls::{BST_CHECKED, NMHDR, NMUPDOWN, UDN_DELTAPOS};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetActiveWindow, GetFocus, IsWindowEnabled, SetFocus,
 };
@@ -47,16 +48,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetAncestor, GetClientRect, GetParent, GetScrollInfo, GetWindowLongPtrW,
     GetWindowRect, IsChild, IsWindow, PostMessageW, RegisterWindowMessageW, SendMessageW,
     SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WindowFromPoint, BM_GETCHECK,
-    BN_CLICKED, CBN_SELCHANGE, CB_GETCURSEL, CREATESTRUCTW, EN_CHANGE, EN_KILLFOCUS, GA_ROOT,
-    GWLP_USERDATA, HTCLIENT, MINMAXINFO, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP,
-    SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLBAR_COMMAND, SCROLLINFO, SIF_TRACKPOS,
-    SIZE_MINIMIZED, SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE, SWP_NOZORDER,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND,
-    WM_CONTEXTMENU, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
-    WM_DPICHANGED, WM_ENTERMENULOOP, WM_ERASEBKGND, WM_EXITMENULOOP, WM_GETMINMAXINFO,
-    WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NCDESTROY,
-    WM_NOTIFY, WM_NULL, WM_PAINT, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER,
-    WM_UPDATEUISTATE, WM_VSCROLL,
+    BM_SETCHECK, BN_CLICKED, CBN_SELCHANGE, CB_GETCURSEL, CB_SETCURSEL, CREATESTRUCTW, EN_CHANGE,
+    EN_KILLFOCUS, GA_ROOT, GWLP_USERDATA, HTCLIENT, MINMAXINFO, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP,
+    SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLBAR_COMMAND,
+    SCROLLINFO, SIF_TRACKPOS, SIZE_MINIMIZED, SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE,
+    SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE,
+    WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
+    WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ENTERMENULOOP, WM_ERASEBKGND, WM_EXITMENULOOP,
+    WM_GETMINMAXINFO, WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE,
+    WM_NCDESTROY, WM_NOTIFY, WM_NULL, WM_PAINT, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE,
+    WM_SIZE, WM_TIMER, WM_UPDATEUISTATE, WM_VSCROLL,
 };
 
 // ---------------------------------------------------------------------------
@@ -464,15 +465,9 @@ pub(super) fn handle_surface_message(
     if msg == WM_GETOBJECT && clickable() {
         return surface_acc::get_object(shared, hwnd, wparam, lparam);
     }
-    // What an assistive app asks for arrives by message, also in a window an
-    // alert disabled: Windows keeps only the user's input from that.
-    // SAFETY: plain queries on a live window.
-    let usable = || unsafe {
-        IsWindowEnabled(hwnd).as_bool() && IsWindowEnabled(GetAncestor(hwnd, GA_ROOT)).as_bool()
-    };
     if msg == super::uia_provider::set_value_message() {
         // A themed slider's UIA SetValue (`uia_provider.rs`).
-        if usable() {
+        if usable(hwnd) {
             super::uia_provider::press_value(shared, hwnd, f64::from_bits(wparam.0 as u64));
         }
         return Some(LRESULT(0));
@@ -481,7 +476,7 @@ pub(super) fn handle_surface_message(
         // The default action of a clickable surface's accessible object
         // (UIA Invoke): one Clicked, if it can still be pressed.
         let id = shared.state.borrow().widget_ids.get(&key(hwnd)).copied();
-        if let (Some(id), true, true) = (id, clickable(), usable()) {
+        if let (Some(id), true, true) = (id, clickable(), usable(hwnd)) {
             dispatch_event(shared, Event::Clicked { id });
         }
         return Some(LRESULT(0));
@@ -773,6 +768,41 @@ fn paint_with_d2d(shared: &Rc<Shared>, hwnd: HWND) -> bool {
     true
 }
 
+/// Whether input may reach `hwnd`: it is enabled, and so is its window,
+/// which an alert or a file dialog disables. Windows keeps only the pointer
+/// and the keyboard from a disabled window. What an assistive app asks for
+/// (MSAA's default action, say) arrives by message, so it is refused here.
+pub(super) fn usable(hwnd: HWND) -> bool {
+    // SAFETY: plain queries on a live window.
+    unsafe {
+        IsWindowEnabled(hwnd).as_bool() && IsWindowEnabled(GetAncestor(hwnd, GA_ROOT)).as_bool()
+    }
+}
+
+/// `control` reported a press or a choice that is refused ([`usable`]): it
+/// shows what it showed before.
+fn refuse_change(shared: &Shared, control: HWND, id: WidgetId, kind: WidgetKind) {
+    // SAFETY: plain messages to a live control, neither of which raises a
+    // notification.
+    unsafe {
+        match kind {
+            // It flipped itself before it reported.
+            WidgetKind::Checkbox | WidgetKind::Switch => {
+                let checked = SendMessageW(control, BM_GETCHECK, None, None).0 as usize;
+                let other = usize::from(checked != BST_CHECKED.0 as usize);
+                SendMessageW(control, BM_SETCHECK, Some(WPARAM(other)), None);
+            }
+            WidgetKind::Select => {
+                let state = shared.state.borrow();
+                let shown = state.widgets.get(&id.0).map_or(-1, |w| w.selection);
+                drop(state);
+                SendMessageW(control, CB_SETCURSEL, Some(WPARAM(shown as usize)), None);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Radio-group container messages: row clicks and row backgrounds. Rows are
 /// internal to the group (never in `widget_ids`), so nothing here goes
 /// through `control_message`.
@@ -789,6 +819,9 @@ pub(super) fn handle_group_message(
                 return Some(LRESULT(0));
             }
             let control = HWND(lparam.0 as *mut c_void);
+            if !usable(control) {
+                return Some(LRESULT(0)); // the row does not check itself
+            }
             let (id, index, buttons) = {
                 let mut st = shared.state.borrow_mut();
                 let id = st.widget_ids.get(&key(hwnd)).copied()?;
@@ -904,8 +937,11 @@ pub(super) fn handle_top_level(
         WM_CLOSE => {
             let id = shared.state.borrow().window_ids.get(&key(hwnd)).copied()?;
             // The core decides whether the window actually closes; do NOT
-            // let DefWindowProcW destroy it.
-            dispatch_event(shared, Event::WindowCloseRequested { window: id });
+            // let DefWindowProcW destroy it. Under an alert it is not asked:
+            // the close button is as blocked as the rest of the window.
+            if usable(hwnd) {
+                dispatch_event(shared, Event::WindowCloseRequested { window: id });
+            }
             Some(LRESULT(0))
         }
         WM_SIZE => {
@@ -1075,6 +1111,10 @@ pub(super) fn control_message(
                 (id, st.widgets.get(&id.0)?.kind)
             };
             let code = hiword_w(wparam);
+            if [BN_CLICKED, CBN_SELCHANGE].contains(&code) && !usable(control) {
+                refuse_change(shared, control, id, kind);
+                return Some(LRESULT(0));
+            }
             match kind {
                 WidgetKind::Button if code == BN_CLICKED => {
                     dispatch_event(shared, Event::Clicked { id });
@@ -1084,7 +1124,7 @@ pub(super) fn control_message(
                     // (A Switch is the same control minus the label.)
                     // SAFETY: control is live.
                     let checked = unsafe { SendMessageW(control, BM_GETCHECK, None, None) }.0
-                        == windows::Win32::UI::Controls::BST_CHECKED.0 as isize;
+                        == BST_CHECKED.0 as isize;
                     dispatch_event(shared, Event::Toggled { id, value: checked });
                 }
                 WidgetKind::NumberInput if code == EN_KILLFOCUS => {
@@ -1130,6 +1170,7 @@ pub(super) fn control_message(
                     // SAFETY: control is a live combobox.
                     let index = unsafe { SendMessageW(control, CB_GETCURSEL, None, None) }.0;
                     if index >= 0 {
+                        note_selection(shared, id);
                         let index = index as usize;
                         dispatch_event(shared, Event::SelectionChanged { id, index });
                     }
@@ -1160,7 +1201,9 @@ pub(super) fn control_message(
             // SAFETY: the code was checked above, so this NMHDR heads an
             // NMUPDOWN.
             let delta = unsafe { (*(lparam.0 as *const NMUPDOWN)).iDelta };
-            spin_number(shared, id, delta);
+            if usable(from) {
+                spin_number(shared, id, delta);
+            }
             // Nonzero vetoes the position change: the control's parked
             // position never moves — the value lives in `WidgetData.value`.
             Some(LRESULT(1))
@@ -1179,6 +1222,10 @@ pub(super) fn control_message(
                 }
                 (id, w.min, w.max)
             };
+            if !usable(control) {
+                update_trackbar_pos(shared, id);
+                return Some(LRESULT(0));
+            }
             // SAFETY: control is a live trackbar.
             let tick = unsafe { SendMessageW(control, TBM_GETPOS, None, None) }.0 as f64;
             let value = if max > min {

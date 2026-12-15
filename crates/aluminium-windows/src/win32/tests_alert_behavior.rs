@@ -23,7 +23,7 @@ use super::tests_tray::{foreground, Holder};
 
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::Controls::TDM_CLICK_BUTTON;
-use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, VK_RETURN};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled, VK_RETURN};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindow, GetWindowLongPtrW, GetWindowRect, IsWindow, IsWindowVisible, PostMessageW,
     SetForegroundWindow, SetWindowPos, GWL_EXSTYLE, GW_OWNER, IDCANCEL, SWP_NOSIZE, SWP_NOZORDER,
@@ -539,6 +539,87 @@ fn block_refuses_assistive_input_in_its_window() {
     let helper = std::thread::spawn(move || default_actions(controls));
     pump_until_joined(&mut driver, helper);
     expect_log(&mut driver, &["button", "check false", "surface"]);
+}
+
+/// Every standard control in a window an alert disabled refuses what
+/// reaches it by message, as an assistive app's actions do: it shows what
+/// it showed, and the app hears nothing. Enabled again, each reports.
+#[test]
+fn controls_in_a_disabled_window_refuse_what_arrives_by_message() {
+    use NativeAction as A;
+    use WidgetKind as K;
+    let _serial = serial();
+    logged();
+    let mut driver = start(
+        App::new().window(
+            Window::new("Form", || {
+                Column::new()
+                    .child(Button::new("Press").on_click(|| log("button")))
+                    .child(Checkbox::new("Check").on_toggle(|on| log(format!("check {on}"))))
+                    .child(Switch::new().on_toggle(|on| log(format!("switch {on}"))))
+                    .child(Slider::new(0.0, 10.0).on_change(|v| log(format!("slider {v}"))))
+                    .child(NumberInput::new(0.0, 10.0).on_change(|v| log(format!("number {v}"))))
+                    .child(
+                        TextInput::new()
+                            .text(|| "field".into())
+                            .on_input(|t| log(format!("field {t}"))),
+                    )
+                    .child(
+                        TextArea::new()
+                            .text(|| "area".into())
+                            .on_input(|t| log(format!("area {t}"))),
+                    )
+                    .child(Select::new(["Pear", "Plum"]).on_select(|i| log(format!("select {i}"))))
+                    .child(
+                        RadioGroup::new(["Small", "Large"])
+                            .on_select(|i| log(format!("radio {i}"))),
+                    )
+                    .into()
+            })
+            .size(320.0, 520.0),
+        ),
+    );
+    let actions = [
+        (K::Button, A::Click, "button"),
+        (K::Checkbox, A::Toggle, "check true"),
+        (K::Switch, A::Toggle, "switch true"),
+        (K::Slider, A::SetValue(5.0), "slider 5"),
+        (K::NumberInput, A::Step(true), "number 1"),
+        (K::TextInput, A::SetText("typed".into()), "field typed"),
+        (K::TextArea, A::SetText("typed".into()), "area typed"),
+        (K::Select, A::Select(1), "select 1"),
+        (K::RadioGroup, A::Select(1), "radio 1"),
+    ];
+    let shown = |driver: &Win32TestDriver| {
+        actions.clone().map(|(kind, ..)| {
+            let s = driver.snapshot(nth(driver, kind, 0)).expect("a snapshot");
+            format!(
+                "{:?} {:?} {:?} {:?}",
+                s.text, s.checked, s.value, s.selected
+            )
+        })
+    };
+    let before = shown(&driver);
+    let top = hwnd(&driver, ONE);
+    // SAFETY: plain calls on a live window of this thread.
+    let enable = |on: bool| unsafe {
+        let _ = EnableWindow(top, on);
+    };
+    enable(false);
+    for (kind, action, _) in actions.clone() {
+        driver.perform(nth(&driver, kind, 0), action);
+    }
+    // SAFETY: as above.
+    unsafe { PostMessageW(Some(top), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
+    driver.run_for(SETTLE);
+    assert_eq!(logged(), [""; 0]);
+    assert_eq!(shown(&driver), before);
+    assert_eq!(driver.windows(), [ONE], "its close button");
+    enable(true);
+    for (kind, action, says) in actions.clone() {
+        driver.perform(nth(&driver, kind, 0), action);
+        expect_log(&mut driver, &[says]);
+    }
 }
 
 /// The older way (MSAA), which does not ask whether the window is enabled:

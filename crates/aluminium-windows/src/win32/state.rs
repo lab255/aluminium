@@ -127,6 +127,9 @@ pub(super) struct WidgetData {
     pub(super) min: f64,
     pub(super) max: f64,
     pub(super) value: f64,
+    /// A Select's chosen item, for a choice that is refused (`procs.rs`);
+    /// -1 for none.
+    pub(super) selection: isize,
     /// ProgressBar marquee mode (`Value` is parked while it is on).
     pub(super) indeterminate: bool,
     pub(super) scroll: Option<ScrollData>,
