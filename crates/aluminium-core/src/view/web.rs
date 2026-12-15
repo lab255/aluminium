@@ -349,6 +349,9 @@ impl LogView {
     /// Wrap long lines at the view's width (`true`, the default), or keep
     /// each line on one line and scroll sideways (`false`), as a terminal
     /// or a build log usually wants. Decided when the view is built.
+    ///
+    /// The composed fallback (no `Capabilities::log_view`) does not wrap
+    /// either, but it only scrolls vertically, so it clips long lines.
     pub fn wrap(mut self, wrap: bool) -> Self {
         self.wrap = wrap;
         self

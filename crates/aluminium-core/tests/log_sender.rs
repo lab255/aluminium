@@ -207,16 +207,45 @@ fn a_sender_whose_log_goes_before_its_drain_runs_drops_the_text() {
 }
 
 #[test]
-fn a_kept_handle_holds_sent_text_for_its_next_view() {
-    let handle = LogHandle::new();
-    let h = handle.clone();
-    let mut ui = app(move || LogView::new(&h).into());
-    let sender = handle.sender_for(&ui.core().handle());
+fn raw_chunks_are_appended_without_added_line_breaks() {
+    let slot = Slot::default();
+    let mut ui = log_app(slot.clone(), 0);
+    let sender = slot.borrow().clone().unwrap();
     sender.append("chunk without a newline");
     sender.append(" continued\n");
     ui.flush();
     let log = ui.only(WidgetKind::LogView);
     assert_eq!(ui.widgets[&log].text, "chunk without a newline continued\n");
+}
+
+#[test]
+fn a_kept_handle_holds_sent_text_for_its_next_view() {
+    let handle = LogHandle::new();
+    let show = signal(true);
+    let h = handle.clone();
+    let mut ui = app(move || {
+        let h = h.clone();
+        Dyn::new(move || {
+            if show.get() {
+                LogView::new(&h).max_lines(2).into()
+            } else {
+                Text::new("hidden").into()
+            }
+        })
+        .into()
+    });
+    let sender = handle.sender_for(&ui.core().handle());
+    show.set(false);
+    ui.flush();
+    assert!(!ui.widgets.values().any(|w| w.kind == WidgetKind::LogView));
+    assert!(sender.is_alive(), "the kept handle keeps the log");
+    // Sent and drained while there is no view: kept, up to the cap.
+    sender.append_many(["one", "two", "three"]);
+    ui.flush();
+    show.set(true);
+    ui.flush();
+    let log = ui.only(WidgetKind::LogView);
+    assert_eq!(ui.widgets[&log].text, "two\nthree\n");
 }
 
 #[test]
