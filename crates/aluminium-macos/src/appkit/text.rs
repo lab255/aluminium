@@ -1,22 +1,24 @@
 //! Labels and text entry: `Label`, `TextInput`, `SecureInput`, `TextArea`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{Event, Prop, TextAlign, TextEdit, Truncation, WidgetId};
 
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject, Sel};
-use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::runtime::{AnyClass, AnyObject, ProtocolObject, Sel};
+use objc2::{
+    define_class, msg_send, AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly,
+};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSColor, NSFocusRingType, NSFontAttributeName,
-    NSForegroundColorAttributeName, NSLineBreakMode, NSParagraphStyleAttributeName, NSScrollView,
-    NSSecureTextField, NSSecureTextFieldCell, NSTextAlignment, NSTextField, NSTextFieldCell,
-    NSTextInputClient, NSTextView,
+    NSAutoresizingMaskOptions, NSColor, NSControl, NSEvent, NSFocusRingType, NSFontAttributeName,
+    NSForegroundColorAttributeName, NSLineBreakMode, NSParagraphStyleAttributeName, NSResponder,
+    NSScrollView, NSSecureTextField, NSSecureTextFieldCell, NSText, NSTextAlignment, NSTextField,
+    NSTextFieldCell, NSTextInputClient, NSTextView, NSView,
 };
 use objc2_foundation::{
-    ns_string, NSAttributedString, NSDictionary, NSObjectProtocol, NSRange, NSRect, NSSize,
-    NSString,
+    ns_string, NSAttributedString, NSDictionary, NSObject, NSObjectProtocol, NSPoint, NSRange,
+    NSRect, NSSize, NSString,
 };
 
 use super::app::Shared;
@@ -26,7 +28,7 @@ use super::widget::{NativeWidget, WidgetEntry};
 use super::UNBOUNDED;
 
 pub(super) fn create_label(mtm: MainThreadMarker) -> NativeWidget {
-    let label = NSTextField::labelWithString(ns_string!(""), mtm);
+    let label = AluLabel::empty(mtm);
     // Support embedded newlines by default; `Wrap` switches the
     // line-break mode.
     label.setUsesSingleLineMode(false);
@@ -727,6 +729,161 @@ impl Shared {
             held |= !surface.apply_pending_material();
         }
         self.materials_held.set(held);
+    }
+}
+
+/// How much further AppKit insets a label's text on each side when it is
+/// centred: 2pt on macOS 26 and 27, on top of the 2pt every label has.
+/// Measured once, from AppKit's own label, as it is not documented.
+fn centred_extra(mtm: MainThreadMarker) -> f64 {
+    thread_local!(static EXTRA: Cell<Option<f64>> = const { Cell::new(None) });
+    if let Some(extra) = EXTRA.get() {
+        return extra;
+    }
+    let label = NSTextField::labelWithString(ns_string!("Measure"), mtm);
+    let width = |align| {
+        label.setAlignment(align);
+        label.cell().map_or(0.0, |cell| cell.cellSize().width)
+    };
+    let extra = ((width(NSTextAlignment::Center) - width(NSTextAlignment::Natural)) / 2.0).max(0.0);
+    EXTRA.set(Some(extra));
+    extra
+}
+
+define_class!(
+    // SAFETY: NSTextFieldCell has no subclassing requirements; no `Drop`
+    // impl.
+    #[unsafe(super = NSTextFieldCell)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AluminiumLabelCell"]
+    /// A label's cell, which gives centred text the room every other
+    /// alignment has. The core lays a label out at its measured text plus
+    /// one inset, whatever the alignment, and AppKit insets centred text
+    /// further ([`centred_extra`]): without this it would wrap, clip or
+    /// truncate that much too early, and lose its last word.
+    struct LabelCell;
+
+    // SAFETY: `NSObjectProtocol` has no safety requirements.
+    unsafe impl NSObjectProtocol for LabelCell {}
+
+    impl LabelCell {
+        // SAFETY: overrides NSCell's method with the same signature.
+        #[unsafe(method(drawingRectForBounds:))]
+        fn drawing_rect_for_bounds(&self, bounds: NSRect) -> NSRect {
+            // SAFETY: the superclass implementation, same argument.
+            let rect: NSRect = unsafe { msg_send![super(self), drawingRectForBounds: bounds] };
+            widened(rect, self.extra())
+        }
+
+        // SAFETY: overrides NSCell's method with the same signature.
+        #[unsafe(method(cellSizeForBounds:))]
+        fn cell_size_for_bounds(&self, bounds: NSRect) -> NSSize {
+            let extra = self.extra();
+            // SAFETY: the superclass implementation, same argument type.
+            let size: NSSize = unsafe {
+                msg_send![super(self), cellSizeForBounds: widened(bounds, extra)]
+            };
+            NSSize::new((size.width - 2.0 * extra).max(0.0), size.height)
+        }
+
+        // The field editor that shows a selectable label's selection lies
+        // over the text: it needs the same room, or its lines break
+        // elsewhere than the label's.
+        // SAFETY: overrides NSCell's method with the same signature.
+        #[unsafe(method(selectWithFrame:inView:editor:delegate:start:length:))]
+        fn select_with_frame(
+            &self,
+            frame: NSRect,
+            view: &NSView,
+            editor: &NSText,
+            delegate: Option<&AnyObject>,
+            start: isize,
+            length: isize,
+        ) {
+            let frame = widened(frame, self.extra());
+            // SAFETY: the superclass implementation, same arguments.
+            unsafe {
+                msg_send![
+                    super(self),
+                    selectWithFrame: frame,
+                    inView: view,
+                    editor: editor,
+                    delegate: delegate,
+                    start: start,
+                    length: length
+                ]
+            }
+        }
+
+        // SAFETY: overrides NSCell's method with the same signature.
+        #[unsafe(method(editWithFrame:inView:editor:delegate:event:))]
+        fn edit_with_frame(
+            &self,
+            frame: NSRect,
+            view: &NSView,
+            editor: &NSText,
+            delegate: Option<&AnyObject>,
+            event: Option<&NSEvent>,
+        ) {
+            let frame = widened(frame, self.extra());
+            // SAFETY: the superclass implementation, same arguments.
+            unsafe {
+                msg_send![
+                    super(self),
+                    editWithFrame: frame,
+                    inView: view,
+                    editor: editor,
+                    delegate: delegate,
+                    event: event
+                ]
+            }
+        }
+    }
+);
+
+impl LabelCell {
+    /// What this cell's alignment insets its text by beyond the others'.
+    fn extra(&self) -> f64 {
+        if self.alignment() == NSTextAlignment::Center {
+            centred_extra(self.mtm())
+        } else {
+            0.0
+        }
+    }
+}
+
+/// `rect` with `by` more on its left and right.
+fn widened(rect: NSRect, by: f64) -> NSRect {
+    NSRect::new(
+        NSPoint::new(rect.origin.x - by, rect.origin.y),
+        NSSize::new(rect.size.width + 2.0 * by, rect.size.height),
+    )
+}
+
+define_class!(
+    // SAFETY: NSTextField has no subclassing requirements; no `Drop` impl.
+    #[unsafe(super(NSTextField, NSControl, NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AluminiumLabel"]
+    /// AppKit's label with a [`LabelCell`].
+    struct AluLabel;
+
+    impl AluLabel {
+        // SAFETY: overrides NSControl's class method; the class returned is
+        // an NSTextFieldCell, as NSTextField needs.
+        #[unsafe(method(cellClass))]
+        fn cell_class() -> Option<&'static AnyClass> {
+            Some(LabelCell::class())
+        }
+    }
+);
+
+impl AluLabel {
+    /// An empty label. `_mtm`: AppKit views are made on the main thread.
+    fn empty(_mtm: MainThreadMarker) -> Retained<NSTextField> {
+        // SAFETY: NSTextField's convenience constructor makes an instance
+        // of the receiving class.
+        unsafe { msg_send![Self::class(), labelWithString: ns_string!("")] }
     }
 }
 

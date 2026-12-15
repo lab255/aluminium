@@ -1,11 +1,18 @@
 //! The AppKit text measurer against AppKit's own controls.
 
-use aluminium_core::{FontFamily, TextMeasurer, TextStyle};
+use aluminium_core::prelude::*;
+use aluminium_core::{FontFamily, TextMeasurer, TextStyle, WindowId};
 use aluminium_macos::MacTextMeasurer;
 
-use objc2::MainThreadMarker;
-use objc2_app_kit::{NSFont, NSFontWeightBold, NSFontWeightRegular, NSLineBreakMode, NSTextField};
+use objc2::rc::Retained;
+use objc2::{AnyThread, MainThreadMarker};
+use objc2_app_kit::{
+    NSBitmapImageRep, NSDeviceRGBColorSpace, NSFont, NSFontWeightBold, NSFontWeightRegular,
+    NSLineBreakMode, NSTextField,
+};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+
+use super::common::{driver, find_text, make_key};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
@@ -19,6 +26,14 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "measure::measured_sizes_match_label_cells",
         measured_sizes_match_label_cells,
+    ),
+    (
+        "measure::a_label_draws_all_its_text_in_its_measured_size",
+        a_label_draws_all_its_text_in_its_measured_size,
+    ),
+    (
+        "measure::a_selected_centred_label_keeps_its_lines",
+        a_selected_centred_label_keeps_its_lines,
     ),
 ];
 
@@ -197,4 +212,207 @@ fn wrapping_breaks_where_appkit_breaks() {
     let natural = measurer.measure(word, &style, None);
     let measured = measurer.measure(word, &style, Some(1.0));
     assert_eq!(measured, natural, "{word:?} at width 1");
+}
+
+/// The ink of `field` at `scale` device pixels per point, one sum of alpha
+/// for each pixel row that has any. The sums say nothing of where in its row the text
+/// is, so a frame with room to spare can be compared with a tight one.
+fn ink_rows(field: &NSTextField, scale: isize) -> Vec<u64> {
+    let bounds = field.bounds();
+    let (w, h) = (bounds.size.width as isize, bounds.size.height as isize);
+    // SAFETY: null planes ask the rep to allocate its own; the format is a
+    // standard 8-bit RGBA one.
+    let rep = unsafe {
+        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(),
+            std::ptr::null_mut(),
+            w * scale,
+            h * scale,
+            8,
+            4,
+            true,
+            false,
+            NSDeviceRGBColorSpace,
+            0,
+            0,
+        )
+    }
+    .expect("a bitmap");
+    rep.setSize(bounds.size);
+    field.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
+    let stride = rep.bytesPerRow() as usize;
+    // SAFETY: the rep owns `stride * rows` bytes of meshed RGBA.
+    let data =
+        unsafe { std::slice::from_raw_parts(rep.bitmapData(), stride * rep.pixelsHigh() as usize) };
+    data.chunks(stride)
+        .map(|row| {
+            row[..(w * scale) as usize * 4]
+                .chunks(4)
+                .map(|p| u64::from(p[3]))
+                .sum()
+        })
+        .filter(|&sum| sum > 0)
+        .collect()
+}
+
+/// Run `f` on the native label showing `text`, with its frame set to
+/// `size` for the time.
+fn at_size<R>(field: &NSTextField, size: NSSize, f: impl FnOnce(&NSTextField) -> R) -> R {
+    let was = field.frame().size;
+    field.setFrameSize(size);
+    let out = f(field);
+    field.setFrameSize(was);
+    out
+}
+
+/// Every label the backend makes draws all of its text in the size the
+/// core gives it, the measured text plus the label's inset: on one line
+/// and wrapped, at the leading, centre and trailing edge, in regular and
+/// bold, at 1x and 2x. A frame with room to spare must show no more ink.
+/// (AppKit insets centred text further than other text. A centred label
+/// wrapped, clipped or truncated 4pt early and lost its last word.)
+fn a_label_draws_all_its_text_in_its_measured_size() {
+    const TEXTS: [&str; 3] = [
+        "55%",
+        "Select a note, or create a new one.",
+        "Could not be saved because the disk is full, yjg\u{c5}.",
+    ];
+    let measurer = MacTextMeasurer::new();
+    let mut compared = 0;
+    for size in [11.0f32, 12.0, 13.0, 15.0, 22.0] {
+        for bold in [false, true] {
+            for align in [TextAlign::Start, TextAlign::Center, TextAlign::End] {
+                for (wrap, truncation) in [
+                    (false, Truncation::None),
+                    (false, Truncation::End),
+                    (true, Truncation::None),
+                    (true, Truncation::End),
+                ] {
+                    let driver = driver(
+                        App::new().window(
+                            Window::new("Measured", move || {
+                                let mut column = Column::new().align(Align::Start);
+                                for text in TEXTS {
+                                    let mut label = Text::new(text)
+                                        .font_size(size)
+                                        .align_text(align)
+                                        .truncation(truncation);
+                                    if bold {
+                                        label = label.bold();
+                                    }
+                                    column = column.child(if wrap { label.wrap() } else { label });
+                                }
+                                column.into()
+                            })
+                            .size(900.0, 400.0),
+                        ),
+                    );
+                    for text in TEXTS {
+                        let what = format!(
+                            "{text:?} {size}pt bold={bold} {align:?} wrap={wrap} {truncation:?}"
+                        );
+                        let id = find_text(&driver, text);
+                        let field = driver.view(id).unwrap().downcast::<NSTextField>().unwrap();
+                        let style = style(size, bold, FontFamily::System);
+                        let measured = measurer.measure(text, &style, None);
+                        let frame = field.frame().size;
+                        assert_eq!(
+                            (frame.width, frame.height),
+                            (
+                                f64::from(measured.width + LABEL_INSET),
+                                f64::from(measured.height)
+                            ),
+                            "{what}: the core's frame"
+                        );
+                        let needs = field
+                            .cell()
+                            .unwrap()
+                            .cellSizeForBounds(NSRect::new(NSPoint::ZERO, frame));
+                        assert!(
+                            needs.width <= frame.width && needs.height <= frame.height,
+                            "{what}: the label needs {needs:?} of {frame:?}"
+                        );
+                        for scale in [1, 2] {
+                            // An even amount keeps centred text on the same
+                            // pixel phase.
+                            let roomy = NSSize::new(frame.width + 40.0, frame.height + 40.0);
+                            assert_eq!(
+                                ink_rows(&field, scale),
+                                at_size(&field, roomy, |f| ink_rows(f, scale)),
+                                "{what} at {scale}x: text is missing in its own size"
+                            );
+                            compared += 1;
+                        }
+                        if !wrap {
+                            continue;
+                        }
+                        // Wrapped narrower: every line shows in the height
+                        // measured at that width.
+                        for fraction in [0.75f32, 0.5] {
+                            let width = (measured.width * fraction).round();
+                            let wrapped = measurer.measure(text, &style, Some(width));
+                            if wrapped.width > width {
+                                continue; // narrower than a word
+                            }
+                            let width = f64::from(width + LABEL_INSET);
+                            let tight = NSSize::new(width, f64::from(wrapped.height));
+                            let tall = NSSize::new(width, tight.height + 40.0);
+                            for scale in [1, 2] {
+                                assert_eq!(
+                                    at_size(&field, tight, |f| ink_rows(f, scale)),
+                                    at_size(&field, tall, |f| ink_rows(f, scale)),
+                                    "{what} at {scale}x in {tight:?}: a line is missing"
+                                );
+                                compared += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(compared > 1000, "only {compared} drawings compared");
+}
+
+/// Selecting a centred label's text puts the window's field editor over
+/// it, which must break its lines where the label does.
+fn a_selected_centred_label_keeps_its_lines() {
+    const TEXT: &str = "Select a note, or create a new one.";
+    let mut driver = driver(App::new().window(Window::new("Selected", || {
+        Column::new()
+            .align(Align::Start)
+            .child(
+                Text::new(TEXT)
+                    .wrap()
+                    .align_text(TextAlign::Center)
+                    .selectable(true),
+            )
+            .into()
+    })));
+    make_key(&mut driver, WindowId(1));
+    let field: Retained<NSTextField> = driver
+        .view(find_text(&driver, TEXT))
+        .unwrap()
+        .downcast()
+        .unwrap();
+    // SAFETY: no sender is needed to select the text.
+    unsafe { field.selectText(None) };
+    let editor = field
+        .currentEditor()
+        .expect("the label's text is selected")
+        .downcast::<objc2_app_kit::NSTextView>()
+        .expect("a text view");
+    // SAFETY: the layout manager and container belong to the editor, which
+    // outlives their use here.
+    let used = unsafe {
+        let layout = editor.layoutManager().expect("a layout manager");
+        let container = editor.textContainer().expect("a container");
+        layout.ensureLayoutForTextContainer(&container);
+        layout.usedRectForTextContainer(&container)
+    };
+    assert!(
+        used.size.height <= field.frame().size.height + 1.0,
+        "the selected text takes {used:?} of {:?}",
+        field.frame()
+    );
 }
