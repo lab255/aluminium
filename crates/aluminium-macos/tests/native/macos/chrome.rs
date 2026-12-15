@@ -3,8 +3,9 @@
 //! from AppKit's containers, and the baseline and alignment-rect readbacks.
 
 use std::cell::RefCell;
+use std::time::Duration;
 
-use aluminium_core::inspect::BackendTestDriver;
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::{
     FocusHandle, Icon, Pane, PointerButton, PointerEvent, PointerMask, PointerPhase, SafeArea,
@@ -97,6 +98,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "chrome::focusing_the_toolbar_search_field_reveals_it_from_the_overflow",
         focusing_the_toolbar_search_field_reveals_it_from_the_overflow,
+    ),
+    (
+        "chrome::a_later_focus_choice_wins_over_a_toolbar_search_reveal",
+        a_later_focus_choice_wins_over_a_toolbar_search_reveal,
     ),
     (
         "chrome::the_driver_reads_the_native_insets_the_core_hears",
@@ -562,11 +567,11 @@ fn the_app_writes_the_toolbar_search_field_without_an_echo() {
 }
 
 /// `FocusToolbarItem`: in a window too narrow for its toolbar (the
-/// buttons go to the overflow menu), the search item's field takes
-/// keyboard focus through `beginSearchInteraction`, which reveals an item
-/// AppKit collapsed or moved to the overflow, in the key window; in
-/// another window the field becomes first responder and the window's key
-/// state does not change; a widget taking focus afterwards takes it back.
+/// buttons go to the overflow menu and the search item is squeezed), the
+/// search item's field takes keyboard focus and widens, whether or not the
+/// window is key, and the window's key state does not change. A widget
+/// taking focus afterwards takes it back (while the field still widens:
+/// see the next test).
 fn focusing_the_toolbar_search_field_reveals_it_from_the_overflow() {
     let mut driver = driver(search_control_app(260.0, 6));
     let window = WindowId(1);
@@ -616,11 +621,10 @@ fn focusing_the_toolbar_search_field_reveals_it_from_the_overflow() {
     );
 
     let body = by_test_id(&driver, "body");
-    driver.perform(body, aluminium_core::inspect::NativeAction::Focus);
-    driver.pump(SETTLE);
+    driver.perform(body, NativeAction::Focus);
     assert!(field.currentEditor().is_none(), "the widget took focus");
 
-    // In the key window the request goes through `beginSearchInteraction`.
+    // In the key window too.
     make_key(&mut driver, window);
     FIND.with(|f| f.borrow().clone().unwrap()).focus();
     flush(&mut driver);
@@ -633,7 +637,99 @@ fn focusing_the_toolbar_search_field_reveals_it_from_the_overflow() {
         field.currentEditor().is_some(),
         "the field is editing again"
     );
-    assert!(native.isKeyWindow());
+}
+
+/// Well past the 0.2 s a toolbar search field takes to widen.
+const REVEAL: Duration = Duration::from_millis(600);
+
+/// Sets whether every search field uses `beginSearchInteraction`; the
+/// backend's own choice is back when this drops, even if the test panics.
+struct RevealAlways;
+
+impl RevealAlways {
+    fn set(on: bool) -> Self {
+        MacosTestDriver::reveal_toolbar_search_always(on);
+        RevealAlways
+    }
+}
+
+impl Drop for RevealAlways {
+    fn drop(&mut self) {
+        MacosTestDriver::reveal_toolbar_search_always(false);
+    }
+}
+
+/// Whatever the app or the user focuses while a toolbar search field
+/// widens keeps the focus; with no such choice the field has it, and a
+/// choice of the field itself counts too. `beginSearchInteraction`, which
+/// a field that is not in the window needs, focuses the field once more
+/// when its animation ends, so every case runs with it too.
+fn a_later_focus_choice_wins_over_a_toolbar_search_reveal() {
+    type Choice = fn(&mut MacosTestDriver, WidgetId);
+    let focus: Choice = |driver, body| driver.perform(body, NativeAction::Focus);
+    let click: Choice = |driver, body| {
+        let frame = driver.snapshot(body).unwrap().frame;
+        let (x, y) = (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0);
+        let window = WindowId(1);
+        driver
+            .pointer_down(window, x, y, PointerButton::Primary)
+            .unwrap();
+        driver
+            .pointer_up(window, x, y, PointerButton::Primary)
+            .unwrap();
+    };
+    let search: Choice = |driver, _| {
+        FIND.with(|f| f.borrow().clone().unwrap()).focus();
+        let batch = driver.core().flush();
+        driver.apply(batch);
+    };
+    // What happens while the field widens, how long after the start, and
+    // whether the field has the focus in the end. The driver holds a press
+    // on a text field for 0.1 s, so the last click is still down when the
+    // reveal ends, about 0.2 s after its start.
+    let cases: [(&str, u64, &[Choice], bool); 6] = [
+        ("nothing", 0, &[], true),
+        ("the app focuses a widget", 0, &[focus], false),
+        ("the app does so later", 100, &[focus], false),
+        ("the user clicks a widget", 0, &[click], false),
+        ("the user holds the press", 150, &[click], false),
+        ("the app changes its mind", 0, &[focus, search], true),
+    ];
+    for reveal in [false, true] {
+        for (what, after, choices, searching) in cases {
+            let what = format!("{what}, beginSearchInteraction: {reveal}");
+            let _reveal = RevealAlways::set(reveal);
+            // A new window each time: an item that has widened once is not
+            // squeezed again.
+            let mut driver = driver(search_control_app(260.0, 6));
+            make_key(&mut driver, WindowId(1));
+            let field = search_field(&driver);
+            let body = by_test_id(&driver, "body");
+            let squeezed = field.frame().size.width;
+
+            search(&mut driver, body);
+            driver.run_for(Duration::from_millis(after));
+            for choice in choices {
+                choice(&mut driver, body);
+            }
+            driver.run_for(REVEAL);
+            let width = field.frame().size.width;
+            assert!(
+                width > squeezed,
+                "{what}: the field widened from {squeezed} to {width}"
+            );
+            assert_eq!(
+                field.currentEditor().is_some(),
+                searching,
+                "{what}: the search field is editing"
+            );
+            assert_eq!(
+                driver.snapshot(body).unwrap().focused,
+                !searching,
+                "{what}: the widget has focus"
+            );
+        }
+    }
 }
 
 // ---- split views ---------------------------------------------------------------

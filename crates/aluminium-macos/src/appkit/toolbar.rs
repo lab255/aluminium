@@ -42,13 +42,13 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
-    NSAccessibility, NSApplication, NSButton, NSButtonType, NSControlStateValueOff,
-    NSControlStateValueOn, NSControlTextEditingDelegate, NSEventType, NSMenuItem, NSSearchField,
-    NSSearchFieldDelegate, NSSearchToolbarItem, NSSplitView, NSTextFieldDelegate, NSToolbar,
-    NSToolbarDelegate, NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem,
-    NSToolbarItemIdentifier, NSToolbarItemVisibilityPriorityLow,
-    NSToolbarSidebarTrackingSeparatorItemIdentifier, NSToolbarSpaceItemIdentifier,
-    NSTrackingSeparatorToolbarItem, NSWindowTitleVisibility,
+    NSAccessibility, NSApplication, NSButton, NSButtonType, NSControl, NSControlStateValueOff,
+    NSControlStateValueOn, NSControlTextEditingDelegate, NSEventType, NSMenuItem, NSResponder,
+    NSSearchField, NSSearchFieldDelegate, NSSearchToolbarItem, NSSplitView, NSTextField,
+    NSTextFieldDelegate, NSToolbar, NSToolbarDelegate, NSToolbarDisplayMode,
+    NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem, NSToolbarItemIdentifier,
+    NSToolbarItemVisibilityPriorityLow, NSToolbarSidebarTrackingSeparatorItemIdentifier,
+    NSToolbarSpaceItemIdentifier, NSTrackingSeparatorToolbarItem, NSView, NSWindowTitleVisibility,
 };
 use objc2_foundation::{
     NSArray, NSNotification, NSObject, NSObjectProtocol, NSRange, NSSet, NSString,
@@ -62,6 +62,11 @@ use super::widget::NativeWidget;
 pub(super) struct Toolbar {
     pub(super) toolbar: Retained<NSToolbar>,
     pub(super) delegate: Retained<ToolbarDelegate>,
+}
+
+thread_local! {
+    /// `MacosTestDriver::reveal_toolbar_search_always`.
+    pub(super) static REVEAL_ALWAYS: Cell<bool> = const { Cell::new(false) };
 }
 
 pub(super) struct ToolbarIvars {
@@ -106,6 +111,39 @@ impl Tracking<'_> {
             Tracking::Split(s) => (s as *const NSSplitView as usize, false),
             Tracking::Sidebar(s) => (s as *const NSSplitView as usize, true),
         }
+    }
+}
+
+define_class!(
+    // SAFETY: NSSearchField has no subclassing requirements; no `Drop` impl.
+    #[unsafe(super(NSSearchField, NSTextField, NSControl, NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AluminiumToolbarSearchField"]
+    /// A search item's field. `beginSearchInteraction` sends it
+    /// `selectText:` when its animation ends, which would take the focus
+    /// from whatever the app or the user focused in the meantime.
+    struct ToolbarSearchField;
+
+    impl ToolbarSearchField {
+        // SAFETY: overrides NSTextField's method with the same signature.
+        #[unsafe(method(selectText:))]
+        fn select_text(&self, sender: Option<&AnyObject>) {
+            let late = self
+                .window()
+                .and_then(|window| window.downcast::<super::window::AluWindow>().ok())
+                .is_some_and(|window| window.late_reveal_focus(self));
+            if !late {
+                // SAFETY: the superclass implementation, same argument.
+                let _: () = unsafe { msg_send![super(self), selectText: sender] };
+            }
+        }
+    }
+);
+
+impl ToolbarSearchField {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        // SAFETY: NSView's plain initializer.
+        unsafe { msg_send![Self::alloc(mtm), init] }
     }
 }
 
@@ -649,7 +687,8 @@ impl ToolbarDelegate {
         native.setLabel(&title);
         native.setPaletteLabel(&title);
         native.setTag(item.id.0 as isize);
-        let field = native.searchField();
+        let field = ToolbarSearchField::new(mtm);
+        native.setSearchField(&field);
         field.setTag(item.id.0 as isize);
         field.setPlaceholderString(Some(&NSString::from_str(placeholder)));
         field.setAccessibilityLabel(Some(&title));
@@ -726,26 +765,40 @@ impl ToolbarDelegate {
     }
 
     /// `FocusToolbarItem`: the search item's field takes keyboard focus.
-    /// In the key window, `beginSearchInteraction` reveals the field first
-    /// (from the overflow menu, or an item collapsed to its button) and
-    /// makes it first responder. It also makes its window key, so in any
-    /// other window the field just becomes the window's first responder,
-    /// as `Mutation::Focus` does for a widget: focus never activates. An
-    /// id that is not a search item is ignored.
+    /// The field becomes its window's first responder, as
+    /// `Mutation::Focus` does for a widget, and AppKit widens an item it
+    /// had squeezed. Only a field that is in no window needs
+    /// `beginSearchInteraction` to bring it on screen, as for an item that
+    /// AppKit shows as a search button. (For one in the overflow menu it
+    /// does nothing on macOS 26 and 27.) It is used only in the key window,
+    /// as it makes its window key, and focus never activates. It is not
+    /// used otherwise because it focuses the field again when its animation
+    /// ends, about 0.2 s later; [`ToolbarSearchField`] stops that from
+    /// undoing a later choice. An id that is not a search item is ignored.
     fn focus_search(&self, id: ToolbarItemId) {
         let Some(item) = self.search_item_of(id) else {
             return;
         };
-        // The toolbar's window: a field in the overflow menu has none.
-        let window = self
+        // The toolbar's window: a field that is not on screen has none.
+        let Some(window) = self
             .ivars()
             .shared
             .upgrade()
-            .and_then(|shared| shared.native_window(self.ivars().window));
-        if window.as_ref().is_some_and(|w| w.isKeyWindow()) {
+            .and_then(|shared| shared.native_window(self.ivars().window))
+        else {
+            return;
+        };
+        let field = item.searchField();
+        let ours = window.downcast_ref::<super::window::AluWindow>();
+        if let Some(ours) = ours {
+            ours.search_reveal_over();
+        }
+        if (field.window().is_none() || REVEAL_ALWAYS.get()) && window.isKeyWindow() {
+            if let Some(ours) = ours {
+                ours.search_reveal_began(field.clone().into_super().into_super().into_super());
+            }
             item.beginSearchInteraction();
         }
-        let field = item.searchField();
         if field.currentEditor().is_none() {
             if let Some(window) = field.window() {
                 window.makeFirstResponder(Some(&field));

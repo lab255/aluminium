@@ -889,6 +889,14 @@ impl MacosTestDriver {
         self.shared.state.borrow().activations
     }
 
+    /// Focus every toolbar search field in the key window through
+    /// `beginSearchInteraction`, as the backend does for one that is not in
+    /// the window (shown as a search button). No layout tried on macOS 26 or
+    /// 27 shows one so, and a test uses this to run that path.
+    pub fn reveal_toolbar_search_always(on: bool) {
+        super::toolbar::REVEAL_ALWAYS.set(on);
+    }
+
     /// Pretend, on this thread, that AppKit lacks every API newer than the
     /// oldest supported macOS, so the backend takes its fallbacks (the
     /// visual-effect view for `Glass`, the global current appearance, no
