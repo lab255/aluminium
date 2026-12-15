@@ -278,4 +278,4 @@ pub use primitives::{PathBuilder, Shape};
 pub use split::{Pane, SplitView};
 pub use text::Text;
 pub use value::{IntoReactive, Reactive};
-pub use web::{LogHandle, LogView, WebView, WebViewHandle};
+pub use web::{LogHandle, LogSender, LogView, WebView, WebViewHandle};

@@ -20,7 +20,8 @@ use super::tests::{nth, serial, start};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::Graphics::Gdi::{GetObjectW, HGDIOBJ, LOGFONTW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongW, SendMessageW, ES_MULTILINE, ES_READONLY, GWL_STYLE, WM_GETFONT,
+    GetWindowLongW, SendMessageW, ES_AUTOHSCROLL, ES_MULTILINE, ES_READONLY, GWL_STYLE, WM_GETFONT,
+    WS_HSCROLL,
 };
 
 type Action = Rc<RefCell<Option<Box<dyn FnMut()>>>>;
@@ -309,4 +310,51 @@ fn a_prefilled_log_that_does_not_follow_opens_at_the_top() {
     let id = nth(&driver, WidgetKind::LogView, 0);
     assert_eq!(driver.log_top_line(id).as_deref(), Some("line 0"));
     assert_eq!(driver.log_at_end(id), Some(false));
+}
+
+/// A line far wider than the 360-pixel window.
+fn long_line() -> String {
+    let mut line: String = (0..60).map(|n| format!("word{n:02} ")).collect();
+    line.push('\n');
+    line
+}
+
+/// The control's style, and how many lines it lays its text out on.
+fn layout(driver: &Win32TestDriver, id: WidgetId) -> (u32, isize) {
+    let hwnd = driver.hwnd(id).unwrap();
+    // SAFETY: plain queries on a live control of this thread.
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let lines = SendMessageW(
+            hwnd,
+            windows::Win32::UI::Controls::EM_GETLINECOUNT,
+            None,
+            None,
+        )
+        .0;
+        (style, lines)
+    }
+}
+
+#[test]
+fn without_wrap_a_long_line_stays_one_line_and_scrolls_sideways() {
+    let _serial = serial();
+    let (mut driver, action, log, id) = setup(|h| LogView::new(h).wrap(false));
+    append(&mut driver, &action, &log, long_line());
+    let (style, lines) = layout(&driver, id);
+    assert_ne!(style & WS_HSCROLL.0, 0, "a horizontal scroll bar");
+    assert_ne!(style & ES_AUTOHSCROLL as u32, 0, "no word wrap");
+    // The line, and the empty line after its line break.
+    assert_eq!(lines, 2, "the long line is laid out on one line");
+}
+
+#[test]
+fn by_default_a_long_line_wraps_at_the_views_width() {
+    let _serial = serial();
+    let (mut driver, action, log, id) = setup(LogView::new);
+    append(&mut driver, &action, &log, long_line());
+    let (style, lines) = layout(&driver, id);
+    assert_eq!(style & WS_HSCROLL.0, 0, "no horizontal scroll bar");
+    assert_eq!(style & ES_AUTOHSCROLL as u32, 0, "word wrap");
+    assert!(lines > 2, "the long line wraps onto {lines} lines");
 }

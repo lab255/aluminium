@@ -184,7 +184,8 @@ impl CoreInner {
                 let handlers = self.handlers.remove(widget);
                 let focus = self.focus_handles.remove(widget);
                 if let Some(handle) = &focus {
-                    focus::unbind(handle, *widget);
+                    let timer = focus::unbind(handle, *widget, self);
+                    self.stop_timer(timer);
                 }
                 self.composite.park(*node, handlers, focus);
             }
@@ -208,8 +209,20 @@ impl CoreInner {
             let handlers = self.handlers.remove(&id);
             self.presentation.park(handlers);
             if let Some(handle) = self.focus_handles.remove(&id) {
-                focus::unbind(&handle, id);
+                let timer = focus::unbind(&handle, id, self);
+                self.stop_timer(timer);
             }
+        }
+    }
+}
+
+impl CoreInner {
+    /// Stop a timer whose owner went with a widget, while the core is
+    /// borrowed (see [`MountObserver::unmounted`]).
+    fn stop_timer(&mut self, id: Option<u64>) {
+        if let Some((id, timer)) = id.and_then(|id| Some((id, self.timers.remove(&id)?))) {
+            self.presentation.park(timer);
+            self.tree.mutations.push(Mutation::StopTimer { id });
         }
     }
 }
@@ -305,6 +318,7 @@ mod reconcile;
 mod windows;
 
 pub use focus::FocusHandle;
+pub(crate) use focus::{MountObserver, WeakFocusHandle};
 pub use panic::PanicPolicy;
 pub use windows::{
     on_close_requested, open_window, quit, quit_on_last_window_closed, request_quit,
@@ -732,8 +746,8 @@ impl UiCore {
 /// 1. dispose every open window's reactive scope, running its cleanups
 ///    with that window current;
 /// 2. shut down app-level state (`shutdown_app_state`);
-/// 3. cancel the local tasks (drop their futures) and drop the closures
-///    still queued by `UiHandle`s;
+/// 3. cancel the local tasks (drop their futures), and drop the timers no
+///    scope owned and the closures still queued by `UiHandle`s;
 /// 4. release deferred drops.
 ///
 /// Every step runs outside any `CoreInner` borrow, and each window's
@@ -791,6 +805,14 @@ fn teardown(inner: &Rc<RefCell<CoreInner>>) -> Option<Box<dyn Any + Send>> {
     for task in tasks.into_values() {
         let mut task = Some(task);
         guarded(&mut || drop(task.take()));
+    }
+    let timers = inner
+        .try_borrow_mut()
+        .map(|mut core| std::mem::take(&mut core.timers))
+        .unwrap_or_default();
+    for timer in timers.into_values() {
+        let mut timer = Some(timer);
+        guarded(&mut || drop(timer.take()));
     }
     for message in queued {
         let mut message = Some(message);

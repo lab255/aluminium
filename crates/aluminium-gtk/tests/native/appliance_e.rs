@@ -151,6 +151,18 @@ pub const CASES: &[Case] = &[
         "log_a_log_view_is_a_log_to_accessibility",
         log_a_log_view_is_a_log_to_accessibility,
     ),
+    (
+        "log_without_wrap_a_long_line_is_wider_than_the_view_and_scrolls_sideways",
+        log_without_wrap_a_long_line_is_wider_than_the_view_and_scrolls_sideways,
+    ),
+    (
+        "log_by_default_a_long_line_wraps_at_the_views_width",
+        log_by_default_a_long_line_wraps_at_the_views_width,
+    ),
+    (
+        "log_a_backlog_lets_redraw_priority_work_run_before_it_ends",
+        log_a_backlog_lets_redraw_priority_work_run_before_it_ends,
+    ),
     // Status items.
     (
         "status_the_tray_cases_never_touch_the_desktops_bus",
@@ -2666,4 +2678,84 @@ fn popover_an_open_popover_follows_its_anchor_when_the_window_resizes() {
         "moved right with its anchor: {before:?} -> {after:?}"
     );
     assert!(after.y >= anchor.y + anchor.height, "still below it");
+}
+
+fn long_line() -> String {
+    let mut line: String = (0..60).map(|n| format!("word{n:02} ")).collect();
+    line.push('\n');
+    line
+}
+
+fn log_without_wrap_a_long_line_is_wider_than_the_view_and_scrolls_sideways() {
+    let mut log = open_log(|h| LogView::new(h).wrap(false), "");
+    log.append(&long_line());
+    let id = log.id;
+    let wide = pump_until(&mut log.driver, Duration::from_secs(2), |d| {
+        let (h, _, _) = d.log_horizontal(id).expect("a log");
+        h.upper() > h.page_size() * 2.0
+    });
+    let (h, policy, mode) = log.driver.log_horizontal(id).expect("a log");
+    assert_eq!(mode, gtk4::WrapMode::None);
+    assert_eq!(policy, gtk4::PolicyType::Automatic, "scrolls sideways");
+    assert!(
+        wide,
+        "the line is laid out on one line: {} wide in a {} viewport",
+        h.upper(),
+        h.page_size()
+    );
+    assert_eq!(log.counters().lines, 1);
+}
+
+fn log_by_default_a_long_line_wraps_at_the_views_width() {
+    let mut log = open_log(LogView::new, "");
+    log.append(&long_line());
+    log.driver.pump(SETTLE);
+    let (h, policy, mode) = log.driver.log_horizontal(log.id).expect("a log");
+    assert_eq!(mode, gtk4::WrapMode::WordChar);
+    assert_eq!(policy, gtk4::PolicyType::Never);
+    assert!(
+        h.upper() <= h.page_size() + 1.0,
+        "{} wide in a {} viewport",
+        h.upper(),
+        h.page_size()
+    );
+}
+
+/// GDK redraws at a lower priority than the core's wakes and timers, so a
+/// backlog applied back to back would freeze the window until its end.
+fn log_a_backlog_lets_redraw_priority_work_run_before_it_ends() {
+    const TOTAL: usize = 4 * 1024 * 1024;
+    let mut log = open_log(LogView::new, "");
+    let view = log
+        .driver
+        .native_widget(log.id)
+        .and_then(|w| gtk4::prelude::WidgetExt::first_child(&w))
+        .and_then(|w| w.downcast::<gtk4::TextView>().ok())
+        .expect("a text view");
+    let sender = log.handle.sender();
+    std::thread::spawn(move || sender.append("0123456789abcde\n".repeat(TOTAL / 16)))
+        .join()
+        .unwrap();
+    // What the log showed the first time this ran after a batch.
+    let seen = Rc::new(Cell::new(0));
+    let s = seen.clone();
+    let redraw = gtk4::glib::Priority::from(gtk4::gdk::PRIORITY_REDRAW as i32);
+    gtk4::glib::idle_add_local_full(redraw, move || {
+        s.set(view.buffer().char_count() as usize);
+        if s.get() > 0 {
+            gtk4::glib::ControlFlow::Break
+        } else {
+            gtk4::glib::ControlFlow::Continue
+        }
+    });
+    let id = log.id;
+    let done = pump_until(&mut log.driver, Duration::from_secs(20), |d| {
+        d.log_counters(id).expect("a log").inserted == TOTAL
+    });
+    assert!(done, "{} of {TOTAL} arrived", log.counters().inserted);
+    assert!(
+        (1..TOTAL).contains(&seen.get()),
+        "redraw-priority work first ran with {} of {TOTAL} shown",
+        seen.get()
+    );
 }

@@ -1080,6 +1080,9 @@ pub struct Capabilities {
 /// `SplitPanes` and `SplitAutosave`; `WebView` takes `Url`; `LogView` takes
 /// `Text` (replacing everything), `FontSize`, `MaxLines` and `FollowTail`.
 ///
+/// Added in wave 5 (Phase B1): `LogView` takes `Wrap` (`false`: long lines
+/// stay on one line and the view scrolls sideways).
+///
 /// Added by WS-2 Phase C2: `Surface` takes `FieldChrome`; `TextInput`,
 /// `SecureInput` and `TextArea` take `Borderless`.
 ///
