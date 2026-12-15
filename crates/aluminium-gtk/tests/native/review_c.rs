@@ -685,6 +685,7 @@ fn a_modal_alert_blocks_an_open_sheet() {
                         .on_click(|| {
                             show_alert(
                                 AlertOptions::new("Global alert")
+                                    .presentation(DialogPresentation::Modal)
                                     .button(AlertButton::new("Modal choice")),
                                 |_| {},
                             );

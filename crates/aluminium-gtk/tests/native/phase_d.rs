@@ -259,6 +259,7 @@ fn an_app_modal_alert_gives_back_a_windows_own_insensitivity() {
                         .on_click(|| {
                             show_alert(
                                 AlertOptions::new("Global alert")
+                                    .presentation(DialogPresentation::Modal)
                                     .button(AlertButton::new("Modal choice")),
                                 |_| {},
                             );
