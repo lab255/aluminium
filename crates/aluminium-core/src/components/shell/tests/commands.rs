@@ -475,27 +475,29 @@ fn a_confirmation_with_suppression_stops_asking_once_confirmed_with_the_box_chec
         })
         .window(Window::new("Notes", || Column::new().into()));
     let mut ui = mount(app, Platform::MacOS, Caps::Full);
-    let dialogs = |ui: &crate::headless::HeadlessUi| {
-        super::tagged(ui, crate::components::shell::tags::DIALOG).len()
-    };
 
     // Checked, then cancelled: nothing runs and it asks again.
     ui.choose_menu_item(&["Edit", "Erase Note"]).unwrap();
-    assert_eq!(dialogs(&ui), 1, "asks, with the checkbox");
-    ui.toggle("Don't ask again");
-    ui.press_key(W, Key::Escape, Modifiers::NONE);
+    let (id, alert) = ui.only_alert();
+    let alert = alert.clone();
+    assert!(alert.suppression.is_some(), "asks, with the checkbox");
+    ui.toggle_alert_suppression(id);
+    ui.press_alert_key(id, Key::Escape);
     assert_eq!(ran.get(), 0);
     assert!(!suppressed.get(), "a cancelled alert keeps asking");
 
     // Checked, then confirmed: it runs, and stops asking.
     ui.choose_menu_item(&["Edit", "Erase Note"]).unwrap();
-    assert_eq!(dialogs(&ui), 1, "asks again");
-    ui.toggle("Don't ask again");
-    ui.click("Erase");
+    let (id, alert) = ui.only_alert();
+    let alert = alert.clone();
+    assert!(!alert.suppression.unwrap().checked, "asks again, unchecked");
+    ui.toggle_alert_suppression(id);
+    let erase = alert.buttons.iter().position(|b| b.title == "Erase");
+    ui.complete_alert(id, erase);
     assert_eq!(ran.get(), 1);
     assert!(suppressed.get());
     ui.choose_menu_item(&["Edit", "Erase Note"]).unwrap();
-    assert_eq!(dialogs(&ui), 0, "no longer asks");
+    assert!(ui.alerts.is_empty(), "no longer asks");
     assert_eq!(ran.get(), 2);
 }
 

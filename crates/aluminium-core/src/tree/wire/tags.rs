@@ -1040,6 +1040,8 @@ fn every_variant_encodes_as_its_declaration_index() {
             message: String::new(),
             buttons: Vec::new(),
             behavior: AlertBehavior::Block,
+            presentation: AlertPresentation::Native,
+            suppression: None,
         },
         Mutation::Transaction {
             duration_ms: 1,
@@ -1111,6 +1113,7 @@ fn every_variant_encodes_as_its_declaration_index() {
             message: String::new(),
             buttons: Vec::new(),
             behavior: AlertBehavior::Block,
+            suppression: None,
         },
     ];
     assert_eq!(samples.len(), 38, "one sample per variant of Mutation");
@@ -1194,6 +1197,7 @@ fn every_variant_encodes_as_its_declaration_index() {
         Event::AlertCompleted {
             id: 1,
             button: None,
+            suppressed: false,
         },
         Event::FileDialogFinished(FileDialogResult::cancelled(1)),
         Event::Pointer(PointerEvent::new(WidgetId(1), PointerPhase::Down, 0.0, 0.0)),

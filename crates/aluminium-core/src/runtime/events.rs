@@ -200,7 +200,11 @@ impl UiCore {
             Event::MenuAction { item, .. } => self.menu_action(item),
             Event::ContextMenuRequested { id, x, y } => self.context_menu_requested(id, x, y),
             Event::ContextMenuClosed { id, opening } => self.context_menu_closed(id, opening),
-            Event::AlertCompleted { id, button } => self.alert_completed(id, button),
+            Event::AlertCompleted {
+                id,
+                button,
+                suppressed,
+            } => self.alert_completed(id, button, suppressed),
             Event::Pointer(pointer) => {
                 let id = pointer.id;
                 self.call(id, |h| h.on_pointer.clone(), |f| f(pointer))
@@ -508,11 +512,11 @@ impl UiCore {
         Flow::Finish
     }
 
-    fn alert_completed(&self, id: u64, button: Option<usize>) -> Flow {
-        let done = presentation::take_alert(&mut *self.inner.borrow_mut(), id, button);
+    fn alert_completed(&self, id: u64, button: Option<usize>, suppressed: bool) -> Flow {
+        let done = presentation::take_alert(&mut *self.inner.borrow_mut(), id, button, suppressed);
         super::context::release_parked(&self.inner);
-        if let Some((callback, button)) = done {
-            batch(|| callback(button));
+        if let Some((callback, answer)) = done {
+            batch(|| callback(answer));
         }
         Flow::Finish
     }

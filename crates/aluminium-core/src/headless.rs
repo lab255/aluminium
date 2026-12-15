@@ -14,14 +14,14 @@ use crate::backend::Backend;
 use crate::error::AluError;
 use crate::inspect::{NativeAction, WidgetSnapshot};
 use crate::protocol::{
-    AccessibilityRole, AlertBehavior, AlertButton, AlertStyle, AnimationCurve, Appearance,
-    ButtonRole, ButtonStyle, Capabilities, ControlSize, CornerRadii, CursorKind, Environment,
-    Event, FileDialogKind, FileDialogOptions, FileDialogResult, FontFamily, HeuristicMeasurer,
-    ImageFit, Key, Material, MenuItemId, MenuRole, Modifiers, Mutation, NativeMenu,
-    NativeMenuEntry, NativeMenuItem, NativeParent, PointerButton, PointerEvent, PointerMask,
-    PointerPhase, Prop, Rect, Rgba, Shadow, ShapePath, Shortcut, Stroke, TextAlign, TextEdit,
-    TextMeasurer, Truncation, WidgetId, WidgetKind, WindowActivation, WindowAppearance,
-    WindowBackground, WindowControls, WindowId, WindowPlacement,
+    AccessibilityRole, AlertBehavior, AlertButton, AlertPresentation, AlertStyle, AlertSuppression,
+    AnimationCurve, Appearance, ButtonRole, ButtonStyle, Capabilities, ControlSize, CornerRadii,
+    CursorKind, Environment, Event, FileDialogKind, FileDialogOptions, FileDialogResult,
+    FontFamily, HeuristicMeasurer, ImageFit, Key, Material, MenuItemId, MenuRole, Modifiers,
+    Mutation, NativeMenu, NativeMenuEntry, NativeMenuItem, NativeParent, PointerButton,
+    PointerEvent, PointerMask, PointerPhase, Prop, Rect, Rgba, Shadow, ShapePath, Shortcut, Stroke,
+    TextAlign, TextEdit, TextMeasurer, Truncation, WidgetId, WidgetKind, WindowActivation,
+    WindowAppearance, WindowBackground, WindowControls, WindowId, WindowPlacement,
 };
 use crate::protocol::{NativeToolbar, WindowInsets, WindowStyle};
 use crate::runtime::{PanicPolicy, UiCore};
@@ -291,6 +291,11 @@ pub struct PendingAlert {
     pub message: String,
     pub buttons: Vec<AlertButton>,
     pub behavior: AlertBehavior,
+    /// How it is drawn: `Native` or `InWindow`. It changes nothing else.
+    pub presentation: AlertPresentation,
+    /// Its "Don't ask again" checkbox as it is now
+    /// ([`HeadlessUi::toggle_alert_suppression`]).
+    pub suppression: Option<AlertSuppression>,
 }
 
 impl PendingAlert {
@@ -503,6 +508,10 @@ pub fn headless_capabilities() -> Capabilities {
         // siblings) and recorded (`FakeWindow::placement`).
         window_controls: true,
         window_placement: true,
+        // Recorded (`PendingAlert::presentation`) and modelled
+        // (`HeadlessUi::toggle_alert_suppression`).
+        in_window_alerts: true,
+        alert_suppression: true,
         // WS-9 Phase D: recorded on the `FakeWindow`.
         window_background_updates: true,
         ..Capabilities::default()
@@ -943,7 +952,13 @@ impl HeadlessUi {
                     message,
                     buttons,
                     behavior,
+                    presentation,
+                    suppression,
                 } => {
+                    assert!(
+                        presentation != AlertPresentation::Auto,
+                        "ShowAlert {id}: the core decides what `Auto` means"
+                    );
                     assert!(
                         self.windows.get(&window).is_some_and(|w| w.open),
                         "ShowAlert {id} for a window that is not open: {window:?}"
@@ -962,6 +977,8 @@ impl HeadlessUi {
                             message,
                             buttons,
                             behavior,
+                            presentation,
+                            suppression,
                         },
                     );
                 }
@@ -972,6 +989,7 @@ impl HeadlessUi {
                     message,
                     buttons,
                     behavior,
+                    suppression,
                 } => {
                     assert!(
                         self.core.capabilities().windowless_alerts,
@@ -991,6 +1009,8 @@ impl HeadlessUi {
                             message,
                             buttons,
                             behavior,
+                            presentation: AlertPresentation::Native,
+                            suppression,
                         },
                     );
                 }
@@ -2570,7 +2590,23 @@ impl HeadlessUi {
             "alert {id} has {} buttons, not {button:?}",
             alert.buttons.len()
         );
-        self.event(Event::AlertCompleted { id, button });
+        self.event(Event::AlertCompleted {
+            id,
+            button,
+            suppressed: alert.suppression.is_some_and(|s| s.checked),
+        });
+    }
+
+    /// Flip the suppression checkbox of alert `id`, as the user would.
+    /// Panics when the alert takes no input or has no checkbox.
+    pub fn toggle_alert_suppression(&mut self, id: u64) {
+        assert!(self.alert_takes_input(id), "alert {id} takes no input");
+        let checkbox = self
+            .alerts
+            .get_mut(&id)
+            .and_then(|alert| alert.suppression.as_mut())
+            .unwrap_or_else(|| panic!("alert {id} has no suppression checkbox"));
+        checkbox.checked = !checkbox.checked;
     }
 
     /// The button a plain key chooses on alert `id`, as every backend

@@ -68,6 +68,8 @@ pub(super) enum Caps {
     /// No modal surfaces nor button roles on surfaces, as the native
     /// backends today: a dialog's panel claims Return and Escape itself.
     NoModalSurfaces,
+    /// No alerts drawn inside their window: every alert is native.
+    NoInWindowAlerts,
 }
 
 pub(super) const CAPS: [Caps; 4] = [
@@ -86,6 +88,9 @@ impl Caps {
         if self == Caps::NoModalSurfaces {
             c.modal_surfaces = false;
             c.surface_button_roles = false;
+        }
+        if self == Caps::NoInWindowAlerts {
+            c.in_window_alerts = false;
         }
         if self == Caps::NoToolbarsOrSplits {
             c.split_views = false;

@@ -277,3 +277,37 @@ pub fn force_appearance(window: &NSWindow, name: &str) {
     assert!(appearance.is_some(), "no appearance named {name}");
     window.setAppearance(appearance.as_deref());
 }
+
+/// Click `control` with the pointer, at its middle, through the event
+/// queue: for native controls that are no widget of ours (an alert's).
+pub fn click_native(driver: &mut MacosTestDriver, control: &objc2_app_kit::NSView) {
+    use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
+    let window = control.window().expect("its window");
+    let bounds = control.bounds();
+    let middle = objc2_foundation::NSPoint::new(
+        bounds.origin.x + bounds.size.width / 2.0,
+        bounds.origin.y + bounds.size.height / 2.0,
+    );
+    let at = control.convertPoint_toView(middle, None);
+    let mtm = objc2::MainThreadMarker::new().expect("the main thread");
+    let app = NSApplication::sharedApplication(mtm);
+    for (kind, pressure) in [
+        (NSEventType::LeftMouseDown, 1.0),
+        (NSEventType::LeftMouseUp, 0.0),
+    ] {
+        let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind,
+            at,
+            NSEventModifierFlags::empty(),
+            objc2_foundation::NSProcessInfo::processInfo().systemUptime(),
+            window.windowNumber(),
+            None,
+            0,
+            1,
+            pressure,
+        )
+        .expect("a mouse event");
+        app.postEvent_atStart(&event, false);
+    }
+    driver.run_for(SETTLE);
+}

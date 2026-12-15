@@ -1175,6 +1175,14 @@ pub struct Capabilities {
     /// whose compositor places windows) the core sends
     /// [`WindowPlacement::Auto`] for every window.
     pub window_placement: bool,
+    /// Draws `ShowAlert`'s `AlertPresentation::InWindow` inside the window,
+    /// with the rules of a native alert. Without it the core sends
+    /// `Native` for every alert.
+    pub in_window_alerts: bool,
+    /// Shows `ShowAlert`'s and `ShowAppAlert`'s `suppression` checkbox and
+    /// reports its state. Without it the core sends none, and reports the
+    /// state it would have opened with.
+    pub alert_suppression: bool,
 }
 
 /// A settable property of a native widget.
@@ -1668,6 +1676,13 @@ pub enum Mutation {
         message: String,
         buttons: Vec<AlertButton>,
         behavior: AlertBehavior,
+        /// `Native` or `InWindow`, never `Auto`: the core has decided.
+        /// `InWindow` only with `Capabilities::in_window_alerts`. This and
+        /// `suppression` are from protocol version 13.
+        presentation: AlertPresentation,
+        /// The "Don't ask again" checkbox to show; `None` without
+        /// `Capabilities::alert_suppression`.
+        suppression: Option<AlertSuppression>,
     },
     /// Animate: the frame and animatable prop changes after this mutation
     /// in the same batch, up to the next `Transaction`, move to their new
@@ -1818,6 +1833,9 @@ pub enum Mutation {
         message: String,
         buttons: Vec<AlertButton>,
         behavior: AlertBehavior,
+        /// As in `ShowAlert`. Such an alert has no presentation: with no
+        /// window to be drawn in it is native.
+        suppression: Option<AlertSuppression>,
     },
 }
 
@@ -1942,10 +1960,13 @@ pub enum Event {
         opening: u64,
     },
     /// The alert `id` closed: `button` is the index of the chosen button,
-    /// or `None` when it closed without one.
+    /// or `None` when it closed without one. `suppressed` is the state of
+    /// its suppression checkbox then, whichever way it closed; `false` for
+    /// an alert without one.
     AlertCompleted {
         id: u64,
         button: Option<usize>,
+        suppressed: bool,
     },
     /// A file dialog's result, with every chosen path. Supersedes
     /// `FileDialogCompleted`, which means the same with at most one path.
@@ -2601,6 +2622,69 @@ pub enum AlertBehavior {
     NonBlocking,
 }
 
+/// How an alert is drawn, set with [`AlertOptions::presentation`]. It is the
+/// same alert either way: what it blocks ([`AlertBehavior`]), Return and
+/// Escape, the order of its buttons and what assistive technology hears do
+/// not depend on it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum AlertPresentation {
+    /// As alerts look on the platform: the native alert on macOS and GTK,
+    /// [`InWindow`](Self::InWindow) on Windows. The default.
+    #[default]
+    Auto,
+    /// The platform's own alert: an `NSAlert`, a task dialog, an
+    /// `AdwAlertDialog`.
+    Native,
+    /// Drawn inside its window, in the app's theme, on a backend with
+    /// [`Capabilities::in_window_alerts`]; native on any other, and for an
+    /// alert with no window to be drawn in.
+    InWindow,
+}
+
+/// The "Don't ask again" checkbox of an alert, set with
+/// [`AlertOptions::suppression`]: the suppression button of an `NSAlert`,
+/// the verification box of a task dialog, a check button in an
+/// `AdwAlertDialog`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct AlertSuppression {
+    pub title: String,
+    /// Whether it is checked as the alert opens.
+    pub checked: bool,
+}
+
+impl AlertSuppression {
+    /// A checkbox titled `title`, not checked.
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            checked: false,
+        }
+    }
+
+    /// Whether it is checked as the alert opens.
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
+        self
+    }
+}
+
+/// How an alert was answered, for [`crate::show_alert_with_answer`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub struct AlertAnswer {
+    /// The index of the chosen button in [`AlertOptions::buttons`], or
+    /// `None` when the alert closed without one.
+    pub button: Option<usize>,
+    /// Whether the alert's [`suppression`](AlertOptions::suppression)
+    /// checkbox was checked as it closed, whichever way it closed; `false`
+    /// without one. On a backend that shows no checkbox, as it opened.
+    pub suppressed: bool,
+}
+
 /// Where a file dialog appears.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[non_exhaustive]
@@ -2640,6 +2724,10 @@ pub struct AlertOptions {
     pub buttons: Vec<AlertButton>,
     /// What the alert blocks until it is answered.
     pub behavior: AlertBehavior,
+    /// How it is drawn.
+    pub presentation: AlertPresentation,
+    /// Its "Don't ask again" checkbox, if it has one.
+    pub suppression: Option<AlertSuppression>,
 }
 
 impl AlertOptions {
@@ -2670,6 +2758,23 @@ impl AlertOptions {
     /// ([`AlertBehavior::Block`] by default).
     pub fn behavior(mut self, behavior: AlertBehavior) -> Self {
         self.behavior = behavior;
+        self
+    }
+
+    /// How the alert is drawn ([`AlertPresentation::Auto`] by default).
+    pub fn presentation(mut self, presentation: AlertPresentation) -> Self {
+        self.presentation = presentation;
+        self
+    }
+
+    /// Give the alert a "Don't ask again" checkbox. Its state arrives in
+    /// [`AlertAnswer::suppressed`]
+    /// ([`show_alert_with_answer`](crate::show_alert_with_answer)); not
+    /// asking again is up to the app. Needs
+    /// [`Capabilities::alert_suppression`]: without it the alert shows
+    /// without the checkbox.
+    pub fn suppression(mut self, suppression: AlertSuppression) -> Self {
+        self.suppression = Some(suppression);
         self
     }
 }

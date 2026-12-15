@@ -220,6 +220,7 @@ pub(super) fn capabilities() -> Capabilities {
     // Wave 5 phase 5b-5 (`window_controls.rs`).
     capabilities.window_controls = true;
     capabilities.window_placement = true;
+    capabilities.alert_suppression = true;
     capabilities.split_views = true;
     capabilities.icons = true;
     capabilities.font_weights = true;
@@ -1007,6 +1008,7 @@ impl Shared {
                 message,
                 buttons,
                 behavior,
+                suppression,
                 ..
             } => self.queue_dialog(DialogRequest::Alert {
                 id,
@@ -1016,6 +1018,7 @@ impl Shared {
                 message,
                 buttons,
                 behavior,
+                suppression,
             }),
             Mutation::ShowAppAlert {
                 id,
@@ -1024,6 +1027,7 @@ impl Shared {
                 message,
                 buttons,
                 behavior,
+                suppression,
                 ..
             } => self.queue_dialog(DialogRequest::Alert {
                 id,
@@ -1033,6 +1037,7 @@ impl Shared {
                 message,
                 buttons,
                 behavior,
+                suppression,
             }),
             Mutation::Focus { id } => {
                 let mut st = self.state.borrow_mut();
