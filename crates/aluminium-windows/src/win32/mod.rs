@@ -65,6 +65,7 @@ mod lifecycle;
 pub(crate) mod log_view;
 mod menus;
 mod metrics;
+mod notices;
 mod order;
 mod pointer;
 mod procs;
@@ -75,6 +76,8 @@ mod surface_acc;
 mod switch;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_alert_behavior;
 #[cfg(test)]
 mod tests_alerts;
 #[cfg(test)]
@@ -480,6 +483,7 @@ fn close_open_windows(shared: &Rc<Shared>) {
 /// controls and their `Rc<Shared>` references with it.
 fn release_leftovers(shared: &Rc<Shared>) {
     shared.quit.set(true);
+    notices::take_all_down(shared);
     // The Appliance kinds' native resources: web view controllers and the
     // WebView2 environment (COM, released before COM goes below), and the
     // tray icons, which would otherwise outlive the process in the

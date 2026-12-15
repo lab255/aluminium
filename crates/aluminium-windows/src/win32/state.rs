@@ -8,7 +8,7 @@ use std::rc::Rc;
 use aluminium_core::protocol::{
     AccessibilityRole, Appearance, ButtonRole, ColorValue, CursorKind, Event, ImageFit,
     NativeParent, PointerButton, PointerMask, Rect, Rgba, Shortcut, Size, TextAlign, Truncation,
-    WidgetId, WidgetKind, WindowAppearance, WindowId, WindowInsets, WindowStyle,
+    WidgetId, WidgetKind, WindowActivation, WindowAppearance, WindowId, WindowInsets, WindowStyle,
 };
 use aluminium_core::{AluError, UiCore};
 
@@ -372,7 +372,7 @@ pub(super) struct Shared {
     /// Windows created by the batch currently being applied. They are
     /// created hidden and shown only after the whole batch (including their
     /// first layout) has been applied — for every batch, not just `init`.
-    pub(super) pending_show: RefCell<Vec<WindowId>>,
+    pub(super) pending_show: RefCell<Vec<(WindowId, WindowActivation)>>,
     pub(super) quit: Cell<bool>,
     /// The first panic caught in one of this session's window or subclass
     /// procedures, until its loop (or the test driver) takes it. Per

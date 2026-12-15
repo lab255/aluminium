@@ -5,8 +5,8 @@ use std::ffi::c_void;
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    ActivationPolicy, DialogPresentation, Event, Mutation, Size, WindowAppearance,
-    WindowBackground, WindowId, WindowStyle,
+    ActivationPolicy, Event, Mutation, Size, WindowActivation, WindowAppearance, WindowBackground,
+    WindowId, WindowStyle,
 };
 use aluminium_core::AluError;
 
@@ -30,12 +30,13 @@ use crate::logic::{timer_interval, to_pt, to_px};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::UpdateWindow;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GetClientRect, KillTimer, SetTimer, SetWindowPos, ShowWindow,
-    CW_USEDEFAULT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOW,
-    SW_SHOWNA, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT,
-    WS_OVERLAPPEDWINDOW,
+    CreateWindowExW, DestroyWindow, GetClientRect, GetForegroundWindow, GetWindowThreadProcessId,
+    KillTimer, SetTimer, SetWindowPos, ShowWindow, CW_USEDEFAULT, SHOW_WINDOW_CMD,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOW, SW_SHOWNA,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW,
 };
 
 // ---------------------------------------------------------------------------
@@ -148,6 +149,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 appearance,
                 style,
                 subtitle,
+                activation,
                 ..
             } => create_window(
                 shared,
@@ -156,6 +158,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 Size::new(width, height),
                 Size::new(min_width, min_height),
                 WindowLook {
+                    activation,
                     background,
                     appearance,
                     style,
@@ -271,8 +274,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 title,
                 message,
                 buttons,
-                presentation,
-                ..
+                behavior,
             } => super::alerts::request(
                 shared,
                 super::alerts::PendingAlert {
@@ -282,7 +284,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                     title,
                     message,
                     buttons,
-                    presentation,
+                    behavior,
                 },
             ),
             Mutation::ShowAppAlert {
@@ -291,7 +293,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 title,
                 message,
                 buttons,
-                ..
+                behavior,
             } => super::alerts::request(
                 shared,
                 super::alerts::PendingAlert {
@@ -301,7 +303,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                     title,
                     message,
                     buttons,
-                    presentation: DialogPresentation::Modal,
+                    behavior,
                 },
             ),
             Mutation::FocusWindow { window } => {
@@ -372,6 +374,8 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
 /// How a new window looks: `CreateWindow`'s background, appearance and
 /// title bar style.
 pub(super) struct WindowLook {
+    /// Not its look, but asked for with it: whether it activates the app.
+    pub(super) activation: WindowActivation,
     pub(super) background: WindowBackground,
     pub(super) appearance: WindowAppearance,
     pub(super) style: WindowStyle,
@@ -387,6 +391,7 @@ pub(super) fn create_window(
     look: WindowLook,
 ) -> Result<(), AluError> {
     let WindowLook {
+        activation,
         background,
         appearance,
         style,
@@ -549,8 +554,58 @@ pub(super) fn create_window(
             },
         );
     }
-    shared.pending_show.borrow_mut().push(id);
+    shared.pending_show.borrow_mut().push((id, activation));
     Ok(())
+}
+
+/// How to show a new window, and whether to ask for the foreground for it.
+/// Windows itself keeps a regular app's `SW_SHOW` from taking the
+/// foreground of another app while the user works there.
+fn showing(
+    policy: ActivationPolicy,
+    activation: WindowActivation,
+    active: bool,
+) -> (SHOW_WINDOW_CMD, bool) {
+    match (policy, activation) {
+        // A background app's windows show without activating.
+        (ActivationPolicy::Prohibited, _) => (SW_SHOWNA, false),
+        (_, WindowActivation::Never) if !active => (SW_SHOWNA, false),
+        (_, WindowActivation::Never) => (SW_SHOW, false),
+        (_, WindowActivation::Always) => (SW_SHOW, true),
+        // An accessory app is not the active one when its tray menu opens a
+        // window, so it asks for the foreground.
+        (policy, _) => (SW_SHOW, policy == ActivationPolicy::Accessory),
+    }
+}
+
+/// Whether one of the app's windows or alerts is in the foreground.
+fn app_is_active(shared: &Shared) -> bool {
+    // SAFETY: plain queries.
+    let (front, ours) = unsafe {
+        let front = GetForegroundWindow();
+        let ours = GetWindowThreadProcessId(front, None) == GetCurrentThreadId();
+        (front, ours)
+    };
+    ours || super::notices::dialogs(shared).contains(&front)
+}
+
+#[cfg(test)]
+#[test]
+fn a_new_window_activates_as_its_override_says() {
+    use ActivationPolicy::{Accessory, Prohibited, Regular};
+    use WindowActivation::{Always, Auto, Never};
+    for active in [false, true] {
+        assert_eq!(showing(Regular, Auto, active), (SW_SHOW, false));
+        assert_eq!(showing(Accessory, Auto, active), (SW_SHOW, true));
+        assert_eq!(showing(Regular, Always, active), (SW_SHOW, true));
+        assert_eq!(showing(Accessory, Always, active), (SW_SHOW, true));
+        for activation in [Auto, Always, Never] {
+            assert_eq!(showing(Prohibited, activation, active), (SW_SHOWNA, false));
+        }
+        let quiet = if active { SW_SHOW } else { SW_SHOWNA };
+        assert_eq!(showing(Regular, Never, active), (quiet, false));
+        assert_eq!(showing(Accessory, Never, active), (quiet, false));
+    }
 }
 
 /// Show every window created by the batch that just finished applying, then
@@ -562,11 +617,12 @@ pub(super) fn show_created_windows(shared: &Rc<Shared>) {
     if shared.quit.get() {
         return;
     }
-    let created: Vec<WindowId> = shared.pending_show.borrow_mut().drain(..).collect();
+    let created: Vec<(WindowId, WindowActivation)> =
+        shared.pending_show.borrow_mut().drain(..).collect();
     if created.is_empty() {
         return;
     }
-    for id in created {
+    for (id, activation) in created {
         let hwnd = {
             let st = shared.state.borrow();
             match st.windows.get(&id.0) {
@@ -574,21 +630,15 @@ pub(super) fn show_created_windows(shared: &Rc<Shared>) {
                 None => continue, // closed within its creating batch
             }
         };
-        // A background app's windows show without activating; an accessory
-        // app is not the active one when its tray menu opens a window, so
-        // it asks for the foreground.
         let policy = shared.appliance.services.borrow().policy;
-        let show = match policy {
-            ActivationPolicy::Prohibited => SW_SHOWNA,
-            _ => SW_SHOW,
-        };
+        let (show, to_front) = showing(policy, activation, app_is_active(shared));
         // SAFETY: hwnd is a live window created by the batch.
         unsafe {
             let _ = ShowWindow(hwnd, show);
             let _ = UpdateWindow(hwnd);
         }
         super::alerts::window_shown(shared, hwnd);
-        if policy == ActivationPolicy::Accessory {
+        if to_front {
             bring_to_front(shared, hwnd);
         }
         let mut rect = RECT::default();
@@ -643,6 +693,7 @@ pub(super) fn close_window(shared: &Rc<Shared>, id: WindowId) {
         stop_win_timer(shared, timer);
     }
     menus::window_closed(shared, id);
+    super::notices::window_closed(shared, id);
     // SAFETY: hwnd is a live top-level window; the core has already
     // destroyed all widgets parented to it (leaf-first contract).
     unsafe {

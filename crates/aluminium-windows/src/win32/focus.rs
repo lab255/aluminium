@@ -34,6 +34,7 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{ActivationPolicy, Event, WidgetId, WidgetKind};
 
+use super::notices;
 use super::state::{Shared, State};
 use super::util::key;
 
@@ -271,8 +272,10 @@ pub(super) fn bring_to_front(shared: &Shared, hwnd: HWND) {
             hwnd
         } else {
             let popup = GetLastActivePopup(hwnd);
-            match shared.alerts.borrow().dialog {
-                Some(alert) if popup == hwnd => alert,
+            // A `NonBlocking` alert may be the one last active, or none.
+            let blocking = shared.alerts.borrow().dialog;
+            match blocking {
+                Some(alert) if popup == hwnd || notices::dialogs(shared).contains(&popup) => alert,
                 _ => popup,
             }
         };

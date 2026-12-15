@@ -3,8 +3,10 @@
 //!
 //! * **Ordering.** A request is queued while its batch applies and a
 //!   private message opens it from the loop once the core is idle, as for
-//!   file dialogs. Alerts show one at a time, in request order (which also
-//!   keeps them one at a time per window).
+//!   file dialogs. Alerts that block show one at a time, in request order
+//!   (which also keeps them one at a time per window). A `NonBlocking` one
+//!   (`notices.rs`) waits for the earlier alerts of its window only, and for
+//!   the end of what blocks the whole app.
 //! * **Look.** The alert's title is the task dialog's main instruction and
 //!   its message the content, under the owner window's title. `style` picks
 //!   the main icon (information, warning, error). Buttons are custom task
@@ -18,35 +20,40 @@
 //!   reported index is always into the buttons as sent.
 //! * **Dismissal.** Escape and the close box are allowed: they choose the
 //!   `Cancel` button when there is one, else report `None`.
-//! * **Presentation.** Both presentations are owned by the alert's window,
-//!   which a task dialog disables while it shows (a `Sheet` on Windows).
-//!   `Modal` is app-modal: the app's other windows are disabled too, those
-//!   opened while it is up included, and enabled again afterwards.
-//! * **No window.** `ShowAppAlert` has no owner: it disables every window
-//!   of the app and takes the foreground. The notification area icons
-//!   belong to a window of their own, which stays enabled, and the
-//!   dialog's loop delivers their clicks, so status menus go on working.
+//! * **Blocking.** An alert is owned by its window, which a task dialog
+//!   disables while it shows. The app's other windows go on working, by
+//!   keyboard too: the dialog's loop would hand their keys out without the
+//!   contract's dispatch, so a filter routes them through it
+//!   (`DialogKeys`). `BlockApp` disables the other windows as well, and so
+//!   does an alert with no window (`ShowAppAlert`), which has no owner and
+//!   takes the foreground. An app-modal file dialog blocks the same way.
+//!   These blocks can nest, so they are a stack ([`begin_app_block`]):
+//!   a window opened under them, and the `NonBlocking` alerts, are disabled
+//!   until the outermost ends. The notification area icons belong to a
+//!   window of their own, which stays enabled, and the dialog's loop
+//!   delivers their clicks, so status menus go on working under any alert.
 //! * **Closed window.** A request whose window closed before it opened is
 //!   dropped; destroying the window destroys the dialog it owns, and then
 //!   nothing is reported, as the contract asks.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
 
 use aluminium_core::protocol::{
-    ActivationPolicy, AlertButton, AlertStyle, ButtonRole, DialogPresentation, Event, WindowId,
+    ActivationPolicy, AlertBehavior, AlertButton, AlertStyle, ButtonRole, Event, WindowId,
 };
 
 use super::comctl::comctl32;
 use super::dispatch::dispatch_event;
+use super::notices;
 use super::state::Shared;
-use super::util::wide;
+use super::util::{key, wide};
 use super::widgets::get_window_text;
 
 use windows::core::{HRESULT, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, S_OK, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, S_OK, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Controls::{
     TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TASKDIALOG_FLAGS, TASKDIALOG_NOTIFICATIONS,
@@ -57,9 +64,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetFocus, IsWindowEnabled, VK_ESCAPE, VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DestroyWindow, GetForegroundWindow, PostMessageW, RegisterWindowMessageW,
-    SetForegroundWindow, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK, IDCANCEL, MSG,
-    MSGF_DIALOGBOX, WH_MSGFILTER, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_NULL,
+    CallNextHookEx, DestroyWindow, GetAncestor, GetForegroundWindow, IsChild, PostMessageW,
+    RegisterWindowMessageW, SetForegroundWindow, SetWindowsHookExW, UnhookWindowsHookEx, GA_ROOT,
+    HHOOK, IDCANCEL, MSG, MSGF_DIALOGBOX, WH_MSGFILTER, WM_CHAR, WM_KEYDOWN, WM_KEYFIRST,
+    WM_KEYLAST, WM_KEYUP, WM_NULL,
 };
 
 /// The first custom button id; button `i` as sent is `FIRST_BUTTON + i`.
@@ -74,20 +82,24 @@ pub(super) struct PendingAlert {
     pub(super) title: String,
     pub(super) message: String,
     pub(super) buttons: Vec<AlertButton>,
-    pub(super) presentation: DialogPresentation,
+    pub(super) behavior: AlertBehavior,
 }
 
 /// The alert state of one session.
 #[derive(Default)]
 pub(super) struct AlertState {
     pending: VecDeque<PendingAlert>,
-    /// An alert is on screen (its task dialog runs a modal loop).
-    showing: bool,
-    /// The task dialog on screen, once created.
+    /// An alert that blocks is on screen (its task dialog runs a modal
+    /// loop): its window, if it has one.
+    showing: Option<Option<WindowId>>,
+    /// Its task dialog, once created.
     pub(super) dialog: Option<HWND>,
-    /// While an app-modal alert is up (`Modal`, or one with no window):
-    /// the app's windows it disabled.
-    blocked: Option<Vec<HWND>>,
+    /// What blocks the whole app, innermost last: the windows each disabled.
+    blocks: Vec<Vec<HWND>>,
+    /// The `NonBlocking` alerts on screen.
+    pub(super) notices: Vec<notices::Notice>,
+    /// Threads of notices taken down, as far as they still run.
+    pub(super) closing: Vec<std::thread::JoinHandle<()>>,
     /// The alert on screen has no window.
     app_alert: bool,
     /// The last alert closed because its armed key closed nothing.
@@ -142,18 +154,33 @@ fn post(shared: &Shared) {
     }
 }
 
-/// Open every queued alert in turn. Runs from the alert message; waits
-/// while the core is busy or another alert is on screen.
+/// Open every queued alert in turn, and report the `NonBlocking` ones
+/// answered. Runs from the alert message; waits while the core is busy or
+/// another alert is on screen.
 pub(super) fn show_pending(shared: &Rc<Shared>) {
-    if shared.alerts.borrow().showing {
-        return; // the open one's loop continues the queue when it closes
-    }
     if shared.dispatching.get() {
-        post(shared);
+        let alerts = shared.alerts.borrow();
+        // With one on screen, its end continues the queue.
+        let waiting = alerts.showing.is_none() && !alerts.pending.is_empty();
+        drop(alerts);
+        if waiting || notices::finished_waiting(shared) {
+            post(shared);
+        }
         return;
     }
+    notices::report(shared);
+    show_notices(shared);
+    if shared.alerts.borrow().showing.is_some() {
+        return; // the open one's loop continues the queue when it closes
+    }
     loop {
-        let next = shared.alerts.borrow_mut().pending.pop_front();
+        let next = {
+            let pending = &mut shared.alerts.borrow_mut().pending;
+            let blocking = pending
+                .iter()
+                .position(|a| a.behavior != AlertBehavior::NonBlocking);
+            blocking.and_then(|index| pending.remove(index))
+        };
         let Some(alert) = next else { break };
         if shared.quit.get() {
             break;
@@ -165,26 +192,63 @@ pub(super) fn show_pending(shared: &Rc<Shared>) {
             },
             None => None,
         };
-        shared.alerts.borrow_mut().showing = true;
+        shared.alerts.borrow_mut().showing = Some(alert.window);
         let button = show(shared, &alert, owner);
         {
             let mut alerts = shared.alerts.borrow_mut();
-            alerts.showing = false;
+            alerts.showing = None;
             alerts.dialog = None;
         }
-        if alert
+        let closed = alert
             .window
-            .is_some_and(|window| owner_of(shared, window).is_none())
-        {
-            continue; // the window closed while the alert showed
+            .is_some_and(|window| owner_of(shared, window).is_none());
+        // Closed while the alert showed: nothing to report.
+        if !closed {
+            dispatch_event(
+                shared,
+                Event::AlertCompleted {
+                    id: alert.id,
+                    button,
+                },
+            );
         }
-        dispatch_event(
-            shared,
-            Event::AlertCompleted {
-                id: alert.id,
-                button,
-            },
-        );
+        show_notices(shared);
+    }
+}
+
+/// Show the queued `NonBlocking` alerts whose turn it is: no earlier alert
+/// of the same window (or of none) is queued or on screen, and nothing
+/// blocks the whole app.
+fn show_notices(shared: &Rc<Shared>) {
+    loop {
+        if shared.quit.get() {
+            return;
+        }
+        let next = {
+            let mut alerts = shared.alerts.borrow_mut();
+            if !alerts.blocks.is_empty() {
+                return;
+            }
+            let pending = &alerts.pending;
+            let index = (0..pending.len()).find(|&index| {
+                let alert = &pending[index];
+                alert.behavior == AlertBehavior::NonBlocking
+                    && alerts.showing != Some(alert.window)
+                    && !pending.iter().take(index).any(|a| a.window == alert.window)
+                    && !alerts.notices.iter().any(|n| n.window() == alert.window)
+            });
+            index.and_then(|index| alerts.pending.remove(index))
+        };
+        let Some(alert) = next else { return };
+        match alert.window {
+            None => notices::show(shared, alert, None),
+            Some(window) => {
+                // Its window closed first: nothing to report.
+                if let Some(owner) = owner_of(shared, window) {
+                    notices::show(shared, alert, Some(owner));
+                }
+            }
+        }
     }
 }
 
@@ -212,7 +276,7 @@ pub(super) fn reported_button(buttons: &[AlertButton], pressed: i32) -> Option<u
 
 /// A test driver's armed answer, as the callback carries it out.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Answer {
+pub(super) enum Answer {
     /// Click the button with this id.
     Click(i32),
     /// Press this key in the dialog, as the user would.
@@ -233,7 +297,7 @@ struct CallbackData<'a> {
 /// Timer ticks (about 200 ms each) after which a key that closed nothing
 /// gives up: the dialog is destroyed and reports no button, so a test
 /// fails rather than hangs.
-const KEY_GIVE_UP_TICKS: u32 = 25;
+pub(super) const KEY_GIVE_UP_TICKS: u32 = 25;
 
 unsafe extern "system" fn callback(
     hwnd: HWND,
@@ -267,22 +331,12 @@ unsafe extern "system" fn callback(
             if let Some(Answer::Key(vk)) = data.answer {
                 let ticks = data.ticks.get() + 1;
                 data.ticks.set(ticks);
-                // SAFETY: messages to live windows of this thread: the
-                // dialog's focused window receives the key as typed.
-                unsafe {
-                    if ticks == 1 {
-                        let focus = GetFocus();
-                        let target = if focus.0.is_null() { hwnd } else { focus };
-                        let _ =
-                            PostMessageW(Some(target), WM_KEYDOWN, WPARAM(vk.into()), LPARAM(1));
-                        let _ = PostMessageW(
-                            Some(target),
-                            WM_KEYUP,
-                            WPARAM(vk.into()),
-                            LPARAM(0xC000_0001u32 as isize),
-                        );
-                    } else if ticks == KEY_GIVE_UP_TICKS {
-                        data.gave_up.set(true);
+                if ticks == 1 {
+                    type_key(hwnd, vk);
+                } else if ticks == KEY_GIVE_UP_TICKS {
+                    data.gave_up.set(true);
+                    // SAFETY: the live dialog of this thread.
+                    unsafe {
                         let _ = DestroyWindow(hwnd);
                     }
                 }
@@ -307,57 +361,156 @@ pub(super) enum ArmedAlert {
     Escape,
 }
 
+/// The test driver's armed answer to the next alert, a cancel when none is
+/// armed; `None` outside a test driver. Return and Escape are typed into
+/// the dialog, so the dialog's own default and cancel handling answers.
+pub(super) fn armed_answer(shared: &Shared, buttons: &[AlertButton]) -> Option<Answer> {
+    let mut responses = shared.alert_responses.borrow_mut();
+    responses.as_mut().map(|armed| match armed.pop_front() {
+        Some(ArmedAlert::Button(index)) if index < buttons.len() => {
+            Answer::Click(FIRST_BUTTON + index as i32)
+        }
+        Some(ArmedAlert::Return) => Answer::Key(VK_RETURN.0),
+        Some(ArmedAlert::Escape) => Answer::Key(VK_ESCAPE.0),
+        _ => Answer::Click(IDCANCEL.0),
+    })
+}
+
+/// Type `vk` into `dialog`, a dialog of this thread: its focused control
+/// receives the key.
+pub(super) fn type_key(dialog: HWND, vk: u16) {
+    // SAFETY: a query, and messages to live windows of this thread.
+    unsafe {
+        // The focus may be in another window: a thread whose dialog has an
+        // owner on another thread shares that thread's input state.
+        let focus = GetFocus();
+        let target = if IsChild(dialog, focus).as_bool() {
+            focus
+        } else {
+            dialog
+        };
+        let _ = PostMessageW(Some(target), WM_KEYDOWN, WPARAM(vk.into()), LPARAM(1));
+        let _ = PostMessageW(
+            Some(target),
+            WM_KEYUP,
+            WPARAM(vk.into()),
+            LPARAM(0xC000_0001u32 as isize),
+        );
+    }
+}
+
+/// What a task dialog shows, for whichever thread runs it.
+pub(super) struct Content {
+    window_title: Vec<u16>,
+    title: Vec<u16>,
+    message: Option<Vec<u16>>,
+    buttons: Vec<AlertButton>,
+    labels: Vec<Vec<u16>>,
+    style: AlertStyle,
+}
+
+impl Content {
+    pub(super) fn new(alert: &PendingAlert, owner: Option<HWND>) -> Content {
+        Content {
+            // With no owner, its own title: the task dialog would show the
+            // executable's file name.
+            window_title: match owner {
+                Some(owner) => wide(&get_window_text(owner)),
+                None => wide(&alert.title),
+            },
+            title: wide(&alert.title),
+            message: (!alert.message.is_empty()).then(|| wide(&alert.message)),
+            labels: alert.buttons.iter().map(|b| wide(&b.title)).collect(),
+            buttons: alert.buttons.clone(),
+            style: alert.style,
+        }
+    }
+
+    fn roles(&self) -> Vec<ButtonRole> {
+        self.buttons.iter().map(|b| b.role).collect()
+    }
+
+    /// No button is the default. A task dialog always has one (0 means the
+    /// first button), so Return is filtered out of the dialog's loop
+    /// instead ([`DialogKeys`]), and the safe button starts with the focus.
+    pub(super) fn no_default(&self) -> bool {
+        crate::logic::alert_default(&self.roles()).is_none()
+    }
+
+    /// The index reported for the task dialog's result.
+    pub(super) fn reported(&self, pressed: i32) -> Option<usize> {
+        reported_button(&self.buttons, pressed)
+    }
+
+    /// Run the task dialog on this thread until it closes; the id of the
+    /// button that closed it, `None` if it could not be shown. `callback`
+    /// gets `data`.
+    pub(super) fn run(
+        &self,
+        parent: HWND,
+        hinstance: isize,
+        flags: i32,
+        callback: unsafe extern "system" fn(
+            HWND,
+            TASKDIALOG_NOTIFICATIONS,
+            WPARAM,
+            LPARAM,
+            isize,
+        ) -> HRESULT,
+        data: isize,
+    ) -> Option<i32> {
+        let buttons: Vec<TASKDIALOG_BUTTON> = display_order(&self.buttons)
+            .into_iter()
+            .map(|i| TASKDIALOG_BUTTON {
+                nButtonID: FIRST_BUTTON + i as i32,
+                pszButtonText: PCWSTR(self.labels[i].as_ptr()),
+            })
+            .collect();
+        let roles = self.roles();
+        let default = crate::logic::alert_default(&roles)
+            .or_else(|| roles.iter().position(|r| *r == ButtonRole::Cancel))
+            .map_or(0, |i| FIRST_BUTTON + i as i32);
+        // TD_INFORMATION_ICON, TD_WARNING_ICON, TD_ERROR_ICON
+        // (MAKEINTRESOURCEW(-3), (-1), (-2)).
+        let icon = match self.style {
+            AlertStyle::Warning => -1i16,
+            AlertStyle::Critical => -2,
+            _ => -3,
+        };
+        let mut config = TASKDIALOGCONFIG {
+            cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
+            hwndParent: parent,
+            hInstance: HINSTANCE(hinstance as *mut _),
+            dwFlags: TASKDIALOG_FLAGS(flags),
+            pszWindowTitle: PCWSTR(self.window_title.as_ptr()),
+            pszMainInstruction: PCWSTR(self.title.as_ptr()),
+            pszContent: self
+                .message
+                .as_ref()
+                .map_or(PCWSTR::null(), |message| PCWSTR(message.as_ptr())),
+            cButtons: buttons.len() as u32,
+            pButtons: buttons.as_ptr(),
+            nDefaultButton: default,
+            pfCallback: Some(callback),
+            lpCallbackData: data,
+            ..Default::default()
+        };
+        config.Anonymous1.pszMainIcon = PCWSTR(icon as u16 as usize as *const u16);
+        // SAFETY: every pointer in `config` (strings, buttons, the caller's
+        // callback data) outlives the call, which runs the dialog's modal
+        // loop on this thread.
+        match unsafe { comctl32().task_dialog_indirect(&config) } {
+            Some((hr, pressed)) if hr.is_ok() => Some(pressed),
+            _ => None,
+        }
+    }
+}
+
 /// Show `alert` owned by `owner` (no window for an app alert); the
 /// reported button.
 fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: Option<HWND>) -> Option<usize> {
-    // With no owner, its own title: the task dialog would show the
-    // executable's file name.
-    let window_title = match owner {
-        Some(owner) => wide(&get_window_text(owner)),
-        None => wide(&alert.title),
-    };
-    let title = wide(&alert.title);
-    let message = wide(&alert.message);
-    let labels: Vec<Vec<u16>> = alert.buttons.iter().map(|b| wide(&b.title)).collect();
-    let buttons: Vec<TASKDIALOG_BUTTON> = display_order(&alert.buttons)
-        .into_iter()
-        .map(|i| TASKDIALOG_BUTTON {
-            nButtonID: FIRST_BUTTON + i as i32,
-            pszButtonText: PCWSTR(labels[i].as_ptr()),
-        })
-        .collect();
-    let roles: Vec<ButtonRole> = alert.buttons.iter().map(|b| b.role).collect();
-    let default = crate::logic::alert_default(&roles);
-    // A task dialog always has a default (0 means the first button), so
-    // with no Default button Return is filtered out of the dialog's loop
-    // instead (`NoReturn`), and the safe button starts with the focus.
-    let no_default = default.is_none();
-    let default = default
-        .or_else(|| roles.iter().position(|r| *r == ButtonRole::Cancel))
-        .map_or(0, |i| FIRST_BUTTON + i as i32);
-    // TD_INFORMATION_ICON, TD_WARNING_ICON, TD_ERROR_ICON
-    // (MAKEINTRESOURCEW(-3), (-1), (-2)).
-    let icon = match alert.style {
-        AlertStyle::Warning => -1i16,
-        AlertStyle::Critical => -2,
-        _ => -3,
-    };
-    // A test driver's armed answer (or a cancel when none is armed).
-    // Return and Escape are typed into the dialog, so the dialog's own
-    // default and cancel handling answers.
-    let answer =
-        shared
-            .alert_responses
-            .borrow_mut()
-            .as_mut()
-            .map(|armed| match armed.pop_front() {
-                Some(ArmedAlert::Button(index)) if index < alert.buttons.len() => {
-                    Answer::Click(FIRST_BUTTON + index as i32)
-                }
-                Some(ArmedAlert::Return) => Answer::Key(VK_RETURN.0),
-                Some(ArmedAlert::Escape) => Answer::Key(VK_ESCAPE.0),
-                _ => Answer::Click(IDCANCEL.0),
-            });
+    let content = Content::new(alert, owner);
+    let answer = armed_answer(shared, &alert.buttons);
     let keyed = matches!(answer, Some(Answer::Key(_)));
     let data = CallbackData {
         shared,
@@ -366,86 +519,105 @@ fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: Option<HWND>) -> Optio
         gave_up: Cell::new(false),
     };
     let prohibited = shared.appliance.services.borrow().policy == ActivationPolicy::Prohibited;
-    let mut config = TASKDIALOGCONFIG {
-        cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
-        hwndParent: owner.unwrap_or_default(),
-        hInstance: shared.hinstance,
-        dwFlags: TASKDIALOG_FLAGS(
-            TDF_ALLOW_DIALOG_CANCELLATION.0
-                | TDF_POSITION_RELATIVE_TO_WINDOW.0
-                | if keyed { TDF_CALLBACK_TIMER.0 } else { 0 }
-                // A background app never takes the foreground.
-                | if prohibited { TDF_NO_SET_FOREGROUND.0 } else { 0 },
-        ),
-        pszWindowTitle: PCWSTR(window_title.as_ptr()),
-        pszMainInstruction: PCWSTR(title.as_ptr()),
-        pszContent: if alert.message.is_empty() {
-            PCWSTR::null()
-        } else {
-            PCWSTR(message.as_ptr())
-        },
-        cButtons: buttons.len() as u32,
-        pButtons: buttons.as_ptr(),
-        nDefaultButton: default,
-        pfCallback: Some(callback),
-        lpCallbackData: &data as *const CallbackData as isize,
-        ..Default::default()
+    let flags = TDF_ALLOW_DIALOG_CANCELLATION.0
+        | TDF_POSITION_RELATIVE_TO_WINDOW.0
+        | if keyed { TDF_CALLBACK_TIMER.0 } else { 0 }
+        // A background app never takes the foreground.
+        | if prohibited { TDF_NO_SET_FOREGROUND.0 } else { 0 };
+    // SAFETY: plain queries.
+    let (front, owner_was_enabled) = unsafe {
+        (
+            GetForegroundWindow(),
+            owner.is_none_or(|owner| IsWindowEnabled(owner).as_bool()),
+        )
     };
-    config.Anonymous1.pszMainIcon = PCWSTR(icon as u16 as usize as *const u16);
-    // App-modal: the app's other windows are disabled while it shows
-    // (a window opened meanwhile too: `window_shown`).
-    let modal = owner.is_none() || alert.presentation == DialogPresentation::Modal;
-    let disabled = modal.then(|| disable_other_windows(shared, owner));
+    let blocks_app = owner.is_none() || alert.behavior == AlertBehavior::BlockApp;
+    if blocks_app {
+        begin_app_block(shared, owner);
+    }
     // Nothing owns an app alert, so Windows would activate another app's
     // window when it closes over the app's disabled ones: the app's window
     // that was in front comes back instead.
-    // SAFETY: a plain query.
-    let front = match owner {
-        Some(_) => None,
-        None => Some(unsafe { GetForegroundWindow() })
-            .filter(|h| disabled.as_ref().is_some_and(|d| d.contains(h))),
+    let front = {
+        let mut alerts = shared.alerts.borrow_mut();
+        alerts.app_alert = owner.is_none();
+        let disabled = alerts.blocks.last();
+        (owner.is_none() && disabled.is_some_and(|d| d.contains(&front))).then_some(front)
+    };
+    let pressed = {
+        let _keys = DialogKeys::install(Some(shared), content.no_default());
+        content.run(
+            owner.unwrap_or_default(),
+            shared.hinstance.0 as isize,
+            flags,
+            callback,
+            &data as *const CallbackData as isize,
+        )
     };
     {
-        let mut alerts = shared.alerts.borrow_mut();
-        alerts.blocked = disabled;
-        alerts.app_alert = owner.is_none();
-    }
-    // SAFETY: every pointer in `config` (strings, buttons, callback data)
-    // outlives the call, which runs the dialog's modal loop on this thread.
-    let result = {
-        let _filter = no_default.then(NoReturn::install);
-        unsafe { comctl32().task_dialog_indirect(&config) }
-    };
-    let blocked = {
         let mut alerts = shared.alerts.borrow_mut();
         alerts.app_alert = false;
         #[cfg(test)]
         {
             alerts.gave_up = data.gave_up.get();
         }
-        alerts.blocked.take()
-    };
-    enable_again(blocked.unwrap_or_default());
+    }
+    if let Some(owner) = owner.filter(|_| !owner_was_enabled) {
+        // Something else blocks it still.
+        // SAFETY: the owner, or a stale handle, which fails.
+        unsafe {
+            let _ = EnableWindow(owner, false);
+        }
+    }
+    if blocks_app {
+        end_app_block(shared);
+    }
     if let Some(front) = front {
         // SAFETY: a plain call; any handle is accepted.
         unsafe {
             let _ = SetForegroundWindow(front);
         }
     }
-    match result {
-        Some(_) if data.gave_up.get() => None,
-        Some((hr, pressed)) if hr.is_ok() => reported_button(&alert.buttons, pressed),
-        _ => None,
+    pressed
+        .filter(|_| !data.gave_up.get())
+        .and_then(|pressed| content.reported(pressed))
+}
+
+/// Block the whole app but `owner`, which the dialog about to open disables
+/// itself. Ends with [`end_app_block`]; blocks nest.
+pub(super) fn begin_app_block(shared: &Shared, owner: Option<HWND>) {
+    let disabled = disable_other_windows(shared, owner);
+    shared.alerts.borrow_mut().blocks.push(disabled);
+    notices::set_blocked(shared, true);
+}
+
+/// The innermost block of the whole app is over: what it disabled works
+/// again.
+pub(super) fn end_app_block(shared: &Shared) {
+    let (disabled, last, waiting) = {
+        let mut alerts = shared.alerts.borrow_mut();
+        let disabled = alerts.blocks.pop().unwrap_or_default();
+        (
+            disabled,
+            alerts.blocks.is_empty(),
+            !alerts.pending.is_empty(),
+        )
+    };
+    enable_again(disabled);
+    if last {
+        notices::set_blocked(shared, false);
+        if waiting {
+            post(shared); // `NonBlocking` alerts waited for this
+        }
     }
 }
 
-/// A window was just shown: an app-modal alert blocks it as it does the
-/// windows that were there first.
+/// A window was just shown: what blocks the whole app blocks it as it does
+/// the windows that were there first, until the outermost block ends.
 pub(super) fn window_shown(shared: &Shared, hwnd: HWND) {
-    if let Some(disabled) = shared.alerts.borrow_mut().blocked.as_mut() {
-        disabled.push(hwnd);
-    } else {
-        return;
+    match shared.alerts.borrow_mut().blocks.first_mut() {
+        Some(disabled) => disabled.push(hwnd),
+        None => return,
     }
     // SAFETY: a plain call on a live window of this thread.
     unsafe {
@@ -454,8 +626,9 @@ pub(super) fn window_shown(shared: &Shared, hwnd: HWND) {
 }
 
 /// The app quits: no window owns an app alert, so nothing else would
-/// close it and end its loop.
+/// close it and end its loop. The `NonBlocking` alerts go too.
 pub(super) fn close_app_alert(shared: &Shared) {
+    notices::take_all_down(shared);
     let dialog = {
         let alerts = shared.alerts.borrow();
         alerts.dialog.filter(|_| alerts.app_alert)
@@ -469,30 +642,53 @@ pub(super) fn close_app_alert(shared: &Shared) {
     }
 }
 
-/// While alive, a thread message filter (`WH_MSGFILTER`) drops plain
-/// Return from dialog loops on this thread: an alert with no Default
-/// button has no default, and Return must not press one (focused or
-/// first). Escape, Space and clicks still answer.
-struct NoReturn(HHOOK);
+/// The keys of the dialog loop running on this thread.
+#[derive(Clone)]
+struct KeyRules {
+    /// The session whose windows may be usable under the dialog.
+    session: Option<Weak<Shared>>,
+    /// An alert with no Default button has no default, and Return must not
+    /// press one (focused or first).
+    no_return: bool,
+}
 
-impl NoReturn {
-    fn install() -> NoReturn {
+thread_local! {
+    /// Innermost dialog last.
+    static KEY_RULES: RefCell<Vec<KeyRules>> = const { RefCell::new(Vec::new()) };
+    /// A key is on its way through `process_message`, whose own
+    /// `IsDialogMessageW` runs the filter again.
+    static ROUTING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// While alive, a thread message filter (`WH_MSGFILTER`) sees the keys of
+/// the task dialog's loop on this thread first. Keys for the app's windows,
+/// those the alert leaves usable, go through the contract's dispatch
+/// (`process_message`), as in the app's own loop. Of the dialog's, it drops
+/// plain Return when there is no default; Escape, Space and clicks still
+/// answer.
+pub(super) struct DialogKeys(HHOOK);
+
+impl DialogKeys {
+    pub(super) fn install(session: Option<&Rc<Shared>>, no_return: bool) -> DialogKeys {
+        let session = session.map(Rc::downgrade);
+        KEY_RULES.with_borrow_mut(|rules| rules.push(KeyRules { session, no_return }));
         // SAFETY: a thread-local hook on this thread, removed on drop.
         let hook = unsafe {
             SetWindowsHookExW(
                 WH_MSGFILTER,
-                Some(no_return_filter),
+                Some(dialog_filter),
                 None,
                 GetCurrentThreadId(),
             )
         }
         .unwrap_or_default();
-        NoReturn(hook)
+        DialogKeys(hook)
     }
 }
 
-impl Drop for NoReturn {
+impl Drop for DialogKeys {
     fn drop(&mut self) {
+        KEY_RULES.with_borrow_mut(|rules| rules.pop());
         if !self.0.is_invalid() {
             // SAFETY: the hook installed by `install`.
             unsafe {
@@ -502,17 +698,41 @@ impl Drop for NoReturn {
     }
 }
 
-unsafe extern "system" fn no_return_filter(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code == MSGF_DIALOGBOX as i32 && lparam.0 != 0 {
+/// Whether the key was dealt with, so the dialog's loop must not see it.
+fn filter_key(msg: &MSG) -> bool {
+    let Some(rules) = KEY_RULES.with_borrow(|rules| rules.last().cloned()) else {
+        return false;
+    };
+    if let Some(shared) = rules.session.and_then(|session| session.upgrade()) {
+        // SAFETY: a plain query.
+        let root = unsafe { GetAncestor(msg.hwnd, GA_ROOT) };
+        let ours = shared
+            .state
+            .try_borrow()
+            .is_ok_and(|st| st.window_ids.contains_key(&key(root)));
+        if ours {
+            ROUTING.set(true);
+            super::procs::guarded(Some(&shared), || {
+                super::process_message(&shared, msg);
+                LRESULT(0)
+            });
+            ROUTING.set(false);
+            return true;
+        }
+    }
+    let enter = match msg.message {
+        WM_CHAR => msg.wParam.0 == 0x0D,
+        WM_KEYDOWN => msg.wParam.0 == usize::from(VK_RETURN.0),
+        _ => false,
+    };
+    rules.no_return && enter
+}
+
+unsafe extern "system" fn dialog_filter(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == MSGF_DIALOGBOX as i32 && lparam.0 != 0 && !ROUTING.get() {
         // SAFETY: for WH_MSGFILTER, lparam points at the MSG being filtered.
-        let msg = unsafe { &*(lparam.0 as *const MSG) };
-        let key = msg.message == WM_KEYDOWN || msg.message == WM_CHAR;
-        let enter = if msg.message == WM_CHAR {
-            msg.wParam.0 == 0x0D
-        } else {
-            msg.wParam.0 == usize::from(VK_RETURN.0)
-        };
-        if key && enter {
+        let msg = unsafe { *(lparam.0 as *const MSG) };
+        if (WM_KEYFIRST..=WM_KEYLAST).contains(&msg.message) && filter_key(&msg) {
             return LRESULT(1);
         }
     }
@@ -523,7 +743,7 @@ unsafe extern "system" fn no_return_filter(code: i32, wparam: WPARAM, lparam: LP
 /// For app-modal native UI (alerts, file dialogs) owned by `owner`:
 /// disable the app's other enabled windows (all of them with no owner),
 /// and return them for [`enable_again`].
-pub(super) fn disable_other_windows(shared: &Shared, owner: Option<HWND>) -> Vec<HWND> {
+fn disable_other_windows(shared: &Shared, owner: Option<HWND>) -> Vec<HWND> {
     let others: Vec<HWND> = shared
         .state
         .borrow()
@@ -544,7 +764,7 @@ pub(super) fn disable_other_windows(shared: &Shared, owner: Option<HWND>) -> Vec
 
 /// Enable again the windows [`disable_other_windows`] disabled, if they
 /// still exist.
-pub(super) fn enable_again(disabled: Vec<HWND>) {
+fn enable_again(disabled: Vec<HWND>) {
     for hwnd in disabled {
         // SAFETY: a window disabled for modal UI, if it still exists.
         unsafe {
