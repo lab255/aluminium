@@ -191,6 +191,27 @@ fn a_disabled_item_does_not_run_its_handler() {
     assert!(log.borrow().is_empty());
 }
 
+/// The backend reports a choice a moment after the user made it: an item
+/// disabled in between was enabled when chosen, and runs.
+#[test]
+fn an_item_disabled_after_the_choice_still_runs_its_handler() {
+    let log = log();
+    let (l, on) = (log.clone(), signal(true));
+    let mut ui = menu_app(move || {
+        MenuBar::new()
+            .menu(Menu::new("File").item(MenuItem::new("Save", push(&l, "save")).enabled(on)))
+    });
+    let item = ui.menu_item(&["File", "Save"]).unwrap().id;
+    on.set(false);
+    ui.flush();
+    assert!(ui.choose_menu_item(&["File", "Save"]).is_err());
+    ui.deliver(Event::MenuAction {
+        item,
+        window: Some(WindowId(1)),
+    });
+    assert_eq!(*log.borrow(), ["save"]);
+}
+
 #[test]
 fn reactive_enabled_and_checked_state_updates_just_the_item() {
     let log = log();

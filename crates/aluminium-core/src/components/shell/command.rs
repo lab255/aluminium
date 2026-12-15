@@ -435,11 +435,18 @@ impl CommandSet {
 /// Invoke `command` if it is enabled: ask first when it has a
 /// confirmation, then run its handler. Returns whether it was enabled.
 pub(crate) fn invoke(command: &Command) -> bool {
-    if !crate::reactive::untrack(|| command.is_enabled()) {
-        return false;
+    let enabled = crate::reactive::untrack(|| command.is_enabled());
+    if enabled {
+        invoke_chosen(command);
     }
+    enabled
+}
+
+/// Invoke `command`, which the user chose from a menu that showed it
+/// enabled. It may be disabled by the time the menu reports the choice.
+fn invoke_chosen(command: &Command) {
     let Some(run) = command.on_invoke.clone() else {
-        return true;
+        return;
     };
     // The confirmation: built now, or declared.
     let confirm: Option<(AlertProps, Option<crate::reactive::Signal<bool>>)> =
@@ -478,7 +485,6 @@ pub(crate) fn invoke(command: &Command) -> bool {
             });
         }
     }
-    true
 }
 
 /// Invoke the command `id` of the app being built or handling an event, as
@@ -814,7 +820,7 @@ fn with_state(mut it: MenuItem, command: &Command, shell: &Rc<ShellShared>) -> M
     let shell = Rc::downgrade(shell);
     it.on_select(move || {
         if let Some(command) = shell.upgrade().and_then(|s| s.command(&id)) {
-            invoke(&command);
+            invoke_chosen(&command);
         }
     })
 }
