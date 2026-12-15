@@ -3,7 +3,7 @@
 //! captures use): the backend's core then runs on its own platform, whose
 //! idiom decides which widgets there are (a Windows sidebar ends in a
 //! Settings button, GNOME presents the settings as a dialog), so the shadow
-//! must run on it as well (`TestDriverExt::installed_layout_metrics`). On a
+//! must run on it as well (`TestDriverExt::installed_metrics`). On a
 //! shadow left on the core's defaults (macOS) the settings scene saw
 //! "window 2 closed natively" and a click on the alert's destructive button
 //! went to an id GTK never had (#51's settings and delete-toast scenes), and

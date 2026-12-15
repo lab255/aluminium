@@ -651,8 +651,11 @@ until the window is at rest: four frames in a row, 25 ms apart, with the same
 pixels. An AppKit switch slides for 0.8 s after a click and reports no
 animation, so only its picture tells; GTK's and Win32's animations are off
 in a capture. A window
-that still changes after 120 frames (a spinner) is captured as it is, and the
-report's pixel source says `(still changing)`. On GTK each capture first
+that still changes after 120 frames has no capture: the scene is `NOT
+CAPTURED`, which fails the run, because whichever frame came last could equal
+the baseline by chance. A scene that is meant to keep moving (a spinner) says
+`continuous-motion` in its scene file; it is then captured as it is, and the
+report's pixel source says `(still changing)`. No scene needs it today. On GTK each capture first
 waits for a frame drawn after its own style change with no layout pending,
 because GTK draws nothing of a widget that waits to be laid out. The core's
 own timers run in real time natively and stand still in the reference, so a
@@ -697,7 +700,9 @@ cargo test -p aluminium-testkit --test visual -- --repeat 10        # ten identi
 `tests/visual/baselines/headless-{macos,linux,windows}/` hold one layout per
 scene. They depend only on the OS compiled for, never on the machine, so a
 difference is always a change in the code: `--repeat N` checks that (it
-captures every scene N times and fails unless all runs are identical). Each
+captures every scene N times, each run into a directory of its own, and fails
+unless all runs are identical and complete). The directories hold layouts
+only: an image there is an `ORPHAN BASELINE` too. Each
 OS has its own baselines, and only that OS can produce them, so a change
 made on one machine takes the other two from CI:
 
@@ -706,8 +711,13 @@ made on one machine takes the other two from CI:
    or not.
 2. `tests/visual/bless-headless.sh <run id>` downloads the three reports and
    makes each platform's baselines exactly that run's captures, deleting
-   those of scenes that no longer exist. It changes nothing if a report is
-   missing or a scene was not captured. (For the OS you are on,
+   those of scenes that no longer exist. First it checks each report's
+   `manifest.txt` (`visual::manifest`), and it changes nothing unless the run
+   captured `HEAD` (`--revision <commit>` names another commit), the three
+   list the same scenes, and every scene was captured. A run that is red only
+   because its baselines differ passes these checks. `--only <scene>`
+   (repeatable; without its appearance, both) takes the scenes it names and
+   deletes nothing. (For the OS you are on,
    `ALUMINIUM_BLESS=1 cargo test -p aluminium-testkit --test visual` does the
    same locally.)
 3. Review `git diff tests/visual/baselines`. A pull request's CI tests it
@@ -748,12 +758,17 @@ given before the step that opens it; `hold` leaves it up for
 `expect-alert "Title"` and the capture: natively on macOS, where the
 shell's alerts are sheets, drawn over the window without the window
 server's shadow; an app-modal alert cannot be held), `resize W H`, `wait MS`,
+`continuous-motion` (no step: the scene never comes to rest; before the first
+`scene` line it declares this of the initial window),
 `expect-shown "text"`, `expect-alert "Title"`, `expect-context-menu
 "Item" …` (a held menu's top-level items, a submenu as `"Title ▸"`),
 `expect-absent L`. `select` chooses from the platform's own
 pop-up or from a drop-down Aluminium draws (a themed `Select`): there it
-presses the control, waits for the menu it opens and chooses the item, and
-fails unless the control then shows it. A locator `L` is `"text"`,
+presses the pointer at the control's centre, in window coordinates, and
+chooses from the menu that opens. It fails unless the platform opened a menu
+on that press with the reference's items in the reference's order
+(`TestDriverExt::opened_context_menu`), and unless the control then shows the
+item. A locator `L` is `"text"`,
 `placeholder "text"`, `id name` (a `.test_id()`), `label "name"` (the
 accessible name, `.a11y_label()`), `role default` /
 `role cancel` / `role destructive` (a dialog's button by its role) or

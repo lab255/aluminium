@@ -8,6 +8,8 @@ use crate::scenario::{AlertResponse, Input, WindowAction};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
 use aluminium_core::{App, HeuristicMeasurer, NativeParent, WidgetId, WindowId};
 use aluminium_windows::Win32TestDriver;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -116,6 +118,105 @@ pub struct NativeDriver {
     /// The environment [`steady_for_capture`] holds the app in, for the
     /// shadow.
     held: Option<aluminium_core::Environment>,
+    /// Reads the next context menu off the screen
+    /// ([`TestDriverExt::watch_context_menus`]).
+    menu_watch: Option<MenuWatch>,
+}
+
+/// A thread that waits for a popup menu of this process and reads its
+/// items. The menu runs a modal loop on the UI thread and is gone when that
+/// returns, so only another thread can see it. It reads the open menu
+/// itself (`MN_GETHMENU`), while the driver's own helper walks it with the
+/// arrow keys.
+struct MenuWatch {
+    items: Arc<Mutex<Option<Vec<String>>>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl MenuWatch {
+    fn start() -> Self {
+        let watch = MenuWatch {
+            items: Arc::default(),
+            stop: Arc::default(),
+        };
+        let (items, stop) = (watch.items.clone(), watch.stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                if let Some(read) = open_menu_items() {
+                    *items.lock().unwrap() = Some(read);
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        watch
+    }
+}
+
+impl Drop for MenuWatch {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// `MN_GETHMENU` (WinUser.h): a popup menu window's `HMENU`.
+const MN_GETHMENU: u32 = 0x01E1;
+
+/// The items of the popup menu this process shows (window class `#32768`):
+/// separators left out, a submenu's title followed by ` ▸`. `None`: none is
+/// open, or it closed while it was read.
+fn open_menu_items() -> Option<Vec<String>> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetMenuItemCount, GetMenuState, GetMenuStringW, GetSubMenu,
+        GetWindowThreadProcessId, IsMenu, SendMessageW, HMENU, MF_BYPOSITION, MF_SEPARATOR,
+    };
+    unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
+        // SAFETY: data is the Option passed below, alive for the call; the
+        // rest are plain queries with valid buffers.
+        unsafe {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == std::process::id() && IsWindowVisible(hwnd).as_bool() {
+                let mut buf = [0u16; 16];
+                let len = GetClassNameW(hwnd, &mut buf).max(0) as usize;
+                if String::from_utf16_lossy(&buf[..len]) == "#32768" {
+                    *(data.0 as *mut Option<HWND>) = Some(hwnd);
+                    return false.into();
+                }
+            }
+        }
+        true.into()
+    }
+    let mut found: Option<HWND> = None;
+    // SAFETY: the callback only reads window state; `found` outlives it.
+    // Stopping at the menu makes EnumWindows report an error.
+    let _ = unsafe { EnumWindows(Some(visit), LPARAM(&mut found as *mut _ as isize)) };
+    // SAFETY: a cross-thread query the menu loop answers (0 once the window
+    // is gone), then menu queries, which fail on a menu destroyed meanwhile;
+    // the last one tells.
+    unsafe {
+        let menu = HMENU(SendMessageW(found?, MN_GETHMENU, None, None).0 as *mut _);
+        let count = GetMenuItemCount(Some(menu));
+        if count <= 0 {
+            return None;
+        }
+        let mut items = Vec::new();
+        for i in 0..count as u32 {
+            let submenu = !GetSubMenu(menu, i as i32).0.is_null();
+            // A submenu's state has its item count in the high bytes.
+            if !submenu && GetMenuState(menu, i, MF_BYPOSITION) & MF_SEPARATOR.0 != 0 {
+                continue;
+            }
+            let mut buf = [0u16; 256];
+            let len = GetMenuStringW(menu, i, Some(&mut buf), MF_BYPOSITION).max(0) as usize;
+            let label = String::from_utf16_lossy(&buf[..len]);
+            // The label is the title, with `&` doubled, then the shortcut
+            // after a tab.
+            let title = label.split('\t').next().unwrap_or("").replace("&&", "&");
+            items.push(format!("{title}{}", if submenu { " ▸" } else { "" }));
+        }
+        IsMenu(menu).as_bool().then_some(items)
+    }
 }
 
 /// Start `app` on Win32 with the headless text measurer, with the native
@@ -141,6 +242,7 @@ pub fn launch(app: App) -> Result<NativeDriver, String> {
         driver,
         pinned: true,
         held: None,
+        menu_watch: None,
     })
 }
 
@@ -170,6 +272,7 @@ pub fn launch_production(app: App) -> Result<NativeDriver, String> {
         driver,
         pinned: false,
         held: None,
+        menu_watch: None,
     })
 }
 
@@ -292,12 +395,21 @@ impl BackendTestDriver for NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
-    /// The table the backend's core lays out with (`UiCore::metrics`).
-    fn installed_layout_metrics(
-        &self,
-    ) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
-        let metrics = self.driver.core().metrics();
-        Some((metrics.platform(), metrics.layout_metrics()))
+    fn watch_context_menus(&mut self) -> Result<(), String> {
+        self.menu_watch = Some(MenuWatch::start());
+        Ok(())
+    }
+
+    fn opened_context_menu(&mut self) -> Result<Option<Vec<String>>, String> {
+        Ok(self
+            .menu_watch
+            .as_ref()
+            .and_then(|watch| watch.items.lock().unwrap().clone()))
+    }
+
+    /// The metrics the backend's core lays out with (`UiCore::metrics`).
+    fn installed_metrics(&self) -> Option<std::rc::Rc<dyn aluminium_core::PlatformMetrics>> {
+        Some(self.driver.core().metrics())
     }
 
     /// Win32 maps the widget's rectangle into its window's client area

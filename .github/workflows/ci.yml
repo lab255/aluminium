@@ -194,6 +194,9 @@ jobs:
         env:
           ALUMINIUM_GTK_REQUIRE_DISPLAY: ${{ runner.os == 'Linux' && '1' || '' }}
           ALUMINIUM_CONFORMANCE: headless
+          # Recorded in the headless visual report, for bless-headless.sh: a
+          # pull request's head, not the merge commit checked out here.
+          ALUMINIUM_VISUAL_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
             dbus-run-session -- cargo test --workspace --locked

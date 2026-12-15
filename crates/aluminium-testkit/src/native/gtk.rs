@@ -134,6 +134,9 @@ pub struct NativeDriver {
     /// Alerts a key left up (Return with no default button): each waits
     /// for the next armed answer rather than being dismissed.
     kept_alerts: HashSet<u64>,
+    /// The items of the last context menu that was answered, since
+    /// [`TestDriverExt::watch_context_menus`].
+    opened_menu: Option<Vec<String>>,
 }
 
 /// An armed context menu answer.
@@ -184,6 +187,7 @@ fn started(mut driver: GtkTestDriver) -> NativeDriver {
         answered_menus: HashSet::new(),
         answered_alerts: HashSet::new(),
         kept_alerts: HashSet::new(),
+        opened_menu: None,
     }
 }
 
@@ -363,6 +367,8 @@ impl NativeDriver {
                     .front()
                     .cloned()
                     .unwrap_or(ContextAnswer::Respond(None));
+                // Read while it is open: answering closes it.
+                let items = menu_items(&self.driver.context_menu_lines());
                 let done = match &answer {
                     // Held: counted as answered, and left up.
                     ContextAnswer::Hold => Ok(()),
@@ -375,6 +381,7 @@ impl NativeDriver {
                 if done.is_ok() {
                     self.context_answers.pop_front();
                     self.answered_menus.insert(opening);
+                    self.opened_menu = Some(items);
                     self.driver.pump(Duration::from_millis(50));
                 }
             }
@@ -509,12 +516,18 @@ impl TestDriverExt for NativeDriver {
         Some(shown.into_iter().map(|(_, title)| title).collect())
     }
 
-    /// The table the backend's core lays out with (`UiCore::metrics`).
-    fn installed_layout_metrics(
-        &self,
-    ) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
-        let metrics = self.driver.core().metrics();
-        Some((metrics.platform(), metrics.layout_metrics()))
+    fn watch_context_menus(&mut self) -> Result<(), String> {
+        self.opened_menu = None;
+        Ok(())
+    }
+
+    fn opened_context_menu(&mut self) -> Result<Option<Vec<String>>, String> {
+        Ok(self.opened_menu.clone())
+    }
+
+    /// The metrics the backend's core lays out with (`UiCore::metrics`).
+    fn installed_metrics(&self) -> Option<std::rc::Rc<dyn aluminium_core::PlatformMetrics>> {
+        Some(self.driver.core().metrics())
     }
 
     /// GTK maps the widget's allocation origin (`compute_point`, which

@@ -163,6 +163,9 @@ pub(crate) fn alert_outcome(
 pub struct HeadlessTarget {
     pub ui: HeadlessUi,
     armed: Armed,
+    /// The items of the last context menu that opened, also once it was
+    /// answered (what the loopback driver reports as the platform's menu).
+    pub(crate) opened_menu: Option<Vec<String>>,
 }
 
 impl HeadlessTarget {
@@ -184,6 +187,7 @@ impl HeadlessTarget {
         let mut target = HeadlessTarget {
             ui: HeadlessUi::with_capabilities(app, capabilities),
             armed: Armed::default(),
+            opened_menu: None,
         };
         target
             .answer_pending()
@@ -191,24 +195,24 @@ impl HeadlessTarget {
         target
     }
 
-    /// [`with_capabilities`](Self::with_capabilities) on `platform`: the
-    /// core's default control sizes, fonts and colours, with `platform`'s
-    /// idiom and `layout` spacing (see
-    /// [`TestDriverExt::installed_layout_metrics`](crate::TestDriverExt::installed_layout_metrics)).
-    pub fn on_platform(
+    /// [`with_capabilities`](Self::with_capabilities) with the core on
+    /// `metrics` from the start, so the first build already reads them: a
+    /// native target's shadow runs on its driver's
+    /// ([`TestDriverExt::installed_metrics`](crate::TestDriverExt::installed_metrics)).
+    pub fn with_metrics(
         app: App,
         capabilities: aluminium_core::Capabilities,
-        platform: aluminium_core::Platform,
-        layout: aluminium_core::LayoutMetrics,
+        metrics: std::rc::Rc<dyn aluminium_core::PlatformMetrics>,
     ) -> Self {
         let core = aluminium_core::UiCore::new(app);
-        core.set_metrics(PlatformDefaults { platform, layout });
+        core.set_metrics(SharedMetrics(metrics));
         let mut ui = HeadlessUi::from_core(core, capabilities);
         let batch = ui.core().init();
         ui.apply_mutations(batch);
         let mut target = HeadlessTarget {
             ui,
             armed: Armed::default(),
+            opened_menu: None,
         };
         target
             .answer_pending()
@@ -226,24 +230,25 @@ impl HeadlessTarget {
     }
 
     /// Press the themed drop-down `id` and leave its menu up, returning the
-    /// path to its item at `index`. The caller chooses it
+    /// path to its item at `index` and every item's title. The caller chooses it
     /// ([`choose_in_drop_down`](Self::choose_in_drop_down)) or closes the
     /// menu; on an error the menu is closed already.
     pub(crate) fn open_drop_down(
         &mut self,
         id: WidgetId,
         index: usize,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<(Vec<String>, Vec<String>), String> {
         refuse_if_disabled(id, self.widget(id)?.enabled, &NativeAction::Select(index))?;
         self.ui.click_id(id);
-        let path = match &self.ui.context_menu {
-            Some(shown) if shown.widget == id => drop_down_item(&shown.menu, index),
+        let opened = match &self.ui.context_menu {
+            Some(shown) if shown.widget == id => drop_down_item(&shown.menu, index)
+                .map(|path| (path, crate::scenario::menu_items(&shown.menu))),
             _ => Err(format!("a press on {id} opened no menu")),
         };
-        if path.is_err() {
+        if opened.is_err() {
             self.ui.dismiss_context_menu();
         }
-        path
+        opened
     }
 
     /// Choose the item at `path` of the menu
@@ -271,7 +276,8 @@ impl HeadlessTarget {
                     let path = answer.paths.and_then(|paths| paths.into_iter().next());
                     self.ui.complete_file_dialog(id, path);
                 }
-            } else if self.ui.context_menu.is_some() {
+            } else if let Some(shown) = &self.ui.context_menu {
+                self.opened_menu = Some(crate::scenario::menu_items(&shown.menu));
                 match self.armed.answer_context_menu() {
                     Some(Some(path)) => {
                         let path: Vec<&str> = path.iter().map(String::as_str).collect();
@@ -532,7 +538,7 @@ impl ScenarioTarget for HeadlessTarget {
                 self.ui.spin(id, *up);
             }
             NativeAction::Select(index) if self.is_drop_down(id) => {
-                let path = self.open_drop_down(id, *index)?;
+                let (path, _) = self.open_drop_down(id, *index)?;
                 self.choose_in_drop_down(&path)?;
             }
             NativeAction::Select(index) => {
@@ -891,13 +897,46 @@ pub(crate) fn tab_direction(key: Key, modifiers: Modifiers) -> Option<bool> {
     }
 }
 
-/// The core's default metrics ([`aluminium_core::DefaultMetrics`]) as
-/// another platform: its idiom and spacing table (see
-/// [`HeadlessTarget::on_platform`]).
-struct PlatformDefaults {
-    platform: aluminium_core::Platform,
-    layout: aluminium_core::LayoutMetrics,
+/// Another core's metrics, every method of them. The lint makes a method
+/// added to the trait with a default body an error here until it is
+/// forwarded: defaulted, it would quietly give the shadow another answer
+/// than the driver's core gets.
+struct SharedMetrics(std::rc::Rc<dyn aluminium_core::PlatformMetrics>);
+
+#[deny(clippy::missing_trait_methods)]
+impl aluminium_core::PlatformMetrics for SharedMetrics {
+    fn control_metrics(
+        &self,
+        kind: aluminium_core::WidgetKind,
+        size: aluminium_core::ControlSize,
+    ) -> aluminium_core::ControlMetrics {
+        self.0.control_metrics(kind, size)
+    }
+    fn body_font(&self) -> aluminium_core::TextStyle {
+        self.0.body_font()
+    }
+    fn system_color(
+        &self,
+        color: aluminium_core::SystemColor,
+        appearance: aluminium_core::Appearance,
+    ) -> aluminium_core::Rgba {
+        self.0.system_color(color, appearance)
+    }
+    fn platform(&self) -> aluminium_core::Platform {
+        self.0.platform()
+    }
+    fn layout_metrics(&self) -> aluminium_core::LayoutMetrics {
+        self.0.layout_metrics()
+    }
+    fn scroll_metrics(&self) -> aluminium_core::metrics::ScrollMetrics {
+        self.0.scroll_metrics()
+    }
 }
+
+/// The core's default metrics ([`aluminium_core::DefaultMetrics`]) as
+/// another platform: its idiom and spacing table
+/// ([`HeadlessDriver::on_platform`](crate::HeadlessDriver::on_platform)).
+pub(crate) struct PlatformDefaults(pub aluminium_core::Platform);
 
 impl aluminium_core::PlatformMetrics for PlatformDefaults {
     fn control_metrics(
@@ -918,10 +957,70 @@ impl aluminium_core::PlatformMetrics for PlatformDefaults {
         aluminium_core::DefaultMetrics.system_color(color, appearance)
     }
     fn platform(&self) -> aluminium_core::Platform {
-        self.platform
+        self.0
     }
-    fn layout_metrics(&self) -> aluminium_core::LayoutMetrics {
-        self.layout
+}
+
+#[cfg(test)]
+mod metrics_tests {
+    use super::*;
+    use aluminium_core::metrics::ScrollMetrics;
+    use aluminium_core::{
+        Appearance, ControlMetrics, ControlSize, LayoutMetrics, Platform, PlatformMetrics, Rgba,
+        SystemColor, TextStyle, WidgetKind,
+    };
+
+    /// Answers no method as the defaults do.
+    struct Odd;
+    impl PlatformMetrics for Odd {
+        fn control_metrics(&self, _: WidgetKind, _: ControlSize) -> ControlMetrics {
+            ControlMetrics::chrome(91.0, 92.0)
+        }
+        fn body_font(&self) -> TextStyle {
+            TextStyle::new(93.0)
+        }
+        fn system_color(&self, _: SystemColor, _: Appearance) -> Rgba {
+            Rgba::rgb(1, 2, 3)
+        }
+        fn platform(&self) -> Platform {
+            Platform::Windows
+        }
+        fn layout_metrics(&self) -> LayoutMetrics {
+            // Not the platform's own, which the trait's default gives.
+            LayoutMetrics::for_platform(Platform::Linux)
+        }
+        fn scroll_metrics(&self) -> ScrollMetrics {
+            let mut scroll = ScrollMetrics::OVERLAY;
+            scroll.gutter = 17.0;
+            scroll
+        }
+    }
+
+    /// The reference's core answers every metric as the driver's core does.
+    /// A method added to the trait is caught by the lint on
+    /// [`SharedMetrics`].
+    #[test]
+    fn the_reference_takes_every_metric_of_the_drivers_core() {
+        let target = HeadlessTarget::with_metrics(
+            App::new(),
+            aluminium_core::headless::headless_capabilities(),
+            std::rc::Rc::new(Odd),
+        );
+        let have = target.ui.core().metrics();
+        let control =
+            |m: &dyn PlatformMetrics| m.control_metrics(WidgetKind::Button, ControlSize::Regular);
+        assert_eq!(control(&*have), control(&Odd));
+        assert_eq!(have.body_font(), Odd.body_font());
+        let accent =
+            |m: &dyn PlatformMetrics| m.system_color(SystemColor::Accent, Appearance::Light);
+        assert_eq!(accent(&*have), accent(&Odd));
+        assert_eq!(have.platform(), Odd.platform());
+        assert_eq!(have.layout_metrics(), Odd.layout_metrics());
+        assert_ne!(
+            have.layout_metrics(),
+            LayoutMetrics::for_platform(have.platform())
+        );
+        assert_eq!(have.scroll_metrics(), Odd.scroll_metrics());
     }
 }
 

@@ -267,9 +267,12 @@ pub fn gates(headless: bool, value: Option<&str>) -> Result<bool, String> {
     }
 }
 
-/// The baseline files in `dir` of no scene in `scenes` (full names,
-/// `counter.light`): a renamed or removed scene's, which nothing compares
-/// any more. Sorted; empty if `dir` does not exist.
+/// The files in the headless baseline directory `dir` that are the baseline
+/// of no scene in `scenes` (full names, `counter.light`): a renamed or
+/// removed scene's, which nothing compares any more, or anything but a
+/// layout. A headless run captures no pixels, so an image there, even a
+/// known scene's, would be compared with nothing. Sorted; empty if `dir`
+/// does not exist.
 pub fn orphans(dir: &Path, scenes: &[String]) -> Vec<String> {
     let mut out: Vec<String> = std::fs::read_dir(dir)
         .into_iter()
@@ -278,9 +281,7 @@ pub fn orphans(dir: &Path, scenes: &[String]) -> Vec<String> {
         .filter_map(|entry| entry.file_name().into_string().ok())
         .filter(|file| !file.starts_with('.'))
         .filter(|file| {
-            let scene = [".layout.txt", ".png"]
-                .iter()
-                .find_map(|ext| file.strip_suffix(ext));
+            let scene = file.strip_suffix(".layout.txt");
             !scene.is_some_and(|scene| scenes.iter().any(|s| s == scene))
         })
         .collect();
@@ -304,6 +305,70 @@ pub fn run_fails(results: &[SceneResult], errors: usize, bless: bool, gate: bool
                 .iter()
                 .any(|r| r.outcome.failed() || r.outcome == Outcome::New)
                 || !results.iter().any(|r| r.outcome.compared())))
+}
+
+/// The file a run's report lists its scenes in ([`manifest`]).
+pub const MANIFEST: &str = "manifest.txt";
+
+/// What `tests/visual/bless-headless.sh` checks before it takes a report's
+/// captures as baselines: the `revision` they were captured from, and every
+/// one of `scenes` (the whole registry, whatever the run was filtered to)
+/// with whether this run captured it. The count comes first, so a list cut
+/// short shows.
+///
+/// ```text
+/// revision 88ec191a3c0d13f4e3a3cd617a44b0e28d17d6b8
+/// scenes 2
+/// captured counter.light
+/// missing counter.dark
+/// ```
+pub fn manifest(revision: &str, scenes: &[String], results: &[SceneResult]) -> String {
+    let mut out = format!("revision {revision}\nscenes {}\n", scenes.len());
+    for scene in scenes {
+        // Whether it was captured, not whether it matches its baseline: a
+        // run that fails only on differences is the one to bless from.
+        let captured = results.iter().any(|r| {
+            r.capture.name == *scene && !r.outcome.broken() && !r.capture.layout.trim().is_empty()
+        });
+        let state = if captured { "captured" } else { "missing" };
+        out.push_str(&format!("{state} {scene}\n"));
+    }
+    out
+}
+
+/// Capture the headless layouts of `scenes` `runs` times with
+/// `capture(scene, directory)`, which writes `<scene>.layout.txt` there, and
+/// return what differs between the first run and the others, one line each.
+/// Every run has a directory of its own under `dir`, so a capture that wrote
+/// nothing is an error and not the previous run's file read again.
+pub fn repeated(
+    scenes: &[String],
+    dir: &Path,
+    runs: usize,
+    mut capture: impl FnMut(&str, &Path) -> Result<(), String>,
+) -> Result<Vec<String>, String> {
+    let mut first: Vec<String> = Vec::new();
+    let mut different = Vec::new();
+    for run in 0..runs {
+        let out = dir.join(format!("repeat{run}"));
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        // Fails where the directory exists: it would hold older captures.
+        std::fs::create_dir(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+        for (index, scene) in scenes.iter().enumerate() {
+            let failed = |e: String| format!("run {run}: {scene}: not captured: {e}");
+            capture(scene, &out).map_err(failed)?;
+            let layout = std::fs::read_to_string(out.join(format!("{scene}.layout.txt")))
+                .map_err(|e| failed(format!("no layout was written: {e}")))?;
+            match first.get(index) {
+                None => first.push(layout),
+                Some(expected) if *expected != layout => {
+                    different.push(format!("run {run}: {scene}: differs from run 0"));
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    Ok(different)
 }
 
 /// The runner image the baselines are keyed by: `ALUMINIUM_RUNNER_IMAGE`
@@ -373,7 +438,7 @@ pub fn reset_output_dir(dir: &Path, known: &[String]) -> Result<(), String> {
 const CAPTURE_FILES: [&str; 4] = [".png", ".layout.txt", ".no-image.txt", ".source.txt"];
 
 /// The report files, written beside the captures.
-const REPORT_FILES: [&str; 3] = ["index.html", "review.md", "review.json"];
+const REPORT_FILES: [&str; 4] = ["index.html", "review.md", "review.json", MANIFEST];
 
 /// Whether everything in `dir` is output the run writes: a capture file of
 /// a `known` scene (an exact name, in a subdirectory only where a known
@@ -743,9 +808,67 @@ mod tests {
         }
         assert_eq!(
             orphans(&dir, &scenes),
-            ["a.gone.light.layout.txt", "notes.md"]
+            ["a.gone.light.layout.txt", "a.light.png", "notes.md"]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Astra's reproduction: a capture that succeeds without writing a
+    /// layout in the second run read the first run's file again and passed.
+    #[test]
+    fn a_repeated_run_reads_only_its_own_captures() {
+        let dir = std::env::temp_dir().join(format!("alu-visual-repeat-{}", std::process::id()));
+        let scenes = ["a.light".to_string()];
+        let runs = |write: &dyn Fn(usize) -> Option<&'static str>| {
+            let _ = std::fs::remove_dir_all(&dir);
+            let mut run = 0;
+            let result = repeated(&scenes, &dir, 3, |scene, out| {
+                if let Some(layout) = write(run) {
+                    std::fs::write(out.join(format!("{scene}.layout.txt")), layout).unwrap();
+                }
+                run += 1;
+                Ok(())
+            });
+            let _ = std::fs::remove_dir_all(&dir);
+            result
+        };
+        assert_eq!(runs(&|_| Some("same")), Ok(Vec::new()));
+        let error = runs(&|run| (run != 1).then_some("same")).expect_err("run 1 wrote nothing");
+        assert!(
+            error.starts_with("run 1: a.light: not captured: no layout was written"),
+            "{error}"
+        );
+        assert_eq!(
+            runs(&|run| Some(if run == 2 { "other" } else { "same" })),
+            Ok(vec!["run 2: a.light: differs from run 0".to_string()])
+        );
+    }
+
+    /// A differing scene was captured (its run is the one to bless from); a
+    /// broken one, one that did not run and one with no layout were not.
+    #[test]
+    fn the_manifest_lists_every_scene_and_whether_it_was_captured() {
+        let result = |name: &str, layout: &str, outcome| SceneResult {
+            capture: Capture {
+                name: name.into(),
+                ..capture(layout, None)
+            },
+            baseline: None,
+            outcome,
+        };
+        let scenes = ["same", "changed", "new", "broken", "empty", "filtered"].map(String::from);
+        let results = [
+            result("same", "x", Outcome::Pass),
+            result("changed", "x", Outcome::LayoutChanged(String::new())),
+            result("new", "x", Outcome::New),
+            result("broken", "x", Outcome::NotCaptured(String::new())),
+            result("empty", "\n", Outcome::New),
+        ];
+        assert_eq!(
+            manifest("abc", &scenes, &results),
+            "revision abc\nscenes 6\ncaptured same\ncaptured changed\ncaptured new\n\
+             missing broken\nmissing empty\nmissing filtered\n"
+        );
     }
 
     /// A 10×10 white image with a black bar: not blank.

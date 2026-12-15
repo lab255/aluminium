@@ -19,6 +19,7 @@
 //! | `ALUMINIUM_RUNNER_IMAGE` | the native baseline directory's name (CI: the pinned image) |
 //! | `ALUMINIUM_VISUAL_REPORT` | where the report goes (default `target/visual-report`) |
 //! | `ALUMINIUM_VISUAL_GATE` | `1`: exit 1 when a scene differs or has no baseline, or no scene was compared with one; `0`: report differences only. Unset, headless runs gate and native ones do not |
+//! | `ALUMINIUM_VISUAL_REVISION` | the commit captured, recorded in the report's `manifest.txt` for `tests/visual/bless-headless.sh` (CI sets it) |
 //! | `ALUMINIUM_BLESS` | `1`: write every capture as the new baseline (and, in a full headless run, delete the baselines of no scene) |
 //!
 //! Arguments filter scenes by substring; `--list` lists them; `--repeat N`
@@ -611,7 +612,18 @@ fn parent() -> i32 {
             &tolerance,
             &results,
         ) {
-            Ok(path) => println!("report: {}", path.display()),
+            Ok(path) => {
+                println!("report: {}", path.display());
+                let revision = std::env::var("ALUMINIUM_VISUAL_REVISION")
+                    .ok()
+                    .filter(|r| !r.trim().is_empty())
+                    .unwrap_or_else(|| "unknown".into());
+                let manifest = visual::manifest(revision.trim(), &every_name, &results);
+                if let Err(e) = std::fs::write(dir.join(visual::MANIFEST), manifest) {
+                    println!("could not write the report's manifest: {e}");
+                    errors += 1;
+                }
+            }
             Err(e) => {
                 println!("could not write the report: {e}");
                 errors += 1;
@@ -659,39 +671,25 @@ fn parent() -> i32 {
 }
 
 /// Capture `scenes` headless `runs` times; every run's layouts must be the
-/// first run's, byte for byte.
+/// first run's, byte for byte ([`visual::repeated`]).
 fn repeated(scenes: &[SceneSpec], actual: &Path, runs: usize) -> i32 {
-    let mut first: Vec<String> = Vec::new();
-    let mut different = 0;
-    for run in 0..runs {
-        for (index, spec) in scenes.iter().enumerate() {
-            let layout = match spawn(&spec.name, actual) {
-                Ok(()) => read_capture(actual, &spec.name).map(|c| c.layout),
-                Err(e) => {
-                    println!("run {run}: {}: not captured: {e}", spec.name);
-                    return 1;
-                }
-            };
-            let Some(layout) = layout else {
-                println!("run {run}: {}: the child wrote nothing", spec.name);
-                return 1;
-            };
-            match first.get(index) {
-                None => first.push(layout),
-                Some(expected) if *expected != layout => {
-                    println!("run {run}: {}: differs from run 0", spec.name);
-                    different += 1;
-                }
-                Some(_) => {}
-            }
+    let names: Vec<String> = scenes.iter().map(|s| s.name.clone()).collect();
+    let different = match visual::repeated(&names, actual, runs, spawn) {
+        Ok(different) => different,
+        Err(e) => {
+            println!("{e}");
+            return 1;
         }
-        println!("run {run}: {} scenes captured", scenes.len());
+    };
+    for line in &different {
+        println!("{line}");
     }
     println!(
-        "visual repeat: {runs} runs of {} scenes, {different} layouts differ from the first run",
-        scenes.len()
+        "visual repeat: {runs} runs of {} scenes, {} layouts differ from the first run",
+        names.len(),
+        different.len()
     );
-    i32::from(different > 0 || scenes.is_empty())
+    i32::from(!different.is_empty() || names.is_empty())
 }
 
 fn first_line(text: &str) -> &str {

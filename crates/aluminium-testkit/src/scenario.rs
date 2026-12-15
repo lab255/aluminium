@@ -714,6 +714,21 @@ pub struct Scenario {
     /// The capabilities the reference targets declare for this scenario
     /// (see [`Scenario::reference_capabilities`]).
     capabilities: Option<aluminium_core::Capabilities>,
+    /// Whether the windows it captures come to rest.
+    motion: Motion,
+}
+
+/// Whether a window a scenario captures comes to rest
+/// ([`ScenarioTarget::capture`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Motion {
+    /// It does: one that keeps changing cannot be captured, which is a
+    /// failure.
+    #[default]
+    ComesToRest,
+    /// It shows something that never stops (a spinner) and is captured in
+    /// motion ([`Scenario::continuous_motion`]).
+    Continuous,
 }
 
 /// The first window an app creates.
@@ -726,7 +741,16 @@ impl Scenario {
             app: Rc::new(app),
             steps: Vec::new(),
             capabilities: None,
+            motion: Motion::ComesToRest,
         }
+    }
+
+    /// Declare that the windows this scenario captures show something that
+    /// never stops moving, so a capture does not need them at rest
+    /// ([`Motion::Continuous`]).
+    pub fn continuous_motion(mut self) -> Self {
+        self.motion = Motion::Continuous;
+        self
     }
 
     /// Declare more than the headless capabilities on the reference
@@ -1493,9 +1517,15 @@ pub trait ScenarioTarget {
     }
 
     /// Render `window`'s pixels for [`Step::Capture`]. `Err` says why this
-    /// target cannot (the default: it has no pixels).
-    fn capture(&mut self, window: WindowId) -> Result<crate::visual::Image, String> {
-        let _ = window;
+    /// target cannot (the default: it has no pixels). `motion` is the
+    /// scenario's: a window that never comes to rest is an error unless it
+    /// is declared [`Motion::Continuous`].
+    fn capture(
+        &mut self,
+        window: WindowId,
+        motion: Motion,
+    ) -> Result<crate::visual::Image, String> {
+        let _ = (window, motion);
         Err("this target has no pixels to capture".to_string())
     }
 
@@ -2206,7 +2236,7 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                     Some(_) => {
                         // Capture first (the target settles the window),
                         // then read the layout: both from the same state.
-                        let (image, no_image) = match target.capture(*window) {
+                        let (image, no_image) = match target.capture(*window, scenario.motion) {
                             Ok(image) => (Some(image), None),
                             Err(why) => (None, Some(why)),
                         };

@@ -1153,6 +1153,35 @@ impl aluminium_core::inspect::BackendTestDriver for Dropping {
     }
 }
 
+/// The core's defaults with another platform and layout table.
+struct Table(aluminium_core::Platform, aluminium_core::LayoutMetrics);
+
+impl aluminium_core::PlatformMetrics for Table {
+    fn control_metrics(
+        &self,
+        kind: aluminium_core::WidgetKind,
+        size: aluminium_core::ControlSize,
+    ) -> aluminium_core::ControlMetrics {
+        aluminium_core::DefaultMetrics.control_metrics(kind, size)
+    }
+    fn body_font(&self) -> aluminium_core::TextStyle {
+        aluminium_core::DefaultMetrics.body_font()
+    }
+    fn system_color(
+        &self,
+        color: aluminium_core::SystemColor,
+        appearance: aluminium_core::Appearance,
+    ) -> aluminium_core::Rgba {
+        aluminium_core::DefaultMetrics.system_color(color, appearance)
+    }
+    fn platform(&self) -> aluminium_core::Platform {
+        self.0
+    }
+    fn layout_metrics(&self) -> aluminium_core::LayoutMetrics {
+        self.1
+    }
+}
+
 impl aluminium_testkit::TestDriverExt for Dropping {
     fn perform_window(
         &mut self,
@@ -1173,10 +1202,9 @@ impl aluminium_testkit::TestDriverExt for Dropping {
     fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
         self.inner.capabilities()
     }
-    fn installed_layout_metrics(
-        &self,
-    ) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
-        self.installed
+    fn installed_metrics(&self) -> Option<std::rc::Rc<dyn aluminium_core::PlatformMetrics>> {
+        let (platform, layout) = self.installed?;
+        Some(std::rc::Rc::new(Table(platform, layout)))
     }
     fn native_tree(
         &self,

@@ -1414,7 +1414,7 @@ pub fn pending_criteria(layout: &Layout) -> Vec<Pending> {
             ),
             None => format!(
                 "the driver does not report the PlatformMetrics table its core lays out with \
-                 (TestDriverExt::installed_layout_metrics), so it is not compared with {}",
+                 (TestDriverExt::installed_metrics), so it is not compared with {}",
                 layout.reference.source
             ),
         };

@@ -42,6 +42,7 @@
 //! | `click-row L` | press and release the pointer at L's centre: a list row, by its title (rows take pointer events, not clicks) |
 //! | `alert N` / `alert dismiss` / `alert hold` | answer the next alert with its button N (from 0, as the app lists them), close it, or leave it up unanswered (so a later `expect-alert` and the capture see it); give it before the step that opens the alert |
 //! | `resize W H` | resize the window's content to W×H points |
+//! | `continuous-motion` | not a step: the scene shows something that never stops (a spinner), so it is captured in motion; without it, a window that does not come to rest is `NOT CAPTURED`. Before the first `scene` line it declares this of the example's initial window |
 //! | `wait MS` | let MS milliseconds pass |
 //! | `expect-shown "text"` | fail unless some widget shows exactly this text |
 //! | `expect-alert "Title"` | fail unless the window shows an alert with this title (an alert is no widget: hold it with `alert hold`) |
@@ -98,6 +99,8 @@ pub enum SceneStep {
     /// The primary button pressed at a window point and held.
     Press(f32, f32),
     Wait(u64),
+    /// The scene never comes to rest ([`Scenario::continuous_motion`]).
+    ContinuousMotion,
     ExpectShown(String),
     ExpectAlert(String),
     ExpectContextMenu(Vec<String>),
@@ -186,17 +189,17 @@ pub fn load(
     }
     let mut all = Vec::new();
     for example in examples {
+        let short = example.strip_suffix("-rs").unwrap_or(example);
+        let path = dir.join(format!("{short}.scenes"));
+        let (initial, states) = match std::fs::read_to_string(&path) {
+            Ok(text) => parse_file(&text).map_err(|e| format!("{}:{e}", path.display()))?,
+            Err(_) => Default::default(),
+        };
         all.push(Scene {
             example,
             state: None,
-            steps: Vec::new(),
+            steps: initial,
         });
-        let short = example.strip_suffix("-rs").unwrap_or(example);
-        let path = dir.join(format!("{short}.scenes"));
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let states = parse(&text).map_err(|e| format!("{}:{e}", path.display()))?;
         for (state, steps) in states {
             all.push(Scene {
                 example,
@@ -211,6 +214,15 @@ pub fn load(
 /// Parse one `.scenes` file into its named states, in order. An error
 /// starts with the line number.
 pub fn parse(text: &str) -> Result<Vec<(String, Vec<SceneStep>)>, String> {
+    parse_file(text).map(|(_, states)| states)
+}
+
+/// A scene file: what it declares of the initial window, and [`parse`]'s
+/// named states.
+type SceneFile = (Vec<SceneStep>, Vec<(String, Vec<SceneStep>)>);
+
+fn parse_file(text: &str) -> Result<SceneFile, String> {
+    let mut initial = Vec::new();
     let mut states: Vec<(String, Vec<SceneStep>)> = Vec::new();
     for (index, line) in text.lines().enumerate() {
         let at = |e: String| format!("{}: {e}", index + 1);
@@ -249,16 +261,21 @@ pub fn parse(text: &str) -> Result<Vec<(String, Vec<SceneStep>)>, String> {
             states.push((name, Vec::new()));
             continue;
         }
-        let Some((_, steps)) = states.last_mut() else {
-            return Err(at(format!(
-                "`{}` before any `scene <name>` line",
-                head.text
-            )));
-        };
         let rest: Vec<Word> = words.collect();
+        let steps = match states.last_mut() {
+            Some((_, steps)) => steps,
+            // The initial window takes no steps, only the declaration.
+            None if head.text == "continuous-motion" => &mut initial,
+            None => {
+                return Err(at(format!(
+                    "`{}` before any `scene <name>` line",
+                    head.text
+                )))
+            }
+        };
         steps.push(step(&head.text, &rest).map_err(at)?);
     }
-    Ok(states)
+    Ok((initial, states))
 }
 
 #[derive(Clone, Debug)]
@@ -351,6 +368,7 @@ pub fn apply(mut s: Scenario, steps: &[SceneStep]) -> Scenario {
                 PointerPress::new(aluminium_core::PointerButton::Primary),
             ),
             SceneStep::Wait(ms) => s.wait(ms),
+            SceneStep::ContinuousMotion => s.continuous_motion(),
             SceneStep::ExpectShown(text) => s.expect_shown(&text),
             SceneStep::ExpectAlert(title) => s.expect_alert(&title),
             SceneStep::ExpectContextMenu(items) => {
@@ -612,6 +630,10 @@ fn step(verb: &str, args: &[Word]) -> Result<SceneStep, String> {
             [x, y] => SceneStep::Press(number(&x.text)? as f32, number(&y.text)? as f32),
             _ => return Err("`press` takes an x and a y in window points".into()),
         },
+        "continuous-motion" => {
+            none(args)?;
+            SceneStep::ContinuousMotion
+        }
         "wait" => match args {
             [ms] => SceneStep::Wait(
                 ms.text
@@ -918,6 +940,33 @@ mod tests {
             .key(aluminium_core::Key::Tab)
             .expect_shown("last rename");
         run(&answered, &mut HeadlessTarget::new(app())).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// `continuous-motion` belongs to the scene it stands in, or, before the
+    /// first, to the initial window, which takes nothing else.
+    #[test]
+    fn continuous_motion_is_declared_per_scene() {
+        let dir = std::env::temp_dir().join(format!("alu-scenes-motion-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let moving = |text: &str| {
+            std::fs::write(dir.join("a.scenes"), text).unwrap();
+            let scenes = load(&dir, ["a-rs"]).unwrap();
+            let moves = |s: &Scene| s.steps.contains(&SceneStep::ContinuousMotion);
+            scenes.iter().map(moves).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            moving("scene b\n  continuous-motion\nscene c\n  wait 1\n"),
+            [false, true, false]
+        );
+        assert_eq!(
+            moving("continuous-motion\nscene b\n  wait 1\n"),
+            [true, false]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let error = parse("wait 1\n").unwrap_err();
+        assert!(error.contains("before any `scene"), "{error}");
+        assert!(parse("scene b\n  continuous-motion 2\n").is_err());
     }
 
     /// `alert hold` leaves the next alert up for `expect-alert` and the

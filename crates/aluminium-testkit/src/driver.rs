@@ -45,11 +45,11 @@
 
 use crate::a11y::{A11yCompare, A11yTree};
 use crate::headless::{snapshot_in, HeadlessTarget};
-use crate::scenario::{Field, Input, ScenarioTarget, WindowAction};
+use crate::scenario::{Field, Input, Motion, PointerPress, ScenarioTarget, WindowAction};
 use crate::tree::{frame, Tree, WindowInfo};
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
-use aluminium_core::{App, NativeParent, WidgetId, WidgetKind, WindowId};
+use aluminium_core::{App, NativeParent, PointerButton, WidgetId, WidgetKind, WindowId};
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
@@ -142,22 +142,40 @@ pub trait TestDriverExt: BackendTestDriver {
         None
     }
 
-    /// The platform and layout table the driver's core runs on
-    /// (`UiCore::metrics`). A backend in production mode installs its own
-    /// table there; a test driver in heuristic mode keeps the core's
-    /// defaults, which report macOS.
+    /// The metrics the driver's core runs on (`UiCore::metrics`). A backend
+    /// in production mode installs its own there; a test driver in heuristic
+    /// mode keeps the core's defaults, which report macOS.
     ///
-    /// [`DriverTarget`] gives its shadow the same platform and table: the
+    /// [`DriverTarget`] runs its shadow on this same value, whole: the
     /// idiom follows the platform (a Windows sidebar ends in a Settings
-    /// button, a GNOME app presents its settings as a dialog), so a shadow
-    /// on another platform builds other widgets, with other ids. It keeps
-    /// the default control sizes: a production target does not compare
-    /// frames. `None` (the default): the driver does not say, and the
-    /// shadow keeps the core's defaults.
-    fn installed_layout_metrics(
-        &self,
-    ) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
+    /// button, a GNOME app presents its settings as a dialog), and a builder
+    /// may read the body font, the spacing or a colour from `use_theme()`
+    /// and build other widgets for it, with other ids. `None` (the default):
+    /// the driver does not say, and the shadow keeps the core's defaults.
+    fn installed_metrics(&self) -> Option<std::rc::Rc<dyn aluminium_core::PlatformMetrics>> {
         None
+    }
+
+    /// Forget the context menus opened so far: [`opened_context_menu`]
+    /// reports one opened from now on. The default refuses as a missing
+    /// readback.
+    ///
+    /// [`opened_context_menu`]: Self::opened_context_menu
+    fn watch_context_menus(&mut self) -> Result<(), String> {
+        Err(crate::native::hooks::missing_readback_named(
+            "opened_context_menu",
+        ))
+    }
+
+    /// The top-level items of the context menu the platform opened since
+    /// [`watch_context_menus`](Self::watch_context_menus), read from the
+    /// platform's own menu in its order (a submenu's title followed by ` ▸`,
+    /// separators left out), also once it is closed again. `None`: none
+    /// opened. The default refuses as a missing readback.
+    fn opened_context_menu(&mut self) -> Result<Option<Vec<String>>, String> {
+        Err(crate::native::hooks::missing_readback_named(
+            "opened_context_menu",
+        ))
     }
 
     /// The titles of the alerts `window` shows, front first, read from
@@ -292,6 +310,8 @@ const REST_FRAME: Duration = Duration::from_millis(25);
 const REST_FRAMES: usize = 4;
 /// How many frames to wait for that: three seconds and the captures' time.
 const REST_LIMIT: usize = 120;
+/// How long a pressed drop-down's menu may take to open.
+const MENU_LIMIT: Duration = Duration::from_secs(2);
 
 /// Runs scenarios against a native backend through its test driver.
 pub struct DriverTarget<D> {
@@ -382,8 +402,8 @@ impl<D: TestDriverExt> DriverTarget<D> {
     /// The shadow declares the backend's capabilities when the driver
     /// reports them ([`TestDriverExt::capabilities`]), so it resolves the
     /// same control tier and composes the same fallbacks as the backend's
-    /// core does. It also runs on the platform and layout table of the
-    /// driver's core ([`TestDriverExt::installed_layout_metrics`]) and in
+    /// core does. It also runs on the metrics of the driver's core
+    /// ([`TestDriverExt::installed_metrics`]) and in
     /// the environment the driver is held in
     /// ([`TestDriverExt::held_environment`]): with the app's own
     /// adjustments ([`TestDriverExt::shadow_app`]), everything a view may
@@ -393,10 +413,8 @@ impl<D: TestDriverExt> DriverTarget<D> {
         let capabilities = driver
             .capabilities()
             .unwrap_or_else(aluminium_core::headless::headless_capabilities);
-        let mut shadow = match driver.installed_layout_metrics() {
-            Some((platform, layout)) => {
-                HeadlessTarget::on_platform(shadow_app, capabilities, platform, layout)
-            }
+        let mut shadow = match driver.installed_metrics() {
+            Some(metrics) => HeadlessTarget::with_metrics(shadow_app, capabilities, metrics),
             None => HeadlessTarget::with_capabilities(shadow_app, capabilities),
         };
         if let Some(environment) = driver.held_environment() {
@@ -506,25 +524,23 @@ impl<D: TestDriverExt> DriverTarget<D> {
     }
 
     /// Choose item `index` of the themed drop-down `id` as a user does:
-    /// press it, then choose from the menu the platform opens. The shadow
-    /// opens its menu first, to learn the item's title; the platform's is
-    /// answered with it. Afterwards the drop-down must show on the platform
-    /// what it shows in the shadow, so a menu that never opened, or one
-    /// nothing was chosen from, fails here (an uncompared target has no
-    /// other check on it).
+    /// press the pointer at its centre, in window coordinates, then choose
+    /// from the menu the platform opens.
+    ///
+    /// The shadow opens its menu first, to learn the items. The platform
+    /// must then show a menu that opened on this press, with the same items
+    /// in the same order ([`TestDriverExt::opened_context_menu`]), so the
+    /// item at `index` there is the one asked for; drivers answer by title,
+    /// which names one item only (`drop_down_item`). Without that evidence a
+    /// press that did nothing would pass whenever the item asked for is the
+    /// one already shown. Afterwards the drop-down must show on the platform
+    /// what it shows in the shadow.
     fn select_in_drop_down(&mut self, id: WidgetId, index: usize) -> Result<(), String> {
-        let path = self.shadow.open_drop_down(id, index)?;
-        let answer = Input::RespondToNextContextMenu(Some(path.clone()));
-        let pressed = self.driver.input(&answer).map_err(refused).and_then(|()| {
-            self.driver
-                .try_perform(id, NativeAction::Click)
-                .map_err(|why| format!("{REFUSED}{why}"))
-        });
-        if let Err(why) = pressed {
+        let (path, items) = self.shadow.open_drop_down(id, index)?;
+        if let Err(why) = self.press_drop_down(id, &path, &items) {
             self.shadow.ui.dismiss_context_menu();
             return Err(why);
         }
-        self.driver.pump(self.settle);
         self.shadow.choose_in_drop_down(&path)?;
         self.retire();
         for label in self
@@ -544,6 +560,59 @@ impl<D: TestDriverExt> DriverTarget<D> {
                      from its menu, but the platform shows {have:?}"
                 ));
             }
+        }
+        Ok(())
+    }
+
+    /// The platform's half of [`select_in_drop_down`](Self::select_in_drop_down):
+    /// press `id` with its menu's answer `path` armed, and require the menu
+    /// it opens to list `items`.
+    fn press_drop_down(
+        &mut self,
+        id: WidgetId,
+        path: &[String],
+        items: &[String],
+    ) -> Result<(), String> {
+        let (window, frame) = ScenarioTarget::window_frame(self, id).map_err(refused)?;
+        let (x, y) = (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0);
+        self.driver.watch_context_menus()?;
+        let press = PointerPress::new(PointerButton::Primary);
+        for input in [
+            Input::RespondToNextContextMenu(Some(path.to_vec())),
+            Input::PointerDown {
+                window,
+                x,
+                y,
+                press,
+            },
+            Input::PointerUp {
+                window,
+                x,
+                y,
+                press,
+            },
+        ] {
+            self.driver.input(&input).map_err(refused)?;
+        }
+        self.driver.pump(self.settle);
+        let started = Instant::now();
+        let opened = loop {
+            if let Some(opened) = self.driver.opened_context_menu()? {
+                break opened;
+            }
+            if started.elapsed() > MENU_LIMIT {
+                return Err(format!(
+                    "a press at the centre of the drop-down {id} ({x}, {y}) opened no menu on \
+                     the platform"
+                ));
+            }
+            self.driver.pump(self.settle);
+        };
+        if opened != items {
+            return Err(format!(
+                "the menu of the drop-down {id} lists {opened:?} on the platform, {items:?} in \
+                 the reference"
+            ));
         }
         Ok(())
     }
@@ -1008,9 +1077,15 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
     /// can animate longer than any settle time and say nothing about it (an
     /// `NSSwitch` is drawn by AppKit itself, with no layer animation to ask
     /// about), so what is waited for is the picture itself. A window that
-    /// never rests (a spinner) is taken as it is after 120 frames, and its
-    /// `source`, which the report shows, says so.
-    fn capture(&mut self, window: WindowId) -> Result<crate::visual::Image, String> {
+    /// still changes after 120 frames is an error: whichever frame came last
+    /// shows nothing a baseline can be held to. Only a scenario that
+    /// declares [`Motion::Continuous`] (a spinner) is taken as it is then,
+    /// and its `source`, which the report shows, says so.
+    fn capture(
+        &mut self,
+        window: WindowId,
+        motion: Motion,
+    ) -> Result<crate::visual::Image, String> {
         self.driver.pump(self.settle);
         let mut image = TestDriverExt::capture(&mut self.driver, window)?;
         if !self.driver.controls_animate() {
@@ -1027,6 +1102,12 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
             if same == REST_FRAMES {
                 return Ok(image);
             }
+        }
+        if motion == Motion::ComesToRest {
+            return Err(format!(
+                "the window never came to rest: it was still changing after {REST_LIMIT} frames. \
+                 A scene that is meant to keep moving says `continuous-motion` in its scene file"
+            ));
         }
         let source = image.source.take().unwrap_or_default();
         image.source = Some(
@@ -1091,9 +1172,19 @@ impl HeadlessDriver {
         capabilities: aluminium_core::Capabilities,
         platform: aluminium_core::Platform,
     ) -> Self {
-        let layout = aluminium_core::LayoutMetrics::for_platform(platform);
+        let metrics = std::rc::Rc::new(crate::headless::PlatformDefaults(platform));
+        Self::with_metrics(app, capabilities, metrics)
+    }
+
+    /// The loopback driver with its core on `metrics`, as a backend that
+    /// measures its own controls and fonts installs them.
+    pub fn with_metrics(
+        app: App,
+        capabilities: aluminium_core::Capabilities,
+        metrics: std::rc::Rc<dyn aluminium_core::PlatformMetrics>,
+    ) -> Self {
         HeadlessDriver {
-            target: HeadlessTarget::on_platform(app, capabilities, platform, layout),
+            target: HeadlessTarget::with_metrics(app, capabilities, metrics),
         }
     }
 
@@ -1213,11 +1304,17 @@ impl TestDriverExt for HeadlessDriver {
         self.target.alert_titles(window).ok()
     }
 
-    fn installed_layout_metrics(
-        &self,
-    ) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
-        let metrics = self.target.ui.core().metrics();
-        Some((metrics.platform(), metrics.layout_metrics()))
+    fn installed_metrics(&self) -> Option<std::rc::Rc<dyn aluminium_core::PlatformMetrics>> {
+        Some(self.target.ui.core().metrics())
+    }
+
+    fn watch_context_menus(&mut self) -> Result<(), String> {
+        self.target.opened_menu = None;
+        Ok(())
+    }
+
+    fn opened_context_menu(&mut self) -> Result<Option<Vec<String>>, String> {
+        Ok(self.target.opened_menu.clone())
     }
 
     fn window_frame(&self, id: WidgetId) -> Option<Result<aluminium_core::Rect, String>> {
