@@ -15,7 +15,7 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSPasteboard, NSStatusItem};
 use objc2_foundation::{NSDate, NSRunLoop};
 
-use super::common::{driver, find_text, SETTLE};
+use super::common::{driver, find_text, wait_for, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
@@ -703,7 +703,7 @@ fn the_status_menu_works_while_an_alert_with_no_window_is_up() {
     driver
         .click_status_item(id, PointerButton::Primary)
         .expect("the menu opens");
-    driver.pump(SETTLE);
+    alert_up(&mut driver);
     let (alert, title) = driver.app_alert().expect("the alert is up");
     assert_eq!(title, "Stop the appliance?");
     assert!(alert.isVisible());
@@ -712,12 +712,13 @@ fn the_status_menu_works_while_an_alert_with_no_window_is_up() {
     driver
         .click_status_item(id, PointerButton::Primary)
         .expect("the menu opens with the alert up");
-    driver.pump(SETTLE);
-    assert_eq!(copied.get(), 1, "the status menu's choice ran");
+    wait_for(&mut driver, "the status menu's choice", |_| {
+        copied.get() == 1
+    });
     assert!(driver.app_alert().is_some(), "the alert is still up");
 
     driver.press_app_alert_button("Stop").expect("the button");
-    driver.pump(SETTLE);
+    wait_for(&mut driver, "the answer", |_| !answers.borrow().is_empty());
     assert!(driver.app_alert().is_none());
     assert_eq!(*answers.borrow(), [Some(0)]);
 }
@@ -880,8 +881,7 @@ fn an_alert_with_no_window_blocks_the_windows_and_the_menu_bar() {
     driver
         .click_status_item(id, PointerButton::Primary)
         .expect("the menu opens");
-    driver.pump(SETTLE);
-    let (alert, _) = driver.app_alert().expect("the alert is up");
+    let alert = alert_up(&mut driver);
 
     press(&mut driver);
     assert_eq!(clicks.get(), 1, "a blocked window took a click");
@@ -987,6 +987,10 @@ fn a_menu_waiting_for_the_open_one_takes_state_changes() {
     assert_eq!(ran.get(), 1, "the enabled item can be chosen");
 }
 
+/// Longer than AppKit takes to minimise a window or take a sheet away: what
+/// has not happened by then was refused.
+const ANIMATION: std::time::Duration = std::time::Duration::from_millis(800);
+
 /// A status item whose "About…" shows an alert with no window.
 fn about_item() -> StatusItem {
     StatusItem::new("Appliance").menu(Menu::new("").item(MenuItem::new("About…", || {
@@ -1002,7 +1006,16 @@ fn open_about(driver: &mut MacosTestDriver) -> Retained<objc2_app_kit::NSWindow>
     driver
         .click_status_item(id, PointerButton::Primary)
         .expect("the menu opens");
-    driver.pump(SETTLE);
+    alert_up(driver)
+}
+
+/// The alert with no window, once it is up.
+fn alert_up(driver: &mut MacosTestDriver) -> Retained<objc2_app_kit::NSWindow> {
+    wait_for(driver, "the alert", |driver| {
+        driver
+            .app_alert()
+            .is_some_and(|(alert, _)| alert.isVisible())
+    });
     driver.app_alert().expect("the alert is up").0
 }
 
@@ -1050,7 +1063,9 @@ fn an_alert_with_no_window_blocks_sheets_and_accessibility_presses() {
     let (press, check) = (native(&driver, "Press"), native(&driver, "Check"));
     driver.hold_next_alert();
     driver.perform(find_text(&driver, "Ask"), NativeAction::Click);
-    driver.pump(SETTLE);
+    wait_for(&mut driver, "the sheet", |driver| {
+        driver.attached_sheet(WindowId(1)).is_some()
+    });
     let sheet = driver.attached_sheet(WindowId(1)).expect("the sheet");
     let ok = driver
         .last_alert()
@@ -1061,7 +1076,7 @@ fn an_alert_with_no_window_blocks_sheets_and_accessibility_presses() {
     open_about(&mut driver);
     press.accessibilityPerformPress();
     check.accessibilityPerformPress();
-    driver.pump(SETTLE);
+    driver.run_for(SETTLE);
     assert!(
         log.borrow().is_empty(),
         "a press went through: {:?}",
@@ -1074,7 +1089,7 @@ fn an_alert_with_no_window_blocks_sheets_and_accessibility_presses() {
     );
 
     // A click on the sheet's button, delivered as the system's are.
-    let click = |driver: &mut MacosTestDriver| {
+    let click = |_: &mut MacosTestDriver| {
         let size = ok.bounds().size;
         let at = ok.convertPoint_toView(NSPoint::new(size.width / 2.0, size.height / 2.0), None);
         for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
@@ -1084,11 +1099,11 @@ fn an_alert_with_no_window_blocks_sheets_and_accessibility_presses() {
             .expect("an event");
             NSApplication::sharedApplication(mtm()).postEvent_atStart(&event, false);
         }
-        driver.pump(std::time::Duration::from_millis(600));
     };
     click(&mut driver);
     ok.accessibilityPerformPress();
-    driver.pump(SETTLE);
+    // Longer than a sheet takes to go away and report.
+    driver.run_for(ANIMATION);
     assert!(
         log.borrow().is_empty(),
         "the sheet answered: {:?}",
@@ -1098,10 +1113,14 @@ fn an_alert_with_no_window_blocks_sheets_and_accessibility_presses() {
 
     // Answered, it blocks nothing any more.
     driver.press_app_alert_button("OK").expect("the button");
-    driver.pump(SETTLE);
+    driver.run_for(SETTLE);
     press.accessibilityPerformPress();
     check.accessibilityPerformPress();
     click(&mut driver);
+    // Reported once AppKit has taken the sheet away.
+    wait_for(&mut driver, "the sheet's answer", |_| {
+        log.borrow().len() >= 3
+    });
     assert_eq!(*log.borrow(), ["press", "check true", "sheet Some(0)"]);
 }
 
@@ -1152,7 +1171,7 @@ fn an_alert_with_no_window_blocks_pointer_moves_and_hover() {
         )
         .expect("an event");
         NSApplication::sharedApplication(mtm()).postEvent_atStart(&event, false);
-        driver.pump(SETTLE);
+        driver.run_for(SETTLE);
     };
     // The real pointer may be anywhere: only what the test does counts.
     let count = |what: &str| log.borrow().iter().filter(|l| *l == what).count();
@@ -1167,7 +1186,7 @@ fn an_alert_with_no_window_blocks_pointer_moves_and_hover() {
     for over in [false, true, false] {
         driver.perform(id, NativeAction::Hover(over));
     }
-    driver.pump(SETTLE);
+    driver.run_for(SETTLE);
     assert!(
         log.borrow().is_empty(),
         "under the alert: {:?}",
@@ -1175,7 +1194,7 @@ fn an_alert_with_no_window_blocks_pointer_moves_and_hover() {
     );
 
     driver.press_app_alert_button("OK").expect("the button");
-    driver.pump(SETTLE);
+    driver.run_for(SETTLE);
     move_over(&mut driver);
     assert!(count("move") > 0, "moves are reported again");
     log.borrow_mut().clear();
@@ -1189,7 +1208,7 @@ fn an_alert_with_no_window_blocks_pointer_moves_and_hover() {
     let mut states = log.borrow().clone();
     states.retain(|l| l.starts_with("hover"));
     driver.press_app_alert_button("OK").expect("the button");
-    driver.pump(SETTLE);
+    driver.run_for(SETTLE);
     let mut after = log.borrow().clone();
     after.retain(|l| l.starts_with("hover"));
     assert_eq!(after.last().map(String::as_str), Some("hover false"));
@@ -1238,7 +1257,7 @@ fn an_alert_with_no_window_blocks_the_title_bar_buttons() {
             aluminium_core::runtime::open_window(Window::new("Later", || Text::new("hi").into()));
         })
         .expect("the UI accepts work");
-    driver.pump(SETTLE);
+    driver.run_for(SETTLE);
     let later = driver.window(WindowId(2)).expect("the later window");
     for window in [&main, &later] {
         let frame = window.frame();
@@ -1246,7 +1265,7 @@ fn an_alert_with_no_window_blocks_the_title_bar_buttons() {
             assert!(!button.isEnabled(), "{:?}", window.title());
             button.accessibilityPerformPress();
         }
-        driver.pump(std::time::Duration::from_millis(600));
+        driver.run_for(ANIMATION);
         assert!(!window.isMiniaturized(), "minimised under the alert");
         assert!(window.isVisible(), "closed under the alert");
         assert_eq!(window.frame(), frame, "zoomed under the alert");
@@ -1254,16 +1273,16 @@ fn an_alert_with_no_window_blocks_the_title_bar_buttons() {
     assert_eq!(closes.get(), 0, "asked to close under the alert");
 
     driver.press_app_alert_button("OK").expect("the button");
-    driver.pump(SETTLE);
+    driver.run_for(SETTLE);
     assert!(close.isEnabled() && minimize.isEnabled(), "enabled again");
     assert!(!zoom.isEnabled(), "still as the window had it");
     assert!(buttons(&later).iter().all(|button| button.isEnabled()));
     close.accessibilityPerformPress();
-    driver.pump(SETTLE);
-    assert_eq!(closes.get(), 1, "the close button works again");
+    wait_for(&mut driver, "a close request", |_| closes.get() == 1);
     minimize.accessibilityPerformPress();
-    driver.pump(std::time::Duration::from_millis(600));
-    assert!(main.isMiniaturized(), "the minimize button works again");
+    wait_for(&mut driver, "the window minimised", |_| {
+        main.isMiniaturized()
+    });
 }
 
 /// Nor does text get into the windows under an alert with no window, by a
@@ -1334,7 +1353,7 @@ fn an_alert_with_no_window_blocks_text_and_scrolling() {
     };
     main.makeFirstResponder(Some(&field));
     let editor = Retained::downcast::<NSTextView>(field.currentEditor().unwrap()).unwrap();
-    driver.pump(SETTLE);
+    driver.run_for(SETTLE);
     log.borrow_mut().clear();
 
     // How a drop or an assistive app edits a text view, and a field set
@@ -1376,7 +1395,7 @@ fn an_alert_with_no_window_blocks_text_and_scrolling() {
         let event = NSEvent::eventWithCGEvent(&cg).expect("an event");
         assert_eq!(event.windowNumber(), main.windowNumber());
         NSApplication::sharedApplication(mtm()).postEvent_atStart(&event, false);
-        driver.pump(SETTLE);
+        driver.run_for(SETTLE);
         scroll.contentView().bounds().origin.y > 0.0
     };
 
@@ -1385,7 +1404,7 @@ fn an_alert_with_no_window_blocks_text_and_scrolling() {
     edit(&area);
     set(&secret);
     set(&find);
-    driver.pump(SETTLE);
+    driver.run_for(SETTLE);
     assert!(log.borrow().is_empty(), "text got in: {:?}", log.borrow());
     assert_eq!(field.stringValue().to_string(), "field");
     assert_eq!(area.string().to_string(), LINES);
@@ -1394,12 +1413,12 @@ fn an_alert_with_no_window_blocks_text_and_scrolling() {
     assert!(!wheel(&mut driver), "the window got the scroll");
 
     driver.press_app_alert_button("OK").expect("the button");
-    driver.pump(SETTLE);
+    driver.run_for(SETTLE);
     edit(&editor);
     edit(&area);
     set(&secret);
     set(&find);
-    driver.pump(SETTLE);
+    driver.run_for(SETTLE);
     assert_eq!(
         *log.borrow(),
         ["field!", &format!("{LINES}!"), "set", "set"]
