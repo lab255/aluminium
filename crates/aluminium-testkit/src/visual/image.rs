@@ -104,7 +104,6 @@ impl Image {
         }
     }
 
-    /// Fill a rectangle of device pixels (clamped to the image).
     /// Draw `top` over this image with its top-left corner at pixel
     /// (`x`, `y`), alpha-blended; what falls outside is clipped.
     pub fn draw_over(&mut self, top: &Image, x: i64, y: i64) {
@@ -139,6 +138,23 @@ impl Image {
         }
     }
 
+    /// The `w`×`h` pixels from (`x`, `y`), clamped to the image.
+    pub fn crop(&self, x: u32, y: u32, w: u32, h: u32) -> Image {
+        let (w, h) = (
+            w.min(self.width.saturating_sub(x)),
+            h.min(self.height.saturating_sub(y)),
+        );
+        let mut part = Image::filled(w, h, [0; 4]);
+        part.scale = self.scale;
+        for row in 0..h {
+            for column in 0..w {
+                part.set_pixel(column, row, self.pixel(x + column, y + row));
+            }
+        }
+        part
+    }
+
+    /// Fill a rectangle of device pixels (clamped to the image).
     pub fn fill_rect(&mut self, x: u32, y: u32, w: u32, h: u32, rgba: [u8; 4]) {
         for yy in y..(y + h).min(self.height) {
             for xx in x..(x + w).min(self.width) {
