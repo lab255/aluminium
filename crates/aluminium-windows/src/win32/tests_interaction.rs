@@ -780,16 +780,20 @@ fn a_clickable_surface_reports_clicks_hover_and_space() {
     driver.take_events();
     driver.perform(surface, NativeAction::Hover(true));
     driver.pump(SETTLE);
-    assert!(driver.take_events().contains(&Event::HoverChanged {
+    let over = driver.take_events();
+    let expected = Event::HoverChanged {
         id: surface,
-        hovered: true
-    }));
+        hovered: true,
+    };
+    assert!(over.contains(&expected), "{over:?}");
     driver.perform(surface, NativeAction::Hover(false));
     driver.pump(SETTLE);
-    assert!(driver.take_events().contains(&Event::HoverChanged {
+    let left = driver.take_events();
+    let expected = Event::HoverChanged {
         id: surface,
-        hovered: false
-    }));
+        hovered: false,
+    };
+    assert!(left.contains(&expected), "over: {over:?}, then: {left:?}");
 
     // A clickable surface is focusable: Space clicks it.
     driver.perform(surface, NativeAction::Focus);
