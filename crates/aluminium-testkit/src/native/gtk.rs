@@ -113,6 +113,9 @@ const RESIZE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The GTK driver, with window actions through the `GtkWindow`.
 pub struct NativeDriver {
     pub driver: GtkTestDriver,
+    /// The environment [`steady_for_capture`] holds the app in, for the
+    /// shadow.
+    held: Option<aluminium_core::Environment>,
     /// Cancels armed through the emulation of
     /// `respond_to_next_file_dialog(None)` (see
     /// [`NativeDriver::emulate_file_dialog_response`]).
@@ -168,6 +171,7 @@ fn started(mut driver: GtkTestDriver) -> NativeDriver {
     driver.pump(super::STARTUP);
     NativeDriver {
         driver,
+        held: None,
         armed_cancels: 0,
         emulating: false,
         context_answers: VecDeque::new(),
@@ -188,6 +192,7 @@ pub fn steady_for_capture(native: &mut NativeDriver) -> String {
     if let Some(settings) = gtk4::Settings::default() {
         settings.set_gtk_enable_animations(false);
     }
+    native.held = Some(super::steady_environment());
     native.driver.pump(super::STARTUP);
     format!("{}\n{}", super::accent_line(None), font_line())
 }
@@ -454,14 +459,6 @@ impl TestDriverExt for NativeDriver {
         self.driver.try_perform(id, action)
     }
 
-    /// GNOME, where the backend's core runs on GTK's measured metrics
-    /// ([`launch_production`]); the core's defaults under [`launch`].
-    fn shadow_platform(&self) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
-        let metrics = self.driver.core().metrics();
-        (metrics.platform() == aluminium_core::Platform::Linux)
-            .then(|| (metrics.platform(), metrics.layout_metrics()))
-    }
-
     /// The context menu on screen in `window`: its top-level items, a
     /// submenu's title followed by ` ▸` (`GtkTestDriver::context_menu_lines`,
     /// without shortcuts).
@@ -583,16 +580,13 @@ impl TestDriverExt for NativeDriver {
         Some(self.driver.core().capabilities())
     }
 
-    /// Every widget the driver's core holds, in its own numbering.
-    fn core_widgets(&self) -> Option<std::collections::BTreeSet<aluminium_core::WidgetId>> {
-        Some(
-            self.driver
-                .core()
-                .document_order()
-                .into_iter()
-                .flat_map(|(_, ids)| ids)
-                .collect(),
-        )
+    fn held_environment(&self) -> Option<aluminium_core::Environment> {
+        self.held
+    }
+
+    /// The widgets the driver's core holds, in its own numbering.
+    fn core_order(&self) -> Option<crate::driver::CoreOrder> {
+        Some(self.driver.core().document_order())
     }
 
     /// Every widget whose GTK widget is in one of `windows`, parented to

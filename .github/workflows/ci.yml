@@ -221,7 +221,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p conformance-bin
-          for test in conformance visual polish_native; do
+          for test in conformance visual polish_native native_shadow; do
             exe=$(cargo test -p aluminium-testkit --test "$test" --no-run --locked \
                     --message-format=json \
                   | jq -r --arg t "$test" 'select(.reason == "compiler-artifact" and .target.name == $t
@@ -476,6 +476,23 @@ jobs:
               conformance-bin/conformance
           else
             conformance-bin/conformance
+          fi
+
+      # The headless reference under a driver with production metrics (what
+      # the visual snapshots run on) builds what the backend's core builds,
+      # with the same ids, for an app with a platform-only widget.
+      - name: The reference's ids on the native backend
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          ALUMINIUM_CONFORMANCE: native
+          GSK_RENDERER: cairo
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
+              conformance-bin/native_shadow
+          else
+            conformance-bin/native_shadow
           fi
 
       # The same binary as plain GTK (D1): ALUMINIUM_GTK_ADWAITA=0 turns

@@ -35,7 +35,9 @@ pub mod tree;
 pub mod until;
 pub mod visual;
 
-pub use driver::{compare_trees, DriverTarget, HeadlessDriver, TestDriverExt, WindowReadback};
+pub use driver::{
+    compare_trees, CoreOrder, DriverTarget, HeadlessDriver, TestDriverExt, WindowReadback,
+};
 pub use golden::{assert_golden, check_golden};
 pub use headless::HeadlessTarget;
 pub use recorder::{Coverage, RecordingTarget};

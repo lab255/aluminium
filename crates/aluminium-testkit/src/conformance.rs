@@ -508,6 +508,7 @@ pub fn scenarios() -> Vec<Scenario> {
         context_menu_closed_by_rebuild(),
         themed_accessibility(),
         borderless_text(),
+        themed_select(),
     ]
     .into_iter()
     .chain(
@@ -2593,6 +2594,47 @@ fn borderless_text() -> Scenario {
         Locator::nth(WidgetKind::Label, 0),
         "title Groceries name Ada",
     )
+}
+
+/// A `Select` drawn as a themed surface on every platform: choosing an
+/// item is a press on its face, then the item in the platform menu that
+/// opens. Located by its test id, then by its accessible name. The
+/// disabled one refuses in the reference, so it is not chosen from.
+fn themed_select() -> Scenario {
+    Scenario::new("themed-select", || {
+        window("Themed select", || {
+            let fruit = signal(0usize);
+            let size = signal(1usize);
+            ThemeScope::control_style(
+                ControlStyle::Themed,
+                Column::new()
+                    .padding(16.0)
+                    .gap(8.0)
+                    .child(
+                        Select::new(["Apple", "Banana", "Cherry"])
+                            .bind(fruit)
+                            .test_id("fruit"),
+                    )
+                    .child(
+                        Select::new(["Small", "Medium", "Large"])
+                            .bind(size)
+                            .a11y_label("Size"),
+                    )
+                    .child(Text::dynamic(move || {
+                        format!("fruit {} size {}", fruit.get(), size.get())
+                    })),
+            )
+            .into()
+        })
+    })
+    .select(Locator::test_id("fruit"), 2)
+    .expect_shown("Cherry")
+    .expect_shown("fruit 2 size 1")
+    .select(Locator::Label("Size".into()), 0)
+    .expect_shown("fruit 2 size 0")
+    // The item already chosen: the menu opens on it and nothing changes.
+    .select(Locator::test_id("fruit"), 2)
+    .expect_shown("fruit 2 size 0")
 }
 
 #[cfg(test)]

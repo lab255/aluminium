@@ -113,6 +113,9 @@ pub struct NativeDriver {
     /// Whether the app runs with `Auto` pinned to `Native` ([`launch`]),
     /// which the shadow then gets too; [`launch_production`] keeps `Auto`.
     pinned: bool,
+    /// The environment [`steady_for_capture`] holds the app in, for the
+    /// shadow.
+    held: Option<aluminium_core::Environment>,
 }
 
 /// Start `app` on Win32 with the headless text measurer, with the native
@@ -137,6 +140,7 @@ pub fn launch(app: App) -> Result<NativeDriver, String> {
     Ok(NativeDriver {
         driver,
         pinned: true,
+        held: None,
     })
 }
 
@@ -165,6 +169,7 @@ pub fn launch_production(app: App) -> Result<NativeDriver, String> {
     Ok(NativeDriver {
         driver,
         pinned: false,
+        held: None,
     })
 }
 
@@ -187,9 +192,9 @@ pub fn launch_production(app: App) -> Result<NativeDriver, String> {
 /// driver drops the moves Windows generates itself.
 pub fn steady_for_capture(native: &mut NativeDriver) -> String {
     native.park_cursor();
-    native
-        .driver
-        .simulate_environment(Some(super::steady_environment()));
+    let environment = super::steady_environment();
+    native.driver.simulate_environment(Some(environment));
+    native.held = Some(environment);
     native.driver.pump(super::STARTUP);
     let accent = native.driver.windows().first().and_then(|&window| {
         native
@@ -333,16 +338,13 @@ impl TestDriverExt for NativeDriver {
         Some(self.driver.core().capabilities())
     }
 
-    /// Every widget the driver's core holds, in its own numbering.
-    fn core_widgets(&self) -> Option<std::collections::BTreeSet<aluminium_core::WidgetId>> {
-        Some(
-            self.driver
-                .core()
-                .document_order()
-                .into_iter()
-                .flat_map(|(_, ids)| ids)
-                .collect(),
-        )
+    fn held_environment(&self) -> Option<aluminium_core::Environment> {
+        self.held
+    }
+
+    /// The widgets the driver's core holds, in its own numbering.
+    fn core_order(&self) -> Option<crate::driver::CoreOrder> {
+        Some(self.driver.core().document_order())
     }
 
     /// The shadow runs the app as the driver does: with the pin [`launch`]

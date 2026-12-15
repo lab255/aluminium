@@ -131,8 +131,8 @@ fn tune_scenes() -> Vec<SceneSpec> {
 }
 
 /// Astra's probe (round 2): a label shown only under reduced motion,
-/// which a native capture holds (`steady_for_capture`) and the headless
-/// shadow does not. The layout recorded must come from the native tree,
+/// which a native capture holds (`steady_for_capture`) and this probe's
+/// shadow does not (`run_native` takes it back to the default). The layout recorded must come from the native tree,
 /// so it has the label.
 fn reduced_motion_probe() -> Scenario {
     use aluminium_core::prelude::*;
@@ -268,6 +268,17 @@ fn run_native(scenario: &Scenario) -> NativeRun {
     let mut target = DriverTarget::new(driver, scenario.app());
     target.settle = NATIVE_SETTLE;
     target.compare = false;
+    if scenario.name == PROBE {
+        // The shadow is held at reduced motion too, so it would show the
+        // probe's label as well. Take it back to the default environment:
+        // the label is then the native side's alone, and only a layout
+        // built from the native tree has it.
+        target.check_ids = false;
+        target
+            .shadow
+            .ui
+            .set_environment(aluminium_core::Environment::default());
+    }
     let result = run(scenario, &mut target);
     drop(target);
     Ok(result.map(|mut report| {

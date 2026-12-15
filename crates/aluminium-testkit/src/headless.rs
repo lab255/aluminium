@@ -194,7 +194,7 @@ impl HeadlessTarget {
     /// [`with_capabilities`](Self::with_capabilities) on `platform`: the
     /// core's default control sizes, fonts and colours, with `platform`'s
     /// idiom and `layout` spacing (see
-    /// [`TestDriverExt::shadow_platform`](crate::TestDriverExt::shadow_platform)).
+    /// [`TestDriverExt::installed_layout_metrics`](crate::TestDriverExt::installed_layout_metrics)).
     pub fn on_platform(
         app: App,
         capabilities: aluminium_core::Capabilities,
@@ -214,6 +214,44 @@ impl HeadlessTarget {
             .answer_pending()
             .expect("nothing is armed before the first step");
         target
+    }
+
+    /// Whether `id` is a themed drop-down: a surface drawn as a pop-up
+    /// button, whose items are in the menu a press opens.
+    pub(crate) fn is_drop_down(&self, id: WidgetId) -> bool {
+        self.ui.widgets.get(&id).is_some_and(|w| {
+            w.kind == WidgetKind::Surface
+                && w.role() == aluminium_core::AccessibilityRole::PopUpButton
+        })
+    }
+
+    /// Press the themed drop-down `id` and leave its menu up, returning the
+    /// path to its item at `index`. The caller chooses it
+    /// ([`choose_in_drop_down`](Self::choose_in_drop_down)) or closes the
+    /// menu; on an error the menu is closed already.
+    pub(crate) fn open_drop_down(
+        &mut self,
+        id: WidgetId,
+        index: usize,
+    ) -> Result<Vec<String>, String> {
+        refuse_if_disabled(id, self.widget(id)?.enabled, &NativeAction::Select(index))?;
+        self.ui.click_id(id);
+        let path = match &self.ui.context_menu {
+            Some(shown) if shown.widget == id => drop_down_item(&shown.menu, index),
+            _ => Err(format!("a press on {id} opened no menu")),
+        };
+        if path.is_err() {
+            self.ui.dismiss_context_menu();
+        }
+        path
+    }
+
+    /// Choose the item at `path` of the menu
+    /// [`open_drop_down`](Self::open_drop_down) left up.
+    pub(crate) fn choose_in_drop_down(&mut self, path: &[String]) -> Result<(), String> {
+        let path: Vec<&str> = path.iter().map(String::as_str).collect();
+        self.ui.choose_context_menu_item(&path)?;
+        self.answer_pending()
     }
 
     /// Answer everything on screen that waits for the user (see
@@ -411,6 +449,37 @@ pub fn tree_of(ui: &HeadlessUi) -> Tree {
     }
 }
 
+/// The path to the item at `index` of a drop-down's open menu, as an armed
+/// answer names it (by title). A menu is answered by title, so an item
+/// whose title an earlier one shares cannot be chosen by it.
+pub(crate) fn drop_down_item(
+    menu: &aluminium_core::protocol::NativeMenu,
+    index: usize,
+) -> Result<Vec<String>, String> {
+    use aluminium_core::protocol::NativeMenuEntry;
+    let items: Vec<_> = menu
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            NativeMenuEntry::Item(item) => Some(item),
+            _ => None,
+        })
+        .collect();
+    let item = items
+        .get(index)
+        .ok_or_else(|| format!("index {index} out of range ({} items)", items.len()))?;
+    if !item.enabled {
+        return Err(format!("item {index} ({:?}) is disabled", item.title));
+    }
+    if items[..index].iter().any(|i| i.title == item.title) {
+        return Err(format!(
+            "item {index} cannot be chosen by its title: an earlier one is {:?} too",
+            item.title
+        ));
+    }
+    Ok(vec![item.title.clone()])
+}
+
 fn expect_kind(w: &FakeWidget, kinds: &[WidgetKind], action: &NativeAction) -> Result<(), String> {
     if kinds.contains(&w.kind) {
         Ok(())
@@ -461,6 +530,10 @@ impl ScenarioTarget for HeadlessTarget {
             NativeAction::Step(up) => {
                 expect_kind(w, &[K::NumberInput], action)?;
                 self.ui.spin(id, *up);
+            }
+            NativeAction::Select(index) if self.is_drop_down(id) => {
+                let path = self.open_drop_down(id, *index)?;
+                self.choose_in_drop_down(&path)?;
             }
             NativeAction::Select(index) => {
                 expect_kind(w, &[K::Select, K::RadioGroup], action)?;

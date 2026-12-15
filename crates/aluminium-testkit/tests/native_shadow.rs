@@ -1,136 +1,215 @@
 //! A native target's shadow composes what the backend's core composes,
 //! under production metrics too (`launch_production`, which the visual
-//! captures use): GTK's core then runs as GNOME, whose idiom presents the
-//! settings as a dialog and an alert with a suppression checkbox as an
-//! in-window dialog, so the shadow must run as GNOME as well
-//! (`TestDriverExt::shadow_platform`). On a shadow left on the core's
-//! defaults (macOS) the settings scene saw "window 2 closed natively" and
-//! a click on the alert's destructive button went to an id GTK never had
-//! (#51's settings and delete-toast scenes).
+//! captures use): the backend's core then runs on its own platform, whose
+//! idiom decides which widgets there are (a Windows sidebar ends in a
+//! Settings button, GNOME presents the settings as a dialog), so the shadow
+//! must run on it as well (`TestDriverExt::installed_layout_metrics`). On a
+//! shadow left on the core's defaults (macOS) the settings scene saw
+//! "window 2 closed natively" and a click on the alert's destructive button
+//! went to an id GTK never had (#51's settings and delete-toast scenes), and
+//! on Windows every id after the Settings button was off by two (#75).
 //!
-//! GTK needs the main thread, so this file has its own harness. It runs on
-//! Linux with a display (`xvfb-run`), and is skipped elsewhere.
+//! AppKit and GTK need the main thread, so this file has its own harness. It
+//! runs where the conformance scenarios do: with
+//! `ALUMINIUM_CONFORMANCE=native` (CI's native jobs), or with the variable
+//! unset and a display (on macOS that needs an unsandboxed shell).
 
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn main() {
-    #[cfg(target_os = "linux")]
-    {
-        let display = ["DISPLAY", "WAYLAND_DISPLAY"]
+    let display = !cfg!(target_os = "linux")
+        || ["DISPLAY", "WAYLAND_DISPLAY"]
             .iter()
             .any(|v| std::env::var_os(v).is_some_and(|s| !s.is_empty()));
-        if !display {
-            println!("native shadow: skipped (no display)");
+    match std::env::var("ALUMINIUM_CONFORMANCE").as_deref() {
+        // Asked for natively: a missing display must fail, not skip.
+        Ok("native") => {}
+        Err(_) if display => {}
+        _ => {
+            println!("native shadow: skipped (headless run or no display)");
             return;
         }
-        let mut failed = 0;
-        for (name, case) in linux::CASES {
-            match case() {
-                Ok(()) => println!("test {name} ... ok"),
-                Err(e) => {
-                    failed += 1;
-                    println!("test {name} ... FAILED\n{e}");
-                }
+    }
+    let mut failed = 0;
+    for (name, case) in native::CASES {
+        match case() {
+            Ok(()) => println!("test {name} ... ok"),
+            Err(e) => {
+                failed += 1;
+                println!("test {name} ... FAILED\n{e}");
             }
         }
-        println!(
-            "native shadow: {} passed, {failed} failed",
-            linux::CASES.len() - failed
-        );
-        if failed > 0 {
-            std::process::exit(1);
-        }
     }
-    #[cfg(not(target_os = "linux"))]
-    println!("native shadow: GTK only (Linux)");
+    println!(
+        "native shadow: {} passed, {failed} failed",
+        native::CASES.len() - failed
+    );
+    if failed > 0 {
+        std::process::exit(1);
+    }
 }
 
-#[cfg(target_os = "linux")]
-mod linux {
-    use aluminium_core::components::content::{Form, Section};
-    use aluminium_core::components::shell::{Alert, AlertAction, Settings, SettingsPane};
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+fn main() {
+    println!("native shadow: no native backend here");
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+mod native {
+    use aluminium_core::components::shell::{
+        NavigationSplit, Settings, SettingsPane, Sidebar, SidebarItem, SidebarSection,
+    };
     use aluminium_core::prelude::*;
-    use aluminium_core::{AlertStyle, Column};
-    use aluminium_testkit::{run, DriverTarget, Locator, Scenario};
-    use std::time::Duration;
+    use aluminium_testkit::{DriverTarget, TestDriverExt};
 
     type CaseFn = fn() -> Result<(), String>;
     pub const CASES: &[(&str, CaseFn)] = &[
         (
-            "the_settings_shortcut_opens_gnomes_dialog_on_both_sides",
-            the_settings_shortcut_opens_gnomes_dialog_on_both_sides,
+            "the_ids_agree_where_the_platform_adds_a_widget",
+            the_ids_agree_where_the_platform_adds_a_widget,
         ),
+        #[cfg(target_os = "linux")]
+        (
+            "the_settings_shortcut_opens_gnomes_dialog_on_both_sides",
+            linux::the_settings_shortcut_opens_gnomes_dialog_on_both_sides,
+        ),
+        #[cfg(target_os = "linux")]
         (
             "a_click_on_a_suppression_alerts_destructive_button_reaches_gtk",
-            a_click_on_a_suppression_alerts_destructive_button_reaches_gtk,
+            linux::a_click_on_a_suppression_alerts_destructive_button_reaches_gtk,
         ),
     ];
 
-    /// The scenario on GTK with production metrics, as a visual capture
-    /// runs it: every step's tree read compares nothing but structure
-    /// and window state with the shadow.
-    fn run_production(scenario: &Scenario) -> Result<(), String> {
-        let driver = aluminium_testkit::native::launch_production(scenario.app())?;
-        let mut target = DriverTarget::new(driver, scenario.app());
-        target.settle = Duration::from_millis(250);
-        target.compare = false;
-        run(scenario, &mut target)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-    }
-
-    fn the_settings_shortcut_opens_gnomes_dialog_on_both_sides() -> Result<(), String> {
-        let scenario = Scenario::new("settings", || {
+    /// A sidebar with settings: on Windows it ends in a Settings button,
+    /// built before the content, so a reference on another platform numbers
+    /// the content's widgets lower.
+    fn the_ids_agree_where_the_platform_adds_a_widget() -> Result<(), String> {
+        let app = || {
             App::new()
                 .settings(|| {
                     Settings::new().pane(SettingsPane::new("General", Icon::Settings, || {
-                        Form::new().section(
-                            Section::untitled().field(Field::toggle("Confirm", signal(true))),
-                        )
+                        Text::new("General")
                     }))
                 })
-                .window(Window::new("Main", || Text::new("Main").into()).size(640.0, 480.0))
-        })
-        .key_with(Key::Character(','), Modifiers::CONTROL)
-        .expect_shown("Close");
-        run_production(&scenario)
+                .window(
+                    Window::new("Main", || {
+                        let place = signal(Some(0usize));
+                        NavigationSplit::new(
+                            move || {
+                                Sidebar::new(place).section(
+                                    SidebarSection::untitled()
+                                        .item(SidebarItem::new(0, "Home"))
+                                        .item(SidebarItem::new(1, "Work")),
+                                )
+                            },
+                            || Text::new("the content"),
+                        )
+                        .into()
+                    })
+                    .size(900.0, 600.0),
+                )
+        };
+        let driver = aluminium_testkit::native::launch_production(app())?;
+        let target = DriverTarget::new(driver, app());
+        let native = target.driver.core_order().ok_or("no core order")?;
+        let reference = target.shadow.ui.core().document_order();
+        if native != reference {
+            return Err(format!(
+                "the cores number their widgets differently:\nnative {native:?}\n\
+                 reference {reference:?}"
+            ));
+        }
+        let settings = target
+            .shadow
+            .ui
+            .widgets
+            .values()
+            .any(|w| w.kind == aluminium_core::WidgetKind::Button && w.text == "Settings");
+        if settings != cfg!(target_os = "windows") {
+            return Err(format!(
+                "the sidebar's Settings button is Windows' alone, but here it is {settings}"
+            ));
+        }
+        Ok(())
     }
 
-    /// #51's delete-toast path: the composed alert's destructive button,
-    /// located by role in the shadow, is a widget GTK has. (In this small
-    /// app the ids agree on either idiom; the settings case above is the
-    /// one a default-platform shadow fails.)
-    fn a_click_on_a_suppression_alerts_destructive_button_reaches_gtk() -> Result<(), String> {
-        let scenario = Scenario::new("delete", || {
-            App::new().window(
-                Window::new("Main", || {
-                    let deleted = signal(false);
-                    Column::new()
-                        .padding(16.0)
-                        .child(Text::dynamic(move || {
-                            if deleted.get() { "deleted" } else { "kept" }.to_string()
+    #[cfg(target_os = "linux")]
+    mod linux {
+        use super::*;
+        use aluminium_core::components::content::{Form, Section};
+        use aluminium_core::components::shell::{Alert, AlertAction};
+        use aluminium_core::AlertStyle;
+        use aluminium_testkit::{run, Locator, Scenario};
+        use std::time::Duration;
+
+        /// The scenario with production metrics, as a visual capture
+        /// runs it: every step's tree read compares nothing but structure
+        /// and window state with the shadow.
+        fn run_production(scenario: &Scenario) -> Result<(), String> {
+            let driver = aluminium_testkit::native::launch_production(scenario.app())?;
+            let mut target = DriverTarget::new(driver, scenario.app());
+            target.settle = Duration::from_millis(250);
+            target.compare = false;
+            run(scenario, &mut target)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        }
+
+        pub fn the_settings_shortcut_opens_gnomes_dialog_on_both_sides() -> Result<(), String> {
+            let scenario = Scenario::new("settings", || {
+                App::new()
+                    .settings(|| {
+                        Settings::new().pane(SettingsPane::new("General", Icon::Settings, || {
+                            Form::new().section(
+                                Section::untitled().field(Field::toggle("Confirm", signal(true))),
+                            )
                         }))
-                        .child(Button::new("Delete").on_click(move || {
-                            Alert::new("Delete the note?")
-                                .message("You can restore it from Trash.")
-                                .style(AlertStyle::Warning)
-                                .action(AlertAction::destructive("Delete"))
-                                .action(AlertAction::cancel())
-                                .suppression("Don't ask again", signal(false))
-                                .on_choose(move |i| {
-                                    if i == Some(0) {
-                                        deleted.set(true);
-                                    }
-                                })
-                                .show();
-                        }))
-                        .into()
-                })
-                .size(640.0, 480.0),
-            )
-        })
-        .click("Delete")
-        .expect_shown("Don't ask again")
-        .click(Locator::Role(ButtonRole::Destructive))
-        .expect_shown("deleted");
-        run_production(&scenario)
+                    })
+                    .window(Window::new("Main", || Text::new("Main").into()).size(640.0, 480.0))
+            })
+            .key_with(Key::Character(','), Modifiers::CONTROL)
+            .expect_shown("Close");
+            run_production(&scenario)
+        }
+
+        /// #51's delete-toast path: the composed alert's destructive button,
+        /// located by role in the shadow, is a widget GTK has. (In this small
+        /// app the ids agree on either idiom; the settings case above is the
+        /// one a default-platform shadow fails.)
+        pub fn a_click_on_a_suppression_alerts_destructive_button_reaches_gtk() -> Result<(), String>
+        {
+            let scenario = Scenario::new("delete", || {
+                App::new().window(
+                    Window::new("Main", || {
+                        let deleted = signal(false);
+                        Column::new()
+                            .padding(16.0)
+                            .child(Text::dynamic(move || {
+                                if deleted.get() { "deleted" } else { "kept" }.to_string()
+                            }))
+                            .child(Button::new("Delete").on_click(move || {
+                                Alert::new("Delete the note?")
+                                    .message("You can restore it from Trash.")
+                                    .style(AlertStyle::Warning)
+                                    .action(AlertAction::destructive("Delete"))
+                                    .action(AlertAction::cancel())
+                                    .suppression("Don't ask again", signal(false))
+                                    .on_choose(move |i| {
+                                        if i == Some(0) {
+                                            deleted.set(true);
+                                        }
+                                    })
+                                    .show();
+                            }))
+                            .into()
+                    })
+                    .size(640.0, 480.0),
+                )
+            })
+            .click("Delete")
+            .expect_shown("Don't ask again")
+            .click(Locator::Role(ButtonRole::Destructive))
+            .expect_shown("deleted");
+            run_production(&scenario)
+        }
     }
 }

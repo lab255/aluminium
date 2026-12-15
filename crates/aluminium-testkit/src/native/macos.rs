@@ -172,6 +172,9 @@ impl RunInPage for MacosTestDriver {
 /// The AppKit driver, with window actions through the `NSWindow`.
 pub struct NativeDriver {
     pub driver: MacosTestDriver,
+    /// The environment [`steady_for_capture`] holds the app in, for the
+    /// shadow.
+    held: Option<aluminium_core::Environment>,
 }
 
 /// Start `app` on AppKit with the headless text measurer. Must run on the
@@ -191,7 +194,7 @@ pub fn launch(app: App) -> Result<NativeDriver, String> {
         MacosTestDriver::with_measurer(app, HeuristicMeasurer).map_err(|e| e.to_string())?;
     super::start_light!(driver);
     driver.pump(super::STARTUP);
-    Ok(NativeDriver { driver })
+    Ok(NativeDriver { driver, held: None })
 }
 
 /// [`launch`] with production metrics: AppKit's text measurer and the
@@ -206,7 +209,7 @@ pub fn launch_production(app: App) -> Result<NativeDriver, String> {
     let mut driver = MacosTestDriver::new(app).map_err(|e| e.to_string())?;
     super::start_light!(driver);
     driver.pump(super::STARTUP);
-    Ok(NativeDriver { driver })
+    Ok(NativeDriver { driver, held: None })
 }
 
 /// Make a visual capture deterministic (DESIGN_SYSTEM.md §9.2): hold the
@@ -217,9 +220,9 @@ pub fn launch_production(app: App) -> Result<NativeDriver, String> {
 /// runner with another accent shows up as a layout difference.
 pub fn steady_for_capture(native: &mut NativeDriver) -> String {
     let accent = native.driver.platform_environment().accent;
-    native
-        .driver
-        .simulate_environment(Some(super::steady_environment()));
+    let environment = super::steady_environment();
+    native.driver.simulate_environment(Some(environment));
+    native.held = Some(environment);
     native.driver.pump(super::STARTUP);
     super::accent_line(accent)
 }
@@ -375,16 +378,13 @@ impl TestDriverExt for NativeDriver {
         Some(self.driver.core().capabilities())
     }
 
-    /// Every widget the driver's core holds, in its own numbering.
-    fn core_widgets(&self) -> Option<std::collections::BTreeSet<aluminium_core::WidgetId>> {
-        Some(
-            self.driver
-                .core()
-                .document_order()
-                .into_iter()
-                .flat_map(|(_, ids)| ids)
-                .collect(),
-        )
+    fn held_environment(&self) -> Option<aluminium_core::Environment> {
+        self.held
+    }
+
+    /// The widgets the driver's core holds, in its own numbering.
+    fn core_order(&self) -> Option<crate::driver::CoreOrder> {
+        Some(self.driver.core().document_order())
     }
 
     /// Resize with `setContentSize:` (AppKit then sends `windowDidResize:`

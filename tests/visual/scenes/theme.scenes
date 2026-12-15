@@ -2,32 +2,31 @@
 # docs/TESTING.md, "Visual snapshots"). The initial window (theme.light,
 # theme.dark) is the Aluminium kit on the Preview tab. The window is the
 # platform default; the parameter form's controls are `id kit.<key>`. The
-# kits come from the Kit menu rather than the preset picker, which is
-# themed on Windows (its menu opens from a press, which no step answers).
+# preset picker is the platform's own drop-down, or a drawn one where the
+# platform default is themed (Windows): `select` chooses from either.
 
 # The five built-in kits.
 scene aluminium
-  menu "Kit" "Aluminium"
+  select id kit.preset 0
 
 scene graphite
-  menu "Kit" "Graphite"
+  select id kit.preset 1
 
 scene sorbet
-  menu "Kit" "Sorbet"
+  select id kit.preset 2
 
 scene paper
-  menu "Kit" "Paper"
+  select id kit.preset 3
 
 scene fluent
-  menu "Kit" "Fluent"
+  select id kit.preset 4
 
-# A fixed custom kit: a rose accent, pill corners, compact density
-# (Graphite's, the compact preset).
+# A fixed custom kit: a rose accent, pill corners, compact density.
 scene custom
-  menu "Kit" "Graphite"
   type id kit.accent "#D6336C"
   focus id kit.radius.style
   key End
+  select id kit.density 0
 
 # The built theme's tokens and type ramp, under Aluminium. The tabs are
 # opened from the View menu: the strip is a segmented control on macOS and

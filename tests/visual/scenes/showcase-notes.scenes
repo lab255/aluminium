@@ -15,15 +15,9 @@
 
 # Delete (the Delete key) asks first; the suppression checkbox makes it an
 # in-window dialog.
-# It expects the dialog's title rather than the checkbox's text: on Windows
-# the production driver's core lays out for Windows (its sidebar gains a
-# Settings button), the headless reference for macOS, so their ids differ
-# by two, and the themed checkbox's text then reads as hidden through the
-# reference's parents (TODO(WS-7): give the reference the driver's
-# platform).
 scene delete-alert
   key Delete
-  expect-shown "Delete “Design review”?"
+  expect-shown "Don’t ask again"
 
 # The Trash starts empty.
 scene empty-folder

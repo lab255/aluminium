@@ -15,6 +15,8 @@ struct Faulty {
     inner: HeadlessDriver,
     /// Ignore close requests: the native window and its widgets live on.
     ignore_close: bool,
+    /// Ignore clicks, as a surface that opens no menu.
+    ignore_clicks: bool,
     /// Report every window as unverifiable.
     no_window_readback: bool,
     /// Leave this widget out of the mounted native tree, as a backend that
@@ -32,6 +34,7 @@ impl Faulty {
         Faulty {
             inner: HeadlessDriver::new(app),
             ignore_close: false,
+            ignore_clicks: false,
             no_window_readback: false,
             unmounted: None,
             shifted: None,
@@ -54,6 +57,9 @@ impl BackendTestDriver for Faulty {
         Some(snapshot)
     }
     fn perform(&mut self, id: WidgetId, action: NativeAction) {
+        if self.ignore_clicks && action == NativeAction::Click {
+            return;
+        }
         self.inner.perform(id, action);
     }
 }
@@ -419,9 +425,9 @@ fn removable(extra: usize) -> App {
     )
 }
 
-/// WS-5D (#51, #53 on Win32): a production driver is not compared with
-/// the reference, and its core numbers widgets differently, so the ids the
-/// reference retires can be live widgets natively. Retirement then comes
+/// WS-5D (#51, #53 on Win32): a driver that is neither compared with the
+/// reference nor held to its ids may number widgets differently, so the ids
+/// the reference retires can be live widgets natively. Retirement then comes
 /// from the driver's own core: the label it destroyed is gone, and the
 /// widgets that share the reference's retired id are not reported.
 #[test]
@@ -431,6 +437,7 @@ fn an_uncompared_driver_retires_by_its_own_cores_ids() {
         .snapshot("removed");
     let mut target = DriverTarget::new(HeadlessDriver::new(removable(2)), scenario.app());
     target.compare = false;
+    target.check_ids = false;
     run(&scenario, &mut target).unwrap_or_else(|e| panic!("{e}"));
     assert!(
         target.driver.snapshot(WidgetId(1)).is_some(),
@@ -441,5 +448,192 @@ fn an_uncompared_driver_retires_by_its_own_cores_ids() {
         !target.retired().contains(&WidgetId(1)),
         "retired by the driver's ids, not the reference's: {:?}",
         target.retired()
+    );
+}
+
+/// The same two apps without the opt-out: the reference's ids name other
+/// widgets than the driver's, so the first step fails and says where.
+#[test]
+fn an_uncompared_driver_with_other_ids_than_the_reference_fails() {
+    let scenario = Scenario::new("shifted", || removable(0)).expect_shown("kept");
+    let mut target = DriverTarget::new(HeadlessDriver::new(removable(2)), scenario.app());
+    target.compare = false;
+    let error = run(&scenario, &mut target).expect_err("the ids differ");
+    assert_eq!(error.step, 0);
+    assert!(
+        error.message.contains("their ids name different widgets")
+            && error.message.contains("Window(WindowId(1))"),
+        "{error}"
+    );
+}
+
+/// An app with a widget only Windows has: its sidebar ends in a Settings
+/// button, built before the content.
+fn with_settings() -> App {
+    use aluminium_core::components::shell::{
+        NavigationSplit, Settings, SettingsPane, Sidebar, SidebarItem, SidebarSection,
+    };
+    App::new()
+        .settings(|| {
+            Settings::new().pane(SettingsPane::new("General", Icon::Settings, || {
+                Text::new("General")
+            }))
+        })
+        .window(
+            Window::new("Main", || {
+                let place = signal(Some(0usize));
+                let count = signal(0u32);
+                NavigationSplit::new(
+                    move || {
+                        let section = SidebarSection::untitled().item(SidebarItem::new(0, "Home"));
+                        Sidebar::new(place).section(section)
+                    },
+                    move || {
+                        Column::new()
+                            .child(Button::new("Add").on_click(move || count.update(|n| *n += 1)))
+                            .child(Text::dynamic(move || format!("count {}", count.get())))
+                    },
+                )
+                .into()
+            })
+            .size(900.0, 600.0),
+        )
+}
+
+/// Wave 4's reference kept the core's macOS defaults under a Win32 driver
+/// in production mode, so every id after the Settings button was two off.
+/// It now runs on the platform of the driver's core, whichever that is.
+#[test]
+fn the_reference_runs_on_the_drivers_platform() {
+    use aluminium_core::headless::headless_capabilities;
+    use aluminium_core::Platform;
+    let order_on = |platform| {
+        let driver =
+            HeadlessDriver::on_platform(with_settings(), headless_capabilities(), platform);
+        driver.core_order().expect("an order")
+    };
+    assert_ne!(
+        order_on(Platform::Windows),
+        order_on(Platform::MacOS),
+        "the app has a Windows-only widget"
+    );
+    for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+        let scenario = Scenario::new("settings", with_settings)
+            .click("Add")
+            .expect_shown("count 1");
+        let driver = HeadlessDriver::on_platform(scenario.app(), headless_capabilities(), platform);
+        let mut target = DriverTarget::new(driver, scenario.app());
+        target.compare = false;
+        assert_eq!(
+            target.driver.core_order().expect("an order"),
+            target.shadow.ui.core().document_order(),
+            "{platform:?}"
+        );
+        run(&scenario, &mut target).unwrap_or_else(|e| panic!("{platform:?}: {e}"));
+    }
+}
+
+/// The environment a harness holds the driver in is held in the reference
+/// too, so a view that builds other widgets under it builds them on both.
+#[test]
+fn the_reference_is_held_in_the_drivers_environment() {
+    struct Steady(HeadlessDriver);
+    impl BackendTestDriver for Steady {
+        fn pump(&mut self, max: Duration) {
+            self.0.pump(max);
+        }
+        fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
+            self.0.snapshot(id)
+        }
+        fn perform(&mut self, id: WidgetId, action: NativeAction) {
+            self.0.perform(id, action);
+        }
+    }
+    impl TestDriverExt for Steady {
+        fn perform_window(&mut self, window: WindowId, action: &WindowAction) {
+            self.0.perform_window(window, action);
+        }
+        fn window(&self, window: WindowId) -> WindowReadback {
+            self.0.window(window)
+        }
+        fn core_order(&self) -> Option<aluminium_testkit::CoreOrder> {
+            self.0.core_order()
+        }
+        fn held_environment(&self) -> Option<Environment> {
+            let mut steady = Environment::default();
+            steady.reduce_motion = true;
+            Some(steady)
+        }
+    }
+    let mut driver = Steady(HeadlessDriver::new(reduced_motion_probe()));
+    let steady = driver.held_environment().expect("held");
+    driver.0.input(&Input::SimulateEnvironment(steady)).unwrap();
+    let mut target = DriverTarget::new(driver, reduced_motion_probe());
+    target.compare = false;
+    let scenario = Scenario::new("steady", reduced_motion_probe).expect_shown("Dyn");
+    run(&scenario, &mut target).unwrap_or_else(|e| panic!("{e}"));
+}
+
+fn fruit() -> App {
+    use aluminium_core::theme::{ControlStyle, ThemeScope};
+    App::new().window(
+        Window::new("w", || {
+            let choice = signal(0usize);
+            ThemeScope::control_style(
+                ControlStyle::Themed,
+                Column::new()
+                    .child(
+                        Select::new(["Apple", "Banana", "Apple"])
+                            .bind(choice)
+                            .test_id("fruit"),
+                    )
+                    .child(Surface::new().on_click(|| {}).test_id("plain")),
+            )
+            .into()
+        })
+        .size(480.0, 360.0),
+    )
+}
+
+/// A `select` step on a themed drop-down that cannot be performed says why,
+/// the same on both headless targets, and leaves no menu open.
+#[test]
+fn a_choice_a_themed_drop_down_cannot_take_fails() {
+    use aluminium_testkit::RecordingTarget;
+    for (target, index, why) in [
+        ("fruit", 3, "index 3 out of range (3 items)"),
+        ("fruit", 2, "an earlier one is \"Apple\" too"),
+        ("plain", 0, "Surface"),
+    ] {
+        let scenario = Scenario::new("fruit", fruit).select(Locator::test_id(target), index);
+        let mut headless = HeadlessTarget::new(fruit());
+        let error = run(&scenario, &mut headless).expect_err(why);
+        assert!(error.message.contains(why), "{error}");
+        assert!(headless.ui.context_menu.is_none(), "a menu stayed open");
+        let error = run(&scenario, &mut RecordingTarget::new(fruit())).expect_err(why);
+        assert!(error.message.contains(why), "{error}");
+    }
+}
+
+/// An uncompared driver on which the press opens no menu: the drop-down's
+/// face does not show the choice, so the step fails instead of passing on
+/// the shadow's word.
+#[test]
+fn a_drop_down_the_platform_did_not_choose_from_fails() {
+    let scenario = Scenario::new("fruit", fruit).select(Locator::test_id("fruit"), 1);
+    let mut honest = DriverTarget::new(Faulty::new(fruit()), fruit());
+    honest.compare = false;
+    run(&scenario, &mut honest).unwrap_or_else(|e| panic!("{e}"));
+
+    let mut deaf = Faulty::new(fruit());
+    deaf.ignore_clicks = true;
+    let mut target = DriverTarget::new(deaf, fruit());
+    target.compare = false;
+    let error = run(&scenario, &mut target).expect_err("nothing was chosen");
+    assert!(
+        error
+            .message
+            .contains("but the platform shows Some(\"Apple\")"),
+        "{error}"
     );
 }

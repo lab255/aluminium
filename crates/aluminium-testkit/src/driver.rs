@@ -69,6 +69,10 @@ pub enum WindowReadback {
     Unverifiable,
 }
 
+/// A core's widgets by native parent, siblings in document order
+/// (`UiCore::document_order`).
+pub type CoreOrder = Vec<(NativeParent, Vec<WidgetId>)>;
+
 /// What the generic runner needs from a driver beyond
 /// [`BackendTestDriver`].
 ///
@@ -138,11 +142,18 @@ pub trait TestDriverExt: BackendTestDriver {
         None
     }
 
-    /// The metrics table the driver's core lays out with
-    /// (`UiCore::metrics`): its platform and layout metrics. A backend in
-    /// production mode installs its own table there; a test driver in
-    /// heuristic mode may keep the core's defaults, which report another
-    /// platform. `None` (the default): the driver does not say.
+    /// The platform and layout table the driver's core runs on
+    /// (`UiCore::metrics`). A backend in production mode installs its own
+    /// table there; a test driver in heuristic mode keeps the core's
+    /// defaults, which report macOS.
+    ///
+    /// [`DriverTarget`] gives its shadow the same platform and table: the
+    /// idiom follows the platform (a Windows sidebar ends in a Settings
+    /// button, a GNOME app presents its settings as a dialog), so a shadow
+    /// on another platform builds other widgets, with other ids. It keeps
+    /// the default control sizes: a production target does not compare
+    /// frames. `None` (the default): the driver does not say, and the
+    /// shadow keeps the core's defaults.
     fn installed_layout_metrics(
         &self,
     ) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
@@ -207,13 +218,15 @@ pub trait TestDriverExt: BackendTestDriver {
         None
     }
 
-    /// The ids of every widget the driver's own core holds (its
-    /// `UiCore::document_order`). A driver that is not compared with the
-    /// reference ([`DriverTarget::compare`] off: production metrics) may
-    /// number its widgets differently from the reference, so
-    /// [`DriverTarget`] retires ids by this list rather than the
-    /// reference's. The default, `None`: the reference's ids stand.
-    fn core_widgets(&self) -> Option<BTreeSet<WidgetId>> {
+    /// The widgets the driver's own core holds, by native parent
+    /// (`UiCore::document_order`). Locators resolve in the shadow and act
+    /// on the driver by id, so the two cores must number and nest their
+    /// widgets alike. Where the driver is not compared with the reference
+    /// widget by widget ([`DriverTarget::compare`] off: production
+    /// metrics), [`DriverTarget`] checks this list against the shadow's
+    /// after every step instead. The default, `None`: the driver cannot
+    /// tell, and the reference's ids stand.
+    fn core_order(&self) -> Option<CoreOrder> {
         None
     }
 
@@ -234,15 +247,11 @@ pub trait TestDriverExt: BackendTestDriver {
         Ok(())
     }
 
-    /// The platform (and its spacing table) the shadow's core runs as,
-    /// where the backend's core runs as its own platform rather than the
-    /// core's defaults (a driver launched with production metrics). The
-    /// idiom follows the platform (a GNOME app presents its settings as a
-    /// dialog, a macOS app as a window), so a shadow on the defaults
-    /// composes another tree. The shadow keeps the default control sizes:
-    /// a production target does not compare frames. `None` (the default):
-    /// the core's defaults.
-    fn shadow_platform(&self) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
+    /// The environment the driver holds its app in, where the harness
+    /// pinned one (`native::steady_for_capture`: reduced motion). The
+    /// shadow is given the same, since a view may build other widgets
+    /// under it. `None` (the default): nothing is pinned.
+    fn held_environment(&self) -> Option<aluminium_core::Environment> {
         None
     }
 
@@ -279,10 +288,16 @@ pub struct DriverTarget<D> {
     pub settle: Duration,
     /// Compare every tree read with the shadow's (see the module docs).
     pub compare: bool,
+    /// Without [`compare`](Self::compare), still require the driver's core
+    /// to hold the same widgets under the same ids as the shadow's
+    /// ([`TestDriverExt::core_order`]): a difference is a problem that
+    /// fails the step, because every locator and every read-back after it
+    /// would pair the wrong widgets. On by default.
+    pub check_ids: bool,
     /// Ids the shadow has right now.
     live: BTreeSet<WidgetId>,
     /// Ids the driver's own core has right now, where it reports them
-    /// ([`TestDriverExt::core_widgets`]).
+    /// ([`TestDriverExt::core_order`]).
     core_live: Option<BTreeSet<WidgetId>>,
     /// Ids the app has destroyed. The driver must not report them.
     retired: BTreeSet<WidgetId>,
@@ -351,25 +366,34 @@ impl<D: TestDriverExt> DriverTarget<D> {
     /// The shadow declares the backend's capabilities when the driver
     /// reports them ([`TestDriverExt::capabilities`]), so it resolves the
     /// same control tier and composes the same fallbacks as the backend's
-    /// core does.
+    /// core does. It also runs on the platform and layout table of the
+    /// driver's core ([`TestDriverExt::installed_layout_metrics`]) and in
+    /// the environment the driver is held in
+    /// ([`TestDriverExt::held_environment`]): with the app's own
+    /// adjustments ([`TestDriverExt::shadow_app`]), everything a view may
+    /// build other widgets for.
     pub fn new(driver: D, shadow_app: App) -> Self {
         let shadow_app = driver.shadow_app(shadow_app);
         let capabilities = driver
             .capabilities()
             .unwrap_or_else(aluminium_core::headless::headless_capabilities);
-        let shadow = match driver.shadow_platform() {
+        let mut shadow = match driver.installed_layout_metrics() {
             Some((platform, layout)) => {
                 HeadlessTarget::on_platform(shadow_app, capabilities, platform, layout)
             }
             None => HeadlessTarget::with_capabilities(shadow_app, capabilities),
         };
+        if let Some(environment) = driver.held_environment() {
+            shadow.ui.set_environment(environment);
+        }
         let live = shadow.ui.widgets.keys().copied().collect();
-        let core_live = driver.core_widgets();
+        let core_live = core_ids(&driver);
         let mut target = DriverTarget {
             driver,
             shadow,
             settle: Duration::from_millis(50),
             compare: true,
+            check_ids: true,
             live,
             core_live,
             retired: BTreeSet::new(),
@@ -446,13 +470,13 @@ impl<D: TestDriverExt> DriverTarget<D> {
 
     /// Move ids no longer live to the retired set: the shadow's, or, when
     /// the driver is not compared with it, the driver's own core's
-    /// ([`TestDriverExt::core_widgets`]), whose ids may differ from the
-    /// shadow's.
+    /// ([`TestDriverExt::core_order`]). The two agree unless the caller
+    /// turned [`check_ids`](Self::check_ids) off.
     fn retire(&mut self) {
         self.sync_scales();
         self.sync_insets();
         let shadow_now: BTreeSet<WidgetId> = self.shadow.ui.widgets.keys().copied().collect();
-        let core_now = self.driver.core_widgets();
+        let core_now = core_ids(&self.driver);
         let (before, now) = match (&self.core_live, &core_now) {
             (Some(before), Some(now)) if !self.compare => (before, now),
             _ => (&self.live, &shadow_now),
@@ -463,6 +487,49 @@ impl<D: TestDriverExt> DriverTarget<D> {
         self.retired.retain(|id| !now.contains(id));
         self.live = shadow_now;
         self.core_live = core_now;
+    }
+
+    /// Choose item `index` of the themed drop-down `id` as a user does:
+    /// press it, then choose from the menu the platform opens. The shadow
+    /// opens its menu first, to learn the item's title; the platform's is
+    /// answered with it. Afterwards the drop-down must show on the platform
+    /// what it shows in the shadow, so a menu that never opened, or one
+    /// nothing was chosen from, fails here (an uncompared target has no
+    /// other check on it).
+    fn select_in_drop_down(&mut self, id: WidgetId, index: usize) -> Result<(), String> {
+        let path = self.shadow.open_drop_down(id, index)?;
+        let answer = Input::RespondToNextContextMenu(Some(path.clone()));
+        let pressed = self.driver.input(&answer).map_err(refused).and_then(|()| {
+            self.driver
+                .try_perform(id, NativeAction::Click)
+                .map_err(|why| format!("{REFUSED}{why}"))
+        });
+        if let Err(why) = pressed {
+            self.shadow.ui.dismiss_context_menu();
+            return Err(why);
+        }
+        self.driver.pump(self.settle);
+        self.shadow.choose_in_drop_down(&path)?;
+        self.retire();
+        for label in self
+            .shadow
+            .ui
+            .native_children(NativeParent::SurfaceContent(id))
+        {
+            let shown = |w: Option<WidgetSnapshot>| {
+                w.filter(|w| w.kind == WidgetKind::Label)
+                    .and_then(|w| w.text)
+            };
+            let want = shown(snapshot_in(&self.shadow.ui, label));
+            let have = shown(self.driver.snapshot(label));
+            if want.is_some() && have != want {
+                return Err(format!(
+                    "expected the drop-down {id} to show {want:?} once {path:?} was chosen \
+                     from its menu, but the platform shows {have:?}"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The shadow's structure with every widget's and window's state read
@@ -538,9 +605,55 @@ impl<D: TestDriverExt> DriverTarget<D> {
             }
             let differences = compare_trees(&native, &self.shadow.tree());
             tree.problems.extend(differences);
+        } else if self.check_ids {
+            if let Some(native) = self.driver.core_order() {
+                let reference = self.shadow.ui.core().document_order();
+                tree.problems.extend(id_differences(&native, &reference));
+            }
         }
         tree
     }
+}
+
+/// The ids of every widget the driver's own core holds, where it reports
+/// them.
+fn core_ids(driver: &impl TestDriverExt) -> Option<BTreeSet<WidgetId>> {
+    let order = driver.core_order()?;
+    Some(order.into_iter().flat_map(|(_, ids)| ids).collect())
+}
+
+/// Where the driver's core and the shadow's hold different widgets: one
+/// problem naming the first native parent (in the reference's order) whose
+/// children differ, or none. The ids after the first difference are shifted
+/// too, so listing every parent would only repeat it.
+fn id_differences(native: &CoreOrder, reference: &CoreOrder) -> Option<String> {
+    let children = |order: &CoreOrder, parent: NativeParent| -> Vec<WidgetId> {
+        order
+            .iter()
+            .find(|(p, _)| *p == parent)
+            .map(|(_, ids)| ids.clone())
+            .unwrap_or_default()
+    };
+    reference
+        .iter()
+        .chain(native)
+        .map(|(parent, _)| *parent)
+        .find_map(|parent| {
+            let (have, want) = (children(native, parent), children(reference, parent));
+            (have != want).then(|| {
+                let list = |ids: &[WidgetId]| {
+                    let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+                    format!("[{}]", ids.join(", "))
+                };
+                format!(
+                    "the reference does not build what the backend's core builds: under \
+                     {parent:?} the backend has {}, the reference {}, so their ids name \
+                     different widgets",
+                    list(&have),
+                    list(&want)
+                )
+            })
+        })
 }
 
 /// Every difference between a native tree and the reference tree with the
@@ -687,6 +800,11 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
     }
 
     fn perform(&mut self, id: WidgetId, action: &NativeAction) -> Result<(), String> {
+        if let NativeAction::Select(index) = action {
+            if self.shadow.is_drop_down(id) {
+                return self.select_in_drop_down(id, *index);
+            }
+        }
         self.shadow.perform(id, action)?;
         self.driver
             .try_perform(id, action.clone())
@@ -921,6 +1039,19 @@ impl HeadlessDriver {
         }
     }
 
+    /// The loopback driver with its core on `platform`'s metrics table, as
+    /// a backend in production mode runs (`native::launch_production`).
+    pub fn on_platform(
+        app: App,
+        capabilities: aluminium_core::Capabilities,
+        platform: aluminium_core::Platform,
+    ) -> Self {
+        let layout = aluminium_core::LayoutMetrics::for_platform(platform);
+        HeadlessDriver {
+            target: HeadlessTarget::on_platform(app, capabilities, platform, layout),
+        }
+    }
+
     /// The loopback driver declaring `capabilities`, as a backend that
     /// lacks some declares its own.
     pub fn with_capabilities(app: App, capabilities: aluminium_core::Capabilities) -> Self {
@@ -1072,8 +1203,8 @@ impl TestDriverExt for HeadlessDriver {
         self.target.read_field(id, field)
     }
 
-    fn core_widgets(&self) -> Option<BTreeSet<WidgetId>> {
-        Some(self.target.ui.widgets.keys().copied().collect())
+    fn core_order(&self) -> Option<CoreOrder> {
+        Some(self.target.ui.core().document_order())
     }
 
     fn native_tree(&self, windows: &[WindowId]) -> Option<Vec<(WidgetId, Option<NativeParent>)>> {

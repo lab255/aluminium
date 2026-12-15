@@ -125,7 +125,9 @@ impl Locator {
     /// [`Locator::resolve_click`] says. A toggle on a themed checkbox or
     /// switch (a clickable surface, with its label in a label inside it)
     /// is a click on that surface: the locator may name the surface or its
-    /// label. Any other action, and a toggle on a native checkbox or
+    /// label. A choice in a themed drop-down goes to its surface likewise,
+    /// and each target performs it as a press followed by choosing the item
+    /// from the menu that opens. Any other action, and a toggle on a native checkbox or
     /// switch, goes to [`Locator::resolve`]'s widget unchanged.
     pub fn resolve_action(
         &self,
@@ -151,6 +153,9 @@ impl Locator {
                     },
                 ))
             }
+            // A themed drop-down is found by its label too; the target
+            // turns the choice into a press and a menu item.
+            NativeAction::Select(_) => Ok((self.resolve_click(tree)?, action.clone())),
             other => Ok((self.resolve(tree)?, other.clone())),
         }
     }
