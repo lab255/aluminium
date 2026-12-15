@@ -128,6 +128,9 @@ pub struct NativeDriver {
     /// The context menus (by opening) and alerts (by id) answered.
     answered_menus: HashSet<u64>,
     answered_alerts: HashSet<u64>,
+    /// Alerts a key left up (Return with no default button): each waits
+    /// for the next armed answer rather than being dismissed.
+    kept_alerts: HashSet<u64>,
 }
 
 /// An armed context menu answer.
@@ -145,6 +148,8 @@ enum ContextAnswer {
 enum AlertAnswer {
     /// `Some(index)` clicks that button; `None` dismisses (Escape).
     Respond(Option<usize>),
+    /// Presses this key.
+    Key(aluminium_core::Key),
     /// Leave the alert up, unanswered, for `expect-alert` and captures.
     Hold,
 }
@@ -174,6 +179,7 @@ fn started(mut driver: GtkTestDriver) -> NativeDriver {
         alert_answers: VecDeque::new(),
         answered_menus: HashSet::new(),
         answered_alerts: HashSet::new(),
+        kept_alerts: HashSet::new(),
     }
 }
 
@@ -255,16 +261,11 @@ impl NativeDriver {
                 self.alert_answers.push_back(match response {
                     AlertResponse::Button(index) => AlertAnswer::Respond(Some(*index)),
                     // The driver answers `None` by pressing Escape, with
-                    // real input; it cannot press Return in an alert yet
-                    // (owner WS-6).
+                    // real input.
                     AlertResponse::Key(aluminium_core::Key::Escape) | AlertResponse::Dismiss => {
                         AlertAnswer::Respond(None)
                     }
-                    AlertResponse::Key(_) => {
-                        return Some(Err(aluminium_core::inspect::missing_hook(
-                            "respond_to_next_alert_with_key",
-                        )))
-                    }
+                    AlertResponse::Key(key) => AlertAnswer::Key(*key),
                     AlertResponse::Hold => AlertAnswer::Hold,
                 });
                 Ok(())
@@ -374,7 +375,9 @@ impl NativeDriver {
             }
         }
         for (id, _, _) in self.driver.alerts() {
-            if self.answered_alerts.contains(&id) {
+            if self.answered_alerts.contains(&id)
+                || (self.kept_alerts.contains(&id) && self.alert_answers.is_empty())
+            {
                 continue;
             }
             let answer = self
@@ -386,6 +389,18 @@ impl NativeDriver {
                 // Held: counted as answered, and left up.
                 AlertAnswer::Hold => true,
                 AlertAnswer::Respond(button) => self.driver.respond_to_alert(id, button).is_ok(),
+                AlertAnswer::Key(key) => {
+                    if self.driver.press_alert_key(id, key).is_ok() {
+                        self.alert_answers.pop_front();
+                        self.driver.pump(Duration::from_millis(50));
+                        if self.driver.alert_title(id).is_some() {
+                            self.kept_alerts.insert(id);
+                        } else {
+                            self.answered_alerts.insert(id);
+                        }
+                    }
+                    continue;
+                }
             };
             if answered {
                 self.alert_answers.pop_front();
@@ -490,7 +505,7 @@ impl TestDriverExt for NativeDriver {
             .driver
             .alerts()
             .into_iter()
-            .filter(|(_, w, _)| *w == window)
+            .filter(|(_, w, _)| *w == Some(window))
             .filter_map(|(id, _, _)| Some((id, self.driver.alert_title(id)?)))
             .collect();
         shown.sort();
@@ -732,7 +747,7 @@ impl TestDriverExt for NativeDriver {
             .driver
             .alerts()
             .into_iter()
-            .filter(|(_, w, _)| *w == window)
+            .filter(|(_, w, _)| *w == Some(window))
             .filter_map(|(id, _, _)| self.driver.alert_window(id))
             .collect();
         // A held context menu is a popover with its own surface: draw it

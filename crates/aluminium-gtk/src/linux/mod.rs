@@ -354,6 +354,12 @@ fn capabilities() -> Capabilities {
     caps.menu_bar = true;
     caps.context_menus = true;
     caps.alerts = true;
+    // An alert with no window: a `GtkAlertDialog` with no parent.
+    caps.windowless_alerts = true;
+    // `gtk_window_present`, as far as the desktop lets an app take focus.
+    caps.window_focus = true;
+    // Off: no frame is saved, and GTK 4 cannot place a window.
+    caps.window_frame_autosave = false;
     // A sheet is a modal dialog transient for its window, the contract's
     // GTK mapping (and what `Modal` is too: GTK 4 has no app-modal).
     caps.sheets = true;
@@ -697,6 +703,8 @@ struct AfterBatch {
     to_show: Vec<gtk4::ApplicationWindow>,
     /// `Focus` requests, applied in order once everything else is.
     focus: Vec<WidgetId>,
+    /// `FocusWindow` requests, applied once the batch's windows show.
+    focus_windows: Vec<WindowId>,
     dialogs: Vec<dialogs::DialogRequest>,
     alerts: Vec<alerts::AlertRequest>,
     /// `ScrollToVisible` requests, run once the batch is laid out.
@@ -755,6 +763,18 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
         // widget.
         shared.defaults_dirty.set(true);
         keys::refresh_defaults(shared);
+    }
+    for id in after.focus_windows {
+        // `present` raises and focuses it, restored if it is minimised; a
+        // desktop that guards against focus stealing may only mark it as
+        // asking for attention.
+        let window = {
+            let state = shared.state.borrow();
+            state.windows.get(&id).map(|w| w.window.clone())
+        };
+        if let Some(window) = window {
+            window.present();
+        }
     }
     for id in after.focus {
         focus::request(shared, id);
@@ -916,7 +936,7 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             // alive: GtkAlertDialog tears its window down on cancel, and
             // would destroy one already gone with its parent.
             alerts::close_window(shared, window);
-            after.alerts.retain(|a| a.window != window);
+            after.alerts.retain(|a| a.window != Some(window));
             // Its modal panels too, while their parent is alive (GTK would
             // leave them on screen): a portal panel's hide unexports its
             // parent, and crashes on one already destroyed.
@@ -992,13 +1012,30 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             ..
         } => after.alerts.push(alerts::AlertRequest {
             id,
-            window,
+            window: Some(window),
             style,
             title,
             message,
             buttons,
             sheet: presentation == DialogPresentation::Sheet,
         }),
+        Mutation::ShowAppAlert {
+            id,
+            style,
+            title,
+            message,
+            buttons,
+            ..
+        } => after.alerts.push(alerts::AlertRequest {
+            id,
+            window: None,
+            style,
+            title,
+            message,
+            buttons,
+            sheet: false,
+        }),
+        Mutation::FocusWindow { window } => after.focus_windows.push(window),
         Mutation::SetMenuBar { menus } => menu::set_bar(shared, menus),
         Mutation::SetMenuItemState {
             item,

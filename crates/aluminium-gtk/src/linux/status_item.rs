@@ -47,7 +47,7 @@ use gtk4::glib;
 use gtk4::glib::prelude::*;
 use gtk4::prelude::ApplicationExt as _;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
 
@@ -57,6 +57,10 @@ pub(crate) const ITEM_IFACE: &str = "org.kde.StatusNotifierItem";
 pub(crate) const ITEM_PATH: &str = "/StatusNotifierItem";
 pub(crate) const MENU_IFACE: &str = "com.canonical.dbusmenu";
 pub(crate) const MENU_PATH: &str = "/MenuBar";
+
+/// How many replaced layouts still take clicks (as many menus as the core
+/// keeps the handlers of).
+const RETIRED_LAYOUTS: usize = 32;
 
 /// How long startup waits for the session bus to answer.
 const DETECT_TIMEOUT_MS: i32 = 1000;
@@ -270,6 +274,11 @@ struct ItemData {
     named: Cell<bool>,
     item: RefCell<aluminium_core::protocol::NativeStatusItem>,
     menu: RefCell<Layout>,
+    /// Layouts replaced since, newest last: a host may still show one (its
+    /// menu was open when the app changed it) or have sent a click on one.
+    /// Their ids resolve, for clicks only, to the item the user saw; the
+    /// core keeps that item's handler as long.
+    retired: RefCell<VecDeque<Layout>>,
     revision: Cell<u32>,
     /// The next dbusmenu id: ids are never reused while the item is
     /// exported.
@@ -341,6 +350,78 @@ impl Layout {
         ids
     }
 
+    /// `menu`, which reads the same as this layout ([`reads_the_same`]),
+    /// under this layout's ids.
+    fn rekeyed(&self, menu: &NativeMenu) -> Self {
+        let mut layout = Layout::default();
+        let children = self.nodes.get(&0).map_or(&[][..], |root| &root.children);
+        layout.add_as(&menu.entries, children, self);
+        layout.nodes.insert(
+            0,
+            Node {
+                kind: NodeKind::Root,
+                children: children.to_vec(),
+            },
+        );
+        layout
+    }
+
+    fn add_as(&mut self, entries: &[NativeMenuEntry], ids: &[i32], old: &Layout) {
+        let known = entries.iter().filter(|entry| {
+            matches!(
+                entry,
+                NativeMenuEntry::Item(_) | NativeMenuEntry::Submenu(_) | NativeMenuEntry::Separator
+            )
+        });
+        for (entry, &id) in known.zip(ids) {
+            let children = old.nodes.get(&id).map_or(&[][..], |node| &node.children);
+            let kind = match entry {
+                NativeMenuEntry::Item(item) => {
+                    self.by_item.insert(item.id, id);
+                    NodeKind::Item(item.clone())
+                }
+                NativeMenuEntry::Submenu(menu) => {
+                    self.add_as(&menu.entries, children, old);
+                    NodeKind::Submenu(menu.title.clone())
+                }
+                _ => NodeKind::Separator,
+            };
+            self.nodes.insert(
+                id,
+                Node {
+                    kind,
+                    children: children.to_vec(),
+                },
+            );
+        }
+    }
+
+    /// What `ItemsPropertiesUpdated` says to go from `old`, which has the
+    /// same ids, to this layout: the changed properties and the names of
+    /// those gone, by id.
+    fn changes_from(&self, old: &Layout) -> (Vec<ChangedNode>, Vec<(i32, Vec<String>)>) {
+        let (mut updated, mut removed) = (Vec::new(), Vec::new());
+        let mut ids: Vec<i32> = self.nodes.keys().copied().collect();
+        ids.sort_unstable();
+        for id in ids {
+            let (before, mut now) = (old.properties(id, &[]), self.properties(id, &[]));
+            let mut gone: Vec<String> = before
+                .keys()
+                .filter(|name| !now.contains_key(*name))
+                .cloned()
+                .collect();
+            now.retain(|name, value| before.get(name) != Some(value));
+            if !now.is_empty() {
+                updated.push((id, now));
+            }
+            if !gone.is_empty() {
+                gone.sort_unstable();
+                removed.push((id, gone));
+            }
+        }
+        (updated, removed)
+    }
+
     /// dbusmenu properties of node `id`, only those in `names` (all when
     /// empty).
     fn properties(&self, id: i32, names: &[String]) -> HashMap<String, glib::Variant> {
@@ -396,6 +477,34 @@ impl Layout {
         };
         (id, self.properties(id, names), children).to_variant()
     }
+}
+
+/// A node's id and its changed properties.
+type ChangedNode = (i32, HashMap<String, glib::Variant>);
+
+/// Whether the menus differ at most in what an open menu can show changing
+/// under the pointer without misleading the user: the items' states and
+/// shortcuts, not their titles or arrangement. A click is sent by the
+/// host's process and may cross an update on the bus, so an item that now
+/// reads differently must not keep its id: the click would run what the
+/// user did not choose.
+fn reads_the_same(shown: &NativeMenu, new: &NativeMenu) -> bool {
+    fn titles(menu: &NativeMenu, out: &mut Vec<String>) {
+        for entry in &menu.entries {
+            match entry {
+                NativeMenuEntry::Item(item) => out.push(item.title.clone()),
+                NativeMenuEntry::Submenu(sub) => {
+                    out.push(sub.title.clone());
+                    titles(sub, out);
+                }
+                _ => {}
+            }
+        }
+    }
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    titles(shown, &mut a);
+    titles(new, &mut b);
+    shown.same_shape(new) && a == b
 }
 
 /// dbusmenu labels mark mnemonics with `_`: a literal one is doubled.
@@ -461,13 +570,35 @@ pub(super) fn set(
     }
 }
 
-/// Update an item in place: hosts re-read what changed.
+/// Update an item in place: hosts re-read what changed. A menu that reads
+/// the same keeps its ids, so a host that shows it only updates the
+/// items' states; any other is a new layout, with ids of its own, and the
+/// old one's ids go on taking clicks.
 fn update(existing: &Item, item: aluminium_core::protocol::NativeStatusItem) {
     let data = &existing.data;
-    let menu_changed = data.item.borrow().menu != item.menu;
-    if menu_changed {
-        data.menu
+    let mut menu_changed = data.item.borrow().menu != item.menu;
+    let same = match (&data.item.borrow().menu, &item.menu) {
+        (Some(shown), Some(new)) if menu_changed => reads_the_same(shown, new),
+        _ => false,
+    };
+    let mut changes = None;
+    if let (true, Some(new)) = (same, &item.menu) {
+        menu_changed = false;
+        let layout = data.menu.borrow().rekeyed(new);
+        let old = data.menu.replace(layout);
+        let (updated, removed) = data.menu.borrow().changes_from(&old);
+        if !updated.is_empty() || !removed.is_empty() {
+            changes = Some((updated, removed).to_variant());
+        }
+    } else if menu_changed {
+        let old = data
+            .menu
             .replace(Layout::build(item.menu.as_ref(), &data.next_id));
+        let mut retired = data.retired.borrow_mut();
+        retired.push_back(old);
+        while retired.len() > RETIRED_LAYOUTS {
+            retired.pop_front();
+        }
     }
     data.item.replace(item);
     let emit = |iface: &str, path: &str, name: &str, args: Option<glib::Variant>| {
@@ -477,6 +608,9 @@ fn update(existing: &Item, item: aluminium_core::protocol::NativeStatusItem) {
     };
     for signal in ["NewTitle", "NewIcon", "NewToolTip"] {
         emit(ITEM_IFACE, ITEM_PATH, signal, None);
+    }
+    if changes.is_some() {
+        emit(MENU_IFACE, MENU_PATH, "ItemsPropertiesUpdated", changes);
     }
     if menu_changed {
         let revision = data.revision.get() + 1;
@@ -616,6 +750,7 @@ fn create(
         named: Cell::new(false),
         menu: RefCell::new(Layout::default()),
         item: RefCell::new(item),
+        retired: RefCell::default(),
         revision: Cell::new(1),
         next_id: Cell::new(1),
     });
@@ -843,17 +978,24 @@ fn menu_method(
     }
 }
 
-/// dbusmenu's `clicked` on an enabled item runs it.
+/// dbusmenu's `clicked` on an enabled item runs it: the item with that id
+/// in the menu, or in the replaced menu the user still saw.
 fn menu_event(shared: &Weak<Shared>, data: &ItemData, id: i32, event: &str) {
     if event != "clicked" {
         return;
     }
-    let item = match data.menu.borrow().nodes.get(&id) {
+    let clickable = |layout: &Layout| match layout.nodes.get(&id) {
         Some(Node {
             kind: NodeKind::Item(item),
             ..
-        }) if item.enabled => item.clone(),
-        _ => return,
+        }) if item.enabled => Some(item.clone()),
+        _ => None,
+    };
+    // Ids are never reused, so at most one layout has it.
+    let found = clickable(&data.menu.borrow())
+        .or_else(|| data.retired.borrow().iter().rev().find_map(clickable));
+    let Some(item) = found else {
+        return;
     };
     let Some(shared) = shared.upgrade() else {
         return;

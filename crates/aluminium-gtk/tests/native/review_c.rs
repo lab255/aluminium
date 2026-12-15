@@ -702,8 +702,8 @@ fn a_modal_alert_blocks_an_open_sheet() {
     }
     let alerts = driver.alerts();
     assert_eq!(alerts.len(), 2, "{alerts:?}");
-    let sheet = alerts.iter().find(|a| a.1 == MAIN).unwrap().0;
-    let modal = alerts.iter().find(|a| a.1 != MAIN).unwrap().0;
+    let sheet = alerts.iter().find(|a| a.1 == Some(MAIN)).unwrap().0;
+    let modal = alerts.iter().find(|a| a.1 != Some(MAIN)).unwrap().0;
     // Apart, so the click on the sheet lands on the sheet.
     // (With libadwaita the alert may be drawn inside its window: move that.)
     let in_window = driver.alert_window(modal).is_none();
