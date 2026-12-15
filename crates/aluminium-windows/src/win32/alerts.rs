@@ -611,11 +611,13 @@ fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: Option<HWND>) -> Optio
             alerts.gave_up = data.answering.gave_up();
         }
     }
-    if let Some(owner) = owner.filter(|_| !owner_was_enabled) {
-        // Something else blocks it still.
+    // Something else may block the owner still, which the dialog enabled; and
+    // a dialog destroyed for a key that closed nothing leaves it disabled.
+    let gave_up = data.answering.gave_up();
+    if let Some(owner) = owner.filter(|_| !owner_was_enabled || gave_up) {
         // SAFETY: the owner, or a stale handle, which fails.
         unsafe {
-            let _ = EnableWindow(owner, false);
+            let _ = EnableWindow(owner, owner_was_enabled);
         }
     }
     if blocks_app {

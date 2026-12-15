@@ -1322,6 +1322,12 @@ Rules:
   * A window opened while something blocks every window is blocked too,
     until the last such block ends. The same holds under an app-modal file
     dialog.
+  * **Every input path.** A blocked window refuses the pointer, the
+    keyboard and what an assistive app does to it: a press, a value, a
+    choice or a text set, its toolbar, its menus and its close button. The
+    control keeps the value it had, and the app's handler does not run. The
+    backend refuses this without drawing the window disabled, beyond what
+    the platform's own alert does. What cannot be refused is listed below.
   * A window that is not blocked works as if there were no alert, by
     keyboard and for assistive apps too.
   * **Status items keep working** under every behaviour, `BlockApp`
@@ -1348,21 +1354,34 @@ Rules:
     key, scroll and gesture events, pointer moves, accessibility presses on
     the toolkit's own controls and on the title-bar buttons, and text
     dropped, dictated or set by an assistive app. It also disables the menu
-    bar. A refused control keeps the value it had, and a surface's hover is
-    reported after the alert, if it changed. An accessibility press inside
-    an open or save panel or a web page, which other processes draw, does
-    not pass through the app and is not refused. A `NonBlocking` alert is a
-    child window of its window, or floats.
+    bar. AppKit keeps the user's own input from a window under a sheet; the
+    backend refuses the rest there, in that window only. Its close button is
+    disabled by AppKit, which leaves its minimise and zoom buttons working,
+    as under every sheet. A surface's hover is reported after the alert, if
+    it changed. An accessibility press inside an open or save panel or a web
+    page, which other processes draw, does not pass through the app and is
+    not refused. A `NonBlocking` alert is a child window of its window, or
+    floats.
   * **Win32.** A task dialog owned by its window, which it disables.
     `BlockApp` disables the others as well. Its loop would not run the
     contract's key dispatch for the windows left usable, so the backend
-    routes their keys itself. A `NonBlocking` one runs on a thread of its
+    routes their keys itself. Windows keeps the pointer, the keyboard and UI
+    Automation from a disabled window, but not what arrives by message
+    (MSAA's default action, a text set): the backend refuses that. Scrolling
+    by message is not refused, nor is anything inside a web page. A
+    `NonBlocking` one runs on a thread of its
     own: owned by its window, which stays enabled, or with none topmost
     while the app is in the foreground.
   * **GTK.** With libadwaita a blocking alert with a window is drawn inside
     it, otherwise it is a modal dialog transient for it. `BlockApp` also
-    makes the other windows insensitive, or is modal for all of them. A
-    `NonBlocking` one is a dialog that is not modal, transient for its
+    makes the other windows insensitive, or is modal for all of them. The
+    grab and the overlay stop the pointer and the keyboard only. The backend
+    refuses what comes over AT-SPI: it drops the event, puts the value back,
+    stops the edit, and closes a list or a menu that opened. The buttons of
+    another alert that is up do nothing until an app-wide one ends. A press
+    inside a web page, which WebKit's process draws, is not refused, nor are
+    the title bar's minimise and maximise buttons, a moved keyboard focus,
+    or scrolling. A `NonBlocking` one is a dialog that is not modal, transient for its
     window or, with none, for whichever of the app's windows is active.
 * **Completion.** Deliver exactly one `Event::AlertCompleted { id, button }`
   per `ShowAlert`. `button` is `Some(index)` of the chosen button, or `None`

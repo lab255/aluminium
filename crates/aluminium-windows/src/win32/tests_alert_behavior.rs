@@ -580,15 +580,23 @@ fn controls_in_a_disabled_window_refuse_what_arrives_by_message() {
         ),
     );
     let actions = [
-        (K::Button, A::Click, "button"),
-        (K::Checkbox, A::Toggle, "check true"),
-        (K::Switch, A::Toggle, "switch true"),
-        (K::Slider, A::SetValue(5.0), "slider 5"),
-        (K::NumberInput, A::Step(true), "number 1"),
-        (K::TextInput, A::SetText("typed".into()), "field typed"),
-        (K::TextArea, A::SetText("typed".into()), "area typed"),
-        (K::Select, A::Select(1), "select 1"),
-        (K::RadioGroup, A::Select(1), "radio 1"),
+        (K::Button, A::Click, vec!["button"]),
+        (K::Checkbox, A::Toggle, vec!["check true"]),
+        (K::Switch, A::Toggle, vec!["switch true"]),
+        (K::Slider, A::SetValue(5.0), vec!["slider 5"]),
+        (K::NumberInput, A::Step(true), vec!["number 1"]),
+        (
+            K::TextInput,
+            A::SetText("typed".into()),
+            vec!["field typed"],
+        ),
+        (
+            K::TextArea,
+            A::SetText("typed".into()),
+            vec!["area ", "area typed"],
+        ),
+        (K::Select, A::Select(1), vec!["select 1"]),
+        (K::RadioGroup, A::Select(1), vec!["radio 1"]),
     ];
     let shown = |driver: &Win32TestDriver| {
         actions.clone().map(|(kind, ..)| {
@@ -618,7 +626,7 @@ fn controls_in_a_disabled_window_refuse_what_arrives_by_message() {
     enable(true);
     for (kind, action, says) in actions.clone() {
         driver.perform(nth(&driver, kind, 0), action);
-        expect_log(&mut driver, &[says]);
+        expect_log(&mut driver, &says);
     }
 }
 
