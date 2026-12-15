@@ -85,7 +85,7 @@ pub(crate) fn sf_symbol(icon: Icon) -> Option<&'static str> {
         Icon::Bell => "bell",
         Icon::Play => "play",
         Icon::Pause => "pause",
-        Icon::Stop => "stop",
+        Icon::Stop => "stop.fill",
         Icon::SkipForward => "forward.end",
         Icon::SkipBack => "backward.end",
         Icon::Volume => "speaker.wave.2",

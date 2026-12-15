@@ -7,26 +7,44 @@ use std::time::Duration;
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
+use aluminium_core::protocol::Mutation;
 use aluminium_core::{
     FocusHandle, Icon, Pane, PointerButton, PointerEvent, PointerMask, PointerPhase, SafeArea,
-    SplitChange, SplitView, Toolbar, ToolbarItem, WidgetId, WidgetKind, WindowId, WindowStyle,
+    SplitChange, SplitView, Toolbar, ToolbarItem, ToolbarPlacement, WidgetId, WidgetKind, WindowId,
+    WindowStyle,
 };
 use aluminium_macos::MacosTestDriver;
 
 use objc2::rc::Retained;
 use objc2::runtime::NSObjectProtocol;
-use objc2::ClassType;
+use objc2::{msg_send, ClassType};
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::NSStandardKeyBindingResponding;
 use objc2_app_kit::{
     NSGridView, NSImage, NSLayoutConstraint, NSLayoutFormatOptions, NSScrollView,
-    NSSearchToolbarItem, NSStackView, NSView, NSWindowStyleMask,
+    NSSearchToolbarItem, NSStackView, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{ns_string, NSArray, NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
 use super::common::{driver, make_key, only, QUIET, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
+    (
+        "chrome::two_searches_in_the_overflow_menu_take_the_focus_in_turn",
+        two_searches_in_the_overflow_menu_take_the_focus_in_turn,
+    ),
+    (
+        "chrome::focusing_a_disabled_search_leaves_the_toolbar_alone",
+        focusing_a_disabled_search_leaves_the_toolbar_alone,
+    ),
+    (
+        "chrome::an_app_write_waits_for_the_composition_in_a_toolbar_search",
+        an_app_write_waits_for_the_composition_in_a_toolbar_search,
+    ),
+    (
+        "chrome::a_composition_the_app_ends_by_moving_the_focus_is_reported",
+        a_composition_the_app_ends_by_moving_the_focus_is_reported,
+    ),
     (
         "chrome::a_full_size_content_window_reports_the_title_bar_as_insets",
         a_full_size_content_window_reports_the_title_bar_as_insets,
@@ -98,6 +116,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "chrome::focusing_the_toolbar_search_field_reveals_it_from_the_overflow",
         focusing_the_toolbar_search_field_reveals_it_from_the_overflow,
+    ),
+    (
+        "chrome::focusing_a_search_item_in_the_overflow_menu_shows_it",
+        focusing_a_search_item_in_the_overflow_menu_shows_it,
     ),
     (
         "chrome::a_later_focus_choice_wins_over_a_toolbar_search_reveal",
@@ -484,6 +506,11 @@ thread_local! {
 /// A window whose toolbar search field shows the app's `QUERY` and is
 /// focused through `FIND`, after `buttons` toolbar buttons.
 fn search_control_app(width: f32, buttons: usize) -> App {
+    search_app_at(width, buttons, ToolbarPlacement::Search)
+}
+
+/// [`search_control_app`] with the search field at `placement`.
+fn search_app_at(width: f32, buttons: usize, placement: ToolbarPlacement) -> App {
     take_log();
     let find = FocusHandle::new();
     FIND.with(|f| *f.borrow_mut() = Some(find.clone()));
@@ -506,6 +533,7 @@ fn search_control_app(width: f32, buttons: usize) -> App {
             }
             toolbar.item(
                 ToolbarItem::search("Search")
+                    .placement(placement)
                     .text(move || query.get())
                     .focus_handle(&find)
                     .on_change(move |t| {
@@ -641,6 +669,373 @@ fn focusing_the_toolbar_search_field_reveals_it_from_the_overflow() {
         field.currentEditor().is_some(),
         "the field is editing again"
     );
+}
+
+thread_local! {
+    static PAIR: RefCell<Vec<(Signal<String>, FocusHandle)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A 260pt window whose toolbar has the searches "One" and "Two" at
+/// `placement`, and six buttons; each shows and is focused through its
+/// entry in `PAIR`.
+fn two_search_app(placement: ToolbarPlacement) -> App {
+    PAIR.with(|p| p.borrow_mut().clear());
+    App::new().window(
+        Window::new("Two", || {
+            for _ in 0..2 {
+                let one = (signal(String::new()), FocusHandle::new());
+                PAIR.with(|p| p.borrow_mut().push(one));
+            }
+            TextInput::new().test_id("body").into()
+        })
+        .style(WindowStyle::Unified)
+        .size(260.0, 300.0)
+        .toolbar(move || {
+            let mut toolbar = Toolbar::new();
+            for n in 0..6 {
+                toolbar = toolbar.item(
+                    ToolbarItem::button(format!("Button {n}"))
+                        .icon(Icon::Add)
+                        .on_action(|| {}),
+                );
+            }
+            for (n, name) in ["One", "Two"].into_iter().enumerate() {
+                let (text, focus) = PAIR.with(|p| p.borrow()[n].clone());
+                toolbar = toolbar.item(
+                    ToolbarItem::search(name)
+                        .placement(placement)
+                        .text(move || text.get())
+                        .focus_handle(&focus)
+                        .on_change(move |t| text.set(t)),
+                );
+            }
+            toolbar
+        }),
+    )
+}
+
+fn pair_field(driver: &MacosTestDriver, name: &str) -> Retained<objc2_app_kit::NSSearchField> {
+    driver
+        .toolbar_item(WindowId(1), item_id(driver, name))
+        .unwrap()
+        .downcast::<NSSearchToolbarItem>()
+        .unwrap()
+        .searchField()
+}
+
+/// The items in the order AppKit has them.
+fn native_order(window: &NSWindow) -> Vec<String> {
+    window
+        .toolbar()
+        .unwrap()
+        .items()
+        .iter()
+        .map(|i| i.itemIdentifier().to_string())
+        .collect()
+}
+
+/// Two searches in the overflow menu: the one focused last is on screen,
+/// has the focus and gets the user's typing, whichever came before and
+/// whether or not that one still has text; a query left in the other is
+/// kept, and comes back on screen when this search is over. With both over,
+/// the toolbar is as declared, whatever the order they were focused and
+/// cleared in.
+fn two_searches_in_the_overflow_menu_take_the_focus_in_turn() {
+    for placement in [ToolbarPlacement::Principal, ToolbarPlacement::Navigation] {
+        for (first, second, clear_second_first) in
+            [(0, 1, true), (1, 0, true), (0, 1, false), (1, 0, false)]
+        {
+            let what = format!("{placement:?}, {first} then {second}, {clear_second_first}");
+            let mut driver = driver(two_search_app(placement));
+            let window = WindowId(1);
+            let native = make_key(&mut driver, window);
+            let fields = ["One", "Two"].map(|name| pair_field(&driver, name));
+            let pair = PAIR.with(|p| p.borrow().clone());
+            let declared = driver.toolbar_order(window);
+            assert_eq!(native_order(&native), declared, "{what}");
+            let hidden = || fields.each_ref().map(|f| f.window().is_none());
+            assert_eq!(hidden(), [true, true], "{what}: both overflow");
+
+            let on = |n: usize| {
+                fields[n].window().is_some()
+                    && fields[n].currentEditor().is_some()
+                    && fields[1 - n].currentEditor().is_none()
+            };
+            // Neither has text: the second takes the first one's place.
+            for n in [first, second, first] {
+                pair[n].1.focus();
+                flush(&mut driver);
+                driver.run_for(REVEAL);
+                assert!(on(n), "{what}: {n} is on screen with the focus");
+            }
+            // The user types in each, through the window.
+            for (n, key) in [(first, 'a'), (second, 'b')] {
+                pair[n].1.focus();
+                flush(&mut driver);
+                driver.run_for(REVEAL);
+                assert!(on(n), "{what}: {n} is on screen with the focus");
+                driver
+                    .key_press(window, Key::Character(key), Modifiers::NONE)
+                    .unwrap();
+                driver.pump(SETTLE);
+                assert_eq!(pair[n].0.get(), key.to_string(), "{what}: typed in {n}");
+            }
+            assert_eq!(pair[first].0.get(), "a", "{what}: the first query stays");
+            assert_eq!(fields[first].stringValue().to_string(), "a", "{what}");
+
+            let body = by_test_id(&driver, "body");
+            driver.perform(body, NativeAction::Focus);
+            driver.run_for(QUIET);
+            let order = if clear_second_first {
+                [second, first]
+            } else {
+                [first, second]
+            };
+            pair[order[0]].0.set(String::new());
+            flush(&mut driver);
+            driver.run_for(REVEAL);
+            assert!(
+                fields[order[1]].window().is_some(),
+                "{what}: the query left is on screen"
+            );
+            pair[order[1]].0.set(String::new());
+            flush(&mut driver);
+            driver.run_for(QUIET);
+            assert_eq!(native_order(&native), declared, "{what}: as declared");
+            assert_eq!(driver.toolbar_order(window), declared, "{what}");
+            assert_eq!(hidden(), [true, true], "{what}: both overflow again");
+        }
+    }
+}
+
+/// A disabled search takes no focus, so a request for it moves nothing;
+/// one disabled while it is revealed goes back.
+fn focusing_a_disabled_search_leaves_the_toolbar_alone() {
+    let mut driver = driver(two_search_app(ToolbarPlacement::Principal));
+    let window = WindowId(1);
+    let native = make_key(&mut driver, window);
+    let declared = driver.toolbar_order(window);
+    let item = item_id(&driver, "One");
+    let enable = |driver: &mut MacosTestDriver, enabled| {
+        driver.apply(vec![Mutation::SetToolbarItemState {
+            window,
+            item,
+            enabled,
+            checked: None,
+        }]);
+    };
+    let focus = PAIR.with(|p| p.borrow()[0].1.clone());
+    enable(&mut driver, false);
+    focus.focus();
+    flush(&mut driver);
+    driver.run_for(QUIET);
+    assert_eq!(native_order(&native), declared, "nothing moved");
+
+    enable(&mut driver, true);
+    focus.focus();
+    flush(&mut driver);
+    assert_ne!(native_order(&native), declared, "revealed");
+    enable(&mut driver, false);
+    driver.run_for(QUIET);
+    assert_eq!(native_order(&native), declared, "back");
+}
+
+/// The contract's composition rules for a text input hold in a toolbar
+/// search: an app's write while the input method composes waits for the
+/// end. A commit wins over it; after a cancel it stands. The app and the
+/// field agree either way.
+fn an_app_write_waits_for_the_composition_in_a_toolbar_search() {
+    for commit in [true, false] {
+        // Whether the composition goes on after the write.
+        for goes_on in [false, true] {
+            let what = format!("commit: {commit}, goes on: {goes_on}");
+            let mut driver = driver(search_control_app(700.0, 1));
+            make_key(&mut driver, WindowId(1));
+            let field = search_field(&driver);
+            let query = QUERY.with(|q| q.borrow().unwrap());
+            query.set(String::new());
+            FIND.with(|f| f.borrow().clone().unwrap()).focus();
+            flush(&mut driver);
+            let editor = field
+                .currentEditor()
+                .unwrap()
+                .downcast::<objc2_app_kit::NSTextView>()
+                .unwrap();
+            let none = objc2_foundation::NSRange::new(isize::MAX as usize, 0);
+            let mark = |text: &str| {
+                let length = text.encode_utf16().count();
+                // SAFETY: the editor implements NSTextInputClient; the
+                // location NSNotFound means "the marked text or selection".
+                let _: () = unsafe {
+                    msg_send![&*editor, setMarkedText: &*NSString::from_str(text),
+                        selectedRange: objc2_foundation::NSRange::new(length, 0),
+                        replacementRange: none]
+                };
+            };
+            // SAFETY: as above.
+            let marked = || -> bool { unsafe { msg_send![&*editor, hasMarkedText] } };
+            mark("に");
+            driver.pump(SETTLE);
+            assert_eq!(query.get(), "", "{what}: provisional text is no query");
+
+            query.set("server".into());
+            flush(&mut driver);
+            assert!(marked(), "{what}: the composition goes on");
+            assert_eq!(editor.string().to_string(), "に", "{what}");
+            if goes_on {
+                mark("にほ");
+                driver.pump(SETTLE);
+                assert_eq!(editor.string().to_string(), "にほ", "{what}");
+                assert_eq!(query.get(), "server", "{what}");
+            }
+            if commit {
+                // SAFETY: as above.
+                let _: () = unsafe {
+                    msg_send![&*editor, insertText: &*NSString::from_str("日本"),
+                        replacementRange: none]
+                };
+            } else {
+                mark("");
+            }
+            driver.pump(SETTLE);
+            let expected = if commit { "日本" } else { "server" };
+            assert!(!marked(), "{what}");
+            assert_eq!(
+                field.stringValue().to_string(),
+                expected,
+                "{what}: the field"
+            );
+            assert_eq!(query.get(), expected, "{what}: the app");
+
+            // Nothing is left over: the next write lands at once.
+            query.set("later".into());
+            flush(&mut driver);
+            assert_eq!(field.stringValue().to_string(), "later", "{what}");
+        }
+    }
+}
+
+/// The focus moving on commits the composition as typed, as in AppKit's own
+/// fields, also when it is the app that moves it: a write held until then
+/// is dropped, and the app hears what the field kept.
+fn a_composition_the_app_ends_by_moving_the_focus_is_reported() {
+    let mut driver = driver(search_control_app(700.0, 1));
+    make_key(&mut driver, WindowId(1));
+    let field = search_field(&driver);
+    let query = QUERY.with(|q| q.borrow().unwrap());
+    query.set(String::new());
+    FIND.with(|f| f.borrow().clone().unwrap()).focus();
+    flush(&mut driver);
+    let editor = field.currentEditor().unwrap();
+    // SAFETY: the editor implements NSTextInputClient.
+    let _: () = unsafe {
+        msg_send![&*editor, setMarkedText: &*NSString::from_str("に"),
+            selectedRange: objc2_foundation::NSRange::new(1, 0),
+            replacementRange: objc2_foundation::NSRange::new(isize::MAX as usize, 0)]
+    };
+    query.set("server".into());
+    flush(&mut driver);
+    let id = by_test_id(&driver, "body");
+    driver.apply(vec![Mutation::Focus { id }]);
+    driver.run_for(QUIET);
+    assert!(field.currentEditor().is_none(), "the body has the focus");
+    assert_eq!(field.stringValue().to_string(), "に");
+    assert_eq!(query.get(), "に", "the app agrees with the field");
+}
+
+/// `FocusToolbarItem` for a field AppKit has moved into the overflow menu,
+/// where it is in no window and so cannot have focus: the item comes back
+/// into the toolbar, the field has the focus and takes typing, and the
+/// text stays in step both ways. The window is key in one round and not
+/// in the other, and stays so. Once the search is over (the field is empty
+/// and lost focus) the item gives its place up again.
+fn focusing_a_search_item_in_the_overflow_menu_shows_it() {
+    let mut overflowed = 0;
+    for placement in [
+        ToolbarPlacement::Navigation,
+        ToolbarPlacement::Principal,
+        ToolbarPlacement::Primary,
+        ToolbarPlacement::Search,
+    ] {
+        for key in [false, true] {
+            let what = format!("{placement:?}, key: {key}");
+            let mut driver = driver(search_app_at(260.0, 6, placement));
+            let window = WindowId(1);
+            let native = driver.window(window).unwrap();
+            if key {
+                make_key(&mut driver, window);
+            } else {
+                native.orderFront(None);
+                driver.run_for(QUIET);
+            }
+            let search = item_id(&driver, "Search");
+            let field = search_field(&driver);
+            // (`isVisible` goes stale when an item moves, so ask the field.)
+            let hidden = field.window().is_none();
+            let order = driver.toolbar_order(window);
+            let size = native.frame().size;
+            println!("  {what}: in the overflow menu: {hidden}");
+            overflowed += usize::from(hidden);
+            let was_key = native.isKeyWindow();
+
+            FIND.with(|f| f.borrow().clone().unwrap()).focus();
+            flush(&mut driver);
+            driver.run_for(REVEAL);
+            assert!(
+                field.window().is_some_and(|w| std::ptr::eq(&*w, &*native)),
+                "{what}: the field is in the window"
+            );
+            assert!(
+                field.currentEditor().is_some(),
+                "{what}: the field has the focus"
+            );
+            // (Another app may have taken the keyboard meanwhile.)
+            let app = objc2_app_kit::NSApplication::sharedApplication(native.mtm());
+            if !was_key || app.isActive() {
+                assert_eq!(native.isKeyWindow(), was_key, "{what}: key as before");
+            }
+            assert_eq!(native.frame().size, size, "{what}: the window's size");
+
+            // The app writes it, then the user types.
+            let query = QUERY.with(|q| q.borrow().unwrap());
+            query.set("milk".into());
+            flush(&mut driver);
+            assert_eq!(field.stringValue().to_string(), "milk", "{what}");
+            assert_eq!(take_log(), Vec::<String>::new(), "{what}: no echo");
+            driver
+                .type_in_toolbar_search(window, search, "eggs")
+                .unwrap();
+            driver.pump(SETTLE);
+            assert_eq!(query.get(), "eggs", "{what}");
+
+            // A search in progress stays on screen without the focus.
+            let body = by_test_id(&driver, "body");
+            driver.perform(body, NativeAction::Focus);
+            driver.run_for(QUIET);
+            assert!(field.currentEditor().is_none(), "{what}: the body has it");
+            assert!(field.window().is_some(), "{what}: the search is still on");
+            // Cleared, the toolbar goes back to what it was.
+            query.set(String::new());
+            flush(&mut driver);
+            driver.run_for(QUIET);
+            assert_eq!(driver.toolbar_order(window), order, "{what}: as before");
+            assert_eq!(field.window().is_none(), hidden, "{what}: as before");
+            let native_order: Vec<String> = native
+                .toolbar()
+                .unwrap()
+                .items()
+                .iter()
+                .map(|i| i.itemIdentifier().to_string())
+                .collect();
+            assert_eq!(native_order, order, "{what}: AppKit's items agree");
+
+            // And again: the second search finds the field as the first did.
+            FIND.with(|f| f.borrow().clone().unwrap()).focus();
+            flush(&mut driver);
+            assert!(field.currentEditor().is_some(), "{what}: focused again");
+        }
+    }
+    assert!(overflowed > 0, "no placement put the field in the overflow");
 }
 
 /// Well past the 0.2 s a toolbar search field takes to widen.
@@ -1719,7 +2114,17 @@ fn surface_roles_paint_appkits_own_looks() {
     assert_eq!(layer.borderWidth(), 1.0);
     let fill = layer.backgroundColor().expect("a fill");
     let alpha = objc2_core_graphics::CGColor::alpha(Some(&fill));
-    assert!(alpha > 0.0, "the group is filled");
+    // AppKit's fill for a group box, a faint tint over the window's colour,
+    // not the opaque control background of systems that lack it.
+    let expected = objc2_app_kit::NSColor::quaternarySystemFillColor()
+        .colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace())
+        .unwrap()
+        .alphaComponent();
+    assert!(expected > 0.0 && expected < 0.5);
+    assert!(
+        (alpha - expected).abs() < 0.01,
+        "the group's fill has alpha {alpha}, the system's {expected}"
+    );
 
     // The app's background wins over the role's fill; the radius is the
     // role's.

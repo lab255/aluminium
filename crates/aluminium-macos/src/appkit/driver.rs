@@ -80,6 +80,8 @@ pub struct MacosTestDriver {
     /// Buttons whose release the driver already delivered inside a native
     /// control's own tracking loop (see `send_mouse`).
     released_in_tracking: Vec<PointerButton>,
+    /// The answers armed for the next status item menus, in order.
+    pub(super) status_menu_answers: VecDeque<super::driver_kinds::StatusMenuAnswer>,
 }
 
 impl MacosTestDriver {
@@ -141,6 +143,7 @@ impl MacosTestDriver {
             compositions: HashMap::new(),
             held: Vec::new(),
             released_in_tracking: Vec::new(),
+            status_menu_answers: VecDeque::new(),
             appearance_simulated: false,
         })
     }
@@ -1272,9 +1275,10 @@ impl MacosTestDriver {
         })
     }
 
-    /// A button's style, from how it is drawn: bordered with an accent
-    /// bezel is `Prominent`, bordered `Bordered`, borderless with a tint
-    /// (the link colour) `Link`, borderless `Plain`.
+    /// A button's style, from how it is drawn: bordered with a tinted
+    /// bezel is `Prominent`, bordered `Bordered` (a destructive
+    /// button's faint red too), borderless with a tint (the link colour)
+    /// `Link`, borderless `Plain`.
     pub fn button_style(&self, id: WidgetId) -> Option<ButtonStyle> {
         self.with_entry(id, |entry| {
             let NativeWidget::Button(button) = &entry.widget else {
@@ -1282,14 +1286,17 @@ impl MacosTestDriver {
             };
             let tinted = button.respondsToSelector(objc2::sel!(contentTintColor))
                 && button.contentTintColor().is_some();
-            Some(
-                match (button.isBordered(), button.bezelColor().is_some(), tinted) {
-                    (true, true, _) => ButtonStyle::Prominent,
-                    (true, false, _) => ButtonStyle::Bordered,
-                    (false, _, true) => ButtonStyle::Link,
-                    (false, _, false) => ButtonStyle::Plain,
-                },
-            )
+            // macOS 26: a secondary tint is a destructive button's, at any
+            // other the fill is that of a primary action.
+            let faint = button.respondsToSelector(objc2::sel!(tintProminence))
+                && button.tintProminence() == objc2_app_kit::NSTintProminence::Secondary;
+            let filled = button.bezelColor().is_some() && !faint;
+            Some(match (button.isBordered(), filled, tinted) {
+                (true, true, _) => ButtonStyle::Prominent,
+                (true, false, _) => ButtonStyle::Bordered,
+                (false, _, true) => ButtonStyle::Link,
+                (false, _, false) => ButtonStyle::Plain,
+            })
         })
     }
 }
@@ -1446,6 +1453,10 @@ impl Drop for MacosTestDriver {
             window.orderOut(None);
             window.close();
         }
+        // The status items too, which are windows the next test would find:
+        // `Shared` takes them away when it goes, but something may hold it
+        // for longer (an `applier`, a timer AppKit has yet to release).
+        self.shared.remove_status_items();
     }
 }
 

@@ -6,7 +6,7 @@ use objc2::runtime::{AnyObject, Sel};
 use objc2::{msg_send, sel, ClassType, MainThreadMarker};
 use objc2_app_kit::{
     NSBezelStyle, NSButton, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSSwitch,
-    NSTextAlignment, NSView,
+    NSTextAlignment, NSTintProminence, NSView,
 };
 use objc2_foundation::{ns_string, NSPoint, NSRect, NSString};
 
@@ -81,7 +81,8 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
 /// button gets Escape. Neither key reaches the button through AppKit
 /// (`AluButton` declines key equivalents): the window's dispatch clicks it.
 /// A destructive button uses `hasDestructiveAction` (macOS 11 and later;
-/// on earlier systems it looks like any other button).
+/// on earlier systems it looks like any other button) and, from macOS 26,
+/// a red tint ([`apply_style`]).
 pub(super) fn apply_role(entry: &WidgetEntry) {
     let NativeWidget::Button(button) = &entry.widget else {
         return;
@@ -100,9 +101,10 @@ pub(super) fn apply_role(entry: &WidgetEntry) {
         // SAFETY: the selector exists (checked above) and takes a BOOL.
         let _: () = unsafe { msg_send![&**button, setHasDestructiveAction: destructive] };
     }
+    apply_style(entry);
 }
 
-/// Show a button's `ButtonStyle`:
+/// Show a button's `ButtonStyle` (`entry.button_style`):
 ///
 /// * `Bordered`: the standard push button.
 /// * `Prominent`: a push button filled with the accent colour
@@ -110,12 +112,33 @@ pub(super) fn apply_role(entry: &WidgetEntry) {
 /// * `Plain`: borderless.
 /// * `Link`: borderless, its title in the link colour (`contentTintColor`,
 ///   macOS 10.14 and later; plain on earlier systems).
-pub(super) fn apply_style(entry: &WidgetEntry, style: ButtonStyle) {
+///
+/// From macOS 26 a `bezelColor` is a tint whose strength is the button's
+/// `tintProminence`, which is set to match:
+///
+/// * `Prominent`: primary, the full fill with the text colour AppKit puts
+///   on it.
+/// * A destructive button is tinted red, as `hasDestructiveAction` alone
+///   draws it like any other button outside an alert: secondary when
+///   bordered (red text on a faint red, as `NSAlert` draws its own
+///   destructive button), primary when `Prominent`.
+/// * A disabled button has no tint, as AppKit draws its own disabled
+///   default button. Tinted, its title all but vanishes into the fill.
+///
+/// In a window that is not key AppKit leaves every tint out by itself.
+pub(super) fn apply_style(entry: &WidgetEntry) {
     let NativeWidget::Button(button) = &entry.widget else {
         return;
     };
+    let style = entry.button_style;
+    let prominence = super::availability::responds(&**button, sel!(setTintProminence:));
+    let destructive = prominence && entry.button_role == ButtonRole::Destructive;
     let (bordered, bezel, tint) = match style {
-        ButtonStyle::Bordered => (true, None, None),
+        ButtonStyle::Bordered => {
+            let red = (destructive && button.isEnabled()).then(NSColor::systemRedColor);
+            (true, red, None)
+        }
+        ButtonStyle::Prominent if destructive => (true, Some(NSColor::systemRedColor()), None),
         ButtonStyle::Prominent => (true, Some(accent_color()), None),
         ButtonStyle::Plain => (false, None, None),
         ButtonStyle::Link => (false, None, Some(NSColor::linkColor())),
@@ -129,6 +152,14 @@ pub(super) fn apply_style(entry: &WidgetEntry, style: ButtonStyle) {
         button.setBezelStyle(NSBezelStyle::Push);
     }
     button.setBezelColor(bezel.as_deref());
+    if prominence {
+        button.setTintProminence(match (style, bezel.is_some()) {
+            (_, false) => NSTintProminence::Automatic,
+            _ if !button.isEnabled() => NSTintProminence::None,
+            (ButtonStyle::Prominent, _) => NSTintProminence::Primary,
+            _ => NSTintProminence::Secondary,
+        });
+    }
     if super::availability::responds(&**button, sel!(setContentTintColor:)) {
         button.setContentTintColor(tint.as_deref());
     }
@@ -137,7 +168,7 @@ pub(super) fn apply_style(entry: &WidgetEntry, style: ButtonStyle) {
 /// The user's accent colour: `controlAccentColor` (macOS 10.14 and
 /// later), else the selected-control colour earlier systems tint with.
 fn accent_color() -> objc2::rc::Retained<NSColor> {
-    if NSColor::class().responds_to(sel!(controlAccentColor)) {
+    if super::availability::class_responds(NSColor::class(), sel!(controlAccentColor)) {
         NSColor::controlAccentColor()
     } else {
         NSColor::selectedControlColor()
