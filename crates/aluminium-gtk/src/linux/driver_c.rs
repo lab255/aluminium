@@ -616,6 +616,11 @@ impl GtkTestDriver {
     /// Render `window`'s content (its root canvas, everything the app
     /// drew; not the menu bar) with the window's own renderer and read the
     /// pixels back.
+    ///
+    /// While the timers are held ([`hold_timers`](Self::hold_timers)),
+    /// overlay scroll bars are drawn as they are at rest: not at all. GTK
+    /// shows one for a second after its content changes and fades it out,
+    /// so a capture would otherwise depend on how fast the machine is.
     pub fn capture(&self, window: WindowId) -> Option<Capture> {
         let (root, gtk_window) = {
             let state = self.shared.state.borrow();
@@ -631,9 +636,26 @@ impl GtkTestDriver {
         if width <= 0 || height <= 0 {
             return None;
         }
-        let paintable = gtk4::WidgetPaintable::new(Some(&root));
+        let mut fading = Vec::new();
+        if self.timers_held() {
+            overlay_scroll_bars(root.upcast_ref(), &mut fading);
+        }
+        let shown: Vec<f64> = fading.iter().map(|bar| bar.opacity()).collect();
+        fading.iter().for_each(|bar| bar.set_opacity(0.0));
+        // Drawn afresh by its parent: a `WidgetPaintable` replays GTK's last
+        // drawing, and has none while a change waits for the next frame.
+        let parent = root.parent()?;
+        let origin = root.compute_point(&parent, &gtk4::graphene::Point::zero())?;
         let snapshot = gtk4::Snapshot::new();
-        paintable.snapshot(&snapshot, f64::from(width), f64::from(height));
+        snapshot.scale(
+            width as f32 / root.width() as f32,
+            height as f32 / root.height() as f32,
+        );
+        snapshot.translate(&gtk4::graphene::Point::new(-origin.x(), -origin.y()));
+        parent.snapshot_child(&root, &snapshot);
+        for (bar, opacity) in fading.iter().zip(shown) {
+            bar.set_opacity(opacity);
+        }
         let node = snapshot.to_node()?;
         let renderer = gtk_window.renderer()?;
         let bounds = gtk4::graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
@@ -651,6 +673,19 @@ impl GtkTestDriver {
             height: h,
             pixels,
         })
+    }
+}
+
+/// The overlay scroll bars in `widget`'s tree.
+fn overlay_scroll_bars(widget: &gtk4::Widget, found: &mut Vec<gtk4::Widget>) {
+    if widget.is::<gtk4::Scrollbar>() && widget.has_css_class("overlay-indicator") {
+        found.push(widget.clone());
+        return;
+    }
+    let mut child = widget.first_child();
+    while let Some(w) = child {
+        overlay_scroll_bars(&w, found);
+        child = w.next_sibling();
     }
 }
 

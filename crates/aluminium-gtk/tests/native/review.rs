@@ -70,6 +70,10 @@ pub const CASES: &[Case] = &[
         holding_timers_holds_the_marquee,
     ),
     (
+        "holding_timers_leaves_fading_scroll_bars_out_of_a_capture",
+        holding_timers_leaves_fading_scroll_bars_out_of_a_capture,
+    ),
+    (
         "indeterminate_and_window_scale_read_back",
         indeterminate_and_window_scale_read_back,
     ),
@@ -790,6 +794,47 @@ fn holding_timers_holds_the_marquee() {
         held != pixels(&driver)
     });
     assert!(moved, "let go, it moves");
+}
+
+/// GTK shows an overlay scroll bar when its content changes and fades it out
+/// a second later: with the timers held a capture is the same before and
+/// after, and the window itself still shows the bar.
+fn holding_timers_leaves_fading_scroll_bars_out_of_a_capture() {
+    let mut driver = boot(
+        App::new().window(
+            Window::new("Long", || {
+                Scroll::new(
+                    Surface::new()
+                        .background(Rgba::rgb(250, 250, 250))
+                        .min_height(2000.0),
+                )
+                .grow()
+                .into()
+            })
+            .size(240.0, 200.0),
+        ),
+    );
+    // Where the bar is, clear of the shade at the edge it scrolled from.
+    let strip = |driver: &GtkTestDriver| {
+        let c = driver.capture(MAIN).expect("a capture");
+        (c.width - 12..c.width)
+            .flat_map(|x| (12..c.height - 12).map(move |y| (x, y)))
+            .map(|(x, y)| c.pixel(x, y).map(|p| (p.r, p.g, p.b, p.a)))
+            .collect::<Vec<_>>()
+    };
+    let blank = |strip: &[Option<(u8, u8, u8, u8)>]| strip.iter().all(|p| *p == strip[0]);
+    driver
+        .wheel(MAIN, (100.0, 100.0), false, 1)
+        .expect("a wheel");
+    let until = Instant::now() + Duration::from_secs(5);
+    while blank(&strip(&driver)) {
+        assert!(Instant::now() < until, "the bar shows after a scroll");
+        driver.pump(Duration::from_millis(20));
+    }
+    driver.hold_timers(true);
+    assert!(blank(&strip(&driver)), "held, it is left out");
+    driver.hold_timers(false);
+    assert!(!blank(&strip(&driver)), "the window still shows it");
 }
 
 /// `indeterminate` reads the progress bar (pulsing or not), following the
