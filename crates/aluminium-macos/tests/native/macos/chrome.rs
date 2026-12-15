@@ -9,7 +9,8 @@ use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::{
     FocusHandle, Icon, Pane, PointerButton, PointerEvent, PointerMask, PointerPhase, SafeArea,
-    SplitChange, SplitView, Toolbar, ToolbarItem, WidgetId, WidgetKind, WindowId, WindowStyle,
+    SplitChange, SplitView, Toolbar, ToolbarItem, ToolbarPlacement, WidgetId, WidgetKind, WindowId,
+    WindowStyle,
 };
 use aluminium_macos::MacosTestDriver;
 
@@ -98,6 +99,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "chrome::focusing_the_toolbar_search_field_reveals_it_from_the_overflow",
         focusing_the_toolbar_search_field_reveals_it_from_the_overflow,
+    ),
+    (
+        "chrome::focusing_a_search_item_in_the_overflow_menu_shows_it",
+        focusing_a_search_item_in_the_overflow_menu_shows_it,
     ),
     (
         "chrome::a_later_focus_choice_wins_over_a_toolbar_search_reveal",
@@ -480,6 +485,11 @@ thread_local! {
 /// A window whose toolbar search field shows the app's `QUERY` and is
 /// focused through `FIND`, after `buttons` toolbar buttons.
 fn search_control_app(width: f32, buttons: usize) -> App {
+    search_app_at(width, buttons, ToolbarPlacement::Search)
+}
+
+/// [`search_control_app`] with the search field at `placement`.
+fn search_app_at(width: f32, buttons: usize, placement: ToolbarPlacement) -> App {
     take_log();
     let find = FocusHandle::new();
     FIND.with(|f| *f.borrow_mut() = Some(find.clone()));
@@ -502,6 +512,7 @@ fn search_control_app(width: f32, buttons: usize) -> App {
             }
             toolbar.item(
                 ToolbarItem::search("Search")
+                    .placement(placement)
                     .text(move || query.get())
                     .focus_handle(&find)
                     .on_change(move |t| {
@@ -637,6 +648,101 @@ fn focusing_the_toolbar_search_field_reveals_it_from_the_overflow() {
         field.currentEditor().is_some(),
         "the field is editing again"
     );
+}
+
+/// `FocusToolbarItem` for a field AppKit has moved into the overflow menu,
+/// where it is in no window and so cannot have focus: the item comes back
+/// into the toolbar, the field has the focus and takes typing, and the
+/// text stays in step both ways. The window is key in one round and not
+/// in the other, and stays so. Once the search is over (the field is empty
+/// and lost focus) the item gives its place up again.
+fn focusing_a_search_item_in_the_overflow_menu_shows_it() {
+    let mut overflowed = 0;
+    for placement in [
+        ToolbarPlacement::Navigation,
+        ToolbarPlacement::Principal,
+        ToolbarPlacement::Primary,
+        ToolbarPlacement::Search,
+    ] {
+        for key in [false, true] {
+            let what = format!("{placement:?}, key: {key}");
+            let mut driver = driver(search_app_at(260.0, 6, placement));
+            let window = WindowId(1);
+            let native = driver.window(window).unwrap();
+            if key {
+                make_key(&mut driver, window);
+            } else {
+                native.orderFront(None);
+                driver.run_for(QUIET);
+            }
+            let search = item_id(&driver, "Search");
+            let field = search_field(&driver);
+            // (`isVisible` goes stale when an item moves, so ask the field.)
+            let hidden = field.window().is_none();
+            let order = driver.toolbar_order(window);
+            let size = native.frame().size;
+            println!("  {what}: in the overflow menu: {hidden}");
+            overflowed += usize::from(hidden);
+            let was_key = native.isKeyWindow();
+
+            FIND.with(|f| f.borrow().clone().unwrap()).focus();
+            flush(&mut driver);
+            driver.run_for(REVEAL);
+            assert!(
+                field.window().is_some_and(|w| std::ptr::eq(&*w, &*native)),
+                "{what}: the field is in the window"
+            );
+            assert!(
+                field.currentEditor().is_some(),
+                "{what}: the field has the focus"
+            );
+            // (Another app may have taken the keyboard meanwhile.)
+            let app = objc2_app_kit::NSApplication::sharedApplication(native.mtm());
+            if !was_key || app.isActive() {
+                assert_eq!(native.isKeyWindow(), was_key, "{what}: key as before");
+            }
+            assert_eq!(native.frame().size, size, "{what}: the window's size");
+
+            // The app writes it, then the user types.
+            let query = QUERY.with(|q| q.borrow().unwrap());
+            query.set("milk".into());
+            flush(&mut driver);
+            assert_eq!(field.stringValue().to_string(), "milk", "{what}");
+            assert_eq!(take_log(), Vec::<String>::new(), "{what}: no echo");
+            driver
+                .type_in_toolbar_search(window, search, "eggs")
+                .unwrap();
+            driver.pump(SETTLE);
+            assert_eq!(query.get(), "eggs", "{what}");
+
+            // A search in progress stays on screen without the focus.
+            let body = by_test_id(&driver, "body");
+            driver.perform(body, NativeAction::Focus);
+            driver.run_for(QUIET);
+            assert!(field.currentEditor().is_none(), "{what}: the body has it");
+            assert!(field.window().is_some(), "{what}: the search is still on");
+            // Cleared, the toolbar goes back to what it was.
+            query.set(String::new());
+            flush(&mut driver);
+            driver.run_for(QUIET);
+            assert_eq!(driver.toolbar_order(window), order, "{what}: as before");
+            assert_eq!(field.window().is_none(), hidden, "{what}: as before");
+            let native_order: Vec<String> = native
+                .toolbar()
+                .unwrap()
+                .items()
+                .iter()
+                .map(|i| i.itemIdentifier().to_string())
+                .collect();
+            assert_eq!(native_order, order, "{what}: AppKit's items agree");
+
+            // And again: the second search finds the field as the first did.
+            FIND.with(|f| f.borrow().clone().unwrap()).focus();
+            flush(&mut driver);
+            assert!(field.currentEditor().is_some(), "{what}: focused again");
+        }
+    }
+    assert!(overflowed > 0, "no placement put the field in the overflow");
 }
 
 /// Well past the 0.2 s a toolbar search field takes to widen.
