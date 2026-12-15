@@ -36,7 +36,8 @@ const JUSTIFY_TABLE: &[(&str, Justify)] = &[
 ];
 
 const STACK_PROPS: &[PropSpec] = &[
-    PropSpec::length("spacing", "The gap between children (the theme's default when unset)."),
+    PropSpec::length("gap", "The gap between children (the theme's default when unset)."),
+    PropSpec::length("spacing", "Another name for `gap`."),
     PropSpec::choice(
         "align",
         ALIGNS,
@@ -60,8 +61,8 @@ macro_rules! stack_kind {
         pub(crate) static $static: CompositeSpec =
             CompositeSpec::new($name, concat!("components::layout::", $name), |c| {
                 let mut s = $ty::new().justify(pick(c, "justify", JUSTIFY_TABLE));
-                if let Some(spacing) = length(c, "spacing") {
-                    s = s.spacing(spacing);
+                if let Some(gap) = length(c, "gap") {
+                    s = s.gap(gap);
                 }
                 if let Some(align) = pick(c, "align", ALIGN_TABLE) {
                     s = s.align(align);
@@ -111,8 +112,8 @@ pub(crate) static PAGE: CompositeSpec =
         if let Some(margin) = length(c, "margin") {
             page = page.margin(margin);
         }
-        if let Some(spacing) = length(c, "spacing") {
-            page = page.spacing(spacing);
+        if let Some(gap) = length(c, "gap") {
+            page = page.gap(gap);
         }
         if let Some(size) = control_size(c) {
             page = page.control_size(size);
@@ -122,10 +123,8 @@ pub(crate) static PAGE: CompositeSpec =
     .doc("A window's or pane's content: margins, spacing and scrolling.")
     .props(&[
         PropSpec::length("margin", "The page margin (the idiom's when unset)."),
-        PropSpec::length(
-            "spacing",
-            "The gap between children (the idiom's when unset).",
-        ),
+        PropSpec::length("gap", "The gap between children (the idiom's when unset)."),
+        PropSpec::length("spacing", "Another name for `gap`."),
         PropSpec::choice(
             "scroll",
             &["Automatic", "Never"],
@@ -169,14 +168,14 @@ pub(crate) static GRID: CompositeSpec =
         if !columns.is_empty() {
             grid = grid.columns(columns);
         }
-        if let Some(spacing) = length(c, "spacing") {
-            grid = grid.spacing(spacing);
+        if let Some(gap) = length(c, "gap") {
+            grid = grid.gap(gap);
         }
-        if let Some(spacing) = length(c, "rowSpacing") {
-            grid = grid.row_spacing(spacing);
+        if let Some(gap) = length(c, "rowGap") {
+            grid = grid.row_gap(gap);
         }
-        if let Some(spacing) = length(c, "columnSpacing") {
-            grid = grid.column_spacing(spacing);
+        if let Some(gap) = length(c, "columnGap") {
+            grid = grid.column_gap(gap);
         }
         if let Some(Some(align)) = ALIGN_TABLE
             .iter()
@@ -203,9 +202,12 @@ pub(crate) static GRID: CompositeSpec =
             PropDefault::Null,
             "The columns: each `fit`, `fill`, `fill:<weight>` or a width in points.",
         ),
-        PropSpec::length("spacing", "The gap between rows and columns."),
-        PropSpec::length("rowSpacing", "The gap between rows."),
-        PropSpec::length("columnSpacing", "The gap between columns."),
+        PropSpec::length("gap", "The gap between rows and columns."),
+        PropSpec::length("rowGap", "The gap between rows."),
+        PropSpec::length("columnGap", "The gap between columns."),
+        PropSpec::length("spacing", "Another name for `gap`."),
+        PropSpec::length("rowSpacing", "Another name for `rowGap`."),
+        PropSpec::length("columnSpacing", "Another name for `columnGap`."),
         PropSpec::choice("align", ALIGNS, "Default", "Cells' vertical alignment."),
         CONTROL_SIZE,
     ])

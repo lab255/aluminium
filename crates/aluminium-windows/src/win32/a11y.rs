@@ -70,6 +70,7 @@ fn msaa_role(role: AccessibilityRole) -> i32 {
         AccessibilityRole::Button => 43,                                // ROLE_SYSTEM_PUSHBUTTON
         AccessibilityRole::Link => 30,                                  // ROLE_SYSTEM_LINK
         AccessibilityRole::Checkbox | AccessibilityRole::Switch => 44,  // ROLE_SYSTEM_CHECKBUTTON
+        AccessibilityRole::RadioButton => 45,                           // ROLE_SYSTEM_RADIOBUTTON
         AccessibilityRole::Slider => 51,                                // ROLE_SYSTEM_SLIDER
         AccessibilityRole::ProgressIndicator => 48,                     // ROLE_SYSTEM_PROGRESSBAR
         AccessibilityRole::PopUpButton => 46,                           // ROLE_SYSTEM_COMBOBOX
@@ -175,6 +176,11 @@ pub(super) fn annotated_state(
     }
     if a.selected {
         state |= SELECTED | SELECTABLE;
+        // Which of a radio group's options is chosen is their checked
+        // state, as a native radio button has it.
+        if kind == WidgetKind::Surface && role == Some(AccessibilityRole::RadioButton) {
+            state |= CHECKED;
+        }
     }
     state
 }

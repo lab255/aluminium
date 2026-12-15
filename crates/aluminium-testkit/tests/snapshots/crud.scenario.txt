@@ -34,7 +34,7 @@ window 1 "Contacts" 640x440
           Label #25 "Roman Tisch" [8,5 200x19]
       Label #15 "No Results" [0,0 0x0] hidden
       Label #16 "No surname starts with that." [0,0 0x0] hidden
-    Label #26 "Name" [260,20 37x19]
+    Label #26 "Name" [258,20 37x19]
     Surface #27 [260,45 360x99]
     Surface #28 [260,20 0x0] hidden
     Label #29 "First name" [260,20 0x0] hidden

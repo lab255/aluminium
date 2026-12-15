@@ -80,6 +80,18 @@ pub(super) fn frame_of(ui: &HeadlessUi, text: &str) -> Rect {
     ui.absolute_frame(visible_text(ui, text))
 }
 
+/// The left and right visible edges of a widget: its frame less its
+/// kind's alignment insets (a label's text is 2pt inside its frame under
+/// the default metrics).
+pub(super) fn visible_edges(ui: &HeadlessUi, id: WidgetId) -> (f32, f32) {
+    use crate::metrics::{DefaultMetrics, PlatformMetrics};
+    let i = DefaultMetrics
+        .control_metrics(ui.widget(id).kind, crate::protocol::ControlSize::Regular)
+        .alignment_insets;
+    let f = ui.absolute_frame(id);
+    (f.x + i.left, f.x + f.width - i.right)
+}
+
 /// The visible widget showing `text` (hidden duplicates are skipped).
 pub(super) fn visible_text(ui: &HeadlessUi, text: &str) -> WidgetId {
     let mut hits: Vec<(u64, WidgetId)> = ui

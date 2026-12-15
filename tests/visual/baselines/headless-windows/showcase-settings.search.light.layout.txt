@@ -7,7 +7,7 @@ window 1 "General" 820x600
             Shape #6 [8,6 16x16]
             Label #7 "Notifications" [32,5 168x19]
     Scroll #20 [0,0 599x600]
-      Label #21 "Startup" [20,20 61x19]
+      Label #21 "Startup" [18,20 61x19]
       Surface #22 [20,45 559x146]
       Surface #23 [20,20 0x0] hidden
       Label #24 "Language" [20,20 0x0] hidden
@@ -34,7 +34,7 @@ window 1 "General" 820x600
       Switch #45 [513,141 54x24] checked
       Label #46 "Start in the background when you sign in." [32,167 535x16]
       Label #47 "Start in the background when you sign in." [20,20 0x0] hidden
-      Label #48 "Updates" [20,211 61x19]
+      Label #48 "Updates" [18,211 61x19]
       Surface #49 [20,236 559x174]
       Surface #50 [20,20 0x0] hidden
       Label #51 "Check automatically" [20,20 0x0] hidden

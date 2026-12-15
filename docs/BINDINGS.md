@@ -141,7 +141,10 @@ bindings from it.
   `Null` (the default), `Bool`, `Int`, `Number`, `Text`, `Color`, `Length`,
   `List` or `Record`, checked against the prop's type (`Enum` props take
   one of their `names` as `Text`; `Records` props take a list of records
-  with those text fields). A prop marked `bound` drives a control in place
+  with those fields, which are text except for a list row's `titleLines`
+  and `subtitleLines`, which are `Int`). `spacing`, `rowSpacing` and
+  `columnSpacing` are other names for `gap`, `rowGap` and `columnGap`: both
+  write the same prop, so the last write wins. A prop marked `bound` drives a control in place
   (a switch's `on`, a field's `text`), and the user's changes are kept as
   its value; a prop marked `stream` is a stream of writes into the control
   (a log's `append`, a web view's `postMessage`): each write is taken in

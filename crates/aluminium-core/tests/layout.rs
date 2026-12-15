@@ -637,3 +637,202 @@ fn unsupported_then_mono_family_at_creation_measures_mono() {
         .font_family(FontFamily::Mono);
     assert_eq!(created_label_width(label), Some(84.0));
 }
+
+/// Appliance: a web view or log view stayed 320pt wide in a column, and
+/// its default height in a row, whatever space it was given. It takes all
+/// of it unless told otherwise.
+#[test]
+fn a_web_view_and_a_log_view_fill_the_space_they_are_given() {
+    use aluminium_core::view::{LogHandle, LogView, WebView};
+    use aluminium_core::{Align, WidgetKind};
+    type Make = fn(Option<(f32, f32)>, Option<Align>) -> View;
+    fn web(size: Option<(f32, f32)>, align: Option<Align>) -> View {
+        let mut v = WebView::new("about:blank");
+        if let Some((w, h)) = size {
+            v = v.width(w).height(h);
+        }
+        match align {
+            Some(a) => v.align_self(a).into(),
+            None => v.into(),
+        }
+    }
+    fn log(size: Option<(f32, f32)>, align: Option<Align>) -> View {
+        let mut v = LogView::new(&LogHandle::new());
+        if let Some((w, h)) = size {
+            v = v.width(w).height(h);
+        }
+        match align {
+            Some(a) => v.align_self(a).into(),
+            None => v.into(),
+        }
+    }
+    let kinds: [(WidgetKind, Make, (f32, f32)); 2] = [
+        (WidgetKind::WebView, web, (320.0, 240.0)),
+        (WidgetKind::LogView, log, (320.0, 160.0)),
+    ];
+    for (kind, make, natural) in kinds {
+        let size = |width: f32, view: &dyn Fn() -> View| {
+            let root = std::cell::RefCell::new(Some(view()));
+            let ui = HeadlessUi::new(
+                App::new().window(
+                    Window::new("t", move || root.borrow_mut().take().expect("built once"))
+                        .size(width, 500.0),
+                ),
+            );
+            let (id, _) = ui
+                .widgets
+                .iter()
+                .find(|(_, w)| w.kind == kind)
+                .expect("the view");
+            let f = ui.absolute_frame(*id);
+            (f.width, f.height)
+        };
+        for width in [200.0, 700.0] {
+            assert_eq!(
+                size(width, &|| make(None, None)),
+                (width, 500.0),
+                "{kind:?}"
+            );
+            assert_eq!(
+                size(width, &|| Column::new().child(make(None, None)).into()),
+                (width, 500.0),
+                "{kind:?} in a column"
+            );
+            assert_eq!(
+                size(width, &|| Row::new().grow().child(make(None, None)).into()),
+                (width, 500.0),
+                "{kind:?} in a row"
+            );
+        }
+        // The overrides: a size of its own, and not stretching.
+        assert_eq!(
+            size(700.0, &|| Column::new()
+                .child(Column::new().child(make(Some((300.0, 90.0)), None)))
+                .into()),
+            (300.0, 90.0),
+            "{kind:?} with a size"
+        );
+        assert_eq!(
+            size(700.0, &|| Column::new()
+                .child(Column::new().child(make(None, Some(Align::Start))))
+                .into()),
+            natural,
+            "{kind:?} not stretched, in content-sized space: its natural size"
+        );
+        // In a scroll view there is no height to fill: its natural one,
+        // at the width there is.
+        assert_eq!(
+            size(700.0, &|| Scroll::new(
+                Column::new()
+                    .child(make(None, None))
+                    .child(Text::new("tall").height(900.0))
+            )
+            .into()),
+            (700.0, natural.1),
+            "{kind:?} in a scroll view"
+        );
+        // Under a header in nested columns it takes what is left, however
+        // little: nothing overflows the window.
+        assert_eq!(
+            size(200.0, &|| Column::new()
+                .child(
+                    Column::new()
+                        .grow()
+                        .child(Text::new("header").min_height(450.0))
+                        .child(make(None, None))
+                )
+                .into()),
+            (200.0, 50.0),
+            "{kind:?} under a header"
+        );
+    }
+}
+
+/// Appliance: `.padding()` on a `Text` made its frame bigger but left the
+/// text in the frame's corner, so it looked ignored. The text is inset by
+/// it: the widget's frame is the box less the padding.
+#[test]
+fn padding_on_text_insets_it() {
+    use aluminium_core::Edges;
+    let edges = Edges {
+        left: 20.0,
+        top: 6.0,
+        right: 10.0,
+        bottom: 14.0,
+    };
+    let plain = app(|| {
+        Column::new()
+            .align(Align::Start)
+            .child(Text::new("note"))
+            .child(Text::new("next"))
+            .into()
+    });
+    let frame = |ui: &HeadlessUi, text: &str| ui.widget(ui.find_by_text(text).unwrap()).frame;
+    let natural = frame(&plain, "note");
+    let ui = app(move || {
+        Column::new()
+            .align(Align::Start)
+            .child(Text::new("note").padding(edges))
+            .child(Text::new("next"))
+            .into()
+    });
+    let note = frame(&ui, "note");
+    assert_eq!((note.x, note.y), (20.0, 6.0));
+    assert_eq!((note.width, note.height), (natural.width, natural.height));
+    assert_eq!(frame(&ui, "next").y, 6.0 + natural.height + 14.0);
+
+    // Stretched and wrapping: the text wraps in the width less the
+    // padding, and takes the height that needs.
+    let long = "words that wrap ".repeat(20);
+    let (a, b) = (long.clone(), long.clone());
+    let wrapped = |width: f32, text: String, padding: f32| {
+        let t = text.clone();
+        let ui = HeadlessUi::new(
+            App::new().window(
+                Window::new("t", move || {
+                    Column::new()
+                        .child(Text::new(t.clone()).wrap().padding(padding))
+                        .into()
+                })
+                .size(width, 900.0),
+            ),
+        );
+        frame(&ui, &text)
+    };
+    let inset = wrapped(300.0, a, 30.0);
+    let same = wrapped(240.0, b, 0.0);
+    assert_eq!((inset.x, inset.y), (30.0, 30.0));
+    assert_eq!((inset.width, inset.height), (same.width, same.height));
+}
+
+/// A padded text's first baseline is its text's, so it lines up with the
+/// plain text beside it.
+#[test]
+fn a_padded_texts_baseline_is_its_texts() {
+    let ui = app(|| {
+        Row::new()
+            .align(Align::Baseline)
+            .child(Text::new("padded").padding(9.0))
+            .child(Text::new("plain"))
+            .child(Button::new("Go"))
+            .into()
+    });
+    let y = |text: &str| ui.widget(ui.find_by_text(text).unwrap()).frame.y;
+    assert_eq!(y("padded"), 9.0);
+    assert_eq!(y("plain"), 9.0);
+}
+
+/// An app can write a grid's cell out: every field of `GridItem` is public.
+#[test]
+fn a_grid_item_is_built_from_its_public_fields() {
+    use aluminium_core::components::layout::GridItem;
+    let item = GridItem {
+        content: Text::new("cell").into(),
+        span: 2,
+        row_span: 1,
+        behind: false,
+        justify: None,
+        align: None,
+    };
+    assert_eq!(item.span, 2);
+}

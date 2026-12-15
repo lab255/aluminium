@@ -45,7 +45,7 @@ Create { id: WidgetId(41), kind: Label, parent: SurfaceContent(WidgetId(40)), pr
 Create { id: WidgetId(42), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(Button), PointerEvents(PointerMask(1)), AccessibilityIdentifier("key-="), Clickable(true), Focusable(true), Hoverable(true), Background(System(Accent)), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(6.0), Shadow(None), Enabled(true), AccessibilityLabel("=")], before: None }
 Create { id: WidgetId(43), kind: Label, parent: SurfaceContent(WidgetId(42)), props: [AccessibilityHidden(true), Text("="), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(TextOnAccent)))], before: None }
 SetFrame { id: WidgetId(1), frame: Rect { x: 0.0, y: 0.0, width: 300.0, height: 420.0 } }
-SetScrollContentSize { id: WidgetId(1), width: 304.0, height: 420.0 }
+SetScrollContentSize { id: WidgetId(1), width: 300.0, height: 420.0 }
 SetFrame { id: WidgetId(2), frame: Rect { x: 18.0, y: 20.0, width: 264.0, height: 19.0 } }
 SetFrame { id: WidgetId(3), frame: Rect { x: 18.0, y: 45.0, width: 264.0, height: 37.0 } }
 SetFrame { id: WidgetId(4), frame: Rect { x: 20.0, y: 90.0, width: 59.0, height: 56.0 } }

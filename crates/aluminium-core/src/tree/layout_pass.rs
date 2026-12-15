@@ -64,6 +64,7 @@ impl Tree {
             frames,
             scroll_content,
             layout_dirty,
+            layouts,
             hidden_applied,
             pending_creates,
             text_policies,
@@ -71,6 +72,7 @@ impl Tree {
             ..
         } = self;
         *layout_dirty = false;
+        *layouts += 1;
         let measurer = measurer.clone();
         let metrics = metrics.clone();
 
@@ -120,9 +122,9 @@ impl Tree {
                             width: taffy::AvailableSpace::Definite(w),
                             height: taffy::AvailableSpace::Definite(h),
                         },
-                        |known, available, node, ctx, _style| {
+                        |known, available, node, ctx, style| {
                             measure_with_policy(
-                                known,
+                                layout::without_padding(known, style),
                                 available,
                                 ctx.map(|c| &*c),
                                 text_policies.get(&node),
@@ -203,6 +205,15 @@ impl Tree {
     }
 }
 
+impl Tree {
+    /// The width the last layout gave `node` (0 where it or what holds it
+    /// is hidden), `None` once it is gone.
+    pub(crate) fn laid_out_width(&self, node: super::NodeId) -> Option<f32> {
+        let node = &self.nodes[self.key(node).ok()?];
+        Some(self.taffy.layout(node.taffy).ok()?.size.width)
+    }
+}
+
 /// Forget every intrinsic measurement cached for the subtree at `key`
 /// (taffy's per-node caches and the longest-word floor), so the next
 /// layout measures its text again, and mark the layout dirty.
@@ -223,7 +234,8 @@ pub(crate) fn invalidate_measurements(tree: &mut Tree, key: LKey) {
     tree.layout_dirty = true;
 }
 
-/// Returns whether the subtree at `key` contains a `Scroll`, and relaxes the
+/// Returns whether the subtree at `key` contains a `Scroll` (or another view
+/// that scrolls what it shows, a web view or a log view), and relaxes the
 /// implicit min-content minimum height (auto → 0) on every `Column`/`Row`
 /// ancestor of one that lies in a height-bounded region. Only `auto`
 /// minimums are touched — an explicit `min_height` from the user survives —
@@ -258,7 +270,9 @@ fn relax_scroll_ancestors(
     }
     #[cfg(test)]
     RELAX_VISITS.with(|n| n.set(n.get() + 1));
-    let mut contains = kind == ElementKind::Scroll;
+    // A web view or a log view is a viewport of its own, like a scroll view.
+    let mut contains = kind == ElementKind::Scroll
+        || layout::widget_kind(kind).is_some_and(layout::fills_its_space);
     let children_bounded = if kind == ElementKind::Scroll {
         false
     } else {
@@ -365,7 +379,23 @@ impl FrameEmitter<'_> {
         let node = &nodes[key];
         let layout = *self.taffy.layout(node.taffy).expect("taffy layout");
         let scale = self.scale;
-        let [x, y] = edges;
+        let insets = [
+            (
+                layout.padding.left + layout.border.left,
+                layout.padding.right + layout.border.right,
+            ),
+            (
+                layout.padding.top + layout.border.top,
+                layout.padding.bottom + layout.border.bottom,
+            ),
+        ];
+        // The widget's own box: the node's, less the padding it has no box
+        // to draw in.
+        let [x, y] = if layout::pads_content(node.kind) {
+            snapping::content_box(&edges, insets, scale)
+        } else {
+            edges
+        };
         let (left, top) = (x.snapped_near, y.snapped_near);
         let subtree_hidden = visibility.subtree_hidden || node.hidden;
 
@@ -377,8 +407,9 @@ impl FrameEmitter<'_> {
                 let frame = Rect::new(
                     left - native.0,
                     top - native.1,
-                    x.snapped_far - left,
-                    y.snapped_far - top,
+                    // Never negative: padding can exceed a squeezed box.
+                    (x.snapped_far - left).max(0.0),
+                    (y.snapped_far - top).max(0.0),
                 );
                 if self.frames.get(&id) != Some(&frame) {
                     let before = self.frames.insert(id, frame);
@@ -424,7 +455,7 @@ impl FrameEmitter<'_> {
                     snapped.max(axis.snapped_far) - axis.snapped_near
                 };
                 let content = Size::new(
-                    extent(x, layout.content_size.width, layout.size.width),
+                    extent(x, self.content_width(key), layout.size.width),
                     extent(y, layout.content_size.height, layout.size.height),
                 );
                 if self.scroll_content.get(&id) != Some(&content) {
@@ -464,16 +495,6 @@ impl FrameEmitter<'_> {
             virtual_hidden: node.widget.is_none() && (visibility.virtual_hidden || node.hidden),
             subtree_hidden,
         };
-        let insets = [
-            (
-                layout.padding.left + layout.border.left,
-                layout.padding.right + layout.border.right,
-            ),
-            (
-                layout.padding.top + layout.border.top,
-                layout.padding.bottom + layout.border.bottom,
-            ),
-        ];
         let content = snapping::content_box(&edges, insets, scale);
         let raw: Vec<[(f64, f64); 2]> = node
             .children
@@ -523,6 +544,67 @@ impl FrameEmitter<'_> {
             boxes,
         });
         self.remember(key, emitted);
+    }
+
+    /// How wide `key`'s content is: taffy's `content_size`, less the
+    /// frames that stand out of their column so that their text is at its
+    /// edges ([`ControlMetrics::alignment_insets`]). Those are in the space
+    /// beside the column, but taffy adds the padding after them, which made
+    /// every page with a label at its edges 4pt wider than its viewport.
+    ///
+    /// [`ControlMetrics::alignment_insets`]: crate::metrics::ControlMetrics::alignment_insets
+    fn content_width(&self, key: LKey) -> f32 {
+        let layout = self.taffy.layout(self.nodes[key].taffy);
+        let claimed = layout.expect("taffy layout").content_size.width;
+        let (from, to) = self.content_span(key);
+        (to - from).min(claimed)
+    }
+
+    /// Where `key`'s content starts and ends, from its left edge, with its
+    /// padding around what is in the flow. Walks only boxes taffy says
+    /// overflow.
+    fn content_span(&self, key: LKey) -> (f32, f32) {
+        let node = &self.nodes[key];
+        let layout = self.taffy.layout(node.taffy).expect("taffy layout");
+        let own = (0.0, layout.size.width);
+        if layout.content_size.width <= layout.size.width {
+            return own;
+        }
+        if node.children.is_empty() {
+            return (0.0, layout.content_size.width);
+        }
+        let shown = node.children.iter().filter(|&&c| !self.nodes[c].hidden);
+        shown.fold(own, |(from, to), &c| {
+            let child = &self.nodes[c];
+            let at = self.taffy.layout(child.taffy).expect("taffy layout");
+            let style = self.taffy.style(child.taffy).expect("taffy style");
+            let (start, end) = match style.overflow.x {
+                taffy::Overflow::Visible => self.content_span(c),
+                _ => (0.0, at.size.width),
+            };
+            let padding = match child.style.absolute {
+                Some(_) => taffy::Rect::zero(),
+                None => layout.padding,
+            };
+            // How far the semantic pass pushed the frame out of its place:
+            // less than the margins the app set.
+            let set = self.own_margin(c);
+            let left = (set.left - at.margin.left).max(0.0);
+            let right = (set.right - at.margin.right).max(0.0);
+            (
+                from.min(at.location.x + start + left - padding.left),
+                to.max(at.location.x + end - right + padding.right),
+            )
+        })
+    }
+
+    /// The margins the app gave `key`, or the element it is a transparent
+    /// host of (which has taken them over).
+    fn own_margin(&self, mut key: LKey) -> crate::style::Edges {
+        while self.nodes[key].layout_transparent && self.nodes[key].children.len() == 1 {
+            key = self.nodes[key].children[0];
+        }
+        self.nodes[key].style.margin
     }
 
     /// Whether `key`'s subtree would emit nothing: untouched by this

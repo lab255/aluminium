@@ -181,6 +181,11 @@ macro_rules! container_methods {
                 self.el.style.set_gap(gap.into());
                 self
             }
+            /// Another name for [`gap`](Self::gap): the last call of either
+            /// wins.
+            pub fn spacing(self, spacing: impl Into<$crate::theme::Length>) -> Self {
+                self.gap(spacing)
+            }
             /// Cross-axis alignment of children.
             pub fn align(mut self, a: Align) -> Self {
                 self.el.style.align_items = Some(a);

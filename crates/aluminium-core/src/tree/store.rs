@@ -163,6 +163,8 @@ pub(crate) struct Tree {
     /// `set_prop` calls merge into it in O(1). Cleared when a batch drains.
     pub pending_creates: HashMap<WidgetId, usize>,
     pub layout_dirty: bool,
+    /// How many times the windows were laid out.
+    pub layouts: u64,
     pub measurer: Rc<dyn TextMeasurer>,
     pub metrics: Rc<dyn PlatformMetrics>,
     pub next_widget: u64,
@@ -254,7 +256,7 @@ fn is_measured(kind: WidgetKind) -> bool {
             | WidgetKind::RadioGroup
             | WidgetKind::Select
             | WidgetKind::Shape
-    )
+    ) || layout::fills_its_space(kind)
 }
 
 pub(crate) fn is_editable(kind: ElementKind) -> bool {
@@ -463,6 +465,7 @@ impl Tree {
             mutations: Vec::new(),
             pending_creates: HashMap::new(),
             layout_dirty: false,
+            layouts: 0,
             measurer: Rc::new(HeuristicMeasurer),
             metrics: Rc::new(DefaultMetrics),
             next_widget: 1,
@@ -631,6 +634,8 @@ impl Tree {
             if is_measured(wkind) {
                 let text = props
                     .iter()
+                    // A log's text can be long, and does not size it.
+                    .filter(|_| !layout::fills_its_space(wkind))
                     .find_map(|p| match p {
                         Prop::Text(t) => Some(t.clone()),
                         _ => None,

@@ -9,7 +9,7 @@ window "Lists"
         list-item "Drafts"
           text "3"
         list-item "Sent"
-        list-item "Archive"
+        list-item "Archive" disabled
       text "Multiple selection"
       list "Files" focusable
         list-item "Report.pdf" selected
@@ -19,7 +19,7 @@ window "Lists"
       text "Rows with detail"
       list "Events" focusable
         list-item "Design review" help="Tomorrow, 10:00"
-        list-item "Release notes" help="Draft"
+        list-item "Release notes" help="Draft. Covers the new list rows, pane widths and text padding, and still needs the migration steps, a screenshot from each platform and a last read by whoever is on release duty this week"
         list-item "Weekly sync" help="Friday, 14:30"
       text "Empty"
       list "Items" focusable

@@ -146,7 +146,9 @@ pub(crate) static LOG_VIEW: CompositeSpec = CompositeSpec::new("LogView", "view:
             }
         });
     }
-    let mut log = LogView::new(&handle).follow_tail(c.flag("followTail"));
+    let mut log = LogView::new(&handle)
+        .follow_tail(c.flag("followTail"))
+        .wrap(c.flag("wrap"));
     if c.number("maxLines") > 0.0 {
         log = log.max_lines(c.number("maxLines") as u32);
     }
@@ -168,6 +170,12 @@ pub(crate) static LOG_VIEW: CompositeSpec = CompositeSpec::new("LogView", "view:
         "Drop the oldest lines past this many (0 for no limit).",
     ),
     PropSpec::flag("followTail", true, "Keep the newest line in view."),
+    PropSpec::flag(
+        "wrap",
+        true,
+        "Wrap long lines at the view's width, or keep each on one line and scroll sideways. \
+         Decided when the log is first shown.",
+    ),
 ]);
 
 // --- Icons and surfaces -----------------------------------------------------------

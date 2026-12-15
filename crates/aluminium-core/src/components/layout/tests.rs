@@ -5,7 +5,7 @@ use crate::headless::HeadlessUi;
 use crate::protocol::Rect;
 use crate::style::{Align, Justify};
 use crate::theme::{Insets, LayoutMetrics, Length, Space, TextRole, Theme};
-use crate::view::{Button, Column, Scroll, Text, View};
+use crate::view::{Button, Column, ElementBuilder, Scroll, Surface, Text, View};
 use crate::{App, ThemeScope, Window};
 
 type Table = (&'static str, fn() -> LayoutMetrics);
@@ -1987,4 +1987,241 @@ fn only_the_shown_page_titles_the_window_and_a_page_gone_releases_it() {
     present.set(false);
     ui.flush();
     assert_eq!(window_title(&ui), "App", "the pages gone release it");
+}
+
+/// `gap` is the name everywhere; `spacing` is the same setter.
+#[test]
+fn gap_and_spacing_are_one_setter() {
+    use crate::components::content::Group;
+    use crate::components::layout::{Grid, HStack, Page, VStack};
+    use crate::theme::Space;
+    let points = 7.0;
+    assert_eq!(
+        VStack::new().gap(points).props,
+        VStack::new().spacing(points).props
+    );
+    assert_eq!(
+        HStack::new().gap(Space::Xs).props,
+        HStack::new().spacing(Space::Xs).props
+    );
+    assert_eq!(
+        Page::new().gap(points).props,
+        Page::new().spacing(points).props
+    );
+    assert_eq!(
+        Grid::new().gap(points).props,
+        Grid::new().spacing(points).props
+    );
+    assert_eq!(
+        Grid::new().row_gap(points).column_gap(Space::Xs).props,
+        Grid::new()
+            .row_spacing(points)
+            .column_spacing(Space::Xs)
+            .props
+    );
+    assert_eq!(
+        Group::untitled().gap(points).props,
+        Group::untitled().spacing(points).props
+    );
+    assert_ne!(VStack::new().gap(points).props, VStack::new().props);
+    // The primitives too, and the last call wins.
+    let gap = |mut view: Column| view.el_mut().style.gap;
+    assert_eq!(gap(Column::new().spacing(points)), points);
+    assert_eq!(gap(Column::new().spacing(points).gap(3.0)), 3.0);
+    assert_eq!(gap(Column::new().gap(3.0).spacing(points)), points);
+    assert_eq!(
+        crate::view::Row::new().spacing(points).el_mut().style.gap,
+        points
+    );
+    assert_eq!(Surface::new().spacing(points).el_mut().style.gap, points);
+}
+
+/// A row's first and last labels show their text at the stack's edges, as a
+/// label directly in the stack does, and so does a label in a plain
+/// wrapper: the edge that lines up is the visible one, however deep the
+/// control is. Nothing between them moves.
+#[test]
+fn a_label_inside_a_row_or_a_wrapper_meets_the_stacks_edges() {
+    for (name, table) in TABLES {
+        let ui = run(table(), 400.0, 300.0, || {
+            VStack::new()
+                .child(Button::new("edge"))
+                .child(
+                    HStack::new()
+                        .child(Text::new("first"))
+                        .child(crate::view::Spacer::new())
+                        .child(Text::new("last")),
+                )
+                .child(Column::new().child(Column::new().child(Text::new("wrapped"))))
+                .child(
+                    HStack::new()
+                        .child(Button::new("lead"))
+                        .child(crate::view::Spacer::new())
+                        .child(Button::new("trail")),
+                )
+                .into()
+        });
+        let edge = alignment_rect(&ui, "edge");
+        let right = |r: Rect| r.x + r.width;
+        assert_eq!(alignment_rect(&ui, "first").x, edge.x, "{name}");
+        assert_eq!(right(alignment_rect(&ui, "last")), right(edge), "{name}");
+        assert_eq!(alignment_rect(&ui, "wrapped").x, edge.x, "{name}");
+        // Controls whose frames are their visible edges stay put.
+        assert_eq!(alignment_rect(&ui, "lead").x, edge.x, "{name}");
+        assert_eq!(right(alignment_rect(&ui, "trail")), right(edge), "{name}");
+    }
+}
+
+/// A row whose leading label is hidden lines up by what it shows instead,
+/// and by the label again once that is back.
+#[test]
+fn a_rows_edge_follows_what_it_shows() {
+    let shown = crate::reactive::signal(true);
+    let mut ui = run(LayoutMetrics::macos(), 400.0, 300.0, move || {
+        VStack::new()
+            .child(
+                HStack::new()
+                    .child(Text::new("label").hidden(move || !shown.get()))
+                    .child(Button::new("button")),
+            )
+            .into()
+    });
+    assert_eq!(alignment_rect(&ui, "label").x, 0.0);
+    shown.set(false);
+    ui.flush();
+    assert_eq!(alignment_rect(&ui, "button").x, 0.0);
+    shown.set(true);
+    ui.flush();
+    assert_eq!(alignment_rect(&ui, "label").x, 0.0);
+}
+
+/// Labels wrapped in a grid's cells line up with the fields and labels of
+/// the same column, in columns and stacked.
+#[test]
+fn wrapped_labels_line_up_in_a_grid() {
+    for width in [600.0, 120.0] {
+        let ui = run(LayoutMetrics::macos(), width, 300.0, || {
+            Grid::new()
+                .collapse(GridCollapse::Stack)
+                .row([
+                    View::from(Column::new().child(Text::new("Name"))),
+                    TextInput::new().min_width(100.0).test_id("field").into(),
+                ])
+                .row([
+                    View::from(Text::new("Other")),
+                    Column::new().child(Text::new("value")).into(),
+                ])
+                .into()
+        });
+        let field = ui.absolute_frame(ui.find_by_test_id("field").unwrap());
+        assert_eq!(
+            alignment_rect(&ui, "Name").x,
+            alignment_rect(&ui, "Other").x,
+            "{width}"
+        );
+        assert_eq!(alignment_rect(&ui, "value").x, field.x, "{width}");
+    }
+}
+
+/// Lining up labels with the page's edges adds nothing to what the
+/// page scrolls: its content is as wide as it is.
+#[test]
+fn labels_at_a_pages_edges_do_not_make_it_scroll_sideways() {
+    for (name, table) in TABLES {
+        let ui = run(table(), 400.0, 300.0, || {
+            Page::new()
+                .child(Column::new().grow())
+                .child(
+                    HStack::new()
+                        .child(Text::new("first"))
+                        .child(crate::view::Spacer::new())
+                        .child(Text::new("last")),
+                )
+                .child(Column::new().child(Text::new("wrapped")))
+                .into()
+        });
+        let scroll = ui.widget(ui.only(crate::protocol::WidgetKind::Scroll));
+        assert_eq!(scroll.scroll_content.map(|c| c.0), Some(400.0), "{name}");
+    }
+}
+
+/// Content wider than its scroll view counts in full, also the part a
+/// centring column puts out on the left (over its padding there): only a
+/// frame pushed out of its column for its text's sake does not.
+#[test]
+fn content_wider_than_its_scroll_view_counts_with_its_padding() {
+    for (name, table) in TABLES {
+        for (align, width) in [(Align::Start, 332.0), (Align::Center, 316.0)] {
+            let ui = run(table(), 100.0, 300.0, move || {
+                Scroll::new(
+                    Column::new().padding(16.0).align(align).child(
+                        Column::new()
+                            .width(300.0)
+                            .min_width(300.0)
+                            .height(20.0)
+                            .child(Text::new("wide")),
+                    ),
+                )
+                .grow()
+                .into()
+            });
+            let scroll = ui.widget(ui.only(crate::protocol::WidgetKind::Scroll));
+            assert_eq!(
+                scroll.scroll_content.map(|c| c.0),
+                Some(width),
+                "{name} {align:?}"
+            );
+        }
+    }
+}
+
+/// An app's own negative margin is content drawn outside its place, not
+/// the toolkit lining text up: the page's extent does not shrink by it.
+#[test]
+fn an_apps_negative_margin_is_not_taken_off_the_scroll_width() {
+    for (name, table) in TABLES {
+        let ui = run(table(), 100.0, 300.0, || {
+            let mut wide = Column::new().width(300.0).min_width(300.0).height(20.0);
+            wide.el_mut().style.margin.right = -25.0;
+            Scroll::new(
+                Column::new()
+                    .padding(16.0)
+                    .align(Align::Start)
+                    .child(wide.child(Text::new("wide"))),
+            )
+            .grow()
+            .into()
+        });
+        let scroll = ui.widget(ui.only(crate::protocol::WidgetKind::Scroll));
+        assert_eq!(scroll.scroll_content.map(|c| c.0), Some(332.0), "{name}");
+    }
+}
+
+/// Finding what is at a row's edges visits each nested row once, not once
+/// for each edge (which doubled with every level).
+#[test]
+fn nested_rows_are_asked_for_their_edges_once_each() {
+    fn nested(levels: usize) -> View {
+        (0..levels).fold(Text::new("deep").into(), |inner: View, _| {
+            crate::view::Row::new().child(inner).into()
+        })
+    }
+    let visits = |levels: usize| {
+        let before = crate::layout::EDGE_VISITS.with(|n| n.get());
+        let ui = run(LayoutMetrics::macos(), 400.0, 300.0, move || {
+            VStack::new().child(nested(levels)).into()
+        });
+        assert_eq!(
+            ui.absolute_frame(ui.only(crate::protocol::WidgetKind::Label))
+                .x,
+            -2.0
+        );
+        crate::layout::EDGE_VISITS.with(|n| n.get()) - before
+    };
+    let (ten, twenty) = (visits(10), visits(20));
+    assert!(
+        twenty <= 2 * ten,
+        "{ten} visits for 10 rows, {twenty} for 20"
+    );
+    assert!(twenty <= 21 * 4, "{twenty} visits for 20 rows");
 }

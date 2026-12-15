@@ -428,6 +428,14 @@ impl Record {
             _ => None,
         })
     }
+
+    /// The count field `name`, if set to one (not negative).
+    pub fn count(&self, name: &str) -> Option<u32> {
+        self.0.iter().find_map(|(n, v)| match v {
+            Value::Int(i) if n == name => u32::try_from(*i).ok(),
+            _ => None,
+        })
+    }
 }
 
 /// A type a bound prop can hold.
