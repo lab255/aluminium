@@ -924,6 +924,15 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The gap between children (the theme's default when unset).",
+          "name": "gap",
+          "names": [],
+          "stream": false,
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Another name for `gap`.",
           "name": "spacing",
           "names": [],
           "stream": false,
@@ -1003,6 +1012,15 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The gap between children (the theme's default when unset).",
+          "name": "gap",
+          "names": [],
+          "stream": false,
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Another name for `gap`.",
           "name": "spacing",
           "names": [],
           "stream": false,
@@ -1091,7 +1109,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The gap between rows and columns.",
-          "name": "spacing",
+          "name": "gap",
           "names": [],
           "stream": false,
           "type": "Length"
@@ -1100,7 +1118,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The gap between rows.",
-          "name": "rowSpacing",
+          "name": "rowGap",
           "names": [],
           "stream": false,
           "type": "Length"
@@ -1109,6 +1127,33 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The gap between columns.",
+          "name": "columnGap",
+          "names": [],
+          "stream": false,
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Another name for `gap`.",
+          "name": "spacing",
+          "names": [],
+          "stream": false,
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Another name for `rowGap`.",
+          "name": "rowSpacing",
+          "names": [],
+          "stream": false,
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Another name for `columnGap`.",
           "name": "columnSpacing",
           "names": [],
           "stream": false,
@@ -1196,6 +1241,15 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The gap between children (the idiom's when unset).",
+          "name": "gap",
+          "names": [],
+          "stream": false,
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Another name for `gap`.",
           "name": "spacing",
           "names": [],
           "stream": false,
@@ -1442,6 +1496,15 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The gap between children (the theme's when unset).",
+          "name": "gap",
+          "names": [],
+          "stream": false,
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Another name for `gap`.",
           "name": "spacing",
           "names": [],
           "stream": false,
@@ -1468,13 +1531,15 @@ export const schema = {
         {
           "bound": false,
           "default": null,
-          "doc": "The rows: records with a `key` (its index when unset), `title`, `subtitle` and `icon`.",
+          "doc": "The rows: records with a `key` (its index when unset), `title`, `subtitle` and `icon`, and `titleLines` and `subtitleLines` (numbers) where a row differs from the list's.",
           "name": "items",
           "names": [
             "key",
             "title",
             "subtitle",
-            "icon"
+            "icon",
+            "titleLines",
+            "subtitleLines"
           ],
           "stream": false,
           "type": "Records"
@@ -1518,6 +1583,24 @@ export const schema = {
           "names": [],
           "stream": false,
           "type": "TextList"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The gap between rows (the theme's when unset).",
+          "name": "gap",
+          "names": [],
+          "stream": false,
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Another name for `gap`.",
+          "name": "spacing",
+          "names": [],
+          "stream": false,
+          "type": "Length"
         },
         {
           "bound": false,

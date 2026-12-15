@@ -1604,12 +1604,36 @@ fn gap_before<K: Eq + Hash + Clone + 'static>(
         .into()
 }
 
-/// How much more readily a row's texts shrink than its accessory, per
-/// point of width: enough that the accessory's share of any shortage is
-/// far below a device pixel. The accessory can be any view, so it cannot
-/// be told not to shrink; it gives way only once the texts have no width
-/// left.
-const TEXT_SHRINK: f32 = 1e6;
+/// How much more readily the gap before a row's accessory shrinks than the
+/// accessory, per point of width, and the texts than the gap: enough that
+/// the share of any shortage the next one takes is far below a device
+/// pixel. So the texts give up their whole width, then the gap its own,
+/// and only an accessory wider than the room beside the icon is narrowed.
+const GAP_SHRINK: f32 = 1e6;
+const TEXT_SHRINK: f32 = GAP_SHRINK * GAP_SHRINK;
+
+/// A row's texts with `accessory` after them, `gap` apart. The accessory
+/// may be narrowed below its content's width, but not below a minimum the
+/// app gave it: the row's surface clips that.
+fn beside_accessory(mut texts: Column, gap: f32, accessory: View) -> Row {
+    texts.el_mut().style.flex_shrink = TEXT_SHRINK;
+    let spacer = Column::new()
+        .width(gap)
+        .min_width(0.0)
+        .flex_shrink(GAP_SHRINK);
+    let accessory = crate::components::layout::edit_style(accessory, |s| {
+        if s.min_width == crate::style::Dim::Auto {
+            s.min_width = crate::style::Dim::Px(0.0);
+        }
+    });
+    Row::new()
+        .grow()
+        .min_width(0.0)
+        .align(Align::Center)
+        .child(texts)
+        .child(spacer)
+        .child(accessory)
+}
 
 /// `text` showing at most `lines` lines, the last cut with an ellipsis
 /// when there is more (`0`: every line).
@@ -1682,14 +1706,11 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
         if let Some(icon) = &props.icon {
             content = content.child(row_icon(icon, l.icon, look, &row_state));
         }
-        let mut text_column = Column::new().grow().min_width(0.0).children(texts);
-        // The texts give up all the width the row is short of, so the
-        // accessory keeps its own.
-        text_column.el_mut().style.flex_shrink = TEXT_SHRINK;
-        content = content.child(text_column);
-        if let Some(accessory) = accessory {
-            content = content.child(accessory);
-        }
+        let texts = Column::new().grow().min_width(0.0).children(texts);
+        content = match accessory {
+            Some(accessory) => content.child(beside_accessory(texts, l.gap, accessory)),
+            None => content.child(texts),
+        };
         surface.child(content)
     };
     if let Some(subtitle) = props.subtitle {

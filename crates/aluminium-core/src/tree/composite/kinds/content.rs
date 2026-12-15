@@ -182,8 +182,8 @@ pub(crate) static GROUP: CompositeSpec =
         if let Some(padding) = length(c, "padding") {
             group = group.padding(padding);
         }
-        if let Some(spacing) = length(c, "spacing") {
-            group = group.spacing(spacing);
+        if let Some(gap) = length(c, "gap") {
+            group = group.gap(gap);
         }
         group.children(children(c, "children")).into()
     })
@@ -194,16 +194,21 @@ pub(crate) static GROUP: CompositeSpec =
             "padding",
             "The padding inside the box (the theme's when unset).",
         ),
-        PropSpec::length(
-            "spacing",
-            "The gap between children (the theme's when unset).",
-        ),
+        PropSpec::length("gap", "The gap between children (the theme's when unset)."),
+        PropSpec::length("spacing", "Another name for `gap`."),
     ])
     .slots(&[SlotSpec::new("children", "The group's content, in order.")]);
 
 // --- List ---------------------------------------------------------------------
 
-const ROW_FIELDS: &[&str] = &["key", "title", "subtitle", "icon"];
+const ROW_FIELDS: &[&str] = &[
+    "key",
+    "title",
+    "subtitle",
+    "icon",
+    "titleLines",
+    "subtitleLines",
+];
 
 /// The line count prop `name`: 1 when unset or not a count.
 fn lines(c: &Composite, name: &str) -> u32 {
@@ -226,8 +231,8 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
                 let title = record.text("title").unwrap_or_default();
                 let key = record.text("key").unwrap_or_else(|| i.to_string());
                 let mut row = ListRowProps::new(title)
-                    .title_lines(title_lines)
-                    .subtitle_lines(subtitle_lines);
+                    .title_lines(record.count("titleLines").unwrap_or(title_lines))
+                    .subtitle_lines(record.count("subtitleLines").unwrap_or(subtitle_lines));
                 if let Some(subtitle) = record.text("subtitle") {
                     row = row.subtitle(subtitle);
                 }
@@ -241,6 +246,9 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
             .on_activate(c.emitter_with(NodeEventKind::Activated));
         if let Some(label) = c.opt_text("label") {
             list = list.label(label);
+        }
+        if let Some(gap) = length(c, "gap") {
+            list = list.gap(gap);
         }
         // Reports the user's selections, not the client's.
         let selected =
@@ -296,7 +304,7 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
         "items",
         PropType::Records(ROW_FIELDS),
         PropDefault::Null,
-        "The rows: records with a `key` (its index when unset), `title`, `subtitle` and `icon`.",
+        "The rows: records with a `key` (its index when unset), `title`, `subtitle` and `icon`, and `titleLines` and `subtitleLines` (numbers) where a row differs from the list's.",
     ),
     PropSpec::opt_text("label", "The list's accessible name."),
     PropSpec::choice(
@@ -318,6 +326,8 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
         PropDefault::Null,
         "The row key of each `accessory` slot child, in order.",
     ),
+    PropSpec::length("gap", "The gap between rows (the theme's when unset)."),
+    PropSpec::length("spacing", "Another name for `gap`."),
     PropSpec::new(
         "titleLines",
         PropType::Int,

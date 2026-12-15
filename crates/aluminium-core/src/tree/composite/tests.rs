@@ -452,6 +452,83 @@ fn a_lists_rows_take_the_clients_line_counts() {
     assert_eq!(limits(Some(-1), None), (1, 1));
 }
 
+/// One row may differ from the list's line counts. The counts are numbers:
+/// a text there, or a number for a text field, is refused.
+#[test]
+fn a_row_takes_its_own_line_counts() {
+    let item = |title: &str, lines: Vec<(&str, Value)>| {
+        let mut fields = vec![
+            ("title".to_string(), text(title)),
+            ("subtitle".to_string(), text(&format!("{title} more"))),
+        ];
+        fields.extend(lines.into_iter().map(|(n, v)| (n.to_string(), v)));
+        Value::Record(fields)
+    };
+    let ui = client(&[
+        create(1, "List"),
+        prop(1, "subtitleLines", Value::Int(3)),
+        prop(
+            1,
+            "items",
+            Value::List(vec![
+                item("Plain", vec![]),
+                item(
+                    "Own",
+                    vec![
+                        ("titleLines", Value::Int(2)),
+                        ("subtitleLines", Value::Int(0)),
+                    ],
+                ),
+                item("None", vec![("titleLines", Value::Int(-1))]),
+            ]),
+        ),
+        open(1),
+    ]);
+    let limit = |text: &str| ui.widgets[&ui.find_by_text(text).unwrap()].line_limit;
+    assert_eq!((limit("Plain"), limit("Plain more")), (1, 3));
+    assert_eq!((limit("Own"), limit("Own more")), (2, 0));
+    assert_eq!((limit("None"), limit("None more")), (1, 3));
+
+    let list = registry().iter().find(|s| s.name == "List").unwrap();
+    let items = list.prop("items").unwrap().ty;
+    let one = |field: &str, v: Value| {
+        items.accepts(&Value::List(vec![Value::Record(vec![(field.into(), v)])]))
+    };
+    assert!(one("titleLines", Value::Int(2)) && one("titleLines", Value::Null));
+    assert!(!one("titleLines", text("2")) && !one("title", Value::Int(2)));
+}
+
+/// `gap` and `spacing` are one prop: the last write of either wins.
+#[test]
+fn gap_and_spacing_are_one_prop() {
+    let y = |writes: &[(&str, f64)]| {
+        let mut ops = vec![create(1, "VStack")];
+        ops.extend(label(2, "one"));
+        ops.extend(label(3, "two"));
+        ops.extend([slot(1, "children", 2), slot(1, "children", 3)]);
+        ops.extend(writes.iter().map(|(n, v)| prop(1, n, Value::Number(*v))));
+        ops.push(open(1));
+        let ui = client(&ops);
+        let frame = |t: &str| ui.absolute_frame(ui.find_by_text(t).unwrap());
+        frame("two").y - frame("one").y - frame("one").height
+    };
+    assert_eq!(y(&[("gap", 30.0)]), 30.0);
+    assert_eq!(y(&[("spacing", 30.0)]), 30.0);
+    assert_eq!(y(&[("gap", 10.0), ("spacing", 30.0)]), 30.0);
+    assert_eq!(y(&[("spacing", 30.0), ("gap", 10.0)]), 10.0);
+    // Every kind with one name lists the other.
+    for spec in registry() {
+        let has = |name: &str| spec.props.iter().any(|p| p.name == name);
+        for (gap, spacing) in [
+            ("gap", "spacing"),
+            ("rowGap", "rowSpacing"),
+            ("columnGap", "columnSpacing"),
+        ] {
+            assert_eq!(has(gap), has(spacing), "{} {gap}", spec.name);
+        }
+    }
+}
+
 /// A log view wraps unless the client turns it off.
 #[test]
 fn a_log_views_wrap_reaches_the_widget() {

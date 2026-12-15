@@ -1615,6 +1615,96 @@ fn long_text_never_moves_or_narrows_a_rows_accessory() {
     }
 }
 
+/// The texts give up all their width, then the gap before the accessory its
+/// own: an accessory that fits the row is whole. One wider than the row's
+/// content is narrowed to it, unless the app gave it a minimum width.
+#[test]
+fn an_accessory_is_whole_until_it_is_wider_than_its_row() {
+    for (name, theme) in IDIOMS {
+        for icon in [false, true] {
+            // The row's content box, and what an icon takes of it.
+            let row = |accessory: Option<(f32, f32)>| {
+                one_row(theme(), 320.0, move || {
+                    let mut row = ListRow::new("x".repeat(400));
+                    if icon {
+                        row = row.icon(crate::protocol::Icon::Settings);
+                    }
+                    match accessory {
+                        Some((width, min)) => {
+                            let button = Button::new("Go").width(width);
+                            row.accessory(match min > 0.0 {
+                                true => button.min_width(min),
+                                false => button,
+                            })
+                        }
+                        None => row,
+                    }
+                })
+            };
+            let (title, x) = {
+                let ui = row(None);
+                let (title, x) = label(&ui, &"x".repeat(400));
+                (title.frame.width, x)
+            };
+            let (start, room, end) = (x, title, x + title);
+            let case = |what: &str| format!("{name} icon={icon}: {what}");
+            // Wider than the room less the gap, and exactly the room.
+            for width in [room - 2.0, room] {
+                let button = button_frame(&row(Some((width, 0.0))));
+                assert!((button.width - width).abs() <= 1.0, "{}", case("whole"));
+                assert!(
+                    (button.x + button.width - end).abs() <= 1.0,
+                    "{}",
+                    case("at the end")
+                );
+            }
+            let wide = button_frame(&row(Some((room + 80.0, 0.0))));
+            assert!(
+                (wide.x - start).abs() <= 1.0,
+                "{} {wide:?}",
+                case("from the start")
+            );
+            assert!(
+                (wide.width - room).abs() <= 1.0,
+                "{} {wide:?}",
+                case("limited")
+            );
+            // So is one whose own content is wider: a label does not wrap,
+            // so its automatic minimum is all of its text.
+            let badge = "9".repeat(400);
+            let ui = {
+                let badge = badge.clone();
+                one_row(theme(), 320.0, move || {
+                    let mut row = ListRow::new("x".repeat(400));
+                    if icon {
+                        row = row.icon(crate::protocol::Icon::Settings);
+                    }
+                    row.accessory(crate::view::Text::new(badge.clone()))
+                })
+            };
+            let (long, x) = label(&ui, &badge);
+            assert!(
+                x + long.frame.width <= end + 3.0 && long.frame.width > 0.0,
+                "{} {:?}",
+                case("a long label"),
+                long.frame
+            );
+            // Forced: it keeps the minimum, and the row clips it.
+            let forced = button_frame(&row(Some((room + 80.0, room + 80.0))));
+            assert!(
+                (forced.x - start).abs() <= 1.0,
+                "{} {forced:?}",
+                case("forced")
+            );
+            assert!(
+                (forced.width - room - 80.0).abs() <= 1.0,
+                "{}",
+                case("forced")
+            );
+        }
+    }
+}
+
 /// Without an accessory the texts still stay inside the row.
 #[test]
 fn long_text_stays_inside_a_row_without_an_accessory() {

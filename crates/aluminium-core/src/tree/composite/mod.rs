@@ -231,6 +231,18 @@ impl ThemeSpec {
     }
 }
 
+/// Other names for props, as the Rust builders have them, with the name
+/// each stands for. A kind lists both in its props.
+const PROP_ALIASES: &[(&str, &str)] = &[
+    ("spacing", "gap"),
+    ("rowSpacing", "rowGap"),
+    ("columnSpacing", "columnGap"),
+];
+
+/// The fields of a record that hold a count ([`Value::Int`]) rather than
+/// text.
+const COUNT_FIELDS: &[&str] = &["titleLines", "subtitleLines"];
+
 /// The type a composite prop takes.
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[non_exhaustive]
@@ -249,8 +261,9 @@ pub enum PropType {
     Length,
     /// A list of [`Value::Text`].
     TextList,
-    /// A list of [`Value::Record`]s with these fields (each a text, or
-    /// `Null`).
+    /// A list of [`Value::Record`]s with these fields: each a text, or
+    /// `Null`, except that a line count (`titleLines`, `subtitleLines`) is
+    /// a [`Value::Int`].
     Records(&'static [&'static str]),
 }
 
@@ -297,8 +310,13 @@ impl PropType {
             (PropType::Records(fields), Value::List(items)) => items.iter().all(|item| {
                 matches!(item, Value::Record(entries)
                 if entries.iter().all(|(name, v)| {
-                    fields.contains(&name.as_str())
-                        && matches!(v, Value::Text(_) | Value::Null)
+                    let typed = match v {
+                        Value::Null => true,
+                        Value::Int(_) => COUNT_FIELDS.contains(&name.as_str()),
+                        Value::Text(_) => !COUNT_FIELDS.contains(&name.as_str()),
+                        _ => false,
+                    };
+                    typed && fields.contains(&name.as_str())
                 }))
             }),
             _ => false,
@@ -497,8 +515,15 @@ impl CompositeSpec {
     }
 
     /// The prop named `name`.
+    ///
+    /// Another name for a prop (`spacing` for `gap`) gives that prop, so a
+    /// write to either is a write to it and the last one wins.
     pub fn prop(&self, name: &str) -> Option<&'static PropSpec> {
-        self.props.iter().find(|p| p.name == name)
+        let find = |name: &str| self.props.iter().find(|p| p.name == name);
+        let canonical = PROP_ALIASES.iter().find(|(alias, _)| *alias == name);
+        canonical
+            .and_then(|(_, name)| find(name))
+            .or_else(|| find(name))
     }
 
     /// The slot named `name`.
