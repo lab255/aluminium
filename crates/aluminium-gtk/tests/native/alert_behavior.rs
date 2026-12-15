@@ -37,6 +37,10 @@ pub const CASES: &[Case] = &[
         "window_activation_tells_the_window_manager",
         window_activation_tells_the_window_manager,
     ),
+    (
+        "window_activation_always_takes_the_focus_after_an_older_click",
+        window_activation_always_takes_the_focus_after_an_older_click,
+    ),
 ];
 
 const SETTLE: Duration = Duration::from_millis(400);
@@ -203,6 +207,9 @@ fn a_non_blocking_alert_with_no_window_follows_the_active_one() {
     driver.pump(SETTLE);
     assert!(driver.window(closing).is_none());
     assert!(dialog.is_visible(), "it went with a window not its own");
+    let left = [ONE, TWO].into_iter().find_map(|id| driver.window(id));
+    let left = left.expect("the other window").upcast::<gtk4::Window>();
+    assert_eq!(dialog.transient_for(), Some(left), "over the one left");
     answer(&mut driver, "Notice");
     assert_eq!(logged(), ["Notice: Some(0)"]);
 }
@@ -310,4 +317,24 @@ fn window_activation_tells_the_window_manager() {
         );
     }
     assert!(driver.window(WindowId(4)).expect("the last").is_active());
+}
+
+/// The user's last click is older than their last change of window, so a
+/// window dated with it, as GTK does, would not get the focus.
+fn window_activation_always_takes_the_focus_after_an_older_click() {
+    let mut driver = two_windows();
+    click(&mut driver, "One");
+    driver.activate_window(TWO);
+    driver.pump(SETTLE);
+    assert!(driver.window(TWO).expect("Two").is_active());
+    driver
+        .core()
+        .handle()
+        .run_on_ui(|| {
+            let later = Window::new("Later", || Text::new("hi").into());
+            open_window(later.activation(WindowActivation::Always));
+        })
+        .unwrap();
+    driver.pump(SETTLE);
+    assert!(driver.window(WindowId(3)).expect("Later").is_active());
 }

@@ -595,8 +595,8 @@ fn windowless_notices(shared: &Shared) -> Vec<gtk4::Window> {
 /// `window` closed: take its alert down and drop those queued for it,
 /// reporting nothing.
 pub(super) fn close_window(shared: &Shared, window: WindowId) {
-    // A notice with no window goes over another one first: it would be
-    // destroyed with the one it is transient for.
+    // A notice with no window goes over another one: with the one it is
+    // transient for it would lose its place above the app's windows.
     let closing = {
         let state = shared.state.borrow();
         let entry = state.windows.get(&window);
