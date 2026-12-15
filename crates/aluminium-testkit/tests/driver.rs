@@ -24,6 +24,8 @@ struct Faulty {
     ignore_answers: bool,
     /// List the platform's context menus upside down.
     reverse_menus: bool,
+    /// Ignore the mouse wheel.
+    stuck: bool,
     /// Report every window as unverifiable.
     no_window_readback: bool,
     /// Leave this widget out of the mounted native tree, as a backend that
@@ -51,6 +53,7 @@ impl Faulty {
             ignore_presses: false,
             ignore_answers: false,
             reverse_menus: false,
+            stuck: false,
             no_window_readback: false,
             unmounted: None,
             shifted: None,
@@ -107,6 +110,13 @@ impl TestDriverExt for Faulty {
             }
             _ => self.inner.input(input),
         }
+    }
+    /// Moves the shifted widget 1000 points a notch.
+    fn wheel(&mut self, _: WindowId, _: (f32, f32), notches: i32) -> Result<(), String> {
+        if let Some((_, dy)) = self.shifted.as_mut().filter(|_| !self.stuck) {
+            *dy += 1000.0 * notches as f32;
+        }
+        Ok(())
     }
     fn watch_context_menus(&mut self) -> Result<(), String> {
         self.inner.watch_context_menus()
@@ -749,6 +759,45 @@ fn a_drop_down_is_pressed_where_the_platform_shows_it() {
             shadow.y + 100.0 + shadow.height / 2.0
         )]
     );
+}
+
+/// A drop-down below the visible part of its scroll view (`theme-rs`'s
+/// density, on Windows) is scrolled to before it is pressed, as a user
+/// must; a press where it is would land on nothing.
+#[test]
+fn a_drop_down_out_of_view_is_scrolled_to() {
+    use aluminium_core::theme::{ControlStyle, ThemeScope};
+    let app = || {
+        App::new().window(
+            Window::new("w", || {
+                let choice = signal(0usize);
+                let select = Select::new(["Apple", "Banana"]).bind(choice);
+                Scroll::new(ThemeScope::control_style(
+                    ControlStyle::Themed,
+                    Column::new().child(select.test_id("fruit")),
+                ))
+                .into()
+            })
+            .size(480.0, 360.0),
+        )
+    };
+    let choose = |stuck| {
+        let mut target = DriverTarget::new(Faulty::new(app()), app());
+        target.compare = false;
+        let id = Locator::test_id("fruit")
+            .resolve(&target.shadow.tree())
+            .expect("the drop-down");
+        target.driver.shifted = Some((id, 2000.0));
+        target.driver.stuck = stuck;
+        let scenario = Scenario::new("fruit", app).select(Locator::test_id("fruit"), 1);
+        let result = run(&scenario, &mut target).map(drop).map_err(|e| e.message);
+        (result, target.driver.presses.len())
+    };
+    assert_eq!(choose(false), (Ok(()), 1));
+    let (result, presses) = choose(true);
+    let error = result.expect_err("it never came into view");
+    assert!(error.contains("the wheel does not bring it in"), "{error}");
+    assert_eq!(presses, 0);
 }
 
 /// Astra's reproduction: a driver with a 14pt body font and a builder that

@@ -49,7 +49,7 @@ use crate::scenario::{Field, Input, Motion, PointerPress, ScenarioTarget, Window
 use crate::tree::{frame, Tree, WindowInfo};
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
-use aluminium_core::{App, NativeParent, PointerButton, WidgetId, WidgetKind, WindowId};
+use aluminium_core::{App, NativeParent, PointerButton, Rect, WidgetId, WidgetKind, WindowId};
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
@@ -154,6 +154,14 @@ pub trait TestDriverExt: BackendTestDriver {
     /// the driver does not say, and the shadow keeps the core's defaults.
     fn installed_metrics(&self) -> Option<std::rc::Rc<dyn aluminium_core::PlatformMetrics>> {
         None
+    }
+
+    /// Turn the mouse wheel `notches` (positive: up, towards the start) with
+    /// the pointer at `(x, y)` in `window`'s content. The default refuses as
+    /// a missing hook.
+    fn wheel(&mut self, window: WindowId, at: (f32, f32), notches: i32) -> Result<(), String> {
+        let _ = (window, at, notches);
+        Err(aluminium_core::inspect::missing_hook("wheel"))
     }
 
     /// Forget the context menus opened so far: [`opened_context_menu`]
@@ -312,6 +320,8 @@ const REST_FRAMES: usize = 4;
 const REST_LIMIT: usize = 120;
 /// How long a pressed drop-down's menu may take to open.
 const MENU_LIMIT: Duration = Duration::from_secs(2);
+/// How many wheel notches may bring a widget into view.
+const WHEEL_LIMIT: usize = 200;
 
 /// Runs scenarios against a native backend through its test driver.
 pub struct DriverTarget<D> {
@@ -564,6 +574,56 @@ impl<D: TestDriverExt> DriverTarget<D> {
         Ok(())
     }
 
+    /// The window of `id` and the point at its centre, once every scroll
+    /// view around it shows that point: a pointer cannot press what is
+    /// scrolled out of view, so the wheel is turned over the scroll view
+    /// first, a notch at a time, as a user would.
+    fn scroll_to(&mut self, id: WidgetId) -> Result<(WindowId, (f32, f32)), String> {
+        let centre = |r: Rect| (r.x + r.width / 2.0, r.y + r.height / 2.0);
+        let tree = self.driver_tree();
+        let mut scrolls = Vec::new();
+        let mut parent = tree.node(id).map(|n| n.parent);
+        while let Some(up) = parent {
+            if let NativeParent::ScrollContent(scroll) = up {
+                scrolls.push(scroll);
+            }
+            parent = crate::tree::container_of(up)
+                .and_then(|c| tree.node(c))
+                .map(|n| n.parent);
+        }
+        let mut before = None;
+        for _ in 0..WHEEL_LIMIT {
+            let (window, frame) = ScenarioTarget::window_frame(self, id).map_err(refused)?;
+            let at = centre(frame);
+            // The outermost scroll view that hides it.
+            let mut hidden_by = None;
+            for scroll in scrolls.iter().rev() {
+                let (_, view) = ScenarioTarget::window_frame(self, *scroll).map_err(refused)?;
+                if at.1 < view.y || at.1 >= view.y + view.height {
+                    hidden_by = Some((*scroll, view));
+                    break;
+                }
+            }
+            let Some((scroll, view)) = hidden_by else {
+                return Ok((window, at));
+            };
+            if before == Some(at) {
+                return Err(format!(
+                    "{id} is out of view in {scroll}, and the wheel does not bring it in"
+                ));
+            }
+            before = Some(at);
+            let notches = if at.1 < view.y { 1 } else { -1 };
+            self.driver
+                .wheel(window, centre(view), notches)
+                .map_err(refused)?;
+            self.driver.pump(self.settle);
+        }
+        Err(format!(
+            "{id} is still out of view after {WHEEL_LIMIT} notches of the wheel"
+        ))
+    }
+
     /// The platform's half of [`select_in_drop_down`](Self::select_in_drop_down):
     /// press `id` with its menu's answer `path` armed, and require the menu
     /// it opens to list `items`.
@@ -573,8 +633,7 @@ impl<D: TestDriverExt> DriverTarget<D> {
         path: &[String],
         items: &[String],
     ) -> Result<(), String> {
-        let (window, frame) = ScenarioTarget::window_frame(self, id).map_err(refused)?;
-        let (x, y) = (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0);
+        let (window, (x, y)) = self.scroll_to(id)?;
         self.driver.watch_context_menus()?;
         let press = PointerPress::new(PointerButton::Primary);
         for input in [

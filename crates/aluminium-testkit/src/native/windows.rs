@@ -395,6 +395,36 @@ impl BackendTestDriver for NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
+    /// `WM_MOUSEWHEEL` to the top-level window with the point in screen
+    /// coordinates, as Windows delivers it to the active window; the
+    /// backend routes it to what is under that point.
+    fn wheel(&mut self, window: WindowId, at: (f32, f32), notches: i32) -> Result<(), String> {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::Graphics::Gdi::ClientToScreen;
+        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_MOUSEWHEEL};
+        let hwnd = self.hwnd(window).ok_or("no such window")?;
+        let scale = self.window_scale(window);
+        let mut point = POINT {
+            x: (at.0 * scale).round() as i32,
+            y: (at.1 * scale).round() as i32,
+        };
+        let delta = (notches.clamp(-200, 200) * 120) as i16 as u16 as usize;
+        // SAFETY: a live window of this thread; point is valid for writes.
+        unsafe {
+            if !ClientToScreen(hwnd, &mut point).as_bool() {
+                return Err("ClientToScreen failed".into());
+            }
+            let packed = (point.y as i16 as u16 as isize) << 16 | (point.x as i16 as u16 as isize);
+            SendMessageW(
+                hwnd,
+                WM_MOUSEWHEEL,
+                Some(WPARAM(delta << 16)),
+                Some(LPARAM(packed)),
+            );
+        }
+        Ok(())
+    }
+
     fn watch_context_menus(&mut self) -> Result<(), String> {
         self.menu_watch = Some(MenuWatch::start());
         Ok(())

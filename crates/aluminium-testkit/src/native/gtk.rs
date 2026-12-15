@@ -516,6 +516,11 @@ impl TestDriverExt for NativeDriver {
         Some(shown.into_iter().map(|(_, title)| title).collect())
     }
 
+    fn wheel(&mut self, window: WindowId, at: (f32, f32), notches: i32) -> Result<(), String> {
+        self.driver
+            .wheel(window, at, notches > 0, notches.unsigned_abs())
+    }
+
     fn watch_context_menus(&mut self) -> Result<(), String> {
         self.opened_menu = None;
         Ok(())

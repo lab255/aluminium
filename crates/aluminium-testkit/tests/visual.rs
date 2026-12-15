@@ -353,9 +353,16 @@ fn spawn(name: &str, out: &Path) -> Result<(), String> {
                 return if status.success() {
                     Ok(())
                 } else {
-                    let tail: Vec<&str> = stderr.lines().rev().take(15).collect();
-                    let tail: Vec<&str> = tail.into_iter().rev().collect();
-                    Err(format!("exited with {status}:\n{}", tail.join("\n")))
+                    // The reason comes first and the tree after it; a crash
+                    // says why at the end.
+                    let lines: Vec<&str> = stderr.lines().collect();
+                    let shown = if lines.len() > 20 {
+                        let (head, tail) = (&lines[..10], &lines[lines.len() - 10..]);
+                        [head, &["…"], tail].concat()
+                    } else {
+                        lines
+                    };
+                    Err(format!("exited with {status}:\n{}", shown.join("\n")))
                 };
             }
             None if started.elapsed() > CHILD_TIMEOUT => {
