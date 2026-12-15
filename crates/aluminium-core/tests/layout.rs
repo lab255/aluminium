@@ -637,3 +637,113 @@ fn unsupported_then_mono_family_at_creation_measures_mono() {
         .font_family(FontFamily::Mono);
     assert_eq!(created_label_width(label), Some(84.0));
 }
+
+/// Appliance: a web view or log view stayed 320pt wide in a column, and
+/// its default height in a row, whatever space it was given. It takes all
+/// of it unless told otherwise.
+#[test]
+fn a_web_view_and_a_log_view_fill_the_space_they_are_given() {
+    use aluminium_core::view::{LogHandle, LogView, WebView};
+    use aluminium_core::{Align, WidgetKind};
+    type Make = fn(Option<(f32, f32)>, Option<Align>) -> View;
+    fn web(size: Option<(f32, f32)>, align: Option<Align>) -> View {
+        let mut v = WebView::new("about:blank");
+        if let Some((w, h)) = size {
+            v = v.width(w).height(h);
+        }
+        match align {
+            Some(a) => v.align_self(a).into(),
+            None => v.into(),
+        }
+    }
+    fn log(size: Option<(f32, f32)>, align: Option<Align>) -> View {
+        let mut v = LogView::new(&LogHandle::new());
+        if let Some((w, h)) = size {
+            v = v.width(w).height(h);
+        }
+        match align {
+            Some(a) => v.align_self(a).into(),
+            None => v.into(),
+        }
+    }
+    let kinds: [(WidgetKind, Make, (f32, f32)); 2] = [
+        (WidgetKind::WebView, web, (320.0, 240.0)),
+        (WidgetKind::LogView, log, (320.0, 160.0)),
+    ];
+    for (kind, make, natural) in kinds {
+        let size = |width: f32, view: &dyn Fn() -> View| {
+            let root = std::cell::RefCell::new(Some(view()));
+            let ui = HeadlessUi::new(
+                App::new().window(
+                    Window::new("t", move || root.borrow_mut().take().expect("built once"))
+                        .size(width, 500.0),
+                ),
+            );
+            let (id, _) = ui
+                .widgets
+                .iter()
+                .find(|(_, w)| w.kind == kind)
+                .expect("the view");
+            let f = ui.absolute_frame(*id);
+            (f.width, f.height)
+        };
+        for width in [200.0, 700.0] {
+            assert_eq!(
+                size(width, &|| make(None, None)),
+                (width, 500.0),
+                "{kind:?}"
+            );
+            assert_eq!(
+                size(width, &|| Column::new().child(make(None, None)).into()),
+                (width, 500.0),
+                "{kind:?} in a column"
+            );
+            assert_eq!(
+                size(width, &|| Row::new().grow().child(make(None, None)).into()),
+                (width, 500.0),
+                "{kind:?} in a row"
+            );
+        }
+        // The overrides: a size of its own, and not stretching.
+        assert_eq!(
+            size(700.0, &|| Column::new()
+                .child(Column::new().child(make(Some((300.0, 90.0)), None)))
+                .into()),
+            (300.0, 90.0),
+            "{kind:?} with a size"
+        );
+        assert_eq!(
+            size(700.0, &|| Column::new()
+                .child(Column::new().child(make(None, Some(Align::Start))))
+                .into()),
+            natural,
+            "{kind:?} not stretched, in content-sized space: its natural size"
+        );
+        // In a scroll view there is no height to fill: its natural one,
+        // at the width there is.
+        assert_eq!(
+            size(700.0, &|| Scroll::new(
+                Column::new()
+                    .child(make(None, None))
+                    .child(Text::new("tall").height(900.0))
+            )
+            .into()),
+            (700.0, natural.1),
+            "{kind:?} in a scroll view"
+        );
+        // Under a header in nested columns it takes what is left, however
+        // little: nothing overflows the window.
+        assert_eq!(
+            size(200.0, &|| Column::new()
+                .child(
+                    Column::new()
+                        .grow()
+                        .child(Text::new("header").min_height(450.0))
+                        .child(make(None, None))
+                )
+                .into()),
+            (200.0, 50.0),
+            "{kind:?} under a header"
+        );
+    }
+}

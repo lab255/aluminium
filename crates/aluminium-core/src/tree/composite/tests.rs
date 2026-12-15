@@ -423,6 +423,55 @@ fn a_slotted_primitive_keeps_its_widget_when_its_owner_re_renders() {
     assert!(ui.has_text("State"));
 }
 
+/// A list's rows take the line counts the client sets: one line each when
+/// unset, every line for 0, and one again for a count that is none.
+#[test]
+fn a_lists_rows_take_the_clients_line_counts() {
+    let limits = |title: Option<i64>, subtitle: Option<i64>| {
+        let mut ops = vec![
+            create(1, "List"),
+            prop(
+                1,
+                "items",
+                Value::List(vec![Value::Record(vec![
+                    ("title".into(), text("A title")),
+                    ("subtitle".into(), text("A subtitle")),
+                ])]),
+            ),
+        ];
+        ops.extend(title.map(|n| prop(1, "titleLines", Value::Int(n))));
+        ops.extend(subtitle.map(|n| prop(1, "subtitleLines", Value::Int(n))));
+        ops.push(open(1));
+        let ui = client(&ops);
+        let limit = |text: &str| ui.widgets[&ui.find_by_text(text).unwrap()].line_limit;
+        (limit("A title"), limit("A subtitle"))
+    };
+    assert_eq!(limits(None, None), (1, 1));
+    assert_eq!(limits(Some(2), Some(0)), (2, 0));
+    assert_eq!(limits(None, Some(3)), (1, 3));
+    assert_eq!(limits(Some(-1), None), (1, 1));
+}
+
+/// A log view wraps unless the client turns it off.
+#[test]
+fn a_log_views_wrap_reaches_the_widget() {
+    let wraps = |wrap: Option<bool>| {
+        let mut ops = vec![create(1, "LogView")];
+        ops.extend(wrap.map(|w| prop(1, "wrap", Value::Bool(w))));
+        ops.push(open(1));
+        let ui = client(&ops);
+        let (_, log) = ui
+            .widgets
+            .iter()
+            .find(|(_, w)| w.kind == crate::protocol::WidgetKind::LogView)
+            .expect("a log view");
+        log.wrap
+    };
+    assert!(wraps(None), "the default");
+    assert!(wraps(Some(true)));
+    assert!(!wraps(Some(false)));
+}
+
 /// Click the list row titled `title`.
 fn click_row(ui: &mut HeadlessUi, title: &str) {
     use crate::protocol::{Modifiers, PointerButton};

@@ -8,7 +8,7 @@ use crate::components::content::{
 use crate::reactive::{effect, signal, untrack};
 use crate::theme::{FormContext, FormStyle};
 use crate::tree::composite::{
-    Composite, CompositeSpec, PropDefault, PropSpec, PropType, SlotChild, SlotSpec,
+    Composite, CompositeSpec, PropDefault, PropSpec, PropType, SlotChild, SlotSpec, Value,
 };
 use crate::tree::NodeEventKind;
 use crate::view::Column;
@@ -205,10 +205,19 @@ pub(crate) static GROUP: CompositeSpec =
 
 const ROW_FIELDS: &[&str] = &["key", "title", "subtitle", "icon"];
 
+/// The line count prop `name`: 1 when unset or not a count.
+fn lines(c: &Composite, name: &str) -> u32 {
+    match c.value(name) {
+        Value::Int(n) => u32::try_from(n).unwrap_or(1),
+        _ => 1,
+    }
+}
+
 pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
     "List",
     "components::content::List",
     |c| {
+        let (title_lines, subtitle_lines) = (lines(c, "titleLines"), lines(c, "subtitleLines"));
         let items: Vec<ListItem<String>> = c
             .records("items")
             .into_iter()
@@ -216,7 +225,9 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
             .map(|(i, record)| {
                 let title = record.text("title").unwrap_or_default();
                 let key = record.text("key").unwrap_or_else(|| i.to_string());
-                let mut row = ListRowProps::new(title);
+                let mut row = ListRowProps::new(title)
+                    .title_lines(title_lines)
+                    .subtitle_lines(subtitle_lines);
                 if let Some(subtitle) = record.text("subtitle") {
                     row = row.subtitle(subtitle);
                 }
@@ -306,6 +317,18 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
         PropType::TextList,
         PropDefault::Null,
         "The row key of each `accessory` slot child, in order.",
+    ),
+    PropSpec::new(
+        "titleLines",
+        PropType::Int,
+        PropDefault::Int(1),
+        "The most lines a row's title shows, the rest cut with an ellipsis (0 for every line).",
+    ),
+    PropSpec::new(
+        "subtitleLines",
+        PropType::Int,
+        PropDefault::Int(1),
+        "The most lines a row's subtitle shows, the rest cut with an ellipsis (0 for every line).",
     ),
 ])
 .slots(&[

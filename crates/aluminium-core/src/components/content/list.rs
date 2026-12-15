@@ -13,7 +13,7 @@ use super::slot::{self, tagged, tags, Bound, Slot};
 use super::style;
 use crate::protocol::{
     AccessibilityRole, ColorValue, ControlSize, Icon, Key, Modifiers, PointerButton, PointerEvent,
-    PointerPhase, Prop,
+    PointerPhase, Prop, Truncation,
 };
 use crate::reactive::{effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 use crate::runtime::FocusHandle;
@@ -348,7 +348,7 @@ impl<K: Eq + Hash + Clone + 'static> List<K> {
 }
 
 /// The props of a [`ListRow`].
-#[derive(Clone, PartialEq, Debug, Default)]
+#[derive(Clone, PartialEq, Debug)]
 #[non_exhaustive]
 pub struct ListRowProps {
     /// The row's title, and its accessible name.
@@ -356,6 +356,12 @@ pub struct ListRowProps {
     /// A second line in the secondary colour, and the row's accessible
     /// description.
     pub subtitle: Option<String>,
+    /// The most lines the title shows; what does not fit is cut with an
+    /// ellipsis. One by default, `0` for every line.
+    pub title_lines: u32,
+    /// The most lines the subtitle shows, as
+    /// [`title_lines`](Self::title_lines).
+    pub subtitle_lines: u32,
     /// The icon at the leading edge, at the row icon size.
     pub icon: Option<RowIcon>,
     /// Whether the row is shown but unavailable: dimmed, never selected
@@ -365,6 +371,20 @@ pub struct ListRowProps {
     pub disabled: bool,
     /// A stable identifier for UI tests on the row. Never read aloud.
     pub test_id: Option<String>,
+}
+
+impl Default for ListRowProps {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            subtitle: None,
+            title_lines: 1,
+            subtitle_lines: 1,
+            icon: None,
+            disabled: false,
+            test_id: None,
+        }
+    }
 }
 
 impl ListRowProps {
@@ -377,6 +397,20 @@ impl ListRowProps {
 
     pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
         self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    /// Show up to `lines` lines of the title, `0` for all of them (see
+    /// [`ListRowProps::title_lines`]).
+    pub fn title_lines(mut self, lines: u32) -> Self {
+        self.title_lines = lines;
+        self
+    }
+
+    /// Show up to `lines` lines of the subtitle, `0` for all of them (see
+    /// [`ListRowProps::title_lines`]).
+    pub fn subtitle_lines(mut self, lines: u32) -> Self {
+        self.subtitle_lines = lines;
         self
     }
 
@@ -513,6 +547,11 @@ fn row_icon(
 
 /// One row of a [`List`]: an optional icon, a title, an optional subtitle,
 /// and an optional trailing accessory (a checkbox, a badge, a button).
+///
+/// The accessory is always whole: the texts take the width it leaves. Each
+/// is one line, cut with an ellipsis, unless
+/// [`title_lines`](Self::title_lines) or
+/// [`subtitle_lines`](Self::subtitle_lines) gives it more.
 pub struct ListRow {
     /// The row's props.
     pub props: ListRowProps,
@@ -533,6 +572,20 @@ impl ListRow {
 
     pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
         self.props.subtitle = Some(subtitle.into());
+        self
+    }
+
+    /// Show up to `lines` lines of the title and cut the rest with an
+    /// ellipsis: one by default, `0` for every line. The row grows to fit.
+    pub fn title_lines(mut self, lines: u32) -> Self {
+        self.props.title_lines = lines;
+        self
+    }
+
+    /// Show up to `lines` lines of the subtitle and cut the rest with an
+    /// ellipsis: one by default, `0` for every line. The row grows to fit.
+    pub fn subtitle_lines(mut self, lines: u32) -> Self {
+        self.props.subtitle_lines = lines;
         self
     }
 
@@ -1546,6 +1599,24 @@ fn gap_before<K: Eq + Hash + Clone + 'static>(
         .into()
 }
 
+/// How much more readily a row's texts shrink than its accessory, per
+/// point of width: enough that the accessory's share of any shortage is
+/// far below a device pixel. The accessory can be any view, so it cannot
+/// be told not to shrink; it gives way only once the texts have no width
+/// left.
+const TEXT_SHRINK: f32 = 1e6;
+
+/// `text` showing at most `lines` lines, the last cut with an ellipsis
+/// when there is more (`0`: every line).
+fn limit_lines(text: Text, lines: u32) -> Text {
+    let text = text.line_limit(lines);
+    match lines {
+        0 => text.wrap(),
+        1 => text.truncation(Truncation::End),
+        _ => text.wrap().truncation(Truncation::End),
+    }
+}
+
 fn row_view<K: Eq + Hash + Clone + 'static>(
     state: &Rc<State<K>>,
     key: K,
@@ -1573,7 +1644,7 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
         Rc::new(move || state.row_state(&key))
     };
     let sample = Prop::TextColor(None);
-    let title = Text::new(props.title.clone())
+    let title = limit_lines(Text::new(props.title.clone()), props.title_lines)
         .text_style(TextRole::Body)
         .a11y_hidden(true);
     let mut texts: Vec<View> = vec![row_prop(title, sample.clone(), look, &row_state, |p| {
@@ -1581,7 +1652,7 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
     })
     .into()];
     if let Some(subtitle) = &props.subtitle {
-        let subtitle = Text::new(subtitle.clone())
+        let subtitle = limit_lines(Text::new(subtitle.clone()), props.subtitle_lines)
             .text_style(TextRole::Footnote)
             .a11y_hidden(true);
         texts.push(
@@ -1606,7 +1677,11 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
         if let Some(icon) = &props.icon {
             content = content.child(row_icon(icon, l.icon, look, &row_state));
         }
-        content = content.child(Column::new().grow().children(texts));
+        let mut text_column = Column::new().grow().min_width(0.0).children(texts);
+        // The texts give up all the width the row is short of, so the
+        // accessory keeps its own.
+        text_column.el_mut().style.flex_shrink = TEXT_SHRINK;
+        content = content.child(text_column);
         if let Some(accessory) = accessory {
             content = content.child(accessory);
         }

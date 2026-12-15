@@ -254,7 +254,7 @@ fn is_measured(kind: WidgetKind) -> bool {
             | WidgetKind::RadioGroup
             | WidgetKind::Select
             | WidgetKind::Shape
-    )
+    ) || layout::fills_its_space(kind)
 }
 
 pub(crate) fn is_editable(kind: ElementKind) -> bool {
@@ -631,6 +631,8 @@ impl Tree {
             if is_measured(wkind) {
                 let text = props
                     .iter()
+                    // A log's text can be long, and does not size it.
+                    .filter(|_| !layout::fills_its_space(wkind))
                     .find_map(|p| match p {
                         Prop::Text(t) => Some(t.clone()),
                         _ => None,

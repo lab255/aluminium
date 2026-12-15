@@ -103,7 +103,7 @@ pub(crate) struct MeasureCtx {
 
 /// The native widget an element kind becomes, if any (`Column`, `Row` and
 /// `Spacer` are virtual).
-fn widget_kind(kind: ElementKind) -> Option<WidgetKind> {
+pub(crate) fn widget_kind(kind: ElementKind) -> Option<WidgetKind> {
     Some(match kind {
         ElementKind::Label => WidgetKind::Label,
         ElementKind::Button => WidgetKind::Button,
@@ -185,6 +185,15 @@ pub(crate) fn divider_axis(taffy_style: &mut taffy::Style, s: &Style, parent_is_
     }
 }
 
+/// Whether `kind` is a view onto content of any size (a page, a log)
+/// rather than a control with a size of its own: it takes the space its
+/// container gives it, and its default size is only its natural size, for
+/// where there is none to take (a scroll view's height, an `align` other
+/// than stretch).
+pub(crate) fn fills_its_space(kind: WidgetKind) -> bool {
+    matches!(kind, WidgetKind::WebView | WidgetKind::LogView)
+}
+
 /// Default frame size for controls whose style leaves an axis `Auto`, from
 /// the platform's [`ControlMetrics`]. Text fields grow with their font (see
 /// [`ControlMetrics::height_per_font_point`]); kinds without a default size
@@ -202,6 +211,11 @@ fn default_size(
     let Some(kind) = widget_kind(kind) else {
         return (auto(), auto());
     };
+    // Its default size is its natural one, which [`measure`] gives it where
+    // nothing else sizes it; a fixed size would keep it from stretching.
+    if fills_its_space(kind) {
+        return (auto(), auto());
+    }
     let m = control_metrics(kind, style.control_size, metrics);
     let font_size = style.text_style(metrics).size;
     let body_size = metrics.body_font().size;
@@ -355,6 +369,16 @@ pub(crate) fn to_taffy(
         };
     }
 
+    // Like a scroll view, it shows part of its content in any frame.
+    if s.control_kind.is_none() && widget_kind(kind).is_some_and(fills_its_space) {
+        if s.min_width == Dim::Auto {
+            style.min_size.width = length(0.0_f32);
+        }
+        if s.min_height == Dim::Auto {
+            style.min_size.height = length(0.0_f32);
+        }
+    }
+
     // Containers default to stretching children on the cross axis, matching
     // what stack layouts do on every native platform.
     if matches!(
@@ -496,6 +520,21 @@ pub(crate) fn measure(
         return taffy::Size {
             width: known.width.unwrap_or(natural.width),
             height: known.height.unwrap_or(natural.height),
+        };
+    }
+    if fills_its_space(ctx.kind) {
+        let m = control_metrics(ctx.kind, ctx.control_size, metrics);
+        // It can be as narrow as its container: what it shows wraps or
+        // scrolls. Its height is kept in a scroll view's content, whose
+        // own height is its children's least; where there is a height to
+        // fill it can shrink to nothing too (`to_taffy`).
+        let width = match available.width {
+            AvailableSpace::MinContent => 0.0,
+            _ => m.default_width.unwrap_or(0.0),
+        };
+        return taffy::Size {
+            width: known.width.unwrap_or(width),
+            height: known.height.or(m.default_height).unwrap_or(0.0),
         };
     }
     let insets = chrome(ctx, metrics);

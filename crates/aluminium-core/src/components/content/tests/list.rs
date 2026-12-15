@@ -3,11 +3,11 @@
 use super::{run, tagged, IDIOMS};
 use crate::components::content::{tags, EmptyState, List, ListRow, TYPEAHEAD_TIMEOUT_MS};
 use crate::headless::HeadlessUi;
-use crate::protocol::{Event, Key, Modifiers, Mutation, PointerButton, WidgetId};
+use crate::protocol::{Event, Key, Modifiers, Mutation, PointerButton, WidgetId, WidgetKind};
 use crate::reactive::{signal, Signal};
 use crate::runtime::UiCore;
 use crate::theme::Theme;
-use crate::view::{Menu, MenuItem, View};
+use crate::view::{Button, Menu, MenuItem, View};
 use crate::{App, Window};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -1511,4 +1511,215 @@ fn a_disabled_row_has_no_context_menu() {
     assert!(ui.context_menu.is_none(), "no menu shown");
     ui.request_context_menu(row_widget(&ui, "vm 1"), 4.0, 4.0);
     assert_eq!(log.borrow().menus, vec![vec![1]]);
+}
+
+// ---------------------------------------------------------------------------
+// Long text (wave 5, phase 5b-1)
+
+/// 400 characters of words.
+fn long_words() -> String {
+    "Waiting for the build host to answer. "
+        .chars()
+        .cycle()
+        .take(400)
+        .collect()
+}
+
+/// The window widths long rows are checked at.
+const WIDTHS: [f32; 3] = [320.0, 720.0, 1200.0];
+
+/// One `row` in a list `width` points wide.
+fn one_row(theme: Theme, width: f32, row: impl Fn() -> ListRow + 'static) -> HeadlessUi {
+    let row = Rc::new(row);
+    run(theme, width, 400.0, move || {
+        let row = row.clone();
+        List::new(|| vec![1u32], |i| *i, move |_| row()).into()
+    })
+}
+
+/// The only button's frame, and whether all of it is inside the window.
+fn button_frame(ui: &HeadlessUi) -> crate::protocol::Rect {
+    let mut buttons = ui
+        .widgets
+        .iter()
+        .filter(|(_, w)| w.kind == WidgetKind::Button);
+    let (&id, _) = buttons.next().expect("a button");
+    assert!(buttons.next().is_none(), "one button");
+    ui.absolute_frame(id)
+}
+
+/// The label showing `text`.
+fn label<'a>(ui: &'a HeadlessUi, text: &str) -> (&'a crate::headless::FakeWidget, f32) {
+    let (id, widget) = ui
+        .widgets
+        .iter()
+        .find(|(_, w)| w.kind == WidgetKind::Label && w.text == text)
+        .expect("a label with the text");
+    (widget, ui.absolute_frame(*id).x)
+}
+
+/// Appliance's bug: a long title or subtitle pushed the row's accessory
+/// out of the window. The accessory keeps the width it has in a short
+/// row, inside the window, and the texts end before it.
+#[test]
+fn long_text_never_moves_or_narrows_a_rows_accessory() {
+    // A path or a hash has nowhere to break.
+    for (what, text) in [("words", long_words()), ("one word", "x".repeat(400))] {
+        for (name, theme) in IDIOMS {
+            for width in WIDTHS {
+                for icon in [false, true] {
+                    for lines in [1, 3, 0] {
+                        let build = move |title: String, subtitle: String| {
+                            let row = ListRow::new(title)
+                                .subtitle(subtitle)
+                                .title_lines(lines)
+                                .subtitle_lines(lines)
+                                .accessory(Button::new("Connect"));
+                            if icon {
+                                row.icon(crate::protocol::Icon::Settings)
+                            } else {
+                                row
+                            }
+                        };
+                        let short = one_row(theme(), width, move || {
+                            build("Build host".into(), "Ready".into())
+                        });
+                        let expected = button_frame(&short);
+                        let case = format!("{name} {width}pt icon={icon} lines={lines} {what}");
+                        assert!(expected.x + expected.width <= width, "{case}");
+                        for (title, subtitle) in [
+                            (text.clone(), "Ready".to_string()),
+                            ("Build host".to_string(), text.clone()),
+                            (text.clone(), text.clone()),
+                        ] {
+                            let (t, s) = (title.clone(), subtitle.clone());
+                            let ui = one_row(theme(), width, move || build(t.clone(), s.clone()));
+                            let button = button_frame(&ui);
+                            assert_eq!(
+                                (button.x, button.width),
+                                (expected.x, expected.width),
+                                "{case}: the accessory is whole and where a short row has it"
+                            );
+                            for shown in [&title, &subtitle] {
+                                let (widget, x) = label(&ui, shown);
+                                assert!(
+                                    x + widget.frame.width <= button.x,
+                                    "{case}: the text ends before the accessory"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Without an accessory the texts still stay inside the row.
+#[test]
+fn long_text_stays_inside_a_row_without_an_accessory() {
+    for (name, theme) in IDIOMS {
+        for width in WIDTHS {
+            for icon in [false, true] {
+                let text = long_words();
+                let t = text.clone();
+                let ui = one_row(theme(), width, move || {
+                    let row = ListRow::new(t.clone());
+                    if icon {
+                        row.icon(crate::protocol::Icon::Settings)
+                    } else {
+                        row
+                    }
+                });
+                let (widget, x) = label(&ui, &text);
+                assert!(
+                    x + widget.frame.width <= width,
+                    "{name} {width}pt icon={icon}"
+                );
+            }
+        }
+    }
+}
+
+/// Title and subtitle are one line each, cut with an ellipsis, unless the
+/// row asks for more; 0 is every line.
+#[test]
+fn a_rows_texts_take_the_lines_they_are_given() {
+    use crate::protocol::Truncation;
+    for (name, theme) in IDIOMS {
+        for accessory in [false, true] {
+            let heights = |title_lines: Option<u32>, subtitle_lines: Option<u32>| {
+                let (title, subtitle) = (long_words(), format!("{}.", long_words()));
+                let (t, s) = (title.clone(), subtitle.clone());
+                let ui = one_row(theme(), 320.0, move || {
+                    let mut row = ListRow::new(t.clone()).subtitle(s.clone());
+                    if let Some(n) = title_lines {
+                        row = row.title_lines(n);
+                    }
+                    if let Some(n) = subtitle_lines {
+                        row = row.subtitle_lines(n);
+                    }
+                    if accessory {
+                        row = row.accessory(Button::new("Connect"));
+                    }
+                    row
+                });
+                for (text, lines) in [(&title, title_lines), (&subtitle, subtitle_lines)] {
+                    let (widget, _) = label(&ui, text);
+                    let lines = lines.unwrap_or(1);
+                    assert_eq!(widget.line_limit, lines, "{name}");
+                    let cut = if lines == 0 {
+                        Truncation::None
+                    } else {
+                        Truncation::End
+                    };
+                    assert_eq!(widget.truncation, cut, "{name}: {lines} lines");
+                }
+                (
+                    label(&ui, &title).0.frame.height,
+                    label(&ui, &subtitle).0.frame.height,
+                )
+            };
+            let (title, subtitle) = heights(None, None);
+            assert_eq!(heights(Some(1), Some(1)), (title, subtitle), "{name}");
+            assert_eq!(heights(Some(2), None), (2.0 * title, subtitle), "{name}");
+            assert_eq!(heights(None, Some(3)), (title, 3.0 * subtitle), "{name}");
+            let all = heights(Some(0), Some(0));
+            assert!(
+                all.0 > 3.0 * title && all.1 > 3.0 * subtitle,
+                "{name}: 0 shows every line: {all:?}"
+            );
+        }
+    }
+}
+
+/// A line break in the text does not make a one-line title taller.
+#[test]
+fn a_line_break_does_not_add_a_line_to_a_row() {
+    let height = |text: &'static str| {
+        let ui = one_row(Theme::system(), 320.0, move || ListRow::new(text));
+        label(&ui, text).0.frame.height
+    };
+    assert_eq!(height("First\nSecond\nThird"), height("First"));
+}
+
+/// With room for both, an accessory that grows takes only what the texts'
+/// natural width leaves: nothing is cut while there is space.
+#[test]
+fn a_growing_accessory_does_not_cut_a_title_that_fits() {
+    let title = "A title that fits in the row";
+    let natural = {
+        let ui = run(Theme::system(), 720.0, 400.0, move || {
+            crate::view::Row::new()
+                .child(crate::view::Text::new(title).text_style(crate::theme::TextRole::Body))
+                .into()
+        });
+        let width = label(&ui, title).0.frame.width;
+        width
+    };
+    let ui = one_row(Theme::system(), 360.0, move || {
+        ListRow::new(title).accessory(Button::new("Connect").grow())
+    });
+    let width = label(&ui, title).0.frame.width;
+    assert!(width >= natural, "{width} of {natural}");
 }

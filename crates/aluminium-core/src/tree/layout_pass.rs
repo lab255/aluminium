@@ -223,7 +223,8 @@ pub(crate) fn invalidate_measurements(tree: &mut Tree, key: LKey) {
     tree.layout_dirty = true;
 }
 
-/// Returns whether the subtree at `key` contains a `Scroll`, and relaxes the
+/// Returns whether the subtree at `key` contains a `Scroll` (or another view
+/// that scrolls what it shows, a web view or a log view), and relaxes the
 /// implicit min-content minimum height (auto → 0) on every `Column`/`Row`
 /// ancestor of one that lies in a height-bounded region. Only `auto`
 /// minimums are touched — an explicit `min_height` from the user survives —
@@ -258,7 +259,9 @@ fn relax_scroll_ancestors(
     }
     #[cfg(test)]
     RELAX_VISITS.with(|n| n.set(n.get() + 1));
-    let mut contains = kind == ElementKind::Scroll;
+    // A web view or a log view is a viewport of its own, like a scroll view.
+    let mut contains = kind == ElementKind::Scroll
+        || layout::widget_kind(kind).is_some_and(layout::fills_its_space);
     let children_bounded = if kind == ElementKind::Scroll {
         false
     } else {
