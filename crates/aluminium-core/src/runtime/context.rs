@@ -478,6 +478,27 @@ pub fn ui_handle() -> Option<super::UiHandle> {
     Some(super::UiHandle { shared })
 }
 
+/// The current core's drain count (see `CoreInner::turn`).
+pub(crate) fn current_turn() -> Option<u64> {
+    let core = CURRENT_CORE.with(|slot| slot.borrow().clone())?.upgrade()?;
+    let turn = core.try_borrow().ok()?.turn;
+    Some(turn)
+}
+
+/// From work posted to the current core: run `f` in a later turn of the
+/// event loop, not in this drain (which also runs what is posted during
+/// it). Dropped unrun if the core is gone or ends first.
+pub(crate) fn run_next_turn(f: impl FnOnce() + Send + 'static) {
+    let core = CURRENT_CORE
+        .with(|slot| slot.borrow().clone())
+        .and_then(|core| core.upgrade());
+    if let Some(core) = core {
+        if let Ok(mut core) = core.try_borrow_mut() {
+            core.next_turn.push(Box::new(f));
+        }
+    }
+}
+
 /// Register a local task with the core current on this thread.
 pub(super) fn spawn_task(future: super::handle::LocalTask) -> Option<()> {
     let core = CURRENT_CORE.with(|slot| slot.borrow().clone())?.upgrade()?;

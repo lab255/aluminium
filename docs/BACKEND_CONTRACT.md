@@ -1787,20 +1787,34 @@ scroll view holding a label.
 * The accessibility role is `Log`.
 
 **Appending from other threads.** A `LogSender` (`LogHandle::sender`) is
-the `Send + Sync + Clone` way to append from a worker thread. Its text
-goes into a queue shared by the log's senders, and the first append into
-an empty queue posts one drain through the `UiHandle` (the queue and
-waker `SignalSetter` uses). The drain runs on the UI thread, in a batch
-like an event handler's, and appends everything queued in one
-`AppendText` (after a `SetProp` of `Text("")` if a sender cleared the log),
-trimmed to the cap first. So a backend sees ordinary appends; nothing
-changes below the seam. Text from one sender arrives in the order it was
-sent; text from different senders interleaves in the order the appends
-were made, and `append_many` lands its lines together. Appends made on
-the UI thread with `LogHandle::append` go out at once, ahead of queued
-sender text. A sender never keeps its log alive: the log lives while a
-`LogHandle` or a built `LogView` holds it, and once it is gone, queued
-text is dropped and sending does nothing.
+the `Send + Sync + Clone` way to append from a worker thread. A backend
+sees ordinary `AppendText`s (and `SetProp` of `Text("")` for a clear);
+nothing changes below the seam, but the waker must work (see
+[Threading](#threading)).
+
+* *Order.* A log's senders share one queue. Text from one sender arrives
+  in the order it was sent; text from different senders interleaves in the
+  order the appends were made, and `append_many` lands its lines together.
+  `LogHandle::append` on the UI thread goes out at once, ahead of queued
+  sender text.
+* *Batching.* The first append into an idle queue posts one drain through
+  the core's `UiHandle`, so many sends before a drain cause one wake and
+  one `AppendText`. A log takes at most 256 KiB per turn (one drain of the
+  core's posted work), split after a line where there is one; the rest is
+  posted again for a later turn, so other work and input run in between.
+* *The cap* applies to the queue too. When it drops queued text, what is
+  left starts a new line, and never continues the log's unfinished one.
+* *Lifetime.* The mounted widget owns the receiving end. Before the first
+  mount, sent text is held for it: the newest 1 MiB, within the cap. Once
+  the widget is destroyed, queued text is dropped and later text ignored,
+  even if the app keeps the `LogHandle`; nothing is replayed. Mounting the
+  same handle in a new view makes its existing senders deliver again, from
+  that point on. A core that ends with a drain queued, or refuses one,
+  counts as the widget's destruction. (`LogHandle::append` is different:
+  text it appends with no view mounted is kept for the next one.)
+* *`is_alive()`* says whether text sent now has somewhere to go: true
+  before the first mount and while mounted in a running app, false after
+  the view is destroyed, true again once remounted.
 
 ## Status items, activation policy and Reopen
 

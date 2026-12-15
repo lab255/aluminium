@@ -46,6 +46,29 @@ struct FocusSlot {
     /// How to focus what the handle is attached to when that is not a
     /// widget: a toolbar search field (see [`FocusHandle::set_action`]).
     action: RefCell<Option<Rc<dyn Fn()>>>,
+    /// Told when the handle binds to a widget and when that widget goes.
+    /// The mounted widget owns its handle, and so owns this.
+    observer: RefCell<Option<Rc<dyn MountObserver>>>,
+}
+
+/// Follows the widget a [`FocusHandle`] is bound to (a log view's
+/// receiver).
+pub(crate) trait MountObserver {
+    /// `handle` was bound to a widget of `ui`'s core. `reused`: the widget
+    /// already existed, and shows what its previous handle gave it.
+    fn mounted(&self, handle: &FocusHandle, ui: super::UiHandle, reused: bool);
+    /// The widget was destroyed, or took another handle. The core may be
+    /// borrowed: do not call into it, or run app code.
+    fn unmounted(&self);
+}
+
+/// A [`FocusHandle`] that does not keep its binding alive.
+pub(crate) struct WeakFocusHandle(Weak<FocusSlot>);
+
+impl WeakFocusHandle {
+    pub(crate) fn upgrade(&self) -> Option<FocusHandle> {
+        self.0.upgrade().map(|slot| FocusHandle { slot })
+    }
 }
 
 impl std::fmt::Debug for FocusHandle {
@@ -161,6 +184,15 @@ impl FocusHandle {
         drop(self.take_carried());
     }
 
+    /// Tell `observer` when the handle's widget mounts and goes.
+    pub(crate) fn set_observer(&self, observer: Rc<dyn MountObserver>) {
+        *self.slot.observer.borrow_mut() = Some(observer);
+    }
+
+    pub(crate) fn downgrade(&self) -> WeakFocusHandle {
+        WeakFocusHandle(Rc::downgrade(&self.slot))
+    }
+
     fn same(&self, other: &FocusHandle) -> bool {
         Rc::ptr_eq(&self.slot, &other.slot)
     }
@@ -181,6 +213,7 @@ pub(super) fn bind(core: &Rc<RefCell<CoreInner>>, id: WidgetId, handle: Option<F
         Some(h) => core.borrow_mut().focus_handles.insert(id, h.clone()),
         None => core.borrow_mut().focus_handles.remove(&id),
     };
+    let reused = previous.is_some();
     if let Some(previous) = previous {
         if handle.as_ref().is_some_and(|h| h.same(&previous)) {
             return;
@@ -200,6 +233,11 @@ pub(super) fn bind(core: &Rc<RefCell<CoreInner>>, id: WidgetId, handle: Option<F
         if handle.slot.pending.replace(false) {
             request_focus(core, id);
         }
+        let observer = handle.slot.observer.borrow().clone();
+        if let Some(observer) = observer {
+            let shared = core.borrow().shared.clone();
+            observer.mounted(&handle, super::UiHandle { shared }, reused);
+        }
     }
 }
 
@@ -208,5 +246,10 @@ pub(super) fn unbind(handle: &FocusHandle, id: WidgetId) {
     let mut target = handle.slot.target.borrow_mut();
     if target.as_ref().is_some_and(|(bound, _)| *bound == id) {
         *target = None;
+        drop(target);
+        let observer = handle.slot.observer.borrow().clone();
+        if let Some(observer) = observer {
+            observer.unmounted();
+        }
     }
 }

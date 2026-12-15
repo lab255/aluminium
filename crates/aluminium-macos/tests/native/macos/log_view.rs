@@ -79,6 +79,10 @@ pub const TESTS: &[(&str, fn())] = &[
         "log_view::a_sender_on_worker_threads_appends_through_the_waker",
         a_sender_on_worker_threads_appends_through_the_waker,
     ),
+    (
+        "log_view::a_flood_from_a_sender_arrives_over_several_wakes",
+        a_flood_from_a_sender_arrives_over_several_wakes,
+    ),
 ];
 
 type Action = Rc<RefCell<Option<Box<dyn FnMut()>>>>;
@@ -500,4 +504,24 @@ fn a_sender_on_worker_threads_appends_through_the_waker() {
     assert!(text.ends_with(" 2499\n"), "{}", &text[text.len() - 40..]);
     driver.pump(SETTLE);
     assert_eq!(driver.log_at_end(id), Some(true), "followed the tail");
+}
+
+/// More than one turn takes: each remainder has to wake the run loop
+/// again, with no other event to carry it.
+fn a_flood_from_a_sender_arrives_over_several_wakes() {
+    let (mut driver, _action, log, id) = setup(LogView::new);
+    let before = driver.log_stats(id).expect("log view");
+    let sender = log.sender();
+    let text = numbered(0, 100_000); // over 1 MiB
+    let sent = text.clone();
+    std::thread::spawn(move || sender.append(sent))
+        .join()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while driver.log_line_count(id) != Some(100_000) && Instant::now() < deadline {
+        driver.pump(Duration::from_millis(20));
+    }
+    assert_eq!(driver.log_text(id).as_deref(), Some(text.as_str()));
+    let edits = driver.log_stats(id).expect("log view").edits - before.edits;
+    assert!(edits >= 4, "one edit per turn, not {edits}");
 }

@@ -145,6 +145,12 @@ pub(crate) struct CoreInner {
     /// Local tasks (see [`spawn_local`]), by id.
     tasks: HashMap<u64, handle::TaskSlot>,
     next_task: u64,
+    /// Counts drains of the queue ([`UiCore::flush`], one per event or
+    /// wake), so posted work can tell whether it already ran in this one.
+    turn: u64,
+    /// Closures to post once the current drain ends, so they run in a later
+    /// turn of the event loop (see `context::run_next_turn`).
+    next_turn: Vec<Box<dyn FnOnce() + Send>>,
     /// Events for the ops client, held until the batch finishes.
     app_events: Vec<AppEvent>,
     /// Where finished batches' app events go; `None` keeps them for
@@ -304,7 +310,9 @@ mod props;
 mod reconcile;
 mod windows;
 
+pub(crate) use context::{current_turn, run_next_turn};
 pub use focus::FocusHandle;
+pub(crate) use focus::{MountObserver, WeakFocusHandle};
 pub use panic::PanicPolicy;
 pub use windows::{
     on_close_requested, open_window, quit, quit_on_last_window_closed, request_quit,
@@ -378,6 +386,8 @@ impl UiCore {
             shared: shared.clone(),
             tasks: HashMap::new(),
             next_task: 1,
+            turn: 0,
+            next_turn: Vec::new(),
             app_events: Vec::new(),
             app_event_sink: None,
             presentation: Default::default(),
