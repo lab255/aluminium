@@ -13,7 +13,7 @@ use aluminium_core::protocol::{
 use aluminium_core::show_alert;
 
 use super::alerts::{display_order, reported_button};
-use super::tests::{nth, pump_until_joined, serial, start, watch_modal_dialog, SETTLE};
+use super::tests::{nth, pump_until_joined, serial, start, watch_modal_dialog, UiProbe, SETTLE};
 
 type Results = Rc<RefCell<Vec<Option<usize>>>>;
 
@@ -201,6 +201,121 @@ fn a_modal_alert_completes_and_enables_the_other_windows_again() {
         unsafe { IsWindowEnabled(other) }.as_bool(),
         "enabled again afterwards"
     );
+}
+
+/// A window opened while a `Modal` alert is up is blocked like those that
+/// were there first, and works once the alert is answered.
+#[test]
+fn a_window_opened_under_a_modal_alert_is_disabled_until_it_closes() {
+    let _serial = serial();
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsWindowVisible, PostMessageW, IDCANCEL, WM_COMMAND,
+    };
+    let seen = Results::default();
+    let s = seen.clone();
+    let mut driver = start(
+        App::new().window(
+            Window::new("Main", move || {
+                let s = s.clone();
+                Button::new("Ask")
+                    .on_click(move || {
+                        let s = s.clone();
+                        show_alert(
+                            options(true).presentation(DialogPresentation::Modal),
+                            move |b| s.borrow_mut().push(b),
+                        );
+                    })
+                    .into()
+            })
+            .size(200.0, 100.0),
+        ),
+    );
+    driver.leave_unarmed_dialogs_open();
+    let probe = UiProbe::new(&driver);
+    let helper = std::thread::spawn(move || {
+        let up = probe.wait(|s| s.alerts.borrow().dialog.is_some());
+        let _ = probe.ask(|_| {
+            aluminium_core::runtime::open_window(Window::new("Later", || Text::new("hi").into()));
+        });
+        // Its batch shows and disables it before the next question.
+        let enabled = |s: &Rc<super::state::Shared>| {
+            let later = s.state.borrow().windows.get(&2).map(|w| w.hwnd);
+            later
+                // SAFETY: plain queries on a live window.
+                .filter(|h| unsafe { IsWindowVisible(*h) }.as_bool())
+                .map(|h| unsafe { IsWindowEnabled(h) }.as_bool())
+        };
+        let shown = probe.wait(move |s| enabled(s).is_some());
+        let enabled = probe.ask(enabled).flatten();
+        let _ = probe.ask(|s| {
+            let dialog = s.alerts.borrow().dialog;
+            // SAFETY: a post, which accepts any handle.
+            unsafe {
+                let _ = PostMessageW(dialog, WM_COMMAND, WPARAM(IDCANCEL.0 as usize), LPARAM(0));
+            }
+        });
+        (up, shown, enabled)
+    });
+    driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
+    let (up, shown, enabled) = pump_until_joined(&mut driver, helper);
+    assert!(up, "the alert opened");
+    assert!(shown, "the window opened under the alert");
+    assert_eq!(enabled, Some(false), "the new window is blocked too");
+    assert_eq!(*seen.borrow(), [Some(2)], "cancelled");
+    for window in [WindowId(1), WindowId(2)] {
+        let hwnd = driver.window_hwnd(window).unwrap();
+        // SAFETY: plain query.
+        assert!(
+            unsafe { IsWindowEnabled(hwnd) }.as_bool(),
+            "{window:?} is enabled again"
+        );
+    }
+}
+
+/// Escape with no `Cancel` button closes the alert, with no button: as a
+/// sheet and app-modal.
+#[test]
+fn escape_without_a_cancel_button_closes_the_alert_with_no_button() {
+    use aluminium_core::inspect::AlertResponse;
+    use aluminium_core::protocol::Key;
+    let _serial = serial();
+    let results = Results::default();
+    let r = results.clone();
+    let mut driver = start(
+        App::new().window(
+            Window::new("Alerts", move || {
+                let ask = |title, presentation| {
+                    let r = r.clone();
+                    Button::new(title).on_click(move || {
+                        let r = r.clone();
+                        show_alert(
+                            AlertOptions::new("Delete the file?")
+                                .presentation(presentation)
+                                .button(AlertButton::new("Delete").role(ButtonRole::Destructive))
+                                .button(AlertButton::new("Keep")),
+                            move |b| r.borrow_mut().push(b),
+                        );
+                    })
+                };
+                Column::new()
+                    .child(ask("Sheet", DialogPresentation::Sheet))
+                    .child(ask("Modal", DialogPresentation::Modal))
+                    .into()
+            })
+            .size(300.0, 160.0),
+        ),
+    );
+    for (n, title) in ["sheet", "modal"].into_iter().enumerate() {
+        BackendTestDriver::respond_to_next_alert(&mut driver, AlertResponse::Key(Key::Escape))
+            .unwrap();
+        driver.perform(nth(&driver, WidgetKind::Button, n), NativeAction::Click);
+        driver.pump(SETTLE * 4);
+        assert_eq!(*results.borrow(), vec![None; n + 1], "{title}");
+        let gave_up = driver.session().shared.alerts.borrow().gave_up;
+        assert!(!gave_up, "Escape itself closed the {title}");
+    }
 }
 
 /// Blocker from review: for [Delete (Destructive), Cancel (Cancel)] with

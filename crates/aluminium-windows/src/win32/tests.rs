@@ -2006,3 +2006,57 @@ pub(super) fn pump_until_joined<T>(
     driver.pump(SETTLE);
     handle.join().unwrap()
 }
+
+thread_local! {
+    /// The session a [`UiProbe`] looks at, for its work on the UI thread.
+    static PROBED: std::cell::RefCell<std::rc::Weak<super::state::Shared>> =
+        const { std::cell::RefCell::new(std::rc::Weak::new()) };
+}
+
+/// Looks at a session from a helper thread while a native modal loop (a
+/// menu, an alert) runs on the UI thread: the loop delivers the question
+/// as it does any posted work.
+#[derive(Clone)]
+pub(super) struct UiProbe(aluminium_core::UiHandle);
+
+impl UiProbe {
+    /// A probe of `driver`'s session, the one probed on this thread from
+    /// now on.
+    pub(super) fn new(driver: &Win32TestDriver) -> UiProbe {
+        let shared = &driver.session().shared;
+        PROBED.with(|p| *p.borrow_mut() = std::rc::Rc::downgrade(shared));
+        UiProbe(shared.core.handle())
+    }
+
+    /// Run `f` on the UI thread; its answer, or `None` if the loop does
+    /// not deliver it.
+    pub(super) fn ask<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&std::rc::Rc<super::state::Shared>) -> T + Send + 'static,
+    ) -> Option<T> {
+        let (answer, answered) = std::sync::mpsc::channel();
+        self.0
+            .run_on_ui(move || {
+                if let Some(shared) = PROBED.with(|p| p.borrow().upgrade()) {
+                    let _ = answer.send(f(&shared));
+                }
+            })
+            .ok()?;
+        answered.recv_timeout(Duration::from_secs(5)).ok()
+    }
+
+    /// Ask until the answer is yes; whether it was within ten seconds.
+    pub(super) fn wait(
+        &self,
+        f: impl Fn(&std::rc::Rc<super::state::Shared>) -> bool + Clone + Send + 'static,
+    ) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if self.ask(f.clone()) == Some(true) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+}

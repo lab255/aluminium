@@ -11,6 +11,8 @@
 use std::cell::{Cell, RefCell};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
@@ -19,7 +21,7 @@ use aluminium_core::protocol::{Event, Mutation, Prop, WidgetId, WidgetKind, Wind
 use aluminium_core::UiCore;
 
 use super::driver::Win32TestDriver;
-use super::tests::{nth, screen_rect, serial, start, SETTLE};
+use super::tests::{nth, screen_rect, serial, start, UiProbe, SETTLE};
 
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
@@ -354,6 +356,95 @@ fn an_accessory_apps_windows_come_to_the_front_when_opened_or_focused() {
     );
 }
 
+/// A window that holds the foreground from a thread of its own, as another
+/// part of the process would, until dropped.
+struct Holder {
+    hwnd: HWND,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Holder {
+    fn start() -> Holder {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, SetForegroundWindow,
+            MSG, WM_APP, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        };
+        let (up, created) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            // SAFETY: a plain window of a system class, used and destroyed
+            // on this thread.
+            unsafe {
+                let hwnd = CreateWindowExW(
+                    Default::default(),
+                    windows::core::w!("STATIC"),
+                    windows::core::w!("Holder"),
+                    WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                    40,
+                    40,
+                    200,
+                    120,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .expect("the holder window");
+                let _ = SetForegroundWindow(hwnd);
+                up.send(hwnd.0 as isize).unwrap();
+                let mut msg = MSG::default();
+                while GetMessageW(&mut msg, None, 0, 0).as_bool() && msg.message != WM_APP {
+                    DispatchMessageW(&msg);
+                }
+                let _ = DestroyWindow(hwnd);
+            }
+        });
+        Holder {
+            hwnd: HWND(created.recv().expect("the holder window") as *mut _),
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for Holder {
+    fn drop(&mut self) {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
+        // SAFETY: a post; any handle is accepted.
+        unsafe {
+            let _ = PostMessageW(Some(self.hwnd), WM_APP, WPARAM(0), LPARAM(0));
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// A tray app opens a window from posted work while a window of another
+/// thread has the foreground: showing it is not enough, the app asks for
+/// the foreground.
+#[test]
+fn an_accessory_apps_new_window_takes_the_foreground_from_another_thread() {
+    let _serial = serial();
+    let mut driver = start(
+        App::new()
+            .activation_policy(ActivationPolicy::Accessory)
+            .quit_on_last_window_closed(false)
+            .status_item(|| StatusItem::new("App")),
+    );
+    let holder = Holder::start();
+    driver.pump(SETTLE);
+    assert_eq!(foreground(), holder.hwnd, "the other thread is in front");
+    let handle = driver.session().shared.core.handle();
+    handle
+        .run_on_ui(|| {
+            aluminium_core::runtime::open_window(Window::new("Later", || Text::new("hi").into()));
+        })
+        .unwrap();
+    driver.pump(SETTLE);
+    let opened = driver.window_hwnd(WINDOW).expect("the window");
+    assert_eq!(foreground(), opened, "the opened window is in front");
+}
+
 /// A background app never takes the foreground: not by opening a window,
 /// not by focusing it. The window is shown.
 #[test]
@@ -417,20 +508,85 @@ fn a_status_menu_changed_while_open_runs_the_item_the_user_saw() {
         StatusItem::new("Appliance").menu(menu)
     }));
     let set = driver.session().shared.core.handle().setter(&running);
-    // The change arrives from another thread once the menu is on screen,
-    // and is delivered by the menu's own loop before the answer.
-    let changed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let seen = changed.clone();
+    // The change arrives from another thread once the menu is on screen;
+    // the menu's own loop delivers it, and the menu is answered only once
+    // the tray holds the new one.
+    let applied = Arc::new(AtomicBool::new(false));
+    let (seen, probe, id) = (applied.clone(), UiProbe::new(&driver), only_item(&driver));
     super::driver::before_next_menu_answer(move || {
         set.set(true);
-        seen.store(true, std::sync::atomic::Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(300));
+        let new = probe.wait(move |s| super::tray::menu_titles(s, id) == ["Stop", "Copy URL"]);
+        seen.store(new, SeqCst);
     });
     choose(&mut driver, "Start");
-    assert!(changed.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(
+        applied.load(SeqCst),
+        "the new menu arrived before the answer"
+    );
     assert_eq!(*ran.borrow(), ["Start"], "the item the user saw ran");
     choose(&mut driver, "Copy URL");
     assert_eq!(*ran.borrow(), ["Start", "Copy URL"]);
+}
+
+/// A status menu held open while its signal changes more often than the core
+/// keeps earlier menus: the item the user sees still runs its own handler.
+#[test]
+fn a_status_menu_held_open_through_many_rebuilds_runs_the_item_seen() {
+    let _serial = serial();
+    const REBUILDS: u32 = 40;
+    let jobs = signal(0u32);
+    let ran: Rc<RefCell<Vec<u32>>> = Rc::default();
+    let log = ran.clone();
+    let mut driver = start(app_with(move || {
+        let (n, log) = (jobs.get(), log.clone());
+        StatusItem::new("Appliance").menu(
+            Menu::new("").item(MenuItem::new(format!("Stop job {n}"), move || {
+                log.borrow_mut().push(n)
+            })),
+        )
+    }));
+    let set = driver.session().shared.core.handle().setter(&jobs);
+    let applied = Arc::new(AtomicBool::new(false));
+    let (seen, probe, id) = (applied.clone(), UiProbe::new(&driver), only_item(&driver));
+    super::driver::before_next_menu_answer(move || {
+        // One batch each: the next is sent once this one is in the tray.
+        let all = (1..=REBUILDS).all(|n| {
+            set.set(n);
+            probe.wait(move |s| super::tray::menu_titles(s, id) == [format!("Stop job {n}")])
+        });
+        seen.store(all, SeqCst);
+    });
+    choose(&mut driver, "Stop job 0");
+    assert!(applied.load(SeqCst), "every rebuild arrived");
+    assert_eq!(*ran.borrow(), [0], "the item the user saw ran");
+    choose(&mut driver, &format!("Stop job {REBUILDS}"));
+    assert_eq!(*ran.borrow(), [0, REBUILDS]);
+}
+
+/// A status item removed while its menu is open takes its commands with
+/// it: the choice made in the menu left on screen runs nothing.
+#[test]
+fn a_choice_from_a_removed_status_items_menu_runs_nothing() {
+    let _serial = serial();
+    let ran = Rc::new(Cell::new(0));
+    let count = ran.clone();
+    let mut driver = start(app_with(move || {
+        let count = count.clone();
+        StatusItem::new("Appliance")
+            .menu(Menu::new("").item(MenuItem::new("Stop", move || count.set(count.get() + 1))))
+    }));
+    choose(&mut driver, "Stop");
+    assert_eq!(ran.get(), 1, "the choice runs while the item is there");
+    let removed = Arc::new(AtomicBool::new(false));
+    let (seen, probe, id) = (removed.clone(), UiProbe::new(&driver), only_item(&driver));
+    super::driver::before_next_menu_answer(move || {
+        // As `SetStatusItem` with no item does when its batch applies.
+        let _ = probe.ask(move |s| super::tray::set_status_item(s, id, None));
+        seen.store(probe.wait(|s| super::tray::ids(s).is_empty()), SeqCst);
+    });
+    choose(&mut driver, "Stop");
+    assert!(removed.load(SeqCst), "removed before the answer");
+    assert_eq!(ran.get(), 1, "the removed item's command ran");
 }
 
 /// An alert with no window (asked for from the status menu) is app-modal:

@@ -20,8 +20,8 @@
 //!   `Cancel` button when there is one, else report `None`.
 //! * **Presentation.** Both presentations are owned by the alert's window,
 //!   which a task dialog disables while it shows (a `Sheet` on Windows).
-//!   `Modal` is app-modal: the app's other windows are disabled too, and
-//!   enabled again afterwards.
+//!   `Modal` is app-modal: the app's other windows are disabled too, those
+//!   opened while it is up included, and enabled again afterwards.
 //! * **No window.** `ShowAppAlert` has no owner: it disables every window
 //!   of the app and takes the foreground. The notification area icons
 //!   belong to a window of their own, which stays enabled, and the
@@ -85,8 +85,14 @@ pub(super) struct AlertState {
     showing: bool,
     /// The task dialog on screen, once created.
     pub(super) dialog: Option<HWND>,
-    /// While an alert with no window is up: the app's windows it disabled.
-    app_alert: Option<Vec<HWND>>,
+    /// While an app-modal alert is up (`Modal`, or one with no window):
+    /// the app's windows it disabled.
+    blocked: Option<Vec<HWND>>,
+    /// The alert on screen has no window.
+    app_alert: bool,
+    /// The last alert closed because its armed key closed nothing.
+    #[cfg(test)]
+    pub(super) gave_up: bool,
 }
 
 /// The private message that opens queued alerts.
@@ -387,22 +393,22 @@ fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: Option<HWND>) -> Optio
     };
     config.Anonymous1.pszMainIcon = PCWSTR(icon as u16 as usize as *const u16);
     // App-modal: the app's other windows are disabled while it shows
-    // (a window opened meanwhile too, under an app alert: `window_shown`).
-    let disabled: Vec<HWND> = if alert.presentation == DialogPresentation::Modal {
-        disable_other_windows(shared, owner)
-    } else {
-        Vec::new()
-    };
+    // (a window opened meanwhile too: `window_shown`).
+    let modal = owner.is_none() || alert.presentation == DialogPresentation::Modal;
+    let disabled = modal.then(|| disable_other_windows(shared, owner));
     // Nothing owns an app alert, so Windows would activate another app's
     // window when it closes over the app's disabled ones: the app's window
     // that was in front comes back instead.
     // SAFETY: a plain query.
     let front = match owner {
         Some(_) => None,
-        None => Some(unsafe { GetForegroundWindow() }).filter(|h| disabled.contains(h)),
+        None => Some(unsafe { GetForegroundWindow() })
+            .filter(|h| disabled.as_ref().is_some_and(|d| d.contains(h))),
     };
-    if owner.is_none() {
-        shared.alerts.borrow_mut().app_alert = Some(disabled.clone());
+    {
+        let mut alerts = shared.alerts.borrow_mut();
+        alerts.blocked = disabled;
+        alerts.app_alert = owner.is_none();
     }
     // SAFETY: every pointer in `config` (strings, buttons, callback data)
     // outlives the call, which runs the dialog's modal loop on this thread.
@@ -410,15 +416,16 @@ fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: Option<HWND>) -> Optio
         let _filter = no_default.then(NoReturn::install);
         unsafe { comctl32().task_dialog_indirect(&config) }
     };
-    enable_again(match owner {
-        Some(_) => disabled,
-        None => shared
-            .alerts
-            .borrow_mut()
-            .app_alert
-            .take()
-            .unwrap_or_default(),
-    });
+    let blocked = {
+        let mut alerts = shared.alerts.borrow_mut();
+        alerts.app_alert = false;
+        #[cfg(test)]
+        {
+            alerts.gave_up = data.gave_up.get();
+        }
+        alerts.blocked.take()
+    };
+    enable_again(blocked.unwrap_or_default());
     if let Some(front) = front {
         // SAFETY: a plain call; any handle is accepted.
         unsafe {
@@ -432,10 +439,10 @@ fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: Option<HWND>) -> Optio
     }
 }
 
-/// A window was just shown: an alert with no window blocks it as it does
-/// the windows that were there first.
+/// A window was just shown: an app-modal alert blocks it as it does the
+/// windows that were there first.
 pub(super) fn window_shown(shared: &Shared, hwnd: HWND) {
-    if let Some(disabled) = shared.alerts.borrow_mut().app_alert.as_mut() {
+    if let Some(disabled) = shared.alerts.borrow_mut().blocked.as_mut() {
         disabled.push(hwnd);
     } else {
         return;
@@ -451,7 +458,7 @@ pub(super) fn window_shown(shared: &Shared, hwnd: HWND) {
 pub(super) fn close_app_alert(shared: &Shared) {
     let dialog = {
         let alerts = shared.alerts.borrow();
-        alerts.dialog.filter(|_| alerts.app_alert.is_some())
+        alerts.dialog.filter(|_| alerts.app_alert)
     };
     if let Some(dialog) = dialog {
         // SAFETY: the live dialog of this thread; its callback reports
