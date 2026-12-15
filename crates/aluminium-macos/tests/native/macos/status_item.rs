@@ -19,6 +19,10 @@ use super::common::{driver, find_text, visible_windows, wait_for, QUIET, SETTLE}
 
 pub const TESTS: &[(&str, fn())] = &[
     (
+        "status_item::the_stop_icon_is_not_an_empty_square",
+        the_stop_icon_is_not_an_empty_square,
+    ),
+    (
         "status_item::an_armed_status_menu_answer_belongs_to_its_driver",
         an_armed_status_menu_answer_belongs_to_its_driver,
     ),
@@ -462,6 +466,15 @@ fn every_icon_has_an_sf_symbol() {
         })
         .collect();
     assert!(missing.is_empty(), "no SF Symbol for {missing:?}");
+}
+
+/// The outlined `stop` symbol is an empty square, which reads as an empty
+/// checkbox (design decision D8): Stop is the filled one.
+fn the_stop_icon_is_not_an_empty_square() {
+    assert_eq!(
+        MacosTestDriver::sf_symbol_name(Icon::Stop),
+        Some("stop.fill")
+    );
 }
 
 fn an_accessory_app_has_no_dock_icon_until_the_driver_drops() {
