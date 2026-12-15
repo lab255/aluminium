@@ -2355,7 +2355,7 @@ export const schema = {
     "FieldChrome",
     "Borderless"
   ],
-  "protocolVersion": 10,
+  "protocolVersion": 11,
   "registry": {
     "AccessibilityRole": {
       "ENUM": {

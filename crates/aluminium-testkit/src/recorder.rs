@@ -1235,6 +1235,8 @@ impl RecordingTarget {
         if !item.enabled {
             return Err(format!("menu item {path:?} is disabled"));
         }
+        // As a native bar does when the user opens one of its menus.
+        self.event(Event::MenuBarShown { item: item.id });
         let window = self.key_window();
         self.activate_menu_item(&item, window);
         Ok(())
