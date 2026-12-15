@@ -2,7 +2,6 @@
 //! reopening, the clipboard and URLs, web views and log views.
 
 use std::cell::Cell;
-use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -26,24 +25,11 @@ use super::widget::NativeWidget;
 
 /// An armed answer to a status item menu: what to do while it is open (if
 /// anything), then the item to choose (`None` dismisses it).
-struct StatusMenuAnswer {
+pub(super) struct StatusMenuAnswer {
     during: Option<Box<dyn FnOnce()>>,
     path: Option<Vec<String>>,
     /// The test answers the menu itself.
     act: Option<Box<dyn FnMut() -> bool>>,
-}
-
-thread_local! {
-    /// Answers armed for the next status item menus, in order.
-    static STATUS_MENU_ANSWERS: std::cell::RefCell<VecDeque<StatusMenuAnswer>> =
-        const { std::cell::RefCell::new(VecDeque::new()) };
-}
-
-/// Forget the answers armed for menus that never opened, with what their
-/// closures hold: the next driver's menus are not theirs.
-pub(super) fn forget_status_menu_answers() {
-    let unused = STATUS_MENU_ANSWERS.with(|a| std::mem::take(&mut *a.borrow_mut()));
-    drop(unused);
 }
 
 /// How long AppKit may take to finish a wheel's scroll.
@@ -76,12 +62,10 @@ impl MacosTestDriver {
     /// of the item to choose (submenus, then the item), or `None` to
     /// dismiss it. A menu opened with nothing armed is dismissed.
     pub fn respond_to_next_status_menu(&mut self, path: Option<Vec<String>>) {
-        STATUS_MENU_ANSWERS.with(|a| {
-            a.borrow_mut().push_back(StatusMenuAnswer {
-                during: None,
-                path,
-                act: None,
-            })
+        self.status_menu_answers.push_back(StatusMenuAnswer {
+            during: None,
+            path,
+            act: None,
         });
     }
 
@@ -95,12 +79,10 @@ impl MacosTestDriver {
         path: Option<Vec<String>>,
         during: impl FnOnce() + 'static,
     ) {
-        STATUS_MENU_ANSWERS.with(|a| {
-            a.borrow_mut().push_back(StatusMenuAnswer {
-                during: Some(Box::new(during)),
-                path,
-                act: None,
-            })
+        self.status_menu_answers.push_back(StatusMenuAnswer {
+            during: Some(Box::new(during)),
+            path,
+            act: None,
         });
     }
 
@@ -109,12 +91,10 @@ impl MacosTestDriver {
     /// runs in the menu's tracking loop, every 50 ms, until it returns
     /// `true`; the menu then stays open until what `act` did closes it.
     pub fn act_on_next_status_menu(&mut self, act: impl FnMut() -> bool + 'static) {
-        STATUS_MENU_ANSWERS.with(|a| {
-            a.borrow_mut().push_back(StatusMenuAnswer {
-                during: None,
-                path: None,
-                act: Some(Box::new(act)),
-            })
+        self.status_menu_answers.push_back(StatusMenuAnswer {
+            during: None,
+            path: None,
+            act: Some(Box::new(act)),
         });
     }
 
@@ -208,8 +188,9 @@ impl MacosTestDriver {
         let menu = item.menu(self.mtm);
         let opened = Rc::new(Cell::new(false));
         let timer = menu.as_ref().map(|menu| {
-            let answer = STATUS_MENU_ANSWERS
-                .with(|a| a.borrow_mut().pop_front())
+            let answer = self
+                .status_menu_answers
+                .pop_front()
                 .unwrap_or(StatusMenuAnswer {
                     during: None,
                     path: None,

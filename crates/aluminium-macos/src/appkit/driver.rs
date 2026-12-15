@@ -80,6 +80,8 @@ pub struct MacosTestDriver {
     /// Buttons whose release the driver already delivered inside a native
     /// control's own tracking loop (see `send_mouse`).
     released_in_tracking: Vec<PointerButton>,
+    /// The answers armed for the next status item menus, in order.
+    pub(super) status_menu_answers: VecDeque<super::driver_kinds::StatusMenuAnswer>,
 }
 
 impl MacosTestDriver {
@@ -141,6 +143,7 @@ impl MacosTestDriver {
             compositions: HashMap::new(),
             held: Vec::new(),
             released_in_tracking: Vec::new(),
+            status_menu_answers: VecDeque::new(),
             appearance_simulated: false,
         })
     }
@@ -1454,7 +1457,6 @@ impl Drop for MacosTestDriver {
         // `Shared` takes them away when it goes, but something may hold it
         // for longer (an `applier`, a timer AppKit has yet to release).
         self.shared.remove_status_items();
-        super::driver_kinds::forget_status_menu_answers();
     }
 }
 
