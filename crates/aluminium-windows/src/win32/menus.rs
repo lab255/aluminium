@@ -9,15 +9,15 @@
 //!   bar resizes the window so its content area keeps its size. `None`
 //!   restores the standard bar, which on Windows is no bar at all.
 //! * **Commands.** Windows carries a menu command in 16 bits, so items get
-//!   small command ids per tree (`menu_logic::CommandIds`): bars below
-//!   `0x8000`, a context menu from there. A bar item's `WM_COMMAND` reaches the
+//!   small command ids per tree (`menu_logic::CommandIds`): the bar from 1,
+//!   a context menu from `0x8000`. A bar item's `WM_COMMAND` reaches the
 //!   window that owns the bar after the menu has closed, which is the
-//!   contract's order. It is posted, so the bar may have been rebuilt on
-//!   its way: every bar gets command ids of its own
-//!   (`CommandIds::after`), and one of an earlier bar names no
-//!   item of this one.
-//!   Windows posts it only for an item it showed enabled, so it runs even
-//!   if the item was disabled on its way.
+//!   contract's order.
+//! * **An open menu is a snapshot.** A change to the bar (`SetMenuBar`, an
+//!   item's state) waits from `WM_ENTERMENULOOP` until the loop has ended
+//!   and its `WM_COMMAND`, which is posted, was handled: [`Tracking`]. A
+//!   command therefore always meets the bar it was chosen from. An open
+//!   context menu keeps the menu it was opened with.
 //! * **Choosing.** An enabled item with `action: true` reports
 //!   `MenuAction` with the window whose bar it was (the key window). A role
 //!   item without an action performs the platform's behaviour: the editing
@@ -48,9 +48,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+use aluminium_core::backend::HeldMenuUpdates;
 use aluminium_core::protocol::{
-    Event, Key, MenuItemId, MenuRole, Modifiers, NativeMenu, NativeMenuEntry, NativeMenuItem,
-    Shortcut, WidgetId, WindowId,
+    Event, Key, MenuItemId, MenuRole, Modifiers, Mutation, NativeMenu, NativeMenuEntry,
+    NativeMenuItem, Shortcut, WidgetId, WindowId,
 };
 
 use super::dispatch::{dispatch_event, WINDOW_EX_STYLE_TOP_LEVEL, WINDOW_STYLE_TOP_LEVEL};
@@ -68,27 +69,43 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CheckMenuItem, ChildWindowFromPointEx, CreateMenu, CreatePopupMenu, DestroyMenu,
     DrawMenuBar, EnableMenuItem, EndMenu, GetAncestor, GetClientRect, GetMenu, GetParent,
-    GetWindowRect, IsWindowVisible, IsZoomed, PostMessageW, RegisterWindowMessageW, SendMessageW,
-    SetForegroundWindow, SetMenu, SetWindowPos, ShowWindow, TrackPopupMenuEx, CWP_SKIPINVISIBLE,
-    GA_ROOT, HMENU, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_POPUP,
-    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_RESTORE, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLEAR, WM_COPY, WM_CUT, WM_NULL,
+    GetWindowRect, IsWindowVisible, IsZoomed, PeekMessageW, PostMessageW, RegisterWindowMessageW,
+    SendMessageW, SetForegroundWindow, SetMenu, SetWindowPos, ShowWindow, TrackPopupMenuEx,
+    CWP_SKIPINVISIBLE, GA_ROOT, HMENU, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_CHECKED, MF_ENABLED,
+    MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, PM_NOREMOVE,
+    PM_QS_POSTMESSAGE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE,
+    SW_RESTORE, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLEAR, WM_COMMAND, WM_COPY, WM_CUT, WM_NULL,
     WM_PASTE, WM_UNDO,
 };
 
+/// The first command id of the bar's items.
+const BAR_FIRST_COMMAND: u16 = 1;
 /// The first command id of a context menu's items.
 const CONTEXT_FIRST_COMMAND: u16 = 0x8000;
 /// `EM_SETSEL`, for the `SelectAll` role.
 const EM_SETSEL: u32 = 0x00B1;
 
+/// Whether the user has a menu of a bar open.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Tracking {
+    #[default]
+    Closed,
+    /// Windows runs the menu loop of this window.
+    Open(isize),
+    /// The loop has ended; the release message ([`release`]) is on its way.
+    Closing,
+}
+
 /// The menu state of one session.
 #[derive(Default)]
 pub(super) struct MenuState {
+    tracking: Tracking,
+    /// The changes to the bar that wait for the menu to close.
+    held: HeldMenuUpdates,
     /// The app's bar in its Windows form, with each item's current state;
     /// `None` for the standard bar (none on Windows).
     bar: Option<Vec<NativeMenu>>,
-    /// The bar's command ids (an empty allocation, from where the next
-    /// bar's go on, when there is none).
+    /// The bar's command ids.
     bar_commands: CommandIds,
     /// Each open window's bar `HMENU` (destroyed with the window, or when
     /// replaced).
@@ -111,7 +128,6 @@ struct ShowingContext {
     id: WidgetId,
     opening: u64,
     menu: NativeMenu,
-    hmenu: HMENU,
     commands: CommandIds,
     /// How the opening ends, decided while it was on screen: `None` while
     /// nothing happened to it.
@@ -271,8 +287,105 @@ fn keep_client_size(hwnd: HWND, dpi: u32, width: i32, height: i32) {
 // The menu bar
 // ---------------------------------------------------------------------------
 
-/// `Mutation::SetMenuBar`.
-pub(super) fn set_menu_bar(shared: &Rc<Shared>, menus: Option<Vec<NativeMenu>>) {
+/// The private message that ends [`Tracking`].
+pub(super) fn release_message() -> u32 {
+    static MESSAGE: OnceLock<u32> = OnceLock::new();
+    *MESSAGE.get_or_init(|| {
+        // SAFETY: registers (or looks up) a message name; no other effect.
+        let id = unsafe { RegisterWindowMessageW(windows::core::w!("Aluminium.MenuClosed")) };
+        if id == 0 {
+            WM_NULL
+        } else {
+            id
+        }
+    })
+}
+
+/// `WM_ENTERMENULOOP` for a menu of window `hwnd`'s bar.
+pub(super) fn bar_opened(shared: &Rc<Shared>, hwnd: HWND) {
+    let shown = {
+        let mut state = shared.menus.borrow_mut();
+        state.tracking = Tracking::Open(key(hwnd));
+        let mut items = state.bar.iter().flatten().flat_map(|menu| menu.items());
+        items.next().map(|item| item.id)
+    };
+    if let Some(item) = shown {
+        dispatch_event(shared, Event::MenuBarShown { item });
+    }
+}
+
+/// `WM_EXITMENULOOP` for window `hwnd`, or the window is going: Windows
+/// sends none to a window destroyed with its menu open.
+pub(super) fn bar_closed(shared: &Shared, hwnd: HWND) {
+    let mut state = shared.menus.borrow_mut();
+    if state.tracking == Tracking::Open(key(hwnd)) {
+        state.tracking = Tracking::Closing;
+        drop(state);
+        post(shared, release_message());
+    }
+}
+
+/// Whether a bar item's command waits in this thread's queue.
+fn command_waits() -> bool {
+    let mut msg = MSG::default();
+    let flags = PM_NOREMOVE | PM_QS_POSTMESSAGE;
+    // SAFETY: a query of this thread's queue; `msg` is valid for writes.
+    unsafe { PeekMessageW(&mut msg, None, WM_COMMAND, WM_COMMAND, flags) }.as_bool()
+        && msg.lParam.0 == 0
+}
+
+/// The release message: the menu has closed. Once its command was handled
+/// the bar takes what was held.
+pub(super) fn release(shared: &Rc<Shared>) {
+    if matches!(shared.menus.borrow().tracking, Tracking::Open(_)) {
+        return; // open again: the end of that loop posts another
+    }
+    if command_waits() {
+        post(shared, release_message());
+        return;
+    }
+    let held = {
+        let mut state = shared.menus.borrow_mut();
+        state.tracking = Tracking::Closed;
+        state.held.take()
+    };
+    for update in held {
+        apply_to_bar(shared, update);
+    }
+}
+
+/// `Mutation::SetMenuBar`, or a `SetMenuItemState` for the bar: now, or
+/// when the menu the user has open has closed.
+pub(super) fn update_bar(shared: &Rc<Shared>, update: Mutation) {
+    let waits = command_waits();
+    let mut state = shared.menus.borrow_mut();
+    if state.tracking == Tracking::Closed && !waits {
+        drop(state);
+        return apply_to_bar(shared, update);
+    }
+    state.held.hold(update);
+    if state.tracking == Tracking::Closed {
+        // A command posted without a menu, by another program.
+        state.tracking = Tracking::Closing;
+        drop(state);
+        post(shared, release_message());
+    }
+}
+
+fn apply_to_bar(shared: &Rc<Shared>, update: Mutation) {
+    match update {
+        Mutation::SetMenuBar { menus, .. } => set_menu_bar(shared, menus),
+        Mutation::SetMenuItemState {
+            item,
+            enabled,
+            checked,
+            ..
+        } => set_bar_item_state(shared, item, enabled, checked),
+        _ => {}
+    }
+}
+
+fn set_menu_bar(shared: &Rc<Shared>, menus: Option<Vec<NativeMenu>>) {
     let windows: Vec<(u32, HWND, u32)> = {
         let st = shared.state.borrow();
         st.windows
@@ -284,13 +397,10 @@ pub(super) fn set_menu_bar(shared: &Rc<Shared>, menus: Option<Vec<NativeMenu>>) 
     state.bar = menus.map(|menus| menus.iter().map(menu_logic::for_windows).collect());
     state.window_menus.clear();
     let bar = state.bar.clone();
-    let items = bar.iter().flatten().map(|m| m.items().len()).sum();
-    let first = state.bar_commands.after(items, CONTEXT_FIRST_COMMAND);
-    state.bar_commands = CommandIds::starting_at(first);
     drop(state);
     for (id, hwnd, dpi) in windows {
         let menu = bar.as_deref().and_then(|menus| {
-            let mut commands = CommandIds::starting_at(first);
+            let mut commands = CommandIds::starting_at(BAR_FIRST_COMMAND);
             let menu = build_bar(menus, &mut commands);
             // Every window's tree allocates the same ids in the same order.
             shared.menus.borrow_mut().bar_commands = commands;
@@ -306,7 +416,7 @@ pub(super) fn set_menu_bar(shared: &Rc<Shared>, menus: Option<Vec<NativeMenu>>) 
     }
     if bar.is_some() && shared.menus.borrow().window_menus.is_empty() {
         // No window yet: allocate the ids now, for the shortcuts.
-        let mut commands = CommandIds::starting_at(first);
+        let mut commands = CommandIds::starting_at(BAR_FIRST_COMMAND);
         if let Some(menu) = bar.as_deref().and_then(|m| build_bar(m, &mut commands)) {
             // SAFETY: a menu we just created and attached to nothing.
             unsafe {
@@ -319,15 +429,11 @@ pub(super) fn set_menu_bar(shared: &Rc<Shared>, menus: Option<Vec<NativeMenu>>) 
 
 /// A window was just created: give it the app's bar, if there is one.
 pub(super) fn window_created(shared: &Rc<Shared>, window: WindowId, hwnd: HWND, dpi: u32) {
-    let (bar, first) = {
-        let menus = shared.menus.borrow();
-        (menus.bar.clone(), menus.bar_commands.first())
-    };
+    let bar = shared.menus.borrow().bar.clone();
     let Some(bar) = bar else {
         return;
     };
-    // The same ids as in the other windows.
-    let mut commands = CommandIds::starting_at(first);
+    let mut commands = CommandIds::starting_at(BAR_FIRST_COMMAND);
     if let Some(menu) = build_bar(&bar, &mut commands) {
         attach(hwnd, dpi, Some(menu));
         shared
@@ -340,49 +446,38 @@ pub(super) fn window_created(shared: &Rc<Shared>, window: WindowId, hwnd: HWND, 
 
 /// A window is closing: its menu goes with it (`DestroyWindow` destroys
 /// the attached menu).
-pub(super) fn window_closed(shared: &Shared, window: WindowId) {
+pub(super) fn window_closed(shared: &Shared, window: WindowId, hwnd: HWND) {
+    bar_closed(shared, hwnd);
     shared.menus.borrow_mut().window_menus.remove(&window.0);
 }
 
-/// `Mutation::SetMenuItemState`: the bar's item, or the context menu's.
-pub(super) fn set_item_state(
-    shared: &Rc<Shared>,
+/// `Mutation::SetMenuItemState` for the context menu that waits for the
+/// loop. One on screen keeps the states it opened with.
+pub(super) fn set_pending_item_state(
+    shared: &Shared,
     item: MenuItemId,
     enabled: bool,
     checked: Option<bool>,
 ) {
+    if let Some(pending) = shared.menus.borrow_mut().pending.as_mut() {
+        let menu = std::slice::from_mut(&mut pending.menu);
+        menu_logic::set_item_state(menu, item, enabled, checked);
+    }
+}
+
+fn set_bar_item_state(shared: &Rc<Shared>, item: MenuItemId, enabled: bool, checked: Option<bool>) {
     let mut guard = shared.menus.borrow_mut();
     let state = &mut *guard;
-    let mut targets: Vec<(HMENU, u16, bool)> = Vec::new();
+    let mut targets: Vec<(HMENU, u16)> = Vec::new();
     if let Some(bar) = state.bar.as_mut() {
         if menu_logic::set_item_state(bar, item, enabled, checked) {
             if let Some(command) = state.bar_commands.command(item) {
-                targets.extend(state.window_menus.values().map(|m| (*m, command, true)));
-            }
-        }
-    }
-    if let Some(pending) = state.pending.as_mut() {
-        menu_logic::set_item_state(
-            std::slice::from_mut(&mut pending.menu),
-            item,
-            enabled,
-            checked,
-        );
-    }
-    if let Some(showing) = state.showing.as_mut() {
-        if menu_logic::set_item_state(
-            std::slice::from_mut(&mut showing.menu),
-            item,
-            enabled,
-            checked,
-        ) {
-            if let Some(command) = showing.commands.command(item) {
-                targets.push((showing.hmenu, command, false));
+                targets.extend(state.window_menus.values().map(|m| (*m, command)));
             }
         }
     }
     drop(guard);
-    for (hmenu, command, _bar) in targets {
+    for (hmenu, command) in targets {
         let check = if checked == Some(true) {
             MF_CHECKED
         } else {
@@ -427,22 +522,17 @@ pub(super) fn bar_command(shared: &Rc<Shared>, hwnd: HWND, command: u16) -> bool
         menu_logic::find_item(bar, item).cloned()
     };
     if let Some(item) = item {
-        run(shared, &item, window);
+        choose(shared, &item, window);
     }
     true
 }
 
-/// Choose `item` of a menu as it reads now, if it is enabled: report it,
-/// or perform its role.
+/// The user chose `item` (from the bar, a shortcut, or a context menu
+/// whose report the caller makes): report it, or perform its role.
 pub(super) fn choose(shared: &Rc<Shared>, item: &NativeMenuItem, window: Option<WindowId>) {
-    if item.enabled {
-        run(shared, item, window);
+    if !item.enabled {
+        return;
     }
-}
-
-/// Windows says the user chose `item`, which it showed enabled then:
-/// report it, or perform its role.
-fn run(shared: &Rc<Shared>, item: &NativeMenuItem, window: Option<WindowId>) {
     if item.action {
         dispatch_event(
             shared,
@@ -690,11 +780,15 @@ pub(super) fn show_context_menu(
 }
 
 fn post_context(shared: &Shared) {
+    post(shared, context_message());
+}
+
+fn post(shared: &Shared, message: u32) {
     let hwnd = shared.state.borrow().timer_hwnd;
     if !hwnd.0.is_null() {
         // SAFETY: a private message to this session's message-only window.
         unsafe {
-            let _ = PostMessageW(Some(hwnd), context_message(), WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(Some(hwnd), message, WPARAM(0), LPARAM(0));
         }
     }
 }
@@ -827,7 +921,6 @@ fn open(shared: &Rc<Shared>, pending: PendingContext) {
         id,
         opening,
         menu,
-        hmenu,
         commands,
         end: None,
     });

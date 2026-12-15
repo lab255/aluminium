@@ -4,18 +4,20 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Event, Key, Modifiers, WidgetKind, WindowId};
 
 use super::driver::Win32TestDriver;
-use super::tests::{nth, serial, start, SETTLE};
+use super::tests::{nth, serial, start, UiProbe, SETTLE};
 
-use windows::Win32::Foundation::{LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetMenu, GetMenuItemCount, GetMenuState, GetMenuStringW, GetSubMenu,
-    PostMessageW, MF_BYPOSITION, MF_CHECKED, MF_GRAYED, WM_CONTEXTMENU,
+    PostMessageW, SendMessageW, MF_BYPOSITION, MF_CHECKED, MF_GRAYED, SC_KEYMENU, WM_CLOSE,
+    WM_COMMAND, WM_CONTEXTMENU, WM_ENTERMENULOOP, WM_SYSCOMMAND,
 };
 
 type Log = Rc<RefCell<Vec<String>>>;
@@ -133,24 +135,34 @@ fn choosing_a_bar_item_runs_its_handler_and_a_disabled_one_does_nothing() {
     assert!(driver.take_error().is_none());
 }
 
-/// A bar choice is posted, so the bar can be rebuilt on its way. It must
-/// not run the item that took its place: the core drops it, as it does any
-/// choice from a bar since replaced.
-#[test]
-fn a_bar_choice_on_its_way_never_runs_an_item_of_a_rebuilt_bar() {
-    let _serial = serial();
-    let log = Log::default();
-    let running = signal(true);
+/// A bar whose one item is "Stop", or "Start" when not `running`.
+fn server_app(log: &Log, running: Signal<bool>) -> App {
     let l = log.clone();
-    let app = App::new()
+    App::new()
         .window(Window::new("Menus", || Text::new("menus").into()).size(360.0, 220.0))
         .menu_bar(move || {
             let title = if running.get() { "Stop" } else { "Start" };
             let l = l.clone();
             let run = move || l.borrow_mut().push(title.to_string());
             MenuBar::new().menu(Menu::new("Server").item(MenuItem::new(title, run)))
-        });
-    let mut driver = start(app);
+        })
+}
+
+/// The titles of the first menu of window `window`'s bar.
+fn first_menu(driver: &Win32TestDriver, window: WindowId) -> Vec<String> {
+    let hwnd = driver.window_hwnd(window).unwrap();
+    // SAFETY: plain queries on live menus.
+    menu_titles(unsafe { GetSubMenu(GetMenu(hwnd), 0) })
+}
+
+/// A bar choice is posted, so the bar can be rebuilt on its way. The
+/// rebuild waits for it: it runs the item the user saw.
+#[test]
+fn a_bar_choice_on_its_way_runs_the_item_chosen() {
+    let _serial = serial();
+    let log = Log::default();
+    let running = signal(true);
+    let mut driver = start(server_app(&log, running));
     let set = driver.core().handle().setter(&running);
     // Both wait in the thread's queue, the rebuild first.
     set.set(false);
@@ -158,13 +170,155 @@ fn a_bar_choice_on_its_way_never_runs_an_item_of_a_rebuilt_bar() {
         .choose_menu_item(WindowId(1), &["Server", "Stop"])
         .unwrap();
     driver.pump(SETTLE);
-    assert!(log.borrow().is_empty(), "ran {:?}", log.borrow());
+    assert_eq!(*log.borrow(), ["Stop"]);
     driver
         .choose_menu_item(WindowId(1), &["Server", "Start"])
         .unwrap();
     driver.pump(SETTLE);
-    assert_eq!(*log.borrow(), ["Start"]);
+    assert_eq!(*log.borrow(), ["Stop", "Start"]);
     assert!(driver.take_error().is_none());
+}
+
+/// Every bar's command ids start at 1. A command posted with no menu open,
+/// as a script does, must not run the item that took its place either.
+#[test]
+fn a_command_of_an_old_bar_never_runs_an_item_of_the_new_one() {
+    let _serial = serial();
+    let log = Log::default();
+    let running = signal(true);
+    let mut driver = start(server_app(&log, running));
+    let set = driver.core().handle().setter(&running);
+    let hwnd = driver.window_hwnd(WindowId(1)).unwrap();
+    set.set(false);
+    // SAFETY: posting to a live window of this thread.
+    unsafe { PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(1), LPARAM(0)) }.unwrap();
+    driver.pump(SETTLE);
+    assert!(!log.borrow().contains(&"Start".into()), "{:?}", log);
+    assert_eq!(first_menu(&driver, WindowId(1)), ["Start"]);
+    assert!(driver.take_error().is_none());
+}
+
+/// Open the first menu of window 1's bar for real, run `meanwhile` on
+/// another thread once it is on screen, then choose its item `title` with
+/// the keyboard.
+fn choose_in_the_open_bar(
+    driver: &mut Win32TestDriver,
+    title: &str,
+    meanwhile: impl FnOnce() + Send + 'static,
+) {
+    let hwnd = driver.window_hwnd(WindowId(1)).unwrap();
+    super::driver::before_next_menu_answer(meanwhile);
+    super::driver::answer_context_menu(Some(vec![title.into()]));
+    let (command, mnemonic) = (WPARAM(SC_KEYMENU as usize), LPARAM('s' as isize));
+    // SAFETY: posting to a live window of this thread: Alt+S.
+    unsafe { PostMessageW(Some(hwnd), WM_SYSCOMMAND, command, mnemonic) }.unwrap();
+    driver.pump(SETTLE * 4);
+}
+
+/// The bar is rebuilt twice while its menu is open: what the user sees
+/// stays, and the choice runs it. Closed, the bar is the newest.
+#[test]
+fn an_open_bar_menu_is_a_snapshot() {
+    let _serial = serial();
+    let log = Log::default();
+    let (n, on) = (signal(0u32), signal(true));
+    let l = log.clone();
+    let app = App::new()
+        .window(Window::new("Menus", || Text::new("menus").into()).size(360.0, 220.0))
+        .menu_bar(move || {
+            let title = format!("Run {}", n.get());
+            let (l, t) = (l.clone(), title.clone());
+            let run = move || l.borrow_mut().push(t.clone());
+            MenuBar::new().menu(Menu::new("Server").item(MenuItem::new(title, run).enabled(on)))
+        });
+    let mut driver = start(app);
+    let core = driver.core().handle();
+    let (set_n, set_on) = (core.setter(&n), core.setter(&on));
+    let (probe, seen) = (UiProbe::new(&driver), Arc::new(Mutex::new(Vec::new())));
+    let titles = seen.clone();
+    let hwnd = driver.window_hwnd(WindowId(1)).unwrap().0 as isize;
+    choose_in_the_open_bar(&mut driver, "Run 0", move || {
+        for i in 1..=3 {
+            set_n.set(i);
+        }
+        set_on.set(false);
+        // Answered after the changes: the queue is first in, first out.
+        let shown = probe.ask(move |_| {
+            let hwnd = HWND(hwnd as *mut std::ffi::c_void);
+            // SAFETY: plain queries on live menus.
+            menu_titles(unsafe { GetSubMenu(GetMenu(hwnd), 0) })
+        });
+        titles.lock().unwrap().extend(shown);
+    });
+    assert_eq!(*seen.lock().unwrap(), [["Run 0"]], "while it was open");
+    assert_eq!(*log.borrow(), ["Run 0"]);
+    assert_eq!(first_menu(&driver, WindowId(1)), ["Run 3"]);
+    assert!(
+        driver
+            .choose_menu_item(WindowId(1), &["Server", "Run 3"])
+            .is_err(),
+        "disabled, once the menu had closed"
+    );
+    assert!(driver.take_error().is_none());
+}
+
+/// A window that goes while its bar's menu is open never says that the
+/// menu closed: the other windows' bars must not wait for it.
+#[test]
+fn a_window_closed_with_its_bar_open_holds_nothing_back() {
+    let _serial = serial();
+    let log = Log::default();
+    let running = signal(true);
+    let app = server_app(&log, running)
+        .window(Window::new("Two", || Text::new("two").into()).size(200.0, 100.0));
+    let mut driver = start(app);
+    let two = driver.window_hwnd(WindowId(2)).unwrap();
+    // SAFETY: what Windows sends to a live window of this thread.
+    unsafe { SendMessageW(two, WM_ENTERMENULOOP, None, None) };
+    driver.core().handle().setter(&running).set(false);
+    driver.pump(SETTLE);
+    assert_eq!(first_menu(&driver, WindowId(1)), ["Stop"], "held");
+    // SAFETY: posting to a live window of this thread.
+    unsafe { PostMessageW(Some(two), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(driver.windows(), vec![WindowId(1)]);
+    assert_eq!(first_menu(&driver, WindowId(1)), ["Start"]);
+}
+
+/// An item disabled while its context menu is open keeps the state the
+/// menu opened with, and runs.
+#[test]
+fn a_context_menu_item_disabled_while_the_menu_is_open_still_runs() {
+    let _serial = serial();
+    let log = Log::default();
+    let on = signal(true);
+    let l = log.clone();
+    let mut driver = start(
+        App::new().window(
+            Window::new("Row", move || {
+                let l = l.clone();
+                let row = Surface::new().padding(8.0).child(Text::new("row"));
+                row.context_menu(move || {
+                    let l = l.clone();
+                    let run = move || l.borrow_mut().push("open".into());
+                    Menu::new("").item(MenuItem::new("Open", run).enabled(on))
+                })
+                .into()
+            })
+            .size(200.0, 100.0),
+        ),
+    );
+    let (set, probe) = (driver.core().handle().setter(&on), UiProbe::new(&driver));
+    super::driver::before_next_menu_answer(move || {
+        set.set(false);
+        // Answered once the change was applied.
+        probe.ask(|_| ());
+    });
+    driver.respond_to_next_context_menu(Some(&["Open"]));
+    let row = nth(&driver, WidgetKind::Surface, 0);
+    right_click(&driver, row);
+    driver.pump(SETTLE * 4);
+    assert_eq!(*log.borrow(), ["open"]);
 }
 
 /// An item disabled between the click and its command was enabled when the
