@@ -386,20 +386,13 @@ impl Shared {
         );
     }
 
-    /// A button of alert `id` was pressed. One of a notice is refused while
-    /// the whole app is blocked.
+    /// A button of alert `id` was pressed. While the whole app is blocked
+    /// none of a notice can be: an app alert disables them, and AppKit
+    /// refuses them under a modal panel (`setWorksWhenModal`).
     fn panel_button(self: &Rc<Self>, id: u64, response: NSModalResponse) {
-        let (app_alert, blocked) = {
-            let st = self.state.borrow();
-            (
-                st.app_alert.as_ref().is_some_and(|up| up.id == id),
-                st.app_alert.is_some() || st.modal_up.is_some(),
-            )
-        };
-        if app_alert {
+        let up = self.state.borrow().app_alert.as_ref().map(|up| up.id);
+        if up == Some(id) {
             self.end_app_alert(response);
-        } else if blocked {
-            objc2_app_kit::NSBeep();
         } else {
             self.end_notice(id, response);
         }
