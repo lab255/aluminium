@@ -545,7 +545,8 @@ fn scroll_sideways(scroll: &NSScrollView, x: f64) {
 /// scrolled to stays, for each append.
 fn following_keeps_the_horizontal_offset_the_user_chose() {
     let (mut driver, action, log, id) = setup(|h| LogView::new(h).wrap(false));
-    append(&mut driver, &action, &log, long_line().repeat(50));
+    let lines = (0..50).map(|n| format!("{n} {}", long_line())).collect();
+    append(&mut driver, &action, &log, lines);
     driver.pump(SETTLE);
     let (scroll, _) = log_views(&driver, id);
     assert_eq!(driver.log_at_end(id), Some(true), "follows the tail");
@@ -558,11 +559,16 @@ fn following_keeps_the_horizontal_offset_the_user_chose() {
         assert_eq!(driver.log_at_end(id), Some(true), "append {n} followed");
     }
     // Scrolled up, the user is not pulled back, in either direction.
+    // (Settled first: AppKit corrects its estimate of the height, and so
+    // the offset, as it lays out the lines scrolled to.)
     driver.log_scroll_wheel(id, 400).expect("scroll up");
-    let reading = scroll.documentVisibleRect().origin;
+    driver.pump(SETTLE);
+    let reading = driver.log_top_line(id);
     append(&mut driver, &action, &log, long_line());
     driver.pump(SETTLE);
-    assert_eq!(scroll.documentVisibleRect().origin, reading);
+    assert_eq!(driver.log_top_line(id), reading, "not pulled back");
+    assert_eq!(driver.log_at_end(id), Some(false));
+    assert_eq!(scroll.documentVisibleRect().origin.x, 150.0);
 }
 
 /// Text sent before the view is mounted, then the view mounted in a
@@ -619,9 +625,11 @@ fn a_log_mounted_in_an_open_window_follows_its_held_text() {
         );
         // Still the user's to scroll.
         driver.log_scroll_wheel(id, 400).expect("scroll up");
-        let reading = driver.log_scroll_offset(id);
+        driver.pump(SETTLE);
+        let reading = driver.log_top_line(id);
         sender.append(numbered(120, 140));
         driver.pump(SETTLE);
-        assert_eq!(driver.log_scroll_offset(id), reading, "not pulled back");
+        assert_eq!(driver.log_top_line(id), reading, "not pulled back");
+        assert_eq!(driver.log_at_end(id), Some(false));
     }
 }
