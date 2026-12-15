@@ -34,8 +34,14 @@
 //!   (`ItemsPropertiesUpdated`); a new menu is a new layout revision
 //!   (`LayoutUpdated`). Its entries get fresh dbusmenu ids, never used
 //!   before by the item: a host's click on an entry of the old layout,
-//!   in flight when the layout changed, names an id that is retired and
-//!   does nothing, never a different command that took over the number.
+//!   in flight when the layout changed, names a retired id and runs the
+//!   entry the user saw, never a different command that took over the
+//!   number.
+//! * **A menu on screen stays.** Between the host's `opened` and `closed`
+//!   events a new layout waits, so the host has no cause to rebuild the
+//!   menu under the pointer. Not every host sends `closed`: the layout is
+//!   also published once an item is chosen, and when the menu is about to
+//!   show (`AboutToShow`) or opens again.
 
 use super::Shared;
 use aluminium_core::protocol::{
@@ -274,6 +280,11 @@ struct ItemData {
     named: Cell<bool>,
     item: RefCell<aluminium_core::protocol::NativeStatusItem>,
     menu: RefCell<Layout>,
+    /// Whether a host has the menu on screen, as far as its events say.
+    open: Cell<bool>,
+    /// The app's newest menu, held back while the menu is on screen
+    /// (`item` keeps the published one).
+    held: RefCell<Option<Option<NativeMenu>>>,
     /// Layouts replaced since, newest last: a host may still show one (its
     /// menu was open when the app changed it) or have sent a click on one.
     /// Their ids resolve, for clicks only, to the item the user saw; the
@@ -556,7 +567,7 @@ pub(super) fn set(
         return;
     };
     if let Some(existing) = items.items.get(&id) {
-        update(existing, item);
+        update(shared, existing, item);
         return;
     }
     if items.unwatch.is_none() {
@@ -573,9 +584,15 @@ pub(super) fn set(
 /// Update an item in place: hosts re-read what changed. A menu that reads
 /// the same keeps its ids, so a host that shows it only updates the
 /// items' states; any other is a new layout, with ids of its own, and the
-/// old one's ids go on taking clicks.
-fn update(existing: &Item, item: aluminium_core::protocol::NativeStatusItem) {
+/// old one's ids go on taking clicks. It waits while the menu is on screen.
+fn update(
+    shared: &Rc<Shared>,
+    existing: &Item,
+    mut item: aluminium_core::protocol::NativeStatusItem,
+) {
     let data = &existing.data;
+    // Whatever waited is out of date.
+    data.held.replace(None);
     let mut menu_changed = data.item.borrow().menu != item.menu;
     let same = match (&data.item.borrow().menu, &item.menu) {
         (Some(shown), Some(new)) if menu_changed => reads_the_same(shown, new),
@@ -590,17 +607,17 @@ fn update(existing: &Item, item: aluminium_core::protocol::NativeStatusItem) {
         if !updated.is_empty() || !removed.is_empty() {
             changes = Some((updated, removed).to_variant());
         }
-    } else if menu_changed {
-        let old = data
-            .menu
-            .replace(Layout::build(item.menu.as_ref(), &data.next_id));
-        let mut retired = data.retired.borrow_mut();
-        retired.push_back(old);
-        while retired.len() > RETIRED_LAYOUTS {
-            retired.pop_front();
-        }
+    } else if menu_changed && data.open.get() {
+        menu_changed = false;
+        let shown = data.item.borrow().menu.clone();
+        let new = std::mem::replace(&mut item.menu, shown);
+        data.held.replace(Some(new));
     }
+    let new_layout = menu_changed.then(|| item.menu.clone());
     data.item.replace(item);
+    if same && data.open.get() {
+        report_shown(shared, data);
+    }
     let emit = |iface: &str, path: &str, name: &str, args: Option<glib::Variant>| {
         let _ = existing
             .connection
@@ -612,15 +629,58 @@ fn update(existing: &Item, item: aluminium_core::protocol::NativeStatusItem) {
     if changes.is_some() {
         emit(MENU_IFACE, MENU_PATH, "ItemsPropertiesUpdated", changes);
     }
-    if menu_changed {
-        let revision = data.revision.get() + 1;
-        data.revision.set(revision);
-        emit(
-            MENU_IFACE,
-            MENU_PATH,
-            "LayoutUpdated",
-            Some((revision, 0i32).to_variant()),
-        );
+    if let Some(menu) = new_layout {
+        publish(data, &existing.connection, menu);
+    }
+}
+
+/// Export `menu` as the item's layout, with ids of its own; the old one's
+/// go on taking clicks.
+fn publish(data: &ItemData, connection: &gio::DBusConnection, menu: Option<NativeMenu>) {
+    let old = data
+        .menu
+        .replace(Layout::build(menu.as_ref(), &data.next_id));
+    data.item.borrow_mut().menu = menu;
+    {
+        let mut retired = data.retired.borrow_mut();
+        retired.push_back(old);
+        while retired.len() > RETIRED_LAYOUTS {
+            retired.pop_front();
+        }
+    }
+    let revision = data.revision.get() + 1;
+    data.revision.set(revision);
+    let _ = connection.emit_signal(
+        None,
+        MENU_PATH,
+        MENU_IFACE,
+        "LayoutUpdated",
+        Some(&(revision, 0i32).to_variant()),
+    );
+}
+
+/// The menu is not on screen (any more): publish the menu that waited for
+/// that, if one did. Returns whether one did.
+fn menu_gone(data: &ItemData, connection: &gio::DBusConnection) -> bool {
+    data.open.set(false);
+    let held = data.held.take();
+    let waited = held.is_some();
+    if let Some(menu) = held {
+        publish(data, connection, menu);
+    }
+    waited
+}
+
+/// Tell the core which menu is on screen.
+fn report_shown(shared: &Rc<Shared>, data: &ItemData) {
+    let item = data
+        .item
+        .borrow()
+        .menu
+        .as_ref()
+        .and_then(|menu| menu.items().first().map(|item| item.id));
+    if let Some(item) = item {
+        defer_dispatch(shared, Event::StatusMenuShown { id: data.id, item });
     }
 }
 
@@ -633,6 +693,14 @@ pub(super) fn set_item_state(
 ) {
     let items = shared.status_items.borrow();
     for entry in items.items.values() {
+        // A menu that waits for the one on screen to close.
+        if let Some(Some(menu)) = entry.data.held.borrow_mut().as_mut() {
+            if let Some(found) = find_item_mut(menu, item) {
+                found.enabled = enabled;
+                found.checked = checked;
+                return;
+            }
+        }
         let updated = {
             let mut menu = entry.data.menu.borrow_mut();
             let Some(&node) = menu.by_item.get(&item) else {
@@ -750,6 +818,8 @@ fn create(
         named: Cell::new(false),
         menu: RefCell::new(Layout::default()),
         item: RefCell::new(item),
+        open: Cell::new(false),
+        held: RefCell::default(),
         retired: RefCell::default(),
         revision: Cell::new(1),
         next_id: Cell::new(1),
@@ -950,26 +1020,34 @@ fn menu_method(
             invocation.return_value(Some(&(value,).to_variant()));
         }
         "Event" => {
+            let connection = invocation.connection();
             invocation.return_value(None);
             let id = params.child_value(0).get::<i32>().unwrap_or(-1);
             let event = params.child_value(1).get::<String>().unwrap_or_default();
-            menu_event(shared, data, id, &event);
+            menu_event(shared, data, &connection, id, &event);
         }
         "EventGroup" => {
             let errors: Vec<i32> = Vec::new();
+            let connection = invocation.connection();
             invocation.return_value(Some(&(errors,).to_variant()));
             let count = params.child_value(0).n_children();
             for i in 0..count {
                 let event = params.child_value(0).child_value(i);
                 let id = event.child_value(0).get::<i32>().unwrap_or(-1);
                 let name = event.child_value(1).get::<String>().unwrap_or_default();
-                menu_event(shared, data, id, &name);
+                menu_event(shared, data, &connection, id, &name);
             }
         }
-        "AboutToShow" => invocation.return_value(Some(&(false,).to_variant())),
+        "AboutToShow" => {
+            let root = params.child_value(0).get::<i32>() == Some(0);
+            let changed = root && menu_gone(data, &invocation.connection());
+            invocation.return_value(Some(&(changed,).to_variant()));
+        }
         "AboutToShowGroup" => {
-            let none: Vec<i32> = Vec::new();
-            invocation.return_value(Some(&(none.clone(), none).to_variant()));
+            let ids = params.child_value(0).get::<Vec<i32>>().unwrap_or_default();
+            let changed = ids.contains(&0) && menu_gone(data, &invocation.connection());
+            let updated: Vec<i32> = changed.then_some(0).into_iter().collect();
+            invocation.return_value(Some(&(updated, Vec::<i32>::new()).to_variant()));
         }
         other => invocation.return_dbus_error(
             "org.freedesktop.DBus.Error.UnknownMethod",
@@ -979,10 +1057,31 @@ fn menu_method(
 }
 
 /// dbusmenu's `clicked` on an enabled item runs it: the item with that id
-/// in the menu, or in the replaced menu the user still saw.
-fn menu_event(shared: &Weak<Shared>, data: &ItemData, id: i32, event: &str) {
-    if event != "clicked" {
-        return;
+/// in the menu, or in the replaced menu the user still saw. `opened` and
+/// `closed` on the root say whether the menu is on screen.
+fn menu_event(
+    shared: &Weak<Shared>,
+    data: &ItemData,
+    connection: &gio::DBusConnection,
+    id: i32,
+    event: &str,
+) {
+    match event {
+        "opened" if id == 0 => {
+            // Still open? Then the host never said it closed.
+            menu_gone(data, connection);
+            data.open.set(true);
+            if let Some(shared) = shared.upgrade() {
+                report_shown(&shared, data);
+            }
+            return;
+        }
+        "closed" if id == 0 => {
+            menu_gone(data, connection);
+            return;
+        }
+        "clicked" => {}
+        _ => return,
     }
     let clickable = |layout: &Layout| match layout.nodes.get(&id) {
         Some(Node {
@@ -994,6 +1093,8 @@ fn menu_event(shared: &Weak<Shared>, data: &ItemData, id: i32, event: &str) {
     // Ids are never reused, so at most one layout has it.
     let found = clickable(&data.menu.borrow())
         .or_else(|| data.retired.borrow().iter().rev().find_map(clickable));
+    // The choice closes the menu, whether or not the host says so.
+    menu_gone(data, connection);
     let Some(item) = found else {
         return;
     };
