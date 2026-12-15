@@ -37,10 +37,6 @@ pub const CASES: &[Case] = &[
         "window_activation_tells_the_window_manager",
         window_activation_tells_the_window_manager,
     ),
-    (
-        "window_activation_always_takes_the_focus_after_an_older_click",
-        window_activation_always_takes_the_focus_after_an_older_click,
-    ),
 ];
 
 const SETTLE: Duration = Duration::from_millis(400);
@@ -315,26 +311,8 @@ fn window_activation_tells_the_window_manager() {
             Some(0),
             "{activation:?} in the active app"
         );
+        let asked = u32::from(activation == WindowActivation::Always);
+        assert_eq!(driver.activations(), asked, "{activation:?}");
     }
     assert!(driver.window(WindowId(4)).expect("the last").is_active());
-}
-
-/// The user's last click is older than their last change of window, so a
-/// window dated with it, as GTK does, would not get the focus.
-fn window_activation_always_takes_the_focus_after_an_older_click() {
-    let mut driver = two_windows();
-    click(&mut driver, "One");
-    driver.activate_window(TWO);
-    driver.pump(SETTLE);
-    assert!(driver.window(TWO).expect("Two").is_active());
-    driver
-        .core()
-        .handle()
-        .run_on_ui(|| {
-            let later = Window::new("Later", || Text::new("hi").into());
-            open_window(later.activation(WindowActivation::Always));
-        })
-        .unwrap();
-    driver.pump(SETTLE);
-    assert!(driver.window(WindowId(3)).expect("Later").is_active());
 }

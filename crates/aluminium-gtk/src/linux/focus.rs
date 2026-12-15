@@ -157,7 +157,8 @@ pub(super) fn request(shared: &Rc<Shared>, id: WidgetId) {
 /// Raise and focus a window the app asked for, restored if it is minimised.
 /// A desktop that guards against focus stealing may only mark it as asking
 /// for attention.
-pub(super) fn bring_to_front(window: &gtk4::ApplicationWindow) {
+pub(super) fn bring_to_front(shared: &Shared, window: &gtk4::ApplicationWindow) {
+    shared.activations.set(shared.activations.get() + 1);
     // On X11, `present` dates the request with the last input event GTK saw.
     // A choice from the status menu comes over D-Bus and is not one, so that
     // date may be older than the user's last focus change, and the request
@@ -195,7 +196,7 @@ pub(super) fn show_new(
     }
     window.present();
     if activation == WindowActivation::Always {
-        bring_to_front(window);
+        bring_to_front(shared, window);
     }
 }
 

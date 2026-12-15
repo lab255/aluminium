@@ -159,6 +159,9 @@ pub(crate) struct Shared {
     focus_reported: Cell<Option<WidgetId>>,
     /// True while [`focus::sync`] is delivering reports.
     syncing_focus: Cell<bool>,
+    /// Requests for the focus for a window the app brings to the front,
+    /// for the test driver.
+    activations: Cell<u32>,
     /// A button's role, visibility or enablement changed: GTK's default
     /// widget is recomputed at the end of the batch.
     defaults_dirty: Cell<bool>,
@@ -526,6 +529,7 @@ impl Shared {
             style_handlers: RefCell::new(Vec::new()),
             focus_reported: Cell::new(None),
             syncing_focus: Cell::new(false),
+            activations: Cell::new(0),
             defaults_dirty: Cell::new(false),
             metrics,
             waker_id: Cell::new(0),
@@ -773,7 +777,7 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
             state.windows.get(&id).map(|w| w.window.clone())
         };
         if let Some(window) = window {
-            focus::bring_to_front(&window);
+            focus::bring_to_front(shared, &window);
         }
     }
     for id in after.focus {

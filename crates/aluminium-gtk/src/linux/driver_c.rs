@@ -385,6 +385,12 @@ impl GtkTestDriver {
             .clone()
     }
 
+    /// How often the app asked for the focus for a window it brought to the
+    /// front. What comes of it is the window manager's decision.
+    pub fn activations(&self) -> u32 {
+        self.shared.activations.get()
+    }
+
     /// The `_NET_WM_USER_TIME` of window `id`, which tells an X11 window
     /// manager whether to focus it when it maps (0: not).
     pub fn window_user_time(&self, id: WindowId) -> Option<u32> {
