@@ -23,7 +23,8 @@ use aluminium_core::protocol::{
 use super::driver::Win32TestDriver;
 use super::tests::{native, nth, serial, start};
 
-const WAIT: Duration = Duration::from_secs(20);
+/// The first WebView2 start on a fresh machine took 21 s once in eighteen.
+const WAIT: Duration = Duration::from_secs(90);
 
 /// Whether the tests can run: the runtime is installed. Without it the
 /// capability must be off, and on CI its absence is a failure.
@@ -316,6 +317,104 @@ fn a_wait_for_a_page_that_runs_out_says_how_far_it_had_come() {
         "{error}"
     );
     assert_eq!(driver.wait_for_web_page(id, WAIT), Ok(()));
+}
+
+/// The processes of `name` this process started, as the system lists them.
+fn children(name: &str) -> Vec<u32> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    let mut found = Vec::new();
+    // SAFETY: the snapshot is closed below; the entry is valid for writes
+    // and says its size.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).expect("a process list");
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
+        while more {
+            let len = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
+            let exe = String::from_utf16_lossy(&entry.szExeFile[..len]);
+            if entry.th32ParentProcessID == std::process::id() && exe.eq_ignore_ascii_case(name) {
+                found.push(entry.th32ProcessID);
+            }
+            more = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snapshot);
+    }
+    found
+}
+
+/// End the browser processes this process started, as a crash does.
+fn end_browser() -> usize {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+    let browsers = children("msedgewebview2.exe");
+    for id in &browsers {
+        // SAFETY: a process this one started; the handle is closed.
+        unsafe {
+            if let Ok(process) = OpenProcess(PROCESS_TERMINATE, false, *id) {
+                let _ = TerminateProcess(process, 1);
+                let _ = CloseHandle(process);
+            }
+        }
+    }
+    browsers.len()
+}
+
+/// WebView2 refuses the controller when its browser exits while it makes
+/// one; the view starts again and loads its page.
+#[test]
+fn a_browser_that_dies_while_the_view_is_made_is_started_again() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    // An earlier test's browser may still be exiting.
+    let quiet = std::time::Instant::now() + WAIT;
+    while !children("msedgewebview2.exe").is_empty() && std::time::Instant::now() < quiet {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let window = Window::new("Web", || WebView::new(|| "about:blank".to_string()).into());
+    let app = native(App::new().window(window.size(320.0, 240.0)));
+    let mut driver = Win32TestDriver::new(app).expect("start the Win32 backend");
+    let id = nth(&driver, WidgetKind::WebView, 0);
+    // WebView2 replaces a browser that dies at once by itself: end each one
+    // until it gives up on the controller.
+    let refused = driver.pump_until(WAIT, |d| {
+        if super::web_view::restarts(&d.session().shared, id) > 0 {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(60));
+        end_browser();
+        false
+    });
+    assert!(refused, "WebView2 never refused the controller");
+    assert_eq!(driver.wait_for_web_page(id, WAIT), Ok(()));
+}
+
+/// A page whose browser exits comes back at the URL it had gone to.
+#[test]
+fn a_browser_that_dies_under_a_page_brings_the_page_back() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(Some(Rc::new(|_| true)));
+    p.click_until("same", |p| p.url().ends_with("b.html"));
+    p.wait_loaded("b.html");
+    assert!(end_browser() > 0, "no browser process");
+    let id = p.id;
+    let again = p.driver.pump_until(WAIT, |d| {
+        super::web_view::restarts(&d.session().shared, id) > 0
+    });
+    assert!(again, "the view did not notice");
+    p.wait_loaded("b.html");
+    assert_eq!(p.js("typeof window.aluminium.postMessage"), "function");
 }
 
 #[test]
