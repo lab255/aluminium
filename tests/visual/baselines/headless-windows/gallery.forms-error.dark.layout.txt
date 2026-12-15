@@ -35,7 +35,7 @@ window 1 "Forms" 960x640
             Label #34 "Design kit" [32,5 168x19]
     Scroll #35 [0,0 739x640]
       Label #36 "Forms" [18,20 703x31]
-      Label #204 "Grouped" [20,59 61x19]
+      Label #204 "Grouped" [18,59 61x19]
       Surface #205 [20,84 699x202]
       Surface #206 [20,59 0x0] hidden
       Label #207 "Name" [20,59 0x0] hidden
@@ -64,7 +64,7 @@ window 1 "Forms" 960x640
       Switch #230 [653,236 54x24] disabled unchecked
       Label #231 "Needs a signed-in account." [32,262 675x16]
       Label #232 "Needs a signed-in account." [20,59 0x0] hidden
-      Label #233 "Validation" [20,294 85x19]
+      Label #233 "Validation" [18,294 85x19]
       Surface #234 [20,319 699x58]
       Surface #235 [20,294 0x0] hidden
       Label #236 "Email *" [20,294 0x0] hidden
@@ -103,12 +103,12 @@ window 1 "Forms" 960x640
       Surface #269 [452,432 267x106]
       Surface #270 [452,414 0x0] hidden
       Label #271 "Name" [452,414 0x0] hidden
-      Label #272 "Name" [452,432 267x19]
+      Label #272 "Name" [450,432 271x19]
       Label #273 "Name" [452,439 0x0] hidden
       TextInput #274 "Ada" [452,457 267x24]
       Divider #275 [452,463 0x0] hidden
       Surface #276 [452,414 0x0] hidden
       Label #277 "Email" [452,414 0x0] hidden
-      Label #278 "Email" [452,489 267x19]
+      Label #278 "Email" [450,489 271x19]
       Label #279 "Email" [452,496 0x0] hidden
       TextInput #280 "ada@example.com" [452,514 267x24]

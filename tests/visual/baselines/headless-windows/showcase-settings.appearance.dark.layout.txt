@@ -54,8 +54,8 @@ window 1 "Appearance" 820x600
       Label #101 "Text size" [20,20 0x0] hidden
       Label #102 "Text size" [32,101 0x0] hidden
       Label #103 "Text size" [32,112 72x19]
-      Slider #104 [337,109 180x24] value=14
-      Label #105 "14 pt" [525,112 42x19]
+      Slider #104 [339,109 180x24] value=14
+      Label #105 "14 pt" [527,112 42x19]
       Divider #106 [32,141 547x1]
       Surface #107 [20,20 0x0] hidden
       Label #108 "Sidebar icon size" [20,20 0x0] hidden
