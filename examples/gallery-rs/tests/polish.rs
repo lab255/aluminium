@@ -165,6 +165,25 @@ const KNOWN: &[Known] = &[
         assertion: "spacing_on_scale",
         contains: &["horizontal gap of 20 between Label"],
     },
+    // WS-7: the Columns specimen and the stacked labels beside it. The text
+    // starts exactly `Space::Group` after the form beside it; the check
+    // measures the label's frame, 2pt further out (18, 28 and 22 for groups
+    // of 20, 30 and 24).
+    Known {
+        pages: &[D::Forms],
+        assertion: "spacing_on_scale",
+        contains: &["horizontal gap of 18 between Surface"],
+    },
+    Known {
+        pages: &[D::Forms],
+        assertion: "spacing_on_scale",
+        contains: &["horizontal gap of 28 between Surface"],
+    },
+    Known {
+        pages: &[D::Forms],
+        assertion: "spacing_on_scale",
+        contains: &["horizontal gap of 22 between Surface"],
+    },
     // WS-7 / WS-9D: the macOS preset's 20pt minimum hit target against
     // the native checkbox's 19pt frame in the headless metrics.
     Known {
@@ -194,10 +213,10 @@ const KNOWN: &[Known] = &[
     // WS-7D: the inset check measures a tagged widget against its nearest
     // tagged container's edges, not the grid column, stack cell or
     // centring it sits in: a matrix's second column, a result beside its
-    // button, a centred empty state and a banner's trailing button can
-    // have neither inset on the scale.
+    // button and a banner's trailing button can have neither inset on the
+    // scale.
     Known {
-        pages: &[D::Controls, D::Lists, D::Kit],
+        pages: &[D::Controls, D::Kit],
         assertion: "spacing_on_scale",
         contains: &["is inset"],
     },

@@ -55,16 +55,6 @@ const KNOWN: &[(&str, &str, &str, &str)] = &[
     ),
     // Checks `main` turned on with component tags (WS-9D/#49), which
     // measure what this app cannot change:
-    // - a row whose control has a trailing value (Cache size's slider and
-    //   "2 GB", Sync every's number and "minutes", the quiet-hours times,
-    //   the accent swatches) is measured by its first native control, not
-    //   by the field's control slot, so its trailing inset differs;
-    (
-        "*",
-        "form_columns_align",
-        "the control inset from each row's trailing edge differ",
-        "WS-7D (measure the control slot)",
-    ),
     // - on Windows the Form puts each card's control at the trailing edge
     //   (the Settings app's cards), which the check reads as unaligned
     //   leading edges (General's Select, switches and radio group);
@@ -73,20 +63,6 @@ const KNOWN: &[(&str, &str, &str, &str)] = &[
         "form_columns_align",
         "the controls' leading edges differ",
         "WS-7D follow-up (Windows cards)",
-    ),
-    // - under the Windows and GNOME presets a number input's first
-    //   baseline is 3-4pt above its row label's (not on macOS);
-    (
-        "windows",
-        "baselines_align",
-        "NumberInput",
-        "WS-7D (preset metrics) / WS-10B",
-    ),
-    (
-        "gnome",
-        "baselines_align",
-        "NumberInput",
-        "WS-7D (preset metrics) / WS-10B",
     ),
 ];
 
@@ -214,7 +190,7 @@ fn sections(layout: &polish::Layout, row_gap: f32) -> (Vec<Section>, Vec<(f32, f
     // Text at the leading edge: section headers and footers.
     let labels: Vec<(f32, f32)> = on_page
         .iter()
-        .filter(|n| n.kind == WidgetKind::Label && n.frame.x == leading)
+        .filter(|n| n.kind == WidgetKind::Label && n.alignment_rect().x == leading)
         .map(|n| (n.frame.y, n.frame.y + n.frame.height))
         .collect();
     (out, labels)

@@ -57,20 +57,6 @@ const KNOWN: &[Known] = &[
         contains: &["device pixels at 1.5x"],
         why: SINCE_9D_MERGE,
     },
-    // A list row's subtitle (the date and the note's first line) is clipped
-    // where it used to be truncated; at 200% text, its title too.
-    Known {
-        preset: None,
-        assertion: "no_clipped_text",
-        contains: &[" · "],
-        why: SINCE_9D_MERGE,
-    },
-    Known {
-        preset: None,
-        assertion: "no_clipped_text",
-        contains: &["at 200% text: Label #"],
-        why: SINCE_9D_MERGE,
-    },
     // Sidebar badges: secondary text on the accent colour.
     Known {
         preset: None,
