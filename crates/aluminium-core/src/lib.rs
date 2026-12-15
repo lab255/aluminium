@@ -145,9 +145,9 @@ pub fn save_file_dialog(
 ///
 /// Called while building a window or handling one of its events, the alert
 /// belongs to that window and, by default
-/// ([`DialogPresentation::Sheet`](crate::protocol::DialogPresentation::Sheet)),
+/// ([`DialogPresentation::Sheet`]),
 /// blocks only it: a sheet on macOS, a dialog owned by the window on
-/// Windows and GTK. [`DialogPresentation::Modal`](crate::protocol::DialogPresentation::Modal)
+/// Windows and GTK. [`DialogPresentation::Modal`]
 /// blocks the whole app.
 ///
 /// Called with no window current (a status-item menu's handler, an
