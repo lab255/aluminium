@@ -73,7 +73,7 @@ window 1 "Forms" 960x640
       TextInput #239 "" [374,327 333x24]
       Label #240 "" [32,319 0x0] hidden
       Label #241 "" [20,294 0x0] hidden
-      Label #242 "The address is checked as you type." [20,365 228x16]
+      Label #242 "The address is checked as you type." [32,365 228x16]
       Label #243 "Columns" [18,389 416x19]
       Surface #244 [20,414 412x115]
       Surface #245 [20,414 0x0] hidden

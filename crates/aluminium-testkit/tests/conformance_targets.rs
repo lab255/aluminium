@@ -253,6 +253,12 @@ fn expected_failure_lists_are_well_formed() {
             list.unknown(&names)
         );
     }
+    // The native visual scenes in the same files.
+    let scenes = aluminium_testkit::visual::scenes::names().unwrap();
+    assert_eq!(
+        aluminium_testkit::visual::list_problems(&scenes),
+        Vec::<String>::new()
+    );
 }
 
 /// A GTK-like driver for the `pointer` scenario: positions arrive with

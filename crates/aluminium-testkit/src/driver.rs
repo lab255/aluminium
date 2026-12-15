@@ -45,11 +45,11 @@
 
 use crate::a11y::{A11yCompare, A11yTree};
 use crate::headless::{snapshot_in, HeadlessTarget};
-use crate::scenario::{Field, Input, ScenarioTarget, WindowAction};
+use crate::scenario::{Field, Input, Motion, PointerPress, ScenarioTarget, WindowAction};
 use crate::tree::{frame, Tree, WindowInfo};
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
-use aluminium_core::{App, NativeParent, WidgetId, WidgetKind, WindowId};
+use aluminium_core::{App, NativeParent, PointerButton, Rect, WidgetId, WidgetKind, WindowId};
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
@@ -68,6 +68,10 @@ pub enum WindowReadback {
     /// fail rather than trust the shadow.
     Unverifiable,
 }
+
+/// A core's widgets by native parent, siblings in document order
+/// (`UiCore::document_order`).
+pub type CoreOrder = Vec<(NativeParent, Vec<WidgetId>)>;
 
 /// What the generic runner needs from a driver beyond
 /// [`BackendTestDriver`].
@@ -138,15 +142,48 @@ pub trait TestDriverExt: BackendTestDriver {
         None
     }
 
-    /// The metrics table the driver's core lays out with
-    /// (`UiCore::metrics`): its platform and layout metrics. A backend in
-    /// production mode installs its own table there; a test driver in
-    /// heuristic mode may keep the core's defaults, which report another
-    /// platform. `None` (the default): the driver does not say.
-    fn installed_layout_metrics(
-        &self,
-    ) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
+    /// The metrics the driver's core runs on (`UiCore::metrics`). A backend
+    /// in production mode installs its own there; a test driver in heuristic
+    /// mode keeps the core's defaults, which report macOS.
+    ///
+    /// [`DriverTarget`] runs its shadow on this same value, whole: the
+    /// idiom follows the platform (a Windows sidebar ends in a Settings
+    /// button, a GNOME app presents its settings as a dialog), and a builder
+    /// may read the body font, the spacing or a colour from `use_theme()`
+    /// and build other widgets for it, with other ids. `None` (the default):
+    /// the driver does not say, and the shadow keeps the core's defaults.
+    fn installed_metrics(&self) -> Option<std::rc::Rc<dyn aluminium_core::PlatformMetrics>> {
         None
+    }
+
+    /// Turn the mouse wheel `notches` (positive: up, towards the start) with
+    /// the pointer at `(x, y)` in `window`'s content. The default refuses as
+    /// a missing hook.
+    fn wheel(&mut self, window: WindowId, at: (f32, f32), notches: i32) -> Result<(), String> {
+        let _ = (window, at, notches);
+        Err(aluminium_core::inspect::missing_hook("wheel"))
+    }
+
+    /// Forget the context menus opened so far: [`opened_context_menu`]
+    /// reports one opened from now on. The default refuses as a missing
+    /// readback.
+    ///
+    /// [`opened_context_menu`]: Self::opened_context_menu
+    fn watch_context_menus(&mut self) -> Result<(), String> {
+        Err(crate::native::hooks::missing_readback_named(
+            "opened_context_menu",
+        ))
+    }
+
+    /// The top-level items of the context menu the platform opened since
+    /// [`watch_context_menus`](Self::watch_context_menus), read from the
+    /// platform's own menu in its order (a submenu's title followed by ` ▸`,
+    /// separators left out), also once it is closed again. `None`: none
+    /// opened. The default refuses as a missing readback.
+    fn opened_context_menu(&mut self) -> Result<Option<Vec<String>>, String> {
+        Err(crate::native::hooks::missing_readback_named(
+            "opened_context_menu",
+        ))
     }
 
     /// The titles of the alerts `window` shows, front first, read from
@@ -207,13 +244,15 @@ pub trait TestDriverExt: BackendTestDriver {
         None
     }
 
-    /// The ids of every widget the driver's own core holds (its
-    /// `UiCore::document_order`). A driver that is not compared with the
-    /// reference ([`DriverTarget::compare`] off: production metrics) may
-    /// number its widgets differently from the reference, so
-    /// [`DriverTarget`] retires ids by this list rather than the
-    /// reference's. The default, `None`: the reference's ids stand.
-    fn core_widgets(&self) -> Option<BTreeSet<WidgetId>> {
+    /// The widgets the driver's own core holds, by native parent
+    /// (`UiCore::document_order`). Locators resolve in the shadow and act
+    /// on the driver by id, so the two cores must number and nest their
+    /// widgets alike. Where the driver is not compared with the reference
+    /// widget by widget ([`DriverTarget::compare`] off: production
+    /// metrics), [`DriverTarget`] checks this list against the shadow's
+    /// after every step instead. The default, `None`: the driver cannot
+    /// tell, and the reference's ids stand.
+    fn core_order(&self) -> Option<CoreOrder> {
         None
     }
 
@@ -234,15 +273,20 @@ pub trait TestDriverExt: BackendTestDriver {
         Ok(())
     }
 
-    /// The platform (and its spacing table) the shadow's core runs as,
-    /// where the backend's core runs as its own platform rather than the
-    /// core's defaults (a driver launched with production metrics). The
-    /// idiom follows the platform (a GNOME app presents its settings as a
-    /// dialog, a macOS app as a window), so a shadow on the defaults
-    /// composes another tree. The shadow keeps the default control sizes:
-    /// a production target does not compare frames. `None` (the default):
-    /// the core's defaults.
-    fn shadow_platform(&self) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
+    /// Whether the platform's own controls animate in a capture although the
+    /// app's environment holds reduced motion (AppKit's switch slides for
+    /// 0.8 s; GTK's and Win32's animations are off). A capture then waits
+    /// for the window to come to rest; elsewhere it would only take time,
+    /// in which a toast dismisses itself.
+    fn controls_animate(&self) -> bool {
+        false
+    }
+
+    /// The environment the driver holds its app in, where the harness
+    /// pinned one (`native::steady_for_capture`: reduced motion). The
+    /// shadow is given the same, since a view may build other widgets
+    /// under it. `None` (the default): nothing is pinned.
+    fn held_environment(&self) -> Option<aluminium_core::Environment> {
         None
     }
 
@@ -268,6 +312,17 @@ pub trait TestDriverExt: BackendTestDriver {
     }
 }
 
+/// The time between two frames compared to see whether a window is at rest.
+const REST_FRAME: Duration = Duration::from_millis(25);
+/// How many frames in a row must equal the one before: a tenth of a second.
+const REST_FRAMES: usize = 4;
+/// How many frames to wait for that: three seconds and the captures' time.
+const REST_LIMIT: usize = 120;
+/// How long a pressed drop-down's menu may take to open.
+const MENU_LIMIT: Duration = Duration::from_secs(2);
+/// How many wheel notches may bring a widget into view.
+const WHEEL_LIMIT: usize = 200;
+
 /// Runs scenarios against a native backend through its test driver.
 pub struct DriverTarget<D> {
     pub driver: D,
@@ -279,10 +334,16 @@ pub struct DriverTarget<D> {
     pub settle: Duration,
     /// Compare every tree read with the shadow's (see the module docs).
     pub compare: bool,
+    /// Without [`compare`](Self::compare), still require the driver's core
+    /// to hold the same widgets under the same ids as the shadow's
+    /// ([`TestDriverExt::core_order`]): a difference is a problem that
+    /// fails the step, because every locator and every read-back after it
+    /// would pair the wrong widgets. On by default.
+    pub check_ids: bool,
     /// Ids the shadow has right now.
     live: BTreeSet<WidgetId>,
     /// Ids the driver's own core has right now, where it reports them
-    /// ([`TestDriverExt::core_widgets`]).
+    /// ([`TestDriverExt::core_order`]).
     core_live: Option<BTreeSet<WidgetId>>,
     /// Ids the app has destroyed. The driver must not report them.
     retired: BTreeSet<WidgetId>,
@@ -351,25 +412,32 @@ impl<D: TestDriverExt> DriverTarget<D> {
     /// The shadow declares the backend's capabilities when the driver
     /// reports them ([`TestDriverExt::capabilities`]), so it resolves the
     /// same control tier and composes the same fallbacks as the backend's
-    /// core does.
+    /// core does. It also runs on the metrics of the driver's core
+    /// ([`TestDriverExt::installed_metrics`]) and in
+    /// the environment the driver is held in
+    /// ([`TestDriverExt::held_environment`]): with the app's own
+    /// adjustments ([`TestDriverExt::shadow_app`]), everything a view may
+    /// build other widgets for.
     pub fn new(driver: D, shadow_app: App) -> Self {
         let shadow_app = driver.shadow_app(shadow_app);
         let capabilities = driver
             .capabilities()
             .unwrap_or_else(aluminium_core::headless::headless_capabilities);
-        let shadow = match driver.shadow_platform() {
-            Some((platform, layout)) => {
-                HeadlessTarget::on_platform(shadow_app, capabilities, platform, layout)
-            }
+        let mut shadow = match driver.installed_metrics() {
+            Some(metrics) => HeadlessTarget::with_metrics(shadow_app, capabilities, metrics),
             None => HeadlessTarget::with_capabilities(shadow_app, capabilities),
         };
+        if let Some(environment) = driver.held_environment() {
+            shadow.ui.set_environment(environment);
+        }
         let live = shadow.ui.widgets.keys().copied().collect();
-        let core_live = driver.core_widgets();
+        let core_live = core_ids(&driver);
         let mut target = DriverTarget {
             driver,
             shadow,
             settle: Duration::from_millis(50),
             compare: true,
+            check_ids: true,
             live,
             core_live,
             retired: BTreeSet::new(),
@@ -446,13 +514,13 @@ impl<D: TestDriverExt> DriverTarget<D> {
 
     /// Move ids no longer live to the retired set: the shadow's, or, when
     /// the driver is not compared with it, the driver's own core's
-    /// ([`TestDriverExt::core_widgets`]), whose ids may differ from the
-    /// shadow's.
+    /// ([`TestDriverExt::core_order`]). The two agree unless the caller
+    /// turned [`check_ids`](Self::check_ids) off.
     fn retire(&mut self) {
         self.sync_scales();
         self.sync_insets();
         let shadow_now: BTreeSet<WidgetId> = self.shadow.ui.widgets.keys().copied().collect();
-        let core_now = self.driver.core_widgets();
+        let core_now = core_ids(&self.driver);
         let (before, now) = match (&self.core_live, &core_now) {
             (Some(before), Some(now)) if !self.compare => (before, now),
             _ => (&self.live, &shadow_now),
@@ -463,6 +531,149 @@ impl<D: TestDriverExt> DriverTarget<D> {
         self.retired.retain(|id| !now.contains(id));
         self.live = shadow_now;
         self.core_live = core_now;
+    }
+
+    /// Choose item `index` of the themed drop-down `id` as a user does:
+    /// press the pointer at its centre, in window coordinates, then choose
+    /// from the menu the platform opens.
+    ///
+    /// The shadow opens its menu first, to learn the items. The platform
+    /// must then show a menu that opened on this press, with the same items
+    /// in the same order ([`TestDriverExt::opened_context_menu`]), so the
+    /// item at `index` there is the one asked for; drivers answer by title,
+    /// which names one item only (`drop_down_item`). Without that evidence a
+    /// press that did nothing would pass whenever the item asked for is the
+    /// one already shown. Afterwards the drop-down must show on the platform
+    /// what it shows in the shadow.
+    fn select_in_drop_down(&mut self, id: WidgetId, index: usize) -> Result<(), String> {
+        let (path, items) = self.shadow.open_drop_down(id, index)?;
+        if let Err(why) = self.press_drop_down(id, &path, &items) {
+            self.shadow.ui.dismiss_context_menu();
+            return Err(why);
+        }
+        self.shadow.choose_in_drop_down(&path)?;
+        self.retire();
+        for label in self
+            .shadow
+            .ui
+            .native_children(NativeParent::SurfaceContent(id))
+        {
+            let shown = |w: Option<WidgetSnapshot>| {
+                w.filter(|w| w.kind == WidgetKind::Label)
+                    .and_then(|w| w.text)
+            };
+            let want = shown(snapshot_in(&self.shadow.ui, label));
+            let have = shown(self.driver.snapshot(label));
+            if want.is_some() && have != want {
+                return Err(format!(
+                    "expected the drop-down {id} to show {want:?} once {path:?} was chosen \
+                     from its menu, but the platform shows {have:?}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The window of `id` and the point at its centre, once every scroll
+    /// view around it shows that point: a pointer cannot press what is
+    /// scrolled out of view, so the wheel is turned over the scroll view
+    /// first, a notch at a time, as a user would.
+    fn scroll_to(&mut self, id: WidgetId) -> Result<(WindowId, (f32, f32)), String> {
+        let centre = |r: Rect| (r.x + r.width / 2.0, r.y + r.height / 2.0);
+        let tree = self.driver_tree();
+        let mut scrolls = Vec::new();
+        let mut parent = tree.node(id).map(|n| n.parent);
+        while let Some(up) = parent {
+            if let NativeParent::ScrollContent(scroll) = up {
+                scrolls.push(scroll);
+            }
+            parent = crate::tree::container_of(up)
+                .and_then(|c| tree.node(c))
+                .map(|n| n.parent);
+        }
+        let mut before = None;
+        for _ in 0..WHEEL_LIMIT {
+            let (window, frame) = ScenarioTarget::window_frame(self, id).map_err(refused)?;
+            let at = centre(frame);
+            // The outermost scroll view that hides it.
+            let mut hidden_by = None;
+            for scroll in scrolls.iter().rev() {
+                let (_, view) = ScenarioTarget::window_frame(self, *scroll).map_err(refused)?;
+                if at.1 < view.y || at.1 >= view.y + view.height {
+                    hidden_by = Some((*scroll, view));
+                    break;
+                }
+            }
+            let Some((scroll, view)) = hidden_by else {
+                return Ok((window, at));
+            };
+            if before == Some(at) {
+                return Err(format!(
+                    "{id} is out of view in {scroll}, and the wheel does not bring it in"
+                ));
+            }
+            before = Some(at);
+            let notches = if at.1 < view.y { 1 } else { -1 };
+            self.driver
+                .wheel(window, centre(view), notches)
+                .map_err(refused)?;
+            self.driver.pump(self.settle);
+        }
+        Err(format!(
+            "{id} is still out of view after {WHEEL_LIMIT} notches of the wheel"
+        ))
+    }
+
+    /// The platform's half of [`select_in_drop_down`](Self::select_in_drop_down):
+    /// press `id` with its menu's answer `path` armed, and require the menu
+    /// it opens to list `items`.
+    fn press_drop_down(
+        &mut self,
+        id: WidgetId,
+        path: &[String],
+        items: &[String],
+    ) -> Result<(), String> {
+        let (window, (x, y)) = self.scroll_to(id)?;
+        self.driver.watch_context_menus()?;
+        let press = PointerPress::new(PointerButton::Primary);
+        for input in [
+            Input::RespondToNextContextMenu(Some(path.to_vec())),
+            Input::PointerDown {
+                window,
+                x,
+                y,
+                press,
+            },
+            Input::PointerUp {
+                window,
+                x,
+                y,
+                press,
+            },
+        ] {
+            self.driver.input(&input).map_err(refused)?;
+        }
+        self.driver.pump(self.settle);
+        let started = Instant::now();
+        let opened = loop {
+            if let Some(opened) = self.driver.opened_context_menu()? {
+                break opened;
+            }
+            if started.elapsed() > MENU_LIMIT {
+                return Err(format!(
+                    "a press at the centre of the drop-down {id} ({x}, {y}) opened no menu on \
+                     the platform"
+                ));
+            }
+            self.driver.pump(self.settle);
+        };
+        if opened != items {
+            return Err(format!(
+                "the menu of the drop-down {id} lists {opened:?} on the platform, {items:?} in \
+                 the reference"
+            ));
+        }
+        Ok(())
     }
 
     /// The shadow's structure with every widget's and window's state read
@@ -538,9 +749,55 @@ impl<D: TestDriverExt> DriverTarget<D> {
             }
             let differences = compare_trees(&native, &self.shadow.tree());
             tree.problems.extend(differences);
+        } else if self.check_ids {
+            if let Some(native) = self.driver.core_order() {
+                let reference = self.shadow.ui.core().document_order();
+                tree.problems.extend(id_differences(&native, &reference));
+            }
         }
         tree
     }
+}
+
+/// The ids of every widget the driver's own core holds, where it reports
+/// them.
+fn core_ids(driver: &impl TestDriverExt) -> Option<BTreeSet<WidgetId>> {
+    let order = driver.core_order()?;
+    Some(order.into_iter().flat_map(|(_, ids)| ids).collect())
+}
+
+/// Where the driver's core and the shadow's hold different widgets: one
+/// problem naming the first native parent (in the reference's order) whose
+/// children differ, or none. The ids after the first difference are shifted
+/// too, so listing every parent would only repeat it.
+fn id_differences(native: &CoreOrder, reference: &CoreOrder) -> Option<String> {
+    let children = |order: &CoreOrder, parent: NativeParent| -> Vec<WidgetId> {
+        order
+            .iter()
+            .find(|(p, _)| *p == parent)
+            .map(|(_, ids)| ids.clone())
+            .unwrap_or_default()
+    };
+    reference
+        .iter()
+        .chain(native)
+        .map(|(parent, _)| *parent)
+        .find_map(|parent| {
+            let (have, want) = (children(native, parent), children(reference, parent));
+            (have != want).then(|| {
+                let list = |ids: &[WidgetId]| {
+                    let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+                    format!("[{}]", ids.join(", "))
+                };
+                format!(
+                    "the reference does not build what the backend's core builds: under \
+                     {parent:?} the backend has {}, the reference {}, so their ids name \
+                     different widgets",
+                    list(&have),
+                    list(&want)
+                )
+            })
+        })
 }
 
 /// Every difference between a native tree and the reference tree with the
@@ -687,6 +944,11 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
     }
 
     fn perform(&mut self, id: WidgetId, action: &NativeAction) -> Result<(), String> {
+        if let NativeAction::Select(index) = action {
+            if self.shadow.is_drop_down(id) {
+                return self.select_in_drop_down(id, *index);
+            }
+        }
         self.shadow.perform(id, action)?;
         self.driver
             .try_perform(id, action.clone())
@@ -868,10 +1130,51 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
         }
     }
 
-    /// The driver's rendering of the window, after letting it settle.
-    fn capture(&mut self, window: WindowId) -> Result<crate::visual::Image, String> {
+    /// The driver's rendering of the window after the settle time, and where
+    /// [`TestDriverExt::controls_animate`], once it is at rest: when four
+    /// frames in a row look the same as the one before. A platform control
+    /// can animate longer than any settle time and say nothing about it (an
+    /// `NSSwitch` is drawn by AppKit itself, with no layer animation to ask
+    /// about), so what is waited for is the picture itself. A window that
+    /// still changes after 120 frames is an error: whichever frame came last
+    /// shows nothing a baseline can be held to. Only a scenario that
+    /// declares [`Motion::Continuous`] (a spinner) is taken as it is then,
+    /// and its `source`, which the report shows, says so.
+    fn capture(
+        &mut self,
+        window: WindowId,
+        motion: Motion,
+    ) -> Result<crate::visual::Image, String> {
         self.driver.pump(self.settle);
-        TestDriverExt::capture(&mut self.driver, window)
+        let mut image = TestDriverExt::capture(&mut self.driver, window)?;
+        if !self.driver.controls_animate() {
+            return Ok(image);
+        }
+        let mut same = 0;
+        for _ in 0..REST_LIMIT {
+            self.driver.pump(REST_FRAME);
+            let next = TestDriverExt::capture(&mut self.driver, window)?;
+            let still = (next.width, next.height) == (image.width, image.height)
+                && next.pixels == image.pixels;
+            same = if still { same + 1 } else { 0 };
+            image = next;
+            if same == REST_FRAMES {
+                return Ok(image);
+            }
+        }
+        if motion == Motion::ComesToRest {
+            return Err(format!(
+                "the window never came to rest: it was still changing after {REST_LIMIT} frames. \
+                 A scene that is meant to keep moving says `continuous-motion` in its scene file"
+            ));
+        }
+        let source = image.source.take().unwrap_or_default();
+        image.source = Some(
+            format!("{source} (still changing)")
+                .trim_start()
+                .to_string(),
+        );
+        Ok(image)
     }
 
     /// The driver's dump, if it equals the shadow's; otherwise every
@@ -918,6 +1221,29 @@ impl HeadlessDriver {
     pub fn new(app: App) -> Self {
         HeadlessDriver {
             target: HeadlessTarget::new(app),
+        }
+    }
+
+    /// The loopback driver with its core on `platform`'s metrics table, as
+    /// a backend in production mode runs (`native::launch_production`).
+    pub fn on_platform(
+        app: App,
+        capabilities: aluminium_core::Capabilities,
+        platform: aluminium_core::Platform,
+    ) -> Self {
+        let metrics = std::rc::Rc::new(crate::headless::PlatformDefaults(platform));
+        Self::with_metrics(app, capabilities, metrics)
+    }
+
+    /// The loopback driver with its core on `metrics`, as a backend that
+    /// measures its own controls and fonts installs them.
+    pub fn with_metrics(
+        app: App,
+        capabilities: aluminium_core::Capabilities,
+        metrics: std::rc::Rc<dyn aluminium_core::PlatformMetrics>,
+    ) -> Self {
+        HeadlessDriver {
+            target: HeadlessTarget::with_metrics(app, capabilities, metrics),
         }
     }
 
@@ -1037,11 +1363,17 @@ impl TestDriverExt for HeadlessDriver {
         self.target.alert_titles(window).ok()
     }
 
-    fn installed_layout_metrics(
-        &self,
-    ) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
-        let metrics = self.target.ui.core().metrics();
-        Some((metrics.platform(), metrics.layout_metrics()))
+    fn installed_metrics(&self) -> Option<std::rc::Rc<dyn aluminium_core::PlatformMetrics>> {
+        Some(self.target.ui.core().metrics())
+    }
+
+    fn watch_context_menus(&mut self) -> Result<(), String> {
+        self.target.opened_menu = None;
+        Ok(())
+    }
+
+    fn opened_context_menu(&mut self) -> Result<Option<Vec<String>>, String> {
+        Ok(self.target.opened_menu.clone())
     }
 
     fn window_frame(&self, id: WidgetId) -> Option<Result<aluminium_core::Rect, String>> {
@@ -1072,8 +1404,8 @@ impl TestDriverExt for HeadlessDriver {
         self.target.read_field(id, field)
     }
 
-    fn core_widgets(&self) -> Option<BTreeSet<WidgetId>> {
-        Some(self.target.ui.widgets.keys().copied().collect())
+    fn core_order(&self) -> Option<CoreOrder> {
+        Some(self.target.ui.core().document_order())
     }
 
     fn native_tree(&self, windows: &[WindowId]) -> Option<Vec<(WidgetId, Option<NativeParent>)>> {

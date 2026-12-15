@@ -71,6 +71,9 @@ pub enum Outcome {
     /// No capture, failing exactly as the platform's list says
     /// ([`expected_failures`]): `failure` is `step <n> <kind>`.
     ExpectedFailure { failure: String, reason: String },
+    /// Listed as a scene the platform cannot capture, but it captured: the
+    /// entry (held here, as written) must be removed. Always a failure.
+    UnexpectedPass(String),
 }
 
 impl Outcome {
@@ -81,7 +84,10 @@ impl Outcome {
             | Outcome::New
             | Outcome::NoPixels(_)
             | Outcome::ExpectedFailure { .. } => false,
-            Outcome::LayoutChanged(_) | Outcome::Blank(_) | Outcome::NotCaptured(_) => true,
+            Outcome::LayoutChanged(_)
+            | Outcome::Blank(_)
+            | Outcome::NotCaptured(_)
+            | Outcome::UnexpectedPass(_) => true,
             Outcome::Pixels(d) => d.failed,
         }
     }
@@ -94,10 +100,14 @@ impl Outcome {
         )
     }
 
-    /// Whether the harness itself failed (no capture, or a blank one):
-    /// fails a run even where comparisons are report-only (D6).
+    /// Whether the harness itself failed (no capture, a blank one, or one
+    /// the expected-failure list says cannot be taken): fails a run even
+    /// where comparisons are report-only (D6).
     pub fn broken(&self) -> bool {
-        matches!(self, Outcome::Blank(_) | Outcome::NotCaptured(_))
+        matches!(
+            self,
+            Outcome::Blank(_) | Outcome::NotCaptured(_) | Outcome::UnexpectedPass(_)
+        )
     }
 
     pub fn label(&self) -> &'static str {
@@ -111,6 +121,7 @@ impl Outcome {
             Outcome::Blank(_) => "BLANK CAPTURE",
             Outcome::NotCaptured(_) => "NOT CAPTURED",
             Outcome::ExpectedFailure { .. } => "expected failure",
+            Outcome::UnexpectedPass(_) => "UNEXPECTED PASS",
         }
     }
 
@@ -121,6 +132,9 @@ impl Outcome {
             Outcome::Pixels(d) => d.summary(),
             Outcome::NoPixels(why) | Outcome::Blank(why) | Outcome::NotCaptured(why) => why.clone(),
             Outcome::ExpectedFailure { failure, reason } => format!("{failure} — {reason}"),
+            Outcome::UnexpectedPass(entry) => {
+                format!("remove it from the expected-failure list (it was listed as: {entry})")
+            }
         }
     }
 }
@@ -150,43 +164,44 @@ impl SceneResult {
     }
 }
 
-/// The checked-in list of native scenes each platform cannot capture yet,
-/// by platform (as [`crate::conformance::PLATFORMS`] names them).
-pub const EXPECTED_FAILURES: [(&str, &str); 3] = [
-    (
-        "macos",
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/visual/expected-fail/macos.txt"
-        )),
-    ),
-    (
-        "windows",
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/visual/expected-fail/windows.txt"
-        )),
-    ),
-    (
-        "linux",
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/visual/expected-fail/linux.txt"
-        )),
-    ),
-];
-
-/// The parsed list of native scenes `platform` cannot capture yet. The
-/// format is the conformance list's
-/// ([`ExpectedFailures`](crate::conformance::ExpectedFailures)), keyed by
-/// scene: a name without its appearance (`.light`, `.dark`) covers both.
+/// The native scenes `platform` cannot capture yet: the `visual/<scene>`
+/// entries of its expected-failure file, the one the conformance scenarios
+/// are listed in (`tests/conformance/expected-fail/<platform>.txt`,
+/// [`ExpectedFailures`](crate::conformance::ExpectedFailures)), by scene. A
+/// name without its appearance (`.light`, `.dark`) covers both.
 pub fn expected_failures(platform: &str) -> Result<crate::conformance::ExpectedFailures, String> {
-    let (_, text) = EXPECTED_FAILURES
-        .iter()
-        .find(|(name, _)| *name == platform)
-        .ok_or_else(|| format!("no visual expected-failure list for {platform:?}"))?;
-    crate::conformance::ExpectedFailures::parse(text)
-        .map_err(|e| format!("tests/visual/expected-fail/{platform}.txt: {e}"))
+    Ok(crate::conformance::platform_list(platform)?.scenes())
+}
+
+/// Every platform's listed scenes that are none of `names` (what an entry
+/// may name: [`scenes::names`]), and every list that does not parse, one
+/// line each. Checked by every run on every OS, headless included, so an
+/// entry cannot outlive its scene.
+pub fn list_problems(names: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for platform in crate::conformance::PLATFORMS {
+        match expected_failures(platform) {
+            Ok(list) => out.extend(unknown_scenes(platform, &list, names)),
+            Err(e) => out.push(e),
+        }
+    }
+    out
+}
+
+fn unknown_scenes(
+    platform: &str,
+    list: &crate::conformance::ExpectedFailures,
+    names: &[String],
+) -> Vec<String> {
+    list.unknown(names)
+        .into_iter()
+        .map(|name| {
+            format!(
+                "tests/conformance/expected-fail/{platform}.txt lists {:?}, which is no scene",
+                format!("{}{name}", crate::conformance::VISUAL_PREFIX)
+            )
+        })
+        .collect()
 }
 
 /// The entry of `list` for the scene `name` (`<example>.<scene>.<appearance>`):
@@ -237,9 +252,45 @@ pub fn uncaptured(
     }
 }
 
-/// Whether a visual run fails. Layout and pixel differences are
-/// report-only in wave 3 (D6) unless `gate`. The harness's own failures
-/// always fail: a scene with no capture or a blank one ([`Outcome::broken`]),
+/// Whether a run fails on differences: `value` (`ALUMINIUM_VISUAL_GATE`)
+/// when it says so (`1` or `0`), else headless runs do and native ones do
+/// not. Headless layouts are deterministic, so any difference is a change;
+/// native pixels are report-only (D6).
+pub fn gates(headless: bool, value: Option<&str>) -> Result<bool, String> {
+    match value {
+        None | Some("") => Ok(headless),
+        Some("1") => Ok(true),
+        Some("0") => Ok(false),
+        Some(other) => Err(format!(
+            "ALUMINIUM_VISUAL_GATE={other:?}: use 1 (differences fail) or 0 (report-only)"
+        )),
+    }
+}
+
+/// The files in the headless baseline directory `dir` that are the baseline
+/// of no scene in `scenes` (full names, `counter.light`): a renamed or
+/// removed scene's, which nothing compares any more, or anything but a
+/// layout. A headless run captures no pixels, so an image there, even a
+/// known scene's, would be compared with nothing. Sorted; empty if `dir`
+/// does not exist.
+pub fn orphans(dir: &Path, scenes: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|file| !file.starts_with('.'))
+        .filter(|file| {
+            let scene = file.strip_suffix(".layout.txt");
+            !scene.is_some_and(|scene| scenes.iter().any(|s| s == scene))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// Whether a visual run fails. Layout and pixel differences fail it only
+/// when it `gate`s ([`gates`]). The harness's own failures always do: a scene with no capture or a blank one ([`Outcome::broken`]),
 /// `errors` (a baseline or report that could not be written), and a run
 /// that compared nothing. A gated run also fails on a scene with no
 /// baseline ([`Outcome::New`] is not a pass) and when no scene was
@@ -249,10 +300,75 @@ pub fn run_fails(results: &[SceneResult], errors: usize, bless: bool, gate: bool
         || errors > 0
         || (results.is_empty() && !bless)
         || (gate
+            && !bless
             && (results
                 .iter()
                 .any(|r| r.outcome.failed() || r.outcome == Outcome::New)
                 || !results.iter().any(|r| r.outcome.compared())))
+}
+
+/// The file a run's report lists its scenes in ([`manifest`]).
+pub const MANIFEST: &str = "manifest.txt";
+
+/// What `tests/visual/bless-headless.sh` checks before it takes a report's
+/// captures as baselines: the `revision` they were captured from, and every
+/// one of `scenes` (the whole registry, whatever the run was filtered to)
+/// with whether this run captured it. The count comes first, so a list cut
+/// short shows.
+///
+/// ```text
+/// revision 88ec191a3c0d13f4e3a3cd617a44b0e28d17d6b8
+/// scenes 2
+/// captured counter.light
+/// missing counter.dark
+/// ```
+pub fn manifest(revision: &str, scenes: &[String], results: &[SceneResult]) -> String {
+    let mut out = format!("revision {revision}\nscenes {}\n", scenes.len());
+    for scene in scenes {
+        // Whether it was captured, not whether it matches its baseline: a
+        // run that fails only on differences is the one to bless from.
+        let captured = results.iter().any(|r| {
+            r.capture.name == *scene && !r.outcome.broken() && !r.capture.layout.trim().is_empty()
+        });
+        let state = if captured { "captured" } else { "missing" };
+        out.push_str(&format!("{state} {scene}\n"));
+    }
+    out
+}
+
+/// Capture the headless layouts of `scenes` `runs` times with
+/// `capture(scene, directory)`, which writes `<scene>.layout.txt` there, and
+/// return what differs between the first run and the others, one line each.
+/// Every run has a directory of its own under `dir`, so a capture that wrote
+/// nothing is an error and not the previous run's file read again.
+pub fn repeated(
+    scenes: &[String],
+    dir: &Path,
+    runs: usize,
+    mut capture: impl FnMut(&str, &Path) -> Result<(), String>,
+) -> Result<Vec<String>, String> {
+    let mut first: Vec<String> = Vec::new();
+    let mut different = Vec::new();
+    for run in 0..runs {
+        let out = dir.join(format!("repeat{run}"));
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        // Fails where the directory exists: it would hold older captures.
+        std::fs::create_dir(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+        for (index, scene) in scenes.iter().enumerate() {
+            let failed = |e: String| format!("run {run}: {scene}: not captured: {e}");
+            capture(scene, &out).map_err(failed)?;
+            let layout = std::fs::read_to_string(out.join(format!("{scene}.layout.txt")))
+                .map_err(|e| failed(format!("no layout was written: {e}")))?;
+            match first.get(index) {
+                None => first.push(layout),
+                Some(expected) if *expected != layout => {
+                    different.push(format!("run {run}: {scene}: differs from run 0"));
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    Ok(different)
 }
 
 /// The runner image the baselines are keyed by: `ALUMINIUM_RUNNER_IMAGE`
@@ -322,7 +438,7 @@ pub fn reset_output_dir(dir: &Path, known: &[String]) -> Result<(), String> {
 const CAPTURE_FILES: [&str; 4] = [".png", ".layout.txt", ".no-image.txt", ".source.txt"];
 
 /// The report files, written beside the captures.
-const REPORT_FILES: [&str; 3] = ["index.html", "review.md", "review.json"];
+const REPORT_FILES: [&str; 4] = ["index.html", "review.md", "review.json", MANIFEST];
 
 /// Whether everything in `dir` is output the run writes: a capture file of
 /// a `known` scene (an exact name, in a subdirectory only where a known
@@ -624,12 +740,135 @@ mod tests {
         );
     }
 
-    /// Every platform's checked-in list parses.
+    /// Every platform's checked-in list parses and names only real scenes.
     #[test]
     fn every_platforms_visual_list_parses() {
-        for platform in crate::conformance::PLATFORMS {
-            expected_failures(platform).unwrap();
+        assert_eq!(
+            list_problems(&scenes::names().unwrap()),
+            Vec::<String>::new()
+        );
+    }
+
+    /// A scene that does not exist is a problem, whole-name or without its
+    /// appearance; and a listed scene that captured fails any run.
+    #[test]
+    fn an_unknown_scene_and_an_unexpected_pass_fail() {
+        let names = scenes::names().unwrap();
+        let list = crate::conformance::ExpectedFailures::parse(
+            "visual/theme: step 0 expectation — x (owner WS-7)\n\
+             visual/theme.tokens.dark: step 0 expectation — x (owner WS-7)\n\
+             visual/settings.light: step 0 expectation — x (owner WS-7)\n\
+             visual/theme.no-such-scene: step 0 expectation — x (owner WS-7)\n",
+        )
+        .unwrap()
+        .scenes();
+        assert_eq!(
+            unknown_scenes("linux", &list, &names),
+            ["tests/conformance/expected-fail/linux.txt lists \
+              \"visual/theme.no-such-scene\", which is no scene"]
+        );
+        let passed = SceneResult {
+            capture: capture("a", None),
+            baseline: None,
+            outcome: Outcome::UnexpectedPass(list.entries["theme"].to_string()),
+        };
+        assert!(passed.outcome.detail().contains("x (owner WS-7)"));
+        assert!(run_fails(&[passed], 0, false, false));
+    }
+
+    #[test]
+    fn headless_runs_gate_and_native_ones_report_unless_told() {
+        for (headless, value, gate) in [
+            (true, None, true),
+            (true, Some(""), true),
+            (true, Some("0"), false),
+            (false, None, false),
+            (false, Some("0"), false),
+            (false, Some("1"), true),
+        ] {
+            assert_eq!(gates(headless, value), Ok(gate), "{headless} {value:?}");
         }
+        assert!(gates(true, Some("no")).is_err());
+    }
+
+    #[test]
+    fn a_baseline_of_no_scene_is_an_orphan() {
+        let dir = std::env::temp_dir().join(format!("alu-visual-orphans-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let scenes = ["a.light".to_string(), "a.dark".to_string()];
+        assert_eq!(orphans(&dir, &scenes), Vec::<String>::new());
+        std::fs::create_dir_all(&dir).unwrap();
+        for file in [
+            "a.light.layout.txt",
+            "a.light.png",
+            "a.gone.light.layout.txt",
+            "notes.md",
+        ] {
+            std::fs::write(dir.join(file), "").unwrap();
+        }
+        assert_eq!(
+            orphans(&dir, &scenes),
+            ["a.gone.light.layout.txt", "a.light.png", "notes.md"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Astra's reproduction: a capture that succeeds without writing a
+    /// layout in the second run read the first run's file again and passed.
+    #[test]
+    fn a_repeated_run_reads_only_its_own_captures() {
+        let dir = std::env::temp_dir().join(format!("alu-visual-repeat-{}", std::process::id()));
+        let scenes = ["a.light".to_string()];
+        let runs = |write: &dyn Fn(usize) -> Option<&'static str>| {
+            let _ = std::fs::remove_dir_all(&dir);
+            let mut run = 0;
+            let result = repeated(&scenes, &dir, 3, |scene, out| {
+                if let Some(layout) = write(run) {
+                    std::fs::write(out.join(format!("{scene}.layout.txt")), layout).unwrap();
+                }
+                run += 1;
+                Ok(())
+            });
+            let _ = std::fs::remove_dir_all(&dir);
+            result
+        };
+        assert_eq!(runs(&|_| Some("same")), Ok(Vec::new()));
+        let error = runs(&|run| (run != 1).then_some("same")).expect_err("run 1 wrote nothing");
+        assert!(
+            error.starts_with("run 1: a.light: not captured: no layout was written"),
+            "{error}"
+        );
+        assert_eq!(
+            runs(&|run| Some(if run == 2 { "other" } else { "same" })),
+            Ok(vec!["run 2: a.light: differs from run 0".to_string()])
+        );
+    }
+
+    /// A differing scene was captured (its run is the one to bless from); a
+    /// broken one, one that did not run and one with no layout were not.
+    #[test]
+    fn the_manifest_lists_every_scene_and_whether_it_was_captured() {
+        let result = |name: &str, layout: &str, outcome| SceneResult {
+            capture: Capture {
+                name: name.into(),
+                ..capture(layout, None)
+            },
+            baseline: None,
+            outcome,
+        };
+        let scenes = ["same", "changed", "new", "broken", "empty", "filtered"].map(String::from);
+        let results = [
+            result("same", "x", Outcome::Pass),
+            result("changed", "x", Outcome::LayoutChanged(String::new())),
+            result("new", "x", Outcome::New),
+            result("broken", "x", Outcome::NotCaptured(String::new())),
+            result("empty", "\n", Outcome::New),
+        ];
+        assert_eq!(
+            manifest("abc", &scenes, &results),
+            "revision abc\nscenes 6\ncaptured same\ncaptured changed\ncaptured new\n\
+             missing broken\nmissing empty\nmissing filtered\n"
+        );
     }
 
     /// A 10×10 white image with a black bar: not blank.
@@ -652,6 +891,9 @@ mod tests {
         assert!(run_fails(&[changed], 0, false, true));
         // A scene that produced no capture fails even when not gating.
         assert!(run_fails(&[pass.clone(), missing], 0, false, false));
+        // Blessing compares nothing on purpose, gated or not.
+        assert!(!run_fails(&[], 0, true, true));
+        assert!(run_fails(&[], 1, true, true));
         // So does a run that compared nothing, and a harness error.
         assert!(run_fails(&[], 0, false, false));
         assert!(run_fails(std::slice::from_ref(&pass), 1, false, false));

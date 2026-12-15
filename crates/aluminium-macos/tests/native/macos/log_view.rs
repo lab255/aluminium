@@ -52,6 +52,10 @@ pub const TESTS: &[(&str, fn())] = &[
         ten_thousand_lines_cost_only_what_is_appended,
     ),
     (
+        "log_view::the_cost_check_forgives_a_stall_and_catches_a_slowdown",
+        the_cost_check_forgives_a_stall_and_catches_a_slowdown,
+    ),
+    (
         "log_view::a_log_opened_on_text_it_holds_starts_at_the_end_and_follows",
         a_log_opened_on_text_it_holds_starts_at_the_end_and_follows,
     ),
@@ -331,18 +335,62 @@ fn ten_thousand_lines_cost_only_what_is_appended() {
     // The initial (empty) text, one append per batch, and one trim per
     // batch once the cap is reached: never a rewrite of the whole text.
     assert!(edits <= 1 + 2 * batches, "{edits} storage edits");
-    // Responsive at 10,000 lines: a batch at the cap (trimming as well as
-    // appending) costs about what one did on an almost empty log, with
-    // generous room for a loaded machine, and none takes long.
-    let mean = |c: &[Duration]| c.iter().sum::<Duration>() / c.len() as u32;
-    let (early, late) = (mean(&costs[5..25]), mean(&costs[100..120]));
-    assert!(
-        late < early * 5 + Duration::from_millis(50),
-        "batches slowed from {early:?} to {late:?} as the log grew"
-    );
-    let worst = costs.iter().max().copied().unwrap_or_default();
-    assert!(worst < Duration::from_secs(2), "one batch took {worst:?}");
+    if let Err(slow) = responsive(&costs) {
+        panic!("{slow}");
+    }
     driver.pump(SETTLE);
+}
+
+/// Whether 120 batches' costs are those of a log that stays responsive at
+/// 10,000 lines: a batch at the cap (trimming as well as appending) costs
+/// about what one did on an almost empty log, and nine batches in ten are
+/// quick. Medians and a percentile, not a mean or the worst batch: a shared
+/// CI machine can stall for seconds in any one of them (2.016 s once, where
+/// the worst is 0.25 s otherwise), while a log that rewrites or lays out
+/// all its text slows every batch.
+fn responsive(costs: &[Duration]) -> Result<(), String> {
+    let at = |costs: &[Duration], percent: usize| {
+        let mut sorted = costs.to_vec();
+        sorted.sort();
+        sorted[(sorted.len() - 1) * percent / 100]
+    };
+    let (early, late) = (at(&costs[5..25], 50), at(&costs[100..120], 50));
+    if late >= early * 5 + Duration::from_millis(50) {
+        return Err(format!(
+            "batches slowed from {early:?} to {late:?} (medians) as the log grew"
+        ));
+    }
+    let slow = at(costs, 90);
+    if slow >= Duration::from_secs(1) {
+        return Err(format!("one batch in ten took {slow:?} or more"));
+    }
+    Ok(())
+}
+
+fn the_cost_check_forgives_a_stall_and_catches_a_slowdown() {
+    let ms = Duration::from_millis;
+    let steady = vec![ms(10); 120];
+    assert_eq!(responsive(&steady), Ok(()));
+    // One stalled batch, wherever it falls (an early or late one included).
+    for at in [0, 10, 60, 110] {
+        let mut stalled = steady.clone();
+        stalled[at] = ms(5_000);
+        assert_eq!(responsive(&stalled), Ok(()), "a stall in batch {at}");
+    }
+    // The cost grows with the log, as when all its text is laid out again.
+    let growing: Vec<Duration> = (0..120).map(|n| ms(2 + 2 * n)).collect();
+    assert!(responsive(&growing).unwrap_err().contains("slowed"));
+    // Only batches at the cap are slow (the trim).
+    let trimming: Vec<Duration> = (0..120)
+        .map(|n| ms(if n < 100 { 10 } else { 150 }))
+        .collect();
+    assert!(responsive(&trimming).unwrap_err().contains("slowed"));
+    // Every batch is slow from the start, or a regular share of them.
+    assert!(responsive(&vec![ms(1_500); 120]).is_err());
+    let every_fifth: Vec<Duration> = (0..120)
+        .map(|n| ms(if n % 5 == 0 { 2_500 } else { 10 }))
+        .collect();
+    assert!(responsive(&every_fifth).unwrap_err().contains("in ten"));
 }
 
 fn a_log_view_is_an_application_log_to_accessibility() {

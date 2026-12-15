@@ -681,8 +681,8 @@ fn self_test_widgets_scenario() -> Scenario {
 
 /// The list the self-test judges against.
 const SELF_TEST_LIST: &str = "\
-self-test: step 1 missing-hook a11y_tree — the self-test's listed failure
-self-test-widgets: step 0 mismatch #1.text — the self-test's listed mismatch
+self-test: step 1 missing-hook a11y_tree — the self-test's listed failure (owner WS-7)
+self-test-widgets: step 0 mismatch #1.text — the self-test's listed mismatch (owner WS-7)
 ";
 
 /// Each scenario and fault, and the judgement the verdict must give.
