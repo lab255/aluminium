@@ -965,8 +965,14 @@ impl BackendTestDriver for HeadlessUi {
         };
         // An item with a menu opens it instead; choices come back as
         // `MenuAction` (`choose_status_menu_item`), never as a click.
-        if item.menu.is_none() {
-            self.event(Event::StatusItemClicked { id, button });
+        match &item.menu {
+            None => self.event(Event::StatusItemClicked { id, button }),
+            Some(menu) => {
+                let first = menu.items().first().map(|item| item.id);
+                if let Some(item) = first {
+                    self.event(Event::StatusMenuShown { id, item });
+                }
+            }
         }
         Ok(())
     }

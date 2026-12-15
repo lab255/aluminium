@@ -2301,7 +2301,8 @@ fn toolbar() -> Scenario {
     .expect_shown("toolbar search abc")
 }
 
-/// `SetStatusItem`, `StatusItemClicked` and `SetActivationPolicy`.
+/// `SetStatusItem`, `StatusItemClicked`, `StatusMenuShown` (an item with a
+/// menu opens it instead of reporting a click) and `SetActivationPolicy`.
 fn status_item() -> Scenario {
     Scenario::new("status-item", || {
         let clicks = signal(String::from("none"));
@@ -2319,8 +2320,16 @@ fn status_item() -> Scenario {
                     .tooltip("Conformance status item")
                     .on_click(move |button| clicks.set(format!("{button:?}")))
             })
+            .status_item(move || {
+                StatusItem::new("Conformance menu")
+                    .icon(Icon::Bolt)
+                    .on_click(move |_| clicks.set(String::from("a click on a menu")))
+                    .menu(Menu::new("").item(MenuItem::new("Ping", || {})))
+            })
     })
     .click_status_item("Conformance", PointerButton::Primary)
+    .expect_shown("status Primary")
+    .click_status_item("Conformance menu", PointerButton::Primary)
     .expect_shown("status Primary")
 }
 

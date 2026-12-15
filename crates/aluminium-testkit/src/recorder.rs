@@ -1474,19 +1474,24 @@ impl RecordingTarget {
                 });
             }
             Input::ClickStatusItem { title, button, .. } => {
-                let (id, has_menu) = self
+                let (id, menu) = self
                     .mirror
                     .status_items
                     .iter()
                     .find(|(_, item)| item.title == *title)
-                    .map(|(id, item)| (*id, item.menu.is_some()))
+                    .map(|(id, item)| (*id, item.menu.clone()))
                     .ok_or_else(|| format!("no status item {title:?}"))?;
                 // An item with a menu opens it instead of reporting a click.
-                if !has_menu {
-                    self.event(Event::StatusItemClicked {
+                match menu {
+                    None => self.event(Event::StatusItemClicked {
                         id,
                         button: *button,
-                    });
+                    }),
+                    Some(menu) => {
+                        if let Some(item) = menu.items().first().map(|item| item.id) {
+                            self.event(Event::StatusMenuShown { id, item });
+                        }
+                    }
                 }
             }
             Input::DragSplitDivider {
