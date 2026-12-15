@@ -277,8 +277,26 @@ fn is_above(panel: &NSWindow, window: &NSWindow) -> bool {
             && within(middle.y, under.origin.y, under.size.height),
         "the alert is not over the window, so this would prove nothing"
     );
-    NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(middle, 0, mtm())
-        == panel.windowNumber()
+    // Another app's windows may cover the spot: take the first of this app's.
+    // macOS 27 draws the alert of an inactive app in a glass window of its
+    // own, around the panel.
+    let app = NSApplication::sharedApplication(mtm());
+    let is_glass = |shown: &NSWindow| {
+        let (outer, class) = (shown.frame(), shown.class().to_string());
+        class.contains("GlassEffectWindow")
+            && outer.origin.x <= over.origin.x
+            && outer.origin.y <= over.origin.y
+            && outer.origin.x + outer.size.width >= over.origin.x + over.size.width
+            && outer.origin.y + outer.size.height >= over.origin.y + over.size.height
+    };
+    let mut at = 0;
+    loop {
+        at = NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(middle, at, mtm());
+        assert_ne!(at, 0, "none of the app's windows is on screen there");
+        if let Some(shown) = app.windowWithWindowNumber(at) {
+            return *shown == *panel || is_glass(&shown);
+        }
+    }
 }
 
 fn mtm() -> MainThreadMarker {
