@@ -151,8 +151,6 @@ pub struct GridItem {
     pub justify: Option<Align>,
     /// Vertical alignment in the row, overriding the grid's.
     pub align: Option<Align>,
-    /// See [`GridItem::sharing`].
-    pub(crate) sharing: bool,
 }
 
 impl GridItem {
@@ -165,16 +163,7 @@ impl GridItem {
             behind: false,
             justify: None,
             align: None,
-            sharing: false,
         }
-    }
-
-    /// Lie in the cell before it, taking no column. Stacked, it follows
-    /// that cell on a row of its own like any other, so an empty one is a
-    /// gap that only a stacked grid has.
-    pub(crate) fn sharing(mut self) -> Self {
-        self.sharing = true;
-        self
     }
 
     /// Span `columns` columns.
@@ -215,6 +204,25 @@ impl GridItem {
     pub fn align(mut self, align: Align) -> Self {
         self.align = Some(align);
         self
+    }
+}
+
+/// `view` as a cell that lies in the cell before it, taking no column.
+/// Stacked, it follows that cell on a row of its own like any other, so an
+/// empty one is a gap that only a stacked grid has. The mark is on the
+/// content, so [`GridItem`] stays plain data.
+pub(crate) fn sharing_cell(mut view: View) -> View {
+    if let crate::view::ViewNode::Element(el) = &mut view.node {
+        el.style.semantics_mut().shares_cell = true;
+    }
+    view
+}
+
+/// Whether `view` is a [`sharing_cell`].
+fn shares_cell(view: &View) -> bool {
+    match &view.node {
+        crate::view::ViewNode::Element(el) => el.style.semantics().is_some_and(|s| s.shares_cell),
+        _ => false,
     }
 }
 
@@ -365,7 +373,8 @@ impl From<Grid> for View {
             let mut before = 0u16;
             for item in items {
                 let next = column;
-                if item.sharing {
+                let sharing = shares_cell(&item.content);
+                if sharing {
                     column = before;
                 }
                 // A cell behind others is a background: it fills its area
@@ -387,11 +396,12 @@ impl From<Grid> for View {
                 let align = item.align.or(stretch);
                 cells.push(edit_style(item.content, move |s| {
                     s.semantics_mut().cell = Some(cell);
+                    s.semantics_mut().shares_cell = false;
                     if let Some(align) = align {
                         s.align_self = Some(align);
                     }
                 }));
-                if item.sharing {
+                if sharing {
                     column = next;
                 } else if !item.behind {
                     before = column;

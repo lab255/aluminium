@@ -22,7 +22,7 @@
 use super::slot::{self, label_control, tagged, tags, Bound, ControlA11y, Slot};
 use super::style::{self, ContentStyles};
 use crate::components::layout::{
-    aligning_visible_edges, ColumnWidth, Grid, GridCollapse, GridColumn, GridItem,
+    aligning_visible_edges, sharing_cell, ColumnWidth, Grid, GridCollapse, GridColumn, GridItem,
 };
 use crate::protocol::TextAlign;
 use crate::reactive::{memo, Memo, Signal};
@@ -1352,12 +1352,12 @@ fn label_cell(label: &str, p: Presentation, enabled: Option<Gate>) -> View {
 fn stacked_label_gap(label: &str, p: Presentation) -> GridItem {
     let (columns, unlabelled) = (p.columns, label.is_empty());
     let zero = Length::Points(0.0);
-    GridItem::new(
+    GridItem::new(sharing_cell(
         Column::new()
             .padding(edge(zero, Space::Related.into(), zero, zero))
-            .hidden(move || unlabelled || !columns.get()),
-    )
-    .sharing()
+            .hidden(move || unlabelled || !columns.get())
+            .into(),
+    ))
     .align(Align::Start)
 }
 

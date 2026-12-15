@@ -361,6 +361,8 @@ mod style {
                 justify: c.justify.map(from_align),
                 behind: c.behind,
             }),
+            // The grid that read it cleared it: it is never on a node.
+            shares_cell: false,
             grid_floor: s.grid_floor.map(|[leave, less]| GridFloor { leave, less }),
         }))
     }
@@ -1116,6 +1118,7 @@ mod tests {
                 .map(Box::new),
                 semantics: self.bool().then(|| {
                     Box::new(LayoutSemantics {
+                        shares_cell: false,
                         alignment_rects: self.bool(),
                         grid: self.bool().then(|| GridTemplate {
                             columns: (0..self.below(4))

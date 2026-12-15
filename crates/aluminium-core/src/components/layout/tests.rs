@@ -5,7 +5,7 @@ use crate::headless::HeadlessUi;
 use crate::protocol::Rect;
 use crate::style::{Align, Justify};
 use crate::theme::{Insets, LayoutMetrics, Length, Space, TextRole, Theme};
-use crate::view::{Button, Column, Scroll, Text, View};
+use crate::view::{Button, Column, ElementBuilder, Scroll, Surface, Text, View};
 use crate::{App, ThemeScope, Window};
 
 type Table = (&'static str, fn() -> LayoutMetrics);
@@ -2024,6 +2024,16 @@ fn gap_and_spacing_are_one_setter() {
         Group::untitled().spacing(points).props
     );
     assert_ne!(VStack::new().gap(points).props, VStack::new().props);
+    // The primitives too, and the last call wins.
+    let gap = |mut view: Column| view.el_mut().style.gap;
+    assert_eq!(gap(Column::new().spacing(points)), points);
+    assert_eq!(gap(Column::new().spacing(points).gap(3.0)), 3.0);
+    assert_eq!(gap(Column::new().gap(3.0).spacing(points)), points);
+    assert_eq!(
+        crate::view::Row::new().spacing(points).el_mut().style.gap,
+        points
+    );
+    assert_eq!(Surface::new().spacing(points).el_mut().style.gap, points);
 }
 
 /// A row's first and last labels show their text at the stack's edges, as a
@@ -2163,4 +2173,55 @@ fn content_wider_than_its_scroll_view_counts_with_its_padding() {
             );
         }
     }
+}
+
+/// An app's own negative margin is content drawn outside its place, not
+/// the toolkit lining text up: the page's extent does not shrink by it.
+#[test]
+fn an_apps_negative_margin_is_not_taken_off_the_scroll_width() {
+    for (name, table) in TABLES {
+        let ui = run(table(), 100.0, 300.0, || {
+            let mut wide = Column::new().width(300.0).min_width(300.0).height(20.0);
+            wide.el_mut().style.margin.right = -25.0;
+            Scroll::new(
+                Column::new()
+                    .padding(16.0)
+                    .align(Align::Start)
+                    .child(wide.child(Text::new("wide"))),
+            )
+            .grow()
+            .into()
+        });
+        let scroll = ui.widget(ui.only(crate::protocol::WidgetKind::Scroll));
+        assert_eq!(scroll.scroll_content.map(|c| c.0), Some(332.0), "{name}");
+    }
+}
+
+/// Finding what is at a row's edges visits each nested row once, not once
+/// for each edge (which doubled with every level).
+#[test]
+fn nested_rows_are_asked_for_their_edges_once_each() {
+    fn nested(levels: usize) -> View {
+        (0..levels).fold(Text::new("deep").into(), |inner: View, _| {
+            crate::view::Row::new().child(inner).into()
+        })
+    }
+    let visits = |levels: usize| {
+        let before = crate::layout::EDGE_VISITS.with(|n| n.get());
+        let ui = run(LayoutMetrics::macos(), 400.0, 300.0, move || {
+            VStack::new().child(nested(levels)).into()
+        });
+        assert_eq!(
+            ui.absolute_frame(ui.only(crate::protocol::WidgetKind::Label))
+                .x,
+            -2.0
+        );
+        crate::layout::EDGE_VISITS.with(|n| n.get()) - before
+    };
+    let (ten, twenty) = (visits(10), visits(20));
+    assert!(
+        twenty <= 2 * ten,
+        "{ten} visits for 10 rows, {twenty} for 20"
+    );
+    assert!(twenty <= 21 * 4, "{twenty} visits for 20 rows");
 }

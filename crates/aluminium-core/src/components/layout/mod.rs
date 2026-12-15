@@ -30,6 +30,7 @@ mod stack;
 mod tests;
 
 pub use control_size::{use_control_size, ControlSizeScope};
+pub(crate) use grid::sharing_cell;
 pub use grid::{ColumnWidth, Grid, GridCollapse, GridColumn, GridItem, GridProps};
 pub use inset::{Inset, InsetProps};
 pub use page::{Page, PageProps, PageScroll, PageWidth};

@@ -853,6 +853,8 @@ thread_local! {
     /// this thread. Tests compare it to show the passes walk the changed
     /// path, not the tree.
     pub(crate) static SEMANTIC_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Nodes asked how far their visible edges are in, on this thread.
+    pub(crate) static EDGE_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Margins the semantic passes looked at (`set_margin` calls), on this
     /// thread.
     pub(crate) static MARGINS_SET: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -1864,7 +1866,12 @@ impl SemanticPass<'_, '_> {
     /// is from the frame. In a grid's columns such a space on either side
     /// keeps the cell to its track (a form's labels, whose column is at
     /// most a share of the form).
+    ///
+    /// Each subtree is visited once: a row with one child asks it for both
+    /// edges together.
     fn side_insets(&self, key: LKey, within: Axis) -> (f32, f32) {
+        #[cfg(test)]
+        EDGE_VISITS.with(|n| n.set(n.get() + 1));
         let nodes = self.nodes;
         let node = &nodes[self.through(key)];
         if widget_kind(node.kind).is_some() {
@@ -1886,11 +1893,11 @@ impl SemanticPass<'_, '_> {
                 let Some(first) = shown.next() else {
                     return (0.0, 0.0);
                 };
-                let last = shown.next_back().unwrap_or(first);
-                (
-                    self.side_insets(first, Axis::Row).0,
-                    self.side_insets(last, Axis::Row).1,
-                )
+                let (left, right) = self.side_insets(first, Axis::Row);
+                match shown.next_back() {
+                    Some(last) => (left, self.side_insets(last, Axis::Row).1),
+                    None => (left, right),
+                }
             }
             Axis::Column if node.style.semantics().is_none_or(|s| !s.alignment_rects) => {
                 let (left, right) = shown

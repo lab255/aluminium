@@ -163,6 +163,8 @@ pub(crate) struct Tree {
     /// `set_prop` calls merge into it in O(1). Cleared when a batch drains.
     pub pending_creates: HashMap<WidgetId, usize>,
     pub layout_dirty: bool,
+    /// How many times the windows were laid out.
+    pub layouts: u64,
     pub measurer: Rc<dyn TextMeasurer>,
     pub metrics: Rc<dyn PlatformMetrics>,
     pub next_widget: u64,
@@ -463,6 +465,7 @@ impl Tree {
             mutations: Vec::new(),
             pending_creates: HashMap::new(),
             layout_dirty: false,
+            layouts: 0,
             measurer: Rc::new(HeuristicMeasurer),
             metrics: Rc::new(DefaultMetrics),
             next_widget: 1,

@@ -64,6 +64,7 @@ impl Tree {
             frames,
             scroll_content,
             layout_dirty,
+            layouts,
             hidden_applied,
             pending_creates,
             text_policies,
@@ -71,6 +72,7 @@ impl Tree {
             ..
         } = self;
         *layout_dirty = false;
+        *layouts += 1;
         let measurer = measurer.clone();
         let metrics = metrics.clone();
 
@@ -200,6 +202,15 @@ impl Tree {
                 },
             );
         }
+    }
+}
+
+impl Tree {
+    /// The width the last layout gave `node` (0 where it or what holds it
+    /// is hidden), `None` once it is gone.
+    pub(crate) fn laid_out_width(&self, node: super::NodeId) -> Option<f32> {
+        let node = &self.nodes[self.key(node).ok()?];
+        Some(self.taffy.layout(node.taffy).ok()?.size.width)
     }
 }
 
@@ -575,13 +586,25 @@ impl FrameEmitter<'_> {
                 Some(_) => taffy::Rect::zero(),
                 None => layout.padding,
             };
-            // A negative margin is a frame standing out of its place.
-            let (left, right) = (at.margin.left.min(0.0), at.margin.right.min(0.0));
+            // How far the semantic pass pushed the frame out of its place:
+            // less than the margins the app set.
+            let set = self.own_margin(c);
+            let left = (set.left - at.margin.left).max(0.0);
+            let right = (set.right - at.margin.right).max(0.0);
             (
-                from.min(at.location.x + start - left - padding.left),
-                to.max(at.location.x + end + right + padding.right),
+                from.min(at.location.x + start + left - padding.left),
+                to.max(at.location.x + end - right + padding.right),
             )
         })
+    }
+
+    /// The margins the app gave `key`, or the element it is a transparent
+    /// host of (which has taken them over).
+    fn own_margin(&self, mut key: LKey) -> crate::style::Edges {
+        while self.nodes[key].layout_transparent && self.nodes[key].children.len() == 1 {
+            key = self.nodes[key].children[0];
+        }
+        self.nodes[key].style.margin
     }
 
     /// Whether `key`'s subtree would emit nothing: untouched by this

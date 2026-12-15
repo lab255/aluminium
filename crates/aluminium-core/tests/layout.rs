@@ -821,3 +821,18 @@ fn a_padded_texts_baseline_is_its_texts() {
     assert_eq!(y("padded"), 9.0);
     assert_eq!(y("plain"), 9.0);
 }
+
+/// An app can write a grid's cell out: every field of `GridItem` is public.
+#[test]
+fn a_grid_item_is_built_from_its_public_fields() {
+    use aluminium_core::components::layout::GridItem;
+    let item = GridItem {
+        content: Text::new("cell").into(),
+        span: 2,
+        row_span: 1,
+        behind: false,
+        justify: None,
+        align: None,
+    };
+    assert_eq!(item.span, 2);
+}
