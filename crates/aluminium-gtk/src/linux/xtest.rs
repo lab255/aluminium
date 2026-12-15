@@ -49,6 +49,7 @@ type Sync = unsafe extern "C" fn(*mut XDisplay, c_int) -> c_int;
 type SetInputFocus = unsafe extern "C" fn(*mut XDisplay, c_ulong, c_int, c_ulong) -> c_int;
 type RaiseWindow = unsafe extern "C" fn(*mut XDisplay, c_ulong) -> c_int;
 type MoveWindow = unsafe extern "C" fn(*mut XDisplay, c_ulong, c_int, c_int) -> c_int;
+type ResizeWindow = unsafe extern "C" fn(*mut XDisplay, c_ulong, c_uint, c_uint) -> c_int;
 type GetRequest = unsafe extern "C" fn(*mut XDisplay, u8, usize) -> *mut u8;
 type KeysymToKeycode = unsafe extern "C" fn(*mut XDisplay, c_ulong) -> u8;
 type QueryPointer = unsafe extern "C" fn(
@@ -77,6 +78,7 @@ struct Xlib {
     set_input_focus: SetInputFocus,
     raise_window: RaiseWindow,
     move_window: MoveWindow,
+    resize_window: ResizeWindow,
 }
 
 /// The function `name` in `lib`, as the function pointer type `F`.
@@ -112,6 +114,7 @@ impl Xlib {
                 set_input_focus: symbol(lib, c"XSetInputFocus")?,
                 raise_window: symbol(lib, c"XRaiseWindow")?,
                 move_window: symbol(lib, c"XMoveWindow")?,
+                resize_window: symbol(lib, c"XResizeWindow")?,
             })
         }
     }
@@ -231,6 +234,17 @@ impl Pointer {
             // `CurrentTime`: the server's time, never older than its last
             // focus change.
             (self.xlib.set_input_focus)(self.display, window, REVERT_TO_PARENT, 0);
+            (self.xlib.sync)(self.display, 0);
+        }
+    }
+
+    /// Resize X window `window`, frame included, as a window manager that
+    /// minds no minimum size (a tiling one) would.
+    pub(super) fn resize_window(&self, window: c_ulong, width: u32, height: u32) {
+        // SAFETY: a valid display; an unknown window only makes the server
+        // send an error, which Xlib reports without aborting the request.
+        unsafe {
+            (self.xlib.resize_window)(self.display, window, width, height);
             (self.xlib.sync)(self.display, 0);
         }
     }

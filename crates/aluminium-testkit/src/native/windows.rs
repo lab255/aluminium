@@ -265,7 +265,22 @@ fn pin_native(app: App) -> App {
 /// Its frames differ from the headless reference's, so a target over it
 /// does not compare against a shadow (visual snapshots).
 pub fn launch_production(app: App) -> Result<NativeDriver, String> {
+    start_production(app, false)
+}
+
+/// [`launch_production`], made steady for a visual capture
+/// (`steady_for_capture`), with the lines recorded with each capture. The
+/// core's timers are held from before the app first runs, so none has
+/// ticked when the scene starts.
+pub fn launch_for_capture(app: App) -> Result<(NativeDriver, String), String> {
+    let mut native = start_production(app, true)?;
+    let lines = steady_for_capture(&mut native);
+    Ok((native, lines))
+}
+
+fn start_production(app: App, hold_timers: bool) -> Result<NativeDriver, String> {
     let mut driver = Win32TestDriver::new(app).map_err(|e| e.to_string())?;
+    driver.hold_timers(hold_timers);
     super::start_light!(driver);
     driver.pump(super::STARTUP);
     Ok(NativeDriver {
@@ -293,12 +308,11 @@ pub fn launch_production(app: App) -> Result<NativeDriver, String> {
 /// left (the driver's `Hover(false)`, a posted `WM_MOUSELEAVE`, which does
 /// not depend on the desktop delivering input), and from then on the
 /// driver drops the moves Windows generates itself.
-pub fn steady_for_capture(native: &mut NativeDriver) -> String {
+fn steady_for_capture(native: &mut NativeDriver) -> String {
     native.park_cursor();
     let environment = super::steady_environment();
     native.driver.simulate_environment(Some(environment));
     native.held = Some(environment);
-    native.driver.hold_timers(true);
     native.driver.pump(super::STARTUP);
     let accent = native.driver.windows().first().and_then(|&window| {
         native

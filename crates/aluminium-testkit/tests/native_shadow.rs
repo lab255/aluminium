@@ -67,6 +67,10 @@ mod native {
             "the_ids_agree_where_the_platform_adds_a_widget",
             the_ids_agree_where_the_platform_adds_a_widget,
         ),
+        (
+            "a_capture_starts_before_any_timer_ticks",
+            a_capture_starts_before_any_timer_ticks,
+        ),
         // `Win32TestDriver` cannot hold an alert yet (the expected failure
         // `alert-held`).
         #[cfg(not(target_os = "windows"))]
@@ -88,6 +92,11 @@ mod native {
         (
             "a_capture_waits_for_a_pending_layout",
             linux::a_capture_waits_for_a_pending_layout,
+        ),
+        #[cfg(target_os = "linux")]
+        (
+            "a_capture_of_a_squeezed_window_is_what_it_shows",
+            linux::a_capture_of_a_squeezed_window_is_what_it_shows,
         ),
     ];
 
@@ -146,110 +155,148 @@ mod native {
         Ok(())
     }
 
-    /// The share of the window's middle that does not have its most common
-    /// colour.
-    #[cfg(not(target_os = "windows"))]
-    fn middle(image: &aluminium_testkit::visual::Image) -> f64 {
-        let mut colours = std::collections::HashMap::new();
-        for y in 0..image.height {
-            for x in image.width * 3 / 10..image.width * 7 / 10 {
-                *colours.entry(image.pixel(x, y)).or_insert(0u32) += 1;
-            }
+    /// No timer of the app's has ticked when a captured scene starts, however
+    /// long the platform took to start: they are held from the launch.
+    fn a_capture_starts_before_any_timer_ticks() -> Result<(), String> {
+        let ticks = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = ticks.clone();
+        let app = App::new().window(Window::new("Main", move || {
+            let counted = counted.clone();
+            interval(1, move || counted.set(counted.get() + 1)).detach();
+            Text::new("Main").into()
+        }));
+        let (mut driver, _) = aluminium_testkit::native::launch_for_capture(app)?;
+        if ticks.get() > 0 {
+            return Err(format!("the timer ticked {} times", ticks.get()));
         }
-        let all: u32 = colours.values().sum();
-        let most = colours.values().copied().max().unwrap_or(0);
-        1.0 - f64::from(most) / f64::from(all.max(1))
+        // It is a timer that ticks once it may.
+        TestDriverExt::advance(&mut driver, 500);
+        if ticks.get() == 0 {
+            return Err("the timer never ticks, so this proves nothing".into());
+        }
+        Ok(())
     }
 
     /// The platform may draw an alert in a window of its own or inside the
     /// app's, outside what the app drew (libadwaita's `AdwAlertDialog`):
-    /// either way a capture of the window shows it, as the user sees it.
-    /// The GTK alert scenes were once captured without their alert, and
-    /// passed; the dark ones of macOS 26 had its white text on white.
+    /// either way a capture of the window shows it, and what it says can be
+    /// read. The GTK alert scenes were once captured without their alert,
+    /// and passed; the dark ones of macOS 26 had its white text on white.
+    ///
+    /// So this compares captures of alerts that differ in one text only, in
+    /// the order of its words, which leaves the panel and every other widget
+    /// where they were: the pictures must differ clearly, in one line, and
+    /// title, message and button in that order from the top.
     #[cfg(not(target_os = "windows"))]
     fn a_capture_shows_the_alert_that_is_up() -> Result<(), String> {
+        const TITLE: &str = "Keep or drop?";
+        const MESSAGE: &str = "It all goes now.";
+        const ACTION: &str = "Drop All";
         for appearance in [Appearance::Light, Appearance::Dark] {
-            capture_an_alert(appearance).map_err(|e| format!("{appearance:?}: {e}"))?;
+            let case = || -> Result<(), String> {
+                let base = capture_an_alert(appearance, TITLE, MESSAGE, ACTION)?;
+                if base.pixels.as_chunks::<4>().0.iter().any(|p| p[3] < 255) {
+                    return Err("the capture leaves out the window's background".into());
+                }
+                let mut above = 0;
+                for (what, title, message, action) in [
+                    ("title", "drop or Keep?", MESSAGE, ACTION),
+                    ("message", TITLE, "now goes all It.", ACTION),
+                    ("button", TITLE, MESSAGE, "All Drop"),
+                ] {
+                    let other = capture_an_alert(appearance, title, message, action)?;
+                    let line = changed_line(&base, &other).map_err(|e| format!("{what}: {e}"))?;
+                    if line.start < above {
+                        return Err(format!(
+                            "the {what} is at {line:?}, above the text before it"
+                        ));
+                    }
+                    above = line.end;
+                }
+                Ok(())
+            };
+            case().map_err(|e| format!("{appearance:?}: {e}"))?;
         }
         Ok(())
     }
 
+    /// The rows in which two captures differ by a legible amount. An error:
+    /// they do not, or in more than a line of text.
     #[cfg(not(target_os = "windows"))]
-    fn capture_an_alert(appearance: Appearance) -> Result<(), String> {
+    fn changed_line(
+        one: &aluminium_testkit::visual::Image,
+        other: &aluminium_testkit::visual::Image,
+    ) -> Result<std::ops::Range<u32>, String> {
+        if (one.width, one.height) != (other.width, other.height) {
+            return Err("the captures differ in size".into());
+        }
+        let mut rows = Vec::new();
+        for y in 0..one.height {
+            for x in 0..one.width {
+                let (a, b) = (one.pixel(x, y), other.pixel(x, y));
+                if (0..3).any(|c| a[c].abs_diff(b[c]) >= 64) {
+                    rows.push(y);
+                }
+            }
+        }
+        if rows.len() < 40 {
+            return Err(format!(
+                "its text is changed, but only {} pixels of the capture are: it cannot be read",
+                rows.len()
+            ));
+        }
+        let lines = rows[0]..rows[rows.len() - 1] + 1;
+        if (lines.end - lines.start) as f32 > 30.0 * one.scale {
+            return Err(format!(
+                "more than one line of text changed: rows {lines:?}"
+            ));
+        }
+        Ok(lines)
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn capture_an_alert(
+        appearance: Appearance,
+        title: &'static str,
+        message: &'static str,
+        action: &'static str,
+    ) -> Result<aluminium_testkit::visual::Image, String> {
         use aluminium_core::components::shell::{Alert, AlertAction};
         use aluminium_core::WindowId;
-        use aluminium_testkit::{run, AlertResponse, Locator, Scenario};
-        let scenario = Scenario::new("alert", || {
+        use aluminium_testkit::{run, AlertResponse, Locator, Motion, Scenario, ScenarioTarget};
+        let scenario = Scenario::new("alert", move || {
             App::new().window(
-                Window::new("Main", || {
-                    // The middle of the window stays empty; the lines down
-                    // the left keep the capture from counting as blank.
+                Window::new("Main", move || {
+                    // Enough down the left that the capture does not count
+                    // as blank without its alert.
                     Column::new()
                         .padding(16.0)
                         .gap(4.0)
                         .children((0..12).map(|_| View::from(Text::new("Left of the middle"))))
-                        .child(
-                            Row::new().child(Button::new("Ask").test_id("ask").on_click(|| {
-                                Alert::new("Discard your changes?")
-                                    .message("This cannot be undone.")
-                                    .action(AlertAction::destructive("Discard"))
+                        .child(Row::new().child(Button::new("Ask").test_id("ask").on_click(
+                            move || {
+                                Alert::new(title)
+                                    .message(message)
+                                    .action(AlertAction::destructive(action))
                                     .action(AlertAction::cancel())
                                     .show();
-                            })),
-                        )
+                            },
+                        )))
                         .into()
                 })
                 .size(640.0, 480.0),
             )
-        });
-        let driver = aluminium_testkit::native::launch_production(scenario.app())?;
+        })
+        .system_appearance(appearance)
+        .respond_to_next_alert(AlertResponse::Hold)
+        .click(Locator::test_id("ask"))
+        .expect_alert(title);
+        let (driver, _) = aluminium_testkit::native::launch_for_capture(scenario.app())?;
         let mut target = DriverTarget::new(driver, scenario.app());
         target.settle = std::time::Duration::from_millis(250);
         target.compare = false;
-        let turn = Scenario::new("appearance", || unreachable!("the app runs already"))
-            .system_appearance(appearance);
-        run(&turn, &mut target).map_err(|e| e.to_string())?;
-        let image = TestDriverExt::capture(&mut target.driver, WindowId(1))?;
-        let see_through = image.pixels.as_chunks::<4>().0.iter().any(|p| p[3] < 255);
-        if see_through {
-            return Err("the capture leaves out the window's background".into());
-        }
-        let before = middle(&image);
-        if before > 0.0 {
-            return Err(format!(
-                "the window's middle is not empty before the alert: {:.2}% is not background",
-                before * 100.0
-            ));
-        }
-        let scenario = scenario
-            .respond_to_next_alert(AlertResponse::Hold)
-            .click(Locator::test_id("ask"))
-            .expect_alert("Discard your changes?");
         run(&scenario, &mut target).map_err(|e| e.to_string())?;
-        let image = TestDriverExt::capture(&mut target.driver, WindowId(1))?;
-        let after = middle(&image);
-        // Its text and buttons; a window that is only dimmed has one colour.
-        if after < 0.02 {
-            return Err(format!(
-                "the alert is up, but the capture does not show it: {:.2}% of the window's \
-                 middle is not background",
-                after * 100.0
-            ));
-        }
-        // Only the text and the symbols of a dark alert are white.
-        let pixels = image.pixels.as_chunks::<4>().0;
-        let white = pixels
-            .iter()
-            .filter(|p| p[..3].iter().all(|c| *c >= 250))
-            .count();
-        let white = white as f64 / pixels.len() as f64;
-        if appearance == Appearance::Dark && white > 0.05 {
-            return Err(format!(
-                "the dark alert is on white, its text unreadable: {:.0}% of the capture is white",
-                white * 100.0
-            ));
-        }
-        Ok(())
+        target.capture(WindowId(1), Motion::ComesToRest)
     }
 
     #[cfg(target_os = "linux")]
@@ -317,6 +364,53 @@ mod native {
             }
             if Instant::now() < until {
                 return Err("the capture did not wait for the layout".into());
+            }
+            Ok(())
+        }
+
+        /// A window made smaller than its content needs, as a tiling window
+        /// manager may: GTK keeps the content's size and lets it run over
+        /// the edges. The capture is the part on screen, and no transparent
+        /// rows or columns of what is not.
+        pub fn a_capture_of_a_squeezed_window_is_what_it_shows() -> Result<(), String> {
+            let app = App::new().window(
+                Window::new("Main", || {
+                    let lines = (0..20).map(|i| View::from(Text::new(format!("Line {i}"))));
+                    Column::new().padding(16.0).children(lines).into()
+                })
+                .size(500.0, 480.0)
+                .min_size(400.0, 440.0),
+            );
+            let (mut driver, _) = aluminium_testkit::native::launch_for_capture(app)?;
+            let window = aluminium_core::WindowId(1);
+            let native = driver.driver.window(window).ok_or("no window")?;
+            let width = || gtk4::prelude::WidgetExt::width(&native);
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            // GTK answers the first request with its own minimum and gives
+            // in to the next, so each differs from the one before.
+            let mut heights = [240, 239].into_iter().cycle();
+            while width() > 300 {
+                if std::time::Instant::now() > deadline {
+                    return Err(format!("the window stayed {} wide", width()));
+                }
+                let height = heights.next().unwrap_or(240);
+                driver.driver.squeeze_window(window, 300, height)?;
+                aluminium_core::inspect::BackendTestDriver::pump(
+                    &mut driver,
+                    Duration::from_millis(100),
+                );
+            }
+            let image = TestDriverExt::capture(&mut driver, window)?;
+            if image.width > 300 || image.height > 240 {
+                return Err(format!(
+                    "the window is 300x240, the capture {}x{}",
+                    image.width, image.height
+                ));
+            }
+            let clear = image.pixels.as_chunks::<4>().0;
+            let clear = clear.iter().filter(|p| p[3] < 255).count();
+            if clear > 0 {
+                return Err(format!("{clear} pixels of the capture are see-through"));
             }
             Ok(())
         }

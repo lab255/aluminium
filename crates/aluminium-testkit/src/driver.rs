@@ -283,7 +283,7 @@ pub trait TestDriverExt: BackendTestDriver {
     }
 
     /// The environment the driver holds its app in, where the harness
-    /// pinned one (`native::steady_for_capture`: reduced motion). The
+    /// pinned one (`native::launch_for_capture`: reduced motion). The
     /// shadow is given the same, since a view may build other widgets
     /// under it. `None` (the default): nothing is pinned.
     fn held_environment(&self) -> Option<aluminium_core::Environment> {
