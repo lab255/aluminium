@@ -318,7 +318,9 @@ define_class!(
         #[unsafe(method(viewDidChangeEffectiveAppearance))]
         fn view_did_change_effective_appearance(&self) {
             let _: () = unsafe { msg_send![super(self), viewDidChangeEffectiveAppearance] };
-            self.update_shape();
+            if let (Some(_), Some(layer)) = (self.effective_shadow(), self.layer()) {
+                layer.setShadowOpacity(1.0);
+            }
             self.refresh_colors();
         }
 

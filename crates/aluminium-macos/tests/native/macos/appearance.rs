@@ -15,6 +15,10 @@ use super::common::{
 
 pub const TESTS: &[(&str, fn())] = &[
     (
+        "appearance::a_shadowless_surface_is_not_reshaped_for_a_new_appearance",
+        a_shadowless_surface_is_not_reshaped_for_a_new_appearance,
+    ),
+    (
         "appearance::every_dark_appearance_reaches_the_core_as_dark",
         every_dark_appearance_reaches_the_core_as_dark,
     ),
@@ -233,4 +237,24 @@ fn a_themed_shadow_is_the_same_switched_live_or_from_the_start() {
         strength[0].0 .0 > strength[1].0 .0,
         "the kit's shadow is stronger in the dark"
     );
+}
+
+/// The shape of a surface does not depend on the appearance: with no
+/// shadow for AppKit to have taken away, a switch leaves it alone. (The
+/// layer is given another radius here, which laying out the shape would
+/// undo.)
+fn a_shadowless_surface_is_not_reshaped_for_a_new_appearance() {
+    let mut driver = driver(App::new().window(Window::new("Plain", || {
+        Surface::new().corner_radius(8.0).height(40.0).into()
+    })));
+    let window = driver.window(WindowId(1)).expect("window");
+    let surface = driver.view(only(&driver, WidgetKind::Surface)).unwrap();
+    let layer = surface.layer().unwrap();
+    assert_eq!(layer.cornerRadius(), 8.0);
+    layer.setCornerRadius(3.0);
+    for name in ["NSAppearanceNameDarkAqua", "NSAppearanceNameAqua"] {
+        force_appearance(&window, name);
+        driver.pump(SETTLE);
+        assert_eq!(layer.cornerRadius(), 3.0, "{name}");
+    }
 }
