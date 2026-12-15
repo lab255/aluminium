@@ -400,5 +400,3 @@ fn a_windowless_alert_without_the_capability_completes_with_no_button() {
     assert!(ui.alerts.is_empty());
     assert_eq!(*answers.borrow(), [None]);
 }
-
-// ---- the diff an open status menu is updated by ------------------------------
