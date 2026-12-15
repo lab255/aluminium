@@ -577,6 +577,7 @@ fn build_item(
                 }
             });
             entry.connect_activate(move |_| report());
+            super::refuse::guard_editable(shared, &entry, |_| false);
             ItemWidget::Search(entry)
         }
         ToolbarItemKind::Separator => {
@@ -625,6 +626,19 @@ fn build_item(
                 }
             }
         }
+    }
+}
+
+/// Show toolbar item `item` as the app last set it (its button flipped
+/// itself, and the press was refused).
+pub(crate) fn restore_item(shared: &Shared, window: WindowId, item: ToolbarItemId) {
+    let data = {
+        let state = shared.state.borrow();
+        let entry = state.windows.get(&window);
+        entry.and_then(|entry| entry.chrome.item(item))
+    };
+    if let Some((data, _)) = data {
+        set_item_state(shared, window, item, data.enabled, data.checked);
     }
 }
 

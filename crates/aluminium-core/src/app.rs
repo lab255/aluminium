@@ -2,7 +2,9 @@
 
 use crate::backend::Backend;
 use crate::error::AluError;
-use crate::protocol::{ActivationPolicy, WindowAppearance, WindowBackground, WindowStyle};
+use crate::protocol::{
+    ActivationPolicy, WindowActivation, WindowAppearance, WindowBackground, WindowStyle,
+};
 use crate::runtime::UiCore;
 use crate::runtime::{UiHandle, WindowHandle};
 use crate::view::{MenuBar, View};
@@ -37,6 +39,9 @@ pub struct Window {
     /// The name the window's frame is saved under; empty for none. Set
     /// with [`Window::autosave`].
     pub autosave: String,
+    /// Whether opening the window activates the app. Set with
+    /// [`Window::activation`].
+    pub activation: WindowActivation,
     /// Builds the window's toolbar, set with [`Window::toolbar`].
     pub(crate) toolbar: Option<Rc<dyn Fn() -> crate::view::Toolbar>>,
     /// Builds the window's UI. Runs once at startup inside the window's
@@ -59,6 +64,7 @@ impl Window {
             style: WindowStyle::Plain,
             subtitle: String::new(),
             autosave: String::new(),
+            activation: WindowActivation::Auto,
             toolbar: None,
             builder: Rc::new(content),
         }
@@ -120,6 +126,18 @@ impl Window {
     /// still respects [`min_size`](Window::min_size).
     pub fn autosave(mut self, name: impl Into<String>) -> Self {
         self.autosave = name.into();
+        self
+    }
+    /// Whether opening the window activates the app (brings it forward,
+    /// taking the keyboard from the app the user is in), on a backend with
+    /// [`Capabilities::window_activation`](crate::Capabilities::window_activation).
+    /// By default ([`WindowActivation::Auto`]) the windows of the app's
+    /// launch do, and every window of a menu-bar (accessory) app; a window
+    /// a regular app opens later does not. To bring a window forward that
+    /// is already open, call
+    /// [`WindowHandle::focus`](crate::runtime::WindowHandle::focus).
+    pub fn activation(mut self, activation: WindowActivation) -> Self {
+        self.activation = activation;
         self
     }
     /// The window's toolbar. `build` runs when the window opens, inside an

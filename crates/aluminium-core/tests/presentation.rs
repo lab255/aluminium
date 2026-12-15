@@ -57,7 +57,7 @@ fn an_alerts_completion_reaches_its_callback_exactly_once() {
     assert_eq!(alert.style, AlertStyle::Warning);
     // An alert with a window is modal to that window only by default
     // (wave 5 B2's modality rule).
-    assert_eq!(alert.presentation, DialogPresentation::Sheet);
+    assert_eq!(alert.behavior, AlertBehavior::Block);
     let titles: Vec<&str> = alert.buttons.iter().map(|b| b.title.as_str()).collect();
     assert_eq!(titles, ["Delete", "Cancel"]);
     assert_eq!(alert.buttons[0].role, ButtonRole::Destructive);
@@ -205,7 +205,7 @@ fn closing_an_alerts_window_first_drops_the_callback_without_a_panic() {
                 *h.borrow_mut() = Rc::downgrade(&token);
                 let r = r.clone();
                 show_alert(
-                    AlertOptions::new("Sheet").presentation(DialogPresentation::Sheet),
+                    AlertOptions::new("Sheet").behavior(AlertBehavior::Block),
                     move |_| {
                         let _keep = &token;
                         r.set(true);
@@ -217,7 +217,7 @@ fn closing_an_alerts_window_first_drops_the_callback_without_a_panic() {
     ui.click("Ask");
     let (id, alert) = ui.only_alert();
     assert_eq!(alert.window, Some(WindowId(2)));
-    assert_eq!(alert.presentation, DialogPresentation::Sheet);
+    assert_eq!(alert.behavior, AlertBehavior::Block);
     assert!(
         held.borrow().upgrade().is_some(),
         "the core holds the callback"

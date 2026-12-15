@@ -15,9 +15,9 @@ use super::tests::{nth, serial, start, UiProbe, SETTLE};
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetMenu, GetMenuItemCount, GetMenuState, GetMenuStringW, GetSubMenu,
-    PostMessageW, SendMessageW, MF_BYPOSITION, MF_CHECKED, MF_GRAYED, SC_KEYMENU, WM_CLOSE,
-    WM_COMMAND, WM_CONTEXTMENU, WM_ENTERMENULOOP, WM_SYSCOMMAND,
+    GetClientRect, GetMenu, GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW,
+    GetSubMenu, PostMessageW, SendMessageW, MF_BYPOSITION, MF_CHECKED, MF_GRAYED, SC_KEYMENU,
+    WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_ENTERMENULOOP, WM_SYSCOMMAND,
 };
 
 type Log = Rc<RefCell<Vec<String>>>;
@@ -179,8 +179,8 @@ fn a_bar_choice_on_its_way_runs_the_item_chosen() {
     assert!(driver.take_error().is_none());
 }
 
-/// Every bar's command ids start at 1. A command posted with no menu open,
-/// as a script does, must not run the item that took its place either.
+/// A command posted with no menu open, as a script does, must not run the
+/// item that took its place either.
 #[test]
 fn a_command_of_an_old_bar_never_runs_an_item_of_the_new_one() {
     let _serial = serial();
@@ -196,6 +196,68 @@ fn a_command_of_an_old_bar_never_runs_an_item_of_the_new_one() {
     assert!(!log.borrow().contains(&"Start".into()), "{:?}", log);
     assert_eq!(first_menu(&driver, WindowId(1)), ["Start"]);
     assert!(driver.take_error().is_none());
+}
+
+/// The same wherever the command stands to the messages of a release that
+/// was on its way already, for another change: it runs the item it was
+/// posted for or nothing.
+#[test]
+fn a_command_among_release_messages_never_runs_an_item_of_the_next_bar() {
+    use aluminium_core::protocol::{
+        MenuItemId, Mutation, NativeMenu, NativeMenuEntry, NativeMenuItem,
+    };
+    let _serial = serial();
+    for handled in 0..6 {
+        let log = Log::default();
+        let mut driver = start(server_app(&log, signal(true)));
+        let shared = driver.session().shared.clone();
+        let hwnd = driver.window_hwnd(WindowId(1)).unwrap();
+        let bar = |id, title: &str| {
+            let mut menu = NativeMenu::new("Server");
+            let item = NativeMenuItem::new(MenuItemId(id), title);
+            menu.entries.push(NativeMenuEntry::Item(item));
+            let menus = Some(vec![menu]);
+            Mutation::SetMenuBar { menus }
+        };
+        let command = || {
+            // SAFETY: plain queries on live menus.
+            unsafe { GetMenuItemID(GetSubMenu(GetMenu(hwnd), 0), 0) }
+        };
+        let (stop, start) = (9001, 9002);
+        super::menus::update_bar(&shared, bar(stop, "Stop"));
+        driver.pump(SETTLE);
+        assert_eq!(first_menu(&driver, WindowId(1)), ["Stop"]);
+        driver.take_events();
+        // A release is on its way, for a check mark.
+        super::menus::update_bar(
+            &shared,
+            Mutation::SetMenuItemState {
+                item: MenuItemId(stop),
+                enabled: true,
+                checked: Some(true),
+            },
+        );
+        for _ in 0..handled {
+            driver.pump(std::time::Duration::ZERO); // one message
+        }
+        let posted = command();
+        // SAFETY: posting to a live window of this thread.
+        unsafe { PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(posted as usize), LPARAM(0)) }
+            .unwrap();
+        super::menus::update_bar(&shared, bar(start, "Start"));
+        driver.pump(SETTLE);
+        let ran: Vec<u64> = driver
+            .take_events()
+            .iter()
+            .filter_map(|event| match event {
+                Event::MenuAction { item, .. } => Some(item.0),
+                _ => None,
+            })
+            .collect();
+        assert!(!ran.contains(&start), "{handled} messages on: ran {ran:?}");
+        assert_eq!(first_menu(&driver, WindowId(1)), ["Start"]);
+        assert_ne!(command(), posted, "the next bar has other ids");
+    }
 }
 
 /// A control's posted notification is a `WM_COMMAND` too. One ahead of the
@@ -221,6 +283,37 @@ fn a_control_notification_ahead_of_a_bar_choice_changes_nothing() {
     driver.pump(SETTLE);
     assert_eq!(*log.borrow(), ["Stop"]);
     assert_eq!(first_menu(&driver, WindowId(1)), ["Start"]);
+}
+
+/// An app that changes its bar at every turn of the loop does not put the
+/// change off for as long as it keeps going.
+#[test]
+fn a_bar_that_changes_at_every_turn_still_changes() {
+    let _serial = serial();
+    let n = signal(0u32);
+    let mut driver = start(
+        App::new()
+            .window(Window::new("Menus", || Text::new("menus").into()).size(360.0, 220.0))
+            .menu_bar(move || {
+                let item = MenuItem::new(format!("Run {}", n.get()), || {});
+                MenuBar::new().menu(Menu::new("Server").item(item))
+            }),
+    );
+    let set = driver.core().handle().setter(&n);
+    let mut bars = first_menu(&driver, WindowId(1));
+    for i in 1..=100 {
+        set.set(i);
+        // One message.
+        driver.pump(std::time::Duration::ZERO);
+        bars.extend(first_menu(&driver, WindowId(1)));
+    }
+    bars.dedup();
+    // Every change adds messages faster than this loop takes them, so each
+    // release waits behind more than the one before.
+    assert!(bars.len() > 3, "the bars on screen: {bars:?}");
+    driver.pump(SETTLE);
+    assert_eq!(first_menu(&driver, WindowId(1)), ["Run 100"]);
+    assert!(driver.take_error().is_none());
 }
 
 /// Open the first menu of window 1's bar for real, run `meanwhile` on

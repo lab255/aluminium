@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::DriverResult;
-use aluminium_core::protocol::{Icon, PointerButton, StatusItemId, WidgetId};
+use aluminium_core::protocol::{Icon, PointerButton, StatusItemId, WidgetId, WindowId};
 use std::ptr::NonNull;
 
 use block2::RcBlock;
@@ -116,8 +116,8 @@ impl MacosTestDriver {
         self.status_item(id)?.menu(self.mtm)
     }
 
-    /// The window and title of the alert with no window on screen
-    /// (`ShowAppAlert`), if one is.
+    /// The window and title of the alert on screen that blocks the whole
+    /// app (one with no window, or a `BlockApp` one), if one is.
     pub fn app_alert(&self) -> Option<(Retained<objc2_app_kit::NSWindow>, String)> {
         self.shared.app_alert()
     }
@@ -126,9 +126,25 @@ impl MacosTestDriver {
     /// click does.
     pub fn press_app_alert_button(&mut self, title: &str) -> DriverResult {
         let (window, _) = self.app_alert().ok_or("no app alert is on screen")?;
+        self.press_panel_button(&window, title)
+    }
+
+    /// The `NonBlocking` alerts on screen: each one's window (`None` with
+    /// none), its panel and its title.
+    pub fn notices(&self) -> Vec<(Option<WindowId>, Retained<objc2_app_kit::NSWindow>, String)> {
+        self.shared.notices()
+    }
+
+    /// Press the button titled `title` of the alert in `window` (see
+    /// [`notices`](Self::notices)), as a click does.
+    pub fn press_panel_button(
+        &mut self,
+        window: &objc2_app_kit::NSWindow,
+        title: &str,
+    ) -> DriverResult {
         let content = window.contentView().ok_or("the alert has no content")?;
         let button = find_button(&content, title)
-            .ok_or_else(|| format!("no button {title:?} in the app alert"))?;
+            .ok_or_else(|| format!("no button {title:?} in the alert"))?;
         // SAFETY: a button's own click, on the main thread.
         unsafe { button.performClick(None) };
         self.pump_slice(Duration::from_millis(50));

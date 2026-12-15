@@ -1,0 +1,258 @@
+//! What a blocked window refuses ("What it blocks" in
+//! `docs/BACKEND_CONTRACT.md`).
+//!
+//! GTK's modal grab, and libadwaita's dialog over its window, keep the
+//! pointer and the keyboard from a window under an alert or a file panel.
+//! Neither keeps assistive technology from it: AT-SPI presses a button, or
+//! sets a value, on the widget itself. Making the window insensitive would
+//! stop that, and would draw it disabled, which the desktop does not do
+//! under an alert. So the backend refuses here:
+//!
+//! * **Events.** [`refuses`], which every event passes on its way to the
+//!   core, drops what a widget, the toolbar, a menu or the close button of a
+//!   blocked window reports, and gives the control the value back that it
+//!   had ([`sync`] keeps those values while anything blocks).
+//! * **Text** cannot be put back from inside GTK's own edit, so an edit is
+//!   stopped before it happens ([`guard_text`], [`guard_buffer`]).
+//! * **Lists and menus** assistive technology opens close again
+//!   ([`keep_closed`]): an open one would take the alert's input.
+//! * **Alerts** that are up under one that blocks the whole app keep their
+//!   buttons, which do nothing until it ends ([`sync`]).
+//!
+//! What is inside a web page is WebKit's, in another process, and is not
+//! refused.
+
+use super::native::Native;
+use super::{Shared, WidgetEntry};
+use aluminium_core::protocol::{Event, Prop, WidgetId, WindowId};
+use gtk4::glib;
+use gtk4::glib::translate::{IntoGlib, ToGlibPtr};
+use gtk4::prelude::*;
+use std::rc::{Rc, Weak};
+
+/// Whether something blocks the window `widget` is in.
+fn blocked(shared: &Shared, widget: &impl IsA<gtk4::Widget>) -> bool {
+    let window = widget.root().and_downcast::<gtk4::Window>();
+    window.is_some_and(|window| shared.sheets.borrow().blocks(Some(&window)))
+}
+
+fn widget_blocked(shared: &Shared, id: WidgetId) -> bool {
+    let root = {
+        let state = shared.state.borrow();
+        state.widgets.get(&id).map(|entry| entry.native.root())
+    };
+    root.is_some_and(|root| blocked(shared, &root))
+}
+
+/// Whether something blocks `window`.
+pub(super) fn window_blocked(shared: &Shared, window: WindowId) -> bool {
+    let native = {
+        let state = shared.state.borrow();
+        state.windows.get(&window).map(|entry| entry.window.clone())
+    };
+    native.is_some_and(|window| blocked(shared, &window))
+}
+
+/// Whether `event` is input in a blocked window, which is then undone.
+pub(super) fn refuses(shared: &Rc<Shared>, event: &Event) -> bool {
+    match *event {
+        Event::Clicked { id }
+        | Event::Submitted { id }
+        | Event::ContextMenuRequested { id, .. } => widget_blocked(shared, id),
+        Event::Toggled { id, .. }
+        | Event::ValueChanged { id, .. }
+        | Event::SelectionChanged { id, .. } => {
+            let refused = widget_blocked(shared, id);
+            if refused {
+                restore(shared, id);
+            }
+            refused
+        }
+        Event::ToolbarAction { window, item } => {
+            let refused = window_blocked(shared, window);
+            if refused {
+                // A toggle flipped itself.
+                super::chrome::restore_item(shared, window, item);
+            }
+            refused
+        }
+        Event::MenuAction {
+            window: Some(window),
+            ..
+        }
+        | Event::WindowCloseRequested { window } => window_blocked(shared, window),
+        _ => false,
+    }
+}
+
+/// Give widget `id` the value back that it had when the block began, or
+/// that the app has given it since.
+fn restore(shared: &Rc<Shared>, id: WidgetId) {
+    let Some(value) = shared.blocked_values.borrow().get(&id).cloned() else {
+        return;
+    };
+    let Some(mut entry) = shared.state.borrow_mut().widgets.remove(&id) else {
+        return;
+    };
+    let was = shared.suppress.replace(true);
+    super::props::apply(shared, id, &mut entry, value);
+    shared.suppress.set(was);
+    shared.state.borrow_mut().widgets.insert(id, entry);
+}
+
+/// What the control holds, as the prop that sets it. Text is not among
+/// them: an edit is stopped before it changes any.
+fn value(entry: &WidgetEntry) -> Option<Prop> {
+    Some(match &entry.native {
+        Native::Check { check, .. } => Prop::Checked(check.is_active()),
+        Native::Switch { switch, .. } => Prop::Checked(switch.is_active()),
+        Native::Scale { scale, .. } => Prop::Value(scale.value()),
+        Native::Spin(field) => Prop::Value(field.value()),
+        Native::Select { drop_down, .. } => {
+            let index = drop_down.selected();
+            Prop::Selected((index != gtk4::INVALID_LIST_POSITION).then_some(index as usize)?)
+        }
+        Native::Radio { rows, .. } => {
+            Prop::Selected(rows.iter().position(|(row, _)| row.is_active())?)
+        }
+        _ => return None,
+    })
+}
+
+/// What blocks changed, or a batch was applied while something does: note
+/// the values the blocked controls keep, and hold or release the buttons of
+/// the alerts under one that blocks the whole app.
+pub(super) fn sync(shared: &Shared) {
+    if shared.sheets.borrow().any() {
+        let values = {
+            let state = shared.state.borrow();
+            let blocked = |entry: &&WidgetEntry| blocked(shared, &entry.native.root());
+            let entries = state.widgets.iter();
+            entries
+                .filter_map(|(id, entry)| Some((*id, value(Some(entry).filter(blocked)?)?)))
+                .collect()
+        };
+        shared.blocked_values.replace(values);
+    } else {
+        shared.blocked_values.borrow_mut().clear();
+    }
+    super::alerts::hold_buttons(shared, shared.sheets.borrow().blocks(None));
+}
+
+/// Stop edits of `editable` (the text of widget `id`) while its window is
+/// blocked. What the input method still commits when the alert takes the
+/// focus is the user's, from before it.
+pub(super) fn guard_text(shared: &Rc<Shared>, id: WidgetId, editable: &impl IsA<gtk4::Editable>) {
+    guard_editable(shared, editable, move |shared| {
+        super::ime::composing(shared, id)
+    });
+}
+
+/// [`guard_text`] for a field the core has no widget for.
+pub(super) fn guard_editable(
+    shared: &Rc<Shared>,
+    editable: &impl IsA<gtk4::Editable>,
+    allowed: impl Fn(&Shared) -> bool + Clone + 'static,
+) {
+    // The edits' signals are the inner `GtkText`'s.
+    let text = editable
+        .delegate()
+        .unwrap_or_else(|| editable.clone().upcast());
+    let stops = move |shared: &Weak<Shared>, text: &gtk4::Editable| {
+        shared.upgrade().is_some_and(|shared| {
+            !shared.suppress.get()
+                && text
+                    .dynamic_cast_ref::<gtk4::Widget>()
+                    .is_some_and(|text| blocked(&shared, text))
+                && !allowed(&shared)
+        })
+    };
+    let (weak, stop) = (Rc::downgrade(shared), stops.clone());
+    text.connect_insert_text(move |text, _, _| {
+        if stop(&weak, text) {
+            text.stop_signal_emission_by_name("insert-text");
+        }
+    });
+    let weak = Rc::downgrade(shared);
+    text.connect_delete_text(move |text, _, _| {
+        if stops(&weak, text) {
+            text.stop_signal_emission_by_name("delete-text");
+        }
+    });
+}
+
+/// [`guard_text`] for a text area.
+pub(super) fn guard_buffer(shared: &Rc<Shared>, id: WidgetId, view: &gtk4::TextView) {
+    let stops = {
+        let (weak, view) = (Rc::downgrade(shared), view.downgrade());
+        move || {
+            let (Some(shared), Some(view)) = (weak.upgrade(), view.upgrade()) else {
+                return false;
+            };
+            !shared.suppress.get() && blocked(&shared, &view) && !super::ime::composing(&shared, id)
+        }
+    };
+    let stop = stops.clone();
+    view.buffer().connect_insert_text(move |buffer, _, _| {
+        if stop() {
+            buffer.stop_signal_emission_by_name("insert-text");
+        }
+    });
+    view.buffer().connect_delete_range(move |buffer, _, _| {
+        if stops() {
+            buffer.stop_signal_emission_by_name("delete-range");
+        }
+    });
+}
+
+/// Close `popover` again when it opens in a blocked window; whether it
+/// does.
+pub(super) fn keep_closed(shared: &Shared, popover: &gtk4::Popover) -> bool {
+    let refused = blocked(shared, popover);
+    if refused {
+        let popover = popover.clone();
+        // Not inside its own `map`.
+        glib::idle_add_local_full(glib::Priority::HIGH, move || {
+            popover.popdown();
+            glib::ControlFlow::Break
+        });
+    }
+    refused
+}
+
+/// Stop (or let through again) every button inside `root`: its `clicked`
+/// handlers do not run. Its look stays.
+pub(super) fn hold(root: &gtk4::Widget, held: bool) {
+    if let Some(button) = root.downcast_ref::<gtk4::Button>() {
+        use glib::gobject_ffi as gobject;
+        let object = button.upcast_ref::<glib::Object>().to_glib_none();
+        let change = match held {
+            true => gobject::g_signal_handlers_block_matched,
+            false => gobject::g_signal_handlers_unblock_matched,
+        };
+        // SAFETY: `button` is alive for the calls; `clicked` is a signal of
+        // every `GtkButton`; matching by the signal's id alone reads none of
+        // the null arguments.
+        unsafe {
+            let clicked = gobject::g_signal_lookup(
+                c"clicked".as_ptr(),
+                gtk4::Button::static_type().into_glib(),
+            );
+            change(
+                object.0,
+                gobject::G_SIGNAL_MATCH_ID,
+                clicked,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            );
+        }
+        return;
+    }
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        hold(&widget, held);
+        child = widget.next_sibling();
+    }
+}

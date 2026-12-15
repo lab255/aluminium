@@ -47,15 +47,15 @@ pub use components::{HStack, Inset, Page, VStack};
 pub use error::AluError;
 pub use metrics::{ControlMetrics, DefaultMetrics, PlatformMetrics};
 pub use protocol::{
-    AccessibilityRole, AlertButton, AlertOptions, AlertStyle, AnimationCurve, Appearance,
-    ButtonRole, ButtonStyle, Capabilities, ColorValue, ControlSize, CornerRadii, CursorKind,
-    DialogPresentation, Environment, Event, FileDialogKind, FileDialogOptions, FileDialogResult,
-    FillRule, FontFamily, FontMetrics, HeuristicMeasurer, ImageFit, Key, LineCap, LineJoin,
-    Material, MenuItemId, MenuRole, Modifiers, Mutation, NativeMenu, NativeMenuEntry,
+    AccessibilityRole, AlertBehavior, AlertButton, AlertOptions, AlertStyle, AnimationCurve,
+    Appearance, ButtonRole, ButtonStyle, Capabilities, ColorValue, ControlSize, CornerRadii,
+    CursorKind, DialogPresentation, Environment, Event, FileDialogKind, FileDialogOptions,
+    FileDialogResult, FillRule, FontFamily, FontMetrics, HeuristicMeasurer, ImageFit, Key, LineCap,
+    LineJoin, Material, MenuItemId, MenuRole, Modifiers, Mutation, NativeMenu, NativeMenuEntry,
     NativeMenuItem, NativeParent, PathCommand, PointerButton, PointerEvent, PointerMask,
     PointerPhase, Prop, Rect, Rgba, Shadow, ShapePath, Shortcut, Size, Stroke, SubmenuRole,
     SystemColor, TextAlign, TextEdit, TextMeasurer, TextStyle, Truncation, WidgetId, WidgetKind,
-    WindowAppearance, WindowBackground, WindowId,
+    WindowActivation, WindowAppearance, WindowBackground, WindowId,
 };
 pub use reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 pub use responsive::{use_breakpoint, use_window_size, Breakpoint};
@@ -144,16 +144,16 @@ pub fn save_file_dialog(
 /// alert's window closes first.
 ///
 /// Called while building a window or handling one of its events, the alert
-/// belongs to that window and, by default
-/// ([`DialogPresentation::Sheet`]),
+/// belongs to that window and, by default ([`AlertBehavior::Block`]),
 /// blocks only it: a sheet on macOS, a dialog owned by the window on
-/// Windows and GTK. [`DialogPresentation::Modal`]
-/// blocks the whole app.
+/// Windows and GTK. [`AlertBehavior::BlockApp`] blocks the whole app,
+/// [`AlertBehavior::NonBlocking`] nothing.
 ///
 /// Called with no window current (a status-item menu's handler, an
 /// [`App::on_start`] hook, a timer started there) the alert belongs to no
-/// window: it is app-modal, but the app's status-item menus keep working
-/// while it is up. That needs
+/// window: by default it blocks all of the app's windows, but the app's
+/// status-item menus keep working while it is up;
+/// [`AlertBehavior::NonBlocking`] leaves the windows usable too. That needs
 /// [`Capabilities::windowless_alerts`](crate::Capabilities::windowless_alerts);
 /// without it the callback gets `None` after the current event.
 ///
@@ -277,10 +277,11 @@ pub mod prelude {
     pub use crate::{
         choose_files, interval, open_file_dialog, save_file_dialog, set_window_appearance,
         show_alert, use_appearance, use_appearance_setter, use_environment, with_animation,
-        AlertButton, AlertOptions, AlertStyle, Appearance, CornerRadii, CursorKind,
+        AlertBehavior, AlertButton, AlertOptions, AlertStyle, Appearance, CornerRadii, CursorKind,
         DialogPresentation, Environment, FileDialogOptions, FontFamily, LineCap, LineJoin,
         Material, MenuRole, PointerButton, PointerEvent, PointerMask, PointerPhase, Shadow, Stroke,
-        SystemColor, WindowAppearance, WindowBackground, TRANSPARENT_TITLEBAR_INSET,
+        SystemColor, WindowActivation, WindowAppearance, WindowBackground,
+        TRANSPARENT_TITLEBAR_INSET,
     };
 }
 

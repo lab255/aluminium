@@ -5,9 +5,7 @@
 
 use super::tags;
 use crate::components::content::{slot_tagged, Slot};
-use crate::protocol::{
-    AlertButton, AlertOptions, AlertStyle, ButtonRole, DialogPresentation, Prop,
-};
+use crate::protocol::{AlertBehavior, AlertButton, AlertOptions, AlertStyle, ButtonRole, Prop};
 use crate::style::{Align, Justify};
 use crate::theme::{use_theme, ColorToken, Idiom, Platform, Space, TextRole};
 use crate::view::{
@@ -183,6 +181,8 @@ pub struct AlertProps {
     /// The title of a "Don't ask again" checkbox (`NSAlert`'s suppression
     /// button), if the alert has one.
     pub suppression: Option<String>,
+    /// What the alert blocks until it is answered.
+    pub behavior: AlertBehavior,
 }
 
 /// A native alert with actions by role (on the platform's own alert:
@@ -245,6 +245,16 @@ impl Alert {
         self
     }
 
+    /// What the alert blocks until it is answered: its window by default.
+    ///
+    /// Not with a [`suppression`](Alert::suppression) checkbox: for now such
+    /// an alert always blocks just its window, whatever is set here (debug
+    /// builds warn).
+    pub fn behavior(mut self, behavior: AlertBehavior) -> Self {
+        self.props.behavior = behavior;
+        self
+    }
+
     pub fn on_choose(mut self, f: impl Fn(Option<usize>) + 'static) -> Self {
         self.on_choose = Some(Rc::new(f));
         self
@@ -255,8 +265,10 @@ impl Alert {
     /// while it is true.
     ///
     /// No backend's native alert has the checkbox yet, so an alert with one
-    /// is shown as a [`Dialog`] with the same title, message, actions,
-    /// order, Return and Escape.
+    /// is drawn inside its window, as a [`Dialog`] is, with the same title,
+    /// message, actions, order, Return and Escape. For now it always blocks
+    /// just its window: another [`behavior`](Alert::behavior) is not
+    /// honoured, and warns in debug builds.
     // TODO(wave 5): `AlertOptions` suppression, for the native alert.
     pub fn suppression(
         mut self,
@@ -280,10 +292,7 @@ impl Alert {
         let order = alert_order(idiom, &roles);
         let mut options = AlertOptions::new(self.props.title.clone())
             .style(self.props.style)
-            .presentation(match idiom.platform {
-                Platform::MacOS => DialogPresentation::Sheet,
-                _ => DialogPresentation::Modal,
-            });
+            .behavior(self.props.behavior);
         if let Some(message) = &self.props.message {
             options = options.message(message.clone());
         }
@@ -352,6 +361,9 @@ impl Alert {
         suppressed: crate::reactive::Signal<bool>,
         done: impl FnOnce(Option<usize>, Option<ActionRole>) + 'static,
     ) {
+        if self.props.behavior != AlertBehavior::Block {
+            warn_behavior(&self.props);
+        }
         let actions = if self.props.actions.is_empty() {
             vec![AlertAction::default("OK")]
         } else {
@@ -388,12 +400,29 @@ impl Alert {
         for action in actions {
             dialog = dialog.action(action);
         }
-        dialog.show();
+        dialog.open(true);
+    }
+}
+
+/// Warn, in debug builds, that an alert with a suppression checkbox blocks
+/// just its window, not what it asked for.
+fn warn_behavior(props: &AlertProps) {
+    if cfg!(debug_assertions) {
+        #[cfg(test)]
+        BEHAVIOR_WARNINGS.with(|w| w.set(w.get() + 1));
+        eprintln!(
+            "aluminium: the alert {:?} has a suppression checkbox, so it blocks just its window \
+             for now; `AlertBehavior::{:?}` is not honoured",
+            props.title, props.behavior
+        );
     }
 }
 
 #[cfg(test)]
 thread_local! {
+    /// How often `warn_behavior` warned on this thread.
+    pub(crate) static BEHAVIOR_WARNINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+
     /// The signal of the suppression checkbox last built, for the test
     /// that it is disposed with its dialog.
     pub(crate) static LAST_SUPPRESSION: std::cell::Cell<Option<crate::reactive::Signal<bool>>> =
@@ -485,6 +514,13 @@ impl Dialog {
     /// Show the dialog on the current window's overlay layer. Call it while
     /// building a window or handling one of its events.
     pub fn show(self) -> DialogHandle {
+        self.open(false)
+    }
+
+    /// [`show`](Dialog::show), or, for an [`Alert`] drawn this way
+    /// (`alert`), with an alert's Return: with no default action it chooses
+    /// nothing, and reaches nothing beneath.
+    fn open(self, alert: bool) -> DialogHandle {
         let Dialog {
             props,
             content,
@@ -524,20 +560,19 @@ impl Dialog {
             })
         };
         let cancel = roles.iter().position(|r| *r == ActionRole::Cancel);
-        let default = return_action(&roles);
         let declared_default = roles.contains(&ActionRole::Default);
+        let default = return_action(&roles).filter(|_| declared_default || !alert);
         // With no default action Return goes to the cancel action, whose
         // button keeps Escape: a role surface takes Return where the
         // backend has them (inside the modal surface, or ahead of the
-        // content beneath without one), the panel's handler otherwise.
+        // content beneath without one), the panel's handler otherwise. An
+        // alert's surface takes it and chooses nothing.
         let surface_roles = crate::runtime::with_current_host(|host, _, _| {
             host.capabilities().surface_button_roles
         })
         .unwrap_or(false);
-        let return_surface = match default {
-            Some(i) if roles_cap || (modal && surface_roles && !declared_default) => Some(i),
-            _ => None,
-        };
+        let return_surface = (default.is_some() || alert)
+            && (roles_cap || (modal && surface_roles && !declared_default));
         let title = props.title.clone();
         let focus = crate::runtime::FocusHandle::default();
         let focus_after = focus.clone();
@@ -584,6 +619,7 @@ impl Dialog {
                                     choose_return(default);
                                     true
                                 }
+                                crate::protocol::Key::Enter => alert,
                                 crate::protocol::Key::Escape => {
                                     choose_escape(cancel);
                                     true
@@ -627,12 +663,16 @@ impl Dialog {
                 .justify(Justify::Center)
                 .align(Align::Center)
                 .child(scrim);
-            if let Some(i) = return_surface {
+            if return_surface {
                 let choose_default = choose.clone();
                 let mut default_surface = Surface::new()
                     .focusable(false)
                     .a11y_hidden(true)
-                    .on_click(move || choose_default(Some(i)));
+                    .on_click(move || {
+                        if default.is_some() {
+                            choose_default(default);
+                        }
+                    });
                 default_surface.el_mut().style = crate::style::Style {
                     absolute: Some([None; 4]), // out of the layout, no size
                     ..crate::style::Style::default()

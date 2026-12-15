@@ -1429,14 +1429,20 @@ fn status_the_tray_cases_never_touch_the_desktops_bus() {
         .expect("its address");
     let address = address.trim().to_owned();
     let desktop = Watcher::start_on(Some(address.clone()));
+    let runtime = std::env::temp_dir().join(format!("aluminium-tray-{}", std::process::id()));
+    std::fs::create_dir_all(&runtime).expect("a runtime directory");
     let output = std::process::Command::new(std::env::current_exe().expect("this binary"))
         .args([
             "status_without_a_host_status_items_are_off_and_nothing_is_exported",
             "status_an_item_registers_with_the_watcher_and_shows_its_title_tooltip_and_icon",
         ])
         .env("DBUS_SESSION_BUS_ADDRESS", &address)
+        // The accessibility bus its bus starts keeps its socket here: in
+        // this run's directory it would replace this run's, and remove it.
+        .env("XDG_RUNTIME_DIR", &runtime)
         .output()
         .expect("the child run");
+    let _ = std::fs::remove_dir_all(&runtime);
     let owner_alive = {
         let bus = gio::DBusConnection::for_address_sync(
             &address,
@@ -2093,14 +2099,14 @@ fn status_a_menu_held_open_through_many_rebuilds_runs_the_item_seen() {
 /// Escape closes an alert that has no Cancel-role button and reports no
 /// button: in its window, over the app, and with no window.
 fn alert_escape_without_a_cancel_button_reports_no_button() {
-    use aluminium_core::{AlertButton, AlertOptions, ButtonRole, DialogPresentation};
+    use aluminium_core::{AlertBehavior, AlertButton, AlertOptions, ButtonRole};
     let answers: Rc<RefCell<Vec<Option<usize>>>> = Rc::default();
     let (a, b) = (answers.clone(), answers.clone());
-    let ask = |answers: &Rc<RefCell<Vec<Option<usize>>>>, presentation| {
+    let ask = |answers: &Rc<RefCell<Vec<Option<usize>>>>, behavior| {
         let answers = answers.clone();
         aluminium_core::show_alert(
             AlertOptions::new("Erase?")
-                .presentation(presentation)
+                .behavior(behavior)
                 .button(AlertButton::new("Erase").role(ButtonRole::Destructive)),
             move |button| answers.borrow_mut().push(button),
         );
@@ -2113,17 +2119,17 @@ fn alert_escape_without_a_cancel_button_reports_no_button() {
                     Column::new()
                         .child(
                             Button::new("Sheet")
-                                .on_click(move || ask(&sheet, DialogPresentation::Sheet)),
+                                .on_click(move || ask(&sheet, AlertBehavior::Block)),
                         )
                         .child(
                             Button::new("Modal")
-                                .on_click(move || ask(&modal, DialogPresentation::Modal)),
+                                .on_click(move || ask(&modal, AlertBehavior::BlockApp)),
                         )
                         .into()
                 })
                 .size(640.0, 480.0),
             )
-            .on_start(move |_| ask(&b, DialogPresentation::Sheet)),
+            .on_start(move |_| ask(&b, AlertBehavior::Block)),
     );
     let escape = |driver: &mut GtkTestDriver, n: usize| {
         driver.pump(SETTLE);

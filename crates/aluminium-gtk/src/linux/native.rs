@@ -4,7 +4,7 @@
 use super::canvas::Canvas;
 use super::font::FontState;
 use super::number::NumberField;
-use super::{dispatch, props, Shared, WidgetEntry, WidgetState};
+use super::{dispatch, props, refuse, Shared, WidgetEntry, WidgetState};
 use aluminium_core::layout::RADIO_ROW_GAP;
 use aluminium_core::protocol::{Event, NativeParent, Prop, Rect, WidgetId, WidgetKind};
 use gtk4::glib;
@@ -298,6 +298,7 @@ fn build(
         WidgetKind::TextInput => {
             let entry = gtk4::Entry::new();
             connect_editable(shared, id, &entry);
+            refuse::guard_text(shared, id, &entry);
             let weak = Rc::downgrade(shared);
             entry.connect_activate(move |_| {
                 if let Some(shared) = weak.upgrade() {
@@ -310,6 +311,7 @@ fn build(
             let entry = gtk4::PasswordEntry::new();
             entry.set_show_peek_icon(true);
             connect_editable(shared, id, &entry);
+            refuse::guard_text(shared, id, &entry);
             let weak = Rc::downgrade(shared);
             entry.connect_activate(move |_| {
                 if let Some(shared) = weak.upgrade() {
@@ -376,6 +378,7 @@ fn build(
             // Text areas are input fields; the frame makes them read as one.
             scrolled.set_has_frame(true);
             scrolled.set_child(Some(&view));
+            refuse::guard_buffer(shared, id, &view);
             let weak = Rc::downgrade(shared);
             view.buffer().connect_changed(move |buffer| {
                 if let Some(shared) = weak.upgrade() {
@@ -425,6 +428,16 @@ fn build(
             // directly.
             let drop_down = gtk4::DropDown::new(Some(model.clone()), gtk4::Expression::NONE);
             drop_down.add_css_class("alu-select");
+            // Its button, then its list.
+            let list = drop_down.last_child().and_downcast::<gtk4::Popover>();
+            if let Some(list) = list {
+                let weak = Rc::downgrade(shared);
+                list.connect_map(move |list| {
+                    if let Some(shared) = weak.upgrade() {
+                        refuse::keep_closed(&shared, list);
+                    }
+                });
+            }
             let weak = Rc::downgrade(shared);
             // `notify::selected` also fires for programmatic `set_selected`
             // and model splices, but those happen under `suppress`, so only
@@ -480,11 +493,13 @@ fn build(
         },
         WidgetKind::NumberInput => {
             let weak = Rc::downgrade(shared);
-            Native::Spin(NumberField::new(move |value| {
+            let field = NumberField::new(move |value| {
                 if let Some(shared) = weak.upgrade() {
                     dispatch(&shared, Event::ValueChanged { id, value });
                 }
-            }))
+            });
+            refuse::guard_text(shared, id, field.widget());
+            Native::Spin(field)
         }
         // The orientation is provisional: every `SetFrame` re-infers it
         // from the frame's aspect, per contract.

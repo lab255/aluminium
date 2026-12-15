@@ -409,17 +409,14 @@ fn an_alert_asked_for_by_a_completion_waits_its_turn() {
 
 /// Two windows; the first shows an alert. The second window's button is
 /// clicked with a real click while it is up.
-fn two_windows_with_alert(presentation: DialogPresentation) -> (GtkTestDriver, WidgetId) {
+fn two_windows_with_alert(behavior: AlertBehavior) -> (GtkTestDriver, WidgetId) {
     let mut driver = boot(
         App::new()
             .window(
                 Window::new("Owner", move || {
                     Button::new("Ask")
                         .on_click(move || {
-                            show_alert(
-                                AlertOptions::new("Sure?").presentation(presentation),
-                                |_| {},
-                            );
+                            show_alert(AlertOptions::new("Sure?").behavior(behavior), |_| {});
                         })
                         .into()
                 })
@@ -448,7 +445,7 @@ fn two_windows_with_alert(presentation: DialogPresentation) -> (GtkTestDriver, W
 }
 
 fn a_sheet_blocks_only_its_window() {
-    let (mut driver, elsewhere) = two_windows_with_alert(DialogPresentation::Sheet);
+    let (mut driver, elsewhere) = two_windows_with_alert(AlertBehavior::Block);
     assert!(
         clicked(&driver, elsewhere),
         "the other window took the click: {:?}",
@@ -460,7 +457,7 @@ fn a_sheet_blocks_only_its_window() {
 }
 
 fn a_modal_alert_blocks_every_window() {
-    let (mut driver, elsewhere) = two_windows_with_alert(DialogPresentation::Modal);
+    let (mut driver, elsewhere) = two_windows_with_alert(AlertBehavior::BlockApp);
     assert!(
         !clicked(&driver, elsewhere),
         "an app-modal alert blocks the other window"
@@ -489,7 +486,7 @@ fn a_modal_alert_blocks_a_window_opened_while_it_is_up() {
                     .on_click(move || {
                         *h.borrow_mut() = aluminium_core::runtime::ui_handle();
                         show_alert(
-                            AlertOptions::new("Sure?").presentation(DialogPresentation::Modal),
+                            AlertOptions::new("Sure?").behavior(AlertBehavior::BlockApp),
                             |_| {},
                         );
                     })
@@ -671,7 +668,7 @@ fn a_modal_alert_blocks_an_open_sheet() {
                             show_alert(
                                 AlertOptions::new("Existing sheet")
                                     .button(AlertButton::new("Sheet choice"))
-                                    .presentation(DialogPresentation::Sheet),
+                                    .behavior(AlertBehavior::Block),
                                 |_| {},
                             );
                         })
@@ -685,7 +682,7 @@ fn a_modal_alert_blocks_an_open_sheet() {
                         .on_click(|| {
                             show_alert(
                                 AlertOptions::new("Global alert")
-                                    .presentation(DialogPresentation::Modal)
+                                    .behavior(AlertBehavior::BlockApp)
                                     .button(AlertButton::new("Modal choice")),
                                 |_| {},
                             );
@@ -935,7 +932,7 @@ fn closing_a_window_cancels_its_open_panel() {
         "the panel opened"
     );
     driver.clear_events();
-    driver.request_close(MAIN);
+    driver.close_as_the_app(MAIN);
     assert!(
         pump_until(&mut driver, Duration::from_secs(3), |d| {
             d.open_file_dialogs() == 0 && d.file_chooser_windows().is_empty()
@@ -986,16 +983,13 @@ fn ordinary_updates_do_not_reread_the_palette() {
 /// allocate it 9 px below its minimum, and warn: the harness fails on
 /// that), else in a window of its own (Astra round 2).
 fn a_heading_only_alert_in_a_small_window_is_not_squeezed() {
-    for presentation in [DialogPresentation::Modal, DialogPresentation::Sheet] {
+    for behavior in [AlertBehavior::BlockApp, AlertBehavior::Block] {
         let mut driver = boot(
             App::new().window(
                 Window::new("Small", move || {
                     Button::new("Ask")
                         .on_click(move || {
-                            show_alert(
-                                AlertOptions::new("Sure?").presentation(presentation),
-                                |_| {},
-                            );
+                            show_alert(AlertOptions::new("Sure?").behavior(behavior), |_| {});
                         })
                         .into()
                 })
@@ -1005,7 +999,7 @@ fn a_heading_only_alert_in_a_small_window_is_not_squeezed() {
         driver.perform(find_text(&driver, "Ask"), NativeAction::Click);
         driver.pump(SETTLE);
         let alerts = driver.alerts();
-        assert_eq!(alerts.len(), 1, "{presentation:?}");
+        assert_eq!(alerts.len(), 1, "{behavior:?}");
         driver.respond_to_alert(alerts[0].0, Some(0)).unwrap();
         driver.pump(SETTLE);
     }

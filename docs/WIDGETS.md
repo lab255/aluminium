@@ -110,11 +110,25 @@ The callback runs exactly once, with the index of the chosen button in the
 order given, or `None` if the alert closed without one (also on a backend
 that cannot show alerts, after the current handler returns). An alert with
 no buttons gets a single default "OK". Several alerts in a window are shown
-one at a time, in order. Like the file dialogs, `show_alert` must
-be called while building a window or handling one of its events (a menu
-item's handler counts: it runs in the key window) and panics otherwise. If the
-window closes first, the callback is dropped without running.
-`.presentation(DialogPresentation::Sheet)` attaches the alert to the window.
+one at a time, in order. `show_alert` must be called while the app
+runs (from a window's content, a handler, an effect, a timer or `on_start`) and
+panics otherwise. While a window is being built, or
+handles one of its events (a menu item's handler counts: it runs in the key
+window), the alert belongs to that window; from a status item's menu,
+`on_start` or a timer it started it belongs to none. If its window closes
+first, the callback is dropped without running.
+
+By default an alert blocks what it is about: its window, or, when it was
+asked for with no window current (from a status item's menu, say), all of
+the app's windows. `.behavior(…)` chooses otherwise:
+
+| `AlertBehavior` | The user cannot use |
+|---|---|
+| `Block` (default) | the alert's window; with no window, every window |
+| `BlockApp` | every window of the app |
+| `NonBlocking` | nothing is blocked; the alert stays above its window, or above the app's windows, until it is answered |
+
+Status item menus keep working under all three.
 
 ## Menus
 
@@ -1246,6 +1260,12 @@ Window::new("Library", || SafeArea::new(content()).into())
 
 * `WindowStyle::Plain | Unified | FullSizeContent`. A full-size-content
   window extends the content under the title bar.
+* `.activation(…)` chooses whether opening the window brings the app to the
+  front. `WindowActivation::Auto`, the default, does for the windows the app
+  launches with and for every window of an `Accessory` app (a menu-bar app),
+  but not for a window a regular app opens later, which may be in the
+  background. `Always` and `Never` override that for one window. Backends
+  without `Capabilities::window_activation` use `Auto`.
 * `use_window_insets()` returns a reactive reader of the area the title bar
   covers. `SafeArea::new(child)` pads its child by those insets.
 * A toolbar item's `enabled` can be a signal. Disabled items do nothing.

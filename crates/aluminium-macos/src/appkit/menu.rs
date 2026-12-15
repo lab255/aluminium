@@ -679,10 +679,15 @@ impl Shared {
         Some((id, entry.opening))
     }
 
-    /// The app's window that is key, if one is.
+    /// The app's window that is key, if one is. Under a `NonBlocking`
+    /// alert, which leaves the app usable, the one it would be without it:
+    /// the main window.
     pub(super) fn key_window_id(&self) -> Option<WindowId> {
-        let mtm = self.state.borrow().mtm;
-        let key = NSApplication::sharedApplication(mtm).keyWindow()?;
+        let app = NSApplication::sharedApplication(self.state.borrow().mtm);
+        let mut key = app.keyWindow()?;
+        if self.is_notice(&key) {
+            key = app.mainWindow()?;
+        }
         let st = self.state.borrow();
         st.window_by_ptr
             .get(&(Retained::as_ptr(&key) as usize))

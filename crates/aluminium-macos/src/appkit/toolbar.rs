@@ -305,6 +305,11 @@ impl ToolbarDelegate {
             .cloned()
     }
 
+    /// Whether an alert blocks this toolbar's window.
+    fn refused(&self, shared: &Shared) -> bool {
+        shared.refuse_input(shared.native_window(self.ivars().window))
+    }
+
     /// Report `ToolbarAction` for an enabled item of this toolbar.
     fn activate(&self, id: ToolbarItemId) {
         if self.ivars().quiet.get() {
@@ -317,7 +322,7 @@ impl ToolbarDelegate {
             return;
         }
         let shared = self.ivars().shared.upgrade();
-        if shared.is_some_and(|shared| shared.refuse_under_app_alert()) {
+        if shared.is_some_and(|shared| self.refused(&shared)) {
             if let Some(checked) = item.checked {
                 self.show_checked(id, checked);
             }
@@ -353,7 +358,7 @@ impl ToolbarDelegate {
             return;
         }
         let shared = self.ivars().shared.upgrade();
-        if shared.is_some_and(|shared| shared.refuse_under_app_alert()) {
+        if shared.is_some_and(|shared| self.refused(&shared)) {
             let last = self.ivars().search_text.borrow().get(&id.0).cloned();
             self.set_search_text(id, &last.unwrap_or_default());
             return;

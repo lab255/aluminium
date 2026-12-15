@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    Capabilities, Event, MenuItemId, Mutation, NativeMenu, TextMeasurer, WidgetId, WindowId,
+    Capabilities, Event, MenuItemId, Mutation, NativeMenu, TextMeasurer, WidgetId,
+    WindowActivation, WindowId,
 };
 use aluminium_core::{AluError, Backend, UiCore};
 
@@ -215,6 +216,7 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.window_focus = true;
     capabilities.window_frame_autosave = true;
     capabilities.windowless_alerts = true;
+    capabilities.window_activation = true;
     capabilities.split_views = true;
     capabilities.icons = true;
     capabilities.font_weights = true;
@@ -267,8 +269,13 @@ pub(super) struct State {
     pub(super) sheets_up: HashMap<WindowId, super::dialog::SheetUp>,
     /// The app-modal dialog running.
     pub(super) modal_up: Option<super::dialog::ModalUp>,
-    /// The alert with no window on screen (`app_alert.rs`).
+    /// The alert on screen that blocks the whole app (`app_alert.rs`).
     pub(super) app_alert: Option<super::app_alert::AppAlertUp>,
+    /// The blocked windows' controls, to put back what a refused action
+    /// changed (`app_alert.rs`).
+    pub(super) blocked_values: super::app_alert::BlockedValues,
+    /// The `NonBlocking` alerts on screen (`app_alert.rs`).
+    pub(super) notices: Vec<super::app_alert::Notice>,
     /// The test driver's armed answers to the next alerts (`None` outside
     /// the driver). See `MacosTestDriver::respond_to_next_alert`.
     pub(super) alert_responses: Option<VecDeque<super::dialog::AlertAnswer>>,
@@ -477,6 +484,8 @@ impl Shared {
                 sheets_up: HashMap::new(),
                 modal_up: None,
                 app_alert: None,
+                blocked_values: Default::default(),
+                notices: Vec::new(),
                 alert_responses: options.test_driver.then(VecDeque::new),
                 alert_reports: 0,
                 last_alert: None,
@@ -547,6 +556,7 @@ impl Shared {
         if shared.metrics.is_some() || !shared.text_measurers.is_empty() {
             observe_system_fonts(&delegate);
             super::menu_tracking::observe(&delegate);
+            super::app_alert::observe_active(&delegate);
         }
 
         let batch = shared.core.init();
@@ -621,7 +631,7 @@ impl Shared {
         }
         let shown_any = !pending.is_empty();
         if shown_any {
-            self.activate_for_shown_windows();
+            self.activate_for_shown_windows(&pending);
         }
         for id in pending {
             let shown = {
@@ -646,6 +656,7 @@ impl Shared {
             if unfocused {
                 window.makeFirstResponder(None);
             }
+            self.keep_alert_key();
             {
                 let mut st = self.state.borrow_mut();
                 st.focus_syncing = false;
@@ -701,15 +712,25 @@ impl Shared {
     /// from the app they are in: `FocusWindow` does that. An accessory
     /// (menu-bar) app opens windows on the user's request, from its status
     /// menu, which does not activate it: it activates for every batch that
-    /// shows a window, or the window would land behind the active app. A
-    /// `Prohibited` (background) app never is.
-    fn activate_for_shown_windows(&self) {
+    /// shows a window, or the window would land behind the active app. That
+    /// is `WindowActivation::Auto`; a window can ask for either itself. A
+    /// `Prohibited` (background) app never is activated.
+    fn activate_for_shown_windows(&self, shown: &[WindowId]) {
         let app = NSApplication::sharedApplication(self.state.borrow().mtm);
         let policy = app.activationPolicy();
-        let activate_now = if policy == NSApplicationActivationPolicy::Regular {
-            self.state.borrow().launching
-        } else {
-            policy == NSApplicationActivationPolicy::Accessory
+        let activate_now = {
+            let st = self.state.borrow();
+            let auto = policy == NSApplicationActivationPolicy::Accessory
+                || (policy == NSApplicationActivationPolicy::Regular && st.launching);
+            policy != NSApplicationActivationPolicy::Prohibited
+                && shown
+                    .iter()
+                    .filter_map(|id| st.windows.get(id))
+                    .any(|entry| match entry.activation {
+                        WindowActivation::Always => true,
+                        WindowActivation::Never => false,
+                        _ => auto,
+                    })
         };
         if activate_now {
             self.state.borrow_mut().activations += 1;
@@ -745,6 +766,7 @@ impl Shared {
             activate(&app);
             window.makeKeyAndOrderFront(None);
         }
+        self.keep_alert_key();
     }
 
     fn apply_mutation(self: &Rc<Self>, mutation: Mutation) {
@@ -763,6 +785,7 @@ impl Shared {
                 style,
                 subtitle,
                 autosave,
+                activation,
                 ..
             } => self.create_window(
                 window,
@@ -776,6 +799,7 @@ impl Shared {
                 style,
                 &subtitle,
                 &autosave,
+                activation,
             ),
             Mutation::FocusWindow { window } => {
                 let known = self.state.borrow().windows.contains_key(&window);
@@ -974,16 +998,16 @@ impl Shared {
                 title,
                 message,
                 buttons,
-                presentation,
+                behavior,
                 ..
             } => self.queue_dialog(DialogRequest::Alert {
                 id,
-                window,
+                window: Some(window),
                 style,
                 title,
                 message,
                 buttons,
-                presentation,
+                behavior,
             }),
             Mutation::ShowAppAlert {
                 id,
@@ -991,13 +1015,16 @@ impl Shared {
                 title,
                 message,
                 buttons,
+                behavior,
                 ..
-            } => self.queue_dialog(DialogRequest::App {
+            } => self.queue_dialog(DialogRequest::Alert {
                 id,
+                window: None,
                 style,
                 title,
                 message,
                 buttons,
+                behavior,
             }),
             Mutation::Focus { id } => {
                 let mut st = self.state.borrow_mut();
@@ -1103,7 +1130,7 @@ impl Shared {
             }
             st.stopped = st.modal_depth == 0;
         }
-        self.close_app_alert_silently();
+        self.close_panels_silently();
         // A menu's tracking loop does not notice that the app stopped.
         self.cancel_menus(|_| true);
         let app = NSApplication::sharedApplication(mtm);

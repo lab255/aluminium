@@ -290,7 +290,7 @@ fn a_regular_app_has_a_taskbar_button() {
 // ---------------------------------------------------------------------------
 
 /// The window in the foreground of the desktop.
-fn foreground() -> HWND {
+pub(super) fn foreground() -> HWND {
     // SAFETY: a plain query.
     unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }
 }
@@ -358,13 +358,13 @@ fn an_accessory_apps_windows_come_to_the_front_when_opened_or_focused() {
 
 /// A window that holds the foreground from a thread of its own, as another
 /// part of the process would, until dropped.
-struct Holder {
-    hwnd: HWND,
+pub(super) struct Holder {
+    pub(super) hwnd: HWND,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Holder {
-    fn start() -> Holder {
+    pub(super) fn start() -> Holder {
         use windows::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, SetForegroundWindow,
             MSG, WM_APP, WS_OVERLAPPEDWINDOW, WS_VISIBLE,

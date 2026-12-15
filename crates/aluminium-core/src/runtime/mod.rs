@@ -598,6 +598,11 @@ impl UiCore {
             &mut *self.inner.borrow_mut(),
             app.activation_policy,
         );
+        {
+            let mut inner = self.inner.borrow_mut();
+            let prohibited = app.activation_policy == crate::protocol::ActivationPolicy::Prohibited;
+            inner.tree.never_activated = prohibited && !inner.capabilities.activation_policy;
+        }
         let app_scope = crate::view::presentation::app_scope(&mut *self.inner.borrow_mut());
         crate::app::run_start_hooks(&app, app_scope);
         for spec in &app.windows {

@@ -55,8 +55,8 @@ pub mod wire;
 mod tests;
 
 use crate::protocol::{
-    Appearance, Event, Key, Modifiers, Mutation, Prop, TextMeasurer, WidgetId, WindowAppearance,
-    WindowBackground, WindowId, WindowStyle,
+    Appearance, Event, Key, Modifiers, Mutation, Prop, TextMeasurer, WidgetId, WindowActivation,
+    WindowAppearance, WindowBackground, WindowId, WindowStyle,
 };
 use crate::style::Style;
 use crate::view::ElementKind;
@@ -116,7 +116,15 @@ pub(crate) use store::{TextOutcome, Tree};
 /// window), `ActivationPolicy::Prohibited`, and the capabilities
 /// `window_focus`, `window_frame_autosave` and `windowless_alerts` are
 /// new.
-pub const PROTOCOL_VERSION: u32 = 11;
+///
+/// Version 11 (wave 5): `Event::MenuBarShown` is new.
+///
+/// Version 12 (wave 5, phase B3): an alert carries an `AlertBehavior` in
+/// place of a `DialogPresentation` (`AlertOptions`, `Mutation::ShowAlert`),
+/// and `Mutation::ShowAppAlert` ends with one; `WindowOptions` and
+/// `Mutation::CreateWindow` end with a `WindowActivation`; the capability
+/// `window_activation` is new.
+pub const PROTOCOL_VERSION: u32 = 12;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust
@@ -308,6 +316,10 @@ pub struct WindowOptions {
     /// [`Window::autosave`](crate::app::Window::autosave).
     #[cfg_attr(feature = "wire", serde(default))]
     pub autosave: String,
+    /// Whether opening the window activates the app; see
+    /// [`Window::activation`](crate::app::Window::activation).
+    #[cfg_attr(feature = "wire", serde(default))]
+    pub activation: WindowActivation,
 }
 
 impl WindowOptions {
@@ -326,6 +338,7 @@ impl WindowOptions {
             style: WindowStyle::Plain,
             subtitle: String::new(),
             autosave: String::new(),
+            activation: WindowActivation::Auto,
         }
     }
 
@@ -352,6 +365,7 @@ impl From<&crate::app::Window> for WindowOptions {
             style: w.style,
             subtitle: w.subtitle.clone(),
             autosave: w.autosave.clone(),
+            activation: w.activation,
         }
     }
 }

@@ -86,6 +86,8 @@ pub(crate) fn declared(alerts: bool, surface_opacity: bool, web_view: bool) -> C
     c.window_focus = true;
     // An alert with no owner, over every window of the app.
     c.windowless_alerts = alerts;
+    // `CreateWindow`'s activation, within what Windows allows the app.
+    c.window_activation = true;
     // Off: windows open at their `size`, placed by Windows; no frame is
     // saved (the contract's "Window frames").
     c.window_frame_autosave = false;

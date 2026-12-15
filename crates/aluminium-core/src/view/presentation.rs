@@ -566,7 +566,7 @@ pub(crate) fn window_closed(host: &mut dyn PresentationHost, window: WindowId) -
 }
 
 /// Queue an alert for `window` and emit its `ShowAlert`, or, with no
-/// window, its `ShowAppAlert` (always app-modal). When the backend does not
+/// window, its `ShowAppAlert`. When the backend does not
 /// support it, nothing is shown and the callback is owed a `None`
 /// completion after the current event.
 pub(crate) fn request_alert(
@@ -598,7 +598,7 @@ pub(crate) fn request_alert(
         title,
         message,
         mut buttons,
-        presentation,
+        behavior,
     } = options;
     if buttons.is_empty() {
         buttons.push(
@@ -624,7 +624,7 @@ pub(crate) fn request_alert(
             title,
             message,
             buttons,
-            presentation,
+            behavior,
         },
         None => Mutation::ShowAppAlert {
             id,
@@ -632,6 +632,7 @@ pub(crate) fn request_alert(
             title,
             message,
             buttons,
+            behavior,
         },
     });
 }

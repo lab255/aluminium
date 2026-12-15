@@ -1209,7 +1209,7 @@ fn closing_a_window_drops_its_alert() {
     click_text(&mut driver, "Ask");
     assert_eq!(driver.alerts().len(), 1);
     driver.clear_events();
-    driver.request_close(MAIN);
+    driver.close_as_the_app(MAIN);
     driver.pump(SETTLE);
     assert!(driver.alerts().is_empty(), "the alert went with its window");
     driver.pump(SETTLE);

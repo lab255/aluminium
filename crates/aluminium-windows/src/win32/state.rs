@@ -8,7 +8,7 @@ use std::rc::Rc;
 use aluminium_core::protocol::{
     AccessibilityRole, Appearance, ButtonRole, ColorValue, CursorKind, Event, ImageFit,
     NativeParent, PointerButton, PointerMask, Rect, Rgba, Shortcut, Size, TextAlign, Truncation,
-    WidgetId, WidgetKind, WindowAppearance, WindowId, WindowInsets, WindowStyle,
+    WidgetId, WidgetKind, WindowActivation, WindowAppearance, WindowId, WindowInsets, WindowStyle,
 };
 use aluminium_core::{AluError, UiCore};
 
@@ -127,6 +127,9 @@ pub(super) struct WidgetData {
     pub(super) min: f64,
     pub(super) max: f64,
     pub(super) value: f64,
+    /// A Select's chosen item, for a choice that is refused (`procs.rs`);
+    /// -1 for none.
+    pub(super) selection: isize,
     /// ProgressBar marquee mode (`Value` is parked while it is on).
     pub(super) indeterminate: bool,
     pub(super) scroll: Option<ScrollData>,
@@ -372,7 +375,7 @@ pub(super) struct Shared {
     /// Windows created by the batch currently being applied. They are
     /// created hidden and shown only after the whole batch (including their
     /// first layout) has been applied — for every batch, not just `init`.
-    pub(super) pending_show: RefCell<Vec<WindowId>>,
+    pub(super) pending_show: RefCell<Vec<(WindowId, WindowActivation)>>,
     pub(super) quit: Cell<bool>,
     /// The test driver holds the core's timers (`hold_timers`): what they
     /// tick meanwhile is dropped.

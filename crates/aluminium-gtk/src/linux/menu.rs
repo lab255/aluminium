@@ -350,8 +350,11 @@ pub(super) fn watch_bar(shared: &Rc<Shared>, window: WindowId) {
     };
     for popover in popovers.into_iter().flatten() {
         let weak = Rc::downgrade(shared);
-        popover.connect_map(move |_| {
+        popover.connect_map(move |popover| {
             let Some(shared) = weak.upgrade() else { return };
+            if super::refuse::keep_closed(&shared, popover) {
+                return;
+            }
             let item = {
                 let menus = shared.menus.borrow();
                 let mut items = menus.bar.iter().flatten().flat_map(NativeMenu::items);
@@ -576,6 +579,9 @@ pub(super) fn shortcut(
 
 /// Perform a role item's standard behaviour.
 fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
+    if window.is_some_and(|window| super::refuse::window_blocked(shared, window)) {
+        return;
+    }
     let (gtk_window, editor) = window
         .and_then(|w| {
             shared
@@ -869,6 +875,10 @@ fn finish(shared: &Rc<Shared>, context: &Rc<Context>) {
     }
     let chosen = context.chosen.take();
     let window = Some(context.window).filter(|w| shared.state.borrow().windows.contains_key(w));
+    // Chosen under an alert that came up over the menu: refused, so it only
+    // closed.
+    let refused = window.is_some_and(|window| super::refuse::window_blocked(shared, window));
+    let chosen = chosen.filter(|_| !refused);
     match chosen {
         Some(item) if item.action => activate(shared, &item, window),
         other => {

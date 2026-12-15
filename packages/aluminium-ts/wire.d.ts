@@ -722,6 +722,11 @@ export type Value =
 
 export type WidgetId = number;
 
+export type WindowActivation =
+  | 'Auto'
+  | 'Always'
+  | 'Never';
+
 export type WindowAppearance =
   | 'System'
   | 'Light'
@@ -756,6 +761,7 @@ export interface WindowOptions {
   style: WindowStyle;
   subtitle: string;
   autosave: string;
+  activation: WindowActivation;
 }
 
 export type WindowStyle =

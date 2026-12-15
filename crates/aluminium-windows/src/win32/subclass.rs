@@ -26,19 +26,21 @@ use aluminium_core::protocol::{Event, TextEdit, WidgetId, WidgetKind};
 
 use super::comctl::comctl32;
 use super::dispatch::dispatch_event;
-use super::procs::{guarded, panicked};
+use super::procs::{guarded, panicked, usable};
 use super::state::Shared;
 use super::widgets::{commit_number_edit, get_window_text};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_UNDO};
 use windows::Win32::UI::Input::Ime::{GCS_COMPSTR, GCS_RESULTSTR};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::SUBCLASSPROC;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DLGC_WANTMESSAGE, MSG, WM_CHAR, WM_GETDLGCODE, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
-    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_NCDESTROY,
+    DLGC_WANTMESSAGE, MSG, WM_CHAR, WM_CLEAR, WM_CUT, WM_GETDLGCODE, WM_IME_COMPOSITION,
+    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_NCDESTROY, WM_PASTE, WM_SETTEXT,
+    WM_UNDO,
 };
 
 /// Whether widget `id`'s input method has marked text.
@@ -137,6 +139,18 @@ unsafe fn edit_subclass(
             OnEnter::Stock => None,
         };
         match msg {
+            // An assistive app's edit (or one still queued) in a window an
+            // alert disabled. The backend's own come under `suppress`, and
+            // what the input method commits is from before the alert.
+            WM_KEYDOWN | WM_SETTEXT | EM_REPLACESEL | WM_CHAR | WM_PASTE | WM_CUT | WM_CLEAR
+            | WM_UNDO | EM_UNDO
+                if !usable(hwnd)
+                    && shared
+                        .as_deref()
+                        .is_some_and(|s| s.suppress.get() == 0 && !is_composing(s, id)) =>
+            {
+                LRESULT(0)
+            }
             WM_GETDLGCODE if enter.is_some() => {
                 // SAFETY: standard forwarding along the subclass chain.
                 let code = unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };

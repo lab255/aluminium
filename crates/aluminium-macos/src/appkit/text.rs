@@ -556,7 +556,7 @@ define_class!(
                 .ivars()
                 .shared
                 .upgrade()
-                .is_some_and(|shared| shared.refuse_under_app_alert());
+                .is_some_and(|shared| shared.refuse_input(self.window()));
             // SAFETY: the superclass implementation, same arguments.
             !refused && unsafe {
                 msg_send![super(self), shouldChangeTextInRange: range, replacementString: replacement]

@@ -7,8 +7,7 @@ use std::rc::Rc;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
-    AlertButton, AlertOptions, AlertStyle, ButtonRole, DialogPresentation, Event, WidgetKind,
-    WindowId,
+    AlertBehavior, AlertButton, AlertOptions, AlertStyle, ButtonRole, Event, WidgetKind, WindowId,
 };
 use aluminium_core::show_alert;
 
@@ -129,10 +128,9 @@ fn an_alert_whose_window_closed_first_never_opens_or_reports() {
                     Button::new("Ask and close")
                         .on_click(move || {
                             let results = results.clone();
-                            show_alert(
-                                options(true).presentation(DialogPresentation::Sheet),
-                                move |b| results.borrow_mut().push(b),
-                            );
+                            show_alert(options(true).behavior(AlertBehavior::Block), move |b| {
+                                results.borrow_mut().push(b)
+                            });
                             WindowHandle::current().unwrap().close();
                         })
                         .into()
@@ -167,10 +165,9 @@ fn a_modal_alert_completes_and_enables_the_other_windows_again() {
                     Button::new("Ask")
                         .on_click(move || {
                             let seen = seen.clone();
-                            show_alert(
-                                options(true).presentation(DialogPresentation::Modal),
-                                move |b| *seen.borrow_mut() = Some(b),
-                            );
+                            show_alert(options(true).behavior(AlertBehavior::BlockApp), move |b| {
+                                *seen.borrow_mut() = Some(b)
+                            });
                         })
                         .into()
                 })
@@ -222,10 +219,9 @@ fn a_window_opened_under_a_modal_alert_is_disabled_until_it_closes() {
                 Button::new("Ask")
                     .on_click(move || {
                         let s = s.clone();
-                        show_alert(
-                            options(true).presentation(DialogPresentation::Modal),
-                            move |b| s.borrow_mut().push(b),
-                        );
+                        show_alert(options(true).behavior(AlertBehavior::BlockApp), move |b| {
+                            s.borrow_mut().push(b)
+                        });
                     })
                     .into()
             })
@@ -286,13 +282,13 @@ fn escape_without_a_cancel_button_closes_the_alert_with_no_button() {
     let mut driver = start(
         App::new().window(
             Window::new("Alerts", move || {
-                let ask = |title, presentation| {
+                let ask = |title, behavior| {
                     let r = r.clone();
                     Button::new(title).on_click(move || {
                         let r = r.clone();
                         show_alert(
                             AlertOptions::new("Delete the file?")
-                                .presentation(presentation)
+                                .behavior(behavior)
                                 .button(AlertButton::new("Delete").role(ButtonRole::Destructive))
                                 .button(AlertButton::new("Keep")),
                             move |b| r.borrow_mut().push(b),
@@ -300,8 +296,8 @@ fn escape_without_a_cancel_button_closes_the_alert_with_no_button() {
                     })
                 };
                 Column::new()
-                    .child(ask("Sheet", DialogPresentation::Sheet))
-                    .child(ask("Modal", DialogPresentation::Modal))
+                    .child(ask("Sheet", AlertBehavior::Block))
+                    .child(ask("Modal", AlertBehavior::BlockApp))
                     .into()
             })
             .size(300.0, 160.0),

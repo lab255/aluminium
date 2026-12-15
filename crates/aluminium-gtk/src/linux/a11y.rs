@@ -893,6 +893,48 @@ pub(crate) mod atspi {
         Ok(reply.child_value(0).get::<bool>().unwrap_or(false))
     }
 
+    /// Set the value of widget `id`, as assistive technology does.
+    pub(crate) fn set_value(shared: &Shared, id: WidgetId, value: f64) -> Result<(), String> {
+        let bus = Bus::connect()?;
+        let node = locate(&bus, shared, id)?;
+        let args = ("org.a11y.atspi.Value", "CurrentValue", value.to_variant()).to_variant();
+        bus.call(&node, "org.freedesktop.DBus.Properties", "Set", Some(&args))?;
+        Ok(())
+    }
+
+    /// Replace the text of widget `id`, as assistive technology does.
+    pub(crate) fn set_text(shared: &Shared, id: WidgetId, text: &str) -> Result<(), String> {
+        let bus = Bus::connect()?;
+        let node = locate(&bus, shared, id)?;
+        let args = (text,).to_variant();
+        let iface = "org.a11y.atspi.EditableText";
+        bus.call(&node, iface, "SetTextContents", Some(&args))?;
+        Ok(())
+    }
+
+    /// Perform the first action of the first object named `name` that has
+    /// one, in any window of the app: a dialog's button, a toolbar item, a
+    /// radio button.
+    pub(crate) fn press_named(name: &str) -> Result<(), String> {
+        const ACTION: &str = "org.a11y.atspi.Action";
+        fn search(bus: &Bus, node: &Node, name: &str) -> Option<Node> {
+            let actions = || {
+                let count = bus.property(node, ACTION, "NActions");
+                count.and_then(|v| v.get::<i32>()).unwrap_or(0)
+            };
+            if bus.string_property(node, "Name") == name && actions() > 0 {
+                return Some(node.clone());
+            }
+            let children = bus.children(node).unwrap_or_default();
+            children.iter().find_map(|child| search(bus, child, name))
+        }
+        let bus = Bus::connect()?;
+        let app = find_application(&bus)?;
+        let node = search(&bus, &app, name).ok_or_else(|| format!("no {name:?} with an action"))?;
+        bus.call(&node, ACTION, "DoAction", Some(&(0i32,).to_variant()))?;
+        Ok(())
+    }
+
     /// Print `items`, pairing each with the AT-SPI child of `canvas_node` at
     /// the same position.
     fn walk(

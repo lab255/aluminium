@@ -2215,6 +2215,7 @@ export const schema = {
       "wrap": false
     },
     "windowOptions": {
+      "activation": "Auto",
       "appearance": "System",
       "autosave": "",
       "background": "Default",
@@ -2355,7 +2356,7 @@ export const schema = {
     "FieldChrome",
     "Borderless"
   ],
-  "protocolVersion": 11,
+  "protocolVersion": 12,
   "registry": {
     "AccessibilityRole": {
       "ENUM": {
@@ -4847,6 +4848,19 @@ export const schema = {
     "WidgetId": {
       "NEWTYPESTRUCT": "U64"
     },
+    "WindowActivation": {
+      "ENUM": {
+        "0": {
+          "Auto": "UNIT"
+        },
+        "1": {
+          "Always": "UNIT"
+        },
+        "2": {
+          "Never": "UNIT"
+        }
+      }
+    },
     "WindowAppearance": {
       "ENUM": {
         "0": {
@@ -4954,6 +4968,11 @@ export const schema = {
         },
         {
           "autosave": "STR"
+        },
+        {
+          "activation": {
+            "TYPENAME": "WindowActivation"
+          }
         }
       ]
     },

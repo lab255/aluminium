@@ -199,16 +199,16 @@ fn a_second_default_or_cancel_action_becomes_an_alternate() {
 }
 
 #[test]
-fn an_alert_is_a_sheet_on_macos_only() {
-    use crate::protocol::DialogPresentation;
+fn an_alert_blocks_its_window_on_every_platform_unless_told_otherwise() {
+    use crate::protocol::AlertBehavior;
     for (_, platform) in PLATFORMS {
-        let (options, _) = save_alert().options(&Idiom::for_platform(platform));
-        let want = if platform == Platform::MacOS {
-            DialogPresentation::Sheet
-        } else {
-            DialogPresentation::Modal
-        };
-        assert_eq!(options.presentation, want, "{platform:?}");
+        let idiom = Idiom::for_platform(platform);
+        let (options, _) = save_alert().options(&idiom);
+        assert_eq!(options.behavior, AlertBehavior::Block, "{platform:?}");
+        for behavior in [AlertBehavior::BlockApp, AlertBehavior::NonBlocking] {
+            let (options, _) = save_alert().behavior(behavior).options(&idiom);
+            assert_eq!(options.behavior, behavior, "{platform:?}");
+        }
     }
 }
 
@@ -287,16 +287,87 @@ fn an_alert_with_suppression_is_a_dialog_that_records_the_checkbox() {
             _ => &["Cancel", "Delete"],
         };
         assert_eq!(buttons, want, "{name}");
-        // Return never chooses the destructive action: it cancels.
+        // With no default action Return chooses nothing, as on any alert.
         ui.press_key(W, Key::Enter, Modifiers::NONE);
-        assert_eq!(chosen.get(), vec![Some(1)], "{name}: Return cancels");
-        assert!(!suppressed.get(), "{name}");
-        ui.click("Delete");
+        assert_eq!(chosen.get(), vec![], "{name}: Return does nothing");
+        assert_eq!(
+            super::tagged(&ui, crate::components::shell::tags::DIALOG).len(),
+            1,
+            "{name}: it stays up"
+        );
         ui.toggle("Don't ask again");
         assert!(!suppressed.get(), "{name}: written when it closes");
         ui.press_key(W, Key::Escape, Modifiers::NONE);
-        assert_eq!(chosen.get(), vec![Some(1), Some(1)], "{name}: cancelled");
+        assert_eq!(chosen.get(), vec![Some(1)], "{name}: cancelled");
         assert!(suppressed.get(), "{name}");
+    }
+}
+
+/// Return on an alert with a suppression checkbox: its default action, and
+/// with none nothing at all, not the document's default button beneath.
+#[test]
+fn return_on_an_alert_with_suppression_reaches_nothing_beneath() {
+    for (caps, default) in [Caps::Full, Caps::NoModalSurfaces]
+        .into_iter()
+        .flat_map(|c| [(c, false), (c, true)])
+    {
+        let log = signal(Vec::<Option<usize>>::new());
+        let app = App::new().window(Window::new("t", move || {
+            Column::new()
+                .child(
+                    Button::new("Document default")
+                        .role(ButtonRole::Default)
+                        .on_click(move || log.update(|l| l.push(None))),
+                )
+                .child(Button::new("Open").on_click(move || {
+                    let action = match default {
+                        true => AlertAction::default("Move"),
+                        false => AlertAction::destructive("Delete"),
+                    };
+                    Alert::new("Sure?")
+                        .action(action)
+                        .action(AlertAction::cancel())
+                        .suppression("Don't ask again", signal(false))
+                        .on_choose(move |i| log.update(|l| l.push(i)))
+                        .show();
+                }))
+                .into()
+        }));
+        let mut ui = mount(app, Platform::MacOS, caps);
+        ui.click("Open");
+        ui.press_key(W, Key::Enter, Modifiers::NONE);
+        let want = if default { vec![Some(0)] } else { vec![] };
+        assert_eq!(log.get(), want, "{caps:?}, a default action: {default}");
+    }
+}
+
+/// An alert with a suppression checkbox blocks just its window for now:
+/// asking for another behaviour warns.
+#[test]
+fn suppression_with_another_behavior_warns() {
+    use crate::components::shell::dialog::BEHAVIOR_WARNINGS;
+    use crate::protocol::AlertBehavior;
+    for (behavior, warnings) in [
+        (AlertBehavior::Block, 0),
+        (AlertBehavior::BlockApp, 1),
+        (AlertBehavior::NonBlocking, 1),
+    ] {
+        let app = App::new().window(Window::new("t", move || {
+            Button::new("Open")
+                .on_click(move || {
+                    Alert::new("Sure?")
+                        .behavior(behavior)
+                        .suppression("Don't ask again", signal(false))
+                        .show();
+                })
+                .into()
+        }));
+        let mut ui = mount(app, Platform::MacOS, Caps::Full);
+        let before = BEHAVIOR_WARNINGS.with(|w| w.get());
+        ui.click("Open");
+        let warned = BEHAVIOR_WARNINGS.with(|w| w.get()) - before;
+        assert_eq!(warned, warnings, "{behavior:?}");
+        assert!(ui.alerts.is_empty(), "{behavior:?}: drawn in the window");
     }
 }
 
