@@ -96,10 +96,11 @@ mod gtk {
             let Some(b) = native.compute_bounds(&root) else {
                 continue;
             };
+            let (left, right) = text_insets(kind, &native);
             let f = aluminium::Rect {
-                x: b.x(),
+                x: b.x() + left,
                 y: b.y(),
-                width: b.width(),
+                width: b.width() - left - right,
                 height: b.height(),
             };
             if f.width <= 0.0 || f.height <= 0.0 {
@@ -124,6 +125,20 @@ mod gtk {
             }
         }
         report(name, w, h, margin, checked, problems)
+    }
+
+    /// How far inside its bounds a label starts and ends its text, by the
+    /// padding GTK resolved for it. A label draws nothing there, and the
+    /// layout stands it that far out so that its text keeps the margin.
+    /// Every other control draws to its bounds.
+    fn text_insets(kind: aluminium::WidgetKind, native: &gtk4::Widget) -> (f32, f32) {
+        if kind != aluminium::WidgetKind::Label {
+            return (0.0, 0.0);
+        }
+        // Deprecated, but the only way to read the computed padding.
+        #[allow(deprecated)]
+        let padding = native.style_context().padding();
+        (f32::from(padding.left()), f32::from(padding.right()))
     }
 
     fn report(
