@@ -1752,7 +1752,7 @@ fn status_the_menu_works_while_an_alert_with_no_window_is_up() {
 /// over another window of the app.
 fn window_focus_presents_the_window() {
     let handles: Rc<RefCell<Vec<aluminium_core::runtime::WindowHandle>>> = Rc::default();
-    let h = handles.clone();
+    let (h, opened) = (handles.clone(), handles.clone());
     let mut driver = boot(
         App::new()
             .window(
@@ -1766,17 +1766,22 @@ fn window_focus_presents_the_window() {
             )
             .on_start(move |start| {
                 for title in ["First", "Second"] {
-                    handles.borrow_mut().push(start.open_window(
+                    opened.borrow_mut().push(start.open_window(
                         Window::new(title, || Text::new("hi").into()).size(240.0, 120.0),
                     ));
                 }
             }),
     );
     driver.pump(SETTLE);
-    let first = (1..=3)
-        .filter_map(|id| driver.window(WindowId(id)))
-        .find(|w| w.title().as_deref() == Some("First"))
-        .expect("First");
+    let titled = |driver: &GtkTestDriver, title: &str| {
+        (1..=3)
+            .map(WindowId)
+            .filter_map(|id| Some((id, driver.window(id)?)))
+            .find(|(_, w)| w.title().as_deref() == Some(title))
+            .expect("the window")
+    };
+    let (_, first) = titled(&driver, "First");
+    let (second_id, second) = titled(&driver, "Second");
     let button = driver
         .widgets()
         .into_iter()
@@ -1788,9 +1793,25 @@ fn window_focus_presents_the_window() {
         })
         .expect("the button");
     assert!(!first.is_active(), "another window is in front");
-    driver.perform(button, NativeAction::Click);
+    // A real click, which GTK remembers as the user's last input.
+    driver.activate_window(WindowId(1));
+    driver.pointer_move(button, 8.0, 8.0).expect("the pointer");
+    for pressed in [true, false] {
+        driver.pointer_button(1, pressed).expect("the button");
+    }
     driver.pump(SETTLE);
     assert!(first.is_active(), "focus() presented the window");
+
+    // With no input behind it, as from the status menu, and after the user
+    // went to another window: the click above is then older than the last
+    // focus change, and a request dated with it would be ignored.
+    driver.activate_window(second_id);
+    driver.pump(SETTLE);
+    assert!(second.is_active() && !first.is_active());
+    handles.borrow()[0].focus();
+    driver.flush();
+    driver.pump(SETTLE);
+    assert!(first.is_active(), "focus() without input did");
 }
 
 fn status_a_disabled_menu_item_cannot_be_chosen_until_enabled() {

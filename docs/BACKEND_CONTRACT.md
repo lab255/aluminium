@@ -1872,9 +1872,11 @@ What the platforms allow:
   interacting with (a click on its tray icon, or in one of its windows) and
   otherwise flashes the window's taskbar button. While an alert has the
   window disabled, the alert comes to the front instead.
-* GTK calls `gtk_window_present`. The desktop may decline to raise the
-  window and mark it as wanting attention instead. There is no activation
-  policy to apply.
+* GTK presents the window, on X11 dated with the server's current time: GTK
+  would date it with the last input it saw, and a choice from the status
+  menu, which comes over D-Bus, is not one. The desktop may decline to
+  raise the window and mark it as wanting attention instead. There is no
+  activation policy to apply.
 
 ## Window frames
 

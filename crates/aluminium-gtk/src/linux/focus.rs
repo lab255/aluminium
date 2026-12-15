@@ -146,6 +146,21 @@ pub(super) fn request(shared: &Rc<Shared>, id: WidgetId) {
     }
 }
 
+/// Raise and focus a window the app asked for, restored if it is minimised.
+/// A desktop that guards against focus stealing may only mark it as asking
+/// for attention.
+pub(super) fn bring_to_front(window: &gtk4::ApplicationWindow) {
+    // On X11, `present` dates the request with the last input event GTK saw.
+    // A choice from the status menu comes over D-Bus and is not one, so that
+    // date may be older than the user's last focus change, and the request
+    // ignored: date it now.
+    match window.surface().and_then(|s| super::xtest::server_time(&s)) {
+        #[allow(deprecated)] // `present` takes no time.
+        Some(now) => window.present_with_time(now),
+        None => window.present(),
+    }
+}
+
 /// The widget GTK focuses for a core widget: the control itself, inside
 /// any wrapper the backend placed around it.
 fn focus_target(entry: &WidgetEntry) -> Option<gtk4::Widget> {

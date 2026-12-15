@@ -765,15 +765,12 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
         keys::refresh_defaults(shared);
     }
     for id in after.focus_windows {
-        // `present` raises and focuses it, restored if it is minimised; a
-        // desktop that guards against focus stealing may only mark it as
-        // asking for attention.
         let window = {
             let state = shared.state.borrow();
             state.windows.get(&id).map(|w| w.window.clone())
         };
         if let Some(window) = window {
-            window.present();
+            focus::bring_to_front(&window);
         }
     }
     for id in after.focus {
