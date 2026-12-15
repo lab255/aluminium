@@ -45,7 +45,7 @@ SetFrame { id: WidgetId(17), frame: Rect { x: 150.0, y: 240.0, width: 80.0, heig
 SetFrame { id: WidgetId(18), frame: Rect { x: 38.0, y: 22.0, width: 4.0, height: 37.0 } }
 SetFrame { id: WidgetId(19), frame: Rect { x: 238.0, y: 240.0, width: 80.0, height: 80.0 } }
 SetFrame { id: WidgetId(20), frame: Rect { x: 38.0, y: 22.0, width: 4.0, height: 37.0 } }
-SetFrame { id: WidgetId(21), frame: Rect { x: 20.0, y: 437.0, width: 148.0, height: 19.0 } }
+SetFrame { id: WidgetId(21), frame: Rect { x: 18.0, y: 437.0, width: 148.0, height: 19.0 } }
 SetFrame { id: WidgetId(22), frame: Rect { x: 268.0, y: 433.0, width: 92.0, height: 27.0 } }
 > WindowAppearanceChanged { window: WindowId(1), appearance: Light }
 # step 0: Click on test id "cell-0"

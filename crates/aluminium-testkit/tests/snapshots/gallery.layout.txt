@@ -223,7 +223,7 @@ window 1 "Controls" 480x400
         Label #199 "Error *" [77,243 0x0] hidden
         TextInput #200 "" [77,478 351x24]
         Label #201 "Enter a name." [77,243 0x0] hidden
-        Label #202 "Enter a name." [77,508 351x16]
+        Label #202 "Enter a name." [75,508 355x16]
       Label #203 "* Only one control can have keyboard focus at a time, so the Focused column looks like Rest here; each family is captured focused in a scene of its own (controls-focus-buttons, controls-focus-text)." [18,1909 444x48]
 
 ## default 960x640
@@ -429,7 +429,7 @@ window 1 "Controls" 960x640
         Label #199 "Error *" [77,243 0x0] hidden
         TextInput #200 "" [77,243 610x24]
         Label #201 "Enter a name." [77,243 0x0] hidden
-        Label #202 "Enter a name." [77,273 610x16]
+        Label #202 "Enter a name." [75,273 614x16]
       Label #203 "* Only one control can have keyboard focus at a time, so the Focused column looks like Rest here; each family is captured focused in a scene of its own (controls-focus-buttons, controls-focus-text)." [18,1093 703x32]
 
 ## large 1280x900
@@ -635,6 +635,6 @@ window 1 "Controls" 1280x900
         Label #199 "Error *" [77,243 0x0] hidden
         TextInput #200 "" [77,243 930x24]
         Label #201 "Enter a name." [77,243 0x0] hidden
-        Label #202 "Enter a name." [77,273 930x16]
+        Label #202 "Enter a name." [75,273 934x16]
       Label #203 "* Only one control can have keyboard focus at a time, so the Focused column looks like Rest here; each family is captured focused in a scene of its own (controls-focus-buttons, controls-focus-text)." [18,1093 1023x32]
 
