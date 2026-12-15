@@ -275,10 +275,13 @@ impl Dumper<'_> {
                 let _ = write!(out, " selected={value:?}");
             }
             Some(AccessibilityRole::RadioGroup) => {
-                let value = self
-                    .selected_row(element)
-                    .or_else(|| legacy_value(element))
-                    .unwrap_or_default();
+                // A surface reports the choice it was given (a group of
+                // options each saying whether it is selected has none).
+                let row = match kind {
+                    WidgetKind::Surface => None,
+                    _ => self.selected_row(element),
+                };
+                let value = row.or_else(|| legacy_value(element)).unwrap_or_default();
                 let _ = write!(out, " selected={value:?}");
             }
             _ => {}
@@ -375,6 +378,7 @@ impl Dumper<'_> {
             ct::HYPERLINK => R::Link,
             ct::LIST => R::List,
             ct::LIST_ITEM => R::ListItem,
+            ct::RADIO_BUTTON => R::RadioButton,
             _ => return Ok(None),
         }))
     }

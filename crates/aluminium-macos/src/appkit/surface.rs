@@ -649,6 +649,12 @@ impl SurfaceView {
 
     fn update_control(&self, f: impl FnOnce(&mut ControlState)) {
         f(&mut self.ivars().control.borrow_mut());
+        self.control_changed();
+    }
+
+    /// Tell assistive technology that the value a control's role reports
+    /// may have changed.
+    pub(super) fn control_changed(&self) {
         if self.has_control_role() {
             // SAFETY: posting a notification about this element, with an
             // AppKit notification constant, on the main thread.
@@ -676,7 +682,8 @@ impl SurfaceView {
     /// The value a themed control reports, by its role, as its native twin
     /// does: a checkbox or switch 1 or 0 (2 when mixed), a slider, spin
     /// button or progress indicator its number (none while indeterminate),
-    /// a pop-up button or radio group the selected item's text.
+    /// a radio button 1 while selected, a pop-up button or radio group the
+    /// selected item's text.
     pub(super) fn control_value(&self) -> Option<Retained<AnyObject>> {
         let control = self.ivars().control.borrow();
         match self.ivars().explicit_role.get()? {
@@ -692,6 +699,10 @@ impl SurfaceView {
             AccessibilityRole::Slider
             | AccessibilityRole::SpinButton
             | AccessibilityRole::ProgressIndicator => Some(NSNumber::new_f64(control.value).into()),
+            // As AppKit's own radio buttons and tabs report it.
+            AccessibilityRole::RadioButton => {
+                Some(NSNumber::new_i32(i32::from(self.isAccessibilitySelected())).into())
+            }
             AccessibilityRole::PopUpButton | AccessibilityRole::RadioGroup => {
                 let item = control.items.get(control.selected)?;
                 Some(NSString::from_str(item).into())

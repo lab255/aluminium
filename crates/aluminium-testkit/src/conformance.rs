@@ -595,6 +595,7 @@ pub fn scenarios() -> Vec<Scenario> {
         open_url_intercepted(),
         scroll_to_visible(),
         accessibility_states(),
+        tab_bar(),
         backdrop(),
         pointer_scrolled(),
         pointer_split_pane(),
@@ -2590,6 +2591,27 @@ fn accessibility_states() -> Scenario {
         })
     })
     .a11y("selected and required")
+}
+
+/// A drawn tab bar in the platform accessibility tree: a named radio group
+/// whose options are radio buttons, the current one selected, before and
+/// after another is chosen.
+fn tab_bar() -> Scenario {
+    use aluminium_core::components::shell::{Tab, Tabs, TabsStyle};
+    Scenario::new("tab-bar", || {
+        window("Tab bar", || {
+            Tabs::new(signal(0u8))
+                .style(TabsStyle::Bar)
+                .label("Sections")
+                .tab(Tab::new(0, "One", || Text::new("first page")))
+                .tab(Tab::new(1, "Two", || Text::new("second page")))
+                .into()
+        })
+    })
+    .a11y("the first tab selected")
+    .click(Locator::Label("Two".into()))
+    .expect_shown("second page")
+    .a11y("the second tab selected")
 }
 
 /// `Backdrop`: a section background (a grid cell behind the cells over
