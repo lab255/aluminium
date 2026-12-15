@@ -30,20 +30,21 @@
 //!   (dbusmenu's `clicked` event) runs it as the menu bar would: an app
 //!   action reports `MenuAction` with no window, a role item performs its
 //!   role (Quit asks the core to quit). A disabled item cannot be chosen.
-//!   `SetMenuItemState` updates the item in place
-//!   (`ItemsPropertiesUpdated`); a new menu is a new layout revision
-//!   (`LayoutUpdated`). Its entries get fresh dbusmenu ids, never used
-//!   before by the item: a host's click on an entry of the old layout,
+//!   Any change of the menu, `SetMenuItemState` too, is a new layout
+//!   revision (`LayoutUpdated`). Its entries get fresh dbusmenu ids, never
+//!   used before by the item: a host's click on an entry of the old layout,
 //!   in flight when the layout changed, names a retired id and runs the
-//!   entry the user saw, never a different command that took over the
-//!   number.
+//!   entry the user saw if that layout had it enabled, never a different
+//!   command that took over the number. When the click arrives does not
+//!   matter.
 //! * **A menu on screen stays.** Between the host's `opened` and `closed`
-//!   events a new layout waits, so the host has no cause to rebuild the
+//!   events the newest menu waits, so the host has no cause to rebuild the
 //!   menu under the pointer. Not every host sends `closed`: the layout is
-//!   also published once an item is chosen, and when the menu is about to
-//!   show (`AboutToShow`) or opens again. `AboutToShow` never ends an
-//!   opening, though: GNOME's host sends it right after `opened`, for the
-//!   same opening (and once when it first attaches to the menu).
+//!   also published once an item of it is chosen, or when the menu opens
+//!   again. `AboutToShow` publishes nothing: GNOME's host sends it right
+//!   after `opened`, for the same opening. A click on an older layout says
+//!   nothing about the menu open now. The layout opened last keeps its ids
+//!   until the next opening, the others for [`RETIRED_LAYOUTS`] changes.
 
 use super::Shared;
 use aluminium_core::protocol::{
@@ -284,8 +285,9 @@ struct ItemData {
     menu: RefCell<Layout>,
     /// Whether a host has the menu on screen, as far as its events say.
     open: Cell<bool>,
-    /// The app's newest menu, held back while the menu is on screen
-    /// (`item` keeps the published one).
+    /// The app's newest menu, with every change of its items' state,
+    /// until it is published: after the batch, or once the menu is no
+    /// longer on screen (`item` keeps the published one).
     held: RefCell<Option<Option<NativeMenu>>>,
     /// Layouts replaced since, newest last: a host may still show one (its
     /// menu was open when the app changed it) or have sent a click on one.
@@ -302,7 +304,9 @@ struct ItemData {
 #[derive(Default)]
 struct Layout {
     nodes: HashMap<i32, Node>,
-    by_item: HashMap<MenuItemId, i32>,
+    /// Whether this is the layout a host opened last: its click may take
+    /// any time to come.
+    opened: bool,
 }
 
 struct Node {
@@ -339,100 +343,19 @@ impl Layout {
         for entry in entries {
             let id = *next;
             *next += 1;
-            let node = match entry {
-                NativeMenuEntry::Item(item) => {
-                    self.by_item.insert(item.id, id);
-                    Node {
-                        kind: NodeKind::Item(item.clone()),
-                        children: Vec::new(),
-                    }
-                }
-                NativeMenuEntry::Submenu(menu) => Node {
-                    kind: NodeKind::Submenu(menu.title.clone()),
-                    children: self.add(&menu.entries, next),
-                },
-                NativeMenuEntry::Separator => Node {
-                    kind: NodeKind::Separator,
-                    children: Vec::new(),
-                },
+            let (kind, children) = match entry {
+                NativeMenuEntry::Item(item) => (NodeKind::Item(item.clone()), Vec::new()),
+                NativeMenuEntry::Submenu(menu) => (
+                    NodeKind::Submenu(menu.title.clone()),
+                    self.add(&menu.entries, next),
+                ),
+                NativeMenuEntry::Separator => (NodeKind::Separator, Vec::new()),
                 _ => continue,
             };
-            self.nodes.insert(id, node);
+            self.nodes.insert(id, Node { kind, children });
             ids.push(id);
         }
         ids
-    }
-
-    /// `menu`, which reads the same as this layout ([`reads_the_same`]),
-    /// under this layout's ids.
-    fn rekeyed(&self, menu: &NativeMenu) -> Self {
-        let mut layout = Layout::default();
-        let children = self.nodes.get(&0).map_or(&[][..], |root| &root.children);
-        layout.add_as(&menu.entries, children, self);
-        layout.nodes.insert(
-            0,
-            Node {
-                kind: NodeKind::Root,
-                children: children.to_vec(),
-            },
-        );
-        layout
-    }
-
-    fn add_as(&mut self, entries: &[NativeMenuEntry], ids: &[i32], old: &Layout) {
-        let known = entries.iter().filter(|entry| {
-            matches!(
-                entry,
-                NativeMenuEntry::Item(_) | NativeMenuEntry::Submenu(_) | NativeMenuEntry::Separator
-            )
-        });
-        for (entry, &id) in known.zip(ids) {
-            let children = old.nodes.get(&id).map_or(&[][..], |node| &node.children);
-            let kind = match entry {
-                NativeMenuEntry::Item(item) => {
-                    self.by_item.insert(item.id, id);
-                    NodeKind::Item(item.clone())
-                }
-                NativeMenuEntry::Submenu(menu) => {
-                    self.add_as(&menu.entries, children, old);
-                    NodeKind::Submenu(menu.title.clone())
-                }
-                _ => NodeKind::Separator,
-            };
-            self.nodes.insert(
-                id,
-                Node {
-                    kind,
-                    children: children.to_vec(),
-                },
-            );
-        }
-    }
-
-    /// What `ItemsPropertiesUpdated` says to go from `old`, which has the
-    /// same ids, to this layout: the changed properties and the names of
-    /// those gone, by id.
-    fn changes_from(&self, old: &Layout) -> (Vec<ChangedNode>, Vec<(i32, Vec<String>)>) {
-        let (mut updated, mut removed) = (Vec::new(), Vec::new());
-        let mut ids: Vec<i32> = self.nodes.keys().copied().collect();
-        ids.sort_unstable();
-        for id in ids {
-            let (before, mut now) = (old.properties(id, &[]), self.properties(id, &[]));
-            let mut gone: Vec<String> = before
-                .keys()
-                .filter(|name| !now.contains_key(*name))
-                .cloned()
-                .collect();
-            now.retain(|name, value| before.get(name) != Some(value));
-            if !now.is_empty() {
-                updated.push((id, now));
-            }
-            if !gone.is_empty() {
-                gone.sort_unstable();
-                removed.push((id, gone));
-            }
-        }
-        (updated, removed)
     }
 
     /// dbusmenu properties of node `id`, only those in `names` (all when
@@ -492,34 +415,6 @@ impl Layout {
     }
 }
 
-/// A node's id and its changed properties.
-type ChangedNode = (i32, HashMap<String, glib::Variant>);
-
-/// Whether the menus differ at most in what an open menu can show changing
-/// under the pointer without misleading the user: the items' states and
-/// shortcuts, not their titles or arrangement. A click is sent by the
-/// host's process and may cross an update on the bus, so an item that now
-/// reads differently must not keep its id: the click would run what the
-/// user did not choose.
-fn reads_the_same(shown: &NativeMenu, new: &NativeMenu) -> bool {
-    fn titles(menu: &NativeMenu, out: &mut Vec<String>) {
-        for entry in &menu.entries {
-            match entry {
-                NativeMenuEntry::Item(item) => out.push(item.title.clone()),
-                NativeMenuEntry::Submenu(sub) => {
-                    out.push(sub.title.clone());
-                    titles(sub, out);
-                }
-                _ => {}
-            }
-        }
-    }
-    let (mut a, mut b) = (Vec::new(), Vec::new());
-    titles(shown, &mut a);
-    titles(new, &mut b);
-    shown.same_shape(new) && a == b
-}
-
 /// dbusmenu labels mark mnemonics with `_`: a literal one is doubled.
 fn mnemonic_escape(title: &str) -> String {
     title.replace('_', "__")
@@ -569,7 +464,7 @@ pub(super) fn set(
         return;
     };
     if let Some(existing) = items.items.get(&id) {
-        update(shared, existing, item);
+        update(existing, item);
         return;
     }
     if items.unwatch.is_none() {
@@ -583,56 +478,26 @@ pub(super) fn set(
     }
 }
 
-/// Update an item in place: hosts re-read what changed. A menu that reads
-/// the same keeps its ids, so a host that shows it only updates the
-/// items' states; any other is a new layout, with ids of its own, and the
-/// old one's ids go on taking clicks. It waits while the menu is on screen.
-fn update(
-    shared: &Rc<Shared>,
-    existing: &Item,
-    mut item: aluminium_core::protocol::NativeStatusItem,
-) {
+/// Update an item in place: hosts re-read what changed. A changed menu
+/// waits to be published.
+fn update(existing: &Item, mut item: aluminium_core::protocol::NativeStatusItem) {
     let data = &existing.data;
-    // Whatever waited is out of date.
-    data.held.replace(None);
-    let mut menu_changed = data.item.borrow().menu != item.menu;
-    let same = match (&data.item.borrow().menu, &item.menu) {
-        (Some(shown), Some(new)) if menu_changed => reads_the_same(shown, new),
-        _ => false,
-    };
-    let mut changes = None;
-    if let (true, Some(new)) = (same, &item.menu) {
-        menu_changed = false;
-        let layout = data.menu.borrow().rekeyed(new);
-        let old = data.menu.replace(layout);
-        let (updated, removed) = data.menu.borrow().changes_from(&old);
-        if !updated.is_empty() || !removed.is_empty() {
-            changes = Some((updated, removed).to_variant());
-        }
-    } else if menu_changed && data.open.get() {
-        menu_changed = false;
-        let shown = data.item.borrow().menu.clone();
-        let new = std::mem::replace(&mut item.menu, shown);
-        data.held.replace(Some(new));
-    }
-    let new_layout = menu_changed.then(|| item.menu.clone());
+    let shown = data.item.borrow().menu.clone();
+    let new = std::mem::replace(&mut item.menu, shown);
+    data.held.replace(Some(new));
     data.item.replace(item);
-    if same && data.open.get() {
-        report_shown(shared, data);
-    }
-    let emit = |iface: &str, path: &str, name: &str, args: Option<glib::Variant>| {
-        let _ = existing
-            .connection
-            .emit_signal(None, path, iface, name, args.as_ref());
-    };
     for signal in ["NewTitle", "NewIcon", "NewToolTip"] {
-        emit(ITEM_IFACE, ITEM_PATH, signal, None);
+        let connection = &existing.connection;
+        let _ = connection.emit_signal(None, ITEM_PATH, ITEM_IFACE, signal, None);
     }
-    if changes.is_some() {
-        emit(MENU_IFACE, MENU_PATH, "ItemsPropertiesUpdated", changes);
-    }
-    if let Some(menu) = new_layout {
-        publish(data, &existing.connection, menu);
+}
+
+/// After a batch: publish the menus it changed, except one on screen.
+pub(super) fn after_batch(shared: &Shared) {
+    for item in shared.status_items.borrow().items.values() {
+        if !item.data.open.get() {
+            publish_held(&item.data, &item.connection);
+        }
     }
 }
 
@@ -646,8 +511,9 @@ fn publish(data: &ItemData, connection: &gio::DBusConnection, menu: Option<Nativ
     {
         let mut retired = data.retired.borrow_mut();
         retired.push_back(old);
-        while retired.len() > RETIRED_LAYOUTS {
-            retired.pop_front();
+        if retired.len() > RETIRED_LAYOUTS {
+            let oldest = retired.iter().position(|layout| !layout.opened);
+            oldest.and_then(|oldest| retired.remove(oldest));
         }
     }
     let revision = data.revision.get() + 1;
@@ -668,28 +534,13 @@ fn menu_gone(data: &ItemData, connection: &gio::DBusConnection) {
     publish_held(data, connection);
 }
 
-/// Publish the menu that waits for the one on screen, if one does. Returns
-/// whether one did.
-fn publish_held(data: &ItemData, connection: &gio::DBusConnection) -> bool {
+/// Publish the menu that waits, if one does and differs from the published
+/// one.
+fn publish_held(data: &ItemData, connection: &gio::DBusConnection) {
     let held = data.held.take();
-    let waited = held.is_some();
-    if let Some(menu) = held {
+    if let Some(menu) = held.filter(|menu| *menu != data.item.borrow().menu) {
         publish(data, connection, menu);
     }
-    waited
-}
-
-/// `AboutToShow` on the root: the menu opens, or has just opened. What
-/// waited is published, for a host that never said the last opening ended;
-/// right after `opened` nothing waits yet. Either way a menu that was open
-/// counts as open still, so the next change waits. Returns whether the
-/// host must read the menu again.
-fn about_to_show(shared: &Weak<Shared>, data: &ItemData, connection: &gio::DBusConnection) -> bool {
-    let changed = publish_held(data, connection);
-    if let (true, true, Some(shared)) = (changed, data.open.get(), shared.upgrade()) {
-        report_shown(&shared, data);
-    }
-    changed
 }
 
 /// Tell the core which menu is on screen.
@@ -705,74 +556,24 @@ fn report_shown(shared: &Rc<Shared>, data: &ItemData) {
     }
 }
 
-/// `Mutation::SetMenuItemState` for an item of a status menu.
+/// `Mutation::SetMenuItemState` for an item of a status menu: the newest
+/// menu, which waits to be published, takes it.
 pub(super) fn set_item_state(
     shared: &Shared,
     item: MenuItemId,
     enabled: bool,
     checked: Option<bool>,
 ) {
-    let items = shared.status_items.borrow();
-    for entry in items.items.values() {
-        // A menu that waits for the one on screen to close.
-        if let Some(Some(menu)) = entry.data.held.borrow_mut().as_mut() {
-            if let Some(found) = find_item_mut(menu, item) {
-                found.enabled = enabled;
-                found.checked = checked;
-                return;
-            }
-        }
-        let updated = {
-            let mut menu = entry.data.menu.borrow_mut();
-            let Some(&node) = menu.by_item.get(&item) else {
-                continue;
-            };
-            if let Some(Node {
-                kind: NodeKind::Item(found),
-                ..
-            }) = menu.nodes.get_mut(&node)
-            {
-                found.enabled = enabled;
-                found.checked = checked;
-            }
-            // Keep the item's own model in step, so a later rebuild
-            // compares against what is shown.
-            if let Some(menu) = entry.data.item.borrow_mut().menu.as_mut() {
-                if let Some(found) = find_item_mut(menu, item) {
-                    found.enabled = enabled;
-                    found.checked = checked;
-                }
-            }
-            (node, menu.properties(node, &[]))
-        };
-        let removed: Vec<(i32, Vec<String>)> = if checked.is_none() {
-            vec![(updated.0, vec!["toggle-type".into(), "toggle-state".into()])]
-        } else {
-            Vec::new()
-        };
-        let _ = entry.connection.emit_signal(
-            None,
-            MENU_PATH,
-            MENU_IFACE,
-            "ItemsPropertiesUpdated",
-            Some(&(vec![updated], removed).to_variant()),
-        );
-    }
-}
-
-fn find_item_mut(menu: &mut NativeMenu, id: MenuItemId) -> Option<&mut NativeMenuItem> {
-    for entry in &mut menu.entries {
-        match entry {
-            NativeMenuEntry::Item(item) if item.id == id => return Some(item),
-            NativeMenuEntry::Submenu(sub) => {
-                if let Some(found) = find_item_mut(sub, id) {
-                    return Some(found);
-                }
-            }
-            _ => {}
+    for entry in shared.status_items.borrow().items.values() {
+        let mut held = entry.data.held.borrow_mut();
+        let published = || entry.data.item.borrow().menu.clone();
+        let mut menu = held.clone().unwrap_or_else(published);
+        let found = menu.as_mut();
+        if found.is_some_and(|menu| menu.set_item_state(item, enabled, checked)) {
+            *held = Some(menu);
+            return;
         }
     }
-    None
 }
 
 /// Register every named item with the watcher whenever it (re)appears.
@@ -919,7 +720,7 @@ fn item_method(shared: &Weak<Shared>, data: &ItemData, method: &str) {
 }
 
 /// Dispatch from a D-Bus handler: at once, or after a batch in progress.
-fn defer_dispatch(shared: &Rc<Shared>, event: Event) {
+pub(super) fn defer_dispatch(shared: &Rc<Shared>, event: Event) {
     if shared.suppress.get() {
         shared
             .after_batch
@@ -1060,15 +861,14 @@ fn menu_method(
             }
         }
         "AboutToShow" => {
-            let root = params.child_value(0).get::<i32>() == Some(0);
-            let changed = root && about_to_show(shared, data, &invocation.connection());
-            invocation.return_value(Some(&(changed,).to_variant()));
+            // Nothing to read again: a closed menu is published as soon as
+            // it changes, and one that may be open stays. GNOME's host
+            // asks right after `opened`, for the same opening.
+            invocation.return_value(Some(&(false,).to_variant()));
         }
         "AboutToShowGroup" => {
-            let ids = params.child_value(0).get::<Vec<i32>>().unwrap_or_default();
-            let changed = ids.contains(&0) && about_to_show(shared, data, &invocation.connection());
-            let updated: Vec<i32> = changed.then_some(0).into_iter().collect();
-            invocation.return_value(Some(&(updated, Vec::<i32>::new()).to_variant()));
+            let none = Vec::<i32>::new();
+            invocation.return_value(Some(&(none.clone(), none).to_variant()));
         }
         other => invocation.return_dbus_error(
             "org.freedesktop.DBus.Error.UnknownMethod",
@@ -1092,6 +892,10 @@ fn menu_event(
             // Still open? Then the host never said it closed.
             menu_gone(data, connection);
             data.open.set(true);
+            for layout in data.retired.borrow_mut().iter_mut() {
+                layout.opened = false;
+            }
+            data.menu.borrow_mut().opened = true;
             if let Some(shared) = shared.upgrade() {
                 report_shown(&shared, data);
             }
@@ -1112,10 +916,12 @@ fn menu_event(
         _ => None,
     };
     // Ids are never reused, so at most one layout has it.
-    let found = clickable(&data.menu.borrow())
-        .or_else(|| data.retired.borrow().iter().rev().find_map(clickable));
-    // The choice closes the menu, whether or not the host says so.
-    menu_gone(data, connection);
+    let current = clickable(&data.menu.borrow());
+    // A choice closes the menu it was made in, whether or not the host says
+    // so. One of an older layout is of an earlier opening, and says nothing
+    // about a menu open now.
+    let closes = current.is_some();
+    let found = current.or_else(|| data.retired.borrow().iter().rev().find_map(clickable));
     let Some(item) = found else {
         return;
     };
@@ -1131,6 +937,9 @@ fn menu_event(
             }));
     } else {
         super::menu::activate(&shared, &item, None);
+    }
+    if closes {
+        menu_gone(data, connection);
     }
 }
 

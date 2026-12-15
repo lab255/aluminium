@@ -53,9 +53,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SIZE_MINIMIZED, SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE, SWP_NOZORDER,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND,
     WM_CONTEXTMENU, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS,
-    WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_NULL, WM_PAINT, WM_SETCURSOR,
-    WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WM_UPDATEUISTATE, WM_VSCROLL,
+    WM_DPICHANGED, WM_ENTERMENULOOP, WM_ERASEBKGND, WM_EXITMENULOOP, WM_GETMINMAXINFO,
+    WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NCDESTROY,
+    WM_NOTIFY, WM_NULL, WM_PAINT, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER,
+    WM_UPDATEUISTATE, WM_VSCROLL,
 };
 
 // ---------------------------------------------------------------------------
@@ -850,6 +851,19 @@ pub(super) fn handle_top_level(
         m if m == super::menus::context_message() => {
             super::menus::open_pending(shared);
             Some(LRESULT(0))
+        }
+        m if m == super::menus::release_message() => {
+            super::menus::release(shared, wparam.0, lparam.0);
+            Some(LRESULT(0))
+        }
+        // A menu of the bar (wParam: whether it is a shortcut menu).
+        WM_ENTERMENULOOP if wparam.0 == 0 => {
+            super::menus::bar_opened(shared, hwnd);
+            None
+        }
+        WM_EXITMENULOOP => {
+            super::menus::bar_closed(shared, hwnd);
+            None
         }
         // The cursor of the widget under the pointer, passed up by the
         // default procedure of each window from it to here.

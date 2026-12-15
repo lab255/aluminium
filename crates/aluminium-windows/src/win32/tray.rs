@@ -53,8 +53,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, LoadIconW, PostMessageW,
-    RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW,
+    DestroyWindow, EndMenu, GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, LoadIconW,
+    PostMessageW, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW,
     TrackPopupMenuEx, CREATESTRUCTW, GWLP_USERDATA, HICON, ICONINFO, IDI_APPLICATION, SM_CXSMICON,
     SM_CYSMICON, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_STYLE, WM_APP, WM_CONTEXTMENU,
     WM_MBUTTONUP, WM_NCCREATE, WM_NCDESTROY, WM_NULL, WM_SETTINGCHANGE, WNDCLASSW,
@@ -83,7 +83,7 @@ pub(super) struct Tray {
     /// The shell's icon ids (16-bit-safe, never reused in a session).
     next_icon: u32,
     /// A status menu is on screen.
-    menu_open: bool,
+    menu_open: Option<StatusItemId>,
     /// Test driver sessions only: the answers armed for the next status
     /// menus (the item's path, or `None` to dismiss). A menu that opens
     /// with none armed is dismissed.
@@ -492,6 +492,12 @@ pub(super) fn set_status_item(
             if let Some(entry) = removed {
                 remove_icon(shared, &entry);
             }
+            if shared.appliance.tray.borrow().menu_open == Some(id) {
+                // SAFETY: ends this thread's menu loop.
+                unsafe {
+                    let _ = EndMenu();
+                }
+            }
         }
     }
 }
@@ -598,7 +604,7 @@ fn clicked(shared: &Rc<Shared>, icon_id: u32, button: PointerButton, at: Option<
     let Some((id, menu)) = found else {
         return;
     };
-    if shared.dispatching.get() || shared.appliance.tray.borrow().menu_open {
+    if shared.dispatching.get() || shared.appliance.tray.borrow().menu_open.is_some() {
         // The core is mid-event (a nested loop delivered this) or a menu
         // is up: take the click once the loop is back.
         let code = match button {
@@ -653,7 +659,7 @@ fn show_menu(
     });
     {
         let mut tray = shared.appliance.tray.borrow_mut();
-        tray.menu_open = true;
+        tray.menu_open = Some(id);
         tray.menus_opened += 1;
         if let Some(answers) = tray.responses.as_mut() {
             // A test driver answers from another thread while the menu
@@ -682,7 +688,7 @@ fn show_menu(
     };
     let still_there = {
         let mut tray = shared.appliance.tray.borrow_mut();
-        tray.menu_open = false;
+        tray.menu_open = None;
         tray.items.contains_key(&id)
     };
     if !still_there {
@@ -741,6 +747,16 @@ pub(super) fn menu_titles(shared: &Shared, id: StatusItemId) -> Vec<String> {
     let menu = tray.items.get(&id).and_then(|e| e.item.menu.as_ref());
     menu.map(|m| m.items().iter().map(|item| item.title.clone()).collect())
         .unwrap_or_default()
+}
+
+/// Whether the item titled `title` of status item `id`'s stored menu is
+/// enabled, for this crate's tests.
+#[cfg(test)]
+pub(super) fn menu_item_enabled(shared: &Shared, id: StatusItemId, title: &str) -> Option<bool> {
+    let tray = shared.appliance.tray.borrow();
+    let menu = tray.items.get(&id)?.item.menu.as_ref()?;
+    let item = menu.items().into_iter().find(|item| item.title == title)?;
+    Some(item.enabled)
 }
 
 /// Whether the shell has icon `icon_id` of `owner` (a no-change

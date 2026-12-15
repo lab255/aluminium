@@ -318,6 +318,7 @@ pub(super) struct State {
     pub(super) context_pending: Option<super::context_menu::PendingMenu>,
     pub(super) context_shown: Option<super::context_menu::ShownMenu>,
     pub(super) context_tracking: bool,
+    pub(super) menu_tracking: super::menu_tracking::MenuTracking,
     /// The test driver's armed answers to the next context menus, and the
     /// last menu shown (`None` outside the driver).
     pub(super) context_menu_responses: Option<super::context_menu::MenuResponses>,
@@ -494,6 +495,7 @@ impl Shared {
                 context_pending: None,
                 context_shown: None,
                 context_tracking: false,
+                menu_tracking: Default::default(),
                 context_menu_responses: options.test_driver.then(VecDeque::new),
                 last_context_menu: None,
                 held_context_menu: None,
@@ -544,6 +546,7 @@ impl Shared {
         super::wake::install_waker(&shared);
         if shared.metrics.is_some() || !shared.text_measurers.is_empty() {
             observe_system_fonts(&delegate);
+            super::menu_tracking::observe(&delegate);
         }
 
         let batch = shared.core.init();
@@ -671,7 +674,6 @@ impl Shared {
         self.report_restored_splits();
         self.refresh_toolbar_tracking();
         self.report_chrome();
-        self.report_shown_status_menus();
         self.remember_control_values();
         self.block_title_buttons();
         let quit = quit || self.run_dialogs();
@@ -1006,13 +1008,9 @@ impl Shared {
                     violation(format_args!("Focus for unknown widget {id}"));
                 }
             }
-            Mutation::SetMenuBar { menus, .. } => self.set_menu_bar(menus),
-            Mutation::SetMenuItemState {
-                item,
-                enabled,
-                checked,
-                ..
-            } => self.set_menu_item_state(item, enabled, checked),
+            update @ (Mutation::SetMenuBar { .. }
+            | Mutation::SetStatusItem { .. }
+            | Mutation::SetMenuItemState { .. }) => self.update_menus(update),
             Mutation::ShowContextMenu {
                 id,
                 menu,
@@ -1025,7 +1023,6 @@ impl Shared {
             mutation @ (Mutation::SetClipboardText { .. }
             | Mutation::OpenUrl { .. }
             | Mutation::SetActivationPolicy { .. }
-            | Mutation::SetStatusItem { .. }
             | Mutation::AppendText { .. }
             | Mutation::DecideNavigation { .. }
             | Mutation::PostWebMessage { .. }) => self.apply_service_mutation(mutation),
@@ -1107,6 +1104,8 @@ impl Shared {
             st.stopped = st.modal_depth == 0;
         }
         self.close_app_alert_silently();
+        // A menu's tracking loop does not notice that the app stopped.
+        self.cancel_menus(|_| true);
         let app = NSApplication::sharedApplication(mtm);
         app.stop(None);
         if let Some(wake) = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(

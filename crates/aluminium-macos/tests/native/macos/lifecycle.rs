@@ -24,6 +24,10 @@ pub const SCENARIO_VAR: &str = "ALUMINIUM_NATIVE_SCENARIO";
 
 pub const TESTS: &[(&str, fn())] = &[
     (
+        "lifecycle::quitting_with_an_open_status_menu_ends_the_run_loop",
+        quitting_with_an_open_status_menu_ends_the_run_loop,
+    ),
+    (
         "lifecycle::quitting_with_an_open_file_panel_ends_the_run_loop",
         quitting_with_an_open_file_panel_ends_the_run_loop,
     ),
@@ -229,11 +233,20 @@ fn a_status_item_app_stays_running_opens_its_menu_and_quits_from_it() {
     assert!(status.success(), "the scenario exited with {status}");
 }
 
+/// An app with a window quits while its status menu is open: the menu goes,
+/// and `run` returns, without the user closing it first.
+fn quitting_with_an_open_status_menu_ends_the_run_loop() {
+    let status = run_scenario_process("menu-quit", &[], Duration::from_secs(20));
+    let status = status.expect("the app was still running 20 s after it quit");
+    assert!(status.success(), "the scenario exited with {status}");
+}
+
 /// Run the scenario `name` in this process; the exit status is the result.
 pub fn run_scenario(name: &str) -> i32 {
     match name {
         "modal-quit" => modal_quit(),
         "handler-panic" => handler_panic(),
+        "menu-quit" => menu_quit(),
         "activate-on-launch" => activate_on_launch(),
         "windowless-start" => windowless_start(),
         "windowless-run-with" => windowless_run_with(),
@@ -580,6 +593,60 @@ fn status_item_only() -> i32 {
         Err(error) => {
             eprintln!("run failed: {error}");
             1
+        }
+    }
+}
+
+/// Opens the status menu with `performClick:`, and quits from a timer in its
+/// tracking loop. Exits 0 when `run` returned soon after that.
+fn menu_quit() -> i32 {
+    use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes};
+    let app = App::new()
+        .window(Window::new("Host", || Text::new("host").into()).size(240.0, 80.0))
+        .status_item(|| {
+            StatusItem::new("Appliance").menu(Menu::new("").item(MenuItem::new("Status", || {})))
+        });
+    let core = UiCore::new(app);
+    let handle = core.handle();
+    let quit_at = std::rc::Rc::new(std::cell::Cell::new(None));
+    let asked = quit_at.clone();
+    let click = StackBlock::new(move |_: std::ptr::NonNull<NSTimer>| {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        let windows = NSApplication::sharedApplication(mtm).windows();
+        let mut contents = windows.iter().filter_map(|w| w.contentView());
+        let Some(button) = contents.find_map(|content| {
+            let own = content.clone().downcast().ok();
+            own.or_else(|| find_status_button(&content))
+        }) else {
+            eprintln!("no status bar button");
+            return;
+        };
+        let (handle, asked) = (handle.clone(), asked.clone());
+        let quit = block2::RcBlock::new(move |_: std::ptr::NonNull<NSTimer>| {
+            asked.set(Some(std::time::Instant::now()));
+            let _ = handle.run_on_ui(aluminium_core::request_quit);
+        });
+        // SAFETY: the block takes the timer; the mode is an immutable
+        // Foundation constant.
+        unsafe {
+            let timer = NSTimer::timerWithTimeInterval_repeats_block(0.5, false, &quit);
+            NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
+            button.performClick(None);
+        }
+    })
+    .copy();
+    // SAFETY: the block takes the timer, as the API requires.
+    let _timer =
+        unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(1.0, false, &click) };
+    if let Err(error) = MacosBackend::new().run(core) {
+        eprintln!("run failed: {error}");
+        return 1;
+    }
+    match quit_at.get() {
+        Some(at) if at.elapsed() < Duration::from_secs(3) => 0,
+        at => {
+            eprintln!("run returned late, or before the quit: {at:?}");
+            3
         }
     }
 }

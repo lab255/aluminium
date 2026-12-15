@@ -140,6 +140,7 @@ impl UiCore {
             | Event::Wake
             | Event::StatusItemClicked { .. }
             | Event::StatusMenuShown { .. }
+            | Event::MenuBarShown { .. }
             | Event::Reopen { .. }
             | Event::QuitRequested => None,
             // A timer ticks in the window that was current when it was
@@ -246,6 +247,10 @@ impl UiCore {
                     .presentation
                     .chrome
                     .status_menu_shown(id, item);
+                Flow::Finish
+            }
+            Event::MenuBarShown { item } => {
+                self.inner.borrow_mut().presentation.menu_bar_shown(item);
                 Flow::Finish
             }
             Event::Reopen {

@@ -19,6 +19,10 @@
 //!   quit and close through the same paths as the `Quit` and `CloseWindow`
 //!   roles.
 //!
+//! * **An open menu is a snapshot.** While a menu of any window's bar is on
+//!   screen, updates of the bar wait until it has closed ([`update_bar`]).
+//!   A context menu is built for its opening and never changes.
+//!
 //! * **Context menus.** A `GtkPopoverMenu` on the widget's window content,
 //!   pointing at the requested point, with an action group of its own
 //!   (`ctx.item-<id>`). Each opening ends with exactly one report, after
@@ -35,9 +39,10 @@
 //!   without a handler shows GTK's about dialog.
 
 use super::{dispatch, Shared};
+use aluminium_core::backend::HeldMenuUpdates;
 use aluminium_core::protocol::{
-    Event, Key, MenuItemId, MenuRole, Modifiers, NativeMenu, NativeMenuEntry, NativeMenuItem,
-    Shortcut, WidgetId, WindowId,
+    Event, Key, MenuItemId, MenuRole, Modifiers, Mutation, NativeMenu, NativeMenuEntry,
+    NativeMenuItem, Shortcut, WidgetId, WindowId,
 };
 use gtk4::gdk;
 use gtk4::gio;
@@ -64,6 +69,10 @@ pub(crate) struct Menus {
     bar: Option<Vec<NativeMenu>>,
     /// Every item of the bar, by id, with its current state.
     bar_items: HashMap<MenuItemId, NativeMenuItem>,
+    /// The bar's updates that wait for its open menu to close.
+    held: HeldMenuUpdates,
+    /// The choices made in the bar whose reports are on their way.
+    choices: usize,
     /// The context menu on screen (or about to be shown).
     context: Option<Rc<Context>>,
     /// A `ShowContextMenu` of the current batch, shown once it is applied.
@@ -85,11 +94,9 @@ pub(crate) struct Context {
     pub(crate) opening: u64,
     window: WindowId,
     popover: gtk4::PopoverMenu,
-    actions: gio::SimpleActionGroup,
-    items: RefCell<HashMap<MenuItemId, NativeMenuItem>>,
     /// The item chosen, set by its action before the popover reports
     /// `closed`.
-    chosen: Cell<Option<MenuItemId>>,
+    chosen: RefCell<Option<NativeMenuItem>>,
     /// Closed by the backend for the core (retired, replaced, its widget
     /// destroyed): report nothing.
     retired: Cell<bool>,
@@ -270,8 +277,107 @@ fn apply_state(group: &gio::SimpleActionGroup, item: &NativeMenuItem) {
     }
 }
 
-/// `Mutation::SetMenuBar`: replace the bar in every window.
-pub(super) fn set_bar(shared: &Rc<Shared>, menus: Option<Vec<NativeMenu>>) {
+/// `Mutation::SetMenuBar`, or `SetMenuItemState` for the bar's items: apply
+/// it, or hold it while a menu of the bar is open in any window.
+pub(super) fn update_bar(shared: &Rc<Shared>, update: Mutation) {
+    {
+        let menus = &mut *shared.menus.borrow_mut();
+        let applied = |item| menus.bar_items.contains_key(&item);
+        menus.held.hold(update, applied);
+    }
+    release_bar(shared);
+}
+
+/// Apply the bar updates that waited, unless a menu of the bar is open or a
+/// choice from it is yet to be reported.
+fn release_bar(shared: &Rc<Shared>) {
+    {
+        let menus = shared.menus.borrow();
+        if menus.held.is_empty() || menus.choices > 0 {
+            return;
+        }
+    }
+    if bar_is_open(shared) {
+        return;
+    }
+    let held = shared.menus.borrow_mut().held.take();
+    for update in held {
+        match update {
+            Mutation::SetMenuBar { menus } => set_bar(shared, menus),
+            Mutation::SetMenuItemState {
+                item,
+                enabled,
+                checked,
+            } => set_bar_item_state(shared, item, enabled, checked),
+            other => aluminium_core::unhandled!("gtk", "Mutation", &other),
+        }
+    }
+}
+
+/// The popovers of a window's bar, one per top-level menu, or the primary
+/// menu's.
+fn bar_popovers(entry: &super::WindowEntry) -> Vec<gtk4::Popover> {
+    let mut found: Vec<gtk4::Popover> = entry
+        .chrome
+        .primary_menu()
+        .and_then(|button| button.popover())
+        .into_iter()
+        .collect();
+    let mut title = entry.menu.bar.as_ref().and_then(|bar| bar.first_child());
+    while let Some(widget) = title {
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            found.extend(c.downcast::<gtk4::Popover>());
+        }
+        title = widget.next_sibling();
+    }
+    found
+}
+
+fn bar_is_open(shared: &Shared) -> bool {
+    let state = shared.state.borrow();
+    let mut popovers = state.windows.values().flat_map(bar_popovers);
+    popovers.any(|popover| popover.is_visible())
+}
+
+/// Follow the menus of `window`'s bar, just built: the core hears when one
+/// opens, and what waited is applied once it has closed.
+pub(super) fn watch_bar(shared: &Rc<Shared>, window: WindowId) {
+    let popovers = {
+        let state = shared.state.borrow();
+        state.windows.get(&window).map(bar_popovers)
+    };
+    for popover in popovers.into_iter().flatten() {
+        let weak = Rc::downgrade(shared);
+        popover.connect_map(move |_| {
+            let Some(shared) = weak.upgrade() else { return };
+            let item = {
+                let menus = shared.menus.borrow();
+                let mut items = menus.bar.iter().flatten().flat_map(NativeMenu::items);
+                items.next().map(|item| item.id)
+            };
+            if let Some(item) = item {
+                super::status_item::defer_dispatch(&shared, Event::MenuBarShown { item });
+            }
+        });
+        let weak = Rc::downgrade(shared);
+        popover.connect_closed(move |_| {
+            let weak = weak.clone();
+            // Not inside the popover's own signal, but before the next
+            // click.
+            glib::idle_add_local_full(glib::Priority::HIGH, move || {
+                if let Some(shared) = weak.upgrade() {
+                    release_bar(&shared);
+                }
+                glib::ControlFlow::Break
+            });
+        });
+    }
+}
+
+/// Replace the bar in every window.
+fn set_bar(shared: &Rc<Shared>, menus: Option<Vec<NativeMenu>>) {
     let menus = menus.map(|menus| menus.iter().map(without_macos_roles).collect::<Vec<_>>());
     {
         let mut state = shared.menus.borrow_mut();
@@ -293,6 +399,11 @@ pub(super) fn set_bar(shared: &Rc<Shared>, menus: Option<Vec<NativeMenu>>) {
 
 /// (Re)build `window`'s bar and actions from the current model.
 pub(super) fn install_bar(shared: &Rc<Shared>, window: WindowId) {
+    build_bar(shared, window);
+    watch_bar(shared, window);
+}
+
+fn build_bar(shared: &Rc<Shared>, window: WindowId) {
     let bar = shared.menus.borrow().bar.clone();
     let mut state = shared.state.borrow_mut();
     let Some(entry) = state.windows.get_mut(&window) else {
@@ -322,9 +433,16 @@ pub(super) fn install_bar(shared: &Rc<Shared>, window: WindowId) {
         let item = current.get(&item.id).unwrap_or(item);
         let weak = weak.clone();
         menu.actions.add_action(&action(item, move |id| {
-            if let Some(shared) = weak.upgrade() {
+            let Some(shared) = weak.upgrade() else { return };
+            let item = shared.menus.borrow().bar_items.get(&id).cloned();
+            if let Some(item) = item {
                 // After the menu has closed, from the loop.
-                glib::idle_add_local_once(move || choose_bar_item(&shared, id, Some(window)));
+                shared.menus.borrow_mut().choices += 1;
+                glib::idle_add_local_once(move || {
+                    choose_bar_item(&shared, &item, window);
+                    shared.menus.borrow_mut().choices -= 1;
+                    release_bar(&shared);
+                });
             }
         }));
     }
@@ -343,17 +461,12 @@ pub(super) fn install_bar(shared: &Rc<Shared>, window: WindowId) {
     }
 }
 
-/// The user chose bar item `id` (from `window`'s bar, or by its shortcut
-/// there): report it or perform its role. An item replaced since, or now
-/// disabled, does nothing.
-fn choose_bar_item(shared: &Rc<Shared>, id: MenuItemId, window: Option<WindowId>) {
-    let item = shared.menus.borrow().bar_items.get(&id).cloned();
-    let Some(item) = item.filter(|item| item.enabled) else {
-        return;
-    };
+/// The user chose `item` from `window`'s bar: report it or perform its
+/// role. GTK activates only an item its menu shows enabled.
+fn choose_bar_item(shared: &Rc<Shared>, item: &NativeMenuItem, window: WindowId) {
     // The key window: the one whose bar was used, if it is still open.
-    let window = window.filter(|w| shared.state.borrow().windows.contains_key(w));
-    activate(shared, &item, window);
+    let window = Some(window).filter(|w| shared.state.borrow().windows.contains_key(w));
+    activate(shared, item, window);
 }
 
 /// Report an app item, or perform a role item natively.
@@ -374,36 +487,31 @@ pub(super) fn activate(shared: &Rc<Shared>, item: &NativeMenuItem, window: Optio
     }
 }
 
-/// `Mutation::SetMenuItemState` for a bar item or the context menu's.
-pub(super) fn set_item_state(
+/// `Mutation::SetMenuItemState` for a bar item.
+fn set_bar_item_state(shared: &Shared, item: MenuItemId, enabled: bool, checked: Option<bool>) {
+    let mut menus = shared.menus.borrow_mut();
+    if let Some(found) = menus.bar_items.get_mut(&item) {
+        found.enabled = enabled;
+        found.checked = checked;
+        for entry in shared.state.borrow().windows.values() {
+            apply_state(&entry.menu.actions, found);
+        }
+    }
+}
+
+/// `Mutation::SetMenuItemState` for an item of a context menu shown earlier
+/// in the batch: it is updated before it appears.
+pub(super) fn set_pending_item_state(
     shared: &Shared,
     item: MenuItemId,
     enabled: bool,
     checked: Option<bool>,
 ) {
     let mut menus = shared.menus.borrow_mut();
-    let update = |found: &mut NativeMenuItem| {
+    let pending = menus.pending.as_mut();
+    if let Some(found) = pending.and_then(|p| find_item_mut(&mut p.menu, item)) {
         found.enabled = enabled;
         found.checked = checked;
-        found.clone()
-    };
-    if let Some(found) = menus.bar_items.get_mut(&item).map(update) {
-        for entry in shared.state.borrow().windows.values() {
-            apply_state(&entry.menu.actions, &found);
-        }
-    }
-    // Batch order: a menu shown earlier in this batch is updated before it
-    // appears.
-    if let Some(pending) = menus.pending.as_mut() {
-        if let Some(found) = find_item_mut(&mut pending.menu, item) {
-            update(found);
-        }
-    }
-    if let Some(context) = &menus.context {
-        let updated = context.items.borrow_mut().get_mut(&item).map(update);
-        if let Some(found) = updated {
-            apply_state(&context.actions, &found);
-        }
     }
 }
 
@@ -620,8 +728,10 @@ fn retire(context: &Context) {
 
 /// After a batch: close the menu on screen if its widget was hidden
 /// (reporting `ContextMenuClosed`), then show the batch's pending menu, or
-/// report it closed when its widget is hidden by now.
+/// report it closed when its widget is hidden by now. Bar updates that
+/// waited for a window that is gone are applied.
 pub(super) fn after_batch(shared: &Rc<Shared>) {
+    release_bar(shared);
     let hidden_shown = {
         let menus = shared.menus.borrow();
         menus
@@ -698,17 +808,16 @@ fn present_context(shared: &Rc<Shared>, pending: PendingContext) {
         opening,
         window,
         popover: popover.clone(),
-        actions: actions.clone(),
-        items: RefCell::new(items.iter().map(|i| (i.id, i.clone())).collect()),
-        chosen: Cell::new(None),
+        chosen: RefCell::new(None),
         retired: Cell::new(false),
         ended: Cell::new(false),
     });
     for item in &items {
         let weak = Rc::downgrade(&context);
-        actions.add_action(&action(item, move |id| {
+        let chosen = item.clone();
+        actions.add_action(&action(item, move |_| {
             if let Some(context) = weak.upgrade() {
-                context.chosen.set(Some(id));
+                context.chosen.replace(Some(chosen.clone()));
             }
         }));
     }
@@ -758,11 +867,7 @@ fn finish(shared: &Rc<Shared>, context: &Rc<Context>) {
     if context.ended.replace(true) || context.retired.get() {
         return;
     }
-    let chosen = context
-        .chosen
-        .get()
-        .and_then(|id| context.items.borrow().get(&id).cloned())
-        .filter(|item| item.enabled);
+    let chosen = context.chosen.take();
     let window = Some(context.window).filter(|w| shared.state.borrow().windows.contains_key(w));
     match chosen {
         Some(item) if item.action => activate(shared, &item, window),

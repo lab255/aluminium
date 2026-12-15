@@ -499,6 +499,32 @@ fn a_confirmation_with_suppression_stops_asking_once_confirmed_with_the_box_chec
     assert_eq!(ran.get(), 2);
 }
 
+/// A menu reports a choice a moment after the user made it. The command
+/// was enabled then, so it runs; chosen in any other way, or before it was
+/// ever enabled, a disabled command does not.
+#[test]
+fn a_command_disabled_after_it_was_chosen_from_a_menu_still_runs() {
+    let ran = signal(0u32);
+    let enabled = signal(true);
+    let app = App::new()
+        .commands(move || {
+            Commands::new().command(
+                CommandGroup::Edit,
+                Command::new("note.erase", "Erase Note")
+                    .enabled(enabled)
+                    .on_invoke(move || ran.update(|n| *n += 1)),
+            )
+        })
+        .window(Window::new("Notes", || Column::new().into()));
+    let mut ui = mount(app, Platform::MacOS, Caps::Full);
+    let item = ui.menu_item(&["Edit", "Erase Note"]).unwrap().id;
+    enabled.set(false);
+    ui.flush();
+    ui.deliver(crate::protocol::Event::MenuAction { item, window: None });
+    assert_eq!(ran.get(), 1, "enabled when the user chose it");
+    assert!(ui.choose_menu_item(&["Edit", "Erase Note"]).is_err());
+}
+
 #[test]
 fn a_command_disabled_while_its_confirmation_is_open_does_not_run() {
     let ran = signal(0u32);

@@ -116,7 +116,6 @@ impl Shared {
             Mutation::SetClipboardText { text } => self.set_clipboard_text(&text),
             Mutation::OpenUrl { url } => self.open_url(url),
             Mutation::SetActivationPolicy { policy } => self.set_activation_policy(policy),
-            Mutation::SetStatusItem { id, item } => self.set_status_item(id, item),
             Mutation::AppendText { id, text } => self.append_log_text(id, &text),
             Mutation::DecideNavigation {
                 id,

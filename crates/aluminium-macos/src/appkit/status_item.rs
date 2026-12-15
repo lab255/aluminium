@@ -19,40 +19,23 @@
 //! Items are removed from the menu bar when the core removes them and when
 //! the controller drops (a test driver's items must not outlive it).
 //!
-//! **Updates never pull the menu from under the user** (wave 5 B2). The
-//! item's target is its menu's delegate, so the backend knows when the
-//! menu is open. A new menu with the same shape as the one shown
-//! (`NativeMenu::same_shape`) is applied in place, open or not: each
-//! `NSMenuItem` takes its new title, shortcut, state and id, so a click
-//! reports the item as it now reads. A menu of another shape, while the
-//! menu is open, waits until it closes (`menuDidClose:`); meanwhile the
-//! open menu keeps its items and ids, and a click reports the item the
-//! user saw, which the core still knows (it keeps earlier status menus'
-//! handlers, and the one on screen, which `StatusMenuShown` names, for as
-//! long as it is). `SetMenuItemState` for the waiting menu goes to its
-//! model. The items of the menu a rebuild replaced stay registered
-//! until the next rebuild, so a choice AppKit sends after
-//! `menuDidClose:` still resolves.
+//! An update rebuilds the item's menu, under new ids. It never reaches a
+//! menu on screen: `menu_tracking.rs` holds it until the menu has closed.
 
-use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{
-    Event, Icon, MenuItemId, NativeMenu, NativeMenuEntry, NativeMenuItem, NativeStatusItem,
-    PointerButton, StatusItemId,
+    Event, Icon, MenuItemId, NativeMenu, NativeStatusItem, PointerButton, StatusItemId,
 };
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::runtime::ProtocolObject;
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSCellImagePosition, NSEventMask, NSEventType, NSImage, NSMenu, NSMenuDelegate,
-    NSMenuItem, NSStatusBar, NSStatusBarButton, NSStatusItem, NSVariableStatusItemLength,
+    NSApplication, NSCellImagePosition, NSEventMask, NSEventType, NSImage, NSMenu, NSStatusBar,
+    NSStatusBarButton, NSStatusItem, NSVariableStatusItemLength,
 };
-use objc2_foundation::{
-    NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer,
-};
+use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
 
 use super::app::Shared;
 use super::menu::MenuBuilder;
@@ -66,29 +49,18 @@ pub(super) struct StatusEntry {
     pub(super) model: NativeStatusItem,
     /// The ids of its menu's items, registered in `State.menu_items`.
     menu_items: Vec<MenuItemId>,
-    /// The items of the menu the last rebuild replaced, still registered
-    /// (a choice from it can arrive after `menuDidClose:`).
-    replaced_items: Vec<MenuItemId>,
-    /// A model of another shape that arrived while the menu was open,
-    /// applied when it closes.
-    pending: Option<NativeStatusItem>,
 }
 
 /// Every status item the core has shown, by id.
 #[derive(Default)]
 pub(super) struct StatusItems {
     pub(super) items: HashMap<StatusItemId, StatusEntry>,
-    /// Open menus updated in place by the batch being applied: their items
-    /// have new ids, reported after it.
-    updated_open: Vec<StatusItemId>,
 }
 
 impl StatusItems {
     /// Whether `id` is an item of a status item's menu.
     pub(super) fn owns_menu_item(&self, id: MenuItemId) -> bool {
-        self.items
-            .values()
-            .any(|e| e.menu_items.contains(&id) || e.replaced_items.contains(&id))
+        self.items.values().any(|e| e.menu_items.contains(&id))
     }
 }
 
@@ -107,9 +79,6 @@ impl Drop for StatusItems {
 pub(super) struct TargetIvars {
     shared: Weak<Shared>,
     id: StatusItemId,
-    /// Whether the item's menu is open (between `menuWillOpen:` and
-    /// `menuDidClose:`).
-    tracking: Cell<bool>,
 }
 
 define_class!(
@@ -148,49 +117,11 @@ define_class!(
             shared.status_item_clicked(self.ivars().id, button);
         }
     }
-
-    // SAFETY: `NSMenuDelegate`'s methods are optional; the two implemented
-    // match its signatures.
-    unsafe impl NSMenuDelegate for StatusTarget {
-        #[unsafe(method(menuWillOpen:))]
-        fn menu_will_open(&self, _menu: &NSMenu) {
-            self.ivars().tracking.set(true);
-            if let Some(shared) = self.ivars().shared.upgrade() {
-                shared.report_shown_status_menu(self.ivars().id);
-            }
-        }
-
-        #[unsafe(method(menuDidClose:))]
-        fn menu_did_close(&self, _menu: &NSMenu) {
-            self.ivars().tracking.set(false);
-            // Not from inside the menu's own close: the swap replaces the
-            // menu that is closing. A zero-delay timer runs it once the
-            // tracking loop has unwound.
-            let shared = self.ivars().shared.clone();
-            let id = self.ivars().id;
-            let apply = block2::StackBlock::new(move |_timer: std::ptr::NonNull<NSTimer>| {
-                if let Some(shared) = shared.upgrade() {
-                    shared.apply_pending_status_item(id);
-                }
-            })
-            .copy();
-            // SAFETY: the block takes the timer, as the API requires; the
-            // mode is Foundation's immutable common-modes constant.
-            unsafe {
-                let timer = NSTimer::timerWithTimeInterval_repeats_block(0.0, false, &apply);
-                NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
-            }
-        }
-    }
 );
 
 impl StatusTarget {
     fn new(mtm: MainThreadMarker, shared: Weak<Shared>, id: StatusItemId) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(TargetIvars {
-            shared,
-            id,
-            tracking: Cell::new(false),
-        });
+        let this = Self::alloc(mtm).set_ivars(TargetIvars { shared, id });
         // SAFETY: `NSObject`'s `init` on an allocated instance with ivars.
         unsafe { msg_send![super(this), init] }
     }
@@ -206,9 +137,7 @@ impl Shared {
         let Some(model) = item else {
             let old = self.services.borrow_mut().status_items.items.remove(&id);
             if let Some(old) = old {
-                self.unregister_menu_items(|e| {
-                    old.menu_items.contains(&e.model.id) || old.replaced_items.contains(&e.model.id)
-                });
+                self.unregister_menu_items(|e| old.menu_items.contains(&e.model.id));
                 NSStatusBar::systemStatusBar().removeStatusItem(&old.item);
             }
             return;
@@ -218,68 +147,19 @@ impl Shared {
             (st.mtm, st.delegate.clone())
         };
         let Some(delegate) = delegate else { return };
-        // An item on screen: update it without pulling its menu from
-        // under the user (see the module docs).
-        let shown = {
-            let services = self.services.borrow();
-            services.status_items.items.get(&id).map(|e| {
-                (
-                    e.item.clone(),
-                    e.target.ivars().tracking.get(),
-                    e.model.menu.clone(),
-                )
-            })
-        };
-        if let Some((item, tracking, shown_menu)) = shown {
-            if let Some(button) = item.button(mtm) {
-                configure_button(&button, &model);
-            }
-            let in_place = matches!(
-                (&shown_menu, &model.menu),
-                (Some(shown), Some(new)) if shown.same_shape(new)
-            );
-            if in_place {
-                self.update_status_menu_in_place(id, model);
-                return;
-            }
-            if tracking {
-                let mut services = self.services.borrow_mut();
-                if let Some(entry) = services.status_items.items.get_mut(&id) {
-                    entry.pending = Some(model);
-                }
-                return;
-            }
-        }
-        self.replace_status_item(mtm, &delegate, id, model);
-    }
-
-    /// Show `model` on item `id`, building its menu afresh (a new item,
-    /// or a menu of another shape while the menu is closed).
-    fn replace_status_item(
-        self: &Rc<Self>,
-        mtm: MainThreadMarker,
-        delegate: &super::delegate::AluDelegate,
-        id: StatusItemId,
-        model: NativeStatusItem,
-    ) {
         let old = self.services.borrow_mut().status_items.items.remove(&id);
-        let (item, target, old_menu_items, stale) = match old {
-            Some(old) => (old.item, old.target, old.menu_items, old.replaced_items),
+        let (item, target, old_ids) = match old {
+            Some(old) => (old.item, old.target, old.menu_items),
             None => {
                 let item =
                     NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
-                (
-                    item,
-                    StatusTarget::new(mtm, Rc::downgrade(self), id),
-                    Vec::new(),
-                    Vec::new(),
-                )
+                let target = StatusTarget::new(mtm, Rc::downgrade(self), id);
+                (item, target, Vec::new())
             }
         };
-        // The menu's item ids are new with every rebuild. The replaced
-        // menu's stay registered until the next one.
-        self.unregister_menu_items(|e| stale.contains(&e.model.id));
-        let menu_items = self.apply_status_item(mtm, &item, &target, delegate, &model);
+        // The menu's item ids are new with every rebuild.
+        self.unregister_menu_items(|e| old_ids.contains(&e.model.id));
+        let menu_items = self.apply_status_item(mtm, &item, &target, &delegate, &model);
         self.services.borrow_mut().status_items.items.insert(
             id,
             StatusEntry {
@@ -287,150 +167,31 @@ impl Shared {
                 target,
                 model,
                 menu_items,
-                replaced_items: old_menu_items,
-                pending: None,
             },
         );
     }
 
-    /// Tell the core which menu item `id` has on screen.
-    fn report_shown_status_menu(self: &Rc<Self>, id: StatusItemId) {
-        let item = self
-            .services
-            .borrow()
-            .status_items
-            .items
-            .get(&id)
-            .and_then(|e| e.menu_items.first().copied());
-        if let Some(item) = item {
-            self.dispatch(Event::StatusMenuShown { id, item });
-        }
-    }
-
-    /// After a batch: report the open menus it updated in place.
-    pub(super) fn report_shown_status_menus(self: &Rc<Self>) {
-        let updated = std::mem::take(&mut self.services.borrow_mut().status_items.updated_open);
-        for id in updated {
-            self.report_shown_status_menu(id);
-        }
-    }
-
-    /// `SetMenuItemState` for an item of a menu that waits for the open
-    /// one to close.
-    pub(super) fn set_pending_status_item_state(
-        &self,
-        id: MenuItemId,
-        enabled: bool,
-        checked: Option<bool>,
-    ) {
-        let mut services = self.services.borrow_mut();
-        for entry in services.status_items.items.values_mut() {
-            if let Some(menu) = entry.pending.as_mut().and_then(|m| m.menu.as_mut()) {
-                if let Some(item) = find_item_mut(menu, id) {
-                    item.enabled = enabled;
-                    item.checked = checked;
-                    return;
-                }
-            }
-        }
-    }
-
-    /// The menu of item `id` closed: apply the model that waited for it.
-    fn apply_pending_status_item(self: &Rc<Self>, id: StatusItemId) {
-        let pending = {
-            let mut services = self.services.borrow_mut();
-            match services.status_items.items.get_mut(&id) {
-                // Reopened meanwhile: it waits for the next close.
-                Some(entry) if !entry.target.ivars().tracking.get() => entry.pending.take(),
-                _ => None,
-            }
-        };
-        let Some(model) = pending else { return };
-        let (mtm, delegate) = {
-            let st = self.state.borrow();
-            (st.mtm, st.delegate.clone())
-        };
-        if let Some(delegate) = delegate {
-            self.replace_status_item(mtm, &delegate, id, model);
-        }
-    }
-
-    /// Apply `model`, whose menu has the shape of the one shown, to the
-    /// shown menu's items: each takes its counterpart's title, shortcut,
-    /// state and id (so a click reports the item as it now reads), and a
-    /// pending model of another shape is dropped.
-    fn update_status_menu_in_place(&self, id: StatusItemId, model: NativeStatusItem) {
-        let (shown, old_ids) = {
-            let services = self.services.borrow();
-            let Some(entry) = services.status_items.items.get(&id) else {
-                return;
-            };
-            (entry.model.menu.clone(), entry.menu_items.clone())
-        };
-        let (Some(shown), Some(new)) = (shown, model.menu.clone()) else {
-            return;
-        };
-        // The shown items, in model order, with their native items.
-        let natives: Vec<(Retained<NSMenuItem>, Option<objc2::runtime::Sel>)> = {
-            let st = self.state.borrow();
-            shown
-                .items()
-                .iter()
-                .filter_map(|item| st.menu_items.get(&item.id))
-                .map(|entry| (entry.item.clone(), entry.native_action))
-                .collect()
-        };
-        let new_items: Vec<_> = new.items().into_iter().cloned().collect();
-        if natives.len() != new_items.len() {
-            return; // not registered as built: leave it
-        }
-        self.unregister_menu_items(|e| old_ids.contains(&e.model.id));
-        let mut built = Vec::with_capacity(new_items.len());
-        for ((native, native_action), model_item) in natives.into_iter().zip(new_items) {
-            super::menu::update_item(&native, &model_item, native_action);
-            built.push(super::menu::MenuItemEntry {
-                item: native,
-                model: model_item,
-                native_action,
-                opening: None,
-            });
-        }
-        // Submenu titles.
-        update_submenu_titles(&shown, &new, &self.status_menu(id));
-        let ids = built.iter().map(|e| e.model.id).collect();
-        self.register_menu_items(built);
-        let menu = self.status_menu(id);
-        let mut open = false;
-        let mut services = self.services.borrow_mut();
-        if let Some(entry) = services.status_items.items.get_mut(&id) {
-            entry.menu_items = ids;
-            entry.model = model;
-            entry.pending = None;
-            if entry.target.ivars().tracking.get() {
-                open = true;
-            }
-        }
-        if open {
-            services.status_items.updated_open.push(id);
-        }
-        drop(services);
-        if let Some(menu) = menu {
-            menu.update();
-        }
-    }
-
-    /// The `NSMenu` item `id` shows.
-    fn status_menu(&self, id: StatusItemId) -> Option<Retained<NSMenu>> {
+    /// Show the title, tooltip and icon of `model` on item `id`, if it is
+    /// in the menu bar.
+    pub(super) fn configure_status_button(&self, id: StatusItemId, model: &NativeStatusItem) {
         let mtm = self.state.borrow().mtm;
-        let item = self
-            .services
-            .borrow()
-            .status_items
-            .items
-            .get(&id)?
-            .item
-            .clone();
-        item.menu(mtm)
+        if let Some(button) = self.status_item(id).and_then(|item| item.button(mtm)) {
+            configure_button(&button, model);
+        }
+    }
+
+    /// The item that shows `menu`, and its model.
+    pub(super) fn status_item_with_menu(
+        &self,
+        menu: &NSMenu,
+    ) -> Option<(StatusItemId, NativeMenu)> {
+        let mtm = self.state.borrow().mtm;
+        let services = self.services.borrow();
+        let (id, entry) = services.status_items.items.iter().find(|(_, entry)| {
+            let shown = entry.item.menu(mtm);
+            shown.is_some_and(|shown| std::ptr::eq(&*shown, menu))
+        })?;
+        Some((*id, entry.model.menu.clone()?))
     }
 
     /// Put `model` on `item`'s button and menu; returns its menu's item ids.
@@ -480,9 +241,6 @@ impl Shared {
         drop(builder);
         let ids = built.iter().map(|e| e.model.id).collect();
         self.register_menu_items(built);
-        // The target hears when the menu opens and closes (it is the
-        // menu's weak delegate; the status entry keeps it alive).
-        menu.setDelegate(Some(ProtocolObject::from_ref(target)));
         item.setMenu(Some(&menu));
         ids
     }
@@ -555,35 +313,4 @@ fn template_image(icon: Icon, description: &str) -> Option<Retained<NSImage>> {
         image.setAccessibilityDescription(Some(&NSString::from_str(description)));
     }
     Some(image)
-}
-
-/// The item `id` of `menu` or its submenus.
-fn find_item_mut(menu: &mut NativeMenu, id: MenuItemId) -> Option<&mut NativeMenuItem> {
-    menu.entries.iter_mut().find_map(|entry| match entry {
-        NativeMenuEntry::Item(item) if item.id == id => Some(item),
-        NativeMenuEntry::Submenu(sub) => find_item_mut(sub, id),
-        _ => None,
-    })
-}
-
-/// Retitle the submenus of `native` (showing `shown`) as `new` titles
-/// them; both have the same shape.
-fn update_submenu_titles(shown: &NativeMenu, new: &NativeMenu, native: &Option<Retained<NSMenu>>) {
-    let Some(native) = native else { return };
-    for (index, (a, b)) in shown.entries.iter().zip(&new.entries).enumerate() {
-        if let (NativeMenuEntry::Submenu(a), NativeMenuEntry::Submenu(b)) = (a, b) {
-            if let Some(item) = native.itemAtIndex(index as isize) {
-                if a.title != b.title {
-                    item.setTitle(&NSString::from_str(&b.title));
-                }
-                let sub = item.submenu();
-                if let Some(sub) = &sub {
-                    if a.title != b.title {
-                        sub.setTitle(&NSString::from_str(&b.title));
-                    }
-                }
-                update_submenu_titles(a, b, &sub);
-            }
-        }
-    }
 }

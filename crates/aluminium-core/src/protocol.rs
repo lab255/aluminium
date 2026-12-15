@@ -1883,11 +1883,17 @@ pub enum Event {
     QuitRequested,
     /// The menu of status item `id` came on screen; `item` is any item of
     /// it. The core keeps the handlers of that menu's items, however many
-    /// newer menus it sends, until it hears that another is shown. Also
-    /// reported when a menu on screen is updated in place, since its items
-    /// then have new ids. Not needed for a menu without items.
+    /// newer menus it sends, until it hears that another is shown. Not
+    /// needed for a menu without items.
     StatusMenuShown {
         id: StatusItemId,
+        item: MenuItemId,
+    },
+    /// The user opened a menu of the app's menu bar; `item` is any item of
+    /// the bar. The core keeps the handlers of that bar's items, whatever
+    /// bars it sends, until another bar is shown. Not needed for a bar
+    /// without items.
+    MenuBarShown {
         item: MenuItemId,
     },
 }
@@ -2372,29 +2378,18 @@ impl NativeMenu {
         out
     }
 
-    /// Whether `other` has this menu's shape: the same entries in the same
-    /// order (items, separators and submenus, recursively), each item with
-    /// the same role and `action`, each submenu with the same role. Titles,
-    /// item ids, shortcuts, `enabled` and `checked` may differ. A backend
-    /// updates a menu on screen in place to another of its shape (see
-    /// "Status items, activation policy and Reopen" in
-    /// `docs/BACKEND_CONTRACT.md`): the items keep their places, each
-    /// now standing for the other menu's item.
-    pub fn same_shape(&self, other: &NativeMenu) -> bool {
-        self.role == other.role
-            && self.entries.len() == other.entries.len()
-            && self
-                .entries
-                .iter()
-                .zip(&other.entries)
-                .all(|pair| match pair {
-                    (NativeMenuEntry::Item(a), NativeMenuEntry::Item(b)) => {
-                        a.role == b.role && a.action == b.action
-                    }
-                    (NativeMenuEntry::Separator, NativeMenuEntry::Separator) => true,
-                    (NativeMenuEntry::Submenu(a), NativeMenuEntry::Submenu(b)) => a.same_shape(b),
-                    _ => false,
-                })
+    /// Give the item `id` of this menu, at any depth, this state. Returns
+    /// whether the menu has it.
+    pub fn set_item_state(&mut self, id: MenuItemId, enabled: bool, checked: Option<bool>) -> bool {
+        self.entries.iter_mut().any(|entry| match entry {
+            NativeMenuEntry::Item(item) if item.id == id => {
+                item.enabled = enabled;
+                item.checked = checked;
+                true
+            }
+            NativeMenuEntry::Submenu(menu) => menu.set_item_state(id, enabled, checked),
+            _ => false,
+        })
     }
 }
 

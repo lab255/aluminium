@@ -1,6 +1,7 @@
 //! The backend trait implemented by each platform crate.
 
 use crate::error::AluError;
+use crate::protocol::{MenuItemId, Mutation, StatusItemId};
 use crate::runtime::UiCore;
 
 /// A platform backend: owns the native event loop and applies mutation
@@ -17,6 +18,69 @@ pub trait Backend {
     ///    [`UiCore::handle_event`], and applying the returned mutations —
     ///    until a `Mutation::Quit` is applied.
     fn run(self, core: UiCore) -> Result<(), AluError>;
+}
+
+/// The menu updates (`SetMenuBar`, `SetStatusItem`, `SetMenuItemState`) a
+/// backend holds while a menu is open: an open menu is a snapshot (see
+/// "Menus" in the contract). It applies them, in order, once the menu has
+/// closed and its choice was reported.
+#[derive(Default, Debug)]
+pub struct HeldMenuUpdates(Vec<Mutation>);
+
+impl HeldMenuUpdates {
+    /// Hold `update`, dropping the one it supersedes: only the latest bar,
+    /// status item or item state matters. The state of an item of a held
+    /// menu goes into that menu; any other is kept only if `applied` says
+    /// that the item is in a menu the backend has applied. So what is held
+    /// grows with the menus there are, not with the updates.
+    pub fn hold(&mut self, update: Mutation, applied: impl FnOnce(MenuItemId) -> bool) {
+        if let Mutation::SetMenuItemState {
+            item,
+            enabled,
+            checked,
+        } = update
+        {
+            let mut menus = self.0.iter_mut().flat_map(|held| match held {
+                Mutation::SetMenuBar { menus: Some(menus) } => menus.as_mut_slice(),
+                Mutation::SetStatusItem {
+                    item: Some(status), ..
+                } => status.menu.as_mut_slice(),
+                _ => &mut [],
+            });
+            if menus.any(|menu| menu.set_item_state(item, enabled, checked)) || !applied(item) {
+                return;
+            }
+        }
+        self.0.retain(|held| match (held, &update) {
+            (Mutation::SetMenuBar { .. }, Mutation::SetMenuBar { .. }) => false,
+            (Mutation::SetStatusItem { id: a, .. }, Mutation::SetStatusItem { id: b, .. }) => {
+                a != b
+            }
+            (
+                Mutation::SetMenuItemState { item: a, .. },
+                Mutation::SetMenuItemState { item: b, .. },
+            ) => a != b,
+            _ => true,
+        });
+        self.0.push(update);
+    }
+
+    /// Status item `id` was removed, which is never held: neither is what
+    /// waited for it.
+    pub fn forget_status_item(&mut self, id: StatusItemId) {
+        self.0.retain(
+            |held| !matches!(held, Mutation::SetStatusItem { id: held, .. } if *held == id),
+        );
+    }
+
+    /// What was held, oldest first; nothing is held any more.
+    pub fn take(&mut self) -> Vec<Mutation> {
+        std::mem::take(&mut self.0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }
 
 /// Report a protocol value a backend does not handle.
@@ -81,8 +145,70 @@ fn first_unhandled_report(
 
 #[cfg(test)]
 mod tests {
-    use super::first_unhandled_report;
-    use crate::protocol::{Prop, WidgetId};
+    use super::{first_unhandled_report, HeldMenuUpdates};
+    use crate::protocol::{
+        MenuItemId, Mutation, NativeMenu, NativeMenuEntry, NativeMenuItem, Prop, StatusItemId,
+        WidgetId,
+    };
+
+    #[test]
+    fn held_menu_updates_keep_the_latest_of_each_in_order() {
+        let state = |item, enabled| Mutation::SetMenuItemState {
+            item: MenuItemId(item),
+            enabled,
+            checked: None,
+        };
+        let status = |id| Mutation::SetStatusItem {
+            id: StatusItemId(id),
+            item: None,
+        };
+        let bar = || Mutation::SetMenuBar { menus: None };
+        let mut held = HeldMenuUpdates::default();
+        for update in [
+            state(1, false),
+            bar(),
+            status(1),
+            state(2, false),
+            bar(),
+            status(2),
+            state(1, true),
+        ] {
+            held.hold(update, |_| true);
+        }
+        let expected = [status(1), state(2, false), bar(), status(2), state(1, true)];
+        assert_eq!(held.take(), expected);
+        assert!(held.is_empty());
+    }
+
+    /// A menu held open while the app rebuilds its bar and updates each new
+    /// item: one bar is held, as it reads now.
+    #[test]
+    fn held_menu_updates_do_not_grow_with_rebuilds() {
+        let bar = |n, enabled| {
+            let mut item = NativeMenuItem::new(MenuItemId(n), "Run");
+            item.enabled = enabled;
+            let mut menu = NativeMenu::default();
+            let mut more = NativeMenu::default();
+            more.entries.push(NativeMenuEntry::Item(item));
+            menu.entries.push(NativeMenuEntry::Submenu(more));
+            Mutation::SetMenuBar {
+                menus: Some(vec![menu]),
+            }
+        };
+        let off = |n| Mutation::SetMenuItemState {
+            item: MenuItemId(n),
+            enabled: false,
+            checked: None,
+        };
+        let mut held = HeldMenuUpdates::default();
+        for n in 1..=4096 {
+            held.hold(bar(n, true), |_| false);
+            held.hold(off(n), |_| false);
+            // Of a bar replaced since, or of a menu held elsewhere.
+            held.hold(off(n - 1), |_| false);
+        }
+        assert_eq!(held.take(), [bar(4096, false)]);
+    }
 
     #[test]
     fn unhandled_reports_each_variant_once_regardless_of_payload() {
