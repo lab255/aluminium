@@ -79,6 +79,30 @@ pub const TESTS: &[(&str, fn())] = &[
         clipboard_text_goes_to_the_drivers_own_pasteboard,
     ),
     (
+        "status_item::a_status_menu_changed_while_open_is_updated_in_place",
+        a_status_menu_changed_while_open_is_updated_in_place,
+    ),
+    (
+        "status_item::a_new_menu_waits_for_the_open_one_to_close_and_the_click_runs_the_item_seen",
+        a_new_menu_waits_for_the_open_one_to_close_and_the_click_runs_the_item_seen,
+    ),
+    (
+        "status_item::the_status_menu_works_while_an_alert_with_no_window_is_up",
+        the_status_menu_works_while_an_alert_with_no_window_is_up,
+    ),
+    (
+        "status_item::a_window_an_accessory_app_opens_from_its_status_menu_becomes_key",
+        a_window_an_accessory_app_opens_from_its_status_menu_becomes_key,
+    ),
+    (
+        "status_item::a_prohibited_app_never_activates",
+        a_prohibited_app_never_activates,
+    ),
+    (
+        "status_item::an_alert_with_no_window_blocks_the_windows_and_the_menu_bar",
+        an_alert_with_no_window_blocks_the_windows_and_the_menu_bar,
+    ),
+    (
         "status_item::open_url_is_recorded_not_opened_and_resolves_a_handler",
         open_url_is_recorded_not_opened_and_resolves_a_handler,
     ),
@@ -516,4 +540,326 @@ fn open_url_is_recorded_not_opened_and_resolves_a_handler() {
     assert!(!MacosTestDriver::url_has_handler(
         "aluminium-no-such-scheme-4e://x"
     ));
+}
+
+/// A menu-bar app's status item whose menu follows `running`: one item
+/// that starts or stops, logging what ran.
+fn appliance(running: Signal<bool>, ran: Rc<RefCell<Vec<String>>>) -> App {
+    app_with(move || {
+        let title = if running.get() { "Stop" } else { "Start" };
+        let log = ran.clone();
+        StatusItem::new("Appliance").menu(Menu::new("").item(MenuItem::new(title, move || {
+            log.borrow_mut().push(title.to_string())
+        })))
+    })
+}
+
+/// The Appliance repro: the status menu's signal changes while the menu is
+/// open (a poll, here posted from inside the menu's tracking loop), and
+/// the menu's shape stays the same. The open menu's items change in place
+/// (the same `NSMenu`, not replaced under the user), and choosing the item
+/// as it now reads runs its new handler.
+fn a_status_menu_changed_while_open_is_updated_in_place() {
+    let running = signal(false);
+    let ran = Rc::new(RefCell::new(Vec::new()));
+    let mut driver = driver(appliance(running, ran.clone()));
+    let (id, _) = only_item(&driver);
+    let menu = driver.status_item_menu(id).expect("menu");
+    let set = driver.core().handle().setter(&running);
+    driver.respond_to_next_status_menu_after(Some(vec!["Stop".into()]), move || set.set(true));
+    driver
+        .click_status_item(id, PointerButton::Primary)
+        .expect("the menu opens");
+    driver.pump(SETTLE);
+    assert_eq!(*ran.borrow(), ["Stop"]);
+    let after = driver.status_item_menu(id).expect("menu");
+    assert!(std::ptr::eq(&*menu, &*after), "the open menu was replaced");
+    assert_eq!(after.itemAtIndex(0).unwrap().title().to_string(), "Stop");
+}
+
+/// Menus of other shapes that arrive while the menu is open wait for it to
+/// close: the user's click on an item of the menu they see runs that
+/// item's handler (the core keeps it), however many menus came since, and
+/// the newest replaces the old once it has closed.
+fn a_new_menu_waits_for_the_open_one_to_close_and_the_click_runs_the_item_seen() {
+    let stage = signal(0usize);
+    let ran = Rc::new(RefCell::new(Vec::new()));
+    let log = ran.clone();
+    let mut driver = driver(app_with(move || {
+        let titles: &[&'static str] = match stage.get() {
+            0 => &["Start"],
+            1 => &["Starting", "Cancel"],
+            _ => &["Stop", "Copy URL", "Logs"],
+        };
+        let mut menu = Menu::new("");
+        for &title in titles {
+            let log = log.clone();
+            menu = menu.item(MenuItem::new(title, move || log.borrow_mut().push(title)));
+        }
+        StatusItem::new("Appliance").menu(menu)
+    }));
+    let (id, _) = only_item(&driver);
+    let menu = driver.status_item_menu(id).expect("menu");
+    let handle = driver.core().handle();
+    let set = handle.setter(&stage);
+    // "Start" is what the user sees and clicks; the app has moved on
+    // twice by then, in two updates.
+    driver.respond_to_next_status_menu_after(Some(vec!["Start".into()]), move || {
+        set.set(1);
+        set.set(2);
+    });
+    driver
+        .click_status_item(id, PointerButton::Primary)
+        .expect("the menu opens");
+    driver.pump(SETTLE);
+    assert_eq!(*ran.borrow(), ["Start"], "the item the user saw ran");
+    let after = driver.status_item_menu(id).expect("menu");
+    assert!(
+        !std::ptr::eq(&*menu, &*after),
+        "the new menu did not arrive"
+    );
+    let titles: Vec<String> = after
+        .itemArray()
+        .iter()
+        .map(|i| i.title().to_string())
+        .collect();
+    assert_eq!(titles, ["Stop", "Copy URL", "Logs"]);
+    driver.respond_to_next_status_menu(Some(vec!["Copy URL".into()]));
+    driver
+        .click_status_item(id, PointerButton::Primary)
+        .expect("the menu opens");
+    driver.pump(SETTLE);
+    assert_eq!(*ran.borrow(), ["Start", "Copy URL"]);
+}
+
+/// An alert asked for from the status menu (no window) is app-modal but
+/// leaves the status menus working: with it up, the status menu opens and
+/// its choice runs. Its answer reaches the callback.
+fn the_status_menu_works_while_an_alert_with_no_window_is_up() {
+    let copied = Rc::new(Cell::new(0));
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let (c, a) = (copied.clone(), answers.clone());
+    let mut driver = driver(app_with(move || {
+        let (c, a) = (c.clone(), a.clone());
+        StatusItem::new("Appliance").menu(
+            Menu::new("")
+                .item(MenuItem::new("Stop…", move || {
+                    let a = a.clone();
+                    aluminium_core::show_alert(
+                        aluminium_core::AlertOptions::new("Stop the appliance?")
+                            .button(
+                                aluminium_core::AlertButton::new("Stop")
+                                    .role(aluminium_core::ButtonRole::Destructive),
+                            )
+                            .button(
+                                aluminium_core::AlertButton::new("Cancel")
+                                    .role(aluminium_core::ButtonRole::Cancel),
+                            ),
+                        move |button| a.borrow_mut().push(button),
+                    );
+                }))
+                .item(MenuItem::new("Copy URL", move || c.set(c.get() + 1))),
+        )
+    }));
+    let (id, _) = only_item(&driver);
+    driver.hold_next_alert();
+    driver.respond_to_next_status_menu(Some(vec!["Stop…".into()]));
+    driver
+        .click_status_item(id, PointerButton::Primary)
+        .expect("the menu opens");
+    driver.pump(SETTLE);
+    let (alert, title) = driver.app_alert().expect("the alert is up");
+    assert_eq!(title, "Stop the appliance?");
+    assert!(alert.isVisible());
+
+    driver.respond_to_next_status_menu(Some(vec!["Copy URL".into()]));
+    driver
+        .click_status_item(id, PointerButton::Primary)
+        .expect("the menu opens with the alert up");
+    driver.pump(SETTLE);
+    assert_eq!(copied.get(), 1, "the status menu's choice ran");
+    assert!(driver.app_alert().is_some(), "the alert is still up");
+
+    driver.press_app_alert_button("Stop").expect("the button");
+    driver.pump(SETTLE);
+    assert!(driver.app_alert().is_none());
+    assert_eq!(*answers.borrow(), [Some(0)]);
+}
+
+/// A menu-bar app (Accessory policy) that opens a window from its status
+/// menu brings it to the front: the app becomes active and the window key,
+/// although the app had no window and was not active. Opening another
+/// window activates again, and focusing the first one through its handle
+/// makes it key again.
+fn a_window_an_accessory_app_opens_from_its_status_menu_becomes_key() {
+    let handles: Rc<RefCell<Vec<aluminium_core::runtime::WindowHandle>>> = Rc::default();
+    let h = handles.clone();
+    let mut driver = driver(
+        App::new()
+            .activation_policy(aluminium_core::ActivationPolicy::Accessory)
+            .quit_on_last_window_closed(false)
+            .status_item(move || {
+                let (open, focus) = (h.clone(), h.clone());
+                StatusItem::new("App").menu(
+                    Menu::new("")
+                        .item(MenuItem::new("New Window", move || {
+                            let n = open.borrow().len() + 1;
+                            let window = aluminium_core::runtime::open_window(Window::new(
+                                format!("Window {n}"),
+                                || Text::new("hi").into(),
+                            ));
+                            open.borrow_mut().push(window);
+                        }))
+                        .item(MenuItem::new("Show First", move || {
+                            focus.borrow()[0].focus()
+                        })),
+                )
+            }),
+    );
+    driver.pump(SETTLE);
+    assert_eq!(driver.activations(), 0, "no window shown yet");
+    let (id, _) = only_item(&driver);
+    let choose = |driver: &mut MacosTestDriver, title: &str| {
+        driver.respond_to_next_status_menu(Some(vec![title.into()]));
+        driver
+            .click_status_item(id, PointerButton::Primary)
+            .expect("the menu opens");
+        driver.pump(SETTLE);
+    };
+    choose(&mut driver, "New Window");
+    let app = NSApplication::sharedApplication(mtm());
+    let first = driver.window(WindowId(1)).expect("window 1");
+    assert_eq!(
+        driver.activations(),
+        1,
+        "opening a window activates the app"
+    );
+    assert!(app.isActive(), "the app is active");
+    assert!(
+        first.isKeyWindow(),
+        "the window an accessory app opened is key"
+    );
+
+    choose(&mut driver, "New Window");
+    let second = driver.window(WindowId(2)).expect("window 2");
+    assert_eq!(driver.activations(), 2);
+    assert!(second.isKeyWindow());
+
+    choose(&mut driver, "Show First");
+    assert!(
+        first.isKeyWindow(),
+        "WindowHandle::focus makes the window key"
+    );
+    assert_eq!(driver.activations(), 3);
+}
+
+/// A background app (`Prohibited`) never activates: neither opening a
+/// window nor focusing it does. (macOS itself keeps the windows of such an
+/// app off screen.)
+fn a_prohibited_app_never_activates() {
+    let mut driver = driver(
+        App::new()
+            .activation_policy(aluminium_core::ActivationPolicy::Prohibited)
+            .quit_on_last_window_closed(false)
+            .on_start(move |_| {
+                aluminium_core::runtime::open_window(Window::new("Background", || {
+                    Text::new("hi").into()
+                }))
+                .focus();
+            }),
+    );
+    driver.pump(SETTLE);
+    let app = NSApplication::sharedApplication(mtm());
+    assert_eq!(
+        app.activationPolicy(),
+        NSApplicationActivationPolicy::Prohibited
+    );
+    assert!(driver.window(WindowId(1)).is_some(), "the window was built");
+    assert_eq!(driver.activations(), 0, "a background app was activated");
+    drop(driver);
+    // The next tests' apps are regular ones; the process is shared.
+    app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+}
+
+/// The other half of the rule: while an alert with no window is up, the
+/// app's windows take no clicks or keys and its menu bar's items are
+/// disabled; all of it works again once the alert is answered.
+fn an_alert_with_no_window_blocks_the_windows_and_the_menu_bar() {
+    let clicks = Rc::new(Cell::new(0));
+    let commands = Rc::new(Cell::new(0));
+    let (c, m) = (clicks.clone(), commands.clone());
+    let mut driver = driver(
+        App::new()
+            .menu_bar(move || {
+                let m = m.clone();
+                MenuBar::new().menu(
+                    Menu::new("Appliance")
+                        .item(MenuItem::new("Deploy", move || m.set(m.get() + 1))),
+                )
+            })
+            .window(
+                Window::new("Main", move || {
+                    let c = c.clone();
+                    Button::new("Press")
+                        .on_click(move || c.set(c.get() + 1))
+                        .into()
+                })
+                .size(300.0, 200.0),
+            )
+            .status_item(|| {
+                StatusItem::new("Appliance").menu(Menu::new("").item(MenuItem::new(
+                    "About…",
+                    || {
+                        aluminium_core::show_alert(
+                            aluminium_core::AlertOptions::new("About"),
+                            |_| {},
+                        );
+                    },
+                )))
+            }),
+    );
+    super::common::make_key(&mut driver, WindowId(1));
+    let press = |driver: &mut MacosTestDriver| {
+        let button = super::common::find_text(driver, "Press");
+        let frame = driver.snapshot(button).expect("snapshot").frame;
+        let (x, y) = (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0);
+        driver
+            .pointer_down(WindowId(1), x, y, PointerButton::Primary)
+            .expect("press");
+        driver
+            .pointer_up(WindowId(1), x, y, PointerButton::Primary)
+            .expect("release");
+        driver.pump(SETTLE);
+    };
+    press(&mut driver);
+    assert_eq!(clicks.get(), 1, "the button works with no alert up");
+    driver
+        .choose_menu_item(&["Appliance", "Deploy"])
+        .expect("the menu bar works with no alert up");
+    assert_eq!(commands.get(), 1);
+
+    let (id, _) = only_item(&driver);
+    driver.hold_next_alert();
+    driver.respond_to_next_status_menu(Some(vec!["About…".into()]));
+    driver
+        .click_status_item(id, PointerButton::Primary)
+        .expect("the menu opens");
+    driver.pump(SETTLE);
+    let (alert, _) = driver.app_alert().expect("the alert is up");
+
+    press(&mut driver);
+    assert_eq!(clicks.get(), 1, "a blocked window took a click");
+    assert!(alert.isVisible(), "the alert stays up");
+    let refused = driver.choose_menu_item(&["Appliance", "Deploy"]);
+    assert!(refused.is_err(), "the menu bar is disabled: {refused:?}");
+    assert_eq!(commands.get(), 1);
+
+    driver.press_app_alert_button("OK").expect("the button");
+    driver.pump(SETTLE);
+    press(&mut driver);
+    assert_eq!(clicks.get(), 2, "the window works again");
+    driver
+        .choose_menu_item(&["Appliance", "Deploy"])
+        .expect("the menu bar works again");
+    assert_eq!(commands.get(), 2);
 }

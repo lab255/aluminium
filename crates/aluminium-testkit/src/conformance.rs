@@ -559,6 +559,10 @@ fn window_focus() -> Scenario {
 /// `ShowAppAlert` (wave 5 B2): an alert asked for with no window current
 /// (here a timer the app starts in `on_start`, as a menu-bar app's poller
 /// does) belongs to no window; its answer reaches the app.
+///
+/// The timer is slow on purpose: a backend's clock runs from the launch,
+/// the reference's only in `wait`, and the alert must show in `wait` on
+/// both.
 fn app_alert() -> Scenario {
     Scenario::new("app-alert", || {
         let answer = signal(String::from("none yet"));
@@ -575,7 +579,7 @@ fn app_alert() -> Scenario {
             .on_start(move |_| {
                 let timer: Rc<RefCell<Option<aluminium_core::IntervalHandle>>> = Rc::default();
                 let slot = timer.clone();
-                *timer.borrow_mut() = Some(interval(50, move || {
+                *timer.borrow_mut() = Some(interval(1500, move || {
                     if let Some(timer) = slot.borrow_mut().take() {
                         timer.cancel();
                     }
@@ -589,7 +593,7 @@ fn app_alert() -> Scenario {
             })
     })
     .respond_to_next_alert(AlertResponse::Button(0))
-    .wait(200)
+    .wait(2000)
     .expect_shown("answer Some(0)")
 }
 

@@ -369,6 +369,28 @@ impl MenuBuilder<'_> {
     }
 }
 
+/// Make `item`, built for an item of the same role and action, show
+/// `model`: its title, shortcut, enablement and check mark (a status
+/// menu updated in place, `status_item.rs`).
+pub(super) fn update_item(item: &NSMenuItem, model: &NativeMenuItem, native_action: Option<Sel>) {
+    let title = NSString::from_str(&model.title);
+    if item.title() != title {
+        item.setTitle(&title);
+    }
+    match model.shortcut.and_then(key_equivalent) {
+        Some((key, mask)) => {
+            item.setKeyEquivalent(&NSString::from_str(&key));
+            item.setKeyEquivalentModifierMask(mask);
+        }
+        None => item.setKeyEquivalent(&NSString::from_str("")),
+    }
+    if native_action.is_some() {
+        // SAFETY: a standard action sent to a nil target, as built.
+        unsafe { item.setAction(native_action.filter(|_| model.enabled)) };
+    }
+    set_checked(item, model.checked);
+}
+
 fn set_checked(item: &NSMenuItem, checked: Option<bool>) {
     item.setState(if checked == Some(true) {
         NSControlStateValueOn
@@ -653,13 +675,19 @@ impl Shared {
 
     /// Whether the delegate's item `item` may be chosen (AppKit's
     /// validation): the model's `enabled` for a registered item; items the
-    /// backend made itself (the standard Quit) are always enabled.
+    /// backend made itself (the standard Quit) are always enabled. While an
+    /// alert with no window is up, only status items' menus are: the alert
+    /// is modal to the rest of the app.
     pub(super) fn menu_item_enabled(&self, item: &NSMenuItem) -> bool {
         let st = self.state.borrow();
-        st.menu_item_by_ptr
+        let entry = st
+            .menu_item_by_ptr
             .get(&(item as *const NSMenuItem as usize))
-            .and_then(|id| st.menu_items.get(id))
-            .is_none_or(|entry| entry.model.enabled)
+            .and_then(|id| st.menu_items.get(id));
+        if st.app_alert.is_some() && !entry.is_some_and(|e| self.is_status_menu_item(e.model.id)) {
+            return false;
+        }
+        entry.is_none_or(|entry| entry.model.enabled)
     }
 
     /// The registered item for a native item, if it is one.

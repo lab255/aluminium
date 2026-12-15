@@ -10,7 +10,7 @@ use aluminium_core::inspect::DriverResult;
 use aluminium_core::protocol::{Icon, PointerButton, StatusItemId, WidgetId};
 use std::ptr::NonNull;
 
-use block2::{RcBlock, StackBlock};
+use block2::RcBlock;
 use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -24,9 +24,16 @@ use super::driver::MacosTestDriver;
 use super::log_view::LogStats;
 use super::widget::NativeWidget;
 
+/// An armed answer to a status item menu: what to do while it is open (if
+/// anything), then the item to choose (`None` dismisses it).
+struct StatusMenuAnswer {
+    during: Option<Box<dyn FnOnce()>>,
+    path: Option<Vec<String>>,
+}
+
 thread_local! {
     /// Answers armed for the next status item menus, in order.
-    static STATUS_MENU_ANSWERS: std::cell::RefCell<VecDeque<Option<Vec<String>>>> =
+    static STATUS_MENU_ANSWERS: std::cell::RefCell<VecDeque<StatusMenuAnswer>> =
         const { std::cell::RefCell::new(VecDeque::new()) };
 }
 
@@ -57,7 +64,52 @@ impl MacosTestDriver {
     /// of the item to choose (submenus, then the item), or `None` to
     /// dismiss it. A menu opened with nothing armed is dismissed.
     pub fn respond_to_next_status_menu(&mut self, path: Option<Vec<String>>) {
-        STATUS_MENU_ANSWERS.with(|a| a.borrow_mut().push_back(path));
+        STATUS_MENU_ANSWERS.with(|a| {
+            a.borrow_mut()
+                .push_back(StatusMenuAnswer { during: None, path })
+        });
+    }
+
+    /// Arm the answer to the next status item menu that opens, as
+    /// [`respond_to_next_status_menu`](Self::respond_to_next_status_menu),
+    /// but first run `during` inside the menu's tracking loop and let what
+    /// it posts (a `UiHandle` setter, say) run there: the user still has
+    /// the menu open as the app changes what it shows.
+    pub fn respond_to_next_status_menu_after(
+        &mut self,
+        path: Option<Vec<String>>,
+        during: impl FnOnce() + 'static,
+    ) {
+        STATUS_MENU_ANSWERS.with(|a| {
+            a.borrow_mut().push_back(StatusMenuAnswer {
+                during: Some(Box::new(during)),
+                path,
+            })
+        });
+    }
+
+    /// The native menu of status item `id`.
+    pub fn status_item_menu(&self, id: StatusItemId) -> Option<Retained<NSMenu>> {
+        self.status_item(id)?.menu(self.mtm)
+    }
+
+    /// The window and title of the alert with no window on screen
+    /// (`ShowAppAlert`), if one is.
+    pub fn app_alert(&self) -> Option<(Retained<objc2_app_kit::NSWindow>, String)> {
+        self.shared.app_alert()
+    }
+
+    /// Press the button titled `title` of the app alert on screen, as a
+    /// click does.
+    pub fn press_app_alert_button(&mut self, title: &str) -> DriverResult {
+        let (window, _) = self.app_alert().ok_or("no app alert is on screen")?;
+        let content = window.contentView().ok_or("the alert has no content")?;
+        let button = find_button(&content, title)
+            .ok_or_else(|| format!("no button {title:?} in the app alert"))?;
+        // SAFETY: a button's own click, on the main thread.
+        unsafe { button.performClick(None) };
+        self.pump_slice(Duration::from_millis(50));
+        Ok(())
     }
 
     /// Click status item `id` with a mouse press and release on its
@@ -110,10 +162,13 @@ impl MacosTestDriver {
         let menu = item.menu(self.mtm);
         let opened = Rc::new(Cell::new(false));
         let timer = menu.as_ref().map(|menu| {
-            let path = STATUS_MENU_ANSWERS
+            let answer = STATUS_MENU_ANSWERS
                 .with(|a| a.borrow_mut().pop_front())
-                .flatten();
-            answer_menu(menu.clone(), path, opened.clone())
+                .unwrap_or(StatusMenuAnswer {
+                    during: None,
+                    path: None,
+                });
+            answer_menu(menu.clone(), answer, opened.clone())
         });
         let before = self.shared.state.borrow().dispatches;
         let app = NSApplication::sharedApplication(self.mtm);
@@ -382,16 +437,30 @@ fn mask_for(kind: NSEventType) -> objc2_app_kit::NSEventMask {
 
 /// A timer that answers the status item menu on screen from inside its
 /// tracking loop, as `context_menu.rs` answers context menus, and records
-/// in `opened` that the menu was tracking.
+/// in `opened` that the menu was tracking. With something to do while the
+/// menu is open, that runs first, and the choice a few ticks later, so
+/// what it posted runs in the tracking loop.
 fn answer_menu(
     menu: Retained<NSMenu>,
-    path: Option<Vec<String>>,
+    answer: StatusMenuAnswer,
     opened: Rc<Cell<bool>>,
 ) -> Retained<NSTimer> {
-    let answer = StackBlock::new(move |timer: NonNull<NSTimer>| {
+    let StatusMenuAnswer { during, path } = answer;
+    // Ticks to wait after `during` ran, for what it posted to run.
+    let wait = Cell::new(if during.is_some() { 4u32 } else { 0 });
+    let during = Cell::new(during);
+    let answer = RcBlock::new(move |timer: NonNull<NSTimer>| {
+        opened.set(true);
+        if let Some(during) = during.take() {
+            during();
+            return;
+        }
+        if wait.get() > 0 {
+            wait.set(wait.get() - 1);
+            return;
+        }
         // SAFETY: the timer is alive while its block runs.
         unsafe { timer.as_ref() }.invalidate();
-        opened.set(true);
         let target = path
             .as_deref()
             .and_then(|path| super::context_menu::find_item(&menu, path));
@@ -399,12 +468,29 @@ fn answer_menu(
         if let Some((owner, index)) = target {
             owner.performActionForItemAtIndex(index);
         }
-    })
-    .copy();
+    });
     // SAFETY: the block takes the timer, as the API requires.
-    let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(0.05, false, &answer) };
+    let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(0.05, true, &answer) };
     // SAFETY: the mode is an immutable NSString constant exported by
     // Foundation; the common modes include menu tracking.
     unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
     timer
+}
+
+/// The button titled `title` in `view`, depth first.
+fn find_button(
+    view: &objc2_app_kit::NSView,
+    title: &str,
+) -> Option<Retained<objc2_app_kit::NSButton>> {
+    for sub in view.subviews().iter() {
+        if let Some(button) = sub.downcast_ref::<objc2_app_kit::NSButton>() {
+            if button.title().to_string() == title {
+                return Some(objc2::Message::retain(button));
+            }
+        }
+        if let Some(found) = find_button(&sub, title) {
+            return Some(found);
+        }
+    }
+    None
 }

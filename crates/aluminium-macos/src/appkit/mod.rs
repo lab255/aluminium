@@ -40,6 +40,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 mod a11y;
 mod animation;
 mod app;
+mod app_alert;
 mod availability;
 mod ax_dump;
 mod button;

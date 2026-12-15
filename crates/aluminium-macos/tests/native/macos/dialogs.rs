@@ -111,6 +111,7 @@ fn delete_alert(presentation: DialogPresentation) -> AlertOptions {
 
 fn no_default() -> AlertOptions {
     AlertOptions::new("Discard changes?")
+        .presentation(DialogPresentation::Modal)
         .button(AlertButton::new("Discard").role(ButtonRole::Destructive))
         .button(AlertButton::new("Never mind").role(ButtonRole::Cancel))
 }
@@ -320,7 +321,10 @@ fn a_sheet_waits_for_its_windows_app_modal_alert() {
         Window::new("Ask", || {
             Button::new("Ask")
                 .on_click(|| {
-                    show_alert(AlertOptions::new("Modal"), |_| log("modal done"));
+                    show_alert(
+                        AlertOptions::new("Modal").presentation(DialogPresentation::Modal),
+                        |_| log("modal done"),
+                    );
                     let ticker = aluminium_core::interval(150, || {
                         if let Some(ticker) = TICKER.with(|t| t.borrow_mut().take()) {
                             ticker.cancel();
@@ -418,9 +422,11 @@ fn closing_a_window_ends_its_modal_alert() {
                     let handle = open_window(Window::new("Second", || {
                         Button::new("Ask")
                             .on_click(|| {
-                                show_alert(AlertOptions::new("Modal"), |choice| {
-                                    log(format!("alert: {choice:?}"))
-                                });
+                                show_alert(
+                                    AlertOptions::new("Modal")
+                                        .presentation(DialogPresentation::Modal),
+                                    |choice| log(format!("alert: {choice:?}")),
+                                );
                             })
                             .into()
                     }));
@@ -487,10 +493,14 @@ fn posts_keep_running_under_an_alert_that_posted_work_opened() {
                 // The builder shows the alert, so it is in the batch the
                 // post produces.
                 let second = open_window(Window::new("Second", || {
-                    show_alert(AlertOptions::new("Waiting for a worker"), |choice| {
-                        ALERT_DONE_AT.set(Some(Instant::now()));
-                        log(format!("alert: {choice:?}"));
-                    });
+                    show_alert(
+                        AlertOptions::new("Waiting for a worker")
+                            .presentation(DialogPresentation::Modal),
+                        |choice| {
+                            ALERT_DONE_AT.set(Some(Instant::now()));
+                            log(format!("alert: {choice:?}"));
+                        },
+                    );
                     Text::new("second").into()
                 }));
                 SECOND.with(|s| *s.borrow_mut() = Some(second));

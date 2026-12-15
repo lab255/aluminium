@@ -121,6 +121,7 @@ impl Shared {
         appearance: aluminium_core::WindowAppearance,
         window_style: WindowStyle,
         subtitle: &str,
+        autosave_name: &str,
     ) {
         let (mtm, delegate, autosave, cascade_from) = {
             let st = self.state.borrow();
@@ -191,14 +192,21 @@ impl Shared {
         if let Some(delegate) = &delegate {
             window.setDelegate(Some(ProtocolObject::from_ref(&**delegate)));
         }
-        let restored = autosave && {
-            let name = frame_autosave_name(id);
-            // Naming the frame restores a saved one when it exists; the
-            // explicit `setFrameUsingName:` reports whether it did. Any
-            // size change is reported to the core after the window shows.
-            window.setFrameAutosaveName(&name);
-            window.setFrameUsingName(&name)
+        // Only a window the app named is saved and restored, under the
+        // app's name for it: never by open order, which varies (a menu-bar
+        // app opens its windows in any order). Unnamed, `size` always wins.
+        let restored = autosave && !autosave_name.is_empty() && {
+            let name = NSString::from_str(autosave_name);
+            // Naming the frame restores a saved one when it exists (and
+            // fails, saving nothing, when another open window has the
+            // name); the explicit `setFrameUsingName:` reports whether it
+            // restored. Any size change is reported to the core after the
+            // window shows.
+            window.setFrameAutosaveName(&name) && window.setFrameUsingName(&name)
         };
+        if restored {
+            clamp_to_min_content_size(&window, min_size);
+        }
         let cascade_from = if restored {
             // Leave the user's frame alone and keep cascading from the
             // last placed window.
@@ -400,9 +408,23 @@ pub(super) fn content_insets(window: &NSWindow) -> WindowInsets {
     WindowInsets::new(clean(top), clean(leading), clean(trailing))
 }
 
-/// The user-defaults key a window's frame is saved under.
-pub(super) fn frame_autosave_name(id: WindowId) -> Retained<NSString> {
-    NSString::from_str(&format!("aluminium-window-{}", id.0))
+/// Grow a window whose restored frame is smaller than its minimum
+/// content size (a frame saved before the app raised the minimum), keeping
+/// its top-left corner.
+fn clamp_to_min_content_size(window: &NSWindow, min_size: (f32, f32)) {
+    let frame = window.frame();
+    let content = window.contentRectForFrameRect(frame);
+    let width = content.size.width.max(f64::from(min_size.0));
+    let height = content.size.height.max(f64::from(min_size.1));
+    if width == content.size.width && height == content.size.height {
+        return;
+    }
+    let grown =
+        window.frameRectForContentRect(NSRect::new(content.origin, NSSize::new(width, height)));
+    // y-up: keep the top edge where it was.
+    let top = frame.origin.y + frame.size.height;
+    let origin = NSPoint::new(frame.origin.x, top - grown.size.height);
+    window.setFrame_display(NSRect::new(origin, grown.size), false);
 }
 
 pub(super) fn apply_window_appearance(

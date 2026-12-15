@@ -28,6 +28,14 @@ pub const TESTS: &[(&str, fn())] = &[
         a_moved_window_reopens_at_its_saved_frame,
     ),
     (
+        "window::named_windows_keep_their_own_frames_whatever_order_they_open_in",
+        named_windows_keep_their_own_frames_whatever_order_they_open_in,
+    ),
+    (
+        "window::an_unnamed_window_ignores_stored_frames",
+        an_unnamed_window_ignores_stored_frames,
+    ),
+    (
         "window::frames_land_on_the_backing_stores_pixel_grid",
         frames_land_on_the_backing_stores_pixel_grid,
     ),
@@ -59,22 +67,21 @@ fn additional_windows_cascade_down_and_to_the_right() {
     assert_eq!(name.to_string(), "");
 }
 
-/// Removes the frames saved for these windows from the user defaults when
-/// created and again when dropped, also when the test fails.
-pub struct SavedFrames(&'static [u64]);
+/// Removes the frames saved under these autosave names from the user
+/// defaults when created and again when dropped, also when the test fails.
+pub struct SavedFrames(&'static [&'static str]);
 
 impl SavedFrames {
-    pub fn cleared(ids: &'static [u64]) -> Self {
-        let saved = Self(ids);
+    pub fn cleared(names: &'static [&'static str]) -> Self {
+        let saved = Self(names);
         saved.clear();
         saved
     }
 
     fn clear(&self) {
         let mtm = MainThreadMarker::new().expect("main thread");
-        for id in self.0 {
-            let name = NSString::from_str(&format!("aluminium-window-{id}"));
-            NSWindow::removeFrameUsingName(&name, mtm);
+        for name in self.0 {
+            NSWindow::removeFrameUsingName(&NSString::from_str(name), mtm);
         }
     }
 }
@@ -85,17 +92,29 @@ impl Drop for SavedFrames {
     }
 }
 
-/// With frame autosave on, as `MacosBackend::run` launches, each window
-/// saves its frame under `aluminium-window-<id>` when the user moves or
-/// resizes it, and the next launch opens it there.
+/// A window the app names with `Window::autosave` saves its frame under
+/// that name when the user moves or resizes it, with frame autosave on (as
+/// `MacosBackend::run` launches), and the next launch opens it there. The
+/// window beside it, unnamed, saves nothing.
 fn a_moved_window_reopens_at_its_saved_frame() {
-    let _saved = SavedFrames::cleared(&[1, 2]);
+    let _saved = SavedFrames::cleared(&["b2-test-moved"]);
+    let app = || {
+        App::new()
+            .window(
+                Window::new("One", || Text::new("One").into())
+                    .size(360.0, 240.0)
+                    .autosave("b2-test-moved"),
+            )
+            .window(Window::new("Two", || Text::new("Two").into()).size(360.0, 240.0))
+    };
 
     let moved = {
-        let mut first = MacosTestDriver::with_frame_autosave(two_windows()).expect("driver");
+        let mut first = MacosTestDriver::with_frame_autosave(app()).expect("driver");
         first.pump(SETTLE);
         let window = first.window(WindowId(1)).expect("window 1");
-        assert_eq!(window.frameAutosaveName().to_string(), "aluminium-window-1");
+        assert_eq!(window.frameAutosaveName().to_string(), "b2-test-moved");
+        let other = first.window(WindowId(2)).expect("window 2");
+        assert_eq!(other.frameAutosaveName().to_string(), "");
         let screen = window.screen().expect("a screen").visibleFrame();
         let frame = NSRect::new(
             NSPoint::new(screen.origin.x + 40.0, screen.origin.y + 60.0),
@@ -106,7 +125,7 @@ fn a_moved_window_reopens_at_its_saved_frame() {
         window.frame()
     };
 
-    let mut second = MacosTestDriver::with_frame_autosave(two_windows()).expect("driver");
+    let mut second = MacosTestDriver::with_frame_autosave(app()).expect("driver");
     second.pump(SETTLE);
     let reopened = second.window(WindowId(1)).expect("window 1").frame();
     assert_eq!(
@@ -114,6 +133,123 @@ fn a_moved_window_reopens_at_its_saved_frame() {
         "window 1 did not reopen at its saved frame"
     );
     drop(second);
+}
+
+/// The app's open window titled `title` (ids are given in open order).
+fn window_titled(driver: &MacosTestDriver, title: &str) -> objc2::rc::Retained<NSWindow> {
+    (1..=8)
+        .filter_map(|id| driver.window(WindowId(id)))
+        .find(|w| w.title().to_string() == title)
+        .unwrap_or_else(|| panic!("no window titled {title:?}"))
+}
+
+/// The content size of the window titled `title`.
+fn content_size_of(driver: &MacosTestDriver, title: &str) -> (f64, f64) {
+    let window = window_titled(driver, title);
+    let content = window.contentRectForFrameRect(window.frame());
+    (content.size.width, content.size.height)
+}
+
+/// The Appliance repro: frames were kept by the order windows opened in,
+/// so a menu-bar app's 380×150 confirm, opened first on the next launch,
+/// came up at the console's 760×492. Named, each window keeps its own
+/// frame whatever the order; the app opens them in `on_start`, the second
+/// launch in reverse.
+fn named_windows_keep_their_own_frames_whatever_order_they_open_in() {
+    let _saved = SavedFrames::cleared(&["b2-test-console", "b2-test-confirm"]);
+    let console = || {
+        Window::new("Console", || Text::new("log").into())
+            .size(520.0, 360.0)
+            .autosave("b2-test-console")
+    };
+    let confirm = || {
+        Window::new("Confirm", || Text::new("sure?").into())
+            .size(380.0, 150.0)
+            .autosave("b2-test-confirm")
+    };
+    let app = move |reverse: bool| {
+        App::new()
+            .quit_on_last_window_closed(false)
+            .on_start(move |cx| {
+                let (first, second) = if reverse {
+                    (confirm(), console())
+                } else {
+                    (console(), confirm())
+                };
+                cx.open_window(first);
+                cx.open_window(second);
+            })
+    };
+    {
+        let mut first = MacosTestDriver::with_frame_autosave(app(false)).expect("driver");
+        first.pump(SETTLE);
+        assert_eq!(content_size_of(&first, "Console"), (520.0, 360.0));
+        // The user resizes the console (and so saves it); the confirm is
+        // moved, which saves its size too.
+        for (title, width, height) in [("Console", 600.0, 400.0), ("Confirm", 380.0, 150.0)] {
+            let window = window_titled(&first, title);
+            let screen = window.screen().expect("a screen").visibleFrame();
+            let content = NSRect::new(
+                NSPoint::new(screen.origin.x + 30.0, screen.origin.y + 50.0),
+                NSSize::new(width, height),
+            );
+            window.setFrame_display(window.frameRectForContentRect(content), true);
+        }
+        first.pump(SETTLE);
+        assert_eq!(content_size_of(&first, "Console"), (600.0, 400.0));
+    }
+    let mut second = MacosTestDriver::with_frame_autosave(app(true)).expect("driver");
+    second.pump(SETTLE);
+    assert_eq!(
+        content_size_of(&second, "Confirm"),
+        (380.0, 150.0),
+        "opened first this time, the confirm kept its own frame"
+    );
+    assert_eq!(content_size_of(&second, "Console"), (600.0, 400.0));
+    drop(second);
+}
+
+/// A window without a name opens at its `size`, even when frames are
+/// stored in the defaults, including under the names earlier releases
+/// derived from the open order.
+fn an_unnamed_window_ignores_stored_frames() {
+    let _saved = SavedFrames::cleared(&["aluminium-window-1", "b2-test-unnamed"]);
+    // Store a frame under the old order-based name, as 0.1's autosave did.
+    {
+        let mut other = MacosTestDriver::with_frame_autosave(
+            App::new().window(
+                Window::new("Old", || Text::new("old").into())
+                    .size(640.0, 420.0)
+                    .autosave("b2-test-unnamed"),
+            ),
+        )
+        .expect("driver");
+        other.pump(SETTLE);
+        let window = other.window(WindowId(1)).expect("window 1");
+        window.saveFrameUsingName(&NSString::from_str("aluminium-window-1"));
+    }
+    // It is stored: a window that asks for it by name gets it.
+    {
+        let mut named = MacosTestDriver::with_frame_autosave(
+            App::new().window(
+                Window::new("Named", || Text::new("named").into())
+                    .size(300.0, 200.0)
+                    .autosave("aluminium-window-1"),
+            ),
+        )
+        .expect("driver");
+        named.pump(SETTLE);
+        assert_eq!(content_size_of(&named, "Named"), (640.0, 420.0));
+    }
+    let mut driver = MacosTestDriver::with_frame_autosave(
+        App::new().window(Window::new("Confirm", || Text::new("sure?").into()).size(380.0, 150.0)),
+    )
+    .expect("driver");
+    driver.pump(SETTLE);
+    let window = driver.window(WindowId(1)).expect("window 1");
+    assert_eq!(window.frameAutosaveName().to_string(), "");
+    assert_eq!(content_size_of(&driver, "Confirm"), (380.0, 150.0));
+    drop(driver);
 }
 
 /// The end of a driver scenario closes its windows the way the user would,

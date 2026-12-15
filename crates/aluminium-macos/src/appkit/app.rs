@@ -126,9 +126,10 @@ fn observe_system_fonts(delegate: &AluDelegate) {
 
 /// How [`Shared::launch`] sets the app up.
 pub(super) struct LaunchOptions {
-    /// Save and restore each window's frame in the user defaults, under
-    /// `aluminium-window-<id>`. The test driver turns it off so one test
-    /// run's window positions cannot leak into the next.
+    /// Save and restore the frame of each window `CreateWindow` names an
+    /// `autosave` key for, in the user defaults, under that name. The test
+    /// driver turns it off (names are ignored) so one test run's window
+    /// positions cannot leak into the next.
     pub(super) frame_autosave: bool,
     /// Install [`MacMetrics`](super::metrics::MacMetrics), measured from
     /// real controls. Off only for conformance tests, which compare frames
@@ -209,6 +210,11 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.window_insets = true;
     capabilities.toolbars = true;
     capabilities.toolbar_search_control = true;
+    // Wave 5 B2: `FocusWindow` (`window.rs`), named frame autosave and
+    // windowless alerts (`dialog.rs`).
+    capabilities.window_focus = true;
+    capabilities.window_frame_autosave = true;
+    capabilities.windowless_alerts = true;
     capabilities.split_views = true;
     capabilities.icons = true;
     capabilities.font_weights = true;
@@ -258,9 +264,13 @@ pub(super) struct State {
     pub(super) sheets_up: HashMap<WindowId, super::dialog::SheetUp>,
     /// The app-modal dialog running.
     pub(super) modal_up: Option<super::dialog::ModalUp>,
+    /// The alert with no window on screen (`app_alert.rs`).
+    pub(super) app_alert: Option<super::app_alert::AppAlertUp>,
     /// The test driver's armed answers to the next alerts (`None` outside
     /// the driver). See `MacosTestDriver::respond_to_next_alert`.
     pub(super) alert_responses: Option<VecDeque<super::dialog::AlertAnswer>>,
+    /// App alerts taken down whose answer is still to be reported.
+    pub(super) alert_reports: usize,
     /// The last alert and file panel presented, for the test driver.
     pub(super) last_alert: Option<Retained<objc2_app_kit::NSAlert>>,
     pub(super) last_file_panel: Option<Retained<objc2_app_kit::NSSavePanel>>,
@@ -276,9 +286,17 @@ pub(super) struct State {
     /// `stop_event_loop`).
     pub(super) modal_depth: u32,
     /// Built for the test driver (`LaunchOptions::test_driver`).
-    /// How many times the app activated itself for a window being shown:
-    /// once, for the first, unless it is not a regular app.
+    /// How many times the app activated itself: for a window being shown
+    /// (a regular app for its first, an accessory app for every batch
+    /// that shows one) and for `FocusWindow`. Never with the
+    /// `Prohibited` policy.
     pub(super) activations: u32,
+    /// Whether a window has been shown (a regular app activates for its
+    /// first only).
+    pub(super) shown_a_window: bool,
+    /// `FocusWindow` requests of the batch being applied, in order:
+    /// applied after its windows are shown.
+    pub(super) window_focus_requests: Vec<WindowId>,
     pub(super) test_driver: bool,
     /// Every menu item built from a model (the app's bar and the context
     /// menu), by id and by native pointer (see `menu.rs`).
@@ -449,7 +467,9 @@ impl Shared {
                 pending_dialogs: VecDeque::new(),
                 sheets_up: HashMap::new(),
                 modal_up: None,
+                app_alert: None,
                 alert_responses: options.test_driver.then(VecDeque::new),
+                alert_reports: 0,
                 last_alert: None,
                 last_file_panel: None,
                 presented_dialogs: Vec::new(),
@@ -457,6 +477,8 @@ impl Shared {
                 modal_depth: 0,
                 test_driver: options.test_driver,
                 activations: 0,
+                shown_a_window: false,
+                window_focus_requests: Vec::new(),
                 menu_items: HashMap::new(),
                 menu_item_by_ptr: HashMap::new(),
                 menu_bar: None,
@@ -583,7 +605,7 @@ impl Shared {
         }
         let shown_any = !pending.is_empty();
         if shown_any {
-            self.activate_for_first_window();
+            self.activate_for_shown_windows();
         }
         for id in pending {
             let shown = {
@@ -625,6 +647,7 @@ impl Shared {
                 });
             }
         }
+        self.apply_window_focus_requests();
         if shown_any || std::mem::take(&mut self.state.borrow_mut().scale_dirty) {
             self.report_scales();
         }
@@ -650,20 +673,53 @@ impl Shared {
     /// callback starts by borrowing `state`, so a borrow held across the
     /// call would panic. Native handles are cloned out under a short
     /// borrow and the AppKit work happens after it is released.
-    /// Activate the app the first time it shows a window: launched from a
-    /// terminal (or `cargo run`), it would otherwise open behind it,
-    /// inactive. An app started with no windows (a menu-bar app) is not
-    /// activated until it opens one, and an app that is not a regular,
-    /// Dock-present app (accessory or background policy) never is.
-    fn activate_for_first_window(&self) {
+    /// Activate the app as it shows windows. Launched from a terminal (or
+    /// `cargo run`), a regular app would otherwise open behind it,
+    /// inactive: it activates for its first window, once. An accessory
+    /// (menu-bar) app opens windows on the user's request, from its status
+    /// menu, which does not activate it: it activates for every batch that
+    /// shows a window, or the window would land behind the active app. An
+    /// app started with no windows is not activated until it opens one,
+    /// and a `Prohibited` (background) app never is.
+    fn activate_for_shown_windows(&self) {
         let app = NSApplication::sharedApplication(self.state.borrow().mtm);
-        if self.state.borrow().activations > 0
-            || app.activationPolicy() != NSApplicationActivationPolicy::Regular
-        {
-            return;
+        let first = !std::mem::replace(&mut self.state.borrow_mut().shown_a_window, true);
+        let policy = app.activationPolicy();
+        let activate_now = if policy == NSApplicationActivationPolicy::Regular {
+            first
+        } else {
+            policy == NSApplicationActivationPolicy::Accessory
+        };
+        if activate_now {
+            self.state.borrow_mut().activations += 1;
+            activate(&app);
         }
-        self.state.borrow_mut().activations += 1;
-        activate(&app);
+    }
+
+    /// `FocusWindow`, after the batch's windows are shown: restore the
+    /// window if it is minimised, activate the app (not a `Prohibited`
+    /// one, whose window is only ordered front) and make the window key.
+    fn apply_window_focus_requests(&self) {
+        let (requests, mtm) = {
+            let mut st = self.state.borrow_mut();
+            (std::mem::take(&mut st.window_focus_requests), st.mtm)
+        };
+        for id in requests {
+            let Some(window) = self.native_window(id) else {
+                continue; // closed in the same batch
+            };
+            let app = NSApplication::sharedApplication(mtm);
+            if window.isMiniaturized() {
+                window.deminiaturize(None);
+            }
+            if app.activationPolicy() == NSApplicationActivationPolicy::Prohibited {
+                window.orderFront(None);
+                continue;
+            }
+            self.state.borrow_mut().activations += 1;
+            activate(&app);
+            window.makeKeyAndOrderFront(None);
+        }
     }
 
     fn apply_mutation(self: &Rc<Self>, mutation: Mutation) {
@@ -681,6 +737,7 @@ impl Shared {
                 appearance,
                 style,
                 subtitle,
+                autosave,
                 ..
             } => self.create_window(
                 window,
@@ -693,7 +750,16 @@ impl Shared {
                 appearance,
                 style,
                 &subtitle,
+                &autosave,
             ),
+            Mutation::FocusWindow { window } => {
+                let known = self.state.borrow().windows.contains_key(&window);
+                if known {
+                    self.state.borrow_mut().window_focus_requests.push(window);
+                } else {
+                    violation(format_args!("FocusWindow for unknown {window:?}"));
+                }
+            }
             Mutation::SetWindowSubtitle { window, subtitle } => {
                 self.set_window_subtitle(window, &subtitle)
             }
@@ -894,6 +960,20 @@ impl Shared {
                 buttons,
                 presentation,
             }),
+            Mutation::ShowAppAlert {
+                id,
+                style,
+                title,
+                message,
+                buttons,
+                ..
+            } => self.queue_dialog(DialogRequest::App {
+                id,
+                style,
+                title,
+                message,
+                buttons,
+            }),
             Mutation::Focus { id } => {
                 let mut st = self.state.borrow_mut();
                 if st.widgets.contains_key(&id) {
@@ -1003,6 +1083,7 @@ impl Shared {
             }
             st.stopped = st.modal_depth == 0;
         }
+        self.close_app_alert_silently();
         let app = NSApplication::sharedApplication(mtm);
         app.stop(None);
         if let Some(wake) = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
