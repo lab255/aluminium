@@ -782,7 +782,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 }
             }
         }
-        Prop::Wrap(wrap) if kind == K::LogView => super::log_view::set_wrap(wrap),
+        Prop::Wrap(wrap) if kind == K::LogView => super::log_view::set_wrap(shared, id, wrap),
         Prop::Wrap(wrap) => {
             if kind == K::Label {
                 if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
@@ -1710,7 +1710,7 @@ pub(super) fn apply_radio_items(shared: &Rc<Shared>, id: WidgetId, items: Vec<St
 
 /// Give a widget's windows (radio rows and up-down included) the control
 /// themes of its window's appearance (`appearance.rs`).
-fn theme_for_window(shared: &Shared, id: WidgetId) {
+pub(super) fn theme_for_window(shared: &Shared, id: WidgetId) {
     let (hwnd, updown, dark) = {
         let st = shared.state.borrow();
         let Some(w) = st.widgets.get(&id.0) else {

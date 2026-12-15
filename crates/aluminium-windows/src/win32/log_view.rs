@@ -6,8 +6,9 @@
 //!   `Wrap(false)` it has no word wrap (`ES_AUTOHSCROLL`) and a horizontal
 //!   scroll bar (`WS_HSCROLL`), so a log line is one line on screen and
 //!   long lines scroll sideways. An `EDIT` decides wrapping when it is
-//!   created, so the `Wrap` in `Create`'s props decides it, and a later
-//!   `Wrap` is ignored (contract: "Log views"). Its text limit is lifted
+//!   created, so a `Wrap` that changes it later puts a new control in the
+//!   old one's place, with its text, selection, place and focus
+//!   ([`set_wrap`]). Its text limit is lifted
 //!   (`EM_SETLIMITTEXT(0)`). The face is Cascadia Mono where installed
 //!   (Windows 11), else Consolas. It is a tab stop, so a keyboard user
 //!   can reach, scroll and copy it, and it paints the edit background
@@ -40,21 +41,25 @@ use aluminium_core::protocol::WidgetId;
 use super::comctl::comctl32;
 use super::procs::{guarded, panicked};
 use super::state::Shared;
-use super::util::wide;
+use super::util::{key, wide};
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    DeleteObject, GetSysColor, GetSysColorBrush, InvalidateRect, SetBkColor, SetTextColor,
-    COLOR_WINDOW, COLOR_WINDOWTEXT, HBRUSH, HDC, HFONT,
+    DeleteObject, GetSysColor, GetSysColorBrush, InvalidateRect, MapWindowPoints, SetBkColor,
+    SetTextColor, COLOR_WINDOW, COLOR_WINDOWTEXT, HBRUSH, HDC, HFONT,
 };
 use windows::Win32::UI::Controls::{
     EM_GETFIRSTVISIBLELINE, EM_GETSEL, EM_LINEFROMCHAR, EM_LINEINDEX, EM_LINESCROLL, EM_REPLACESEL,
-    EM_SETLIMITTEXT, EM_SETSEL,
+    EM_SETLIMITTEXT, EM_SETSEL, WC_EDIT,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetScrollInfo, SendMessageW, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE, WM_CHAR,
+    CreateWindowExW, DestroyWindow, GetParent, GetScrollInfo, GetWindowLongW, GetWindowRect,
+    SendMessageW, SetWindowPos, ES_AUTOHSCROLL, GWL_STYLE, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS,
+    SIF_RANGE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR,
     WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_SETFONT, WM_SETREDRAW,
-    WM_SETTEXT, WM_VSCROLL,
+    WM_SETTEXT, WM_VSCROLL, WS_BORDER, WS_CLIPSIBLINGS, WS_DISABLED, WS_TABSTOP, WS_VISIBLE,
 };
 
 /// Every log view of one session, by widget id.
@@ -159,10 +164,9 @@ pub(super) fn wraps(props: &[aluminium_core::protocol::Prop]) -> bool {
 /// The window style of a log view's `EDIT`: a multi-line `EDIT` without
 /// `ES_AUTOHSCROLL` word-wraps, and one with it (and `WS_HSCROLL`)
 /// scrolls sideways instead.
-pub(super) fn style(wrap: bool) -> windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE {
+pub(super) fn style(wrap: bool) -> WINDOW_STYLE {
     use windows::Win32::UI::WindowsAndMessaging::{
-        ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, WINDOW_STYLE, WS_BORDER,
-        WS_CHILD, WS_HSCROLL, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+        ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, WS_CHILD, WS_HSCROLL, WS_VSCROLL,
     };
     let base = WS_CHILD
         | WS_VISIBLE
@@ -180,22 +184,7 @@ pub(super) fn style(wrap: bool) -> windows::Win32::UI::WindowsAndMessaging::WIND
 /// A log view's `EDIT` was created: lift its text limit, track the user's
 /// scrolling, and start an empty line table.
 pub(super) fn created(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
-    // SAFETY: hwnd is a live EDIT; 0 lifts the limit (to the maximum).
-    unsafe {
-        SendMessageW(hwnd, EM_SETLIMITTEXT, Some(WPARAM(0)), Some(LPARAM(0)));
-    }
-    let raw = Rc::into_raw(shared.clone());
-    // SAFETY: the procedure is 'static; `raw` stays valid until the
-    // subclass releases it in WM_NCDESTROY.
-    let installed = unsafe {
-        comctl32().set_window_subclass(hwnd, Some(log_proc), id.0 as usize, raw as usize)
-    };
-    if !installed {
-        // Following still works; the user's scrolling just never stops it.
-        // SAFETY: `raw` came from Rc::into_raw above and was not handed
-        // to the subclass.
-        unsafe { drop(Rc::from_raw(raw)) };
-    }
+    prepare(shared, id, hwnd);
     shared.appliance.logs.borrow_mut().map.insert(
         id.0,
         LogData {
@@ -212,6 +201,26 @@ pub(super) fn created(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
             building: true,
         },
     );
+}
+
+/// Lift a new control's text limit and track the user's scrolling in it.
+fn prepare(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
+    // SAFETY: hwnd is a live EDIT; 0 lifts the limit (to the maximum).
+    unsafe {
+        SendMessageW(hwnd, EM_SETLIMITTEXT, Some(WPARAM(0)), Some(LPARAM(0)));
+    }
+    let raw = Rc::into_raw(shared.clone());
+    // SAFETY: the procedure is 'static; `raw` stays valid until the
+    // subclass releases it in WM_NCDESTROY.
+    let installed = unsafe {
+        comctl32().set_window_subclass(hwnd, Some(log_proc), id.0 as usize, raw as usize)
+    };
+    if !installed {
+        // Following still works; the user's scrolling just never stops it.
+        // SAFETY: `raw` came from Rc::into_raw above and was not handed
+        // to the subclass.
+        unsafe { drop(Rc::from_raw(raw)) };
+    }
 }
 
 /// The creation's props are all applied: a log that holds text opens at
@@ -297,10 +306,151 @@ pub(super) fn set_max_lines(shared: &Shared, id: WidgetId, max: u32) {
     }
 }
 
-/// `Prop::Wrap`: decided by `Create`'s props (see `wraps`). An `EDIT`
-/// cannot change its wrapping once it exists, so a later, different value
-/// is ignored (contract: "Log views").
-pub(super) fn set_wrap(_wrap: bool) {}
+/// `Prop::Wrap`: the control was created with the `Wrap` among `Create`'s
+/// props (see `wraps`). An `EDIT` cannot change its wrapping once it
+/// exists, so a different value later makes a new one where the old one is,
+/// which shows the same text at the same place.
+pub(super) fn set_wrap(shared: &Rc<Shared>, id: WidgetId, wrap: bool) {
+    let old = match shared.appliance.logs.borrow().map.get(&id.0) {
+        Some(log) if !log.building => log.hwnd,
+        _ => return,
+    };
+    // SAFETY: a plain query on the live control.
+    let was = WINDOW_STYLE(unsafe { GetWindowLongW(old, GWL_STYLE) } as u32);
+    if was.contains(WINDOW_STYLE(ES_AUTOHSCROLL as u32)) != wrap {
+        return;
+    }
+    let Some(new) = replacement(shared, old, was, wrap) else {
+        return; // it keeps the wrapping it has
+    };
+    prepare(shared, id, new);
+    // The tooltip and the accessibility annotations are the window's.
+    let tooltip = {
+        let st = shared.state.borrow();
+        st.widgets.get(&id.0).map(|w| w.tooltip.clone())
+    };
+    super::tooltip::remove_tooltip(shared, id);
+    super::a11y::forget(shared, old);
+    {
+        let mut st = shared.state.borrow_mut();
+        st.widget_ids.remove(&key(old));
+        st.widget_ids.insert(key(new), id);
+        if let Some(w) = st.widgets.get_mut(&id.0) {
+            w.hwnd = new;
+        }
+    }
+    super::widgets::theme_for_window(shared, id);
+    {
+        let mut logs = shared.appliance.logs.borrow_mut();
+        let Some(log) = logs.map.get_mut(&id.0) else {
+            return;
+        };
+        log.hwnd = new;
+        carry_over(log, old);
+    }
+    super::a11y::refresh(shared, id);
+    if let Some(text) = tooltip.filter(|t| !t.is_empty()) {
+        super::tooltip::set_tooltip(shared, id, text);
+    }
+    // SAFETY: both are live windows of this thread. The focus moves while
+    // the old one has it, so the widget never loses it.
+    unsafe {
+        if GetFocus() == old {
+            let _ = SetFocus(Some(new));
+        }
+        let _ = DestroyWindow(old);
+    }
+}
+
+/// A control like `old` (of style `was`) that wraps or not, directly below
+/// it in the z-order.
+fn replacement(shared: &Shared, old: HWND, was: WINDOW_STYLE, wrap: bool) -> Option<HWND> {
+    let state = WS_VISIBLE | WS_DISABLED | WS_TABSTOP | WS_BORDER;
+    let mut corners = [POINT::default(); 2];
+    // SAFETY: plain calls on live windows of this thread; the buffers are
+    // valid for the calls.
+    unsafe {
+        let parent = GetParent(old).ok()?;
+        let mut rect = RECT::default();
+        GetWindowRect(old, &mut rect).ok()?;
+        corners[0] = POINT {
+            x: rect.left,
+            y: rect.top,
+        };
+        corners[1] = POINT {
+            x: rect.right,
+            y: rect.bottom,
+        };
+        MapWindowPoints(None, Some(parent), &mut corners);
+        let created = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            WC_EDIT,
+            PCWSTR::null(),
+            WINDOW_STYLE((style(wrap).0 & !state.0) | (was.0 & state.0)) | WS_CLIPSIBLINGS,
+            corners[0].x,
+            corners[0].y,
+            corners[1].x - corners[0].x,
+            corners[1].y - corners[0].y,
+            Some(parent),
+            None,
+            Some(shared.hinstance),
+            None,
+        );
+        let new = match created {
+            Ok(new) => new,
+            Err(e) => {
+                eprintln!("aluminium: a log view keeps its wrapping: {e}");
+                return None;
+            }
+        };
+        let _ = SetWindowPos(
+            new,
+            Some(old),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+        Some(new)
+    }
+}
+
+/// Fill `log`'s new control from the `old` one: font, text, selection, and
+/// the place the reader is at.
+fn carry_over(log: &LogData, old: HWND) {
+    let new = log.hwnd;
+    let text = wide(&super::widgets::get_window_text(old));
+    let (mut start, mut end) = (0u32, 0u32);
+    // SAFETY: plain EDIT messages to live controls of this thread; buffers
+    // outlive the calls.
+    unsafe {
+        let send = |hwnd: HWND, msg: u32, w: usize, l: isize| {
+            SendMessageW(hwnd, msg, Some(WPARAM(w)), Some(LPARAM(l))).0
+        };
+        let first = send(old, EM_GETFIRSTVISIBLELINE, 0, 0).max(0) as usize;
+        let top = send(old, EM_LINEINDEX, first, 0).max(0) as usize;
+        send(
+            old,
+            EM_GETSEL,
+            &mut start as *mut u32 as usize,
+            &mut end as *mut u32 as isize,
+        );
+        send(new, WM_SETREDRAW, 0, 0);
+        send(new, WM_SETFONT, log.font.0 as usize, 0);
+        send(new, WM_SETTEXT, 0, text.as_ptr() as isize);
+        send(new, EM_SETSEL, start as usize, end as isize);
+        if log.follow_tail && log.following {
+            scroll_to_end(new);
+        } else {
+            let line = send(new, EM_LINEFROMCHAR, top, 0);
+            let now = send(new, EM_GETFIRSTVISIBLELINE, 0, 0);
+            send(new, EM_LINESCROLL, 0, line - now);
+        }
+        send(new, WM_SETREDRAW, 1, 0);
+        let _ = InvalidateRect(Some(new), None, true);
+    }
+}
 
 pub(super) fn set_follow_tail(shared: &Shared, id: WidgetId, follow: bool) {
     let mut logs = shared.appliance.logs.borrow_mut();
