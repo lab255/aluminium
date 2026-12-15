@@ -485,6 +485,31 @@ fn a_prohibited_app_never_takes_the_foreground() {
 // The status menu while it is open, and while an alert is up
 // ---------------------------------------------------------------------------
 
+/// The open menu is a snapshot: an item disabled meanwhile still reads
+/// enabled, so choosing it runs it. The next opening shows it disabled.
+#[test]
+fn a_status_menu_item_disabled_while_the_menu_is_open_still_runs() {
+    let _serial = serial();
+    let pinged = Rc::new(Cell::new(0));
+    let (p, on) = (pinged.clone(), signal(true));
+    let mut driver = start(app_with(move || {
+        StatusItem::new("Menu").menu(status_menu(p.clone(), on))
+    }));
+    let set = driver.core().handle().setter(&on);
+    let applied = Arc::new(AtomicBool::new(false));
+    let (seen, probe, id) = (applied.clone(), UiProbe::new(&driver), only_item(&driver));
+    super::driver::before_next_menu_answer(move || {
+        set.set(false);
+        let off = probe.wait(move |s| super::tray::menu_item_enabled(s, id, "Ping") == Some(false));
+        seen.store(off, SeqCst);
+    });
+    choose(&mut driver, "Ping");
+    assert!(applied.load(SeqCst), "disabled before the answer");
+    assert_eq!(pinged.get(), 1);
+    choose(&mut driver, "Ping");
+    assert_eq!(pinged.get(), 1, "disabled the next time the menu opens");
+}
+
 /// The status menu's signal changes while the menu is open: the open menu
 /// is the snapshot the user sees, and the item they choose runs its own
 /// handler. The next opening shows the new menu.

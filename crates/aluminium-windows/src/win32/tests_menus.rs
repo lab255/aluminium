@@ -133,6 +133,60 @@ fn choosing_a_bar_item_runs_its_handler_and_a_disabled_one_does_nothing() {
     assert!(driver.take_error().is_none());
 }
 
+/// A bar choice is posted, so the bar can be rebuilt on its way. It must
+/// not run the item that took its place: the core drops it, as it does any
+/// choice from a bar since replaced.
+#[test]
+fn a_bar_choice_on_its_way_never_runs_an_item_of_a_rebuilt_bar() {
+    let _serial = serial();
+    let log = Log::default();
+    let running = signal(true);
+    let l = log.clone();
+    let app = App::new()
+        .window(Window::new("Menus", || Text::new("menus").into()).size(360.0, 220.0))
+        .menu_bar(move || {
+            let title = if running.get() { "Stop" } else { "Start" };
+            let l = l.clone();
+            let run = move || l.borrow_mut().push(title.to_string());
+            MenuBar::new().menu(Menu::new("Server").item(MenuItem::new(title, run)))
+        });
+    let mut driver = start(app);
+    let set = driver.core().handle().setter(&running);
+    // Both wait in the thread's queue, the rebuild first.
+    set.set(false);
+    driver
+        .choose_menu_item(WindowId(1), &["Server", "Stop"])
+        .unwrap();
+    driver.pump(SETTLE);
+    assert!(log.borrow().is_empty(), "ran {:?}", log.borrow());
+    driver
+        .choose_menu_item(WindowId(1), &["Server", "Start"])
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(*log.borrow(), ["Start"]);
+    assert!(driver.take_error().is_none());
+}
+
+/// An item disabled between the click and its command was enabled when the
+/// user chose it: it runs.
+#[test]
+fn a_bar_item_disabled_after_the_choice_still_runs() {
+    let _serial = serial();
+    let log = Log::default();
+    let enabled = signal(true);
+    let mut driver = start(menu_app(log.clone(), enabled, signal(false)));
+    let set = driver.core().handle().setter(&enabled);
+    set.set(false);
+    driver
+        .choose_menu_item(WindowId(1), &["File", "Export"])
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(*log.borrow(), ["export"]);
+    assert!(driver
+        .choose_menu_item(WindowId(1), &["File", "Export"])
+        .is_err());
+}
+
 #[test]
 fn a_menu_shortcut_pressed_in_the_window_chooses_its_item() {
     let _serial = serial();

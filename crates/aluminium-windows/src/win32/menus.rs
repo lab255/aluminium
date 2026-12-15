@@ -9,10 +9,15 @@
 //!   bar resizes the window so its content area keeps its size. `None`
 //!   restores the standard bar, which on Windows is no bar at all.
 //! * **Commands.** Windows carries a menu command in 16 bits, so items get
-//!   small command ids per tree (`menu_logic::CommandIds`): the bar from 1,
-//!   a context menu from `0x8000`. A bar item's `WM_COMMAND` reaches the
+//!   small command ids per tree (`menu_logic::CommandIds`): bars below
+//!   `0x8000`, a context menu from there. A bar item's `WM_COMMAND` reaches the
 //!   window that owns the bar after the menu has closed, which is the
-//!   contract's order.
+//!   contract's order. It is posted, so the bar may have been rebuilt on
+//!   its way: every bar gets command ids of its own
+//!   (`CommandIds::after`), and one of an earlier bar names no
+//!   item of this one.
+//!   Windows posts it only for an item it showed enabled, so it runs even
+//!   if the item was disabled on its way.
 //! * **Choosing.** An enabled item with `action: true` reports
 //!   `MenuAction` with the window whose bar it was (the key window). A role
 //!   item without an action performs the platform's behaviour: the editing
@@ -71,8 +76,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_PASTE, WM_UNDO,
 };
 
-/// The first command id of the bar's items.
-const BAR_FIRST_COMMAND: u16 = 1;
 /// The first command id of a context menu's items.
 const CONTEXT_FIRST_COMMAND: u16 = 0x8000;
 /// `EM_SETSEL`, for the `SelectAll` role.
@@ -84,7 +87,8 @@ pub(super) struct MenuState {
     /// The app's bar in its Windows form, with each item's current state;
     /// `None` for the standard bar (none on Windows).
     bar: Option<Vec<NativeMenu>>,
-    /// The bar's command ids.
+    /// The bar's command ids (an empty allocation, from where the next
+    /// bar's go on, when there is none).
     bar_commands: CommandIds,
     /// Each open window's bar `HMENU` (destroyed with the window, or when
     /// replaced).
@@ -280,10 +284,13 @@ pub(super) fn set_menu_bar(shared: &Rc<Shared>, menus: Option<Vec<NativeMenu>>) 
     state.bar = menus.map(|menus| menus.iter().map(menu_logic::for_windows).collect());
     state.window_menus.clear();
     let bar = state.bar.clone();
+    let items = bar.iter().flatten().map(|m| m.items().len()).sum();
+    let first = state.bar_commands.after(items, CONTEXT_FIRST_COMMAND);
+    state.bar_commands = CommandIds::starting_at(first);
     drop(state);
     for (id, hwnd, dpi) in windows {
         let menu = bar.as_deref().and_then(|menus| {
-            let mut commands = CommandIds::starting_at(BAR_FIRST_COMMAND);
+            let mut commands = CommandIds::starting_at(first);
             let menu = build_bar(menus, &mut commands);
             // Every window's tree allocates the same ids in the same order.
             shared.menus.borrow_mut().bar_commands = commands;
@@ -299,7 +306,7 @@ pub(super) fn set_menu_bar(shared: &Rc<Shared>, menus: Option<Vec<NativeMenu>>) 
     }
     if bar.is_some() && shared.menus.borrow().window_menus.is_empty() {
         // No window yet: allocate the ids now, for the shortcuts.
-        let mut commands = CommandIds::starting_at(BAR_FIRST_COMMAND);
+        let mut commands = CommandIds::starting_at(first);
         if let Some(menu) = bar.as_deref().and_then(|m| build_bar(m, &mut commands)) {
             // SAFETY: a menu we just created and attached to nothing.
             unsafe {
@@ -312,11 +319,15 @@ pub(super) fn set_menu_bar(shared: &Rc<Shared>, menus: Option<Vec<NativeMenu>>) 
 
 /// A window was just created: give it the app's bar, if there is one.
 pub(super) fn window_created(shared: &Rc<Shared>, window: WindowId, hwnd: HWND, dpi: u32) {
-    let bar = shared.menus.borrow().bar.clone();
+    let (bar, first) = {
+        let menus = shared.menus.borrow();
+        (menus.bar.clone(), menus.bar_commands.first())
+    };
     let Some(bar) = bar else {
         return;
     };
-    let mut commands = CommandIds::starting_at(BAR_FIRST_COMMAND);
+    // The same ids as in the other windows.
+    let mut commands = CommandIds::starting_at(first);
     if let Some(menu) = build_bar(&bar, &mut commands) {
         attach(hwnd, dpi, Some(menu));
         shared
@@ -416,17 +427,22 @@ pub(super) fn bar_command(shared: &Rc<Shared>, hwnd: HWND, command: u16) -> bool
         menu_logic::find_item(bar, item).cloned()
     };
     if let Some(item) = item {
-        choose(shared, &item, window);
+        run(shared, &item, window);
     }
     true
 }
 
-/// The user chose `item` (from the bar, a shortcut, or a context menu
-/// whose report the caller makes): report it, or perform its role.
+/// Choose `item` of a menu as it reads now, if it is enabled: report it,
+/// or perform its role.
 pub(super) fn choose(shared: &Rc<Shared>, item: &NativeMenuItem, window: Option<WindowId>) {
-    if !item.enabled {
-        return;
+    if item.enabled {
+        run(shared, item, window);
     }
+}
+
+/// Windows says the user chose `item`, which it showed enabled then:
+/// report it, or perform its role.
+fn run(shared: &Rc<Shared>, item: &NativeMenuItem, window: Option<WindowId>) {
     if item.action {
         dispatch_event(
             shared,
